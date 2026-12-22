@@ -599,6 +599,91 @@ export const onionSkinActions = {
     });
   },
 
+  /** 現在のフレームの絵を複製（独立した描画 ID で線画を引き継ぐ）して直後へ追加する */
+  duplicateCurrentDrawingAfterCurrent(projectId?: string | null): OnionSkinProjectState {
+    return updateProjectState(projectId, (prev) => {
+      const current = resolveCurrentDrawing(prev);
+      if (!current) return prev;
+      const suffixToken = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+      const drawingId = `drawing_${suffixToken}`;
+      const baseLabel = current.label.replace(/複製\d*$/, "").trim() || current.label;
+      let copyNum = 1;
+      const existingLabels = new Set(Object.values(prev.drawings).map((d) => d.label));
+      let nextLabel = `${baseLabel} 複製`;
+      while (existingLabels.has(nextLabel)) {
+        copyNum += 1;
+        nextLabel = `${baseLabel} 複製${copyNum}`;
+      }
+      const cloneStroke = (stroke: PressureStroke, idx: number): PressureStroke => ({
+        ...stroke,
+        id: `${stroke.id}_cp_${suffixToken}_${idx}`,
+        rawPoints: stroke.rawPoints.map((pt) => ({ ...pt })),
+        smoothedPoints: stroke.smoothedPoints.map((pt) => ({ ...pt })),
+      });
+      const insertPos = Math.min(prev.frames.length, prev.currentFrameIndex + 1);
+      const newSlot: OnionSkinFrameSlot = {
+        frameId: `frame_${suffixToken}`,
+        drawingId,
+        label: String(insertPos + 1),
+      };
+      const frames = [
+        ...prev.frames.slice(0, insertPos),
+        newSlot,
+        ...prev.frames.slice(insertPos),
+      ].map((slot, idx) => ({ ...slot, label: String(idx + 1) }));
+      return {
+        ...prev,
+        frames,
+        currentFrameIndex: insertPos,
+        drawings: {
+          ...prev.drawings,
+          [drawingId]: {
+            drawingId,
+            label: nextLabel,
+            baseStrokes: current.baseStrokes.map(cloneStroke),
+            strokes: current.strokes.map(cloneStroke),
+          },
+        },
+      };
+    });
+  },
+
+  /** 現在選択中のコマを削除する（残り 1 コマの場合は保護して無操作） */
+  deleteCurrentFrame(projectId?: string | null): OnionSkinProjectState {
+    return updateProjectState(projectId, (prev) => {
+      if (prev.frames.length <= 1) return prev;
+      const idx = Math.max(0, Math.min(prev.frames.length - 1, prev.currentFrameIndex));
+      const frames = prev.frames
+        .filter((_, i) => i !== idx)
+        .map((slot, i) => ({ ...slot, label: String(i + 1) }));
+      const nextIndex = Math.max(0, Math.min(frames.length - 1, idx));
+      return {
+        ...prev,
+        frames,
+        currentFrameIndex: nextIndex,
+      };
+    });
+  },
+
+  /** 現在選択中のコマを前（-1）または後ろ（+1）のコマと入れ替える */
+  moveCurrentFrame(direction: "prev" | "next", projectId?: string | null): OnionSkinProjectState {
+    return updateProjectState(projectId, (prev) => {
+      const idx = prev.currentFrameIndex;
+      const targetIdx = direction === "prev" ? idx - 1 : idx + 1;
+      if (targetIdx < 0 || targetIdx >= prev.frames.length) return prev;
+      const nextFrames = [...prev.frames];
+      const temp = nextFrames[idx];
+      nextFrames[idx] = nextFrames[targetIdx];
+      nextFrames[targetIdx] = temp;
+      const relabeled = nextFrames.map((slot, i) => ({ ...slot, label: String(i + 1) }));
+      return {
+        ...prev,
+        frames: relabeled,
+        currentFrameIndex: targetIdx,
+      };
+    });
+  },
+
   updatePenSettings(
     patch: Partial<OnionSkinPenSettings>,
     projectId?: string | null,

@@ -1,12 +1,79 @@
 import { useSyncExternalStore } from "react";
 import {
   buildImageSequenceFromPaths,
+  clampImageSequenceHoldFrames,
+  clampImageSequenceLoopCount,
   type ImageSequenceGapPolicy,
+  type ImageSequenceHoldFrames,
   type ImageSequenceSpec,
   planTransparentPngSequenceExport,
   replaceSequenceFrame,
   updateSequenceGapPolicy,
+  updateSequenceTiming,
 } from "./imageSequenceEngine";
+
+export const IMAGE_SEQUENCE_TIMING_STORAGE_KEY = "shitateya.timeline.imageSequenceTiming.v1";
+
+interface PersistedSequenceTiming {
+  holdFrames: ImageSequenceHoldFrames;
+  reverse: boolean;
+  loopCount: number;
+}
+
+let memoryTimingMap: Record<string, PersistedSequenceTiming> = {};
+
+function getTimingStorage(): Storage | null {
+  try {
+    if (typeof globalThis === "undefined" || !("localStorage" in globalThis)) {
+      return null;
+    }
+    return globalThis.localStorage ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function readTimingMap(): Record<string, PersistedSequenceTiming> {
+  const storage = getTimingStorage();
+  if (!storage) return { ...memoryTimingMap };
+  try {
+    const raw = storage.getItem(IMAGE_SEQUENCE_TIMING_STORAGE_KEY);
+    if (!raw) return { ...memoryTimingMap };
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object") return { ...memoryTimingMap };
+    const out: Record<string, PersistedSequenceTiming> = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (!v || typeof v !== "object") continue;
+      const obj = v as Record<string, unknown>;
+      out[k] = {
+        holdFrames: clampImageSequenceHoldFrames(Number(obj.holdFrames ?? 1)),
+        reverse: Boolean(obj.reverse),
+        loopCount: clampImageSequenceLoopCount(Number(obj.loopCount ?? 1)),
+      };
+    }
+    memoryTimingMap = { ...out };
+    return out;
+  } catch {
+    return { ...memoryTimingMap };
+  }
+}
+
+function writeTimingEntry(clipId: string, timing: PersistedSequenceTiming | null): void {
+  const next = { ...readTimingMap() };
+  if (timing) {
+    next[clipId] = timing;
+  } else {
+    delete next[clipId];
+  }
+  memoryTimingMap = next;
+  const storage = getTimingStorage();
+  if (!storage) return;
+  try {
+    storage.setItem(IMAGE_SEQUENCE_TIMING_STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    // ストレージ容量超過時はメモリ状態を維持する
+  }
+}
 
 export interface ImageSequenceIpcBridge {
   importImageSequenceClip?: (params: {
@@ -82,7 +149,11 @@ export const imageSequenceStoreActions = {
     ipcBridge = bridge;
   },
 
-  reset(): void {
+  reset(clearTimingCache = false): void {
+    if (clearTimingCache) {
+      memoryTimingMap = {};
+      getTimingStorage()?.removeItem(IMAGE_SEQUENCE_TIMING_STORAGE_KEY);
+    }
     state = INITIAL_STATE;
     emit();
   },
@@ -112,6 +183,7 @@ export const imageSequenceStoreActions = {
       for (const clip of track.clips) {
         if (!clip.imageSequence) continue;
         const seq = clip.imageSequence;
+        const persisted = readTimingMap()[clip.id];
         hydrated.push({
           id: clip.id,
           clipId: clip.id,
@@ -126,6 +198,9 @@ export const imageSequenceStoreActions = {
           missingIndices: [...(seq.missingIndices ?? [])],
           gapPolicy: seq.gapPolicy,
           substitutePath: seq.substitutePath ?? null,
+          holdFrames: persisted?.holdFrames ?? 1,
+          reverse: persisted?.reverse ?? false,
+          loopCount: persisted?.loopCount ?? 1,
         });
       }
     }
@@ -162,6 +237,7 @@ export const imageSequenceStoreActions = {
     try {
       const clipId = options.clipId ?? `seq_cel_${state.sequences.length + 1}`;
       const trackId = options.trackId ?? "v2";
+      const persisted = readTimingMap()[clipId];
       const spec = buildImageSequenceFromPaths(paths, {
         id: clipId,
         clipId,
@@ -169,6 +245,9 @@ export const imageSequenceStoreActions = {
         name: options.name,
         gapPolicy: options.gapPolicy ?? "leave_blank",
         substitutePath: options.substitutePath ?? null,
+        holdFrames: persisted?.holdFrames ?? 1,
+        reverse: persisted?.reverse ?? false,
+        loopCount: persisted?.loopCount ?? 1,
       });
       const existingIdx = state.sequences.findIndex((s) => s.clipId === spec.clipId);
       const nextSequences =
@@ -232,6 +311,49 @@ export const imageSequenceStoreActions = {
       emit();
       return null;
     }
+  },
+
+  setTiming(
+    clipId: string,
+    patch: {
+      holdFrames?: number;
+      reverse?: boolean;
+      loopCount?: number;
+    },
+  ): ImageSequenceSpec | null {
+    const target = state.sequences.find((s) => s.clipId === clipId);
+    if (!target) return null;
+    const updated = updateSequenceTiming(target, patch);
+    writeTimingEntry(clipId, {
+      holdFrames: updated.holdFrames ?? 1,
+      reverse: Boolean(updated.reverse),
+      loopCount: updated.loopCount ?? 1,
+    });
+    state = {
+      ...state,
+      sequences: state.sequences.map((s) => (s.clipId === clipId ? updated : s)),
+      lastError: null,
+    };
+    emit();
+    return updated;
+  },
+
+  removeSequence(clipId: string): boolean {
+    const exists = state.sequences.some((s) => s.clipId === clipId);
+    if (!exists) return false;
+    writeTimingEntry(clipId, null);
+    const nextSequences = state.sequences.filter((s) => s.clipId !== clipId);
+    const nextSelected =
+      state.selectedClipId === clipId ? (nextSequences[0]?.clipId ?? null) : state.selectedClipId;
+    state = {
+      ...state,
+      sequences: nextSequences,
+      selectedClipId: nextSelected,
+      lastError: null,
+      lastExportSummary: null,
+    };
+    emit();
+    return true;
   },
 
   replaceFrame(clipId: string, frameNumber: number, newPath: string): ImageSequenceSpec | null {
