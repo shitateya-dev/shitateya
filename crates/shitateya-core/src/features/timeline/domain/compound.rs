@@ -26,7 +26,7 @@ use super::audio_dsp::ClipAudioDspSpec;
 use super::image_sequence::ImageSequenceClipSpec;
 use super::keying::ClipKeyerSpec;
 use super::model3d::Model3dClipSpec;
-use super::motion_tracking::ClipMotionTrackingSpec;
+use super::motion_tracking::{ClipMotionTrackingSpec, MotionTrackPinSpec};
 use super::pro_edits::{AdjustmentClip, AudioSplitEdit, SpeedRampSpec, StyledTransitionSpec};
 use super::visibility::is_visual_track_renderable;
 use super::{
@@ -1703,6 +1703,9 @@ impl TimelineSequence {
                     .start_frame
                     .unwrap_or_else(|| Self::frame_index_for_time_ms(host.start_ms, self.fps));
                 let host_audio_gain_db = host.effective_audio_gain_db();
+                let host_pin = self
+                    .resolve_track_pin_for_clip(&host.id)
+                    .map(|resolved| resolved.pin);
                 let parent_visual_ok = is_visual_track_renderable(parent_track);
                 let mut first_video_handled = false;
 
@@ -1729,6 +1732,7 @@ impl TimelineSequence {
                             &child.id,
                             &flat_clip.id,
                             self.clip_scene_settings.get(&host.id),
+                            host_pin.as_ref(),
                         );
                         expanded_clips.push(flat_clip);
                     }
@@ -2355,6 +2359,7 @@ fn copy_nested_side_tables(
     child_id: &str,
     flat_clip_id: &str,
     host_scene_override: Option<&ClipSceneSettingRefs>,
+    host_pin: Option<&MotionTrackPinSpec>,
 ) {
     if let Some(&blend) = def.clip_blend_modes.get(child_id) {
         flat.clip_blend_modes
@@ -2387,6 +2392,15 @@ fn copy_nested_side_tables(
     if let Some(seq_spec) = def.clip_image_sequences.get(child_id) {
         flat.clip_image_sequences
             .insert(flat_clip_id.to_string(), seq_spec.clone());
+    }
+    if let Some(pin) = host_pin {
+        let entry = flat
+            .clip_motion_tracking
+            .entry(flat_clip_id.to_string())
+            .or_default();
+        if entry.pin.is_none() {
+            entry.pin = Some(pin.clone());
+        }
     }
     if let Some(settings) = def.clip_scene_settings.get(child_id) {
         let merged = host_scene_override

@@ -2002,6 +2002,51 @@ pub struct MotionTrackAttachmentSpecDto {
     pub lock_y: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum MotionTrackOverrideModeDto {
+    #[default]
+    RelativeOffset,
+    AbsoluteOffset,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct MotionTrackOverrideKeyframeSpecDto {
+    pub time_ms: f64,
+    pub offset_x: f64,
+    pub offset_y: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct MotionTrackManualOverrideSpecDto {
+    pub id: String,
+    pub start_ms: f64,
+    pub end_ms: f64,
+    pub offset_x: f64,
+    pub offset_y: f64,
+    #[serde(default)]
+    #[specta(optional)]
+    pub mode: MotionTrackOverrideModeDto,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[specta(optional)]
+    pub keyframes: Vec<MotionTrackOverrideKeyframeSpecDto>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub feather_ms: f64,
+    #[serde(default = "default_override_enabled")]
+    #[specta(optional)]
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[specta(optional)]
+    pub label: String,
+}
+
+fn default_override_enabled() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ClipMotionTrackSpecDto {
@@ -2014,6 +2059,9 @@ pub struct ClipMotionTrackSpecDto {
     pub attachment: MotionTrackAttachmentSpecDto,
     #[serde(default)]
     pub bypassed: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[specta(optional)]
+    pub manual_overrides: Vec<MotionTrackManualOverrideSpecDto>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]

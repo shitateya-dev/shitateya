@@ -320,6 +320,7 @@ impl MotionAnalyzerPort for FfmpegMotionAnalyzer {
             points,
             attachment: options.attachment.clone().unwrap_or_default(),
             bypassed: false,
+            manual_overrides: Vec::new(),
         };
         spec.validate()?;
         Ok(spec)

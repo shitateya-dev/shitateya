@@ -17,7 +17,8 @@ use shitateya_core::features::timeline::domain::{
     HslQualifierSpec, HumRemovalMode, ImageSequenceClipSpec, KaraokeMode, KaraokeSubtitleSpec,
     KeyerMode, KeyframePatch, KeyframeProperty, KeyframeSpec, LoudnessPreset, LumaKeyMode,
     Model3dClipSpec, Model3dEnvironmentPreset, MotionTrackAnalysisOptions,
-    MotionTrackAttachmentSpec, MotionTrackPinSpec, NestedClipPatch, PlaceCompoundReferenceSpec,
+    MotionTrackAttachmentSpec, MotionTrackManualOverrideSpec, MotionTrackOverrideKeyframeSpec,
+    MotionTrackOverrideMode, MotionTrackPinSpec, NestedClipPatch, PlaceCompoundReferenceSpec,
     PngSequenceExportSpec, PowerWindowGrade, PowerWindowShape, PowerWindowSpec, PreviewCachePlan,
     PreviewCacheSegmentState, PreviewCacheSegmentStatus, SerialCustomGradeDelta, SpeedRampSegment,
     SpeedRampSpec, StabilizationAnalysisOptions, StabilizationMode, StabilizationSmoothingKernel,
@@ -57,8 +58,9 @@ use crate::contracts::{
     InspectPreviewCacheInput, KaraokeModeDto, KaraokeSubtitleSpecDto, KeyerModeDto,
     KeyframePropertyDto, KeyframeSpecDto, LumaKeyModeDto, Model3dCameraKeyframeDto,
     Model3dClipSpecDto, Model3dEnvironmentPresetDto, Model3dTransformKeyframeDto,
-    MotionTrackAttachmentSpecDto, MotionTrackPinSpecDto, MoveTimelineClipInput,
-    PlaceCompoundClipReferenceInput, PlaceCompoundClipReferenceResultDto,
+    MotionTrackAttachmentSpecDto, MotionTrackManualOverrideSpecDto,
+    MotionTrackOverrideKeyframeSpecDto, MotionTrackOverrideModeDto, MotionTrackPinSpecDto,
+    MoveTimelineClipInput, PlaceCompoundClipReferenceInput, PlaceCompoundClipReferenceResultDto,
     PngSequenceExportOutcomeDto, PowerWindowGradeDto, PowerWindowShapeDto, PowerWindowSpecDto,
     PreparePreviewCacheInput, PreviewCachePlanDto, PreviewCacheSegmentStateDto,
     PreviewCacheSegmentStatusDto, RemoveAdjustmentClipInput, RemoveAudioSplitEditInput,
@@ -2541,6 +2543,37 @@ fn from_clip_motion_tracking_dto(dto: ClipMotionTrackingSpecDto) -> ClipMotionTr
                 .collect(),
             attachment: from_motion_track_attachment_dto(t.attachment),
             bypassed: t.bypassed,
+            manual_overrides: t
+                .manual_overrides
+                .into_iter()
+                .map(|ov| MotionTrackManualOverrideSpec {
+                    id: ov.id,
+                    start_ms: ov.start_ms,
+                    end_ms: ov.end_ms,
+                    offset_x: ov.offset_x,
+                    offset_y: ov.offset_y,
+                    mode: match ov.mode {
+                        MotionTrackOverrideModeDto::RelativeOffset => {
+                            MotionTrackOverrideMode::RelativeOffset
+                        }
+                        MotionTrackOverrideModeDto::AbsoluteOffset => {
+                            MotionTrackOverrideMode::AbsoluteOffset
+                        }
+                    },
+                    keyframes: ov
+                        .keyframes
+                        .into_iter()
+                        .map(|kf| MotionTrackOverrideKeyframeSpec {
+                            time_ms: kf.time_ms,
+                            offset_x: kf.offset_x,
+                            offset_y: kf.offset_y,
+                        })
+                        .collect(),
+                    feather_ms: ov.feather_ms,
+                    enabled: ov.enabled,
+                    label: ov.label,
+                })
+                .collect(),
         }),
         pin: dto.pin.map(|p| MotionTrackPinSpec {
             source_clip_id: p.source_clip_id,
@@ -2610,6 +2643,37 @@ fn to_clip_motion_tracking_dto(spec: &ClipMotionTrackingSpec) -> ClipMotionTrack
                 .collect(),
             attachment: to_motion_track_attachment_dto(&t.attachment),
             bypassed: t.bypassed,
+            manual_overrides: t
+                .manual_overrides
+                .iter()
+                .map(|ov| MotionTrackManualOverrideSpecDto {
+                    id: ov.id.clone(),
+                    start_ms: ov.start_ms,
+                    end_ms: ov.end_ms,
+                    offset_x: ov.offset_x,
+                    offset_y: ov.offset_y,
+                    mode: match ov.mode {
+                        MotionTrackOverrideMode::RelativeOffset => {
+                            MotionTrackOverrideModeDto::RelativeOffset
+                        }
+                        MotionTrackOverrideMode::AbsoluteOffset => {
+                            MotionTrackOverrideModeDto::AbsoluteOffset
+                        }
+                    },
+                    keyframes: ov
+                        .keyframes
+                        .iter()
+                        .map(|kf| MotionTrackOverrideKeyframeSpecDto {
+                            time_ms: kf.time_ms,
+                            offset_x: kf.offset_x,
+                            offset_y: kf.offset_y,
+                        })
+                        .collect(),
+                    feather_ms: ov.feather_ms,
+                    enabled: ov.enabled,
+                    label: ov.label.clone(),
+                })
+                .collect(),
         }),
         pin: spec.pin.as_ref().map(|p| MotionTrackPinSpecDto {
             source_clip_id: p.source_clip_id.clone(),

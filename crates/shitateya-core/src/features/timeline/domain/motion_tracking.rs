@@ -314,6 +314,177 @@ impl MotionTrackAttachmentSpec {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MotionTrackOverrideMode {
+    /// Adds `(offset_x, offset_y)` on top of the automatic tracking point inside `[start_ms, end_ms]`.
+    #[default]
+    RelativeOffset,
+    /// Replaces the tracked displacement `(dx, dy)` inside `[start_ms, end_ms]` with `(offset_x, offset_y)`.
+    AbsoluteOffset,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MotionTrackOverrideKeyframeSpec {
+    pub time_ms: f64,
+    pub offset_x: f64,
+    pub offset_y: f64,
+}
+
+impl MotionTrackOverrideKeyframeSpec {
+    pub fn validate(&self, start_ms: f64, end_ms: f64) -> Result<(), TimelineError> {
+        if !self.time_ms.is_finite() || !self.offset_x.is_finite() || !self.offset_y.is_finite() {
+            return Err(TimelineError::InvalidSpec(
+                "MotionTrackOverrideKeyframeSpec numeric fields must be finite".to_string(),
+            ));
+        }
+        if self.time_ms < start_ms - 1e-6 || self.time_ms > end_ms + 1e-6 {
+            return Err(TimelineError::InvalidSpec(format!(
+                "MotionTrackOverrideKeyframeSpec time_ms ({}) must lie within [{start_ms}, {end_ms}]",
+                self.time_ms
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// Independent non-destructive manual override span layered on top of immutable automatic
+/// tracking samples (`ClipMotionTrackSpec::points`). Strictly zero outside `[start_ms, end_ms]`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MotionTrackManualOverrideSpec {
+    pub id: String,
+    pub start_ms: f64,
+    pub end_ms: f64,
+    pub offset_x: f64,
+    pub offset_y: f64,
+    pub mode: MotionTrackOverrideMode,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keyframes: Vec<MotionTrackOverrideKeyframeSpec>,
+    #[serde(default)]
+    pub feather_ms: f64,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub label: String,
+}
+
+impl Default for MotionTrackManualOverrideSpec {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            start_ms: 0.0,
+            end_ms: 0.0,
+            offset_x: 0.0,
+            offset_y: 0.0,
+            mode: MotionTrackOverrideMode::RelativeOffset,
+            keyframes: Vec::new(),
+            feather_ms: 0.0,
+            enabled: true,
+            label: String::new(),
+        }
+    }
+}
+
+impl MotionTrackManualOverrideSpec {
+    pub fn validate(&self) -> Result<(), TimelineError> {
+        if self.id.trim().is_empty() {
+            return Err(TimelineError::InvalidSpec(
+                "MotionTrackManualOverrideSpec id must not be empty".to_string(),
+            ));
+        }
+        if !self.start_ms.is_finite()
+            || !self.end_ms.is_finite()
+            || !self.offset_x.is_finite()
+            || !self.offset_y.is_finite()
+            || !self.feather_ms.is_finite()
+        {
+            return Err(TimelineError::InvalidSpec(
+                "MotionTrackManualOverrideSpec numeric fields must be finite".to_string(),
+            ));
+        }
+        if self.start_ms < 0.0 || self.end_ms < self.start_ms {
+            return Err(TimelineError::InvalidSpec(format!(
+                "MotionTrackManualOverrideSpec requires 0 <= start_ms <= end_ms (got [{}, {}])",
+                self.start_ms, self.end_ms
+            )));
+        }
+        if self.feather_ms < 0.0 {
+            return Err(TimelineError::InvalidSpec(
+                "MotionTrackManualOverrideSpec feather_ms must be non-negative".to_string(),
+            ));
+        }
+        for kf in &self.keyframes {
+            kf.validate(self.start_ms, self.end_ms)?;
+        }
+        Ok(())
+    }
+
+    /// Evaluates `(offset_x, offset_y, weight)` at `local_time_ms`.
+    /// Returns `None` whenever disabled or strictly outside `[start_ms, end_ms]`.
+    pub fn evaluate_at(&self, local_time_ms: f64) -> Option<(f64, f64, f64)> {
+        if !self.enabled || local_time_ms < self.start_ms || local_time_ms > self.end_ms {
+            return None;
+        }
+        let weight = if self.feather_ms <= 1e-6 {
+            1.0
+        } else {
+            let half_span = (self.end_ms - self.start_ms).max(0.0) * 0.5;
+            let eff_feather = self.feather_ms.min(half_span);
+            if eff_feather <= 1e-6 {
+                1.0
+            } else {
+                let w_in = ((local_time_ms - self.start_ms) / eff_feather).clamp(0.0, 1.0);
+                let w_out = ((self.end_ms - local_time_ms) / eff_feather).clamp(0.0, 1.0);
+                w_in.min(w_out)
+            }
+        };
+        let (ox, oy) = if self.keyframes.is_empty() {
+            (self.offset_x, self.offset_y)
+        } else {
+            interpolate_override_keyframes(&self.keyframes, local_time_ms)
+        };
+        Some((ox, oy, weight))
+    }
+}
+
+fn interpolate_override_keyframes(
+    keyframes: &[MotionTrackOverrideKeyframeSpec],
+    local_time_ms: f64,
+) -> (f64, f64) {
+    let mut prev: Option<&MotionTrackOverrideKeyframeSpec> = None;
+    let mut next: Option<&MotionTrackOverrideKeyframeSpec> = None;
+    let mut min_kf: Option<&MotionTrackOverrideKeyframeSpec> = None;
+    for kf in keyframes {
+        if min_kf.is_none_or(|m| kf.time_ms < m.time_ms) {
+            min_kf = Some(kf);
+        }
+        if kf.time_ms <= local_time_ms && prev.is_none_or(|p| kf.time_ms >= p.time_ms) {
+            prev = Some(kf);
+        }
+        if kf.time_ms >= local_time_ms && next.is_none_or(|n| kf.time_ms <= n.time_ms) {
+            next = Some(kf);
+        }
+    }
+    match (prev, next) {
+        (Some(a), Some(b)) => {
+            let span = b.time_ms - a.time_ms;
+            if span <= 1e-9 {
+                (a.offset_x, a.offset_y)
+            } else {
+                let u = ((local_time_ms - a.time_ms) / span).clamp(0.0, 1.0);
+                (
+                    a.offset_x + (b.offset_x - a.offset_x) * u,
+                    a.offset_y + (b.offset_y - a.offset_y) * u,
+                )
+            }
+        }
+        (None, Some(first)) => (first.offset_x, first.offset_y),
+        (Some(last), None) => (last.offset_x, last.offset_y),
+        (None, None) => min_kf.map_or((0.0, 0.0), |m| (m.offset_x, m.offset_y)),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ClipMotionTrackSpec {
@@ -324,6 +495,10 @@ pub struct ClipMotionTrackSpec {
     pub points: Vec<TrackPointSpec>,
     pub attachment: MotionTrackAttachmentSpec,
     pub bypassed: bool,
+    /// Non-destructive manual override intervals evaluated on top of `points`.
+    /// Omitted when empty for 100% backward compatibility with legacy `.sht` files.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub manual_overrides: Vec<MotionTrackManualOverrideSpec>,
 }
 
 impl Default for ClipMotionTrackSpec {
@@ -336,6 +511,7 @@ impl Default for ClipMotionTrackSpec {
             points: Vec::new(),
             attachment: MotionTrackAttachmentSpec::default(),
             bypassed: false,
+            manual_overrides: Vec::new(),
         }
     }
 }
@@ -349,6 +525,46 @@ impl ClipMotionTrackSpec {
         self.is_active() && self.attachment.target_kind == TrackingFollowTargetKind::MosaicBlur
     }
 
+    pub fn has_active_manual_overrides(&self) -> bool {
+        self.manual_overrides.iter().any(|ov| ov.enabled)
+    }
+
+    /// Inserts or replaces a manual override without modifying automatic tracking `points`.
+    pub fn upsert_manual_override(
+        &mut self,
+        override_spec: MotionTrackManualOverrideSpec,
+    ) -> Result<(), TimelineError> {
+        override_spec.validate()?;
+        if let Some(existing) = self
+            .manual_overrides
+            .iter_mut()
+            .find(|ov| ov.id == override_spec.id)
+        {
+            *existing = override_spec;
+        } else {
+            self.manual_overrides.push(override_spec);
+        }
+        self.manual_overrides.sort_by(|a, b| {
+            a.start_ms
+                .total_cmp(&b.start_ms)
+                .then_with(|| a.end_ms.total_cmp(&b.end_ms))
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        Ok(())
+    }
+
+    /// Removes a single manual override by ID without modifying automatic tracking `points`.
+    pub fn remove_manual_override(&mut self, override_id: &str) -> bool {
+        let before = self.manual_overrides.len();
+        self.manual_overrides.retain(|ov| ov.id != override_id);
+        self.manual_overrides.len() != before
+    }
+
+    /// Clears all manual overrides so evaluation immediately reverts to original `points`.
+    pub fn clear_manual_overrides(&mut self) {
+        self.manual_overrides.clear();
+    }
+
     pub fn validate(&self) -> Result<(), TimelineError> {
         self.region.validate()?;
         if self.ref_width < 16 || self.ref_height < 16 {
@@ -359,6 +575,9 @@ impl ClipMotionTrackSpec {
         self.attachment.validate()?;
         for pt in &self.points {
             pt.validate()?;
+        }
+        for ov in &self.manual_overrides {
+            ov.validate()?;
         }
         Ok(())
     }
@@ -978,6 +1197,44 @@ fn interpolate_track_point(
     })
 }
 
+/// Single authoritative evaluation function combining immutable automatic tracking samples
+/// (`track.points`) with the independent non-destructive `track.manual_overrides` layer.
+///
+/// Outside every active override's `[start_ms, end_ms]` interval, returns the exact raw
+/// automatic tracking point untouched. Shared identically by Preview PNG (`frame_renderer`),
+/// real FFmpeg MP4 export (`smooth_zoom_renderer`), and tracked mosaic/blur rendering.
+pub fn evaluate_tracked_position_with_overrides(
+    track: &ClipMotionTrackSpec,
+    local_time_ms: f64,
+) -> Option<TrackPointSpec> {
+    let mut pt = interpolate_track_point(&track.points, local_time_ms)?;
+    if track.manual_overrides.is_empty() {
+        return Some(pt);
+    }
+    for ov in &track.manual_overrides {
+        let Some((ov_x, ov_y, weight)) = ov.evaluate_at(local_time_ms) else {
+            continue;
+        };
+        if weight <= 0.0 {
+            continue;
+        }
+        let (delta_x, delta_y) = match ov.mode {
+            MotionTrackOverrideMode::RelativeOffset => (ov_x * weight, ov_y * weight),
+            MotionTrackOverrideMode::AbsoluteOffset => {
+                ((ov_x - pt.dx) * weight, (ov_y - pt.dy) * weight)
+            }
+        };
+        pt.dx += delta_x;
+        pt.dy += delta_y;
+        pt.x += delta_x;
+        pt.y += delta_y;
+        pt.center_x += delta_x;
+        pt.center_y += delta_y;
+        pt.lost = false;
+    }
+    Some(pt)
+}
+
 /// Evaluates normalized `(dx_norm, dy_norm)` pan delta for a clip pinned to `source_track`.
 pub fn evaluate_track_pin_offset(
     source_track: &ClipMotionTrackSpec,
@@ -989,7 +1246,7 @@ pub fn evaluate_track_pin_offset(
         return (0.0, 0.0);
     }
     let source_local_ms = (timeline_time_ms - f64::from(source_clip_start_ms)).max(0.0);
-    let Some(pt) = interpolate_track_point(&source_track.points, source_local_ms) else {
+    let Some(pt) = evaluate_tracked_position_with_overrides(source_track, source_local_ms) else {
         return (0.0, 0.0);
     };
     let ref_w = f64::from(source_track.ref_width.max(16));
@@ -1020,7 +1277,7 @@ pub fn apply_tracked_mosaic_blur_rgba(
     if rgba.len() < expected_len {
         return;
     }
-    let Some(pt) = interpolate_track_point(&track.points, local_time_ms) else {
+    let Some(pt) = evaluate_tracked_position_with_overrides(track, local_time_ms) else {
         return;
     };
     let first = &track.points[0];
