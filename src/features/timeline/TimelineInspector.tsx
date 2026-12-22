@@ -58,7 +58,9 @@ import {
   computeClipPlayheadOffsetMs,
   computeTimelinePlayheadForSourceOffset,
   isSpeedRampConfigActive,
+  useClipSpeedRampHistoryStatus,
   useClipSpeedRampState,
+  useSpeedRampClipboard,
 } from "./clipSpeedRampStore";
 import { applyColorGradeClipboard, type ColorGradeClipboard } from "./colorWheelsModel";
 import {
@@ -224,6 +226,9 @@ export function TimelineInspector({
     });
   };
   const activeSpeedRamp = useClipSpeedRampState(selectedClip);
+  const speedRampHistory = useClipSpeedRampHistoryStatus(selectedClip?.id ?? null);
+  const speedRampClipboard = useSpeedRampClipboard();
+  const [speedRampOpsStatus, setSpeedRampOpsStatus] = useState<string | null>(null);
   const clipPlayheadOffsetMs = useMemo(() => {
     if (!selectedClip || !activeSpeedRamp) return 0;
     return computeClipPlayheadOffsetMs(selectedClip, studio.playheadMs, activeSpeedRamp);
@@ -1808,6 +1813,35 @@ export function TimelineInspector({
                       sourceDurationMs={activeSpeedRamp.baseSourceDurationMs}
                       playheadOffsetMs={clipPlayheadOffsetMs}
                       config={activeSpeedRamp.config}
+                      canUndo={speedRampHistory.canUndo}
+                      canRedo={speedRampHistory.canRedo}
+                      hasClipboard={speedRampClipboard !== null}
+                      isSameClipboardSource={speedRampClipboard?.sourceClipId === selectedClip.id}
+                      opsStatusMessage={speedRampOpsStatus}
+                      onUndo={() => {
+                        if (clipSpeedRampActions.undo(selectedClip.id)) {
+                          setSpeedRampOpsStatus("速度カーブを元に戻しました。");
+                        }
+                      }}
+                      onRedo={() => {
+                        if (clipSpeedRampActions.redo(selectedClip.id)) {
+                          setSpeedRampOpsStatus("速度カーブをやり直しました。");
+                        }
+                      }}
+                      onCopyConfig={() => {
+                        clipSpeedRampActions.copyClipConfig(
+                          selectedClip.id,
+                          activeSpeedRamp.baseSourceDurationMs,
+                        );
+                        setSpeedRampOpsStatus("このクリップの速度カーブをコピーしました。");
+                      }}
+                      onPasteConfig={() => {
+                        const res = clipSpeedRampActions.pasteClipConfig(
+                          selectedClip.id,
+                          activeSpeedRamp.baseSourceDurationMs,
+                        );
+                        setSpeedRampOpsStatus(res.message);
+                      }}
                       onChange={(nextConfig) => {
                         clipSpeedRampActions.setClipConfig(
                           selectedClip.id,
