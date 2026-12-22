@@ -53,6 +53,11 @@ use crate::commands::presets::{
 use crate::commands::scene3d::{
     export_scene3d_animation_video, inspect_scene3d_mesh_file, render_scene3d_frame_png,
 };
+use crate::commands::scene_presets::{
+    apply_scene_composition_preset, apply_subtitle_default_preset,
+    capture_timeline_range_as_scene_preset, delete_scene_composition_preset,
+    list_scene_composition_presets, save_scene_composition_preset,
+};
 use crate::commands::timeline::{
     add_clip_effect, add_timeline_clip, add_timeline_marker, add_timeline_track,
     append_media_clips, detect_audio_beats_to_markers, export_subtitles_srt, export_video,
@@ -372,6 +377,12 @@ pub fn build_specta_builder() -> Builder<tauri::Wry> {
             update_asset_library_entry,
             delete_asset_library_entry,
             import_library_asset_to_project,
+            list_scene_composition_presets,
+            save_scene_composition_preset,
+            delete_scene_composition_preset,
+            capture_timeline_range_as_scene_preset,
+            apply_scene_composition_preset,
+            apply_subtitle_default_preset,
         ])
 }
 

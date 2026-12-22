@@ -45,9 +45,16 @@ impl ShitateyaMcpExecutor<'_> {
             )?;
         }
         let source_map = nested_cue.unwrap_or(args);
+        let project_id = self.ensure_loaded(project_path)?;
+        let base_style = self
+            .app
+            .get_timeline(&project_id)
+            .ok()
+            .and_then(|seq| seq.default_subtitle_style_for_track(track_id))
+            .unwrap_or_default();
         let style = match opt_object(source_map, "style")? {
-            Some(style_obj) => merge_subtitle_style(&SubtitleStyle::default(), style_obj)?,
-            None => SubtitleStyle::default(),
+            Some(style_obj) => merge_subtitle_style(&base_style, style_obj)?,
+            None => base_style,
         };
         let cue = SubtitleCue {
             id: required_str(source_map, "id")?.to_string(),
@@ -56,7 +63,6 @@ impl ShitateyaMcpExecutor<'_> {
             text: required_str(source_map, "text")?.to_string(),
             style,
         };
-        let project_id = self.ensure_loaded(project_path)?;
         let font_resolution = self.app.resolve_subtitle_font_with_weight(
             &cue.style.font_family,
             Some(cue.style.font_weight),

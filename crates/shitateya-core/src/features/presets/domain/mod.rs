@@ -1,12 +1,18 @@
 pub mod bezier;
 pub mod catalog;
 pub mod clip_plan;
+pub mod scene_composition;
 
 pub use bezier::CubicBezierCurve;
 pub use catalog::{builtin_presets, find_builtin_preset, is_builtin_preset_id};
 pub use clip_plan::{
     ClipPresetPlan, DecomposedClipCrop, DecomposedClipKeyframe, DecomposedClipTransition,
     PresetEasingHint, PresetTransitionStyleKey, SkippedPresetPart,
+};
+pub use scene_composition::{
+    builtin_scene_composition_presets, find_builtin_scene_preset, is_builtin_scene_preset_id,
+    FilmStripEdge, SceneCompositionPreset, SceneOverlaySpec, SceneSlotSpec,
+    SplitDividerOrientation,
 };
 
 use std::collections::BTreeMap;
@@ -899,7 +905,7 @@ pub fn validate_preset_id(id: &str) -> Result<(), PresetError> {
     Ok(())
 }
 
-fn validate_duration_ms(duration_ms: u32) -> Result<(), PresetError> {
+pub(crate) fn validate_duration_ms(duration_ms: u32) -> Result<(), PresetError> {
     if duration_ms == 0 || duration_ms > MAX_PRESET_DURATION_MS {
         return Err(PresetError::InvalidSpec(format!(
             "Preset duration_ms ({duration_ms}) must be between 1 and {MAX_PRESET_DURATION_MS}"
@@ -908,7 +914,7 @@ fn validate_duration_ms(duration_ms: u32) -> Result<(), PresetError> {
     Ok(())
 }
 
-fn validate_color_hex(value: &str, field: &str) -> Result<(), PresetError> {
+pub(crate) fn validate_color_hex(value: &str, field: &str) -> Result<(), PresetError> {
     let bytes = value.as_bytes();
     let valid_len = bytes.len() == 7 || bytes.len() == 9;
     let valid_hex =

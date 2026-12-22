@@ -11,10 +11,11 @@ use crate::features::timeline::domain::{
     ClipAudioDspSpec, ClipColorAdjustment, ClipFitMode, ClipPlacementMode, ClipPresetPatch,
     ClipTransform, DecodedClipAudio, DetectedBeats, DuckingRule, EffectSpec, FrameRateMode,
     KeyframePatch, KeyframeSpec, Model3dClipMotionPatch, Model3dClipSpec, RenderedAudioChunk,
-    RenderedTimelineFrame, SpeedRampSpec, StyledTransitionSpec, SubtitleCue, TimelineBlendMode,
-    TimelineClip, TimelineError, TimelineMarker, TimelineMarkerKind, TimelineRenderPlan,
-    TimelineSequence, TimelineTrack, TrackKind, TransitionSpec, VideoEncodingSettings,
-    VideoExportOutcome, VideoExportProgress, VideoExportSpec, MAX_PREVIEW_CHUNK_FRAMES,
+    RenderedTimelineFrame, SpeedRampSpec, StyledTransitionSpec, SubtitleCue, SubtitleStyle,
+    TimelineBlendMode, TimelineClip, TimelineError, TimelineMarker, TimelineMarkerKind,
+    TimelineRenderPlan, TimelineSequence, TimelineTrack, TrackKind, TransitionSpec,
+    VideoEncodingSettings, VideoExportOutcome, VideoExportProgress, VideoExportSpec,
+    MAX_PREVIEW_CHUNK_FRAMES,
 };
 
 #[derive(Debug, Clone)]
@@ -176,6 +177,7 @@ impl<'a> TimelineFlows<'a> {
                 clips: Vec::new(),
                 subtitle_cues: Vec::new(),
                 default_fit_mode: None,
+                default_subtitle_style: None,
             });
             Ok(())
         })
@@ -756,6 +758,12 @@ impl<'a> TimelineFlows<'a> {
                     "Track {track_id} is not a subtitle track"
                 )));
             }
+            let mut cues = cues;
+            if let Some(ref default_style) = track.default_subtitle_style {
+                for cue in &mut cues {
+                    cue.style = default_style.clone();
+                }
+            }
             if replace_existing {
                 track.subtitle_cues = cues;
             } else {
@@ -771,6 +779,21 @@ impl<'a> TimelineFlows<'a> {
             }
             Ok(())
         })
+    }
+
+    pub fn set_subtitle_track_default_style(
+        &self,
+        project_id: &str,
+        track_id: Option<&str>,
+        style: SubtitleStyle,
+        apply_to_existing_cues: bool,
+    ) -> Result<(TimelineSequence, String, usize), TimelineError> {
+        let mut sequence = self.repository.load(project_id)?;
+        let (resolved_track_id, updated_cues) =
+            sequence.set_subtitle_track_default_style(track_id, style, apply_to_existing_cues)?;
+        sequence.touch();
+        self.repository.save(sequence.clone())?;
+        Ok((sequence, resolved_track_id, updated_cues))
     }
 
     pub fn export_subtitles_srt(

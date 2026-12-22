@@ -545,6 +545,9 @@ pub struct TimelineTrackDto {
     pub pan: Option<f64>,
     pub clips: Vec<TimelineClipDto>,
     pub subtitle_cues: Vec<SubtitleCueDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub default_subtitle_style: Option<SubtitleStyleDto>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]

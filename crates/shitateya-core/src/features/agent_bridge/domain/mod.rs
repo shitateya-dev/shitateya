@@ -1819,6 +1819,85 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
                 }
             }),
         ),
+        tool(
+            "list_scene_composition_presets",
+            "List built-in and saved custom general N-slot Scene Composition Presets (multi-track slot layouts, staggered CubicBezier animations, procedural 35mm film strip frames, cinema letterbox bars, split dividers, scene color grades, and subtitle defaults), with optional keyword, tag, or built-in/custom filters.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "text": { "type": "string", "description": "Case-insensitive keyword filter matching preset ID, name, description, or tags" },
+                    "tag": { "type": "string", "description": "Tag substring filter" },
+                    "builtin_only": { "type": "boolean", "default": false },
+                    "custom_only": { "type": "boolean", "default": false }
+                }
+            }),
+        ),
+        tool(
+            "save_scene_composition_preset",
+            "Create or update ANY arbitrary N-slot Scene Composition Preset as reusable JSON (supporting arbitrary slot count N >= 1, mixed image/video/3D accepted_kinds, arbitrary z_order, timing offsets, crops, blend modes, transforms, CubicBezier keyframes, clip effects/transitions, procedural overlays such as film_strip_frame/cinema_letterbox/split_divider, scene_color_grade, and subtitle_default).",
+            json!({
+                "type": "object",
+                "required": ["id", "name", "default_duration_ms", "slots"],
+                "properties": {
+                    "id": { "type": "string", "description": "Unique ASCII preset ID (letters, digits, '_', '-', '.')" },
+                    "name": { "type": "string", "description": "Human-readable preset display name" },
+                    "description": { "type": "string", "default": "" },
+                    "tags": { "type": "array", "items": { "type": "string" } },
+                    "default_duration_ms": { "type": "integer", "minimum": 1 },
+                    "slots": { "type": "array", "description": "Array of N >= 1 SceneSlotSpec objects defining spatial placement, z_order, timing, crops, blend_mode, CubicBezier keyframes, color_grade, effects, and transitions" },
+                    "overlays": { "type": "array", "description": "Optional array of procedural SceneOverlaySpec objects (cinema_letterbox, film_strip_frame, split_divider)" },
+                    "scene_color_grade": { "type": "object", "description": "Optional scene-wide PresetColorTemplate applied as an AdjustmentClip" },
+                    "subtitle_default": { "type": "object", "description": "Optional PresetSubtitleTemplate applied as the subtitle track default style" }
+                }
+            }),
+        ),
+        tool(
+            "capture_timeline_range_as_scene_preset",
+            "Reverse-capture ANY existing timeline range [start_ms, end_ms] across all visible video tracks—preserving relative timing, z_order track stacking, transforms, crops, blend modes, CubicBezier keyframes, color grades, effects, transitions, overlapping AdjustmentClip color grade, and subtitle track default style—into a reusable custom SceneCompositionPreset.",
+            json!({
+                "type": "object",
+                "required": ["project_path", "start_ms", "end_ms", "id", "name"],
+                "properties": {
+                    "project_path": { "type": "string", "description": "Source .sht project path" },
+                    "start_ms": { "type": "integer", "minimum": 0, "description": "Start timestamp (ms) of the timeline range to capture" },
+                    "end_ms": { "type": "integer", "minimum": 1, "description": "End timestamp (ms) of the timeline range to capture (must be > start_ms)" },
+                    "id": { "type": "string", "description": "Unique preset ID to save the captured scene under" },
+                    "name": { "type": "string", "description": "Display name for the captured scene preset" },
+                    "description": { "type": "string", "default": "" },
+                    "tags": { "type": "array", "items": { "type": "string" } }
+                }
+            }),
+        ),
+        tool(
+            "apply_scene_composition_preset",
+            "Instantiate ANY built-in or custom N-slot SceneCompositionPreset onto a project timeline at insert_at_ms with swapped media_asset_ids, auto-allocating video tracks by z_order, generating portable procedural overlay PNGs (35mm film strip, cinema letterbox, split dividers), adding scene-wide AdjustmentClip grading, and applying subtitle track default styles in one atomic Undo step.",
+            json!({
+                "type": "object",
+                "required": ["project_path", "preset_id", "media_asset_ids"],
+                "properties": {
+                    "project_path": { "type": "string", "description": "Target .sht project path" },
+                    "preset_id": { "type": "string", "description": "Built-in or custom scene preset ID or exact display name" },
+                    "media_asset_ids": { "type": "array", "items": { "type": "string" }, "description": "MediaPool asset IDs (or local file paths) bound in order to the preset's slots" },
+                    "insert_at_ms": { "type": "integer", "minimum": 0, "default": 0, "description": "Timeline insertion timestamp in milliseconds" },
+                    "duration_ms": { "type": "integer", "minimum": 1, "description": "Optional scene duration override in milliseconds (defaults to preset.default_duration_ms)" },
+                    "apply_subtitle_default": { "type": "boolean", "default": true, "description": "When true, applies preset.subtitle_default (if present) to the project's subtitle track" }
+                }
+            }),
+        ),
+        tool(
+            "apply_subtitle_default_preset",
+            "Set a subtitle track's default style (font, size, weight, colors, outline, box, position, animation) from ANY built-in or custom subtitle preset (or scene composition preset carrying subtitle_default), and optionally batch-update all existing cues on that track.",
+            json!({
+                "type": "object",
+                "required": ["project_path", "preset_id"],
+                "properties": {
+                    "project_path": { "type": "string", "description": "Target .sht project path" },
+                    "preset_id": { "type": "string", "description": "Subtitle preset ID/name or SceneCompositionPreset ID/name containing subtitle_default" },
+                    "track_id": { "type": "string", "description": "Target subtitle track ID (defaults to the first subtitle track, e.g. 'sub_1')" },
+                    "apply_to_existing_cues": { "type": "boolean", "default": false, "description": "When true, batch-updates every existing cue on the target subtitle track with the preset style" }
+                }
+            }),
+        ),
     ]
 }
 
@@ -1856,6 +1935,7 @@ pub fn extra_accepted_tool_keys(tool_name: &str) -> &'static [&'static str] {
         "apply_preset_to_clip" => &["preset_name"],
         "detect_audio_beats_to_markers" => &["audio_path"],
         "save_custom_macro" => &["macro_input"],
+        "save_scene_composition_preset" => &["preset"],
         _ => &[],
     }
 }

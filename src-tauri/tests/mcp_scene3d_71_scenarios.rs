@@ -272,10 +272,10 @@ fn scenario_mcp_3d_layer_and_update_3d_clip_motion_one_more_turn_front_stop() {
     let app = ShitateyaApp::with_in_memory_presets();
     let mcp = McpClient::new(&app);
 
-    // 1. tools/list exposes all 93 tools including the 3D and asset library tools
+    // 1. tools/list exposes all 98 tools including the 3D, asset library, and scene preset tools
     let listed = mcp.raw("tools/list", json!({}));
     let tools = listed["result"]["tools"].as_array().expect("tools array");
-    assert_eq!(tools.len(), 93);
+    assert_eq!(tools.len(), 98);
     for expected in [
         "add_3d_layer",
         "add_3d_timeline_clip",
