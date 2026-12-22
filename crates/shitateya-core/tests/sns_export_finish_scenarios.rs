@@ -870,18 +870,26 @@ fn scenario_frame_rate_modes_with_mixed_sources_and_an_explicit_fps() {
         (outcome.encoding.unwrap().frame_rate, written)
     };
 
-    // 素材に合わせる: 最も高い 29.97fps を最も近い整数の 30fps に丸めて書き出す。
+    // 素材に合わせる: 最も高い 29.97fps を丸めず正確な有理数（30000/1001）で書き出す。
     // 明示の 25fps より素材に合わせることを優先し、そのことを表示する。
     let (fr, written) = run(FrameRateMode::MatchSource, 25, "match_explicit.mp4");
     assert!(
-        (written - 30.0).abs() < 0.01,
+        (written - 29.97).abs() < 0.01,
         "match_source wrote {written}fps"
     );
     assert_eq!((fr.render_fps, fr.output_fps), (30, 30));
+    assert_eq!(
+        fr.render_fps_rational.map(|r| (r.num, r.den)),
+        Some((30_000, 1_001))
+    );
+    assert_eq!(
+        fr.output_fps_rational.map(|r| (r.num, r.den)),
+        Some((30_000, 1_001))
+    );
     assert!((fr.source_fps.unwrap() - 29.97).abs() < 0.01);
     let note = fr.note.unwrap_or_default();
     assert!(
-        note.contains("25fps") && note.contains("30fps"),
+        note.contains("25 fps") && note.contains("29.97 fps"),
         "note: {note}"
     );
 
