@@ -5,6 +5,12 @@ import {
   listAllVideoTrackIds,
   mergeEffectiveAdjustmentClips,
 } from "../features/timeline/adjustmentClipPreview";
+import {
+  type ClipDepthPlaneConfig,
+  type DepthCameraConfig,
+  evaluateDepthCameraAtMs,
+  projectDepthPlaneToScreen,
+} from "../features/timeline/depthCameraMath";
 import { evaluateClipBlurRadiusAtPlayhead } from "../features/timeline/keyframeCurveMath";
 import {
   isSubtitleTrackRenderable,
@@ -485,6 +491,11 @@ function drawClipWithOptionalKeyer(
   }
 }
 
+export interface TimelineDepthCameraPreviewOverride {
+  camera: DepthCameraConfig;
+  clipPlanes: Record<string, ClipDepthPlaneConfig>;
+}
+
 export function renderTimelineFrameToCanvas(
   canvas: HTMLCanvasElement,
   timeline: TimelineSnapshotDto_Serialize,
@@ -494,6 +505,7 @@ export function renderTimelineFrameToCanvas(
   selectedClipId: string | null,
   adjustmentClipsOverride?: readonly AdjustmentClipSpec[] | null,
   resolveClipKeyer?: (clip: TimelineClipDto_Serialize) => KeyerConfig | null,
+  depthCameraOverride?: TimelineDepthCameraPreviewOverride | null,
 ): void {
   const ctx = canvas.getContext("2d", { willReadFrequently: true });
   if (!ctx) return;
@@ -516,9 +528,77 @@ export function renderTimelineFrameToCanvas(
   let drewAnyClip = false;
   let activeClipAdjustment: ClipColorAdjustmentDto | null = null;
 
+  const depthCameraActive = Boolean(
+    depthCameraOverride?.camera.enabled &&
+      visibleClips.some((entry) => depthCameraOverride.clipPlanes[entry.clip.id]?.enabled),
+  );
+
+  if (depthCameraActive && depthCameraOverride) {
+    const evaluatedCam = evaluateDepthCameraAtMs(
+      depthCameraOverride.camera,
+      playheadMs,
+      depthCameraOverride.clipPlanes,
+      w,
+      h,
+    );
+    const depthEntries = visibleClips
+      .map((entry, idx) => {
+        const plane = depthCameraOverride.clipPlanes[entry.clip.id];
+        if (!plane?.enabled) return null;
+        const projected = projectDepthPlaneToScreen(
+          entry.clip.id,
+          plane,
+          evaluatedCam,
+          w,
+          h,
+          previewScale,
+        );
+        return projected.visible ? { entry, idx, plane, projected } : null;
+      })
+      .filter((item): item is NonNullable<typeof item> => item !== null)
+      .sort((a, b) => {
+        if (Math.abs(b.projected.linearDepth - a.projected.linearDepth) > 1e-4) {
+          return b.projected.linearDepth - a.projected.linearDepth;
+        }
+        return a.idx - b.idx;
+      });
+
+    for (const { entry, plane, projected } of depthEntries) {
+      drewAnyClip = true;
+      const activeClip = entry.clip;
+      const baseOpacity = activeClip.transform.opacity ?? 1;
+      const activeKeyer = resolveClipKeyer?.(activeClip) ?? null;
+
+      drawClipWithOptionalKeyer(ctx, w, h, activeKeyer, (clipCtx) => {
+        clipCtx.save();
+        clipCtx.globalAlpha = Math.max(0, Math.min(1, baseOpacity));
+        if (projected.blurSigmaPx > 0.15 && "filter" in clipCtx) {
+          clipCtx.filter = `blur(${Math.min(24, projected.blurSigmaPx).toFixed(2)}px)`;
+        }
+        clipCtx.translate(projected.centerX, projected.centerY);
+        if (Math.abs(plane.rotationZDeg) > 1e-3) {
+          clipCtx.rotate((plane.rotationZDeg * Math.PI) / 180);
+        }
+        clipCtx.scale(projected.widthPx / Math.max(1, w), projected.heightPx / Math.max(1, h));
+        clipCtx.translate(-w * 0.5, -h * 0.5);
+        drawTimelineClipVisual(clipCtx, activeClip, w, h, timeSec, project, loadedImages);
+        clipCtx.restore();
+      });
+
+      if (activeClip.id === selectedClipId || !activeClipAdjustment) {
+        activeClipAdjustment = activeClip.adjustment;
+      }
+    }
+  }
+
+  const flatVisibleClips =
+    depthCameraActive && depthCameraOverride
+      ? visibleClips.filter((entry) => !depthCameraOverride.clipPlanes[entry.clip.id]?.enabled)
+      : visibleClips;
+
   compositeTracksWithScopedAdjustments(
     canvas,
-    visibleClips,
+    flatVisibleClips,
     (targetCtx, { clip: activeClip }) => {
       drewAnyClip = true;
 
