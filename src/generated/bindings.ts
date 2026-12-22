@@ -82,6 +82,9 @@ export const commands = {
 	setClipBlendMode: (input: SetClipBlendModeInput, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("set_clip_blend_mode", { input }, options),
 	setClipAdvancedColor: (input: SetClipAdvancedColorInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("set_clip_advanced_color", { input }, options),
 	setClipKeyer: (input: SetClipKeyerInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("set_clip_keyer", { input }, options),
+	setClipMotionTracking: (input: SetClipMotionTrackingInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("set_clip_motion_tracking", { input }, options),
+	analyzeClipStabilization: (input: AnalyzeClipStabilizationInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("analyze_clip_stabilization", { input }, options),
+	analyzeClipMotionTrack: (input: AnalyzeClipMotionTrackInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("analyze_clip_motion_track", { input }, options),
 	upsertCustomLut: (input: UpsertCustomLutInput, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("upsert_custom_lut", { input }, options),
 	deleteCustomLut: (input: DeleteCustomLutInput, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("delete_custom_lut", { input }, options),
 	setSubtitleKaraoke: (input: SetSubtitleKaraokeInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("set_subtitle_karaoke", { input }, options),
@@ -343,6 +346,52 @@ export type AgentSyncEventDto = {
 	source: string,
 	summary: string,
 	occurredAt: string,
+};
+
+export type AnalyzeClipMotionTrackInput = AnalyzeClipMotionTrackInput_Serialize | AnalyzeClipMotionTrackInput_Deserialize;
+
+export type AnalyzeClipMotionTrackInput_Deserialize = {
+	projectId: string,
+	clipId: string,
+	region: TrackingRegionSpecDto,
+	refWidth: number,
+	refHeight: number,
+	searchRadius?: number | null,
+	attachment?: MotionTrackAttachmentSpecDto_Deserialize | null,
+};
+
+export type AnalyzeClipMotionTrackInput_Serialize = {
+	projectId: string,
+	clipId: string,
+	region: TrackingRegionSpecDto,
+	refWidth: number,
+	refHeight: number,
+	searchRadius?: number | null,
+	attachment?: MotionTrackAttachmentSpecDto_Serialize,
+};
+
+export type AnalyzeClipStabilizationInput = AnalyzeClipStabilizationInput_Serialize | AnalyzeClipStabilizationInput_Deserialize;
+
+export type AnalyzeClipStabilizationInput_Deserialize = {
+	projectId: string,
+	clipId: string,
+	mode?: StabilizationModeDto | null,
+	smoothingKernel?: StabilizationSmoothingKernelDto | null,
+	strength?: number | null,
+	cameraLock?: boolean | null,
+	autoCrop?: boolean | null,
+	maxZoom?: number | null,
+};
+
+export type AnalyzeClipStabilizationInput_Serialize = {
+	projectId: string,
+	clipId: string,
+	mode?: StabilizationModeDto | null,
+	smoothingKernel?: StabilizationSmoothingKernelDto | null,
+	strength?: number | null,
+	cameraLock?: boolean | null,
+	autoCrop?: boolean | null,
+	maxZoom?: number | null,
 };
 
 export type AppError = { code: "not_found"; message: string } | { code: "invalid_input"; message: string } | { code: "history_unavailable"; message: string } | { code: "render_error"; message: string } | { code: "export_error"; message: string } | { code: "io_error"; message: string };
@@ -764,6 +813,24 @@ export type BrushPointDto = {
 
 export type BrushStrokeModeDto = "paint" | "mask_hide" | "mask_reveal";
 
+export type CameraMotionSampleSpecDto = CameraMotionSampleSpecDto_Serialize | CameraMotionSampleSpecDto_Deserialize;
+
+export type CameraMotionSampleSpecDto_Deserialize = {
+	frameIndex: number,
+	timeMs: number | null,
+	x: number | null,
+	y: number | null,
+	rotationDeg?: number | null,
+};
+
+export type CameraMotionSampleSpecDto_Serialize = {
+	frameIndex: number,
+	timeMs: number | null,
+	x: number | null,
+	y: number | null,
+	rotationDeg: number | null,
+};
+
 export type CancelPreviewCacheInput = {
 	projectId: string,
 };
@@ -919,7 +986,77 @@ export type ClipLutSpecDto_Serialize = {
 	bypassed: boolean,
 };
 
+export type ClipMotionTrackSpecDto = ClipMotionTrackSpecDto_Serialize | ClipMotionTrackSpecDto_Deserialize;
+
+export type ClipMotionTrackSpecDto_Deserialize = {
+	enabled: boolean,
+	region: TrackingRegionSpecDto,
+	refWidth: number,
+	refHeight: number,
+	points?: TrackPointSpecDto_Deserialize[],
+	attachment: MotionTrackAttachmentSpecDto_Deserialize,
+	bypassed?: boolean,
+};
+
+export type ClipMotionTrackSpecDto_Serialize = {
+	enabled: boolean,
+	region: TrackingRegionSpecDto,
+	refWidth: number,
+	refHeight: number,
+	points: TrackPointSpecDto_Serialize[],
+	attachment: MotionTrackAttachmentSpecDto_Serialize,
+	bypassed: boolean,
+};
+
+export type ClipMotionTrackingSpecDto = ClipMotionTrackingSpecDto_Serialize | ClipMotionTrackingSpecDto_Deserialize;
+
+export type ClipMotionTrackingSpecDto_Deserialize = {
+	stabilization?: ClipStabilizationSpecDto_Deserialize | null,
+	motionTrack?: ClipMotionTrackSpecDto_Deserialize | null,
+	pin?: MotionTrackPinSpecDto | null,
+};
+
+export type ClipMotionTrackingSpecDto_Serialize = {
+	stabilization?: ClipStabilizationSpecDto_Serialize,
+	motionTrack?: ClipMotionTrackSpecDto_Serialize,
+	pin?: MotionTrackPinSpecDto,
+};
+
 export type ClipPlacementModeDto = "append" | "overlay" | "exact";
+
+export type ClipStabilizationSpecDto = ClipStabilizationSpecDto_Serialize | ClipStabilizationSpecDto_Deserialize;
+
+export type ClipStabilizationSpecDto_Deserialize = {
+	enabled: boolean,
+	mode: StabilizationModeDto,
+	smoothingKernel: StabilizationSmoothingKernelDto,
+	strength: number | null,
+	cameraLock: boolean,
+	autoCrop: boolean,
+	maxZoom: number | null,
+	refWidth: number,
+	refHeight: number,
+	samples?: CameraMotionSampleSpecDto_Deserialize[],
+	appliedZoom: number | null,
+	requiredZoom: number | null,
+	bypassed?: boolean,
+};
+
+export type ClipStabilizationSpecDto_Serialize = {
+	enabled: boolean,
+	mode: StabilizationModeDto,
+	smoothingKernel: StabilizationSmoothingKernelDto,
+	strength: number | null,
+	cameraLock: boolean,
+	autoCrop: boolean,
+	maxZoom: number | null,
+	refWidth: number,
+	refHeight: number,
+	samples: CameraMotionSampleSpecDto_Serialize[],
+	appliedZoom: number | null,
+	requiredZoom: number | null,
+	bypassed: boolean,
+};
 
 export type ClipTransformDto = {
 	cropX: number | null,
@@ -1938,6 +2075,40 @@ export type Model3dTransformKeyframeDto = {
 	easing: EasingKindDto,
 };
 
+export type MotionTrackAttachmentSpecDto = MotionTrackAttachmentSpecDto_Serialize | MotionTrackAttachmentSpecDto_Deserialize;
+
+export type MotionTrackAttachmentSpecDto_Deserialize = {
+	targetKind: TrackingFollowTargetKindDto,
+	targetClipId?: string | null,
+	offsetX: number | null,
+	offsetY: number | null,
+	scaleMultiplier: number | null,
+	blurRadiusPx: number | null,
+	mosaicBlockPx: number,
+	lockX: boolean,
+	lockY: boolean,
+};
+
+export type MotionTrackAttachmentSpecDto_Serialize = {
+	targetKind: TrackingFollowTargetKindDto,
+	targetClipId?: string,
+	offsetX: number | null,
+	offsetY: number | null,
+	scaleMultiplier: number | null,
+	blurRadiusPx: number | null,
+	mosaicBlockPx: number,
+	lockX: boolean,
+	lockY: boolean,
+};
+
+export type MotionTrackPinSpecDto = {
+	sourceClipId: string,
+	offsetX: number | null,
+	offsetY: number | null,
+	lockX: boolean,
+	lockY: boolean,
+};
+
 export type MoveTimelineClipInput = {
 	projectId: string,
 	fromTrackId: string,
@@ -2742,12 +2913,28 @@ export type SetClipKeyerInput_Deserialize = {
 	projectId: string,
 	clipId: string,
 	keyer?: ClipKeyerSpecDto | null,
+	motionTracking?: ClipMotionTrackingSpecDto_Deserialize | null,
 };
 
 export type SetClipKeyerInput_Serialize = {
 	projectId: string,
 	clipId: string,
 	keyer?: ClipKeyerSpecDto,
+	motionTracking?: ClipMotionTrackingSpecDto_Serialize,
+};
+
+export type SetClipMotionTrackingInput = SetClipMotionTrackingInput_Serialize | SetClipMotionTrackingInput_Deserialize;
+
+export type SetClipMotionTrackingInput_Deserialize = {
+	projectId: string,
+	clipId: string,
+	motionTracking?: ClipMotionTrackingSpecDto_Deserialize | null,
+};
+
+export type SetClipMotionTrackingInput_Serialize = {
+	projectId: string,
+	clipId: string,
+	motionTracking?: ClipMotionTrackingSpecDto_Serialize,
 };
 
 export type SetClipSpeedRampInput = {
@@ -2986,6 +3173,10 @@ export type SplitTimelineClipResultDto_Serialize = {
 	rightClipId: string,
 };
 
+export type StabilizationModeDto = "perspective" | "translation" | "camera_lock";
+
+export type StabilizationSmoothingKernelDto = "gaussian" | "moving_average";
+
 export type StyledTransitionSpecDto = StyledTransitionSpecDto_Serialize | StyledTransitionSpecDto_Deserialize;
 
 export type StyledTransitionSpecDto_Deserialize = {
@@ -3098,6 +3289,7 @@ export type TimelineClipDto_Deserialize = {
 	model3d?: Model3dClipSpecDto | null,
 	advancedColor?: ClipAdvancedColorSpecDto_Deserialize | null,
 	keyer?: ClipKeyerSpecDto | null,
+	motionTracking?: ClipMotionTrackingSpecDto_Deserialize | null,
 };
 
 export type TimelineClipDto_Serialize = {
@@ -3122,6 +3314,7 @@ export type TimelineClipDto_Serialize = {
 	model3d?: Model3dClipSpecDto,
 	advancedColor?: ClipAdvancedColorSpecDto_Serialize,
 	keyer?: ClipKeyerSpecDto,
+	motionTracking?: ClipMotionTrackingSpecDto_Serialize,
 };
 
 export type TimelineFrameMetaDto = {
@@ -3237,6 +3430,43 @@ export type TimelineTrackDto_Serialize = {
 };
 
 export type TrackKindDto = "video" | "audio_bgm" | "audio_ambient" | "audio_sfx" | "subtitle";
+
+export type TrackPointSpecDto = TrackPointSpecDto_Serialize | TrackPointSpecDto_Deserialize;
+
+export type TrackPointSpecDto_Deserialize = {
+	frameIndex: number,
+	timeMs: number | null,
+	x: number | null,
+	y: number | null,
+	centerX: number | null,
+	centerY: number | null,
+	dx: number | null,
+	dy: number | null,
+	confidence: number | null,
+	lost?: boolean,
+};
+
+export type TrackPointSpecDto_Serialize = {
+	frameIndex: number,
+	timeMs: number | null,
+	x: number | null,
+	y: number | null,
+	centerX: number | null,
+	centerY: number | null,
+	dx: number | null,
+	dy: number | null,
+	confidence: number | null,
+	lost: boolean,
+};
+
+export type TrackingFollowTargetKindDto = "caption" | "mosaic_blur" | "sticker_image";
+
+export type TrackingRegionSpecDto = {
+	x: number | null,
+	y: number | null,
+	width: number | null,
+	height: number | null,
+};
 
 export type TransitionKindDto = "cross_dissolve" | "fade" | "dip_to_black" | "slide";
 

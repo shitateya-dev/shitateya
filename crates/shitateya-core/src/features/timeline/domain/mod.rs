@@ -9,6 +9,7 @@ pub mod keying;
 pub mod markers;
 pub mod media_sources;
 pub mod model3d;
+pub mod motion_tracking;
 pub mod preview_cache;
 pub mod pro_edits;
 pub mod render_plan;
@@ -87,6 +88,16 @@ pub use model3d::{
     is_model3d_path, EvaluatedModel3dCamera, EvaluatedModel3dTransform, Model3dCameraKeyframeSpec,
     Model3dClipMotionPatch, Model3dClipSpec, Model3dEnvironmentPreset,
     Model3dTransformKeyframeSpec,
+};
+pub use motion_tracking::{
+    apply_tracked_mosaic_blur_rgba, compute_required_auto_crop_zoom, compute_stabilization_offsets,
+    estimate_camera_motion_across_rgba_frames, evaluate_stabilization_transform,
+    evaluate_track_pin_offset, track_region_across_rgba_frames, AnalysisRgbaFrame,
+    CameraMotionSampleSpec, ClipMotionTrackSpec, ClipMotionTrackingSpec, ClipStabilizationSpec,
+    MotionTrackAnalysisOptions, MotionTrackAttachmentSpec, MotionTrackPinSpec, ResolvedTrackPin,
+    StabilizationAnalysisOptions, StabilizationFrameOffset, StabilizationMode,
+    StabilizationOffsetPlan, StabilizationSmoothingKernel, TrackPointSpec,
+    TrackingFollowTargetKind, TrackingRegionSpec,
 };
 pub use preview_cache::{
     build_preview_cache_media_url, collect_visual_source_paths, is_safe_cache_identifier,
@@ -1134,6 +1145,9 @@ pub struct TimelineSequence {
     /// Per-clip Chroma Key / Luma Key specifications persisted inside `.sht`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub clip_keyers: BTreeMap<String, ClipKeyerSpec>,
+    /// Per-clip Video Stabilization, 2D Motion Tracking & Overlay Pin specifications persisted inside `.sht`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub clip_motion_tracking: BTreeMap<String, ClipMotionTrackingSpec>,
     /// Project-embedded custom `.cube` LUT library persisted inside `.sht`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub custom_luts: BTreeMap<String, CustomLutEntry>,
@@ -1175,6 +1189,7 @@ impl TimelineSequence {
             clip_scene_overlays: BTreeMap::new(),
             clip_advanced_color: BTreeMap::new(),
             clip_keyers: BTreeMap::new(),
+            clip_motion_tracking: BTreeMap::new(),
             custom_luts: BTreeMap::new(),
             default_karaoke_subtitle: None,
             track_voice_cleanup: BTreeMap::new(),
@@ -1661,6 +1676,63 @@ impl TimelineSequence {
         self.clip_keyers.get(clip_id)
     }
 
+    pub fn clip_motion_tracking(&self, clip_id: &str) -> Option<&ClipMotionTrackingSpec> {
+        self.clip_motion_tracking.get(clip_id)
+    }
+
+    /// Resolves any active motion-track pin targeting `clip_id`, either via explicit `pin`
+    /// stored on `clip_id` or via another clip's `motion_track.attachment.target_clip_id`.
+    pub fn resolve_track_pin_for_clip(&self, clip_id: &str) -> Option<ResolvedTrackPin> {
+        if let Some(pin) = self
+            .clip_motion_tracking
+            .get(clip_id)
+            .and_then(|spec| spec.pin.as_ref())
+        {
+            if pin.source_clip_id != clip_id {
+                if let Some((_, src_clip)) = self.find_clip(&pin.source_clip_id) {
+                    if let Some(src_track) = self
+                        .clip_motion_tracking
+                        .get(&pin.source_clip_id)
+                        .and_then(|spec| spec.motion_track.as_ref())
+                        .filter(|tr| tr.is_active())
+                    {
+                        return Some(ResolvedTrackPin {
+                            source_clip_start_ms: src_clip.start_ms,
+                            source_track: src_track.clone(),
+                            pin: pin.clone(),
+                        });
+                    }
+                }
+            }
+        }
+        for (src_id, spec) in &self.clip_motion_tracking {
+            if src_id == clip_id {
+                continue;
+            }
+            let Some(src_track) = spec.motion_track.as_ref().filter(|tr| tr.is_active()) else {
+                continue;
+            };
+            if src_track.attachment.target_kind != TrackingFollowTargetKind::MosaicBlur
+                && src_track.attachment.target_clip_id.as_deref() == Some(clip_id)
+            {
+                if let Some((_, src_clip)) = self.find_clip(src_id) {
+                    return Some(ResolvedTrackPin {
+                        source_clip_start_ms: src_clip.start_ms,
+                        source_track: src_track.clone(),
+                        pin: MotionTrackPinSpec {
+                            source_clip_id: src_id.clone(),
+                            offset_x: src_track.attachment.offset_x,
+                            offset_y: src_track.attachment.offset_y,
+                            lock_x: src_track.attachment.lock_x,
+                            lock_y: src_track.attachment.lock_y,
+                        },
+                    });
+                }
+            }
+        }
+        None
+    }
+
     pub fn track_voice_cleanup(&self, track_id: &str) -> Option<&VoiceCleanupSpec> {
         self.track_voice_cleanup.get(track_id)
     }
@@ -1753,6 +1825,36 @@ impl TimelineSequence {
             }
             _ => {
                 self.clip_keyers.remove(clip_id);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn set_clip_motion_tracking(
+        &mut self,
+        clip_id: &str,
+        spec: Option<ClipMotionTrackingSpec>,
+    ) -> Result<(), TimelineError> {
+        let (track, _) = self
+            .find_clip(clip_id)
+            .ok_or_else(|| TimelineError::ClipNotFound(clip_id.to_string()))?;
+        if track.kind != TrackKind::Video {
+            return Err(TimelineError::InvalidSpec(format!(
+                "Motion tracking & stabilization applies to video track clips only (clip '{clip_id}' is on a non-video track)"
+            )));
+        }
+        match spec {
+            Some(mut s) if !s.is_empty() => {
+                if let Some(ref mut stab) = s.stabilization {
+                    if !stab.samples.is_empty() {
+                        stab.recompute_zoom_metrics();
+                    }
+                }
+                s.validate()?;
+                self.clip_motion_tracking.insert(clip_id.to_string(), s);
+            }
+            _ => {
+                self.clip_motion_tracking.remove(clip_id);
             }
         }
         Ok(())
@@ -2468,6 +2570,10 @@ impl TimelineSequence {
         if let Some(keyer) = self.clip_keyers.get(clip_id).cloned() {
             self.clip_keyers.insert(candidate_right_id.clone(), keyer);
         }
+        if let Some(mt) = self.clip_motion_tracking.get(clip_id).cloned() {
+            self.clip_motion_tracking
+                .insert(candidate_right_id.clone(), mt);
+        }
         Ok(candidate_right_id)
     }
 
@@ -2493,6 +2599,7 @@ impl TimelineSequence {
         self.clip_scene_overlays.remove(clip_id);
         self.clip_advanced_color.remove(clip_id);
         self.clip_keyers.remove(clip_id);
+        self.clip_motion_tracking.remove(clip_id);
         Ok(())
     }
 
@@ -2617,7 +2724,43 @@ impl TimelineSequence {
             let start_sec = snap_timeline_ms_to_frame_sec(clip.start_ms, self.fps);
             (t_sec - start_sec).max(0.0)
         };
-        let evaluated_transform = clip.evaluate_transform_at(transform_local_ms);
+        let local_time_ms_f64 = if holding_tail {
+            f64::from(clip.duration_ms)
+        } else {
+            sample_local_sec * 1_000.0
+        };
+        let motion_tracking = self.clip_motion_tracking(&clip.id);
+        let active_stab = motion_tracking
+            .and_then(|mt| mt.stabilization.as_ref())
+            .filter(|stab| stab.is_active());
+        let active_mosaic_track = motion_tracking
+            .and_then(|mt| mt.motion_track.as_ref())
+            .filter(|tr| tr.is_mosaic_blur_active())
+            .cloned();
+        let resolved_pin = self.resolve_track_pin_for_clip(&clip.id);
+        let has_motion_tracking =
+            active_stab.is_some() || active_mosaic_track.is_some() || resolved_pin.is_some();
+
+        let mut evaluated_transform = if has_motion_tracking {
+            resolve_smooth_zoom_transform(&clip.keyframes, &clip.transform, local_time_ms_f64)
+        } else {
+            clip.evaluate_transform_at(transform_local_ms)
+        };
+        if let Some(stab) = active_stab {
+            evaluated_transform =
+                evaluate_stabilization_transform(&evaluated_transform, stab, local_time_ms_f64);
+        }
+        if let Some(ref pin_data) = resolved_pin {
+            let timeline_time_ms = f64::from(clip.start_ms) + local_time_ms_f64;
+            let (dx_norm, dy_norm) = evaluate_track_pin_offset(
+                &pin_data.source_track,
+                &pin_data.pin,
+                timeline_time_ms,
+                pin_data.source_clip_start_ms,
+            );
+            evaluated_transform.pan_x = (evaluated_transform.pan_x + dx_norm).clamp(-2.0, 2.0);
+            evaluated_transform.pan_y = (evaluated_transform.pan_y + dy_norm).clamp(-2.0, 2.0);
+        }
         let active_effects: Vec<EffectSpec> =
             clip.effects.iter().filter(|e| e.enabled).cloned().collect();
         let fit_mode = resolve_clip_fit_mode(
@@ -2661,6 +2804,7 @@ impl TimelineSequence {
             && !is_slide_transition;
         let uses_keyer_full_canvas =
             keyer.as_ref().is_some_and(ClipKeyerSpec::is_active) && !is_slide_transition;
+        let uses_motion_full_canvas = has_motion_tracking && !is_slide_transition;
         ActiveFrameLayer {
             track_id: track.id.clone(),
             track_order: video_track_order,
@@ -2670,16 +2814,21 @@ impl TimelineSequence {
             source_time_ms,
             source_time_sec: Some(source_time_sec),
             local_time_ms: transform_local_ms,
+            local_time_ms_f64: Some(local_time_ms_f64),
             transform: evaluated_transform,
             adjustment: clip.adjustment.clone(),
             effects: active_effects,
             fit_mode,
             blend_mode: self.clip_blend_mode(&clip.id),
-            smooth_zoom: smooth_zoom || uses_advanced_full_canvas || uses_keyer_full_canvas,
+            smooth_zoom: smooth_zoom
+                || uses_advanced_full_canvas
+                || uses_keyer_full_canvas
+                || uses_motion_full_canvas,
             transition,
             model3d,
             advanced_color,
             keyer,
+            motion_track: active_mosaic_track,
         }
     }
 
@@ -2929,6 +3078,8 @@ pub struct ActiveFrameLayer {
     pub source_time_sec: Option<f64>,
     #[serde(default)]
     pub local_time_ms: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_time_ms_f64: Option<f64>,
     pub transform: ClipTransform,
     pub adjustment: ClipColorAdjustment,
     pub effects: Vec<EffectSpec>,
@@ -2946,6 +3097,8 @@ pub struct ActiveFrameLayer {
     pub advanced_color: Option<ClipAdvancedColorSpec>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keyer: Option<ClipKeyerSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub motion_track: Option<ClipMotionTrackSpec>,
 }
 
 fn default_preview_scale() -> f64 {

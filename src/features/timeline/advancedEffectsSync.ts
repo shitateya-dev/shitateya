@@ -32,6 +32,7 @@ import {
   parseHexColorBytes,
   rgbBytesToHex,
 } from "../keying/keyerMath";
+import { clipMotionTrackingActions } from "../tracking/clipMotionTrackingStore";
 import {
   type ColorCurvesPresetId,
   type ColorCurvesSpec,
@@ -511,6 +512,15 @@ export function hydrateAdvancedEffectsFromTimeline(timeline: TimelineSnapshotDto
         clipKeyerActions.setClipKeyer(projectId, clip.id, clipKeyerSpecFromDto(clip.keyer));
       } else {
         clipKeyerActions.removeClipKeyer(projectId, clip.id);
+      }
+
+      if (clip.motionTracking) {
+        clipMotionTrackingActions.hydrateClipFromDto(clip.id, clip.motionTracking, {
+          width: timeline.width,
+          height: timeline.height,
+        });
+      } else {
+        clipMotionTrackingActions.resetClipState(clip.id);
       }
     }
   }

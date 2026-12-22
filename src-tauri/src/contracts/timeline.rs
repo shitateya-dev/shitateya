@@ -811,6 +811,9 @@ pub struct TimelineClipDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub keyer: Option<ClipKeyerSpecDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub motion_tracking: Option<ClipMotionTrackingSpecDto>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -1485,6 +1488,9 @@ pub struct SetClipKeyerInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub keyer: Option<ClipKeyerSpecDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub motion_tracking: Option<ClipMotionTrackingSpecDto>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
@@ -1558,4 +1564,188 @@ pub struct SetTrackVoiceCleanupInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub voice_cleanup: Option<VoiceCleanupSpecDto>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum StabilizationModeDto {
+    Perspective,
+    Translation,
+    CameraLock,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum StabilizationSmoothingKernelDto {
+    Gaussian,
+    MovingAverage,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum TrackingFollowTargetKindDto {
+    Caption,
+    MosaicBlur,
+    StickerImage,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CameraMotionSampleSpecDto {
+    pub frame_index: u32,
+    pub time_ms: f64,
+    pub x: f64,
+    pub y: f64,
+    #[serde(default)]
+    pub rotation_deg: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipStabilizationSpecDto {
+    pub enabled: bool,
+    pub mode: StabilizationModeDto,
+    pub smoothing_kernel: StabilizationSmoothingKernelDto,
+    pub strength: f64,
+    pub camera_lock: bool,
+    pub auto_crop: bool,
+    pub max_zoom: f64,
+    pub ref_width: u32,
+    pub ref_height: u32,
+    #[serde(default)]
+    pub samples: Vec<CameraMotionSampleSpecDto>,
+    pub applied_zoom: f64,
+    pub required_zoom: f64,
+    #[serde(default)]
+    pub bypassed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct TrackingRegionSpecDto {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct TrackPointSpecDto {
+    pub frame_index: u32,
+    pub time_ms: f64,
+    pub x: f64,
+    pub y: f64,
+    pub center_x: f64,
+    pub center_y: f64,
+    pub dx: f64,
+    pub dy: f64,
+    pub confidence: f64,
+    #[serde(default)]
+    pub lost: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct MotionTrackAttachmentSpecDto {
+    pub target_kind: TrackingFollowTargetKindDto,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub target_clip_id: Option<String>,
+    pub offset_x: f64,
+    pub offset_y: f64,
+    pub scale_multiplier: f64,
+    pub blur_radius_px: f64,
+    pub mosaic_block_px: u32,
+    pub lock_x: bool,
+    pub lock_y: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipMotionTrackSpecDto {
+    pub enabled: bool,
+    pub region: TrackingRegionSpecDto,
+    pub ref_width: u32,
+    pub ref_height: u32,
+    #[serde(default)]
+    pub points: Vec<TrackPointSpecDto>,
+    pub attachment: MotionTrackAttachmentSpecDto,
+    #[serde(default)]
+    pub bypassed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct MotionTrackPinSpecDto {
+    pub source_clip_id: String,
+    pub offset_x: f64,
+    pub offset_y: f64,
+    pub lock_x: bool,
+    pub lock_y: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipMotionTrackingSpecDto {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub stabilization: Option<ClipStabilizationSpecDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub motion_track: Option<ClipMotionTrackSpecDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub pin: Option<MotionTrackPinSpecDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SetClipMotionTrackingInput {
+    pub project_id: String,
+    pub clip_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub motion_tracking: Option<ClipMotionTrackingSpecDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AnalyzeClipStabilizationInput {
+    pub project_id: String,
+    pub clip_id: String,
+    #[serde(default)]
+    #[specta(optional)]
+    pub mode: Option<StabilizationModeDto>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub smoothing_kernel: Option<StabilizationSmoothingKernelDto>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub strength: Option<f64>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub camera_lock: Option<bool>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub auto_crop: Option<bool>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub max_zoom: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AnalyzeClipMotionTrackInput {
+    pub project_id: String,
+    pub clip_id: String,
+    pub region: TrackingRegionSpecDto,
+    pub ref_width: u32,
+    pub ref_height: u32,
+    #[serde(default)]
+    #[specta(optional)]
+    pub search_radius: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub attachment: Option<MotionTrackAttachmentSpecDto>,
 }

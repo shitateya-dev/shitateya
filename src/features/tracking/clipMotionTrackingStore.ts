@@ -2,14 +2,18 @@ import { useSyncExternalStore } from "react";
 import { DEFAULT_CLIP_TRANSFORM } from "../../app/studioTypes";
 import type { StudioStateController } from "../../app/useStudioState";
 import type {
+  ClipMotionTrackingSpecDto_Deserialize,
+  ClipMotionTrackingSpecDto_Serialize,
   ClipTransformDto,
   KeyframeSpecDto,
+  MotionTrackPinSpecDto,
   TimelineClipDto_Serialize,
 } from "../../generated/bindings";
 import type { MotionTrackingPanelTab } from "./MotionTrackingPanel";
 import {
   type BakedTrackingKeyframes,
   buildSampleCameraShakePath,
+  type CameraMotionSample,
   computeStabilizationPath,
   createDefaultFollowAttachment,
   createDefaultStabilizationConfig,
@@ -19,6 +23,7 @@ import {
   type StabilizationResult,
   type TrackingFollowAttachment,
   type TrackingRegion,
+  type TrackPoint,
   type TrackRegionResult,
 } from "./motionTrackingMath";
 
@@ -33,6 +38,8 @@ export interface ClipMotionTrackingState {
   readonly region: TrackingRegion;
   readonly attachment: TrackingFollowAttachment;
   readonly stabilization: StabilizationConfig;
+  readonly cameraSamples: readonly CameraMotionSample[];
+  readonly pin: MotionTrackPinSpecDto | null;
   readonly lastTrackResult: TrackRegionResult | null;
   readonly lastBakedKeyframes: BakedTrackingKeyframes | null;
   readonly lastStabilizationResult: StabilizationResult | null;
@@ -90,11 +97,213 @@ export function createDefaultClipMotionTrackingState(
       frameWidth: canvas?.width ?? baseStab.frameWidth,
       frameHeight: canvas?.height ?? baseStab.frameHeight,
     }),
+    cameraSamples: [],
+    pin: null,
     lastTrackResult: null,
     lastBakedKeyframes: null,
     lastStabilizationResult: null,
     bakedKeyframeCount: 0,
     stabilizationApplied: false,
+  };
+}
+
+export function clipMotionTrackingDtoToState(
+  clipId: string,
+  dto: ClipMotionTrackingSpecDto_Serialize,
+  prev?: ClipMotionTrackingState,
+  canvas?: ClipCanvasDimensions,
+): ClipMotionTrackingState {
+  const base = prev ?? createDefaultClipMotionTrackingState(clipId, canvas);
+  let stabilization = base.stabilization;
+  let cameraSamples = base.cameraSamples;
+  let lastStabilizationResult = base.lastStabilizationResult;
+  let stabilizationApplied = base.stabilizationApplied;
+
+  if (dto.stabilization) {
+    const s = dto.stabilization;
+    stabilization = normalizeStabilizationConfig({
+      enabled: s.enabled && !s.bypassed,
+      mode: s.mode,
+      smoothingKernel: s.smoothingKernel,
+      strength: s.strength ?? 65,
+      cameraLock: s.cameraLock,
+      autoCrop: s.autoCrop,
+      maxZoom: s.maxZoom ?? 1.25,
+      frameWidth: s.refWidth || canvas?.width || 1920,
+      frameHeight: s.refHeight || canvas?.height || 1080,
+    });
+    cameraSamples = s.samples.map((sample) => ({
+      frameIndex: sample.frameIndex,
+      timeMs: sample.timeMs ?? 0,
+      x: sample.x ?? 0,
+      y: sample.y ?? 0,
+      rotationDeg: sample.rotationDeg ?? 0,
+    }));
+    lastStabilizationResult =
+      cameraSamples.length > 0 ? computeStabilizationPath(cameraSamples, stabilization) : null;
+    stabilizationApplied = Boolean(s.enabled && !s.bypassed && cameraSamples.length > 0);
+  }
+
+  let region = base.region;
+  let attachment = base.attachment;
+  let lastTrackResult = base.lastTrackResult;
+
+  if (dto.motionTrack) {
+    const mt = dto.motionTrack;
+    region = normalizeTrackingRegion({
+      x: mt.region.x ?? undefined,
+      y: mt.region.y ?? undefined,
+      width: mt.region.width ?? undefined,
+      height: mt.region.height ?? undefined,
+    });
+    attachment = normalizeFollowAttachment({
+      targetKind: mt.attachment.targetKind,
+      targetClipId: mt.attachment.targetClipId ?? null,
+      offsetX: mt.attachment.offsetX ?? 0,
+      offsetY: mt.attachment.offsetY ?? 0,
+      scaleMultiplier: mt.attachment.scaleMultiplier ?? 1.15,
+      blurRadiusPx: mt.attachment.blurRadiusPx ?? 14,
+      mosaicBlockPx: mt.attachment.mosaicBlockPx ?? 12,
+      lockX: mt.attachment.lockX,
+      lockY: mt.attachment.lockY,
+    });
+    const points: TrackPoint[] = mt.points.map((pt) => {
+      const conf = pt.confidence ?? 1;
+      return {
+        frameIndex: pt.frameIndex,
+        timeMs: pt.timeMs ?? 0,
+        x: pt.x ?? 0,
+        y: pt.y ?? 0,
+        centerX: pt.centerX ?? 0,
+        centerY: pt.centerY ?? 0,
+        dx: pt.dx ?? 0,
+        dy: pt.dy ?? 0,
+        confidence: conf,
+        sad: Math.max(0, 1 - conf),
+        ncc: conf,
+        lost: Boolean(pt.lost),
+      };
+    });
+    if (points.length > 0) {
+      const avgConf = points.reduce((acc, p) => acc + p.confidence, 0) / points.length;
+      const minConf = points.reduce((acc, p) => Math.min(acc, p.confidence), 1);
+      const lostCount = points.filter((p) => p.lost).length;
+      lastTrackResult = {
+        points,
+        initialRegion: region,
+        startFrameIndex: points[0].frameIndex,
+        frameWidth: mt.refWidth || canvas?.width || 1920,
+        frameHeight: mt.refHeight || canvas?.height || 1080,
+        direction: "forward",
+        metric: "hybrid",
+        averageConfidence: avgConf,
+        minConfidence: minConf,
+        lostFrameCount: lostCount,
+      };
+    }
+  }
+
+  return {
+    ...base,
+    clipId,
+    region,
+    attachment,
+    stabilization,
+    cameraSamples,
+    pin: dto.pin ?? null,
+    lastTrackResult,
+    lastStabilizationResult,
+    stabilizationApplied,
+  };
+}
+
+export function clipMotionTrackingStateToDto(
+  state: ClipMotionTrackingState,
+  canvas?: ClipCanvasDimensions,
+): ClipMotionTrackingSpecDto_Deserialize | null {
+  const refW = Math.max(16, Math.round(canvas?.width ?? state.stabilization.frameWidth ?? 1920));
+  const refH = Math.max(16, Math.round(canvas?.height ?? state.stabilization.frameHeight ?? 1080));
+
+  const stabSamples =
+    state.cameraSamples.length > 0
+      ? state.cameraSamples
+      : state.stabilizationApplied
+        ? buildSampleCameraShakePath()
+        : [];
+
+  const stabilization =
+    state.stabilizationApplied && stabSamples.length > 0
+      ? {
+          enabled: state.stabilization.enabled,
+          mode: state.stabilization.mode,
+          smoothingKernel: state.stabilization.smoothingKernel,
+          strength: state.stabilization.strength,
+          cameraLock: state.stabilization.cameraLock,
+          autoCrop: state.stabilization.autoCrop,
+          maxZoom: state.stabilization.maxZoom,
+          refWidth: state.stabilization.frameWidth || refW,
+          refHeight: state.stabilization.frameHeight || refH,
+          samples: stabSamples.map((s) => ({
+            frameIndex: s.frameIndex,
+            timeMs: s.timeMs,
+            x: s.x,
+            y: s.y,
+            rotationDeg: s.rotationDeg ?? 0,
+          })),
+          appliedZoom: state.lastStabilizationResult?.appliedZoom ?? 1,
+          requiredZoom: state.lastStabilizationResult?.requiredZoom ?? 1,
+          bypassed: !state.stabilization.enabled,
+        }
+      : null;
+
+  const trackPoints = state.lastTrackResult?.points ?? [];
+  const motionTrack =
+    trackPoints.length > 0
+      ? {
+          enabled: true,
+          region: {
+            x: state.region.x,
+            y: state.region.y,
+            width: state.region.width,
+            height: state.region.height,
+          },
+          refWidth: state.lastTrackResult?.frameWidth || refW,
+          refHeight: state.lastTrackResult?.frameHeight || refH,
+          points: trackPoints.map((pt) => ({
+            frameIndex: pt.frameIndex,
+            timeMs: pt.timeMs,
+            x: pt.x,
+            y: pt.y,
+            centerX: pt.centerX,
+            centerY: pt.centerY,
+            dx: pt.dx,
+            dy: pt.dy,
+            confidence: pt.confidence,
+            lost: pt.lost,
+          })),
+          attachment: {
+            targetKind: state.attachment.targetKind,
+            targetClipId: state.attachment.targetClipId ?? null,
+            offsetX: state.attachment.offsetX,
+            offsetY: state.attachment.offsetY,
+            scaleMultiplier: state.attachment.scaleMultiplier,
+            blurRadiusPx: state.attachment.blurRadiusPx,
+            mosaicBlockPx: state.attachment.mosaicBlockPx,
+            lockX: state.attachment.lockX,
+            lockY: state.attachment.lockY,
+          },
+          bypassed: false,
+        }
+      : null;
+
+  if (!stabilization && !motionTrack && !state.pin) {
+    return null;
+  }
+
+  return {
+    stabilization,
+    motionTrack,
+    pin: state.pin ?? null,
   };
 }
 
@@ -112,6 +321,13 @@ export function deriveClipMotionTrackingState(
       attachment: normalizeFollowAttachment(cached.attachment),
       stabilization: normalizeStabilizationConfig(cached.stabilization),
       bakedKeyframeCount: Math.max(cached.bakedKeyframeCount, existingTrackedKfCount),
+    };
+  }
+  if (clip.motionTracking) {
+    const hydrated = clipMotionTrackingDtoToState(clip.id, clip.motionTracking, undefined, canvas);
+    return {
+      ...hydrated,
+      bakedKeyframeCount: Math.max(hydrated.bakedKeyframeCount, existingTrackedKfCount),
     };
   }
   const initial = createDefaultClipMotionTrackingState(clip.id, canvas);
@@ -294,6 +510,16 @@ export const clipMotionTrackingActions = {
       lastStabilizationResult: result ?? current.lastStabilizationResult,
       stabilizationApplied: applied ?? current.stabilizationApplied,
     }));
+  },
+
+  hydrateClipFromDto(
+    clipId: string,
+    dto: ClipMotionTrackingSpecDto_Serialize,
+    canvas?: ClipCanvasDimensions,
+  ): ClipMotionTrackingState {
+    return updateClipEntry(clipId, canvas, (current) =>
+      clipMotionTrackingDtoToState(clipId, dto, current, canvas),
+    );
   },
 
   resetClipState(clipId: string): void {

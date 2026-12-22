@@ -83,7 +83,7 @@ use crate::features::render::domain::{
 use crate::features::timeline::adapters::{
     resolve_subtitle_font as resolve_subtitle_font_adapter,
     resolve_subtitle_font_with_weight as resolve_subtitle_font_with_weight_adapter,
-    BeatDetectionAdapter, FfmpegAudioClipDecoder, FfprobeFrameRateProbe,
+    BeatDetectionAdapter, FfmpegAudioClipDecoder, FfmpegMotionAnalyzer, FfprobeFrameRateProbe,
     InMemoryTimelineRepository, Model3dAwareTimelineFrameRenderer, PreviewCacheManager,
     WalkingSkeletonVideoExporter,
 };
@@ -210,6 +210,7 @@ pub struct ShitateyaApp {
     frame_rate_probe: FfprobeFrameRateProbe,
     audio_decoder: Arc<FfmpegAudioClipDecoder>,
     beat_detector: BeatDetectionAdapter,
+    motion_analyzer: FfmpegMotionAnalyzer,
     preset_store: Box<dyn PresetStorePort>,
     scene_preset_store: Box<dyn ScenePresetStorePort>,
     asset_library_store: Box<dyn AssetLibraryPort>,
@@ -311,6 +312,7 @@ impl ShitateyaApp {
             frame_rate_probe: FfprobeFrameRateProbe,
             audio_decoder,
             beat_detector: BeatDetectionAdapter,
+            motion_analyzer: FfmpegMotionAnalyzer,
             preset_store,
             scene_preset_store,
             asset_library_store: Box::new(FsAssetLibraryStore::from_env_or_default()),
@@ -1707,6 +1709,82 @@ impl ShitateyaApp {
                 .timeline_flows()
                 .set_clip_keyer(project_id, clip_id, spec)?)
         })
+    }
+
+    pub fn set_clip_motion_tracking(
+        &self,
+        project_id: &str,
+        clip_id: &str,
+        spec: Option<crate::features::timeline::domain::ClipMotionTrackingSpec>,
+        source: &str,
+    ) -> Result<TimelineSequence, CoreError> {
+        self.record_timeline_edit(project_id, source, "Clip motion tracking updated", || {
+            Ok(self
+                .timeline_flows()
+                .set_clip_motion_tracking(project_id, clip_id, spec)?)
+        })
+    }
+
+    pub fn analyze_clip_stabilization(
+        &self,
+        project_id: &str,
+        clip_id: &str,
+        options: &crate::features::timeline::domain::StabilizationAnalysisOptions,
+        source: &str,
+    ) -> Result<
+        (
+            TimelineSequence,
+            crate::features::timeline::domain::ClipStabilizationSpec,
+        ),
+        CoreError,
+    > {
+        let mut analyzed_spec = None;
+        let sequence =
+            self.record_timeline_edit(project_id, source, "Clip stabilization analyzed", || {
+                let (seq, spec) = self.timeline_flows().analyze_clip_stabilization(
+                    project_id,
+                    clip_id,
+                    options,
+                    &self.motion_analyzer,
+                )?;
+                analyzed_spec = Some(spec);
+                Ok(seq)
+            })?;
+        Ok((
+            sequence,
+            analyzed_spec.expect("analyzed stabilization spec set on success"),
+        ))
+    }
+
+    pub fn analyze_clip_motion_track(
+        &self,
+        project_id: &str,
+        clip_id: &str,
+        options: &crate::features::timeline::domain::MotionTrackAnalysisOptions,
+        source: &str,
+    ) -> Result<
+        (
+            TimelineSequence,
+            crate::features::timeline::domain::ClipMotionTrackSpec,
+        ),
+        CoreError,
+    > {
+        let mut analyzed_spec = None;
+        let sequence =
+            self.record_timeline_edit(project_id, source, "Clip motion track analyzed", || {
+                let (seq, spec) = self.timeline_flows().analyze_clip_motion_track(
+                    project_id,
+                    clip_id,
+                    options,
+                    &self.motion_analyzer,
+                )?;
+                analyzed_spec = Some(spec);
+                Ok(seq)
+            })?;
+        Ok((
+            sequence,
+            analyzed_spec.expect("analyzed motion track spec set on success"),
+        ))
     }
 
     pub fn upsert_custom_lut(
