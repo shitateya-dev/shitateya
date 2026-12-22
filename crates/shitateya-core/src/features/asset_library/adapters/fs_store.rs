@@ -2,7 +2,7 @@ use std::fs;
 use std::io::{Cursor, ErrorKind};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use image::imageops::{overlay, FilterType};
@@ -14,6 +14,8 @@ use crate::features::asset_library::domain::{
     validate_safe_rel_path, AssetLibraryClockPort, AssetLibraryEntry, AssetLibraryError,
     AssetLibraryKind, AssetLibraryPort, THUMBNAIL_DIMENSION_PX,
 };
+
+static GLOBAL_ENTRY_SEQ: AtomicU64 = AtomicU64::new(1);
 
 const ENTRIES_DIR_NAME: &str = "entries";
 const ASSET_SUBDIR_NAME: &str = "asset";
@@ -112,6 +114,23 @@ impl FsAssetLibraryStore {
     fn entry_dir(&self, entry_id: &str) -> Result<PathBuf, AssetLibraryError> {
         validate_entry_id(entry_id)?;
         Ok(self.entries_dir().join(entry_id))
+    }
+
+    fn validated_existing_entry_dir(
+        &self,
+        entry_id: &str,
+    ) -> Result<Option<PathBuf>, AssetLibraryError> {
+        let dir = self.entry_dir(entry_id)?;
+        if fs::symlink_metadata(&dir).is_err() {
+            return Ok(None);
+        }
+        if !is_canonical_within(&self.entries_dir(), &dir) {
+            return Err(AssetLibraryError::InvalidSpec(format!(
+                "Asset library entry directory '{}' escapes library root",
+                entry_id
+            )));
+        }
+        Ok(Some(dir))
     }
 
     fn atomic_write_bytes(&self, target: &Path, bytes: &[u8]) -> Result<(), AssetLibraryError> {
@@ -275,13 +294,15 @@ impl FsAssetLibraryStore {
                 ))
             })?;
         }
-        fs::copy(&src, &dst).map_err(|err| {
-            AssetLibraryError::Storage(format!(
-                "Failed to copy companion '{}' to '{}': {err}",
-                src.display(),
-                dst.display()
-            ))
-        })?;
+        if !is_same_canonical_file(&src, &dst) {
+            fs::copy(&src, &dst).map_err(|err| {
+                AssetLibraryError::Storage(format!(
+                    "Failed to copy companion '{}' to '{}': {err}",
+                    src.display(),
+                    dst.display()
+                ))
+            })?;
+        }
         let stored_rel = format!("{ASSET_SUBDIR_NAME}/{safe_rel}");
         if !recorded.contains(&stored_rel) {
             recorded.push(stored_rel);
@@ -331,6 +352,14 @@ impl AssetLibraryPort for FsAssetLibraryStore {
         }
 
         let entry_dir = self.entry_dir(&entry.id)?;
+        if fs::symlink_metadata(&entry_dir).is_ok()
+            && !is_canonical_within(&self.entries_dir(), &entry_dir)
+        {
+            return Err(AssetLibraryError::InvalidSpec(format!(
+                "Asset library entry directory '{}' escapes library root",
+                entry.id
+            )));
+        }
         let asset_dir = entry_dir.join(ASSET_SUBDIR_NAME);
         fs::create_dir_all(&asset_dir).map_err(|err| {
             AssetLibraryError::Storage(format!(
@@ -349,13 +378,15 @@ impl AssetLibraryPort for FsAssetLibraryStore {
                 ))
             })?;
         }
-        fs::copy(source, &dest_asset_path).map_err(|err| {
-            AssetLibraryError::Storage(format!(
-                "Failed to copy asset '{}' into library '{}': {err}",
-                source.display(),
-                dest_asset_path.display()
-            ))
-        })?;
+        if !is_same_canonical_file(source, &dest_asset_path) {
+            fs::copy(source, &dest_asset_path).map_err(|err| {
+                AssetLibraryError::Storage(format!(
+                    "Failed to copy asset '{}' into library '{}': {err}",
+                    source.display(),
+                    dest_asset_path.display()
+                ))
+            })?;
+        }
 
         let companion_rel_paths = Self::copy_companions(source, &asset_dir)?;
 
@@ -400,34 +431,47 @@ impl AssetLibraryPort for FsAssetLibraryStore {
                 AssetLibraryError::Storage(format!("Failed to iterate library entries: {err}"))
             })?;
             let path = item.path();
-            if !path.is_dir() {
+            if !path.is_dir() || !is_canonical_within(&dir, &path) {
                 continue;
             }
+            let Some(dir_name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
             let meta_path = path.join(METADATA_FILE_NAME);
-            if !meta_path.is_file() {
+            if !meta_path.is_file() || !is_canonical_within(&path, &meta_path) {
                 continue;
             }
             if let Ok(entry) = Self::read_entry_metadata(&meta_path) {
-                entries.push(entry);
+                if entry.id == dir_name {
+                    entries.push(entry);
+                }
             }
         }
         Ok(entries)
     }
 
     fn get(&self, entry_id: &str) -> Result<Option<AssetLibraryEntry>, AssetLibraryError> {
-        let entry_dir = self.entry_dir(entry_id)?;
+        let Some(entry_dir) = self.validated_existing_entry_dir(entry_id)? else {
+            return Ok(None);
+        };
         let meta_path = entry_dir.join(METADATA_FILE_NAME);
-        if !meta_path.is_file() {
+        if !meta_path.is_file() || !is_canonical_within(&entry_dir, &meta_path) {
             return Ok(None);
         }
-        Self::read_entry_metadata(&meta_path).map(Some)
+        let entry = Self::read_entry_metadata(&meta_path)?;
+        if entry.id != entry_id {
+            return Ok(None);
+        }
+        Ok(Some(entry))
     }
 
     fn update(&self, entry: &AssetLibraryEntry) -> Result<AssetLibraryEntry, AssetLibraryError> {
         entry.validate()?;
-        let entry_dir = self.entry_dir(&entry.id)?;
+        let Some(entry_dir) = self.validated_existing_entry_dir(&entry.id)? else {
+            return Err(AssetLibraryError::NotFound(entry.id.clone()));
+        };
         let meta_path = entry_dir.join(METADATA_FILE_NAME);
-        if !meta_path.is_file() {
+        if !meta_path.is_file() || !is_canonical_within(&entry_dir, &meta_path) {
             return Err(AssetLibraryError::NotFound(entry.id.clone()));
         }
         self.write_entry_metadata(&entry_dir, entry)?;
@@ -435,7 +479,9 @@ impl AssetLibraryPort for FsAssetLibraryStore {
     }
 
     fn delete(&self, entry_id: &str) -> Result<bool, AssetLibraryError> {
-        let entry_dir = self.entry_dir(entry_id)?;
+        let Some(entry_dir) = self.validated_existing_entry_dir(entry_id)? else {
+            return Ok(false);
+        };
         match fs::remove_dir_all(&entry_dir) {
             Ok(()) => Ok(true),
             Err(err) if err.kind() == ErrorKind::NotFound => Ok(false),
@@ -450,9 +496,27 @@ impl AssetLibraryPort for FsAssetLibraryStore {
         &self,
         entry: &AssetLibraryEntry,
     ) -> Result<String, AssetLibraryError> {
-        let entry_dir = self.entry_dir(&entry.id)?;
+        let Some(entry_dir) = self.validated_existing_entry_dir(&entry.id)? else {
+            return Err(AssetLibraryError::Storage(format!(
+                "Stored asset directory missing for '{}'",
+                entry.id
+            )));
+        };
         let safe_rel = validate_safe_rel_path(&entry.stored_rel_path)?;
         let full = entry_dir.join(safe_rel);
+        if fs::symlink_metadata(&full).is_err() {
+            return Err(AssetLibraryError::Storage(format!(
+                "Stored asset file missing for '{}': {}",
+                entry.id,
+                full.display()
+            )));
+        }
+        if !is_canonical_within(&entry_dir, &full) {
+            return Err(AssetLibraryError::InvalidSpec(format!(
+                "Stored asset file escapes library entry '{}'",
+                entry.id
+            )));
+        }
         if !full.is_file() {
             return Err(AssetLibraryError::Storage(format!(
                 "Stored asset file missing for '{}': {}",
@@ -470,10 +534,12 @@ impl AssetLibraryPort for FsAssetLibraryStore {
         let Some(ref thumb_rel) = entry.thumbnail_rel_path else {
             return Ok(None);
         };
-        let entry_dir = self.entry_dir(&entry.id)?;
+        let Some(entry_dir) = self.validated_existing_entry_dir(&entry.id)? else {
+            return Ok(None);
+        };
         let safe_rel = validate_safe_rel_path(thumb_rel)?;
         let full = entry_dir.join(safe_rel);
-        if full.is_file() {
+        if full.is_file() && is_canonical_within(&entry_dir, &full) {
             Ok(Some(full.to_string_lossy().into_owned()))
         } else {
             Ok(None)
@@ -485,15 +551,51 @@ impl AssetLibraryPort for FsAssetLibraryStore {
         entry: &AssetLibraryEntry,
         target_dir: &str,
     ) -> Result<String, AssetLibraryError> {
-        let entry_dir = self.entry_dir(&entry.id)?;
+        let Some(entry_dir) = self.validated_existing_entry_dir(&entry.id)? else {
+            return Err(AssetLibraryError::Storage(format!(
+                "Stored asset directory missing for '{}'",
+                entry.id
+            )));
+        };
         let safe_main = validate_safe_rel_path(&entry.stored_rel_path)?;
         let src_main = entry_dir.join(&safe_main);
+        if fs::symlink_metadata(&src_main).is_err() {
+            return Err(AssetLibraryError::Storage(format!(
+                "Stored asset file missing for '{}': {}",
+                entry.id,
+                src_main.display()
+            )));
+        }
+        if !is_canonical_within(&entry_dir, &src_main) {
+            return Err(AssetLibraryError::InvalidSpec(format!(
+                "Stored asset file escapes library entry '{}'",
+                entry.id
+            )));
+        }
         if !src_main.is_file() {
             return Err(AssetLibraryError::Storage(format!(
                 "Stored asset file missing for '{}': {}",
                 entry.id,
                 src_main.display()
             )));
+        }
+
+        let mut verified_companions = Vec::new();
+        for companion_rel in &entry.companion_rel_paths {
+            let safe_comp = validate_safe_rel_path(companion_rel)?;
+            let src_comp = entry_dir.join(&safe_comp);
+            if fs::symlink_metadata(&src_comp).is_err() {
+                continue;
+            }
+            if !is_canonical_within(&entry_dir, &src_comp) {
+                return Err(AssetLibraryError::InvalidSpec(format!(
+                    "Stored companion '{}' escapes library entry '{}'",
+                    companion_rel, entry.id
+                )));
+            }
+            if src_comp.is_file() {
+                verified_companions.push((safe_comp, src_comp));
+            }
         }
 
         let target_root = Path::new(target_dir);
@@ -522,12 +624,7 @@ impl AssetLibraryPort for FsAssetLibraryStore {
             ))
         })?;
 
-        for companion_rel in &entry.companion_rel_paths {
-            let safe_comp = validate_safe_rel_path(companion_rel)?;
-            let src_comp = entry_dir.join(&safe_comp);
-            if !src_comp.is_file() {
-                continue;
-            }
+        for (safe_comp, src_comp) in verified_companions {
             let comp_inside_asset = strip_asset_prefix(&safe_comp);
             let dst_comp = target_root.join(comp_inside_asset);
             if let Some(parent) = dst_comp.parent() {
@@ -566,6 +663,21 @@ impl AssetLibraryPort for FsAssetLibraryStore {
 
 fn strip_asset_prefix(rel: &str) -> &str {
     rel.strip_prefix("asset/").unwrap_or(rel)
+}
+
+fn is_canonical_within(base_dir: &Path, target: &Path) -> bool {
+    let (Ok(canon_base), Ok(canon_target)) = (fs::canonicalize(base_dir), fs::canonicalize(target))
+    else {
+        return false;
+    };
+    canon_target.starts_with(&canon_base)
+}
+
+fn is_same_canonical_file(a: &Path, b: &Path) -> bool {
+    match (fs::canonicalize(a), fs::canonicalize(b)) {
+        (Ok(ca), Ok(cb)) => ca == cb,
+        _ => false,
+    }
 }
 
 fn generate_image_thumbnail_png(path: &Path) -> Option<Vec<u8>> {
@@ -719,16 +831,9 @@ fn encode_rgba_png(img: &RgbaImage) -> Option<Vec<u8>> {
 }
 
 /// System clock & collision-free entry ID generator for the Shared Asset Library.
+#[derive(Default)]
 pub struct SystemLibraryClock {
-    counter: AtomicU32,
-}
-
-impl Default for SystemLibraryClock {
-    fn default() -> Self {
-        Self {
-            counter: AtomicU32::new(1),
-        }
-    }
+    _private: (),
 }
 
 impl AssetLibraryClockPort for SystemLibraryClock {
@@ -746,8 +851,9 @@ impl AssetLibraryClockPort for SystemLibraryClock {
             .duration_since(UNIX_EPOCH)
             .map(|dur| dur.as_millis())
             .unwrap_or(0);
-        let seq = self.counter.fetch_add(1, Ordering::Relaxed);
-        format!("lib_{slug}_{millis}_{seq:02}")
+        let pid = std::process::id();
+        let seq = GLOBAL_ENTRY_SEQ.fetch_add(1, Ordering::Relaxed);
+        format!("lib_{slug}_{millis}_{pid}_{seq:02}")
     }
 }
 
@@ -771,4 +877,107 @@ fn format_unix_secs_iso8601(unix_secs: u64) -> String {
     let year = y + i64::from(month <= 2);
 
     format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::features::asset_library::domain::AssetCreationRecipe;
+
+    #[test]
+    fn self_copy_resave_preserves_main_asset_and_obj_companions() {
+        let seq = GLOBAL_ENTRY_SEQ.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!(
+            "shitateya_fs_store_selfcopy_{}_{seq}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let src_dir = root.join("src");
+        fs::create_dir_all(src_dir.join("textures")).expect("create src textures");
+        let store = FsAssetLibraryStore::with_root_dir(root.join("lib"));
+
+        // 1. PNG self-copy re-save
+        let png_src = src_dir.join("card.png");
+        let png_bytes = b"\x89PNG\r\n\x1a\nCARD_CONTENT".to_vec();
+        fs::write(&png_src, &png_bytes).expect("write png");
+        let img_entry = AssetLibraryEntry {
+            id: "lib_selfcopy_img".to_string(),
+            title: "同一ファイル画像".to_string(),
+            kind: AssetLibraryKind::Image,
+            original_filename: "card.png".to_string(),
+            stored_rel_path: "asset/card.png".to_string(),
+            companion_rel_paths: Vec::new(),
+            thumbnail_rel_path: None,
+            file_size_bytes: 0,
+            geometry: None,
+            recipe: AssetCreationRecipe::default(),
+            created_at_iso: "2026-12-23T00:00:00Z".to_string(),
+            updated_at_iso: "2026-12-23T00:00:00Z".to_string(),
+            used_in_projects: Vec::new(),
+        };
+        let saved_img = store
+            .save(&img_entry, &png_src.to_string_lossy(), None)
+            .expect("initial image save");
+        let stored_img_path = store
+            .resolve_entry_asset_path(&saved_img)
+            .expect("resolve image path");
+        let resaved_img = store
+            .save(&saved_img, &stored_img_path, None)
+            .expect("self-copy image resave");
+        assert_eq!(resaved_img.file_size_bytes, png_bytes.len() as u64);
+        assert_eq!(
+            fs::read(&stored_img_path).expect("read resaved image"),
+            png_bytes
+        );
+
+        // 2. OBJ + MTL + texture self-copy re-save
+        let obj_bytes = b"mtllib lamp.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n".to_vec();
+        let mtl_bytes = b"newmtl Brass\nmap_Kd textures/brass.png\n".to_vec();
+        let tex_bytes = b"\x89PNG\r\n\x1a\nBRASS_TEX".to_vec();
+        let obj_src = src_dir.join("lamp.obj");
+        fs::write(&obj_src, &obj_bytes).expect("write obj");
+        fs::write(src_dir.join("lamp.mtl"), &mtl_bytes).expect("write mtl");
+        fs::write(src_dir.join("textures/brass.png"), &tex_bytes).expect("write tex");
+
+        let obj_entry = AssetLibraryEntry {
+            id: "lib_selfcopy_obj".to_string(),
+            title: "同一ファイルOBJ".to_string(),
+            kind: AssetLibraryKind::Model3d,
+            original_filename: "lamp.obj".to_string(),
+            stored_rel_path: "asset/lamp.obj".to_string(),
+            companion_rel_paths: Vec::new(),
+            thumbnail_rel_path: None,
+            file_size_bytes: 0,
+            geometry: None,
+            recipe: AssetCreationRecipe::default(),
+            created_at_iso: "2026-12-23T00:00:00Z".to_string(),
+            updated_at_iso: "2026-12-23T00:00:00Z".to_string(),
+            used_in_projects: Vec::new(),
+        };
+        let saved_obj = store
+            .save(&obj_entry, &obj_src.to_string_lossy(), None)
+            .expect("initial obj save");
+        let stored_obj_path = store
+            .resolve_entry_asset_path(&saved_obj)
+            .expect("resolve obj path");
+        let resaved_obj = store
+            .save(&saved_obj, &stored_obj_path, None)
+            .expect("self-copy obj resave");
+        assert_eq!(resaved_obj.file_size_bytes, obj_bytes.len() as u64);
+        assert_eq!(
+            fs::read(&stored_obj_path).expect("read resaved obj"),
+            obj_bytes
+        );
+        let obj_dir = Path::new(&stored_obj_path).parent().expect("obj dir");
+        assert_eq!(
+            fs::read(obj_dir.join("lamp.mtl")).expect("read resaved mtl"),
+            mtl_bytes
+        );
+        assert_eq!(
+            fs::read(obj_dir.join("textures/brass.png")).expect("read resaved tex"),
+            tex_bytes
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
 }
