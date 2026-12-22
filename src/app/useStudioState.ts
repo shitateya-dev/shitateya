@@ -65,10 +65,13 @@ import {
 import type {
   AgentBridgeStatusDto_Serialize,
   AgentSyncEventDto,
+  AnalyzeClipMotionTrackInput_Deserialize,
+  AnalyzeClipStabilizationInput_Deserialize,
   AppInfoDto,
   AudioMixPresetDto,
   BlendModeDto,
   ClipColorAdjustmentDto,
+  ClipMotionTrackingSpecDto_Deserialize,
   ClipPlacementModeDto,
   ClipTransformDto,
   ColorAdjustmentDto,
@@ -2011,6 +2014,18 @@ export interface StudioStateController {
   setClipBlendMode?: (clipId: string, blendMode: TimelineBlendModeDto) => Promise<void>;
   syncClipAdvancedColor?: (clipId: string) => Promise<void>;
   setClipKeyer?: (clipId: string, config: KeyerConfig | null, bypassed?: boolean) => Promise<void>;
+  setClipMotionTracking?: (
+    clipId: string,
+    motionTracking: ClipMotionTrackingSpecDto_Deserialize | null,
+  ) => Promise<void>;
+  analyzeClipStabilization?: (
+    clipId: string,
+    options?: Omit<AnalyzeClipStabilizationInput_Deserialize, "projectId" | "clipId">,
+  ) => Promise<TimelineSnapshotDto_Serialize | null>;
+  analyzeClipMotionTrack?: (
+    clipId: string,
+    options: Omit<AnalyzeClipMotionTrackInput_Deserialize, "projectId" | "clipId">,
+  ) => Promise<TimelineSnapshotDto_Serialize | null>;
   upsertCustomLut?: (lut: ParsedLut) => Promise<void>;
   deleteCustomLut?: (lutId: string) => Promise<void>;
   syncSubtitleKaraoke?: (
@@ -4286,6 +4301,85 @@ export function useStudioState(
     [client, project, runAction],
   );
 
+  const setClipMotionTracking = useCallback(
+    async (clipId: string, motionTracking: ClipMotionTrackingSpecDto_Deserialize | null) => {
+      if (!project) return;
+      const setMtFn = (client as ExtendedStudioClient).setClipMotionTracking;
+      if (!setMtFn) return;
+      const updated = await runAction(
+        () =>
+          setMtFn({
+            projectId: project.id,
+            clipId,
+            motionTracking,
+          }),
+        motionTracking ? "トラッキング / 手ブレ補正を更新" : "トラッキング / 手ブレ補正を解除",
+      );
+      if (updated) {
+        setTimeline(updated);
+        hydrateAdvancedEffectsFromTimeline(updated);
+        setIsDirty(true);
+      }
+    },
+    [client, project, runAction],
+  );
+
+  const analyzeClipStabilization = useCallback(
+    async (
+      clipId: string,
+      options?: Omit<AnalyzeClipStabilizationInput_Deserialize, "projectId" | "clipId">,
+    ): Promise<TimelineSnapshotDto_Serialize | null> => {
+      if (!project) return null;
+      const analyzeFn = (client as ExtendedStudioClient).analyzeClipStabilization;
+      if (!analyzeFn) return null;
+      const updated = await runAction(
+        () =>
+          analyzeFn({
+            projectId: project.id,
+            clipId,
+            ...(options ?? {}),
+          }),
+        "実映像の手ブレ補正を解析",
+      );
+      if (updated) {
+        setTimeline(updated);
+        hydrateAdvancedEffectsFromTimeline(updated);
+        setIsDirty(true);
+        return updated;
+      }
+      return null;
+    },
+    [client, project, runAction],
+  );
+
+  const analyzeClipMotionTrack = useCallback(
+    async (
+      clipId: string,
+      options: Omit<AnalyzeClipMotionTrackInput_Deserialize, "projectId" | "clipId">,
+    ): Promise<TimelineSnapshotDto_Serialize | null> => {
+      if (!project) return null;
+      const analyzeFn = (client as ExtendedStudioClient).analyzeClipMotionTrack;
+      if (!analyzeFn) return null;
+      const updated = await runAction(
+        () =>
+          analyzeFn({
+            projectId: project.id,
+            clipId,
+            ...options,
+          }),
+        "実映像の被写体追従を解析",
+      );
+      if (updated) {
+        setTimeline(updated);
+        hydrateAdvancedEffectsFromTimeline(updated);
+        setIsDirty(true);
+        return updated;
+      }
+      return null;
+    },
+    [client, project, runAction],
+  );
+
   const upsertCustomLut = useCallback(
     async (lut: ParsedLut) => {
       if (!project) return;
@@ -5174,6 +5268,9 @@ export function useStudioState(
     setClipBlendMode,
     syncClipAdvancedColor,
     setClipKeyer,
+    setClipMotionTracking,
+    analyzeClipStabilization,
+    analyzeClipMotionTrack,
     upsertCustomLut,
     deleteCustomLut,
     syncSubtitleKaraoke,
