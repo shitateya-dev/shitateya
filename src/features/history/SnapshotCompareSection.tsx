@@ -198,7 +198,7 @@ export function SnapshotCompareSection({
           <div
             data-testid="snapshot-storage-warning"
             role="status"
-            className="rounded-[2px] border border-[var(--status-warn)]/50 bg-[#3a2f1a] px-2 py-1 text-[10px] leading-snug text-[var(--status-warn)]"
+            className="rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-2 py-1 text-[10px] leading-snug text-[var(--tone-amber-fg)]"
           >
             {state.storageWarning}
           </div>
@@ -230,12 +230,12 @@ export function SnapshotCompareSection({
             data-active={state.activeSlot === "A" ? "true" : "false"}
             className={`flex min-w-0 items-center justify-between gap-1 rounded-[2px] border px-1.5 py-1 text-[10px] ${
               state.activeSlot === "A"
-                ? "border-[#4b8df8] bg-[#1e3150] text-[var(--text-primary)]"
+                ? "border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] text-[var(--text-primary)]"
                 : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)]"
             }`}
           >
             <div className="flex min-w-0 items-center gap-1">
-              <span className="inline-flex h-[15px] shrink-0 items-center rounded-[2px] bg-[#264778] px-1 text-[9px] font-bold text-[#9bc5ff]">
+              <span className="inline-flex h-[15px] shrink-0 items-center rounded-[2px] border border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] px-1 text-[9px] font-bold text-[var(--tone-blue-fg)]">
                 案 A
               </span>
               <span className="min-w-0 truncate font-medium">
@@ -260,12 +260,12 @@ export function SnapshotCompareSection({
             data-active={state.activeSlot === "B" ? "true" : "false"}
             className={`flex min-w-0 items-center justify-between gap-1 rounded-[2px] border px-1.5 py-1 text-[10px] ${
               state.activeSlot === "B"
-                ? "border-[#c7853a] bg-[#402d18] text-[var(--text-primary)]"
+                ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--text-primary)]"
                 : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)]"
             }`}
           >
             <div className="flex min-w-0 items-center gap-1">
-              <span className="inline-flex h-[15px] shrink-0 items-center rounded-[2px] bg-[#66451e] px-1 text-[9px] font-bold text-[#f7c586]">
+              <span className="inline-flex h-[15px] shrink-0 items-center rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1 text-[9px] font-bold text-[var(--tone-amber-fg)]">
                 案 B
               </span>
               <span className="min-w-0 truncate font-medium">
@@ -497,8 +497,8 @@ export function SnapshotCompareSection({
                         title={isSlotA ? "案Aの指定を解除" : "案Aとして比較に固定"}
                         className={`inline-flex h-[22px] shrink-0 items-center rounded-[2px] border px-1.5 text-[10px] font-semibold whitespace-nowrap transition-colors ${
                           isSlotA
-                            ? "border-[#4b8df8] bg-[#264778] text-[#cfe3ff]"
-                            : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:border-[#4b8df8] hover:text-[var(--text-primary)]"
+                            ? "border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
+                            : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:border-[var(--tone-blue-border)] hover:text-[var(--text-primary)]"
                         }`}
                       >
                         案A
@@ -512,8 +512,8 @@ export function SnapshotCompareSection({
                         title={isSlotB ? "案Bの指定を解除" : "案Bとして比較に固定"}
                         className={`inline-flex h-[22px] shrink-0 items-center rounded-[2px] border px-1.5 text-[10px] font-semibold whitespace-nowrap transition-colors ${
                           isSlotB
-                            ? "border-[#c7853a] bg-[#66451e] text-[#ffe1bd]"
-                            : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:border-[#c7853a] hover:text-[var(--text-primary)]"
+                            ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                            : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:border-[var(--tone-amber-border)] hover:text-[var(--text-primary)]"
                         }`}
                       >
                         案B

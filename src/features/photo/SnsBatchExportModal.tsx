@@ -27,11 +27,12 @@ import {
   clampSnsBlurRadius,
   clampSnsFocal,
   computeSnsVariantLayout,
-  createCustomSnsVariant,
   createDefaultSnsVariants,
   DEFAULT_SNS_BACKGROUND_HEX,
   formatSnsAspectLabel,
   getSnsFitModeMeta,
+  loadCustomSnsVariants,
+  removeCustomSnsVariant,
   renderSnsVariantToCanvas,
   SNS_FIT_MODE_OPTIONS,
   SNS_SOLID_FILL_SWATCHES,
@@ -41,7 +42,9 @@ import {
   type SnsRgbaBuffer,
   type SnsVariantConfig,
   sanitizeSnsBaseName,
+  saveCustomSnsVariants,
   snsFormatMimeType,
+  validateAndCreateCustomSnsVariant,
 } from "./snsBatchExportEngine";
 
 export interface SnsBatchExportedFile {
@@ -439,7 +442,9 @@ export function SnsBatchExportModal({
 }: SnsBatchExportModalProps) {
   const proState = usePhotoProState();
   const [variants, setVariants] = useState<SnsVariantConfig[]>(() =>
-    initialVariants ? initialVariants.map((item) => ({ ...item })) : createDefaultSnsVariants(),
+    initialVariants
+      ? initialVariants.map((item) => ({ ...item }))
+      : [...createDefaultSnsVariants(), ...loadCustomSnsVariants()],
   );
   const [format, setFormat] = useState<SnsExportImageFormat>(initialFormat);
   const [quality, setQuality] = useState<number>(initialQuality);
@@ -454,6 +459,7 @@ export function SnsBatchExportModal({
   const [customLabel, setCustomLabel] = useState<string>("広告バナー横長");
   const [customWidth, setCustomWidth] = useState<number>(1200);
   const [customHeight, setCustomHeight] = useState<number>(628);
+  const [customError, setCustomError] = useState<string | null>(null);
 
   // Source composite & export state
   const [previewSource, setPreviewSource] = useState<SnsRgbaBuffer | null>(
@@ -519,20 +525,38 @@ export function SnsBatchExportModal({
     );
   }, []);
 
-  const handleRemoveCustomVariant = useCallback((variantId: string) => {
-    setVariants((prev) => prev.filter((item) => item.id !== variantId));
-  }, []);
+  const handleRemoveCustomVariant = useCallback(
+    (variantId: string) => {
+      setVariants((prev) => {
+        const next = removeCustomSnsVariant(prev, variantId);
+        if (!initialVariants) {
+          saveCustomSnsVariants(next);
+        }
+        return next;
+      });
+    },
+    [initialVariants],
+  );
 
   const handleAddCustomVariant = () => {
-    const next = createCustomSnsVariant(
+    const result = validateAndCreateCustomSnsVariant(
       customLabel,
       customWidth,
       customHeight,
-      variants.map((item) => item.id),
+      variants,
       { backgroundColor: bulkSolidColor },
     );
-    setVariants((prev) => [...prev, next]);
-    setCustomLabel(`カスタム ${next.width}×${next.height}`);
+    if (!result.ok) {
+      setCustomError(result.error);
+      return;
+    }
+    const next = [...variants, result.variant];
+    setVariants(next);
+    if (!initialVariants) {
+      saveCustomSnsVariants(next);
+    }
+    setCustomLabel("");
+    setCustomError(null);
     setCustomFormOpen(false);
   };
 
@@ -951,7 +975,10 @@ export function SnsBatchExportModal({
                       data-testid="sns-custom-label-input"
                       placeholder="例: 広告バナー横長"
                       value={customLabel}
-                      onChange={(e) => setCustomLabel(e.target.value)}
+                      onChange={(e) => {
+                        setCustomLabel(e.target.value);
+                        if (customError) setCustomError(null);
+                      }}
                       className="w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
                     />
                     <div className="grid grid-cols-2 gap-1.5">
@@ -964,7 +991,10 @@ export function SnsBatchExportModal({
                           min={64}
                           max={8192}
                           value={customWidth}
-                          onChange={(e) => setCustomWidth(Number(e.target.value))}
+                          onChange={(e) => {
+                            setCustomWidth(Number(e.target.value));
+                            if (customError) setCustomError(null);
+                          }}
                           className="w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-1 text-[11px] text-[var(--text-primary)] tabular-nums outline-none"
                         />
                       </label>
@@ -977,15 +1007,30 @@ export function SnsBatchExportModal({
                           min={64}
                           max={8192}
                           value={customHeight}
-                          onChange={(e) => setCustomHeight(Number(e.target.value))}
+                          onChange={(e) => {
+                            setCustomHeight(Number(e.target.value));
+                            if (customError) setCustomError(null);
+                          }}
                           className="w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-1 text-[11px] text-[var(--text-primary)] tabular-nums outline-none"
                         />
                       </label>
                     </div>
+                    {customError && (
+                      <div
+                        data-testid="sns-custom-error"
+                        role="alert"
+                        className="rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-2 py-0.5 text-[10px] text-[var(--tone-amber-fg)]"
+                      >
+                        {customError}
+                      </div>
+                    )}
                     <div className="flex justify-end gap-1 pt-0.5">
                       <button
                         type="button"
-                        onClick={() => setCustomFormOpen(false)}
+                        onClick={() => {
+                          setCustomError(null);
+                          setCustomFormOpen(false);
+                        }}
                         className="rounded-[2px] border border-[var(--border-default)] px-2 py-0.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
                       >
                         キャンセル
