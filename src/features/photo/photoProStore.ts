@@ -64,6 +64,7 @@ import {
   resetBlendIfConfig,
   toggleBlendIfEnabled,
 } from "./blendIfEngine";
+import type { CanvasExtensionFillConfig } from "./canvasSizeEngine";
 import {
   CROP_ASPECT_PRESETS,
   CROP_GUIDE_OVERLAYS,
@@ -325,6 +326,7 @@ export interface PhotoProState {
   magicWandPreviewSample: MagicWandPreviewSample | null;
   colorMatchWipe: ColorMatchWipeState;
   colorMatchWipeByProject: Record<string, ColorMatchWipeState>;
+  canvasExtensionFillByProject: Record<string, CanvasExtensionFillConfig>;
   layerTransforms: Record<string, LayerTransformDto>;
   layerEffects: Record<string, LayerEffectEntryDto[]>;
   layerStyles: Record<string, LayerStyleConfig>;
@@ -1343,6 +1345,7 @@ function createInitialState(hydrateStorage = true): PhotoProState {
     magicWandPreviewSample: null,
     colorMatchWipe: persistedColorMatchWipe.colorMatchWipe,
     colorMatchWipeByProject: persistedColorMatchWipe.colorMatchWipeByProject,
+    canvasExtensionFillByProject: {},
     layerTransforms: {},
     layerEffects: {},
     layerStyles: persistedLayerStyles.layerStyles,
@@ -1730,6 +1733,14 @@ export function hasActiveMagicWandForProject(
   projectId?: string | null,
 ): boolean {
   return resolveProjectMagicWand(proState, projectId).enabled;
+}
+
+export function resolveProjectCanvasExtensionFill(
+  proState: PhotoProState,
+  projectId?: string | null,
+): CanvasExtensionFillConfig | null {
+  if (!projectId) return null;
+  return proState.canvasExtensionFillByProject[projectId] ?? null;
 }
 
 export function areMagicWandPreviewSamplesEqual(
@@ -3938,6 +3949,21 @@ export const photoProActions = {
       };
     });
     return nextNonce;
+  },
+  setProjectCanvasExtensionFill(projectId: string, config: CanvasExtensionFillConfig | null): void {
+    if (!projectId) return;
+    setState((prev) => {
+      const next = { ...prev.canvasExtensionFillByProject };
+      if (config) {
+        next[projectId] = { ...config };
+      } else {
+        delete next[projectId];
+      }
+      return {
+        ...prev,
+        canvasExtensionFillByProject: next,
+      };
+    });
   },
   resetPhotoProState(options?: { clearStorage?: boolean }): void {
     if (options?.clearStorage !== false) {

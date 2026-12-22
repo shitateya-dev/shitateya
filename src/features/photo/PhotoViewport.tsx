@@ -90,6 +90,7 @@ import {
   photoProActions,
   type RulerGuideAxis,
   resolveEffectiveLayerTransform,
+  resolveProjectCanvasExtensionFill,
   resolveProjectMagicWandPreviewSample,
   type SpotHealingPatchRecord,
   useEffectivePhotoProject,
@@ -681,6 +682,10 @@ export function PhotoViewport({
         : proState.colorMatchWipe,
     [proState.colorMatchWipe, proState.colorMatchWipeByProject, projectId],
   );
+  const activeCanvasExtensionFill = useMemo(
+    () => resolveProjectCanvasExtensionFill(proState, projectId),
+    [proState, projectId],
+  );
 
   const applyViewportZoom = useCallback(
     (nextZoom: number, nextPan?: Point2D) => {
@@ -1089,6 +1094,7 @@ export function PhotoViewport({
       colorMatchWipe: activeColorMatchWipe,
       lensPerspective: activeLensPerspective,
       cropStraighten: activeCropStraighten,
+      canvasExtensionFill: activeCanvasExtensionFill,
       activeLayerId: studio.selectedLayerId,
       strokes: proState.strokes,
       activeStroke,
@@ -1150,6 +1156,7 @@ export function PhotoViewport({
     activeColorMatchWipe,
     activeLensPerspective,
     activeCropStraighten,
+    activeCanvasExtensionFill,
     studio.selectedLayerId,
     proState.strokes,
     activeStroke,

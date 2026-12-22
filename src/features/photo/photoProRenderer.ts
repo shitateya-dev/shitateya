@@ -36,6 +36,7 @@ import {
   type ToneCurveState,
 } from "../inspector/toneCurveMath";
 import { applyBlendIfToRgba, type BlendIfConfig, hasActiveBlendIf } from "./blendIfEngine";
+import type { CanvasExtensionFillConfig } from "./canvasSizeEngine";
 import {
   applyCropStraightenToRgbaBuffer,
   type CropStraightenConfig,
@@ -70,6 +71,7 @@ import {
   getPhotoProState,
   type RetouchPoint,
   resolveProjectBlendIfMap,
+  resolveProjectCanvasExtensionFill,
   resolveProjectColorMatchWipe,
   resolveProjectCropStraighten,
   resolveProjectLensPerspective,
@@ -120,6 +122,7 @@ export interface PhotoProRenderOptions {
   layerTextWarpTelop?: Readonly<Record<string, TextWarpTelopConfig>> | null;
   lensPerspective?: LensPerspectiveConfig | null;
   cropStraighten?: CropStraightenConfig | null;
+  canvasExtensionFill?: CanvasExtensionFillConfig | null;
   activeLayerId?: string | null;
   strokes: readonly BrushStrokeRecord[];
   activeStroke?: BrushStrokeRecord | null;
@@ -1467,6 +1470,38 @@ function createSolidRgbaBuffer(width: number, height: number, hex: string): Uint
   return out;
 }
 
+function drawBlurFitCanvasBackdrop(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  docWidth: number,
+  blurRadiusPx: number,
+  sourceImage: HTMLImageElement | null,
+): void {
+  const scaleRatio = w / Math.max(1, docWidth);
+  const effectiveBlur = Math.max(
+    4,
+    Math.min(48, Math.round(blurRadiusPx * Math.max(0.35, scaleRatio))),
+  );
+  ctx.save();
+  ctx.filter = `blur(${effectiveBlur}px) saturate(1.12)`;
+  if (sourceImage?.complete && sourceImage.naturalWidth > 0 && sourceImage.naturalHeight > 0) {
+    const coverScale = Math.max(w / sourceImage.naturalWidth, h / sourceImage.naturalHeight) * 1.12;
+    const dw = sourceImage.naturalWidth * coverScale;
+    const dh = sourceImage.naturalHeight * coverScale;
+    ctx.drawImage(sourceImage, (w - dw) / 2, (h - dh) / 2, dw, dh);
+  } else {
+    const padX = w * 0.08;
+    const padY = h * 0.08;
+    ctx.translate(-padX, -padY);
+    drawFallbackLandscape(ctx, w + padX * 2, h + padY * 2);
+  }
+  ctx.filter = "none";
+  ctx.fillStyle = "rgba(12, 14, 18, 0.28)";
+  ctx.fillRect(0, 0, w, h);
+  ctx.restore();
+}
+
 export function renderPhotoProToCanvas(
   canvas: HTMLCanvasElement,
   project: ProjectSnapshotDto_Serialize,
@@ -1554,6 +1589,10 @@ export function renderPhotoProToCanvas(
     options.cropStraighten !== undefined
       ? options.cropStraighten
       : resolveProjectCropStraighten(proState, project.id);
+  const effectiveCanvasExtensionFill: CanvasExtensionFillConfig | null =
+    options.canvasExtensionFill !== undefined
+      ? options.canvasExtensionFill
+      : resolveProjectCanvasExtensionFill(proState, project.id);
   const hasCropStraighten = Boolean(
     !options.bypassAdjustment &&
       effectiveCropStraighten &&
@@ -1595,9 +1634,20 @@ export function renderPhotoProToCanvas(
       return null;
     }
 
-    if (!hasMagicWand) {
-      ctx.fillStyle = project.canvas.backgroundHex || "#141518";
-      ctx.fillRect(0, 0, w, h);
+    if (!hasMagicWand && effectiveCanvasExtensionFill?.mode !== "transparent") {
+      if (effectiveCanvasExtensionFill?.mode === "blur_fit") {
+        drawBlurFitCanvasBackdrop(
+          ctx,
+          w,
+          h,
+          docW,
+          effectiveCanvasExtensionFill.blurRadiusPx,
+          previewImg ?? null,
+        );
+      } else {
+        ctx.fillStyle = project.canvas.backgroundHex || "#141518";
+        ctx.fillRect(0, 0, w, h);
+      }
     }
     if (previewImg) {
       const scale = Math.min(w / previewImg.naturalWidth, h / previewImg.naturalHeight);
@@ -1721,11 +1771,28 @@ export function renderPhotoProToCanvas(
       ? options.activeLayerId
       : (visibleLayers[visibleLayers.length - 1]?.id ?? null)
     : null;
-  const keepTransparentBackground = hasMagicWand && visibleLayers.length <= 1;
+  const keepTransparentBackground =
+    (hasMagicWand && visibleLayers.length <= 1) ||
+    effectiveCanvasExtensionFill?.mode === "transparent";
 
   if (!keepTransparentBackground) {
-    ctx.fillStyle = project.canvas.backgroundHex || "#141518";
-    ctx.fillRect(0, 0, w, h);
+    if (effectiveCanvasExtensionFill?.mode === "blur_fit") {
+      const primaryImage =
+        visibleLayers
+          .map((layer) => (layer.sourcePath ? (loadedImages.get(layer.sourcePath) ?? null) : null))
+          .find((img) => Boolean(img?.complete && img.naturalWidth > 0)) ?? null;
+      drawBlurFitCanvasBackdrop(
+        ctx,
+        w,
+        h,
+        docW,
+        effectiveCanvasExtensionFill.blurRadiusPx,
+        primaryImage,
+      );
+    } else {
+      ctx.fillStyle = project.canvas.backgroundHex || "#141518";
+      ctx.fillRect(0, 0, w, h);
+    }
   }
 
   let appliedPerLayerStylesOffscreen = false;
