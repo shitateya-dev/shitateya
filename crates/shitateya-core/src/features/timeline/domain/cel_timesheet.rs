@@ -86,11 +86,18 @@ impl CelTimesheetSpec {
                 "Timesheet fps and total_frames must be positive".to_string(),
             ));
         }
+        let mut seen_layer_ids = std::collections::BTreeSet::new();
         for layer in &self.layers {
             if layer.id.trim().is_empty() || layer.name.trim().is_empty() {
                 return Err(TimelineError::InvalidSpec(
                     "Timesheet layer id and name must not be empty".to_string(),
                 ));
+            }
+            if !seen_layer_ids.insert(layer.id.as_str()) {
+                return Err(TimelineError::InvalidSpec(format!(
+                    "Duplicate timesheet layer id '{}'",
+                    layer.id
+                )));
             }
             let mut occupied_end = 0u32;
             let mut runs = layer.exposures.clone();
@@ -183,6 +190,12 @@ impl CelTimesheetSpec {
             return Err(TimelineError::InvalidSpec(
                 "Replacement cell asset path must not be empty".to_string(),
             ));
+        }
+        let matching_count = self.layers.iter().filter(|l| l.id == layer_id).count();
+        if matching_count > 1 {
+            return Err(TimelineError::InvalidSpec(format!(
+                "Duplicate timesheet layer id '{layer_id}'"
+            )));
         }
         let layer = self
             .layers

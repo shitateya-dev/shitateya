@@ -431,6 +431,7 @@ fn render_track_layers_onto_canvas(
                         0.0,
                         None,
                         &spec.custom_luts,
+                        &spec.track_matte_sources,
                         frame_seed,
                         model3d_renderer,
                     );
@@ -442,6 +443,7 @@ fn render_track_layers_onto_canvas(
                         tr.blur_sigma,
                         None,
                         &spec.custom_luts,
+                        &spec.track_matte_sources,
                         frame_seed,
                         model3d_renderer,
                     );
@@ -717,14 +719,47 @@ fn render_standalone_layer_onto_canvas(
         if let Some((angle_deg, progress)) = angled_wipe {
             apply_angled_wipe_mask(&mut processed, angle_deg, progress);
         }
-        composite_layer_with_opacity(
-            canvas,
-            &processed,
-            layer,
-            layer.transform.opacity * opacity_mult,
-            slide_progress,
-            layer.blend_mode,
-        );
+        if layer
+            .track_matte
+            .as_ref()
+            .is_some_and(crate::features::timeline::domain::ClipTrackMatteSpec::is_active)
+        {
+            let mut full_buf = RgbaImage::from_pixel(canvas_w, canvas_h, Rgba([0, 0, 0, 0]));
+            composite_layer_with_opacity(
+                &mut full_buf,
+                &processed,
+                layer,
+                1.0,
+                slide_progress,
+                TimelineBlendMode::Normal,
+            );
+            apply_layer_track_matte(
+                &mut full_buf,
+                layer,
+                canvas_w,
+                canvas_h,
+                preview_scale,
+                custom_luts,
+                track_matte_sources,
+                frame_seed,
+                model3d_renderer,
+            );
+            composite_full_canvas(
+                canvas,
+                &full_buf,
+                layer.transform.opacity * opacity_mult,
+                layer.blend_mode,
+            );
+        } else {
+            composite_layer_with_opacity(
+                canvas,
+                &processed,
+                layer,
+                layer.transform.opacity * opacity_mult,
+                slide_progress,
+                layer.blend_mode,
+            );
+        }
     }
     true
 }
@@ -738,6 +773,7 @@ fn render_layer_onto_transparent_canvas(
     extra_blur_sigma: f64,
     dip_color: Option<(Rgba<u8>, f64)>,
     custom_luts: &BTreeMap<String, CustomLutEntry>,
+    track_matte_sources: &BTreeMap<String, ActiveFrameLayer>,
     frame_seed: i32,
     model3d_renderer: Option<&dyn TimelineModel3dRendererPort>,
 ) -> Option<RgbaImage> {
@@ -772,6 +808,17 @@ fn render_layer_onto_transparent_canvas(
         if let Some((dip_rgba, progress)) = dip_color {
             apply_dip_color(&mut processed, dip_rgba, progress);
         }
+        apply_layer_track_matte(
+            &mut processed,
+            layer,
+            canvas_w,
+            canvas_h,
+            preview_scale,
+            custom_luts,
+            track_matte_sources,
+            frame_seed,
+            model3d_renderer,
+        );
         composite_full_canvas(
             &mut buf,
             &processed,
@@ -829,6 +876,17 @@ fn render_layer_onto_transparent_canvas(
         if let Some((dip_rgba, progress)) = dip_color {
             apply_dip_color(&mut processed, dip_rgba, progress);
         }
+        apply_layer_track_matte(
+            &mut processed,
+            layer,
+            canvas_w,
+            canvas_h,
+            preview_scale,
+            custom_luts,
+            track_matte_sources,
+            frame_seed,
+            model3d_renderer,
+        );
         composite_full_canvas(
             &mut buf,
             &processed,
@@ -855,6 +913,17 @@ fn render_layer_onto_transparent_canvas(
             layer.transform.opacity,
             None,
             TimelineBlendMode::Normal,
+        );
+        apply_layer_track_matte(
+            &mut buf,
+            layer,
+            canvas_w,
+            canvas_h,
+            preview_scale,
+            custom_luts,
+            track_matte_sources,
+            frame_seed,
+            model3d_renderer,
         );
     }
     Some(buf)
@@ -936,6 +1005,7 @@ fn apply_layer_track_matte(
         return;
     }
     let scale = normalize_preview_scale(preview_scale);
+    let empty_mattes = BTreeMap::new();
     let matte_img = track_matte_sources
         .get(matte_spec.matte_clip_id.trim())
         .and_then(|matte_layer| {
@@ -947,6 +1017,7 @@ fn apply_layer_track_matte(
                 0.0,
                 None,
                 custom_luts,
+                &empty_mattes,
                 frame_seed,
                 model3d_renderer,
             )

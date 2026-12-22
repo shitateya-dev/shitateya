@@ -3985,7 +3985,7 @@ impl TimelineSequence {
                     if !referenced_matte_ids.contains(&clip.id) {
                         continue;
                     }
-                    let is_active = match clip.effective_frame_range(seq.fps) {
+                    let is_active = match clip.effective_frame_range_rational(seq.rational_fps()) {
                         Some((sf, ef)) => frame_index >= sf && frame_index < ef,
                         None => time_ms >= clip.start_ms && time_ms < clip.end_ms(),
                     };

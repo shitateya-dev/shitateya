@@ -574,6 +574,26 @@ impl PreviewCachePlanner {
                                 }
                             }
                         }
+                        if let Some(matte) = expanded_seq.clip_track_matte(&clip.id) {
+                            if matte.is_active() {
+                                if let Some((_, matte_clip)) =
+                                    expanded_seq.find_clip(matte.matte_clip_id.trim())
+                                {
+                                    if !matte_clip.source_path.trim().is_empty() {
+                                        paths.insert(matte_clip.source_path.clone());
+                                    }
+                                    if let Some(seq_spec) =
+                                        expanded_seq.clip_image_sequence(&matte_clip.id)
+                                    {
+                                        for seq_path in seq_spec.all_referenced_paths() {
+                                            if !seq_path.trim().is_empty() {
+                                                paths.insert(seq_path.to_string());
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
                 for tp in &expanded_seq.trim_paths {
@@ -866,6 +886,22 @@ pub fn collect_visual_source_paths(sequence: &TimelineSequence) -> Vec<String> {
                 unique.insert(path.to_string());
             }
         }
+        if let Some(matte) = sequence.clip_track_matte(&entry.clip.id) {
+            if matte.is_active() {
+                if let Some((_, matte_clip)) = sequence.find_clip(matte.matte_clip_id.trim()) {
+                    if !matte_clip.source_path.trim().is_empty() {
+                        unique.insert(matte_clip.source_path.clone());
+                    }
+                    if let Some(seq_spec) = sequence.clip_image_sequence(&matte_clip.id) {
+                        for path in seq_spec.all_referenced_paths() {
+                            if !path.trim().is_empty() {
+                                unique.insert(path.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
     for tp in &sequence.trim_paths {
         if tp.enabled && tp.marker.kind == TrimPathMarkerKind::Image {
@@ -1025,16 +1061,16 @@ pub fn slice_sequence_for_preview_segment(
                 sliced_clip.start_ms = seg_start_ms;
                 sliced_clip.duration_ms = target_dur_ms;
                 if sliced_clip.has_frame_timing() {
-                    let seg_sf =
-                        TimelineSequence::frame_index_for_time_ms(seg_start_ms, sequence.fps);
+                    let rate = sequence.rational_fps();
+                    let seg_sf = rate.time_ms_to_frame(seg_start_ms);
                     let orig_end_f = sliced_clip
-                        .effective_frame_range(sequence.fps)
+                        .effective_frame_range_rational(rate)
                         .map_or(seg_sf + 1, |(_, ef)| ef);
                     let rem_frames = orig_end_f.saturating_sub(seg_sf).max(1);
-                    let target_frames =
-                        TimelineSequence::frame_count_for_duration_ms(target_dur_ms, sequence.fps)
-                            .min(rem_frames)
-                            .max(1);
+                    let target_frames = rate
+                        .duration_ms_to_frame_count(target_dur_ms)
+                        .min(rem_frames)
+                        .max(1);
                     sliced_clip.start_frame = Some(seg_sf);
                     sliced_clip.duration_frames = Some(target_frames);
                 }
@@ -1060,9 +1096,10 @@ pub fn slice_sequence_for_preview_segment(
                 }
                 sliced_clip.duration_ms = target_dur_ms;
                 if sliced_clip.has_frame_timing() {
-                    let target_frames =
-                        TimelineSequence::frame_count_for_duration_ms(target_dur_ms, sequence.fps)
-                            .max(1);
+                    let target_frames = sequence
+                        .rational_fps()
+                        .duration_ms_to_frame_count(target_dur_ms)
+                        .max(1);
                     sliced_clip.duration_frames = Some(target_frames);
                 }
             }
@@ -1096,7 +1133,7 @@ pub fn slice_sequence_for_preview_segment(
     let local_range_start_ms = seg_start_ms.saturating_sub(origin_ms);
     let local_range_end_ms = clamped_end.saturating_sub(origin_ms);
 
-    let origin_frames = TimelineSequence::frame_index_for_time_ms(origin_ms, sequence.fps);
+    let origin_frames = sequence.rational_fps().time_ms_to_frame(origin_ms);
     // 4. Rebuild tracks (ONLY Video & Subtitle tracks -> video-only MP4, no audio decoding!).
     let mut sliced_tracks: Vec<TimelineTrack> = Vec::new();
     for track in &sequence.tracks {
@@ -1653,7 +1690,10 @@ fn compute_segment_content_hash(
     hasher.update_str(PREVIEW_CACHE_HASH_SCHEMA_VERSION);
     hasher.update_u32(width);
     hasher.update_u32(height);
+    let rate = sequence.rational_fps();
     hasher.update_u32(fps);
+    hasher.update_u32(rate.num);
+    hasher.update_u32(rate.den);
     hasher.update_str(background_hex.unwrap_or("#141518"));
     hasher.update_u32(seg_start_ms);
     hasher.update_u32(seg_end_ms);
@@ -1749,9 +1789,60 @@ fn compute_segment_content_hash(
             if matte.is_active() {
                 if let Some((_, matte_clip)) = sequence.find_clip(matte.matte_clip_id.trim()) {
                     hasher.update_json(matte_clip);
+                    hasher.update_json(&sequence.styled_transition_for_clip(&matte_clip.id));
+                    hasher.update_json(&sequence.speed_ramp_for_clip(&matte_clip.id));
+                    hasher.update_json(&sequence.clip_blend_mode(&matte_clip.id));
+                    hasher.update_json(&sequence.clip_model3d(&matte_clip.id));
                     hasher.update_json(&sequence.clip_keyer(&matte_clip.id));
                     hasher.update_json(&sequence.clip_advanced_color(&matte_clip.id));
+                    hasher.update_json(&sequence.clip_motion_tracking(&matte_clip.id));
+                    hasher.update_json(&sequence.resolve_track_pin_for_clip(&matte_clip.id));
+                    hasher.update_json(&sequence.clip_transform_hierarchy(&matte_clip.id));
                     hasher.update_json(&sequence.resolve_clip_hierarchy(&matte_clip.id));
+                    if let Some(seq_spec) = sequence.clip_image_sequence(&matte_clip.id) {
+                        hasher.update_str("MATTE_IMG_SEQ");
+                        hasher.update_json(seq_spec);
+                        for seq_path in seq_spec.all_referenced_paths() {
+                            if let Some(fp) = fingerprints.get(seq_path) {
+                                if !fp.content_hash.is_empty() {
+                                    hasher.update_str("MATTE_SEQ_FP_CONTENT");
+                                    hasher.update_u64(fp.byte_len);
+                                    hasher.update_str(&fp.content_hash);
+                                } else {
+                                    hasher.update_str("MATTE_SEQ_FP_META");
+                                    hasher.update_str(&fp.path);
+                                    hasher.update_u64(fp.byte_len);
+                                    hasher.update_u64(fp.modified_unix_ms);
+                                }
+                            } else {
+                                hasher.update_str(seq_path);
+                                hasher.update_str("NO_MATTE_SEQ_FP");
+                            }
+                        }
+                    }
+                    if let Some(lut_id) = sequence
+                        .clip_advanced_color(&matte_clip.id)
+                        .and_then(|adv| adv.lut.as_ref())
+                        .and_then(|lut| lut.selected_lut_id.as_deref())
+                    {
+                        hasher.update_json(&sequence.custom_luts.get(lut_id));
+                    }
+                    if let Some(fp) = fingerprints.get(&matte_clip.source_path) {
+                        if !fp.content_hash.is_empty() {
+                            hasher.update_str("MATTE_FP_CONTENT");
+                            hasher.update_u64(fp.byte_len);
+                            hasher.update_str(&fp.content_hash);
+                        } else {
+                            hasher.update_str("MATTE_FP_META");
+                            hasher.update_str(&matte_clip.source_path);
+                            hasher.update_str(&fp.path);
+                            hasher.update_u64(fp.byte_len);
+                            hasher.update_u64(fp.modified_unix_ms);
+                        }
+                    } else {
+                        hasher.update_str("NO_MATTE_FP");
+                        hasher.update_str(&matte_clip.source_path);
+                    }
                 }
             }
         }
