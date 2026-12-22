@@ -588,6 +588,7 @@ export function AudioSpectrumPhasePanel({
                   strokeWidth="2"
                   strokeLinecap="round"
                   strokeLinejoin="round"
+                  strokeDasharray={chain.enabled && chain.eq.enabled ? undefined : "4 3"}
                   strokeOpacity={chain.enabled && chain.eq.enabled ? 0.96 : 0.45}
                 />
               </g>

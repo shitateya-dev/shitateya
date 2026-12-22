@@ -84,6 +84,7 @@ import {
   DEFAULT_SUBTITLE_STYLE,
   ensurePsdExtension,
   ensureShtExtension,
+  formatTrackDisplayName,
   type HistogramBuckets,
   inferAspectPresetFromCanvas,
   type LayoutDensity,
@@ -989,7 +990,7 @@ export async function executeThreePointEditOnClient(params: {
     return {
       timeline: latestTimeline,
       trackId: targetTrack.id,
-      trackName: targetTrack.name,
+      trackName: formatTrackDisplayName(targetTrack),
       placedClipId,
       mode,
       startMs: plan.newClip.timelineStartMs,
@@ -1069,7 +1070,7 @@ export async function executeThreePointEditOnClient(params: {
   return {
     timeline: latestTimeline,
     trackId: targetTrack.id,
-    trackName: targetTrack.name,
+    trackName: formatTrackDisplayName(targetTrack),
     placedClipId,
     mode,
     startMs: plan.newClip.timelineStartMs,

@@ -258,6 +258,16 @@ describe("スピードランプ＆リタイムカーブ / 逆再生 / フリー�
     expect(initialHtml).toContain("ビート静止ヒット");
     expect(initialHtml).toContain("逆再生巻き戻し");
     expect(initialHtml).toContain("リセット");
+    // Issue #341: 1280x720 ノートPC幅でもプリセット文字が省略記号で切れない2列グリッド＋折り返し禁止構成
+    expect(initialHtml).toContain(
+      'data-testid="speed-ramp-presets" class="grid grid-cols-2 gap-1 2xl:grid-cols-3"',
+    );
+    expect(initialHtml).toMatch(
+      /data-speed-preset="beat-freeze-hit"[^>]*class="[^"]*whitespace-nowrap[^"]*"/,
+    );
+    expect(initialHtml).not.toMatch(
+      /data-speed-preset="beat-freeze-hit"[^>]*class="[^"]*truncate[^"]*"/,
+    );
     expect(initialHtml).toContain("フレームブレンド");
     expect(initialHtml).toContain("オプティカルフロー");
 
