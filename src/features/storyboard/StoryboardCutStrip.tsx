@@ -2,6 +2,7 @@ import {
   AlertTriangle,
   ArrowLeft,
   ArrowRight,
+  BookOpen,
   Clock,
   Copy,
   GripVertical,
@@ -26,10 +27,12 @@ import {
 export interface StoryboardCutStripProps {
   cuts: readonly StoryboardCut[];
   annotations?: readonly CutReviewAnnotation[];
+  impactedScriptCutIds?: ReadonlySet<string>;
   selectedCutId: string | null;
   activePlaybackCutId: string | null;
   fps: number;
   onSelectCut: (cutId: string) => void;
+  onJumpToScriptSource?: (cutId: string) => void;
   onReorderCut: (fromIndex: number, toIndex: number) => void;
   onMoveCut: (cutId: string, delta: -1 | 1) => void;
   onNudgeDurationMs: (cutId: string, deltaMs: number) => void;
@@ -41,10 +44,12 @@ export interface StoryboardCutStripProps {
 export function StoryboardCutStrip({
   cuts,
   annotations = [],
+  impactedScriptCutIds,
   selectedCutId,
   activePlaybackCutId,
   fps,
   onSelectCut,
+  onJumpToScriptSource,
   onReorderCut,
   onMoveCut,
   onNudgeDurationMs,
@@ -327,12 +332,34 @@ export function StoryboardCutStrip({
                   ) : (
                     <span className="text-[var(--text-muted)]">音声なし</span>
                   )}
-                  {cut.storyContext && (
+                  {cut.scriptLink && onJumpToScriptSource ? (
+                    <button
+                      type="button"
+                      data-testid={`cut-card-script-source-${cut.cutCode}`}
+                      title="このカットの脚本出典箇所へ戻る"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onJumpToScriptSource(cut.cutId);
+                      }}
+                      className={`inline-flex max-w-[116px] shrink-0 items-center gap-0.5 truncate rounded-[2px] border px-1 py-0.5 text-[9px] font-semibold transition-colors ${
+                        impactedScriptCutIds?.has(cut.cutId)
+                          ? "border-[var(--status-danger)]/60 bg-[var(--status-danger)]/15 text-[var(--status-danger)] hover:bg-[var(--status-danger)]/25"
+                          : "border-[var(--accent-focus)]/45 bg-[var(--accent-tint)] text-[var(--accent-focus)] hover:bg-[var(--bg-hover)]"
+                      }`}
+                    >
+                      <BookOpen className="h-2.5 w-2.5 shrink-0" />
+                      <span className="truncate">
+                        {impactedScriptCutIds?.has(cut.cutId)
+                          ? "脚本改訂あり"
+                          : `出典 ${cut.storyContext?.scriptSceneId || "脚本"}`}
+                      </span>
+                    </button>
+                  ) : cut.storyContext ? (
                     <span className="inline-flex max-w-[104px] shrink-0 items-center gap-0.5 truncate rounded-[2px] bg-[#242c3c] px-1 py-0.5 text-[#9bc0f7]">
                       <Clock className="h-2.5 w-2.5 shrink-0" />
                       <span className="truncate">{cut.storyContext.storyTimeLabel}</span>
                     </span>
-                  )}
+                  ) : null}
                 </div>
               </div>
             </div>

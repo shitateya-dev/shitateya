@@ -1,5 +1,6 @@
 import {
   AlertTriangle,
+  BookOpen,
   CheckCircle2,
   Clapperboard,
   Film,
@@ -12,11 +13,14 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import type { MediaPoolItem } from "../../app/studioTypes";
+import { isEntryVisibleInContext, useWorldBibleState, type WorldBibleEntry } from "../bible";
 import { CutReviewComparePanel } from "./CutReviewComparePanel";
 import { countOutOfRangeAnnotations } from "./cutReviewEngine";
+import { ScriptStoryboardPanel } from "./ScriptStoryboardPanel";
 import { StoryboardAnimaticMonitor } from "./StoryboardAnimaticMonitor";
 import { StoryboardCutEditor } from "./StoryboardCutEditor";
 import { StoryboardCutStrip } from "./StoryboardCutStrip";
+import { computeScriptRevisionImpacts } from "./scriptStoryboardEngine";
 import {
   computeStoryboardTimelineLayout,
   evaluateAnimaticAtTime,
@@ -25,12 +29,13 @@ import {
 } from "./storyboardEngine";
 import { storyboardActions, useStoryboardState } from "./storyboardStore";
 
-export type StoryboardViewMode = "animatic" | "review";
+export type StoryboardViewMode = "animatic" | "script" | "review";
 
 export interface StoryboardWorkspaceProps {
   projectId?: string | null;
   fps?: number;
   initialViewMode?: StoryboardViewMode;
+  bibleEntriesOverride?: readonly WorldBibleEntry[];
   mediaPool: readonly MediaPoolItem[];
   mediaThumbUrls: ReadonlyMap<string, string>;
   onSyncToTimeline: (cuts: readonly StoryboardCut[]) => Promise<{
@@ -55,6 +60,7 @@ export function StoryboardWorkspace({
   projectId,
   fps = 30,
   initialViewMode = "animatic",
+  bibleEntriesOverride,
   mediaPool,
   mediaThumbUrls,
   onSyncToTimeline,
@@ -62,12 +68,40 @@ export function StoryboardWorkspace({
   className = "",
 }: StoryboardWorkspaceProps) {
   const { session } = useStoryboardState();
+  const worldBibleState = useWorldBibleState();
   const [syncing, setSyncing] = useState(false);
   const [viewMode, setViewMode] = useState<StoryboardViewMode>(initialViewMode);
 
   useEffect(() => {
     storyboardActions.setActiveProject(projectId);
   }, [projectId]);
+
+  const visibleBibleEntries = useMemo(() => {
+    if (bibleEntriesOverride) return bibleEntriesOverride;
+    if (!worldBibleState.context.projectId && !worldBibleState.context.seriesId) {
+      return worldBibleState.entries;
+    }
+    return worldBibleState.entries.filter((entry) =>
+      isEntryVisibleInContext(entry, worldBibleState.context),
+    );
+  }, [bibleEntriesOverride, worldBibleState.context, worldBibleState.entries]);
+
+  const scriptImpactSummary = useMemo(
+    () =>
+      session.scriptDocument
+        ? computeScriptRevisionImpacts(session.scriptDocument, session.cuts)
+        : null,
+    [session.scriptDocument, session.cuts],
+  );
+  const impactedScriptCutIdSet = useMemo(
+    () => new Set((scriptImpactSummary?.impactedCuts ?? []).map((item) => item.cutId)),
+    [scriptImpactSummary],
+  );
+
+  const handleJumpToCutScriptSource = (cutId: string) => {
+    storyboardActions.jumpToCutScriptSource(cutId);
+    setViewMode("script");
+  };
 
   const layout = computeStoryboardTimelineLayout(session.cuts);
   const frame = evaluateAnimaticAtTime(session.cuts, session.playheadMs);
@@ -144,6 +178,33 @@ export function StoryboardWorkspace({
             >
               <Film className="h-3 w-3" />
               <span>仮再生・構成</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              data-testid="storyboard-mode-script-btn"
+              aria-selected={viewMode === "script"}
+              onClick={() => setViewMode("script")}
+              className={`flex h-[20px] items-center gap-1 whitespace-nowrap rounded-[2px] px-2 text-[10px] font-semibold transition-colors ${
+                viewMode === "script"
+                  ? "bg-[var(--accent-tint)] text-[var(--accent-focus)]"
+                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <BookOpen className="h-3 w-3" />
+              <span>脚本・改訂連動</span>
+              {(scriptImpactSummary?.impactedCuts.length ?? 0) > 0 ? (
+                <span
+                  data-testid="storyboard-script-impact-tab-pill"
+                  className="inline-flex items-center gap-0.5 rounded-[2px] bg-[var(--status-danger)] px-1 py-0 text-[9px] font-bold text-white"
+                >
+                  改訂 {scriptImpactSummary?.impactedCuts.length}
+                </span>
+              ) : (scriptImpactSummary?.unusedBeats.length ?? 0) > 0 ? (
+                <span className="rounded-[2px] bg-[var(--status-warn)]/20 px-1 py-0 text-[9px] tabular-nums text-[var(--status-warn)]">
+                  未使用 {scriptImpactSummary?.unusedBeats.length}
+                </span>
+              ) : null}
             </button>
             <button
               type="button"
@@ -262,9 +323,59 @@ export function StoryboardWorkspace({
         </div>
       </div>
 
-      {/* Upper Split: Animatic + Cut Editor OR Frame.io-grade Version Compare & Review */}
+      {/* Upper Split: Animatic + Cut Editor OR Script Import/Revision OR Version Compare & Review */}
       <div className="flex min-h-0 flex-[58] overflow-hidden">
-        {viewMode === "review" ? (
+        {viewMode === "script" ? (
+          <ScriptStoryboardPanel
+            scriptDocument={session.scriptDocument}
+            cuts={session.cuts}
+            selectedCutId={selectedEntry?.cut.cutId ?? null}
+            bibleEntries={visibleBibleEntries}
+            highlightedTarget={session.highlightedScriptTarget}
+            onImportScriptText={(rawText, options) =>
+              storyboardActions.importScriptFromText(rawText, options)
+            }
+            onReviseScriptText={(rawText, options) =>
+              storyboardActions.reviseScriptFromText(rawText, options)
+            }
+            onEditBeatText={(sceneId, beatId, nextText) =>
+              storyboardActions.editScriptBeatText(sceneId, beatId, nextText)
+            }
+            onEditSceneMeta={(sceneId, patch) =>
+              storyboardActions.editScriptSceneMeta(sceneId, patch)
+            }
+            onBindLocation={(sceneId, bibleEntryId) =>
+              storyboardActions.bindScriptLocation(sceneId, bibleEntryId)
+            }
+            onBindCharacter={(sceneId, speakerName, bibleEntryId) =>
+              storyboardActions.bindScriptCharacter(sceneId, speakerName, bibleEntryId)
+            }
+            onAutoBindBible={(entries) => storyboardActions.autoBindScriptToBible(entries)}
+            onAssignBeatsToNewCut={(sceneId, beatIds, entries) =>
+              storyboardActions.assignScriptBeatsToNewCut(sceneId, beatIds, {
+                bibleEntries: entries,
+              })
+            }
+            onAssignBeatsToExistingCut={(cutId, sceneId, beatIds, entries) =>
+              storyboardActions.assignScriptBeatsToExistingCut(cutId, sceneId, beatIds, {
+                bibleEntries: entries,
+                mode: "append",
+              })
+            }
+            onUnassignBeatFromCut={(cutId, beatId) =>
+              storyboardActions.unassignScriptBeatFromCut(cutId, beatId)
+            }
+            onSetCutDialogueApproved={(cutId, approved) =>
+              storyboardActions.setCutDialogueApproved(cutId, approved)
+            }
+            onApplyRevisionDecisions={(decisions, entries) =>
+              storyboardActions.applyScriptRevisionDecisions(decisions, entries)
+            }
+            onSelectCut={(cutId) => storyboardActions.selectCut(cutId, { seekToCutStart: true })}
+            onJumpToCutSource={handleJumpToCutScriptSource}
+            onClearHighlight={() => storyboardActions.clearHighlightedScriptTarget()}
+          />
+        ) : viewMode === "review" ? (
           <CutReviewComparePanel
             cuts={session.cuts}
             selectedCutId={selectedEntry?.cut.cutId ?? null}
@@ -318,6 +429,7 @@ export function StoryboardWorkspace({
               mediaPool={mediaPool}
               mediaThumbUrls={mediaThumbUrls}
               onOpenReviewCompare={() => setViewMode("review")}
+              onJumpToScriptSource={handleJumpToCutScriptSource}
               onUpdateCut={(cutId, patch, label) =>
                 storyboardActions.updateCut(cutId, patch, label)
               }
@@ -350,10 +462,12 @@ export function StoryboardWorkspace({
         <StoryboardCutStrip
           cuts={session.cuts}
           annotations={session.annotations}
+          impactedScriptCutIds={impactedScriptCutIdSet}
           selectedCutId={selectedEntry?.cut.cutId ?? null}
           activePlaybackCutId={frame.activeEntry?.cut.cutId ?? null}
           fps={fps}
           onSelectCut={(cutId) => storyboardActions.selectCut(cutId, { seekToCutStart: true })}
+          onJumpToScriptSource={handleJumpToCutScriptSource}
           onReorderCut={(from, to) => storyboardActions.reorderCut(from, to)}
           onMoveCut={(cutId, delta) => storyboardActions.moveCut(cutId, delta)}
           onNudgeDurationMs={(cutId, deltaMs) => storyboardActions.nudgeCutDuration(cutId, deltaMs)}
