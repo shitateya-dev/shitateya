@@ -308,22 +308,23 @@ describe("Issue #617: 日常編集・書き出し・型抜き画面の視認性�
     const themeCss = readRepoFile("src/styles/theme.css");
     const photoSrc = readRepoFile("src/features/photo/PhotoViewport.tsx");
 
-    // PhotoViewport.tsx の実装クラスから実際の吸着・ガイド配色を抽出して検査
-    const snapMatch = photoSrc.match(/bg-\[(#[0-9a-fA-F]{6})\][^"]*text-(white|#[0-9a-fA-F]{6})/);
-    expect(snapMatch).not.toBeNull();
-    const snapBg = snapMatch?.[1] ?? "";
-    const snapFg = snapMatch?.[2] === "white" ? "#ffffff" : (snapMatch?.[2] ?? "");
-    expect(
-      contrastRatioHex(snapFg, snapBg),
-      "PhotoViewport smart snap badge",
-    ).toBeGreaterThanOrEqual(4.5);
-
-    const guideMatch = photoSrc.match(/bg-\[(#0ea5e9)\][^"]*text-\[(#[0-9a-fA-F]{6})\]/);
-    expect(guideMatch).not.toBeNull();
-    expect(
-      contrastRatioHex(guideMatch?.[2] ?? "", guideMatch?.[1] ?? ""),
-      "PhotoViewport smart guide badge",
-    ).toBeGreaterThanOrEqual(4.5);
+    // PhotoViewport.tsx の実装クラスから全バッジ配色（ガイド削除 #b91c1c・スマート吸着 #a21caf・ガイド #0ea5e9）を抽出して検査
+    const whiteBadgeMatches = Array.from(
+      photoSrc.matchAll(/bg-\[(#[0-9a-fA-F]{6})\][^"]*text-(white|\[#[0-9a-fA-F]{6}\])/g),
+    );
+    expect(whiteBadgeMatches.length).toBeGreaterThanOrEqual(6);
+    const seenBgs = new Set<string>();
+    for (const m of whiteBadgeMatches) {
+      const bg = m[1].toLowerCase();
+      const fg = m[2] === "white" ? "#ffffff" : m[2].slice(1, -1);
+      seenBgs.add(bg);
+      expect(contrastRatioHex(fg, bg), `PhotoViewport badge ${fg} on ${bg}`).toBeGreaterThanOrEqual(
+        4.5,
+      );
+    }
+    expect(seenBgs.has("#b91c1c")).toBe(true);
+    expect(seenBgs.has("#a21caf")).toBe(true);
+    expect(seenBgs.has("#0ea5e9")).toBe(true);
 
     const darkBlock = /:root\s*\{([\s\S]*?)\n\}/;
     const lightBlock = /\[data-theme="light"\]\s*\{([\s\S]*?)\n\}/;

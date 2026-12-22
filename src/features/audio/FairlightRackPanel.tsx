@@ -511,10 +511,10 @@ function ModuleHeader({
         aria-label={toggleLabel}
         aria-pressed={enabled}
         onClick={onToggle}
-        className={`border border-transparent flex h-[18px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] px-1.5 text-[10px] font-semibold transition-colors ${
+        className={`border flex h-[18px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] px-1.5 text-[10px] font-semibold transition-colors ${
           enabled
-            ? "bg-[var(--accent-focus)]/20 text-[var(--accent-focus)] ring-1 ring-inset ring-[var(--accent-focus)]/60"
-            : "border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+            ? "border-transparent bg-[var(--accent-focus)]/20 text-[var(--accent-focus)] ring-1 ring-inset ring-[var(--accent-focus)]/60"
+            : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
         } disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100`}
       >
         <Power className="h-2.5 w-2.5 shrink-0" />
