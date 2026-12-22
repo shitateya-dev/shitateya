@@ -12,6 +12,11 @@ import {
   createDefaultAssetLibraryClient,
   type ImportLibraryAssetActionResult,
 } from "./assetLibraryClient";
+import type { StyleBibleFormat } from "./assetLibraryStyleBible";
+
+export type AssetLibraryInspectorMode = "detail" | "compare" | "style_bible";
+
+export const MAX_STYLE_BIBLE_REFERENCES = 5;
 
 export interface AssetLibraryStatusBanner {
   tone: "success" | "info" | "error";
@@ -38,8 +43,14 @@ export interface AssetLibraryStoreState {
   searchText: string;
   kindFilter: AssetLibraryKindFilter;
   selectedTag: string | null;
+  selectedTags: string[];
   minRating: number;
+  onlyWithScript: boolean;
   sortBy: AssetLibrarySortBy;
+  pickedEntryIds: string[];
+  inspectorMode: AssetLibraryInspectorMode;
+  styleBibleTargetTheme: string;
+  styleBibleFormat: StyleBibleFormat;
   loading: boolean;
   mutating: boolean;
   error: string | null;
@@ -69,8 +80,14 @@ function createInitialState(mode: "tauri" | "browser"): AssetLibraryStoreState {
     searchText: "",
     kindFilter: "all",
     selectedTag: null,
+    selectedTags: [],
     minRating: 0,
+    onlyWithScript: false,
     sortBy: "updated_desc",
+    pickedEntryIds: [],
+    inspectorMode: "detail",
+    styleBibleTargetTheme: "",
+    styleBibleFormat: "standard",
     loading: false,
     mutating: false,
     error: null,
@@ -152,11 +169,19 @@ export const assetLibraryActions = {
           prev.selectedEntryId && entries.some((item) => item.id === prev.selectedEntryId)
             ? prev.selectedEntryId
             : (entries[0]?.id ?? null);
+        const validIds = new Set(entries.map((item) => item.id));
+        const nextPicked = prev.pickedEntryIds.filter((id) => validIds.has(id));
+        const nextMode =
+          nextPicked.length === 0 && prev.inspectorMode !== "detail"
+            ? "detail"
+            : prev.inspectorMode;
         return {
           ...prev,
           clientMode: client.mode,
           entries,
           selectedEntryId: stillSelected,
+          pickedEntryIds: nextPicked,
+          inspectorMode: nextMode,
           loading: false,
           initialized: true,
           error: null,
@@ -181,6 +206,7 @@ export const assetLibraryActions = {
       ...prev,
       selectedEntryId: entryId,
       registerFormOpen: false,
+      inspectorMode: "detail",
     }));
   },
 
@@ -193,14 +219,33 @@ export const assetLibraryActions = {
   },
 
   setSelectedTag(selectedTag: string | null): void {
-    setState((prev) => ({
-      ...prev,
-      selectedTag: prev.selectedTag === selectedTag ? null : selectedTag,
-    }));
+    setState((prev) => {
+      if (!selectedTag) {
+        return { ...prev, selectedTag: null, selectedTags: [] };
+      }
+      const key = selectedTag.trim().toLowerCase();
+      const exists = prev.selectedTags.some((t) => t.trim().toLowerCase() === key);
+      const nextTags = exists
+        ? prev.selectedTags.filter((t) => t.trim().toLowerCase() !== key)
+        : [...prev.selectedTags, selectedTag.trim()];
+      return {
+        ...prev,
+        selectedTag: nextTags[0] ?? null,
+        selectedTags: nextTags,
+      };
+    });
+  },
+
+  toggleTagFilter(tag: string): void {
+    assetLibraryActions.setSelectedTag(tag);
   },
 
   setMinRating(minRating: number): void {
     setState((prev) => ({ ...prev, minRating }));
+  },
+
+  setOnlyWithScript(onlyWithScript: boolean): void {
+    setState((prev) => ({ ...prev, onlyWithScript }));
   },
 
   setSortBy(sortBy: AssetLibrarySortBy): void {
@@ -213,8 +258,105 @@ export const assetLibraryActions = {
       searchText: "",
       kindFilter: "all",
       selectedTag: null,
+      selectedTags: [],
       minRating: 0,
+      onlyWithScript: false,
     }));
+  },
+
+  togglePickedEntry(entryId: string): void {
+    setState((prev) => {
+      const exists = prev.pickedEntryIds.includes(entryId);
+      if (exists) {
+        const nextPicked = prev.pickedEntryIds.filter((id) => id !== entryId);
+        return {
+          ...prev,
+          pickedEntryIds: nextPicked,
+          inspectorMode: nextPicked.length === 0 ? "detail" : prev.inspectorMode,
+        };
+      }
+      if (prev.pickedEntryIds.length >= MAX_STYLE_BIBLE_REFERENCES) {
+        return {
+          ...prev,
+          statusBanner: {
+            tone: "info",
+            message: `お手本・比較に選択できる素材は最大 ${MAX_STYLE_BIBLE_REFERENCES} 件です`,
+          },
+        };
+      }
+      return {
+        ...prev,
+        pickedEntryIds: [...prev.pickedEntryIds, entryId],
+      };
+    });
+  },
+
+  setPickedEntries(entryIds: readonly string[]): void {
+    setState((prev) => {
+      const validIds = new Set(prev.entries.map((e) => e.id));
+      const deduped: string[] = [];
+      for (const id of entryIds) {
+        if (validIds.has(id) && !deduped.includes(id)) {
+          deduped.push(id);
+          if (deduped.length >= MAX_STYLE_BIBLE_REFERENCES) break;
+        }
+      }
+      return {
+        ...prev,
+        pickedEntryIds: deduped,
+        inspectorMode: deduped.length === 0 ? "detail" : prev.inspectorMode,
+      };
+    });
+  },
+
+  swapComparePair(leftId: string, rightId: string): void {
+    setState((prev) => {
+      const rest = prev.pickedEntryIds.filter((id) => id !== leftId && id !== rightId);
+      return {
+        ...prev,
+        pickedEntryIds: [rightId, leftId, ...rest],
+      };
+    });
+  },
+
+  clearPickedEntries(): void {
+    setState((prev) => ({
+      ...prev,
+      pickedEntryIds: [],
+      inspectorMode: "detail",
+    }));
+  },
+
+  setInspectorMode(inspectorMode: AssetLibraryInspectorMode): void {
+    setState((prev) => ({
+      ...prev,
+      inspectorMode,
+      registerFormOpen: false,
+    }));
+  },
+
+  openCompareMode(): void {
+    setState((prev) => ({
+      ...prev,
+      inspectorMode: "compare",
+      registerFormOpen: false,
+    }));
+  },
+
+  openStyleBibleMode(): void {
+    setState((prev) => ({
+      ...prev,
+      inspectorMode: "style_bible",
+      registerFormOpen: false,
+    }));
+  },
+
+  setStyleBibleTargetTheme(styleBibleTargetTheme: string): void {
+    setState((prev) => ({ ...prev, styleBibleTargetTheme }));
+  },
+
+  setStyleBibleFormat(styleBibleFormat: StyleBibleFormat): void {
+    setState((prev) => ({ ...prev, styleBibleFormat }));
   },
 
   setRegisterFormOpen(open: boolean): void {
@@ -323,10 +465,13 @@ export const assetLibraryActions = {
         const remaining = prev.entries.filter((item) => item.id !== entryId);
         const nextSelected =
           prev.selectedEntryId === entryId ? (remaining[0]?.id ?? null) : prev.selectedEntryId;
+        const nextPicked = prev.pickedEntryIds.filter((id) => id !== entryId);
         return {
           ...prev,
           entries: remaining,
           selectedEntryId: nextSelected,
+          pickedEntryIds: nextPicked,
+          inspectorMode: nextPicked.length === 0 ? "detail" : prev.inspectorMode,
           mutating: false,
           error: null,
           statusBanner: {
