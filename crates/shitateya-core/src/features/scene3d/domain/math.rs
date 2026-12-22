@@ -16,6 +16,10 @@ impl Vec2 {
     pub const fn new(x: f32, y: f32) -> Self {
         Self { x, y }
     }
+
+    pub fn is_finite(self) -> bool {
+        self.x.is_finite() && self.y.is_finite()
+    }
 }
 
 /// 3D Cartesian vector in right-handed coordinates (+X right, +Y up, +Z toward viewer).
@@ -574,7 +578,16 @@ impl Mat4 {
             Vec3::UNIT_Y
         };
         let up_norm = up.normalize_or(fallback_up);
-        let right = forward.cross(up_norm).normalize_or(Vec3::UNIT_X);
+        let raw_right = forward.cross(up_norm);
+        // Reject near-collinear cross products above f32 rounding noise (`sin(theta) > 1e-3`)
+        // so diagonal collinear `up` vectors cleanly fall back to an orthogonal axis.
+        let right = if raw_right.length_sq() > 1e-6 {
+            raw_right.normalize()
+        } else {
+            None
+        }
+        .or_else(|| forward.cross(fallback_up).normalize())
+        .unwrap_or(Vec3::UNIT_X);
         let true_up = right.cross(forward).normalize_or(Vec3::UNIT_Y);
 
         let look = Self::from_cols([

@@ -205,14 +205,17 @@ pub fn analyze_pcm_signal(
     for frame in interleaved_samples.chunks_exact(ch) {
         let mut frame_sum = 0.0_f64;
         for &s in frame {
-            let v = f64::from(s);
+            let raw = f64::from(s);
+            let v = if raw.is_finite() { raw } else { 0.0 };
             sum_sq += v * v;
             peak = peak.max(v.abs());
             frame_sum += v;
         }
         if ch >= 2 {
-            let l = f64::from(frame[0]);
-            let r = f64::from(frame[1]);
+            let l_raw = f64::from(frame[0]);
+            let r_raw = f64::from(frame[1]);
+            let l = if l_raw.is_finite() { l_raw } else { 0.0 };
+            let r = if r_raw.is_finite() { r_raw } else { 0.0 };
             left_sq += l * l;
             right_sq += r * r;
         }
@@ -321,17 +324,22 @@ fn compute_welch_spectrum(
     }
 
     let bin_hz = sample_rate_hz / FFT_SIZE as f64;
+    let nyquist_hz = sample_rate_hz * 0.5;
     let bands = SPECTRUM_BAND_DEFS
         .iter()
         .map(|&(label, low_hz, high_hz)| {
-            let start_bin = ((low_hz / bin_hz).floor() as usize).clamp(1, HALF);
-            let end_bin = ((high_hz / bin_hz).ceil() as usize).clamp(start_bin, HALF);
-            let band_power: f64 = avg_power[start_bin..=end_bin].iter().sum();
-            // Convert RMS power to dBFS (a full-scale sine wave has RMS power 0.5 -> -3.01 dBFS)
-            let energy_db = if band_power <= 1e-12 {
+            let energy_db = if low_hz >= nyquist_hz {
                 -120.0
             } else {
-                10.0 * band_power.log10()
+                let start_bin = ((low_hz / bin_hz).floor() as usize).clamp(1, HALF);
+                let end_bin = ((high_hz / bin_hz).ceil() as usize).clamp(start_bin, HALF);
+                let band_power: f64 = avg_power[start_bin..=end_bin].iter().sum();
+                // Convert RMS power to dBFS (a full-scale sine wave has RMS power 0.5 -> -3.01 dBFS)
+                if band_power <= 1e-12 || !band_power.is_finite() {
+                    -120.0
+                } else {
+                    10.0 * band_power.log10()
+                }
             };
             SpectrumBandMeasurement {
                 label: label.to_string(),
