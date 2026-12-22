@@ -2,6 +2,7 @@ import {
   AlertTriangle,
   ArrowRightLeft,
   BookOpen,
+  CalendarClock,
   CheckCircle2,
   ExternalLink,
   GitBranch,
@@ -81,6 +82,11 @@ export interface WorldBibleEditorProps {
   };
   onOpenGraphTab?: () => void;
   onOpenMapTab?: () => void;
+  storyTimelineSummary?: {
+    readonly eventCount: number;
+    readonly factCount: number;
+  };
+  onOpenTimelineTab?: () => void;
 }
 
 const SAMPLE_KIND_FILTERS: readonly { id: AssetLibraryKindFilter; label: string }[] = [
@@ -119,6 +125,8 @@ export function WorldBibleEditor({
   graphMapSummary,
   onOpenGraphTab,
   onOpenMapTab,
+  storyTimelineSummary,
+  onOpenTimelineTab,
 }: WorldBibleEditorProps) {
   const [newRuleText, setNewRuleText] = useState("");
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -520,6 +528,31 @@ export function WorldBibleEditor({
                     </button>
                   )}
                 </div>
+              </div>
+            )}
+
+            {/* Optional Story Timeline Quick Jump Bar (#512 — only shown when linked) */}
+            {storyTimelineSummary && onOpenTimelineTab && (
+              <div
+                data-testid="world-bible-editor-timeline-bar"
+                className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-[5px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[10.5px]"
+              >
+                <span className="inline-flex items-center gap-1 font-semibold text-[var(--text-primary)]">
+                  <CalendarClock className="h-3 w-3 text-[var(--tone-amber-fg)]" />
+                  <span>
+                    作中時系列: 関連出来事 {storyTimelineSummary.eventCount} 件 · 状態履歴{" "}
+                    {storyTimelineSummary.factCount} 件
+                  </span>
+                </span>
+                <button
+                  type="button"
+                  data-testid="world-bible-open-timeline-btn"
+                  onClick={onOpenTimelineTab}
+                  className="inline-flex h-[22px] items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)]"
+                >
+                  <CalendarClock className="h-3 w-3 text-[var(--tone-amber-fg)]" />
+                  <span>年表・時系列で見る</span>
+                </button>
               </div>
             )}
           </div>
