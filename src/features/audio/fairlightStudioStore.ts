@@ -685,13 +685,105 @@ export function computeFairlightMixerTimelineDiff(
 // Persistent External Store (survives studio mode switches & panel unmounts)
 // ---------------------------------------------------------------------------
 
+export interface CustomAudioDspPreset {
+  readonly id: string;
+  readonly name: string;
+  readonly chain: FairlightAudioChain;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface FairlightHistoryStatus {
+  readonly canUndo: boolean;
+  readonly canRedo: boolean;
+  readonly undoCount: number;
+  readonly redoCount: number;
+  readonly lastUndoLabel: string | null;
+  readonly lastRedoLabel: string | null;
+}
+
+export interface FairlightDspClipboardStatus {
+  readonly hasClipboard: boolean;
+  readonly sourceTargetId: string | null;
+  readonly sourceLabel: string | null;
+}
+
+const MAX_FAIRLIGHT_HISTORY = 60;
+
+interface FairlightHistoryEntry {
+  readonly label: string;
+  readonly session: FairlightStudioProjectSession;
+}
+
 interface PersistedStoragePayload {
   sessions: Record<string, FairlightStudioProjectSession>;
+  customDspPresets?: CustomAudioDspPreset[];
 }
 
 const sessionsByProject = new Map<string, FairlightStudioProjectSession>();
+const pastByProject = new Map<string, FairlightHistoryEntry[]>();
+const futureByProject = new Map<string, FairlightHistoryEntry[]>();
+const transactionByProject = new Map<string, FairlightHistoryEntry>();
+const historyStatusCacheByProject = new Map<string, FairlightHistoryStatus>();
+let customDspPresets: CustomAudioDspPreset[] = [];
+let dspClipboard: {
+  sourceTargetId: string;
+  sourceLabel: string;
+  chain: FairlightAudioChain;
+} | null = null;
+let cachedClipboardStatus: FairlightDspClipboardStatus = {
+  hasClipboard: false,
+  sourceTargetId: null,
+  sourceLabel: null,
+};
+let peakClearRevision = 0;
+const EMPTY_HISTORY_STATUS: FairlightHistoryStatus = {
+  canUndo: false,
+  canRedo: false,
+  undoCount: 0,
+  redoCount: 0,
+  lastUndoLabel: null,
+  lastRedoLabel: null,
+};
 const listeners = new Set<() => void>();
 let hydratedFromStorage = false;
+
+function refreshHistoryStatus(key: string): void {
+  const past = pastByProject.get(key) ?? [];
+  const future = futureByProject.get(key) ?? [];
+  historyStatusCacheByProject.set(key, {
+    canUndo: past.length > 0,
+    canRedo: future.length > 0,
+    undoCount: past.length,
+    redoCount: future.length,
+    lastUndoLabel: past[past.length - 1]?.label ?? null,
+    lastRedoLabel: future[future.length - 1]?.label ?? null,
+  });
+}
+
+function pushHistoryEntry(
+  key: string,
+  label: string,
+  beforeSession: FairlightStudioProjectSession,
+): void {
+  const prevPast = pastByProject.get(key) ?? [];
+  const nextPast = [
+    ...prevPast.slice(-(MAX_FAIRLIGHT_HISTORY - 1)),
+    { label, session: beforeSession },
+  ];
+  pastByProject.set(key, nextPast);
+  futureByProject.set(key, []);
+  refreshHistoryStatus(key);
+}
+
+function resolveDspTargetLabel(session: FairlightStudioProjectSession, targetId: string): string {
+  if (targetId === "master") return "マスターバス";
+  if (targetId === "dialogue") return "セリフバス";
+  if (targetId === "bgm") return "BGM バス";
+  if (targetId === "sfx") return "効果音バス";
+  const track = session.mixerState.tracks.find((t) => t.id === targetId);
+  return track?.name || "選択トラック";
+}
 
 function normalizeProjectKey(projectId: string | null | undefined): string {
   const trimmed = projectId?.trim();
@@ -828,6 +920,35 @@ function hydrateFromStorageOnce(): void {
         lastNormalizeCeilingLimited: Boolean(session.lastNormalizeCeilingLimited),
       });
     }
+    if (Array.isArray(parsed.customDspPresets)) {
+      const seenNames = new Set<string>();
+      const restoredPresets: CustomAudioDspPreset[] = [];
+      for (const item of parsed.customDspPresets) {
+        if (!item || typeof item !== "object") continue;
+        const name = typeof item.name === "string" ? item.name.trim() : "";
+        if (!name || seenNames.has(name)) continue;
+        const chain = sanitizeRestoredChain(item.chain);
+        if (!chain) continue;
+        seenNames.add(name);
+        restoredPresets.push({
+          id:
+            typeof item.id === "string" && item.id.trim()
+              ? item.id.trim()
+              : `custom_${restoredPresets.length + 1}`,
+          name,
+          chain,
+          createdAt:
+            typeof item.createdAt === "string" && item.createdAt.trim()
+              ? item.createdAt
+              : "2026-12-23T00:00:00.000Z",
+          updatedAt:
+            typeof item.updatedAt === "string" && item.updatedAt.trim()
+              ? item.updatedAt
+              : "2026-12-23T00:00:00.000Z",
+        });
+      }
+      customDspPresets = restoredPresets;
+    }
   } catch {
     // Ignore malformed persisted drafts safely
   }
@@ -841,7 +962,7 @@ function persistToStorage(): void {
     for (const [key, value] of sessionsByProject.entries()) {
       sessions[key] = value;
     }
-    const payload: PersistedStoragePayload = { sessions };
+    const payload: PersistedStoragePayload = { sessions, customDspPresets };
     storage.setItem(STORAGE_KEY, JSON.stringify(payload));
   } catch {
     // Ignore quota or storage security errors
@@ -869,12 +990,18 @@ function ensureSession(projectId: string | null | undefined): FairlightStudioPro
 function updateSession(
   projectId: string | null | undefined,
   updater: (current: FairlightStudioProjectSession) => FairlightStudioProjectSession,
+  historyLabel?: string,
 ): FairlightStudioProjectSession {
   const key = normalizeProjectKey(projectId);
   const current = ensureSession(key);
+  const shouldRecord = Boolean(historyLabel) && !transactionByProject.has(key);
+  const beforeSnapshot = shouldRecord ? cloneSession(current) : null;
   const next = updater(current);
   if (next === current) {
     return current;
+  }
+  if (shouldRecord && historyLabel && beforeSnapshot) {
+    pushHistoryEntry(key, historyLabel, beforeSnapshot);
   }
   sessionsByProject.set(key, next);
   emitChange();
@@ -894,6 +1021,26 @@ export function getFairlightStudioSession(
   return ensureSession(projectId);
 }
 
+export function getFairlightHistoryStatus(
+  projectId: string | null | undefined,
+): FairlightHistoryStatus {
+  const key = normalizeProjectKey(projectId);
+  return historyStatusCacheByProject.get(key) ?? EMPTY_HISTORY_STATUS;
+}
+
+export function getFairlightDspClipboardStatus(): FairlightDspClipboardStatus {
+  return cachedClipboardStatus;
+}
+
+export function getCustomDspPresets(): readonly CustomAudioDspPreset[] {
+  hydrateFromStorageOnce();
+  return customDspPresets;
+}
+
+export function getFairlightPeakClearRevision(): number {
+  return peakClearRevision;
+}
+
 export function useFairlightStudioSession(
   projectId: string | null | undefined,
 ): FairlightStudioProjectSession {
@@ -902,6 +1049,37 @@ export function useFairlightStudioSession(
     subscribeFairlightStudio,
     () => ensureSession(key),
     () => ensureSession(key),
+  );
+}
+
+export function useFairlightHistoryStatus(
+  projectId: string | null | undefined,
+): FairlightHistoryStatus {
+  const key = normalizeProjectKey(projectId);
+  return useSyncExternalStore(
+    subscribeFairlightStudio,
+    () => getFairlightHistoryStatus(key),
+    () => getFairlightHistoryStatus(key),
+  );
+}
+
+export function useFairlightDspClipboardStatus(): FairlightDspClipboardStatus {
+  return useSyncExternalStore(
+    subscribeFairlightStudio,
+    getFairlightDspClipboardStatus,
+    getFairlightDspClipboardStatus,
+  );
+}
+
+export function useCustomDspPresets(): readonly CustomAudioDspPreset[] {
+  return useSyncExternalStore(subscribeFairlightStudio, getCustomDspPresets, getCustomDspPresets);
+}
+
+export function useFairlightPeakClearRevision(): number {
+  return useSyncExternalStore(
+    subscribeFairlightStudio,
+    getFairlightPeakClearRevision,
+    getFairlightPeakClearRevision,
   );
 }
 
@@ -946,44 +1124,259 @@ export const fairlightStudioActions = {
     );
   },
 
+  beginHistoryTransaction(projectId: string | null | undefined, label: string): void {
+    const key = normalizeProjectKey(projectId);
+    if (!transactionByProject.has(key)) {
+      transactionByProject.set(key, {
+        label,
+        session: cloneSession(ensureSession(key)),
+      });
+    }
+  },
+
+  endHistoryTransaction(projectId: string | null | undefined): void {
+    const key = normalizeProjectKey(projectId);
+    const tx = transactionByProject.get(key);
+    if (!tx) return;
+    transactionByProject.delete(key);
+    const current = ensureSession(key);
+    if (JSON.stringify(tx.session) !== JSON.stringify(current)) {
+      pushHistoryEntry(key, tx.label, tx.session);
+      emitChange();
+    }
+  },
+
+  undo(projectId: string | null | undefined): boolean {
+    const key = normalizeProjectKey(projectId);
+    transactionByProject.delete(key);
+    const past = pastByProject.get(key) ?? [];
+    if (past.length === 0) return false;
+    const entry = past[past.length - 1];
+    pastByProject.set(key, past.slice(0, -1));
+    const current = ensureSession(key);
+    const prevFuture = futureByProject.get(key) ?? [];
+    futureByProject.set(key, [
+      ...prevFuture.slice(-(MAX_FAIRLIGHT_HISTORY - 1)),
+      { label: entry.label, session: cloneSession(current) },
+    ]);
+    sessionsByProject.set(key, cloneSession(entry.session));
+    refreshHistoryStatus(key);
+    emitChange();
+    return true;
+  },
+
+  redo(projectId: string | null | undefined): boolean {
+    const key = normalizeProjectKey(projectId);
+    transactionByProject.delete(key);
+    const future = futureByProject.get(key) ?? [];
+    if (future.length === 0) return false;
+    const entry = future[future.length - 1];
+    futureByProject.set(key, future.slice(0, -1));
+    const current = ensureSession(key);
+    const prevPast = pastByProject.get(key) ?? [];
+    pastByProject.set(key, [
+      ...prevPast.slice(-(MAX_FAIRLIGHT_HISTORY - 1)),
+      { label: entry.label, session: cloneSession(current) },
+    ]);
+    sessionsByProject.set(key, cloneSession(entry.session));
+    refreshHistoryStatus(key);
+    emitChange();
+    return true;
+  },
+
+  copyDspChain(projectId: string | null | undefined, sourceTargetId: string): FairlightAudioChain {
+    const resolvedTarget = sourceTargetId.trim() || "master";
+    const session = ensureSession(projectId);
+    const chain = cloneFairlightAudioChain(
+      session.audioChainsByTarget[resolvedTarget] ?? createDefaultFairlightChain(),
+    );
+    const sourceLabel = resolveDspTargetLabel(session, resolvedTarget);
+    dspClipboard = {
+      sourceTargetId: resolvedTarget,
+      sourceLabel,
+      chain,
+    };
+    cachedClipboardStatus = {
+      hasClipboard: true,
+      sourceTargetId: resolvedTarget,
+      sourceLabel,
+    };
+    emitChange();
+    return cloneFairlightAudioChain(chain);
+  },
+
+  pasteDspChain(
+    projectId: string | null | undefined,
+    destTargetId: string,
+  ): { readonly applied: boolean; readonly reason?: "empty_clipboard" | "same_target" } {
+    if (!dspClipboard) {
+      return { applied: false, reason: "empty_clipboard" };
+    }
+    const resolvedDest = destTargetId.trim() || "master";
+    if (dspClipboard.sourceTargetId === resolvedDest) {
+      return { applied: false, reason: "same_target" };
+    }
+    const copiedChain = cloneFairlightAudioChain(dspClipboard.chain);
+    updateSession(
+      projectId,
+      (current) => ({
+        ...current,
+        audioChainsByTarget: {
+          ...cloneChainsByTarget(current.audioChainsByTarget),
+          [resolvedDest]: copiedChain,
+        },
+      }),
+      "DSP 設定の貼り付け",
+    );
+    return { applied: true };
+  },
+
+  saveCustomDspPreset(
+    projectId: string | null | undefined,
+    rawName: string,
+    sourceTargetId: string,
+  ): {
+    readonly saved: boolean;
+    readonly overwritten: boolean;
+    readonly preset: CustomAudioDspPreset | null;
+    readonly message: string;
+  } {
+    hydrateFromStorageOnce();
+    const name = rawName.trim();
+    if (!name) {
+      return {
+        saved: false,
+        overwritten: false,
+        preset: null,
+        message: "プリセット名を入力してください",
+      };
+    }
+    const resolvedTarget = sourceTargetId.trim() || "master";
+    const session = ensureSession(projectId);
+    const sourceChain = cloneFairlightAudioChain(
+      session.audioChainsByTarget[resolvedTarget] ?? createDefaultFairlightChain(),
+    );
+    const now = new Date().toISOString();
+    const existingIdx = customDspPresets.findIndex((p) => p.name === name);
+    if (existingIdx >= 0) {
+      const updated: CustomAudioDspPreset = {
+        ...customDspPresets[existingIdx],
+        chain: sourceChain,
+        updatedAt: now,
+      };
+      customDspPresets = customDspPresets.map((p, i) => (i === existingIdx ? updated : p));
+      emitChange();
+      return {
+        saved: true,
+        overwritten: true,
+        preset: updated,
+        message: `カスタムプリセット「${name}」を上書き更新しました`,
+      };
+    }
+    const created: CustomAudioDspPreset = {
+      id: `custom_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      name,
+      chain: sourceChain,
+      createdAt: now,
+      updatedAt: now,
+    };
+    customDspPresets = [...customDspPresets, created];
+    emitChange();
+    return {
+      saved: true,
+      overwritten: false,
+      preset: created,
+      message: `カスタムプリセット「${name}」を保存しました`,
+    };
+  },
+
+  applyCustomDspPreset(
+    projectId: string | null | undefined,
+    presetId: string,
+    destTargetId: string,
+  ): boolean {
+    hydrateFromStorageOnce();
+    const preset = customDspPresets.find((p) => p.id === presetId);
+    if (!preset) return false;
+    const resolvedDest = destTargetId.trim() || "master";
+    const nextChain = cloneFairlightAudioChain(preset.chain);
+    updateSession(
+      projectId,
+      (current) => ({
+        ...current,
+        audioChainsByTarget: {
+          ...cloneChainsByTarget(current.audioChainsByTarget),
+          [resolvedDest]: nextChain,
+        },
+      }),
+      `プリセット「${preset.name}」適用`,
+    );
+    return true;
+  },
+
+  deleteCustomDspPreset(presetId: string): boolean {
+    hydrateFromStorageOnce();
+    const exists = customDspPresets.some((p) => p.id === presetId);
+    if (!exists) return false;
+    customDspPresets = customDspPresets.filter((p) => p.id !== presetId);
+    emitChange();
+    return true;
+  },
+
+  clearAllPeaks(): number {
+    peakClearRevision += 1;
+    emitChange();
+    return peakClearRevision;
+  },
+
   setMixerState(
     projectId: string | null | undefined,
     nextMixerState: FairlightMixerState,
+    historyLabel = "ミキサー調整",
   ): FairlightStudioProjectSession {
-    return updateSession(projectId, (current) => ({
-      ...current,
-      mixerState: cloneMixerState(nextMixerState),
-    }));
+    return updateSession(
+      projectId,
+      (current) => ({
+        ...current,
+        mixerState: cloneMixerState(nextMixerState),
+      }),
+      historyLabel,
+    );
   },
 
   setAudioChain(
     projectId: string | null | undefined,
     targetId: string,
     nextChain: FairlightAudioChain,
+    historyLabel = "DSP 設定調整",
   ): FairlightStudioProjectSession {
     const resolvedTarget = targetId.trim() || "master";
-    return updateSession(projectId, (current) => {
-      const clonedChain = cloneFairlightAudioChain(nextChain);
-      const prevAuto =
-        current.volumeAutomationByTarget[resolvedTarget] ??
-        createDefaultAudioAutomationTrackState();
-      const nextAuto: AudioAutomationTrackState = {
-        enabled: Boolean(clonedChain.volumeAutomation.enabled),
-        points: automationLaneToPoints(clonedChain.volumeAutomation),
-        duckingOptions: normalizeAutoDuckingOptions(prevAuto.duckingOptions),
-      };
-      return {
-        ...current,
-        audioChainsByTarget: {
-          ...cloneChainsByTarget(current.audioChainsByTarget),
-          [resolvedTarget]: clonedChain,
-        },
-        volumeAutomationByTarget: {
-          ...cloneVolumeAutomationByTarget(current.volumeAutomationByTarget),
-          [resolvedTarget]: nextAuto,
-        },
-      };
-    });
+    return updateSession(
+      projectId,
+      (current) => {
+        const clonedChain = cloneFairlightAudioChain(nextChain);
+        const prevAuto =
+          current.volumeAutomationByTarget[resolvedTarget] ??
+          createDefaultAudioAutomationTrackState();
+        const nextAuto: AudioAutomationTrackState = {
+          enabled: Boolean(clonedChain.volumeAutomation.enabled),
+          points: automationLaneToPoints(clonedChain.volumeAutomation),
+          duckingOptions: normalizeAutoDuckingOptions(prevAuto.duckingOptions),
+        };
+        return {
+          ...current,
+          audioChainsByTarget: {
+            ...cloneChainsByTarget(current.audioChainsByTarget),
+            [resolvedTarget]: clonedChain,
+          },
+          volumeAutomationByTarget: {
+            ...cloneVolumeAutomationByTarget(current.volumeAutomationByTarget),
+            [resolvedTarget]: nextAuto,
+          },
+        };
+      },
+      historyLabel,
+    );
   },
 
   setAudioChainsByTarget(
@@ -1208,31 +1601,35 @@ export const fairlightStudioActions = {
     targetId = "master",
   ): FairlightStudioProjectSession {
     const resolvedTarget = targetId.trim() || "master";
-    return updateSession(projectId, (current) => {
-      const existingChain =
-        current.audioChainsByTarget[resolvedTarget] ?? createDefaultFairlightChain();
-      const baseForPreset =
-        current.masteringAbCompare.mode === "original" && current.masteringAbCompare.originalChain
-          ? current.masteringAbCompare.originalChain
-          : existingChain;
-      const nextChain = applyMasteringPresetToChain(baseForPreset, presetId);
-      const nextAb = captureMasteringAbSnapshot(
-        current.masteringAbCompare,
-        existingChain,
-        nextChain,
-      );
-      return {
-        ...current,
-        activeMasteringPresetId: presetId,
-        masteringAbCompare: nextAb,
-        lastNormalizeDeltaDb: null,
-        lastNormalizeCeilingLimited: false,
-        audioChainsByTarget: {
-          ...cloneChainsByTarget(current.audioChainsByTarget),
-          [resolvedTarget]: nextChain,
-        },
-      };
-    });
+    return updateSession(
+      projectId,
+      (current) => {
+        const existingChain =
+          current.audioChainsByTarget[resolvedTarget] ?? createDefaultFairlightChain();
+        const baseForPreset =
+          current.masteringAbCompare.mode === "original" && current.masteringAbCompare.originalChain
+            ? current.masteringAbCompare.originalChain
+            : existingChain;
+        const nextChain = applyMasteringPresetToChain(baseForPreset, presetId);
+        const nextAb = captureMasteringAbSnapshot(
+          current.masteringAbCompare,
+          existingChain,
+          nextChain,
+        );
+        return {
+          ...current,
+          activeMasteringPresetId: presetId,
+          masteringAbCompare: nextAb,
+          lastNormalizeDeltaDb: null,
+          lastNormalizeCeilingLimited: false,
+          audioChainsByTarget: {
+            ...cloneChainsByTarget(current.audioChainsByTarget),
+            [resolvedTarget]: nextChain,
+          },
+        };
+      },
+      "マスタリングプリセット適用",
+    );
   },
 
   toggleMasteringAbCompare(
@@ -1240,22 +1637,26 @@ export const fairlightStudioActions = {
     targetId = "master",
   ): FairlightStudioProjectSession {
     const resolvedTarget = targetId.trim() || "master";
-    return updateSession(projectId, (current) => {
-      const existingChain =
-        current.audioChainsByTarget[resolvedTarget] ?? createDefaultFairlightChain();
-      const { nextAb, nextChain } = toggleMasteringAbCompare(
-        current.masteringAbCompare,
-        existingChain,
-      );
-      return {
-        ...current,
-        masteringAbCompare: nextAb,
-        audioChainsByTarget: {
-          ...cloneChainsByTarget(current.audioChainsByTarget),
-          [resolvedTarget]: nextChain,
-        },
-      };
-    });
+    return updateSession(
+      projectId,
+      (current) => {
+        const existingChain =
+          current.audioChainsByTarget[resolvedTarget] ?? createDefaultFairlightChain();
+        const { nextAb, nextChain } = toggleMasteringAbCompare(
+          current.masteringAbCompare,
+          existingChain,
+        );
+        return {
+          ...current,
+          masteringAbCompare: nextAb,
+          audioChainsByTarget: {
+            ...cloneChainsByTarget(current.audioChainsByTarget),
+            [resolvedTarget]: nextChain,
+          },
+        };
+      },
+      "A/B バイパス切替",
+    );
   },
 
   applyAutoLoudnessNormalize(
@@ -1276,76 +1677,80 @@ export const fairlightStudioActions = {
       predictedTruePeakDbtp: params.truePeakDbtp,
     };
 
-    const session = updateSession(projectId, (current) => {
-      const standardId = params.standardId ?? current.masteringStandardId;
-      const standard = getLoudnessStandard(standardId);
-      const plan = computeLoudnessNormalizePlan(
-        params.integratedLufs,
-        standard.targetLufs,
-        params.truePeakDbtp,
-        standard.maxTruePeakDbtp,
-      );
-      computedPlan = plan;
-
-      const existingChain =
-        current.audioChainsByTarget[resolvedTarget] ?? createDefaultFairlightChain();
-      const nextOutputGainDb = Number(
-        clampFinite(
-          existingChain.outputGainDb + plan.gainDb,
-          MIN_OUTPUT_GAIN_DB,
-          MAX_OUTPUT_GAIN_DB,
-          existingChain.outputGainDb,
-        ).toFixed(2),
-      );
-      const nextChain: FairlightAudioChain = {
-        ...cloneFairlightAudioChain(existingChain),
-        enabled: true,
-        outputGainDb: nextOutputGainDb,
-      };
-      const nextAb = captureMasteringAbSnapshot(
-        current.masteringAbCompare,
-        existingChain,
-        nextChain,
-      );
-
-      // Also apply gain delta cleanly to matching mixer bus/track strip
-      const nextMixer = cloneMixerState(current.mixerState);
-      if (resolvedTarget === "master") {
-        nextMixer.buses.master.gainDb = Number(
-          clampFinite(
-            nextMixer.buses.master.gainDb + plan.gainDb,
-            MIN_MIXER_GAIN_DB,
-            MAX_MIXER_GAIN_DB,
-            nextMixer.buses.master.gainDb,
-          ).toFixed(1),
+    const session = updateSession(
+      projectId,
+      (current) => {
+        const standardId = params.standardId ?? current.masteringStandardId;
+        const standard = getLoudnessStandard(standardId);
+        const plan = computeLoudnessNormalizePlan(
+          params.integratedLufs,
+          standard.targetLufs,
+          params.truePeakDbtp,
+          standard.maxTruePeakDbtp,
         );
-      } else {
-        const trackStrip = nextMixer.tracks.find((track) => track.id === resolvedTarget);
-        if (trackStrip) {
-          trackStrip.gainDb = Number(
+        computedPlan = plan;
+
+        const existingChain =
+          current.audioChainsByTarget[resolvedTarget] ?? createDefaultFairlightChain();
+        const nextOutputGainDb = Number(
+          clampFinite(
+            existingChain.outputGainDb + plan.gainDb,
+            MIN_OUTPUT_GAIN_DB,
+            MAX_OUTPUT_GAIN_DB,
+            existingChain.outputGainDb,
+          ).toFixed(2),
+        );
+        const nextChain: FairlightAudioChain = {
+          ...cloneFairlightAudioChain(existingChain),
+          enabled: true,
+          outputGainDb: nextOutputGainDb,
+        };
+        const nextAb = captureMasteringAbSnapshot(
+          current.masteringAbCompare,
+          existingChain,
+          nextChain,
+        );
+
+        // Also apply gain delta cleanly to matching mixer bus/track strip
+        const nextMixer = cloneMixerState(current.mixerState);
+        if (resolvedTarget === "master") {
+          nextMixer.buses.master.gainDb = Number(
             clampFinite(
-              trackStrip.gainDb + plan.gainDb,
+              nextMixer.buses.master.gainDb + plan.gainDb,
               MIN_MIXER_GAIN_DB,
               MAX_MIXER_GAIN_DB,
-              trackStrip.gainDb,
+              nextMixer.buses.master.gainDb,
             ).toFixed(1),
           );
+        } else {
+          const trackStrip = nextMixer.tracks.find((track) => track.id === resolvedTarget);
+          if (trackStrip) {
+            trackStrip.gainDb = Number(
+              clampFinite(
+                trackStrip.gainDb + plan.gainDb,
+                MIN_MIXER_GAIN_DB,
+                MAX_MIXER_GAIN_DB,
+                trackStrip.gainDb,
+              ).toFixed(1),
+            );
+          }
         }
-      }
 
-      return {
-        ...current,
-        masteringStandardId: standardId,
-        masteringAbCompare: nextAb,
-        lastNormalizeDeltaDb: plan.gainDb,
-        lastNormalizeCeilingLimited: plan.ceilingLimited,
-        mixerState: nextMixer,
-        audioChainsByTarget: {
-          ...cloneChainsByTarget(current.audioChainsByTarget),
-          [resolvedTarget]: nextChain,
-        },
-      };
-    });
+        return {
+          ...current,
+          masteringStandardId: standardId,
+          masteringAbCompare: nextAb,
+          lastNormalizeDeltaDb: plan.gainDb,
+          lastNormalizeCeilingLimited: plan.ceilingLimited,
+          mixerState: nextMixer,
+          audioChainsByTarget: {
+            ...cloneChainsByTarget(current.audioChainsByTarget),
+            [resolvedTarget]: nextChain,
+          },
+        };
+      },
+      "ラウドネス正規化",
+    );
 
     return { session, plan: computedPlan };
   },
@@ -1364,6 +1769,7 @@ export const fairlightStudioActions = {
 
   reloadFromStorageForTesting(): void {
     sessionsByProject.clear();
+    customDspPresets = [];
     hydratedFromStorage = false;
     hydrateFromStorageOnce();
     for (const listener of listeners) {
@@ -1406,6 +1812,18 @@ export const fairlightStudioActions = {
 
   resetForTesting(): void {
     sessionsByProject.clear();
+    pastByProject.clear();
+    futureByProject.clear();
+    transactionByProject.clear();
+    historyStatusCacheByProject.clear();
+    customDspPresets = [];
+    dspClipboard = null;
+    cachedClipboardStatus = {
+      hasClipboard: false,
+      sourceTargetId: null,
+      sourceLabel: null,
+    };
+    peakClearRevision = 0;
     hydratedFromStorage = true;
     const storage = getSafeLocalStorage();
     if (storage) {

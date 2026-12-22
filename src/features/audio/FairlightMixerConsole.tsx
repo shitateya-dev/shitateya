@@ -2,8 +2,11 @@ import {
   ArrowRightLeft,
   Plus,
   Power,
+  Redo2,
   RotateCcw,
   SlidersVertical,
+  Undo2,
+  Volume1,
   Volume2,
   VolumeX,
 } from "lucide-react";
@@ -11,6 +14,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
   type WheelEvent as ReactWheelEvent,
+  useEffect,
   useMemo,
   useRef,
   useState,
@@ -44,6 +48,7 @@ import {
   snapMixerGainDb,
   toggleBusMute,
   toggleBusSolo,
+  toggleMasterDim,
   toggleTrackMute,
   toggleTrackSolo,
   updateBusStrip,
@@ -64,6 +69,16 @@ export interface FairlightMixerConsoleProps {
   onSelectStrip?: (stripId: string) => void;
   /** Callback to add a real audio track to the active timeline when none exist yet */
   onAddAudioTrack?: (kind?: "audio_bgm" | "audio_ambient" | "audio_sfx") => void;
+  /** Optional Undo/Redo controls wired from Fairlight studio history */
+  canUndo?: boolean;
+  canRedo?: boolean;
+  lastUndoLabel?: string | null;
+  lastRedoLabel?: string | null;
+  onUndo?: () => void;
+  onRedo?: () => void;
+  /** Optional peak hold reset revision & callback */
+  peakClearRevision?: number;
+  onClearPeaks?: () => void;
   compact?: boolean;
 }
 
@@ -136,6 +151,7 @@ interface StereoLedVuMeterProps {
   telemetry: StereoMeterTelemetry;
   heightClassName: string;
   wide?: boolean;
+  peakClearRevision?: number;
 }
 
 function StereoLedVuMeter({
@@ -143,13 +159,34 @@ function StereoLedVuMeter({
   telemetry,
   heightClassName,
   wide = false,
+  peakClearRevision = 0,
 }: StereoLedVuMeterProps) {
+  const [peakHoldClip, setPeakHoldClip] = useState(false);
+  const [peakHoldDb, setPeakHoldDb] = useState<number>(Number.NEGATIVE_INFINITY);
+  const lastClearRef = useRef(peakClearRevision);
+
+  useEffect(() => {
+    if (lastClearRef.current !== peakClearRevision) {
+      lastClearRef.current = peakClearRevision;
+      setPeakHoldClip(false);
+      setPeakHoldDb(Number.NEGATIVE_INFINITY);
+      return;
+    }
+    if (telemetry.clipping && !peakHoldClip) {
+      setPeakHoldClip(true);
+    }
+    if (Number.isFinite(telemetry.truePeakDb) && telemetry.truePeakDb > peakHoldDb) {
+      setPeakHoldDb(telemetry.truePeakDb);
+    }
+  }, [peakClearRevision, telemetry.clipping, telemetry.truePeakDb, peakHoldClip, peakHoldDb]);
+
   const leftRatio = telemetry.silent ? 0 : telemetry.vuRatioLeft;
   const rightRatio = telemetry.silent ? 0 : telemetry.vuRatioRight;
   const leftLit = computeVuLitSegmentCount(leftRatio, VU_LED_SEGMENT_COUNT);
   const rightLit = computeVuLitSegmentCount(rightRatio, VU_LED_SEGMENT_COUNT);
   const leftPct = Math.round(leftRatio * 100);
   const rightPct = Math.round(rightRatio * 100);
+  const clipLit = telemetry.clipping || peakHoldClip;
 
   return (
     <div
@@ -160,7 +197,8 @@ function StereoLedVuMeter({
       data-vu-left-pct={leftPct}
       data-vu-right-pct={rightPct}
       data-silent={telemetry.silent ? "true" : "false"}
-      data-clipping={telemetry.clipping ? "true" : "false"}
+      data-clipping={clipLit ? "true" : "false"}
+      data-peak-hold-db={Number.isFinite(peakHoldDb) ? peakHoldDb.toFixed(1) : "-inf"}
       aria-label={`${stripId} ステレオ VU メーター L ${leftPct}% R ${rightPct}%`}
       className={`flex flex-col items-center rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] p-[3px] ${
         wide ? "w-[30px]" : "w-[22px]"
@@ -169,9 +207,9 @@ function StereoLedVuMeter({
       {/* Clip LED cap */}
       <div
         data-testid={`mixer-clip-led-${stripId}`}
-        data-clip-active={telemetry.clipping ? "true" : "false"}
+        data-clip-active={clipLit ? "true" : "false"}
         className={`mb-[3px] h-[4px] w-full rounded-[1px] ${
-          telemetry.clipping ? "bg-[#e05a5a] shadow-[0_0_6px_#e05a5a]" : "bg-[var(--bg-active)]"
+          clipLit ? "bg-[var(--status-danger)]" : "bg-[var(--bg-active)]"
         }`}
       />
       {/* Stereo L / R LED columns */}
@@ -474,12 +512,12 @@ function VerticalDbFader({
         {/* Fairlight-style fader cap */}
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute left-1/2 flex h-[22px] w-[22px] -translate-x-1/2 -translate-y-1/2 flex-col items-center justify-center rounded-[2px] border border-[#565d6c] bg-gradient-to-b from-[#454b57] via-[#2e323b] to-[#1e2128] shadow-[0_2px_4px_rgba(0,0,0,0.65)]"
+          className="pointer-events-none absolute left-1/2 flex h-[22px] w-[22px] -translate-x-1/2 -translate-y-1/2 flex-col items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] shadow-sm"
           style={{ top: `${thumbTopPct}%` }}
         >
           <span
-            className={`block h-[1.5px] w-[14px] ${
-              Math.abs(gainDb) < 0.05 ? "bg-[#4b8df8]" : "bg-[#e6e8ec]"
+            className={`block h-[2px] w-[14px] rounded-full ${
+              Math.abs(gainDb) < 0.05 ? "bg-[var(--accent-focus)]" : "bg-[var(--text-primary)]"
             }`}
           />
         </div>
@@ -503,6 +541,7 @@ interface TrackStripCardProps {
   onToggleDspBypass: () => void;
   onReverbSendChange: (value: number) => void;
   onDelaySendChange: (value: number) => void;
+  peakClearRevision?: number;
 }
 
 function formatTrackSubLabel(name: string, shortLabel: string): string {
@@ -526,6 +565,7 @@ function TrackStripCard({
   onToggleDspBypass,
   onReverbSendChange,
   onDelaySendChange,
+  peakClearRevision = 0,
 }: TrackStripCardProps) {
   const isSoloMuted = evaluated.muteReason === "solo_other";
   const faderHeightClass = compact ? "h-[124px]" : "h-[164px]";
@@ -693,6 +733,7 @@ function TrackStripCard({
           stripId={track.id}
           telemetry={evaluated.telemetry}
           heightClassName={faderHeightClass}
+          peakClearRevision={peakClearRevision}
         />
       </div>
 
@@ -726,7 +767,9 @@ interface BusStripCardProps {
   onPanChange: (nextPan: number) => void;
   onToggleMute: () => void;
   onToggleSolo: () => void;
+  onToggleDim?: () => void;
   onToggleDspBypass: () => void;
+  peakClearRevision?: number;
   duckingTargetHint?: { enabled: boolean; maxReductionDb: number } | null;
 }
 
@@ -742,10 +785,13 @@ function BusStripCard({
   onPanChange,
   onToggleMute,
   onToggleSolo,
+  onToggleDim,
   onToggleDspBypass,
+  peakClearRevision = 0,
   duckingTargetHint = null,
 }: BusStripCardProps) {
   const faderHeightClass = compact ? "h-[136px]" : "h-[180px]";
+  const isDimmed = isMaster && Boolean(bus.dimmed);
 
   return (
     <div
@@ -826,14 +872,14 @@ function BusStripCard({
           pan={bus.pan}
           onChange={onPanChange}
         />
-        <div className={`grid w-full gap-1 ${isMaster ? "grid-cols-1" : "grid-cols-2"}`}>
+        <div className="grid w-full grid-cols-2 gap-1">
           <button
             type="button"
             data-testid={`mixer-mute-${bus.id}`}
             aria-label={`${bus.name} バス ミュート`}
             aria-pressed={bus.muted}
             onClick={onToggleMute}
-            className={`flex h-[20px] items-center justify-center gap-1 rounded-[2px] border text-[10px] font-bold transition-colors ${
+            className={`flex h-[20px] items-center justify-center gap-0.5 rounded-[2px] border text-[9.5px] font-bold transition-colors ${
               bus.muted
                 ? "border-[var(--status-danger)] bg-[var(--status-danger)] text-[var(--status-danger-on-solid)]"
                 : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
@@ -841,14 +887,35 @@ function BusStripCard({
           >
             {isMaster ? (
               <>
-                {bus.muted ? <VolumeX className="h-3 w-3" /> : <Volume2 className="h-3 w-3" />}
-                <span>{bus.muted ? "DIM/MUTE" : "MUTE"}</span>
+                {bus.muted ? (
+                  <VolumeX className="h-2.5 w-2.5 shrink-0" />
+                ) : (
+                  <Volume2 className="h-2.5 w-2.5 shrink-0" />
+                )}
+                <span>MUTE</span>
               </>
             ) : (
               "M"
             )}
           </button>
-          {!isMaster && (
+          {isMaster ? (
+            <button
+              type="button"
+              data-testid="mixer-dim-master"
+              aria-label="マスター -20dB 一時減衰 (DIM)"
+              aria-pressed={isDimmed}
+              title="完全消音 (MUTE) やフェーダー値を維持したまま出力を一時的に -20dB 下げます"
+              onClick={onToggleDim}
+              className={`flex h-[20px] items-center justify-center gap-0.5 rounded-[2px] border text-[9.5px] font-bold transition-colors ${
+                isDimmed
+                  ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                  : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <Volume1 className="h-2.5 w-2.5 shrink-0" />
+              <span>DIM</span>
+            </button>
+          ) : (
             <button
               type="button"
               data-testid={`mixer-solo-${bus.id}`}
@@ -883,6 +950,7 @@ function BusStripCard({
           telemetry={evaluated.telemetry}
           heightClassName={faderHeightClass}
           wide={isMaster}
+          peakClearRevision={peakClearRevision}
         />
       </div>
 
@@ -1120,7 +1188,7 @@ function SidechainDuckingStrip({
           className="h-[6px] w-full overflow-hidden rounded-[1px] bg-[var(--meter-well-bg)] ring-1 ring-[var(--border-default)]"
         >
           <div
-            className="h-full bg-[#d9a441] transition-all duration-75"
+            className="h-full bg-[var(--status-warn)] transition-all duration-75"
             style={{ width: `${duckingActive ? grFillPct : 0}%` }}
           />
         </div>
@@ -1140,12 +1208,27 @@ export function FairlightMixerConsole({
   selectedStripId = null,
   onSelectStrip,
   onAddAudioTrack,
+  canUndo = false,
+  canRedo = false,
+  lastUndoLabel = null,
+  lastRedoLabel = null,
+  onUndo,
+  onRedo,
+  peakClearRevision: externalPeakClearRevision,
+  onClearPeaks,
   compact = false,
 }: FairlightMixerConsoleProps) {
   const [internalState, setInternalState] = useState<FairlightMixerState>(() =>
     createDefaultFairlightMixerState(),
   );
   const [internalSelectedId, setInternalSelectedId] = useState<string | null>(null);
+  const [internalPeakClearRevision, setInternalPeakClearRevision] = useState(0);
+
+  const effectivePeakClearRevision = externalPeakClearRevision ?? internalPeakClearRevision;
+  const handleClearPeaks = () => {
+    setInternalPeakClearRevision((n) => n + 1);
+    onClearPeaks?.();
+  };
 
   const mixerState = state ?? internalState;
   const activeSelectedId = selectedStripId ?? internalSelectedId;
@@ -1197,7 +1280,7 @@ export function FairlightMixerConsole({
             data-testid="fairlight-mixer-transport-badge"
             className={`rounded-[2px] px-1.5 py-0.5 text-[9px] font-semibold ${
               isPlaying
-                ? "bg-[#3fb97a]/15 text-[var(--status-ok)] ring-1 ring-inset ring-[#3fb97a]/40"
+                ? "border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
                 : "bg-[var(--bg-surface)] text-[var(--text-muted)]"
             }`}
           >
@@ -1255,6 +1338,54 @@ export function FairlightMixerConsole({
             Solo解除
           </button>
 
+          {onUndo && onRedo && (
+            <div className="flex items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-0.5">
+              <button
+                type="button"
+                data-testid="fairlight-mixer-undo-btn"
+                disabled={!canUndo}
+                title={
+                  lastUndoLabel
+                    ? `元に戻す: ${lastUndoLabel} (Ctrl/Cmd+Z)`
+                    : "元に戻す (Ctrl/Cmd+Z)"
+                }
+                aria-label="音声スタジオの操作を元に戻す"
+                onClick={onUndo}
+                className="flex h-[18px] items-center gap-0.5 rounded-[2px] px-1.5 text-[9.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-35"
+              >
+                <Undo2 className="h-2.5 w-2.5" />
+                <span>戻す</span>
+              </button>
+              <button
+                type="button"
+                data-testid="fairlight-mixer-redo-btn"
+                disabled={!canRedo}
+                title={
+                  lastRedoLabel
+                    ? `やり直す: ${lastRedoLabel} (Ctrl/Cmd+Shift+Z)`
+                    : "やり直す (Ctrl/Cmd+Shift+Z)"
+                }
+                aria-label="音声スタジオの操作をやり直す"
+                onClick={onRedo}
+                className="flex h-[18px] items-center gap-0.5 rounded-[2px] px-1.5 text-[9.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-35"
+              >
+                <Redo2 className="h-2.5 w-2.5" />
+                <span>やり直す</span>
+              </button>
+            </div>
+          )}
+
+          <button
+            type="button"
+            data-testid="fairlight-mixer-clear-peaks-btn"
+            title="全トラック・サブバス・マスターのピークホールドとクリップ表示をリセット"
+            aria-label="全チャンネルのピーク表示をクリア"
+            onClick={handleClearPeaks}
+            className="h-[22px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] font-semibold text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          >
+            ピーククリア
+          </button>
+
           <button
             type="button"
             data-testid="fairlight-mixer-clear-mutes"
@@ -1262,7 +1393,7 @@ export function FairlightMixerConsole({
             onClick={() => commitState(clearAllMixerMutes(mixerState))}
             className={`h-[22px] rounded-[2px] border px-2 text-[10px] font-semibold transition-colors ${
               anyMuteActive
-                ? "border-[var(--btn-danger-border)] bg-[#e05a5a]/20 text-[var(--status-danger)]"
+                ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
                 : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)] opacity-50"
             }`}
           >
@@ -1347,6 +1478,7 @@ export function FairlightMixerConsole({
                   evaluated={evaluation.tracks[track.id]}
                   selected={activeSelectedId === track.id}
                   compact={compact}
+                  peakClearRevision={effectivePeakClearRevision}
                   onSelect={() => handleSelectStrip(track.id)}
                   onGainChange={(nextGainDb) =>
                     commitState(updateTrackStrip(mixerState, track.id, { gainDb: nextGainDb }))
@@ -1396,6 +1528,7 @@ export function FairlightMixerConsole({
                   isMaster={false}
                   selected={activeSelectedId === busId}
                   compact={compact}
+                  peakClearRevision={effectivePeakClearRevision}
                   duckingTargetHint={
                     busId === mixerState.ducking.targetBus
                       ? {
@@ -1450,12 +1583,20 @@ export function FairlightMixerConsole({
         </div>
 
         {/* Vertical Console Divider */}
-        <div aria-hidden="true" className="w-[1px] shrink-0 bg-[#3fb97a]/40" />
+        <div aria-hidden="true" className="w-[1px] shrink-0 bg-[var(--tone-emerald-border)]" />
 
         {/* Section 3: Master Bus Strip */}
         <div data-testid="fairlight-mixer-master-section" className="flex flex-col gap-1.5">
-          <div className="px-0.5 text-[9px] font-semibold tracking-[0.04em] text-[var(--status-ok)]">
-            マスターバス
+          <div className="flex items-center justify-between px-0.5 text-[9px] font-semibold tracking-[0.04em] text-[var(--status-ok)]">
+            <span>マスターバス</span>
+            {mixerState.buses.master.dimmed && (
+              <span
+                data-testid="mixer-master-dim-badge"
+                className="rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1 text-[8px] font-bold text-[var(--tone-amber-fg)]"
+              >
+                -20dB
+              </span>
+            )}
           </div>
           <BusStripCard
             bus={mixerState.buses.master}
@@ -1463,6 +1604,7 @@ export function FairlightMixerConsole({
             isMaster
             selected={activeSelectedId === "master"}
             compact={compact}
+            peakClearRevision={effectivePeakClearRevision}
             onSelect={() => handleSelectStrip("master")}
             onGainChange={(nextGainDb) =>
               commitState(updateBusStrip(mixerState, "master", { gainDb: nextGainDb }))
@@ -1473,6 +1615,7 @@ export function FairlightMixerConsole({
             }
             onToggleMute={() => commitState(toggleBusMute(mixerState, "master"))}
             onToggleSolo={() => {}}
+            onToggleDim={() => commitState(toggleMasterDim(mixerState))}
             onToggleDspBypass={() =>
               commitState(
                 updateBusStrip(mixerState, "master", {

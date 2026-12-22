@@ -1,6 +1,8 @@
 import {
   clampCanvasDimension,
   formatCanvasAspectRatio,
+  MAX_CANVAS_SIZE_PX,
+  MIN_CANVAS_SIZE_PX,
   normalizeCanvasFillHex,
 } from "./canvasSizeEngine";
 
@@ -314,6 +316,184 @@ export function createCustomSnsVariant(
     backgroundColor: normalizeCanvasFillHex(options?.backgroundColor, DEFAULT_SNS_BACKGROUND_HEX),
     isCustom: true,
   };
+}
+
+export const CUSTOM_SNS_VARIANTS_STORAGE_KEY = "shitateya.photo.snsCustomVariants.v1";
+
+export interface SnsPresetStorageLike {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+  removeItem?(key: string): void;
+}
+
+let memoryCustomSnsVariants: SnsVariantConfig[] = [];
+
+function resolveSnsStorage(explicit?: SnsPresetStorageLike | null): SnsPresetStorageLike | null {
+  if (explicit !== undefined) return explicit;
+  try {
+    if (typeof globalThis.localStorage !== "undefined" && globalThis.localStorage) {
+      return globalThis.localStorage;
+    }
+  } catch {
+    // Fallback to memory
+  }
+  return null;
+}
+
+export type ValidateCustomSnsVariantResult =
+  { ok: true; variant: SnsVariantConfig } | { ok: false; error: string };
+
+export function validateAndCreateCustomSnsVariant(
+  rawLabel: string,
+  rawWidth: number,
+  rawHeight: number,
+  existingVariants: readonly SnsVariantConfig[],
+  options?: {
+    fitMode?: SnsFitMode;
+    backgroundColor?: string;
+    blurRadiusPx?: number;
+  },
+): ValidateCustomSnsVariantResult {
+  const label = rawLabel.trim();
+  if (label.length === 0) {
+    return { ok: false, error: "カスタムサイズの名前を入力してください。" };
+  }
+  if (!Number.isFinite(rawWidth) || !Number.isFinite(rawHeight)) {
+    return { ok: false, error: "幅と高さには有効な数値を入力してください。" };
+  }
+  const width = Math.round(rawWidth);
+  const height = Math.round(rawHeight);
+  if (
+    width < MIN_CANVAS_SIZE_PX ||
+    width > MAX_CANVAS_SIZE_PX ||
+    height < MIN_CANVAS_SIZE_PX ||
+    height > MAX_CANVAS_SIZE_PX
+  ) {
+    return {
+      ok: false,
+      error: `幅・高さは ${MIN_CANVAS_SIZE_PX}px〜${MAX_CANVAS_SIZE_PX}px の範囲で指定してください。`,
+    };
+  }
+  const normalized = label.toLowerCase();
+  if (existingVariants.some((v) => v.labelJa.trim().toLowerCase() === normalized)) {
+    return { ok: false, error: `「${label}」はすでに登録されています。` };
+  }
+  const variant = createCustomSnsVariant(
+    label,
+    width,
+    height,
+    existingVariants.map((v) => v.id),
+    options,
+  );
+  return { ok: true, variant };
+}
+
+export function loadCustomSnsVariants(storage?: SnsPresetStorageLike | null): SnsVariantConfig[] {
+  const target = resolveSnsStorage(storage);
+  if (!target) {
+    return memoryCustomSnsVariants.map((item) => ({ ...item }));
+  }
+  try {
+    const raw = target.getItem(CUSTOM_SNS_VARIANTS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    const rawList = Array.isArray(parsed)
+      ? parsed
+      : parsed &&
+          typeof parsed === "object" &&
+          Array.isArray((parsed as { variants?: unknown }).variants)
+        ? (parsed as { variants: unknown[] }).variants
+        : null;
+    if (!rawList) return [];
+    const seen = new Set<string>();
+    const restored: SnsVariantConfig[] = [];
+    for (const item of rawList) {
+      if (!item || typeof item !== "object") continue;
+      const obj = item as Record<string, unknown>;
+      const id = typeof obj.id === "string" ? obj.id.trim() : "";
+      const labelJa = typeof obj.labelJa === "string" ? obj.labelJa.trim() : "";
+      const width = typeof obj.width === "number" ? Math.round(obj.width) : Number.NaN;
+      const height = typeof obj.height === "number" ? Math.round(obj.height) : Number.NaN;
+      if (
+        !id ||
+        !labelJa ||
+        !Number.isFinite(width) ||
+        !Number.isFinite(height) ||
+        width < MIN_CANVAS_SIZE_PX ||
+        width > MAX_CANVAS_SIZE_PX ||
+        height < MIN_CANVAS_SIZE_PX ||
+        height > MAX_CANVAS_SIZE_PX ||
+        seen.has(id)
+      ) {
+        continue;
+      }
+      seen.add(id);
+      const fitMode: SnsFitMode =
+        obj.fitMode === "blur_fill" || obj.fitMode === "solid_fill" ? obj.fitMode : "cover_crop";
+      restored.push({
+        id,
+        labelJa,
+        platformGroup: "カスタム",
+        width,
+        height,
+        filenameSuffix:
+          typeof obj.filenameSuffix === "string" && obj.filenameSuffix.trim()
+            ? obj.filenameSuffix.trim()
+            : id,
+        enabled: obj.enabled !== false,
+        fitMode,
+        focalX: clampSnsFocal(typeof obj.focalX === "number" ? obj.focalX : 0.5),
+        focalY: clampSnsFocal(typeof obj.focalY === "number" ? obj.focalY : 0.5),
+        blurRadiusPx: clampSnsBlurRadius(
+          typeof obj.blurRadiusPx === "number" ? obj.blurRadiusPx : DEFAULT_SNS_BLUR_RADIUS_PX,
+        ),
+        backgroundColor: normalizeCanvasFillHex(
+          typeof obj.backgroundColor === "string" ? obj.backgroundColor : undefined,
+          DEFAULT_SNS_BACKGROUND_HEX,
+        ),
+        isCustom: true,
+      });
+    }
+    return restored;
+  } catch {
+    return [];
+  }
+}
+
+export function saveCustomSnsVariants(
+  variants: readonly SnsVariantConfig[],
+  storage?: SnsPresetStorageLike | null,
+): void {
+  const customOnly = variants.filter((item) => item.isCustom).map((item) => ({ ...item }));
+  memoryCustomSnsVariants = customOnly;
+  const target = resolveSnsStorage(storage);
+  if (!target) return;
+  try {
+    target.setItem(
+      CUSTOM_SNS_VARIANTS_STORAGE_KEY,
+      JSON.stringify({ version: 1, variants: customOnly }),
+    );
+  } catch {
+    // Ignore storage quota or restricted-mode errors
+  }
+}
+
+export function clearCustomSnsVariants(storage?: SnsPresetStorageLike | null): void {
+  memoryCustomSnsVariants = [];
+  const target = resolveSnsStorage(storage);
+  if (!target?.removeItem) return;
+  try {
+    target.removeItem(CUSTOM_SNS_VARIANTS_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function removeCustomSnsVariant(
+  variants: readonly SnsVariantConfig[],
+  variantId: string,
+): SnsVariantConfig[] {
+  return variants.filter((item) => !(item.isCustom && item.id === variantId));
 }
 
 export function parseHexColorToRgb(hex: string): readonly [number, number, number] {

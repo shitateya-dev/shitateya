@@ -20,6 +20,7 @@ import type { StudioStateController } from "../../app/useStudioState";
 import type { TimelineClipDto_Serialize } from "../../generated/bindings";
 import { AutoCutScenePanel } from "./AutoCutScenePanel";
 import { DepthCameraPanel } from "./DepthCameraPanel";
+import { ParticleLayerPanel } from "./ParticleLayerPanel";
 import {
   type AdjustmentClipSpec,
   type AdjustmentScopeMode,
@@ -295,6 +296,9 @@ export function ProEditsInspectorTab({ studio, selectedClip }: ProEditsInspector
 
       {/* 0.5. Track Matte & Alpha Invert (Issue #497) */}
       <TrackMattePanel studio={studio} selectedClip={selectedClip} />
+
+      {/* 0b. Deterministic Rain / Confetti Particle Layers (Issue #499) */}
+      <ParticleLayerPanel studio={studio} />
 
       {/* 1. 11-Style Transition Picker & Tuner */}
       <section data-testid="pro-transitions-section">

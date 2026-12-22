@@ -1,6 +1,9 @@
 import {
+  ArrowLeft,
+  ArrowRight,
   ChevronLeft,
   ChevronRight,
+  Copy,
   Eraser,
   Eye,
   EyeOff,
@@ -373,6 +376,60 @@ export function OnionSkinPanel({
               >
                 <Repeat className="h-3 w-3 shrink-0" />
                 <span>止めコマ追加</span>
+              </button>
+            </div>
+
+            {/* タイムシート整理操作（複製・並替・削除） */}
+            <div data-testid="onion-skin-frame-ops-bar" className="grid grid-cols-4 gap-1 pt-0.5">
+              <button
+                type="button"
+                data-testid="onion-skin-duplicate-frame-btn"
+                disabled={disabled}
+                title="現在の絵の線画を引き継いで独立した新コマを直後へ複製"
+                onClick={() => onionSkinActions.duplicateCurrentDrawingAfterCurrent(projectId)}
+                className="flex items-center justify-center gap-0.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 py-0.5 text-[9px] text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                <Copy className="h-2.5 w-2.5 shrink-0" />
+                <span>複製</span>
+              </button>
+              <button
+                type="button"
+                data-testid="onion-skin-move-prev-btn"
+                disabled={disabled || projectState.currentFrameIndex <= 0}
+                title="現在のコマを 1 つ前へ移動"
+                onClick={() => onionSkinActions.moveCurrentFrame("prev", projectId)}
+                className="flex items-center justify-center gap-0.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 py-0.5 text-[9px] text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                <ArrowLeft className="h-2.5 w-2.5 shrink-0" />
+                <span>前へ</span>
+              </button>
+              <button
+                type="button"
+                data-testid="onion-skin-move-next-btn"
+                disabled={
+                  disabled || projectState.currentFrameIndex >= projectState.frames.length - 1
+                }
+                title="現在のコマを 1 つ後ろへ移動"
+                onClick={() => onionSkinActions.moveCurrentFrame("next", projectId)}
+                className="flex items-center justify-center gap-0.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 py-0.5 text-[9px] text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                <span>後へ</span>
+                <ArrowRight className="h-2.5 w-2.5 shrink-0" />
+              </button>
+              <button
+                type="button"
+                data-testid="onion-skin-delete-frame-btn"
+                disabled={disabled || projectState.frames.length <= 1}
+                title={
+                  projectState.frames.length <= 1
+                    ? "最後の 1 コマは削除できません"
+                    : "現在選択中のコマを削除（元に戻すで復元可能）"
+                }
+                onClick={() => onionSkinActions.deleteCurrentFrame(projectId)}
+                className="flex items-center justify-center gap-0.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 py-0.5 text-[9px] text-[var(--status-danger)] hover:border-[var(--status-danger)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                <Trash2 className="h-2.5 w-2.5 shrink-0" />
+                <span>削除</span>
               </button>
             </div>
           </div>

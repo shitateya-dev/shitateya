@@ -782,12 +782,20 @@ fn build_first_segment_hash(
                 .ok()
                 .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
                 .map_or(0, |d| d.as_millis() as u64);
+            let content_hash = fs::read(&path)
+                .map(|bytes| {
+                    shitateya_core::features::timeline::domain::compute_content_fingerprint_hex(
+                        &bytes,
+                    )
+                })
+                .unwrap_or_default();
             fps_map.insert(
                 path.clone(),
                 SourceFileFingerprint {
                     path,
                     byte_len: meta.len(),
                     modified_unix_ms,
+                    content_hash,
                 },
             );
         }

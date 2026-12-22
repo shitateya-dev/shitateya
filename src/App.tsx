@@ -151,6 +151,7 @@ import { imageSequenceStoreActions } from "./features/timeline/imageSequenceStor
 import { MediaPool } from "./features/timeline/MediaPool";
 import { MultiTrackTimeline } from "./features/timeline/MultiTrackTimeline";
 import { ProgramMonitor } from "./features/timeline/ProgramMonitor";
+import { particleLayerSpecToDto, particleStoreActions } from "./features/timeline/particleStore";
 import {
   clearMixerTrackOverride,
   getAudioMixerState,
@@ -1365,6 +1366,15 @@ export function App({
       trackMatteStoreActions.hydrateFromTimeline(studio.timeline.clipTrackMattes);
     }
   }, [studio.timeline?.clipTrackMattes]);
+
+  useEffect(() => {
+    if (studio.timeline?.particleLayers) {
+      particleStoreActions.hydrateFromTimeline(studio.timeline.particleLayers, activeProjectId);
+    } else if (activeProjectId === null) {
+      particleStoreActions.reset();
+    }
+  }, [activeProjectId, studio.timeline?.particleLayers]);
+
   const timelineProjectIdForDepth = studio.timeline?.projectId ?? null;
   const timelineDepthCamera = studio.timeline?.depthCamera;
   const timelineClipDepthPlanes = studio.timeline?.clipDepthPlanes;
@@ -2408,6 +2418,45 @@ export function App({
           }
         },
       });
+      particleStoreActions.setIpcBridge({
+        async upsertParticleLayer(layer) {
+          const projectId = latestProjectIdRef.current;
+          if (!projectId) return true;
+          try {
+            const updated = await commands.upsertParticleLayer({
+              projectId,
+              particleLayer: particleLayerSpecToDto(layer),
+            });
+            syncTimelineSnapshotRef.current?.(updated);
+            return true;
+          } catch (err) {
+            recoveryStoreActions.pushToast({
+              severity: "warning",
+              title: "パーティクル演出の同期に失敗しました",
+              message: err instanceof Error ? err.message : "バックエンドへの保存に失敗しました",
+              autoDismissMs: 5000,
+            });
+            return false;
+          }
+        },
+        async removeParticleLayer(particleLayerId) {
+          const projectId = latestProjectIdRef.current;
+          if (!projectId) return true;
+          try {
+            const updated = await commands.removeParticleLayer({ projectId, particleLayerId });
+            syncTimelineSnapshotRef.current?.(updated);
+            return true;
+          } catch (err) {
+            recoveryStoreActions.pushToast({
+              severity: "warning",
+              title: "パーティクル演出の削除同期に失敗しました",
+              message: err instanceof Error ? err.message : "バックエンドへの保存に失敗しました",
+              autoDismissMs: 5000,
+            });
+            return false;
+          }
+        },
+      });
       depthCameraStoreActions.setIpcBridge({
         async setDepthCamera(config) {
           const projectId = latestProjectIdRef.current;
@@ -2536,6 +2585,7 @@ export function App({
         proEditsStoreActions.setIpcBridge(null);
         trimPathStoreActions.setIpcBridge(null);
         trackMatteStoreActions.setIpcBridge(null);
+        particleStoreActions.setIpcBridge(null);
         depthCameraStoreActions.setIpcBridge(null);
         imageSequenceStoreActions.setIpcBridge(null);
       };
@@ -2544,6 +2594,7 @@ export function App({
     photoProActions.setRetouchIpcBridge(null);
     trimPathStoreActions.setIpcBridge(null);
     trackMatteStoreActions.setIpcBridge(null);
+    particleStoreActions.setIpcBridge(null);
     depthCameraStoreActions.setIpcBridge(null);
     imageSequenceStoreActions.setIpcBridge(null);
     proEditsStoreActions.setIpcBridge({

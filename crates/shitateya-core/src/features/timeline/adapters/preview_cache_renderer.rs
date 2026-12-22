@@ -5,8 +5,10 @@
 //! clips, and burned-in subtitles render identically to final export.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use std::fs;
+use std::fs::{self, File};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -15,12 +17,19 @@ use std::time::UNIX_EPOCH;
 use super::ffmpeg_exporter::FfmpegVideoExporter;
 use crate::features::timeline::application::ports::TimelineModel3dRendererPort;
 use crate::features::timeline::domain::{
-    collect_visual_source_paths, is_safe_cache_identifier, resolve_preview_cache_dimensions,
-    slice_sequence_for_preview_segment, AudioMixPreset, PreviewCachePlan, PreviewCachePlanner,
+    collect_visual_source_paths, is_safe_cache_identifier, is_valid_mp4_header_bytes,
+    parse_mp4_box_header, resolve_preview_cache_dimensions, slice_sequence_for_preview_segment,
+    AudioMixPreset, ContentFingerprintHasher, PreviewCachePlan, PreviewCachePlanner,
     PreviewCacheScale, PreviewCacheSegmentState, SourceFileFingerprint, TimelineError,
     TimelineRenderPlan, TimelineSequence, VideoExportSpec, DEFAULT_PREVIEW_CACHE_MAX_BYTES,
     PREVIEW_CACHE_SEGMENT_DURATION_MS,
 };
+
+/// Maximum file size (4 MiB) hashed in full; larger video files hash head + mid + tail slices
+/// (1 MiB each) plus total byte length for deterministic O(1) fingerprinting.
+const FULL_HASH_MAX_BYTES: u64 = 4 * 1024 * 1024;
+const SAMPLE_SLICE_BYTES: usize = 1024 * 1024;
+const HASH_CHUNK_BYTES: usize = 64 * 1024;
 
 /// Result of enforcing disk budget / pruning orphaned preview cache files.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -98,10 +107,7 @@ impl PreviewCacheManager {
             return None;
         }
         let path = self.root_dir.join(project_id).join(format!("{hash}.mp4"));
-        match fs::metadata(&path) {
-            Ok(meta) if meta.is_file() && meta.len() > 0 => Some(path),
-            _ => None,
-        }
+        is_valid_cached_mp4_file(&path).then_some(path)
     }
 
     /// Computes the current [`PreviewCachePlan`] without spawning background work.
@@ -127,7 +133,7 @@ impl PreviewCacheManager {
             |hash| {
                 if let Some(ref dir) = project_dir {
                     let candidate = dir.join(format!("{hash}.mp4"));
-                    if fs::metadata(&candidate).is_ok_and(|m| m.is_file() && m.len() > 0) {
+                    if is_valid_cached_mp4_file(&candidate) {
                         return PreviewCacheSegmentState::Ready;
                     }
                 }
@@ -433,8 +439,8 @@ fn run_worker_loop(
             break;
         };
 
-        // Another worker or previous run may have already produced this exact content hash.
-        if fs::metadata(&job.output_path).is_ok_and(|m| m.is_file() && m.len() > 0) {
+        // Another worker or previous run may have already produced this exact valid content hash.
+        if is_valid_cached_mp4_file(&job.output_path) {
             mark_job_finished(jobs_map, &job.project_id, &job.hash, Ok(()));
             continue;
         }
@@ -511,6 +517,148 @@ fn mark_job_finished(
     }
 }
 
+/// Computes a deterministic 128-bit content fingerprint for `path` on disk.
+/// Shared across preview segment cache, still-image frame cache, and audio decode cache
+/// so even same-name, same-byte-length, same-mtime overwrites invalidate immediately.
+pub(crate) fn compute_file_content_fingerprint_hex(path: &Path) -> Option<String> {
+    let mut file = File::open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let len = meta.len();
+    let mut hasher = ContentFingerprintHasher::new();
+    hasher.update_u64(len);
+
+    if len <= FULL_HASH_MAX_BYTES {
+        let mut buf = [0_u8; HASH_CHUNK_BYTES];
+        loop {
+            let n = file.read(&mut buf).ok()?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+        }
+    } else {
+        let mut slice_buf = vec![0_u8; SAMPLE_SLICE_BYTES];
+        let offsets = [
+            0_u64,
+            len.saturating_sub(SAMPLE_SLICE_BYTES as u64) / 2,
+            len.saturating_sub(SAMPLE_SLICE_BYTES as u64),
+        ];
+        for offset in offsets {
+            file.seek(SeekFrom::Start(offset)).ok()?;
+            let mut remaining = SAMPLE_SLICE_BYTES;
+            let mut filled = 0_usize;
+            while remaining > 0 {
+                let n = file.read(&mut slice_buf[filled..filled + remaining]).ok()?;
+                if n == 0 {
+                    break;
+                }
+                filled += n;
+                remaining -= n;
+            }
+            hasher.update_u64(offset);
+            hasher.update(&slice_buf[..filled]);
+        }
+    }
+
+    Some(hasher.finish_hex())
+}
+
+/// Validates top-level ISO BMFF box structure of a cached `.mp4` segment:
+/// starts with `ftyp`, every box length matches file bounds cleanly to exact EOF (rejecting
+/// truncated mid-file writes), and both `moov` and `mdat` boxes are present.
+fn is_valid_cached_mp4_file(path: &Path) -> bool {
+    const MAX_TOP_LEVEL_BOXES: usize = 64;
+    let Ok(mut file) = File::open(path) else {
+        return false;
+    };
+    let Ok(meta) = file.metadata() else {
+        return false;
+    };
+    let file_len = meta.len();
+    if !meta.is_file() || file_len < 32 {
+        return false;
+    }
+
+    let mut head = [0_u8; 16];
+    if file.read_exact(&mut head).is_err() || !is_valid_mp4_header_bytes(&head) {
+        return false;
+    }
+
+    let mut offset = 0_u64;
+    let mut saw_ftyp = false;
+    let mut saw_moov = false;
+    let mut saw_mdat = false;
+
+    for box_idx in 0..MAX_TOP_LEVEL_BOXES {
+        if offset == file_len {
+            break;
+        }
+        let remaining = file_len.saturating_sub(offset);
+        if remaining < 8 {
+            return false;
+        }
+        if file.seek(SeekFrom::Start(offset)).is_err() {
+            return false;
+        }
+        let read_len = remaining.min(16) as usize;
+        let mut header_buf = [0_u8; 16];
+        if file.read_exact(&mut header_buf[..read_len]).is_err() {
+            return false;
+        }
+        let Some((fourcc, box_size)) = parse_mp4_box_header(&header_buf[..read_len], remaining)
+        else {
+            return false;
+        };
+        if box_idx == 0 && &fourcc != b"ftyp" {
+            return false;
+        }
+        match &fourcc {
+            b"ftyp" => saw_ftyp = true,
+            b"moov" => saw_moov = true,
+            b"mdat" => saw_mdat = true,
+            _ => {}
+        }
+        offset = offset.saturating_add(box_size);
+    }
+
+    offset == file_len && saw_ftyp && saw_moov && saw_mdat
+}
+
+/// Measures the current OS process resident set size (RSS) in MiB without unsafe code.
+pub fn measure_current_process_rss_mb() -> f64 {
+    #[cfg(target_os = "linux")]
+    if let Ok(status) = fs::read_to_string("/proc/self/status") {
+        for key in ["VmHWM:", "VmRSS:"] {
+            if let Some(line) = status.lines().find(|l| l.starts_with(key)) {
+                if let Some(kb_str) = line.split_whitespace().nth(1) {
+                    if let Ok(kb) = kb_str.parse::<f64>() {
+                        if kb > 0.0 {
+                            return kb / 1024.0;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let pid = std::process::id().to_string();
+    if let Ok(output) = Command::new("ps").args(["-o", "rss=", "-p", &pid]).output() {
+        if output.status.success() {
+            let text = String::from_utf8_lossy(&output.stdout);
+            if let Ok(kb) = text.trim().parse::<f64>() {
+                if kb > 0.0 {
+                    return kb / 1024.0;
+                }
+            }
+        }
+    }
+
+    0.0
+}
+
 fn collect_source_fingerprints(
     sequence: &TimelineSequence,
 ) -> BTreeMap<String, SourceFileFingerprint> {
@@ -522,12 +670,15 @@ fn collect_source_fingerprints(
                 .ok()
                 .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
                 .map_or(0, |d| d.as_millis() as u64);
+            let content_hash =
+                compute_file_content_fingerprint_hex(Path::new(&path)).unwrap_or_default();
             map.insert(
                 path.clone(),
                 SourceFileFingerprint {
                     path,
                     byte_len: meta.len(),
                     modified_unix_ms,
+                    content_hash,
                 },
             );
         }

@@ -5,17 +5,23 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  ClipboardPaste,
+  Copy,
   Download,
   FolderOpen,
   Gauge,
   Loader2,
   Play,
   Power,
+  Redo2,
   RotateCcw,
+  Save,
   Sliders,
   SlidersVertical,
   Sparkles,
   Square,
+  Trash2,
+  Undo2,
   Volume2,
 } from "lucide-react";
 import {
@@ -28,6 +34,7 @@ import {
 } from "react";
 import { PrecisionSlider } from "../../app/PrecisionSlider";
 import type { AudioSpectrumAnalysisDto_Serialize } from "../../generated/bindings";
+import { getRecoveryState } from "../recovery/recoveryStore";
 import { AudioAutomationEnvelopePanel } from "./AudioAutomationEnvelopePanel";
 import { AudioSpatialPitchPanel } from "./AudioSpatialPitchPanel";
 import { AudioSpectrumPhasePanel } from "./AudioSpectrumPhasePanel";
@@ -107,6 +114,13 @@ import {
   type MixerChannelStripState,
 } from "./fairlightMixerModel";
 import {
+  fairlightStudioActions,
+  useCustomDspPresets,
+  useFairlightDspClipboardStatus,
+  useFairlightHistoryStatus,
+  useFairlightPeakClearRevision,
+} from "./fairlightStudioStore";
+import {
   type AudioContextLike,
   FAIRLIGHT_PREVIEW_SOURCES,
   type FairlightLiveMeterReading,
@@ -134,6 +148,64 @@ import {
 } from "./loudnessMasteringEngine";
 import { VoiceCleanupPanel } from "./VoiceCleanupPanel";
 import { useVoiceCleanupTrackState, type VoiceCleanupTrackState } from "./voiceCleanupStore";
+
+export interface FairlightShortcutKeyboardEventLike {
+  key: string;
+  metaKey: boolean;
+  ctrlKey: boolean;
+  shiftKey: boolean;
+  altKey: boolean;
+  defaultPrevented?: boolean;
+  target: EventTarget | null;
+  preventDefault(): void;
+  stopPropagation?(): void;
+}
+
+function isEditableAudioShortcutTarget(target: EventTarget | null): boolean {
+  if (typeof HTMLElement === "undefined" || !(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable;
+}
+
+function hasOpenAudioModalDialog(): boolean {
+  if (typeof document === "undefined") return false;
+  return Boolean(document.querySelector('[role="dialog"][aria-modal="true"]'));
+}
+
+/**
+ * 音声スタジオ（Fairlight）専用の Undo/Redo キーボードハンドラ。
+ * 入力欄・モーダル表示中は安全に無視し、処理時は stopPropagation で全体 Undo の二重発火を防ぐ。
+ */
+export function handleFairlightStudioKeyDown(
+  event: FairlightShortcutKeyboardEventLike,
+  projectId?: string | null,
+): boolean {
+  if (event.defaultPrevented) return false;
+  if (isEditableAudioShortcutTarget(event.target)) return false;
+  const recovery = getRecoveryState();
+  if (recovery.pendingGuard || recovery.shortcutsModalOpen || hasOpenAudioModalDialog()) {
+    return false;
+  }
+
+  const lowerKey = event.key.toLowerCase();
+  const hasPrimaryMod = (event.ctrlKey || event.metaKey) && !event.altKey;
+
+  if (hasPrimaryMod && lowerKey === "z") {
+    event.preventDefault();
+    event.stopPropagation?.();
+    if (event.shiftKey) {
+      return fairlightStudioActions.redo(projectId);
+    }
+    return fairlightStudioActions.undo(projectId);
+  }
+  if (event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && lowerKey === "y") {
+    event.preventDefault();
+    event.stopPropagation?.();
+    return fairlightStudioActions.redo(projectId);
+  }
+
+  return false;
+}
 
 export type FairlightWorkspaceView = "dsp" | "mixer";
 export type FairlightRackSection = "all" | "eq" | "dynamics" | "fx" | "pitch_auto";
@@ -507,6 +579,13 @@ export function FairlightRackPanel({
   onDuckingCurveOptionsChange,
   onVoiceCleanupChange,
 }: FairlightRackPanelProps) {
+  const historyStatus = useFairlightHistoryStatus(projectId);
+  const dspClipboardStatus = useFairlightDspClipboardStatus();
+  const customDspPresets = useCustomDspPresets();
+  const peakClearRevision = useFairlightPeakClearRevision();
+  const [customPresetName, setCustomPresetName] = useState("");
+  const [selectedCustomPresetId, setSelectedCustomPresetId] = useState("");
+  const [audioOpsMessage, setAudioOpsMessage] = useState<string | null>(null);
   const [internalChain, setInternalChain] = useState<FairlightAudioChain>(
     createDefaultFairlightChain,
   );
@@ -671,6 +750,16 @@ export function FairlightRackPanel({
       setInternalChain(next);
     }
   };
+
+  // 音声スタジオ専用 Undo/Redo ショートカット（キャプチャ段階で全体 Undo の二重発火を防止）
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      handleFairlightStudioKeyDown(event, projectId);
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [projectId]);
 
   const effectiveCrossfade = controlledClipCrossfade ?? internalCrossfade;
   const commitCrossfade = (next: FairlightCrossfadeState, meta?: { immediate?: boolean }) => {
@@ -1742,6 +1831,201 @@ export function FairlightRackPanel({
         </div>
       </div>
 
+      {/* Compact Audio Ops Bar: Undo/Redo, DSP Copy/Paste, Custom DSP Presets */}
+      {activeView === "dsp" && (
+        <div
+          data-testid="fairlight-audio-ops-bar"
+          className="flex flex-wrap items-center justify-between gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2.5 py-1 text-[10px]"
+        >
+          <div className="flex flex-wrap items-center gap-1.5">
+            <div className="flex items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-0.5">
+              <button
+                type="button"
+                data-testid="fairlight-rack-undo-btn"
+                disabled={!historyStatus.canUndo}
+                title={
+                  historyStatus.lastUndoLabel
+                    ? `元に戻す: ${historyStatus.lastUndoLabel} (Ctrl/Cmd+Z)`
+                    : "元に戻す (Ctrl/Cmd+Z)"
+                }
+                aria-label="音声スタジオの操作を元に戻す"
+                onClick={() => {
+                  if (fairlightStudioActions.undo(projectId)) {
+                    setAudioOpsMessage("直前の操作を元に戻しました");
+                  }
+                }}
+                className="flex h-[20px] items-center gap-0.5 whitespace-nowrap rounded-[2px] px-1.5 text-[9.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-35"
+              >
+                <Undo2 className="h-2.5 w-2.5 shrink-0" />
+                <span>戻す</span>
+              </button>
+              <button
+                type="button"
+                data-testid="fairlight-rack-redo-btn"
+                disabled={!historyStatus.canRedo}
+                title={
+                  historyStatus.lastRedoLabel
+                    ? `やり直す: ${historyStatus.lastRedoLabel} (Ctrl/Cmd+Shift+Z)`
+                    : "やり直す (Ctrl/Cmd+Shift+Z)"
+                }
+                aria-label="音声スタジオの操作をやり直す"
+                onClick={() => {
+                  if (fairlightStudioActions.redo(projectId)) {
+                    setAudioOpsMessage("操作をやり直しました");
+                  }
+                }}
+                className="flex h-[20px] items-center gap-0.5 whitespace-nowrap rounded-[2px] px-1.5 text-[9.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-35"
+              >
+                <Redo2 className="h-2.5 w-2.5 shrink-0" />
+                <span>やり直す</span>
+              </button>
+            </div>
+
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                data-testid="fairlight-dsp-copy-btn"
+                onClick={() => {
+                  const targetKey = selectedTargetId?.trim() || "master";
+                  fairlightStudioActions.setAudioChain(projectId, targetKey, chain);
+                  fairlightStudioActions.copyDspChain(projectId, targetKey);
+                  setAudioOpsMessage(`「${targetLabel ?? targetKey}」の DSP 設定をコピーしました`);
+                }}
+                className="flex h-[22px] items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[9.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              >
+                <Copy className="h-2.5 w-2.5 shrink-0 text-[var(--accent-focus)]" />
+                <span>DSP コピー</span>
+              </button>
+              <button
+                type="button"
+                data-testid="fairlight-dsp-paste-btn"
+                disabled={
+                  !dspClipboardStatus.hasClipboard ||
+                  dspClipboardStatus.sourceTargetId === (selectedTargetId?.trim() || "master")
+                }
+                title={
+                  dspClipboardStatus.hasClipboard
+                    ? `${dspClipboardStatus.sourceLabel ?? "コピー元"} の DSP 設定を貼り付け`
+                    : "先に別のトラック/バスから DSP 設定をコピーしてください"
+                }
+                onClick={() => {
+                  const targetKey = selectedTargetId?.trim() || "master";
+                  const res = fairlightStudioActions.pasteDspChain(projectId, targetKey);
+                  if (res.applied) {
+                    setAudioOpsMessage(
+                      `「${dspClipboardStatus.sourceLabel ?? "コピー元"}」の DSP 設定を貼り付けました`,
+                    );
+                  } else if (res.reason === "same_target") {
+                    setAudioOpsMessage("コピー元とは別のトラック・バスを選んで貼り付けてください");
+                  }
+                }}
+                className="flex h-[22px] items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] px-2 text-[9.5px] font-medium text-[var(--tone-blue-fg)] hover:bg-[var(--tone-blue-bg-hover)] disabled:opacity-35"
+              >
+                <ClipboardPaste className="h-2.5 w-2.5 shrink-0" />
+                <span>
+                  DSP 貼付
+                  {dspClipboardStatus.hasClipboard && dspClipboardStatus.sourceLabel
+                    ? ` (${dspClipboardStatus.sourceLabel})`
+                    : ""}
+                </span>
+              </button>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1">
+            {audioOpsMessage && (
+              <span
+                data-testid="fairlight-audio-ops-message"
+                className="mr-1 max-w-[220px] truncate rounded-[2px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-1.5 py-0.5 text-[9px] text-[var(--tone-emerald-fg)]"
+              >
+                {audioOpsMessage}
+              </span>
+            )}
+            <input
+              type="text"
+              data-testid="fairlight-custom-preset-name-input"
+              aria-label="カスタム DSP プリセット名"
+              placeholder="自作プリセット名..."
+              value={customPresetName}
+              onChange={(e) => setCustomPresetName(e.target.value)}
+              className="h-[22px] w-[124px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[9.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
+            />
+            <button
+              type="button"
+              data-testid="fairlight-custom-preset-save-btn"
+              onClick={() => {
+                const targetKey = selectedTargetId?.trim() || "master";
+                fairlightStudioActions.setAudioChain(projectId, targetKey, chain);
+                const res = fairlightStudioActions.saveCustomDspPreset(
+                  projectId,
+                  customPresetName,
+                  targetKey,
+                );
+                setAudioOpsMessage(res.message);
+                if (res.saved && res.preset) {
+                  setSelectedCustomPresetId(res.preset.id);
+                  setCustomPresetName("");
+                }
+              }}
+              className="flex h-[22px] items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-2 text-[9.5px] font-semibold text-[var(--tone-amber-fg)] hover:bg-[var(--tone-amber-bg-hover)]"
+            >
+              <Save className="h-2.5 w-2.5 shrink-0" />
+              <span>保存</span>
+            </button>
+            <select
+              data-testid="fairlight-custom-preset-select"
+              aria-label="保存済みカスタムプリセットを選択"
+              value={selectedCustomPresetId}
+              onChange={(e) => setSelectedCustomPresetId(e.target.value)}
+              className="h-[22px] max-w-[132px] rounded-[2px] border border-[var(--border-default)] bg-[var(--select-bg)] px-1 text-[9.5px] text-[var(--select-fg)] outline-none"
+            >
+              <option value="">自作 ({customDspPresets.length}件)</option>
+              {customDspPresets.map((preset) => (
+                <option key={preset.id} value={preset.id}>
+                  {preset.name}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              data-testid="fairlight-custom-preset-apply-btn"
+              disabled={!selectedCustomPresetId}
+              onClick={() => {
+                const targetKey = selectedTargetId?.trim() || "master";
+                const ok = fairlightStudioActions.applyCustomDspPreset(
+                  projectId,
+                  selectedCustomPresetId,
+                  targetKey,
+                );
+                if (ok) {
+                  const p = customDspPresets.find((item) => item.id === selectedCustomPresetId);
+                  setAudioOpsMessage(`「${p?.name ?? "カスタム"}」を適用しました`);
+                }
+              }}
+              className="h-[22px] whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[9.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-35"
+            >
+              適用
+            </button>
+            <button
+              type="button"
+              data-testid="fairlight-custom-preset-delete-btn"
+              disabled={!selectedCustomPresetId}
+              aria-label="選択したカスタムプリセットを削除"
+              onClick={() => {
+                const p = customDspPresets.find((item) => item.id === selectedCustomPresetId);
+                if (fairlightStudioActions.deleteCustomDspPreset(selectedCustomPresetId)) {
+                  setSelectedCustomPresetId("");
+                  setAudioOpsMessage(`「${p?.name ?? "カスタム"}」を削除しました`);
+                }
+              }}
+              className="flex h-[22px] items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[var(--btn-danger-fg)] hover:bg-[var(--btn-danger-bg)] disabled:opacity-35"
+            >
+              <Trash2 className="h-2.5 w-2.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
       {activeView === "mixer" ? (
         <div
           data-testid="fairlight-mixer-view"
@@ -1755,6 +2039,14 @@ export function FairlightRackPanel({
             selectedStripId={effectiveSelectedMixerStripId}
             onSelectStrip={handleSelectMixerStrip}
             onAddAudioTrack={onAddAudioTrack}
+            canUndo={historyStatus.canUndo}
+            canRedo={historyStatus.canRedo}
+            lastUndoLabel={historyStatus.lastUndoLabel}
+            lastRedoLabel={historyStatus.lastRedoLabel}
+            onUndo={() => fairlightStudioActions.undo(projectId)}
+            onRedo={() => fairlightStudioActions.redo(projectId)}
+            peakClearRevision={peakClearRevision}
+            onClearPeaks={() => fairlightStudioActions.clearAllPeaks()}
             compact={compact}
           />
           <LoudnessMasteringPanel

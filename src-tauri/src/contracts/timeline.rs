@@ -170,6 +170,51 @@ pub struct TrimPathOverlayDto {
     pub marker: TrimPathMarkerSpecDto,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum ParticleKindDto {
+    Rain,
+    Confetti,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum ParticleLayerDepthDto {
+    Behind,
+    Front,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ParticleDensityOverrideDto {
+    pub id: String,
+    pub start_ms: u32,
+    pub end_ms: u32,
+    pub density: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ParticleLayerDto {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    pub kind: ParticleKindDto,
+    pub depth: ParticleLayerDepthDto,
+    pub start_ms: u32,
+    pub duration_ms: u32,
+    pub seed: u32,
+    pub density: u32,
+    pub angle_deg: f64,
+    pub wind_speed: f64,
+    pub size_px: f64,
+    pub speed: f64,
+    pub opacity: f64,
+    pub color_hex: String,
+    #[serde(default)]
+    pub density_overrides: Vec<ParticleDensityOverrideDto>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]
 pub enum DepthFocusModeDto {
@@ -1176,6 +1221,9 @@ pub struct TimelineSnapshotDto {
     pub trim_paths: Option<Vec<TrimPathOverlayDto>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
+    pub particle_layers: Option<Vec<ParticleLayerDto>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
     pub depth_camera: Option<DepthCameraSpecDto>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
@@ -1704,6 +1752,20 @@ pub struct UpsertTrimPathInput {
 pub struct RemoveTrimPathInput {
     pub project_id: String,
     pub trim_path_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct UpsertParticleLayerInput {
+    pub project_id: String,
+    pub particle_layer: ParticleLayerDto,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoveParticleLayerInput {
+    pub project_id: String,
+    pub particle_layer_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]

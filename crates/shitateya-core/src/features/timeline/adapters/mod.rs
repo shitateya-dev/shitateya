@@ -8,6 +8,7 @@ mod frame_rate_probe;
 mod frame_renderer;
 mod image_sequence_io;
 mod motion_analyzer;
+mod particle_renderer;
 mod preview_cache_renderer;
 mod smooth_zoom_renderer;
 mod styled_transition_renderer;
@@ -35,7 +36,9 @@ pub use image_sequence_io::{
     export_timeline_png_sequence, scan_png_sequence_directory, validate_image_sequence_files_exist,
 };
 pub use motion_analyzer::FfmpegMotionAnalyzer;
-pub use preview_cache_renderer::{PreviewCacheManager, PreviewCachePruneOutcome};
+pub use preview_cache_renderer::{
+    measure_current_process_rss_mb, PreviewCacheManager, PreviewCachePruneOutcome,
+};
 pub use subtitle_renderer::{resolve_subtitle_font, resolve_subtitle_font_with_weight};
 
 pub struct InMemoryTimelineRepository {

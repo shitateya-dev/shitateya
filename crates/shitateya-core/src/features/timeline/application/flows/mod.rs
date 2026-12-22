@@ -18,12 +18,13 @@ use crate::features::timeline::domain::{
     DepthCameraSpec, DetectedBeats, DuckingRule, DuplicateCompoundIndependentSpec, EffectSpec,
     ExportedVideoVariantResult, FrameRateMode, GapPolicy, ImageSequenceClipSpec,
     KaraokeSubtitleSpec, KeyframePatch, KeyframeSpec, Model3dClipMotionPatch, Model3dClipSpec,
-    MotionTrackAnalysisOptions, NestedClipPatch, PlaceCompoundReferenceSpec, RenderedAudioChunk,
-    RenderedTimelineFrame, SpeedRampSpec, StabilizationAnalysisOptions, StyledTransitionSpec,
-    SubtitleCue, SubtitleStyle, TimelineBlendMode, TimelineClip, TimelineError, TimelineMarker,
-    TimelineMarkerKind, TimelineRenderPlan, TimelineSequence, TimelineTrack, TrackKind,
-    TransitionSpec, TrimPathOverlay, VideoEncodingSettings, VideoExportOutcome,
-    VideoExportProgress, VideoExportSpec, VideoVariantTargetSpec, MAX_PREVIEW_CHUNK_FRAMES,
+    MotionTrackAnalysisOptions, NestedClipPatch, ParticleLayer, PlaceCompoundReferenceSpec,
+    RenderedAudioChunk, RenderedTimelineFrame, SpeedRampSpec, StabilizationAnalysisOptions,
+    StyledTransitionSpec, SubtitleCue, SubtitleStyle, TimelineBlendMode, TimelineClip,
+    TimelineError, TimelineMarker, TimelineMarkerKind, TimelineRenderPlan, TimelineSequence,
+    TimelineTrack, TrackKind, TransitionSpec, TrimPathOverlay, VideoEncodingSettings,
+    VideoExportOutcome, VideoExportProgress, VideoExportSpec, VideoVariantTargetSpec,
+    MAX_PREVIEW_CHUNK_FRAMES,
 };
 
 #[derive(Debug, Clone)]
@@ -130,6 +131,9 @@ impl<'a> TimelineFlows<'a> {
         }
         for trim_path in &sequence.trim_paths {
             trim_path.validate()?;
+        }
+        for particle in &sequence.particle_layers {
+            particle.validate()?;
         }
         if let Some(ref depth_camera) = sequence.depth_camera {
             depth_camera.validate()?;
@@ -1333,6 +1337,24 @@ impl<'a> TimelineFlows<'a> {
     ) -> Result<TimelineSequence, TimelineError> {
         self.mutate_timeline(project_id, |sequence| {
             sequence.remove_trim_path(trim_path_id)
+        })
+    }
+
+    pub fn upsert_particle_layer(
+        &self,
+        project_id: &str,
+        layer: ParticleLayer,
+    ) -> Result<TimelineSequence, TimelineError> {
+        self.mutate_timeline(project_id, |sequence| sequence.upsert_particle_layer(layer))
+    }
+
+    pub fn remove_particle_layer(
+        &self,
+        project_id: &str,
+        particle_layer_id: &str,
+    ) -> Result<TimelineSequence, TimelineError> {
+        self.mutate_timeline(project_id, |sequence| {
+            sequence.remove_particle_layer(particle_layer_id)
         })
     }
 
