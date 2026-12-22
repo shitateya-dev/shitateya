@@ -101,6 +101,17 @@ import {
   usePhotoProState,
 } from "../photo/photoProStore";
 import { hasActiveSmartFilters, type SmartFilterStack } from "../photo/smartFilterMath";
+import { TextWarpTelopPanel } from "../photo/TextWarpTelopPanel";
+import {
+  createDefaultTextWarpTelopConfig,
+  hasActiveTextWarpTelop,
+  type TextWarpTelopConfig,
+} from "../photo/textWarpTelopEngine";
+import {
+  resolveLayerTextWarpTelop,
+  textWarpTelopActions,
+  useTextWarpTelopState,
+} from "../photo/textWarpTelopStore";
 import { getToneEyedropperOption, TONE_EYEDROPPER_OPTIONS } from "../photo/toneBalanceEyedropper";
 import type { ScopeColorGradeParams } from "../scopes/scopeMath";
 import { type VideoScopeMode, VideoScopesPanel } from "../scopes/VideoScopesPanel";
@@ -238,6 +249,7 @@ export interface PhotoInspectorProps {
   copiedLayerStyle?: LayerStyleConfig | null;
   blendIf?: BlendIfConfig;
   gradientPattern?: LayerGradientPatternConfig;
+  textWarpTelop?: TextWarpTelopConfig;
   magicWand?: MagicWandConfig;
   magicWandSample?: MagicWandPreviewSample | null;
   liquify?: LiquifyConfig;
@@ -250,6 +262,7 @@ export interface PhotoInspectorProps {
   initialLayerStylesOpen?: boolean;
   initialBlendIfOpen?: boolean;
   initialGradientPatternOpen?: boolean;
+  initialTextWarpTelopOpen?: boolean;
   initialMagicWandOpen?: boolean;
   initialLiquifyOpen?: boolean;
   initialCropStraightenOpen?: boolean;
@@ -266,6 +279,7 @@ export interface PhotoInspectorProps {
   onLayerStyleChange?: (layerId: string, next: LayerStyleConfig) => void;
   onBlendIfChange?: (layerId: string, next: BlendIfConfig) => void;
   onGradientPatternChange?: (layerId: string, next: LayerGradientPatternConfig) => void;
+  onTextWarpTelopChange?: (layerId: string, next: TextWarpTelopConfig) => void;
   onMagicWandChange?: (next: MagicWandConfig) => void;
   onLiquifyChange?: (layerId: string, next: LiquifyConfig) => void;
   onCropStraightenChange?: (next: CropStraightenConfig) => void;
@@ -314,6 +328,7 @@ export function PhotoInspector({
   copiedLayerStyle: controlledCopiedLayerStyle,
   blendIf: controlledBlendIf,
   gradientPattern: controlledGradientPattern,
+  textWarpTelop: controlledTextWarpTelop,
   magicWand: controlledMagicWand,
   magicWandSample: controlledMagicWandSample,
   liquify: controlledLiquify,
@@ -326,6 +341,7 @@ export function PhotoInspector({
   initialLayerStylesOpen,
   initialBlendIfOpen,
   initialGradientPatternOpen,
+  initialTextWarpTelopOpen,
   initialMagicWandOpen,
   initialLiquifyOpen,
   initialCropStraightenOpen,
@@ -342,6 +358,7 @@ export function PhotoInspector({
   onLayerStyleChange,
   onBlendIfChange,
   onGradientPatternChange,
+  onTextWarpTelopChange,
   onMagicWandChange,
   onLiquifyChange,
   onCropStraightenChange,
@@ -351,6 +368,7 @@ export function PhotoInspector({
 }: PhotoInspectorProps) {
   const proState = usePhotoProState();
   const gradientPatternState = useGradientPatternState();
+  const textWarpTelopState = useTextWarpTelopState();
   const compareEyedropperState = usePhotoCompareEyedropperState();
   const isAllOpenInitial = initialOpenSection === "all";
   const normalizedInitialSection = normalizePhotoInspectorSectionId(initialOpenSection);
@@ -391,6 +409,7 @@ export function PhotoInspector({
   const [gradientPatternOpen, setGradientPatternOpen] = useState(
     initialGradientPatternOpen ?? false,
   );
+  const [textWarpTelopOpen, setTextWarpTelopOpen] = useState(initialTextWarpTelopOpen ?? false);
   const [magicWandOpen, setMagicWandOpen] = useState(
     initialMagicWandOpen ?? (isAllOpenInitial || normalizedInitialSection === "magicWand"),
   );
@@ -921,6 +940,32 @@ export function PhotoInspector({
       ? createDefaultLayerGradientPatternConfig()
       : gradientPatternActions.resetLayerConfig(targetLayerId, project?.id ?? null);
     onGradientPatternChange?.(targetLayerId, resetConfig);
+  };
+
+  const activeTextWarpTelop = useMemo(
+    () =>
+      controlledTextWarpTelop ??
+      resolveLayerTextWarpTelop(textWarpTelopState, selectedLayer?.id ?? null, project?.id ?? null),
+    [controlledTextWarpTelop, textWarpTelopState, selectedLayer?.id, project?.id],
+  );
+  const textWarpTelopModified = hasActiveTextWarpTelop(activeTextWarpTelop);
+
+  const handleTextWarpTelopChange = (next: TextWarpTelopConfig) => {
+    const targetLayerId = selectedLayer?.id;
+    if (!targetLayerId) return;
+    if (!controlledTextWarpTelop) {
+      textWarpTelopActions.setLayerConfig(targetLayerId, next, project?.id ?? null);
+    }
+    onTextWarpTelopChange?.(targetLayerId, next);
+  };
+
+  const handleResetTextWarpTelop = () => {
+    const targetLayerId = selectedLayer?.id;
+    if (!targetLayerId) return;
+    const resetConfig = controlledTextWarpTelop
+      ? createDefaultTextWarpTelopConfig()
+      : textWarpTelopActions.resetLayerConfig(targetLayerId, project?.id ?? null);
+    onTextWarpTelopChange?.(targetLayerId, resetConfig);
   };
 
   const updateField = (
@@ -1862,6 +1907,50 @@ export function PhotoInspector({
                   disabled={!project || !selectedLayer}
                   onChange={handleGradientPatternChange}
                   onReset={handleResetGradientPattern}
+                />
+              </details>
+              {/* ワープ文字・多重縁取り装飾（初期折りたたみ <details>） */}
+              <details
+                data-testid="photo-inspector-text-warp-telop-section"
+                open={textWarpTelopOpen}
+                onToggle={(e) => setTextWarpTelopOpen(e.currentTarget.open)}
+                className="border-t border-[var(--border-subtle)]"
+              >
+                <summary
+                  data-testid="photo-text-warp-telop-summary"
+                  className="flex h-[26px] cursor-pointer list-none items-center justify-between gap-1 bg-[var(--bg-surface)] px-2.5 text-[11px] font-semibold tracking-[0.03em] text-[var(--text-secondary)] select-none hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] [&::-webkit-details-marker]:hidden"
+                >
+                  <span className="flex min-w-0 items-center gap-1">
+                    {textWarpTelopOpen ? (
+                      <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+                    ) : (
+                      <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+                    )}
+                    <span className="truncate whitespace-nowrap">ワープ文字・多重縁取り装飾</span>
+                    {textWarpTelopModified && (
+                      <span
+                        data-testid="photo-text-warp-telop-badge"
+                        className="shrink-0 whitespace-nowrap rounded-[2px] bg-[var(--bg-panel)] px-1 text-[9px] text-[var(--text-muted)]"
+                      >
+                        適用中
+                      </span>
+                    )}
+                  </span>
+                  {textWarpTelopModified && (
+                    <span
+                      aria-hidden="true"
+                      data-testid="photo-text-warp-telop-modified-dot"
+                      className="inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent-focus)]"
+                    />
+                  )}
+                </summary>
+                <TextWarpTelopPanel
+                  config={activeTextWarpTelop}
+                  layerName={selectedLayer?.name}
+                  isTextLayer={selectedLayerIsText}
+                  disabled={!project || !selectedLayer}
+                  onChange={handleTextWarpTelopChange}
+                  onReset={handleResetTextWarpTelop}
                 />
               </details>
             </div>

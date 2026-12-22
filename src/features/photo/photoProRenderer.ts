@@ -90,6 +90,12 @@ import {
   hasActiveSmartFilters,
   type SmartFilterStack,
 } from "./smartFilterMath";
+import {
+  hasActiveTextWarpTelop,
+  renderWarpedTelopTextToCanvas,
+  type TextWarpTelopConfig,
+} from "./textWarpTelopEngine";
+import { getTextWarpTelopState, resolveProjectTextWarpTelopMap } from "./textWarpTelopStore";
 
 export interface PixelBufferLike {
   width: number;
@@ -111,6 +117,7 @@ export interface PhotoProRenderOptions {
   layerLiquify?: Readonly<Record<string, LiquifyConfig>> | null;
   layerBlendIf?: Readonly<Record<string, BlendIfConfig>> | null;
   layerGradientPattern?: Readonly<Record<string, LayerGradientPatternConfig>> | null;
+  layerTextWarpTelop?: Readonly<Record<string, TextWarpTelopConfig>> | null;
   lensPerspective?: LensPerspectiveConfig | null;
   cropStraighten?: CropStraightenConfig | null;
   activeLayerId?: string | null;
@@ -304,6 +311,8 @@ function drawBaseLayerVisual(
   h: number,
   docWidth: number,
   loadedImages: Map<string, HTMLImageElement>,
+  textWarpTelopConfig?: TextWarpTelopConfig | null,
+  createOffscreenCanvas?: (width: number, height: number) => HTMLCanvasElement | null,
 ): void {
   if (layer.sourcePath) {
     const img = loadedImages.get(layer.sourcePath);
@@ -317,6 +326,19 @@ function drawBaseLayerVisual(
   }
 
   if (layer.textSpec) {
+    if (
+      textWarpTelopConfig &&
+      hasActiveTextWarpTelop(textWarpTelopConfig) &&
+      renderWarpedTelopTextToCanvas(
+        ctx,
+        layer.textSpec,
+        textWarpTelopConfig,
+        { width: w, height: h, docWidth, fallbackText: layer.name },
+        { createOffscreenCanvas },
+      )
+    ) {
+      return;
+    }
     drawTextLayerSpec(ctx, layer, layer.textSpec, w, h, docWidth);
     return;
   }
@@ -327,6 +349,29 @@ function drawBaseLayerVisual(
   }
 
   if (layer.kind === "text") {
+    if (textWarpTelopConfig && hasActiveTextWarpTelop(textWarpTelopConfig)) {
+      const fallbackSpec: TextLayerSpecDto_Serialize = {
+        text: layer.name,
+        fontFamily: "Noto Sans JP",
+        fontSize: 64,
+        colorHex: "#f4f6fa",
+        align: "center",
+        lineHeight: 1.2,
+        outlineColorHex: null,
+        outlineWidth: null,
+      };
+      if (
+        renderWarpedTelopTextToCanvas(
+          ctx,
+          fallbackSpec,
+          textWarpTelopConfig,
+          { width: w, height: h, docWidth, fallbackText: layer.name },
+          { createOffscreenCanvas },
+        )
+      ) {
+        return;
+      }
+    }
     ctx.fillStyle = "rgba(244, 246, 250, 0.94)";
     const fontSize = Math.max(18, Math.round(Math.min(w, h) * 0.055));
     ctx.font = `600 ${fontSize}px system-ui, sans-serif`;
@@ -362,6 +407,8 @@ function renderLayerWithEffects(
   docWidth: number,
   docHeight: number,
   loadedImages: Map<string, HTMLImageElement>,
+  textWarpTelopConfig?: TextWarpTelopConfig | null,
+  createOffscreenCanvas?: (width: number, height: number) => HTMLCanvasElement | null,
 ): void {
   const scaleXRatio = w / Math.max(1, docWidth);
   const scaleYRatio = h / Math.max(1, docHeight);
@@ -417,7 +464,16 @@ function renderLayerWithEffects(
     }
   }
 
-  drawBaseLayerVisual(targetCtx, layer, w, h, docWidth, loadedImages);
+  drawBaseLayerVisual(
+    targetCtx,
+    layer,
+    w,
+    h,
+    docWidth,
+    loadedImages,
+    textWarpTelopConfig,
+    createOffscreenCanvas,
+  );
 
   targetCtx.filter = "none";
   targetCtx.shadowColor = "transparent";
@@ -1476,6 +1532,10 @@ export function renderPhotoProToCanvas(
     options.layerGradientPattern !== undefined
       ? (options.layerGradientPattern ?? {})
       : resolveProjectGradientPatternMap(getGradientPatternState(), project.id);
+  const effectiveLayerTextWarpTelop: Readonly<Record<string, TextWarpTelopConfig>> =
+    options.layerTextWarpTelop !== undefined
+      ? (options.layerTextWarpTelop ?? {})
+      : resolveProjectTextWarpTelopMap(getTextWarpTelopState(), project.id);
   const effectiveMagicWand: MagicWandConfig | null =
     options.magicWand !== undefined
       ? options.magicWand
@@ -1684,6 +1744,9 @@ export function renderPhotoProToCanvas(
     const gradPatConfig = !options.bypassAdjustment
       ? effectiveLayerGradientPattern[layer.id]
       : undefined;
+    const textWarpTelopConfig = !options.bypassAdjustment
+      ? effectiveLayerTextWarpTelop[layer.id]
+      : undefined;
     const layerHasActiveGradientPattern = Boolean(
       gradPatConfig && hasActiveGradientPattern(gradPatConfig),
     );
@@ -1707,6 +1770,8 @@ export function renderPhotoProToCanvas(
           docW,
           docH,
           loadedImages,
+          textWarpTelopConfig,
+          options.createOffscreenCanvas,
         );
         try {
           const layerImageData = offscreen.ctx.getImageData(0, 0, w, h);
@@ -1780,7 +1845,17 @@ export function renderPhotoProToCanvas(
         }
       }
     }
-    renderLayerWithEffects(ctx, layer, w, h, docW, docH, loadedImages);
+    renderLayerWithEffects(
+      ctx,
+      layer,
+      w,
+      h,
+      docW,
+      docH,
+      loadedImages,
+      textWarpTelopConfig,
+      options.createOffscreenCanvas,
+    );
   }
 
   if (hasRetouchOps && !options.bypassAdjustment) {
@@ -1970,6 +2045,7 @@ export function captureMagicWandPreviewSample(
     layerLiquify: null,
     layerBlendIf: null,
     layerGradientPattern: null,
+    layerTextWarpTelop: null,
     colorMatchWipe: null,
     lensPerspective: null,
     cropStraighten: null,
