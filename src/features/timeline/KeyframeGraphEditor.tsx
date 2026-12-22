@@ -370,18 +370,18 @@ export function KeyframeGraphEditor({
                   onSelectProperty(channel.defaultProperty);
                 }
               }}
-              className={`flex h-[22px] items-center justify-between gap-1 rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors ${
+              className={`flex h-[22px] items-center justify-between gap-1 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors ${
                 active
                   ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                   : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
               }`}
             >
-              <span className="flex min-w-0 items-center gap-1 truncate">
+              <span className="flex min-w-0 items-center gap-1 truncate whitespace-nowrap">
                 <span
                   className="h-1.5 w-1.5 shrink-0 rounded-full"
                   style={{ backgroundColor: channel.color }}
                 />
-                <span className="truncate">{channel.label}</span>
+                <span className="truncate whitespace-nowrap">{channel.label}</span>
               </span>
               {count > 0 && (
                 <span className="rounded-[2px] bg-[var(--bg-canvas)] px-1 text-[9px] tabular-nums text-[var(--text-muted)]">
@@ -407,13 +407,13 @@ export function KeyframeGraphEditor({
                 type="button"
                 aria-pressed={active}
                 onClick={() => onSelectProperty(sub.id)}
-                className={`h-[18px] rounded-[2px] text-[9px] font-medium ${
+                className={`h-[18px] whitespace-nowrap rounded-[2px] text-[9px] font-medium ${
                   active
                     ? "bg-[#ef6c8e]/25 text-[var(--text-primary)]"
                     : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                 }`}
               >
-                クロップ{sub.shortLabel}
+                切り抜き{sub.shortLabel}
               </button>
             );
           })}
@@ -702,22 +702,24 @@ export function KeyframeGraphEditor({
         )}
       </div>
 
-      {/* Spline Preset One-Click Bar (Linear / Ease In / Ease Out / Smooth S / Snap Pop / Overshoot) */}
+      {/* Spline Preset One-Click Bar (Pure Japanese) */}
       <div className="space-y-1.5">
         <div className="flex items-center justify-between gap-1 text-[10px]">
-          <span className="text-[var(--text-secondary)]">スプラインプリセット</span>
+          <span className="whitespace-nowrap text-[var(--text-secondary)]">緩急プリセット</span>
           {activeSegment ? (
             <span className="font-timecode truncate text-[9px] text-[var(--text-muted)]">
               {formatBezierHandlesCss(activeSegment.handles)}
             </span>
           ) : (
-            <span className="text-[9px] text-[var(--text-muted)]">2点以上で有効</span>
+            <span className="whitespace-nowrap text-[9px] text-[var(--text-muted)]">
+              2点以上で有効
+            </span>
           )}
         </div>
 
         <fieldset
           aria-label="スプラインカーブプリセット"
-          className="m-0 grid grid-cols-3 gap-1 border-0 p-0"
+          className="m-0 grid grid-cols-2 gap-1 border-0 p-0"
         >
           {SPLINE_CURVE_PRESETS.map((preset) => {
             const isActive = activeSegment?.presetId === preset.id;
@@ -729,13 +731,13 @@ export function KeyframeGraphEditor({
                 disabled={!activeSegment}
                 data-spline-preset={preset.id}
                 aria-pressed={isActive}
-                title={`${preset.label}（${preset.jpLabel}）: ${preset.description}`}
+                title={`${preset.label}: ${preset.description}`}
                 onClick={() => {
                   if (activeSegment) {
                     onApplySplinePreset(activeSegment.k0.id, preset.id);
                   }
                 }}
-                className={`flex h-[24px] items-center gap-1 rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors disabled:opacity-40 ${
+                className={`flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors disabled:opacity-40 ${
                   isActive
                     ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                     : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -754,7 +756,7 @@ export function KeyframeGraphEditor({
                     strokeLinecap="round"
                   />
                 </svg>
-                <span className="truncate">{preset.label}</span>
+                <span className="truncate whitespace-nowrap">{preset.label}</span>
               </button>
             );
           })}

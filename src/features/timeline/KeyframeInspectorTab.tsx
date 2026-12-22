@@ -214,7 +214,7 @@ export function KeyframeInspectorTab({ studio, selectedClip }: KeyframeInspector
           </label>
 
           <label className="space-y-0.5">
-            <span className="text-[10px] text-[var(--text-secondary)]">カーブ / イージング</span>
+            <span className="text-[10px] text-[var(--text-secondary)]">動きの緩急</span>
             <select
               aria-label="キーフレームイージング"
               value={presetId}
@@ -223,7 +223,7 @@ export function KeyframeInspectorTab({ studio, selectedClip }: KeyframeInspector
             >
               {SPLINE_CURVE_PRESETS.map((opt) => (
                 <option key={opt.id} value={opt.id}>
-                  {opt.label} ({opt.jpLabel})
+                  {opt.label}
                 </option>
               ))}
             </select>
@@ -276,7 +276,7 @@ export function KeyframeInspectorTab({ studio, selectedClip }: KeyframeInspector
 
         {visibleKeyframes.length === 0 ? (
           <p className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 px-2 py-2.5 text-center text-[10px] text-[var(--text-muted)]">
-            キーフレームはまだありません。ズームや位置の開始点・終了点を追加してください。
+            キーフレームはまだありません。拡大率や位置の開始点・終了点を追加してください。
           </p>
         ) : (
           visibleKeyframes.map((kf) => {
@@ -391,7 +391,7 @@ export function KeyframeInspectorTab({ studio, selectedClip }: KeyframeInspector
                   </label>
 
                   <label className="space-y-0.5">
-                    <span className="block text-[9px] text-[var(--text-muted)]">イージング</span>
+                    <span className="block text-[9px] text-[var(--text-muted)]">緩急</span>
                     <select
                       aria-label={`キーフレーム ${kf.id} のイージング`}
                       value={detectedPreset}
@@ -411,7 +411,7 @@ export function KeyframeInspectorTab({ studio, selectedClip }: KeyframeInspector
                           {opt.label}
                         </option>
                       ))}
-                      {detectedPreset === "custom" && <option value="custom">Custom</option>}
+                      {detectedPreset === "custom" && <option value="custom">カスタム</option>}
                     </select>
                   </label>
                 </div>

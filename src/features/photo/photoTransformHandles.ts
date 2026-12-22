@@ -143,9 +143,17 @@ export function estimateLayerBaseExtent(
   const safeH = Math.max(1, Math.round(canvasHeight));
 
   if (layer?.shapeSpec) {
+    const specW = layer.shapeSpec.widthPx;
+    const specH = layer.shapeSpec.heightPx;
     return {
-      width: Math.max(24, Math.round(safeW * 0.36)),
-      height: Math.max(24, Math.round(safeH * 0.36)),
+      width:
+        specW !== undefined && specW !== null && specW > 0
+          ? Math.max(1, Math.round(specW))
+          : Math.max(24, Math.round(safeW * 0.36)),
+      height:
+        specH !== undefined && specH !== null && specH > 0
+          ? Math.max(1, Math.round(specH))
+          : Math.max(24, Math.round(safeH * 0.36)),
     };
   }
 

@@ -69,11 +69,15 @@ import {
 import { PhotoInspector } from "./features/inspector/PhotoInspector";
 import { RgbHistogram } from "./features/inspector/RgbHistogram";
 import { LayersPanel } from "./features/layers/LayersPanel";
+import { dispatchClosePhotoPopovers } from "./features/photo/AlignDistributePopover";
 import type { LayerStylePresetId } from "./features/photo/layerStylesEngine";
 import { PhotoOptionBar } from "./features/photo/PhotoOptionBar";
 import { PhotoToolBar } from "./features/photo/PhotoToolBar";
 import { PhotoViewport } from "./features/photo/PhotoViewport";
-import { formatPhotoDiagnosticSummary } from "./features/photo/photoErrorDiagnostics";
+import {
+  formatPhotoDiagnosticSummary,
+  formatUserFacingOperationError,
+} from "./features/photo/photoErrorDiagnostics";
 import { createTauriPhotoRetouchBridge } from "./features/photo/photoLayerCommands";
 import {
   getPhotoProState,
@@ -1454,8 +1458,17 @@ export function App({
     });
   }, [buildHistorySnapshot, historyStore]);
 
+  const operationErrorToastIdRef = useRef<string | null>(null);
+
   const handleSelectStudioMode = useCallback(
     (mode: ProStudioMode) => {
+      dispatchClosePhotoPopovers();
+      if (operationErrorToastIdRef.current) {
+        recoveryStoreActions.dismissToast(operationErrorToastIdRef.current);
+        operationErrorToastIdRef.current = null;
+      }
+      lastSurfacedErrorRef.current = null;
+      studio.clearError?.();
       setActiveStudioMode(mode);
       if (mode === "photo" || mode === "timeline") {
         prevStudioWorkspaceRef.current = mode;
@@ -1961,28 +1974,48 @@ export function App({
     };
   }, []);
 
+  // Automatically close floating Photo option popovers when opening drawers or modals
+  useEffect(() => {
+    if (
+      studio.presetsPanelOpen ||
+      historyPanelOpen ||
+      studio.exportModalOpen ||
+      projectSettingsOpen
+    ) {
+      dispatchClosePhotoPopovers();
+    }
+  }, [studio.presetsPanelOpen, historyPanelOpen, studio.exportModalOpen, projectSettingsOpen]);
+
   // Surface full error messages to the readable bottom-center toast stack
   useEffect(() => {
     if (studio.lastError && studio.lastError !== lastSurfacedErrorRef.current) {
       lastSurfacedErrorRef.current = studio.lastError;
+      if (operationErrorToastIdRef.current) {
+        recoveryStoreActions.dismissToast(operationErrorToastIdRef.current);
+        operationErrorToastIdRef.current = null;
+      }
       const exportDiag = getPhotoProState().exportDiagnostic;
       if (exportDiag && studio.lastError.includes(exportDiag.title)) {
-        recoveryStoreActions.pushToast({
+        operationErrorToastIdRef.current = recoveryStoreActions.pushToast({
           severity: "error",
           title: exportDiag.title,
           message: formatPhotoDiagnosticSummary(exportDiag),
           autoDismissMs: null,
         });
       } else {
-        recoveryStoreActions.pushToast({
+        operationErrorToastIdRef.current = recoveryStoreActions.pushToast({
           severity: "error",
           title: "操作エラー",
-          message: studio.lastError,
+          message: formatUserFacingOperationError(studio.lastError),
           autoDismissMs: null,
         });
       }
     } else if (!studio.lastError) {
       lastSurfacedErrorRef.current = null;
+      if (operationErrorToastIdRef.current) {
+        recoveryStoreActions.dismissToast(operationErrorToastIdRef.current);
+        operationErrorToastIdRef.current = null;
+      }
     }
   }, [studio.lastError]);
 
@@ -2678,7 +2711,7 @@ export function App({
           <aside
             data-testid="presets-studio-drawer"
             aria-label="プリセット・独自マクロパネル"
-            className="absolute inset-y-0 right-0 z-20 flex w-full max-w-full flex-col border-l border-[var(--border-default)] bg-[var(--bg-panel)] shadow-2xl sm:w-[min(840px,94vw)]"
+            className="absolute inset-y-0 right-0 z-40 flex w-full max-w-full flex-col border-l border-[var(--border-default)] bg-[var(--bg-panel)] shadow-2xl sm:w-[min(840px,94vw)]"
           >
             <div className="flex h-[30px] shrink-0 items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-[11px]">
               <div className="flex min-w-0 items-center gap-2">
@@ -2721,7 +2754,7 @@ export function App({
           <aside
             data-testid="history-studio-drawer"
             aria-label="統合ヒストリーパネルドロワー"
-            className="absolute inset-y-0 right-0 z-30 flex w-full max-w-full flex-col border-l border-[var(--border-default)] bg-[var(--bg-panel)] shadow-2xl sm:w-[340px]"
+            className="absolute inset-y-0 right-0 z-40 flex w-full max-w-full flex-col border-l border-[var(--border-default)] bg-[var(--bg-panel)] shadow-2xl sm:w-[340px]"
           >
             <div className="flex h-[30px] shrink-0 items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-[11px]">
               <div className="flex min-w-0 items-center gap-1.5">
@@ -2790,7 +2823,7 @@ export function App({
             </>
           ) : activeStudioMode === "scene3d" ? (
             <>
-              <span className="shrink-0">3D 空間合成スタジオ (Fusion 3D)</span>
+              <span className="shrink-0">3Dスタジオ</span>
               <span className="shrink-0 text-[var(--text-muted)]">|</span>
               <span className="shrink-0">
                 出力解像度: {effectiveWidth}×{effectiveHeight} · {effectiveFps}fps

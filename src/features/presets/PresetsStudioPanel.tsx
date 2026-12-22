@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { ActionsMacroPanel } from "./ActionsMacroPanel";
 import type {
   ActionMacroExecutionSummary,
@@ -36,6 +36,13 @@ export function PresetsStudioPanel({
   className = "",
 }: PresetsStudioPanelProps) {
   const [viewTab, setViewTab] = useState<PresetsStudioViewTab>(initialViewTab);
+
+  // Opening the Presets / Actions Macro studio drawer closes any floating Photo canvas popovers.
+  useEffect(() => {
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("shitateya:close-photo-popovers"));
+    }
+  }, []);
 
   const fallbackExecuteStep = useCallback<ActionMacroStepExecutor>(
     async (step: MacroActionStep) => {

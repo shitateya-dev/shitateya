@@ -40,6 +40,14 @@ import { executeSetLayerTransform } from "./photoLayerCommands";
 import { getPhotoProState, resolveEffectiveLayerTransform } from "./photoProStore";
 import { computeLayerBoundingBox, estimateLayerBaseExtent } from "./photoTransformHandles";
 
+export const CLOSE_PHOTO_POPOVERS_EVENT = "shitateya:close-photo-popovers";
+
+export function dispatchClosePhotoPopovers(): void {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent(CLOSE_PHOTO_POPOVERS_EVENT));
+  }
+}
+
 export interface AlignDistributePopoverProps {
   studio: StudioStateController;
   project: ProjectSnapshotDto_Serialize | null;
@@ -231,7 +239,7 @@ export function AlignDistributePopover({
 
   useEffect(() => {
     if (!open || typeof document === "undefined") return;
-    const handlePointerDown = (event: MouseEvent) => {
+    const handlePointerDown = (event: MouseEvent | PointerEvent) => {
       const target = event.target as Node | null;
       if (rootRef.current && target && !rootRef.current.contains(target)) {
         setOpen(false);
@@ -242,11 +250,18 @@ export function AlignDistributePopover({
         setOpen(false);
       }
     };
-    document.addEventListener("mousedown", handlePointerDown);
+    const handleClosePopovers = () => {
+      setOpen(false);
+    };
+    document.addEventListener("pointerdown", handlePointerDown, true);
+    document.addEventListener("mousedown", handlePointerDown, true);
     document.addEventListener("keydown", handleKeyDown);
+    window.addEventListener(CLOSE_PHOTO_POPOVERS_EVENT, handleClosePopovers);
     return () => {
-      document.removeEventListener("mousedown", handlePointerDown);
+      document.removeEventListener("pointerdown", handlePointerDown, true);
+      document.removeEventListener("mousedown", handlePointerDown, true);
       document.removeEventListener("keydown", handleKeyDown);
+      window.removeEventListener(CLOSE_PHOTO_POPOVERS_EVENT, handleClosePopovers);
     };
   }, [open]);
 
@@ -287,7 +302,7 @@ export function AlignDistributePopover({
           role="dialog"
           aria-label="整列・等間隔・ガイド設定"
           data-testid="photo-guides-align-popover"
-          className="absolute right-0 top-[calc(100%+4px)] z-50 w-[268px] space-y-2.5 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-2.5 text-[11px] text-[var(--text-primary)] shadow-xl"
+          className="absolute right-0 top-[calc(100%+4px)] z-20 w-[268px] space-y-2.5 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-2.5 text-[11px] text-[var(--text-primary)] shadow-xl"
         >
           {/* Section 1: 6-way Align */}
           <div className="space-y-1.5">

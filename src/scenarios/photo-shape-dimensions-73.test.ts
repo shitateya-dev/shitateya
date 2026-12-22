@@ -9,8 +9,11 @@ import {
   resetTextLayerTypographyStore,
   resolveShapeEditorStateFromLayer,
 } from "../features/inspector/textShapeEditorModel";
+import { formatUserFacingOperationError } from "../features/photo/photoErrorDiagnostics";
 import {
   buildUpdateShapeLayerCommandInput,
+  executeAddShapeLayer,
+  executeAddTextLayer,
   executeUpdateShapeLayer,
 } from "../features/photo/photoLayerCommands";
 import {
@@ -323,5 +326,124 @@ describe("Issue #73: Photo 図形レイヤーの厳密な幅 (px) / 高さ (px)�
     );
     expect(legacyShape.width).toBe(Math.round(1080 * 0.36));
     expect(legacyShape.height).toBe(Math.round(1080 * 0.36));
+  });
+
+  it("シナリオ 4 (Issue #317): ブラウザ実行時でも図形・文字レイヤー追加直後に幅/高さ(px)をエラーゼロで変更でき、万一の操作エラーも日本語化される", async () => {
+    const client = createBrowserStudioClient();
+    let currentProject = await client.createProject({
+      name: "Browser_Shape_Live_Resize_317",
+      canvas: { width: 1920, height: 1080, fps: 30, backgroundHex: "#141518" },
+    });
+    let selectedLayerId: string | null = null;
+    const errors: string[] = [];
+
+    const studio = buildMockStudioController(currentProject, {
+      get project() {
+        return currentProject;
+      },
+      get selectedLayerId() {
+        return selectedLayerId;
+      },
+      setSelectedLayerId: (id) => {
+        selectedLayerId = id;
+      },
+      addShapeLayer: async (name, spec, options) => {
+        const updated = await client.addShapeLayer?.({
+          projectId: currentProject.id,
+          name,
+          spec,
+          ...(options?.x !== undefined ? { x: options.x } : {}),
+          ...(options?.y !== undefined ? { y: options.y } : {}),
+        });
+        if (!updated) return null;
+        currentProject = updated;
+        const newest = updated.layers[updated.layers.length - 1] ?? null;
+        selectedLayerId = newest?.id ?? null;
+        return newest;
+      },
+      addTextLayer: async (name, spec) => {
+        const updated = await client.addTextLayer?.({
+          projectId: currentProject.id,
+          name,
+          spec,
+        });
+        if (!updated) return null;
+        currentProject = updated;
+        const newest = updated.layers[updated.layers.length - 1] ?? null;
+        selectedLayerId = newest?.id ?? null;
+        return newest;
+      },
+      updateShapeLayer: async (layerId, patch) => {
+        try {
+          const updated = await client.updateShapeLayer?.({
+            projectId: currentProject.id,
+            layerId,
+            ...patch,
+          });
+          if (updated) currentProject = updated;
+        } catch (err) {
+          errors.push(err instanceof Error ? err.message : String(err));
+        }
+      },
+      updateTextLayer: async (layerId, patch) => {
+        try {
+          const updated = await client.updateTextLayer?.({
+            projectId: currentProject.id,
+            layerId,
+            ...patch,
+          });
+          if (updated) currentProject = updated;
+        } catch (err) {
+          errors.push(err instanceof Error ? err.message : String(err));
+        }
+      },
+    });
+
+    // 1. 「図形」追加直後に実体 shapeSpec (widthPx / heightPx あり) が付与される
+    await executeAddShapeLayer(studio, "角丸シェイプ", { ...DEFAULT_SHAPE_SPEC });
+    const addedShape = currentProject.layers[currentProject.layers.length - 1];
+    expect(addedShape).toBeDefined();
+    expect(addedShape.shapeSpec).toBeDefined();
+    expect(addedShape.shapeSpec?.widthPx).toBe(Math.round(1920 * 0.36));
+    expect(addedShape.shapeSpec?.heightPx).toBe(Math.round(1080 * 0.36));
+
+    // 2. 幅 460px / 高さ 280px へ即時変更しエラー 0 件で確定更新される
+    const resizePatch = buildShapeLayerUpdatePatch(
+      addedShape,
+      { width: 460, height: 280 },
+      currentProject.canvas,
+      addedShape.transform,
+    );
+    await executeUpdateShapeLayer(studio, addedShape, resizePatch);
+    expect(errors).toEqual([]);
+    const resizedShape = currentProject.layers.find((l) => l.id === addedShape.id);
+    expect(resizedShape?.shapeSpec?.widthPx).toBe(460);
+    expect(resizedShape?.shapeSpec?.heightPx).toBe(280);
+
+    // 3. 文字レイヤーも同様に textSpec 実体付きで追加・編集できエラー 0 件
+    await executeAddTextLayer(studio, "見出しテキスト", {
+      text: "新着コレクション",
+      fontFamily: "Sans",
+      fontSize: 56,
+      colorHex: "#ffffff",
+      align: "center",
+      lineHeight: 1.2,
+      outlineColorHex: null,
+      outlineWidth: 0,
+    });
+    const addedText = currentProject.layers[currentProject.layers.length - 1];
+    expect(addedText.kind).toBe("text");
+    expect(addedText.textSpec?.text).toBe("新着コレクション");
+    await studio.updateTextLayer?.(addedText.id, { text: "更新後タイトル", fontSize: 72 });
+    expect(errors).toEqual([]);
+    expect(currentProject.layers.find((l) => l.id === addedText.id)?.textSpec?.text).toBe(
+      "更新後タイトル",
+    );
+
+    // 4. 万一の英語生エラーも内部IDを露出せず自然な日本語へ変換される
+    const localized = formatUserFacingOperationError("Layer 'layer_2' is not a shape layer");
+    expect(localized).not.toContain("layer_2");
+    expect(localized).not.toMatch(/not a shape layer/i);
+    expect(localized).toContain("図形レイヤー");
   });
 });

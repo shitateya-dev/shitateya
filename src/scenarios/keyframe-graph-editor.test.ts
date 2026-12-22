@@ -186,14 +186,14 @@ afterEach(() => {
 });
 
 describe("キーフレームグラフエディタ＆直接編集 UI 利用者シナリオ (Issue #93)", () => {
-  it("シナリオ 1: スプライン曲線評価 — 6種プリセット（Linear / Ease In / Ease Out / Smooth S / Snap Pop / Overshoot）が固有の加減速カーブを描く", () => {
+  it("シナリオ 1: スプライン曲線評価 — 6種プリセット（等速 / ゆっくり開始 / ゆっくり終了 / 滑らかS字 / キレのある跳ね / 行き過ぎて戻る）が固有の加減速カーブを描く", () => {
     expect(SPLINE_CURVE_PRESETS.map((p) => p.label)).toEqual([
-      "Linear",
-      "Ease In",
-      "Ease Out",
-      "Smooth S",
-      "Snap Pop",
-      "Overshoot",
+      "等速",
+      "ゆっくり開始",
+      "ゆっくり終了",
+      "滑らかS字",
+      "キレのある跳ね",
+      "行き過ぎて戻る",
     ]);
 
     const linearAt25 = evaluateCubicBezierHandles(getSplinePresetById("linear").handles, 0.25);
@@ -454,7 +454,17 @@ describe("キーフレームグラフエディタ＆直接編集 UI 利用者シ
     }
     for (const preset of SPLINE_CURVE_PRESETS) {
       expect(graphHtml).toContain(`data-spline-preset="${preset.id}"`);
+      expect(graphHtml).toContain(preset.label);
     }
+    // (Issue #320) スプライン項目タブ・緩急プリセットは純日本語＋折り返し防止で統一
+    for (const jpChannel of ["拡大率", "横位置", "縦位置", "回転", "不透明度", "切り抜き"]) {
+      expect(graphHtml).toContain(jpChannel);
+    }
+    expect(graphHtml).toContain("whitespace-nowrap");
+    const graphVisibleText = graphHtml.replace(/<[^>]+>/g, " ");
+    expect(graphVisibleText).not.toMatch(
+      /\b(Zoom|Pos X|Pos Y|Rotation|Opacity|Crop|Linear|Ease In|Ease Out|Smooth S|Snap Pop|Overshoot)\b/,
+    );
 
     // KeyframeInspectorTab 実描画：グラフエディタ統合＋登録済みキーフレームの時刻・値・イージング直接入力欄が表示される
     const studio = buildMockStudio(project, nextTl, {
@@ -477,6 +487,10 @@ describe("キーフレームグラフエディタ＆直接編集 UI 利用者シ
     expect(tabHtml).toContain('aria-label="キーフレーム kf_zoom_start のイージング"');
     expect(tabHtml).toContain('value="400"');
     expect(tabHtml).toContain('value="1.1"');
+    const tabVisibleText = tabHtml.replace(/<[^>]+>/g, " ");
+    expect(tabVisibleText).not.toMatch(
+      /\b(Zoom|Pos X|Pos Y|Rotation|Opacity|Crop|Linear|Ease In|Ease Out|Smooth S|Snap Pop|Overshoot|Custom)\b/,
+    );
 
     // クリップ未選択時は案内メッセージを表示する
     const emptyHtml = renderToStaticMarkup(

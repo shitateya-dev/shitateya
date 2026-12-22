@@ -4,6 +4,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createBrowserStudioClient } from "../app/studioClient";
 import type { StudioStateController } from "../app/useStudioState";
 import {
+  CLOSE_PHOTO_POPOVERS_EVENT,
+  dispatchClosePhotoPopovers,
   executeAlignPhotoLayers,
   executeDistributePhotoLayers,
 } from "../features/photo/AlignDistributePopover";
@@ -598,5 +600,12 @@ describe("Issue #283: Photo ガイド線・スマートスナップ・ワンク�
     expect(centeredTransform.offsetX).toBe(0);
     expect(centeredTransform.offsetY).toBe(0);
     expect(dispatchedTransforms).toHaveLength(3);
+
+    // 4. (Issue #318) ポップオーバーの z-index はドロワー (z-40) より下の z-20 とし、ドロワー開放イベントを配信できる
+    expect(openHtml).toContain('data-testid="photo-guides-align-popover"');
+    expect(openHtml).toContain("z-20");
+    expect(openHtml).not.toMatch(/data-testid="photo-guides-align-popover"[^>]*z-50/);
+    expect(CLOSE_PHOTO_POPOVERS_EVENT).toBe("shitateya:close-photo-popovers");
+    expect(typeof dispatchClosePhotoPopovers).toBe("function");
   });
 });

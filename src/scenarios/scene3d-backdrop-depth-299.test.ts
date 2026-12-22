@@ -474,14 +474,36 @@ describe("Issue #299 利用者シナリオ: 3Dスタジオ環境背景プリセ�
     expect(html).toContain("影の濃さ");
     expect(html).toContain("影の広がり");
     expect(html).toContain("床の映り込み");
-    expect(html).toContain("押し出し層数");
+    expect(html).toContain("押し出し厚み");
     expect(html).toContain("側面の陰影");
     expect(html).toContain("輪郭の光彩");
+    expect(html).toContain("位置");
+    expect(html).toContain("回転");
+    expect(html).toContain("拡大縮小");
+    expect(html).toContain("粗さ");
+    expect(html).toContain("金属感");
+    expect(html).toContain("不透明度");
     const visibleText = html.replace(/<[^>]+>/g, " ");
     expect(html).not.toMatch(/Rust|FFmpeg/i);
-    expect(visibleText).not.toMatch(/Contact Shadow|Backdrop|Extrude Depth|Rim Glow/i);
+    expect(visibleText).not.toMatch(
+      /Contact Shadow|Backdrop|Extrude Depth|Rim Glow|Z Depth|Position|Rotation|Scale|Roughness|Metallic|Opacity|Fusion 3D/i,
+    );
 
-    // 4. 上部ツールバーは厳密に 1 行構成（flex-nowrap）を維持
+    // 4. (Issue #319) 全 6 種の環境背景切替が上部バーの背景プルダウンと双方向同期する
+    for (const preset of SCENE3D_ENVIRONMENT_BACKDROPS) {
+      scene3dActions.setEnvironmentBackdrop(preset.id);
+      const syncedHtml = renderToStaticMarkup(
+        createElement(Scene3DStudioPanel, {
+          onCaptureCompositeFrame: () => {},
+          onSendToTimeline: () => {},
+        }),
+      );
+      expect(syncedHtml).toContain('data-testid="scene3d-topbar-backdrop-select"');
+      expect(syncedHtml).toContain(`value="${preset.id}" selected=""`);
+      expect(syncedHtml).toContain(`背景: ${preset.label}`);
+    }
+
+    // 5. 上部ツールバーは厳密に 1 行構成（flex-nowrap）を維持
     const headerMatch = html.match(/<header[^>]*data-testid="scene3d-top-toolbar"[^>]*>/);
     expect(headerMatch).not.toBeNull();
     expect(headerMatch?.[0]).toContain("flex-nowrap");
