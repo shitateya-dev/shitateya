@@ -599,6 +599,13 @@ pub fn slice_sequence_for_preview_segment(
         .map(|(k, v)| (k.clone(), *v))
         .collect();
 
+    let sliced_advanced_color = sequence
+        .clip_advanced_color
+        .iter()
+        .filter(|(clip_id, _)| prepared_clips.contains_key(*clip_id))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+
     let sliced_seq = TimelineSequence {
         project_id: sequence.project_id.clone(),
         width: sequence.width,
@@ -616,6 +623,9 @@ pub fn slice_sequence_for_preview_segment(
         clip_audio_dsp: BTreeMap::new(),
         clip_model3d: prepared_model3d,
         clip_scene_overlays: BTreeMap::new(),
+        clip_advanced_color: sliced_advanced_color,
+        custom_luts: sequence.custom_luts.clone(),
+        default_karaoke_subtitle: sequence.default_karaoke_subtitle.clone(),
         revision: sequence.revision,
     };
 
@@ -872,6 +882,14 @@ fn compute_segment_content_hash(
         hasher.update_json(&sequence.speed_ramp_for_clip(&clip.id));
         hasher.update_json(&sequence.clip_blend_mode(&clip.id));
         hasher.update_json(&sequence.clip_model3d(&clip.id));
+        hasher.update_json(&sequence.clip_advanced_color(&clip.id));
+        if let Some(lut_id) = sequence
+            .clip_advanced_color(&clip.id)
+            .and_then(|adv| adv.lut.as_ref())
+            .and_then(|lut| lut.selected_lut_id.as_deref())
+        {
+            hasher.update_json(&sequence.custom_luts.get(lut_id));
+        }
         if let Some(fp) = fingerprints.get(&clip.source_path) {
             hasher.update_str(&fp.path);
             hasher.update_u64(fp.byte_len);
@@ -895,6 +913,7 @@ fn compute_segment_content_hash(
 
     // Renderable subtitle cues overlapping [seg_start_ms, seg_end_ms).
     hasher.update_str("SUBTITLES");
+    hasher.update_json(&sequence.default_karaoke_subtitle);
     let mut cues: Vec<&SubtitleCue> = sequence
         .tracks
         .iter()

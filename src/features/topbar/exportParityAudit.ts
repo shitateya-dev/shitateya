@@ -23,6 +23,12 @@ import {
   type ScenePresetsStoreState,
   useScenePresetsState,
 } from "../presets/scenePresetsStore";
+import {
+  colorCurvesSpecFromDto,
+  colorNodeGraphSpecFromDto,
+  filmLookSpecFromDto,
+  karaokeSubtitleSpecFromDto,
+} from "../timeline/advancedEffectsSync";
 import { hasActiveColorCurvesEffect } from "../timeline/colorCurvesEngine";
 import {
   type ColorCurvesStoreSnapshot,
@@ -105,44 +111,44 @@ export const EFFECT_EXPORT_BACKEND_SUPPORT: Readonly<
   film_look: Object.freeze({
     id: "film_look",
     labelJa: "フィルムルック・ハレーション",
-    backendExportSupported: false,
-    detailJa: PREVIEW_ONLY_DETAIL_JA,
+    backendExportSupported: true,
+    detailJa: BACKEND_SUPPORTED_DETAIL_JA,
   }),
   color_node_graph: Object.freeze({
     id: "color_node_graph",
     labelJa: "色調ノード構成",
-    backendExportSupported: false,
-    detailJa: PREVIEW_ONLY_DETAIL_JA,
+    backendExportSupported: true,
+    detailJa: BACKEND_SUPPORTED_DETAIL_JA,
   }),
   hsl_qualifier: Object.freeze({
     id: "hsl_qualifier",
     labelJa: "HSL特定色補正",
-    backendExportSupported: false,
-    detailJa: PREVIEW_ONLY_DETAIL_JA,
+    backendExportSupported: true,
+    detailJa: BACKEND_SUPPORTED_DETAIL_JA,
   }),
   power_window: Object.freeze({
     id: "power_window",
     labelJa: "パワーウィンドウ部分色補正",
-    backendExportSupported: false,
-    detailJa: PREVIEW_ONLY_DETAIL_JA,
+    backendExportSupported: true,
+    detailJa: BACKEND_SUPPORTED_DETAIL_JA,
   }),
   cube_lut_powergrade: Object.freeze({
     id: "cube_lut_powergrade",
     labelJa: "3D LUT / PowerGrade",
-    backendExportSupported: false,
-    detailJa: PREVIEW_ONLY_DETAIL_JA,
+    backendExportSupported: true,
+    detailJa: BACKEND_SUPPORTED_DETAIL_JA,
   }),
   karaoke_subtitle: Object.freeze({
     id: "karaoke_subtitle",
     labelJa: "カラオケ字幕ハイライト",
-    backendExportSupported: false,
-    detailJa: PREVIEW_ONLY_DETAIL_JA,
+    backendExportSupported: true,
+    detailJa: BACKEND_SUPPORTED_DETAIL_JA,
   }),
   color_curves: Object.freeze({
     id: "color_curves",
     labelJa: "色相・彩度・輝度カーブ",
-    backendExportSupported: false,
-    detailJa: PREVIEW_ONLY_DETAIL_JA,
+    backendExportSupported: true,
+    detailJa: BACKEND_SUPPORTED_DETAIL_JA,
   }),
   voice_cleanup: Object.freeze({
     id: "voice_cleanup",
@@ -345,54 +351,64 @@ export function auditExportEffectParity(input: ExportParityAuditInput): ExportPa
   const countedStyledTransitionClipIds = new Set<string>();
 
   for (const clip of visibleVideoClips) {
-    const graph = input.colorNodeGraphSnapshot
+    const adv = clip.advancedColor;
+    const storeGraph = input.colorNodeGraphSnapshot
       ? resolveClipColorNodeGraph(input.colorNodeGraphSnapshot, projectId, clip.id)
       : null;
+    const graph =
+      storeGraph && !isColorNodeGraphDefault(storeGraph)
+        ? storeGraph
+        : adv?.nodeGraph
+          ? colorNodeGraphSpecFromDto(adv.nodeGraph)
+          : storeGraph;
     const nodeSummary = graph ? summarizeColorNodePipeline(graph) : null;
 
     if (graph && hasActiveColorNodeGraphEffect(graph)) {
       counts.color_node_graph += 1;
     }
 
-    if (
-      !nodeSummary?.lutBypassed &&
-      input.filmLookSnapshot &&
-      hasActiveFilmLookEffect(resolveClipFilmLook(input.filmLookSnapshot, projectId, clip.id))
-    ) {
+    const storeFilmLook = input.filmLookSnapshot
+      ? resolveClipFilmLook(input.filmLookSnapshot, projectId, clip.id)
+      : null;
+    const hasFilmLook =
+      (storeFilmLook && hasActiveFilmLookEffect(storeFilmLook)) ||
+      (adv?.filmLook ? hasActiveFilmLookEffect(filmLookSpecFromDto(adv.filmLook)) : false);
+    if (!nodeSummary?.lutBypassed && hasFilmLook) {
       counts.film_look += 1;
     }
 
-    if (
-      !nodeSummary?.hslBypassed &&
-      input.proEditsState &&
-      resolveClipHslQualifier(input.proEditsState, clip.id).enabled
-    ) {
+    const hasHsl =
+      (input.proEditsState && resolveClipHslQualifier(input.proEditsState, clip.id).enabled) ||
+      Boolean(adv?.hslQualifier?.enabled);
+    if (!nodeSummary?.hslBypassed && hasHsl) {
       counts.hsl_qualifier += 1;
     }
 
-    if (
-      !nodeSummary?.powerWindowBypassed &&
-      input.proEditsState &&
-      resolveClipPowerWindow(input.proEditsState, clip.id).enabled
-    ) {
+    const hasPowerWindow =
+      (input.proEditsState && resolveClipPowerWindow(input.proEditsState, clip.id).enabled) ||
+      Boolean(adv?.powerWindow?.enabled);
+    if (!nodeSummary?.powerWindowBypassed && hasPowerWindow) {
       counts.power_window += 1;
     }
 
-    if (
-      !nodeSummary?.lutBypassed &&
-      input.clipLutState &&
-      resolveClipActiveLut(input.clipLutState, clip.id) !== null
-    ) {
+    const hasStoreLut =
+      input.clipLutState && resolveClipActiveLut(input.clipLutState, clip.id) !== null;
+    const hasPersistedLut = Boolean(
+      adv?.lut && !adv.lut.bypassed && adv.lut.selectedLutId && (adv.lut.intensity ?? 1) > 0,
+    );
+    if (!nodeSummary?.lutBypassed && (hasStoreLut || hasPersistedLut)) {
       counts.cube_lut_powergrade += 1;
     }
 
-    if (
-      !nodeSummary?.hslBypassed &&
-      input.colorCurvesSnapshot &&
-      hasActiveColorCurvesEffect(
-        resolveClipColorCurves(input.colorCurvesSnapshot, projectId, clip.id),
-      )
-    ) {
+    const storeCurves = input.colorCurvesSnapshot
+      ? resolveClipColorCurves(input.colorCurvesSnapshot, projectId, clip.id)
+      : null;
+    const hasCurves =
+      (storeCurves && hasActiveColorCurvesEffect(storeCurves)) ||
+      (adv?.colorCurves
+        ? hasActiveColorCurvesEffect(colorCurvesSpecFromDto(adv.colorCurves))
+        : false);
+    if (!nodeSummary?.hslBypassed && hasCurves) {
       counts.color_curves += 1;
     }
 
@@ -463,20 +479,34 @@ export function auditExportEffectParity(input: ExportParityAuditInput): ExportPa
 
     if (visibleSubtitleCues.length > 0) {
       counts.subtitles_standard = visibleSubtitleCues.length;
-      if (input.karaokeSubtitleSnapshot) {
-        for (const cue of visibleSubtitleCues) {
-          const cfg = resolveKaraokeCueConfig(input.karaokeSubtitleSnapshot, projectId, cue.id);
-          if (isKaraokeSubtitleConfigActive(cfg)) {
-            counts.karaoke_subtitle += 1;
-          }
+      const persistedDefaultCfg = timeline?.defaultKaraokeSubtitle
+        ? karaokeSubtitleSpecFromDto(timeline.defaultKaraokeSubtitle)
+        : null;
+      for (const cue of visibleSubtitleCues) {
+        const storeCfg = input.karaokeSubtitleSnapshot
+          ? resolveKaraokeCueConfig(input.karaokeSubtitleSnapshot, projectId, cue.id)
+          : null;
+        const persistedCfg = cue.karaoke
+          ? karaokeSubtitleSpecFromDto(cue.karaoke)
+          : persistedDefaultCfg;
+        if (
+          (storeCfg && isKaraokeSubtitleConfigActive(storeCfg)) ||
+          (persistedCfg && isKaraokeSubtitleConfigActive(persistedCfg))
+        ) {
+          counts.karaoke_subtitle += 1;
         }
       }
-    } else if (input.karaokeSubtitleSnapshot) {
-      const defaultCfg = resolveProjectKaraokeDefaultConfig(
-        input.karaokeSubtitleSnapshot,
-        projectId,
-      );
-      if (isKaraokeSubtitleConfigActive(defaultCfg)) {
+    } else {
+      const storeDefaultCfg = input.karaokeSubtitleSnapshot
+        ? resolveProjectKaraokeDefaultConfig(input.karaokeSubtitleSnapshot, projectId)
+        : null;
+      const persistedDefaultCfg = timeline?.defaultKaraokeSubtitle
+        ? karaokeSubtitleSpecFromDto(timeline.defaultKaraokeSubtitle)
+        : null;
+      if (
+        (storeDefaultCfg && isKaraokeSubtitleConfigActive(storeDefaultCfg)) ||
+        (persistedDefaultCfg && isKaraokeSubtitleConfigActive(persistedDefaultCfg))
+      ) {
         counts.karaoke_subtitle = 1;
       }
     }

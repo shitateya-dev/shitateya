@@ -548,6 +548,7 @@ fn walking_skeleton_end_to_end_photo_timeline_and_agent_sync() {
             end_ms: 5_000,
             text: "Walking through golden autumn leaves".to_string(),
             style: SubtitleStyle::default(),
+            karaoke: None,
         },
         "agent:mcp",
     )

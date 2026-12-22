@@ -304,6 +304,7 @@ fn build_44s_70plus_clip_project(
             end_ms: 2_000,
             text: "テスト字幕：冒頭シーン".to_string(),
             style: SubtitleStyle::default(),
+            karaoke: None,
         },
         "test",
     )
@@ -317,6 +318,7 @@ fn build_44s_70plus_clip_project(
             end_ms: 14_000,
             text: "9画面グリッド確認".to_string(),
             style: SubtitleStyle::default(),
+            karaoke: None,
         },
         "test",
     )

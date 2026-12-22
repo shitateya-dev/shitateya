@@ -596,6 +596,10 @@ export function ColorWheelsPanel({
     commitWheels(resetSingleColorWheel(activeWheels, wheelId));
   };
 
+  const syncAdvancedColor = (clipId: string) => {
+    void studio.syncClipAdvancedColor?.(clipId);
+  };
+
   const handleClipLutChange = (next: LutGradingState) => {
     if (!selectedClip) return;
     if (!controlledClipLutGrading) {
@@ -610,6 +614,7 @@ export function ColorWheelsPanel({
       );
     }
     onClipLutChange?.(selectedClip.id, next);
+    syncAdvancedColor(selectedClip.id);
   };
 
   const handleClipLutImport = (lut: ParsedLut) => {
@@ -617,6 +622,10 @@ export function ColorWheelsPanel({
       clipLutActions.addCustomLut(lut);
     }
     onImportLut?.(lut);
+    void studio.upsertCustomLut?.(lut);
+    if (selectedClip) {
+      syncAdvancedColor(selectedClip.id);
+    }
   };
 
   const handleResetClipLut = () => {
@@ -626,6 +635,7 @@ export function ColorWheelsPanel({
       clipLutActions.resetClipLutGrading(selectedClip.id);
     }
     onClipLutChange?.(selectedClip.id, defaults);
+    syncAdvancedColor(selectedClip.id);
   };
 
   const handleClipColorMatchChange = (nextConfig: ColorMatchWipeConfig) => {
@@ -666,6 +676,7 @@ export function ColorWheelsPanel({
         false,
       );
     }
+    syncAdvancedColor(selectedClip.id);
   };
 
   const handleApplyPowerWindowPreset = (presetId: PowerWindowPresetId) => {
@@ -677,11 +688,13 @@ export function ColorWheelsPanel({
       "power_window",
       false,
     );
+    syncAdvancedColor(selectedClip.id);
   };
 
   const handleResetPowerWindow = () => {
     if (!selectedClip) return;
     proEditsStoreActions.resetPowerWindow(selectedClip.id);
+    syncAdvancedColor(selectedClip.id);
   };
 
   const handleHslQualifierChange = (nextConfig: HslQualifierConfig) => {
@@ -695,6 +708,7 @@ export function ColorWheelsPanel({
         false,
       );
     }
+    syncAdvancedColor(selectedClip.id);
   };
 
   const handleApplyHslQualifierPreset = (presetId: HslQualifierPresetId) => {
@@ -706,11 +720,13 @@ export function ColorWheelsPanel({
       "hsl_qualifier",
       false,
     );
+    syncAdvancedColor(selectedClip.id);
   };
 
   const handleResetHslQualifier = () => {
     if (!selectedClip) return;
     proEditsStoreActions.resetHslQualifier(selectedClip.id);
+    syncAdvancedColor(selectedClip.id);
   };
 
   const handleFilmLookChange = (nextSpec: FilmLookSpec) => {
@@ -719,6 +735,7 @@ export function ColorWheelsPanel({
     if (nextSpec.enabled && activeClipNodeSummary.lutBypassed) {
       colorNodeGraphActions.setNodeBypassByKind(projectScopeId, selectedClip.id, "lut_film", false);
     }
+    syncAdvancedColor(selectedClip.id);
   };
 
   const handleApplyFilmLookPreset = (presetId: FilmLookPresetId) => {
@@ -727,11 +744,13 @@ export function ColorWheelsPanel({
     if (activeClipNodeSummary.lutBypassed) {
       colorNodeGraphActions.setNodeBypassByKind(projectScopeId, selectedClip.id, "lut_film", false);
     }
+    syncAdvancedColor(selectedClip.id);
   };
 
   const handleResetFilmLook = () => {
     if (!selectedClip) return;
     filmLookActions.resetClipFilmLook(projectScopeId, selectedClip.id);
+    syncAdvancedColor(selectedClip.id);
   };
 
   const handleColorCurvesChange = (nextSpec: ColorCurvesSpec) => {
@@ -745,6 +764,7 @@ export function ColorWheelsPanel({
         false,
       );
     }
+    syncAdvancedColor(selectedClip.id);
   };
 
   const handleApplyColorCurvesPreset = (presetId: ColorCurvesPresetId) => {
@@ -758,16 +778,19 @@ export function ColorWheelsPanel({
         false,
       );
     }
+    syncAdvancedColor(selectedClip.id);
   };
 
   const handleResetColorCurveKind = (kind: ColorCurveKind) => {
     if (!selectedClip) return;
     colorCurvesActions.resetCurve(projectScopeId, selectedClip.id, kind);
+    syncAdvancedColor(selectedClip.id);
   };
 
   const handleResetAllColorCurves = () => {
     if (!selectedClip) return;
     colorCurvesActions.resetClipColorCurves(projectScopeId, selectedClip.id);
+    syncAdvancedColor(selectedClip.id);
   };
 
   const handleSelectColorNode = (nodeId: string) => {
@@ -805,6 +828,7 @@ export function ColorWheelsPanel({
       }
       onClipLutChange?.(selectedClip.id, nextLut);
     }
+    syncAdvancedColor(selectedClip.id);
   };
 
   const handleResetColorNode = (nodeId: string) => {
@@ -826,26 +850,31 @@ export function ColorWheelsPanel({
       handleResetClipLut();
       handleResetFilmLook();
     }
+    syncAdvancedColor(selectedClip.id);
   };
 
   const handleAddSerialColorNode = () => {
     if (!selectedClip) return;
     colorNodeGraphActions.addSerialNode(projectScopeId, selectedClip.id);
+    syncAdvancedColor(selectedClip.id);
   };
 
   const handleRemoveColorNode = (nodeId: string) => {
     if (!selectedClip) return;
     colorNodeGraphActions.removeNode(projectScopeId, selectedClip.id, nodeId);
+    syncAdvancedColor(selectedClip.id);
   };
 
   const handleSetColorNodeTopology = (topology: ColorNodeTopology) => {
     if (!selectedClip) return;
     colorNodeGraphActions.setTopology(projectScopeId, selectedClip.id, topology);
+    syncAdvancedColor(selectedClip.id);
   };
 
   const handleUpdateSerialNodeGrade = (nodeId: string, patch: Partial<SerialCustomGradeDelta>) => {
     if (!selectedClip) return;
     colorNodeGraphActions.updateSerialNodeGrade(projectScopeId, selectedClip.id, nodeId, patch);
+    syncAdvancedColor(selectedClip.id);
   };
 
   const handleApplyColorNodeTemplate = (templateId: ColorNodeTemplateId) => {
@@ -900,6 +929,7 @@ export function ColorWheelsPanel({
       onClipLutChange?.(selectedClip.id, nextLut);
     }
 
+    syncAdvancedColor(selectedClip.id);
     setStatusNote({ clipId: selectedClip.id, text: `ノード構成「${preset.label}」を適用しました` });
   };
 
@@ -914,7 +944,9 @@ export function ColorWheelsPanel({
     handleResetPowerWindow();
     handleResetHslQualifier();
     handleResetFilmLook();
+    colorCurvesActions.resetClipColorCurves(projectScopeId, selectedClip.id);
     colorNodeGraphActions.resetClipGraph(projectScopeId, selectedClip.id);
+    syncAdvancedColor(selectedClip.id);
     void studio.updateSelectedClipAdjustment({ ...ZERO_CLIP_ADJUSTMENT });
     setStatusNote({ clipId: selectedClip.id, text: "色調をリセットしました" });
   };
@@ -984,6 +1016,7 @@ export function ColorWheelsPanel({
         } else {
           clipLutActions.setClipLutGrading(patch.clipId, patch.lutPatch);
           onClipLutChange?.(patch.clipId, patch.lutPatch);
+          syncAdvancedColor(patch.clipId);
         }
       }
       if (patch.colorMatchPatch) {

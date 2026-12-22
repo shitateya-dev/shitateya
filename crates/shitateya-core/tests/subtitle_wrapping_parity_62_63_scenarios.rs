@@ -343,6 +343,7 @@ fn scenario_1_vertical_and_horizontal_parity_newlines_fonts_and_box() {
             letter_spacing: 0.0,
             animation: SubtitleAnimation::None,
         },
+        karaoke: None,
     };
 
     // SVG must contain two clean <text> lines and zero escaped newline literals
@@ -542,6 +543,7 @@ fn scenario_3_font_weight_and_letter_spacing_rendered_in_preview_and_export() {
             letter_spacing,
             animation: SubtitleAnimation::None,
         },
+        karaoke: None,
     };
 
     // 1. font_weight 400 vs 800

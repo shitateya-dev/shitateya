@@ -6,18 +6,27 @@
 //! [`FontCatalog`] used by Photo text layers. No external program (`rsvg-convert`, Pillow,
 //! `pango-view`, FFmpeg `drawtext`) decides fonts, wrapping, or size.
 
-use std::fs;
+use std::fs::{self, File, OpenOptions};
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
+use std::thread::{self, JoinHandle};
 
 use image::RgbaImage;
 use resvg::tiny_skia::{Pixmap, Transform};
 use resvg::usvg::{self, FontData, FontKey, FontResolver};
 
 use crate::features::timeline::domain::{
-    build_subtitle_overlay_svg_with_font, SubtitleCue, SubtitleMotion, TimelineError,
+    build_karaoke_subtitle_svg_with_font, build_karaoke_sweep_render_plan,
+    build_subtitle_overlay_svg_with_font, composite_karaoke_sweep_frame_rgba,
+    evaluate_karaoke_cue_state, KaraokeMode, KaraokeSubtitleSpec, KaraokeSweepLineGeometry,
+    SubtitleCue, SubtitleMotion, TimelineError,
 };
 use crate::shared::font_catalog::{FontCatalog, FontCatalogError, FontResolution};
+
+static KARAOKE_FIFO_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 /// Resolves a Timeline subtitle's font family through the unified [`FontCatalog`].
 pub fn resolve_subtitle_font(
@@ -96,33 +105,14 @@ fn map_catalog_error(
     }
 }
 
-/// Renders `cue` at rest (no motion) as a transparent full-frame RGBA image.
-///
-/// Fails instead of returning an empty picture when no installed font can
-/// draw the text, so a subtitle never silently disappears from a frame or an
-/// export.
-pub fn render_subtitle_cue_rgba(
+fn rasterize_subtitle_svg(
     cue: &SubtitleCue,
+    svg: &str,
+    catalog: Arc<FontCatalog>,
+    resolution: FontResolution,
     width: u32,
     height: u32,
 ) -> Result<RgbaImage, TimelineError> {
-    let catalog = FontCatalog::shared()
-        .map_err(|err| map_catalog_error(err, Some(&cue.id), &cue.style.font_family))?;
-    let resolution = catalog
-        .resolve_with_weight(
-            &cue.style.font_family,
-            Some(cue.style.font_weight),
-            Some(&cue.text),
-        )
-        .map_err(|err| map_catalog_error(err, Some(&cue.id), &cue.style.font_family))?;
-
-    let svg = build_subtitle_overlay_svg_with_font(
-        cue,
-        width,
-        height,
-        &resolution.resolved_family,
-        resolution.resolved_weight,
-    );
     let font_resolver = CatalogSubtitleFontResolver {
         catalog,
         resolution,
@@ -131,10 +121,9 @@ pub fn render_subtitle_cue_rgba(
         font: &font_resolver,
         ..usvg::Resolvers::default()
     };
-    let tree =
-        usvg::Tree::from_str(&svg, &usvg::Options::default(), &resolvers).map_err(|err| {
-            TimelineError::Preview(format!("字幕 {} を描画できませんでした: {err}", cue.id))
-        })?;
+    let tree = usvg::Tree::from_str(svg, &usvg::Options::default(), &resolvers).map_err(|err| {
+        TimelineError::Preview(format!("字幕 {} を描画できませんでした: {err}", cue.id))
+    })?;
     if !cue.text.trim().is_empty() && !has_drawn_text(tree.root()) {
         return Err(TimelineError::Preview(format!(
             "字幕 {} を描けるフォントが見つかりません（{} も日本語の代替フォントも利用できません）",
@@ -154,6 +143,125 @@ pub fn render_subtitle_cue_rgba(
     }
     RgbaImage::from_raw(width, height, rgba)
         .ok_or_else(|| TimelineError::Preview("字幕画像の組み立てに失敗しました".to_string()))
+}
+
+fn resolve_cue_font(
+    cue: &SubtitleCue,
+    override_weight: Option<u16>,
+) -> Result<(Arc<FontCatalog>, FontResolution), TimelineError> {
+    let catalog = FontCatalog::shared()
+        .map_err(|err| map_catalog_error(err, Some(&cue.id), &cue.style.font_family))?;
+    let weight = override_weight.unwrap_or(cue.style.font_weight);
+    let resolution = catalog
+        .resolve_with_weight(&cue.style.font_family, Some(weight), Some(&cue.text))
+        .map_err(|err| map_catalog_error(err, Some(&cue.id), &cue.style.font_family))?;
+    Ok((catalog, resolution))
+}
+
+/// Pre-rasterized RGBA layers and line geometry for fast per-frame `KaraokeMode::Sweep` compositing.
+pub struct KaraokeSweepLayers {
+    pub base_rgba: Vec<u8>,
+    pub highlight_rgba: Vec<u8>,
+    pub lines: Vec<KaraokeSweepLineGeometry>,
+}
+
+/// Pre-rasterizes the base (unreached) and highlight RGBA plates for a `KaraokeMode::Sweep` cue.
+pub fn prepare_karaoke_sweep_layers(
+    cue: &SubtitleCue,
+    karaoke: &KaraokeSubtitleSpec,
+    width: u32,
+    height: u32,
+) -> Result<KaraokeSweepLayers, TimelineError> {
+    let weight = karaoke.font_weight.max(cue.style.font_weight);
+    let (catalog, resolution) = resolve_cue_font(cue, Some(weight))?;
+    let plan = build_karaoke_sweep_render_plan(
+        cue,
+        karaoke,
+        width,
+        height,
+        &resolution.resolved_family,
+        resolution.resolved_weight,
+    );
+    let base_img = rasterize_subtitle_svg(
+        cue,
+        &plan.base_svg,
+        Arc::clone(&catalog),
+        resolution.clone(),
+        width,
+        height,
+    )?;
+    let highlight_img =
+        rasterize_subtitle_svg(cue, &plan.highlight_svg, catalog, resolution, width, height)?;
+    Ok(KaraokeSweepLayers {
+        base_rgba: base_img.into_raw(),
+        highlight_rgba: highlight_img.into_raw(),
+        lines: plan.lines,
+    })
+}
+
+/// Renders `cue` at `time_ms` as a transparent full-frame RGBA image, honoring broadcast box
+/// styling and karaoke highlight/sweep animations (`Off`, `Word`, `Char`, `Sweep`).
+pub fn render_subtitle_cue_rgba_at_ms(
+    cue: &SubtitleCue,
+    time_ms: u32,
+    width: u32,
+    height: u32,
+) -> Result<RgbaImage, TimelineError> {
+    if let Some(ref karaoke) = cue.karaoke {
+        if karaoke.is_active() {
+            if karaoke.karaoke_mode == KaraokeMode::Sweep {
+                let layers = prepare_karaoke_sweep_layers(cue, karaoke, width, height)?;
+                let mut out = vec![0u8; layers.base_rgba.len()];
+                composite_karaoke_sweep_frame_rgba(
+                    &layers.base_rgba,
+                    &layers.highlight_rgba,
+                    width,
+                    height,
+                    &layers.lines,
+                    time_ms,
+                    &mut out,
+                );
+                return RgbaImage::from_raw(width, height, out).ok_or_else(|| {
+                    TimelineError::Preview("スイープ字幕画像の組み立てに失敗しました".to_string())
+                });
+            }
+            let weight = karaoke.font_weight.max(cue.style.font_weight);
+            let (catalog, resolution) = resolve_cue_font(cue, Some(weight))?;
+            let svg = build_karaoke_subtitle_svg_with_font(
+                cue,
+                karaoke,
+                time_ms,
+                width,
+                height,
+                &resolution.resolved_family,
+                resolution.resolved_weight,
+            );
+            return rasterize_subtitle_svg(cue, &svg, catalog, resolution, width, height);
+        }
+    }
+
+    let (catalog, resolution) = resolve_cue_font(cue, None)?;
+    let svg = build_subtitle_overlay_svg_with_font(
+        cue,
+        width,
+        height,
+        &resolution.resolved_family,
+        resolution.resolved_weight,
+    );
+    rasterize_subtitle_svg(cue, &svg, catalog, resolution, width, height)
+}
+
+/// Renders `cue` at rest (no motion) as a transparent full-frame RGBA image.
+///
+/// Fails instead of returning an empty picture when no installed font can
+/// draw the text, so a subtitle never silently disappears from a frame or an
+/// export.
+pub fn render_subtitle_cue_rgba(
+    cue: &SubtitleCue,
+    width: u32,
+    height: u32,
+) -> Result<RgbaImage, TimelineError> {
+    render_subtitle_cue_rgba_at_ms(cue, cue.start_ms, width, height)
 }
 
 fn has_drawn_text(group: &usvg::Group) -> bool {
@@ -180,7 +288,17 @@ pub fn composite_subtitle(canvas: &mut RgbaImage, subtitle: &RgbaImage, motion: 
     image::imageops::overlay(canvas, &faded, 0, motion.overlay_offset_y());
 }
 
+/// Represents how each subtitle cue is fed into FFmpeg during export:
+/// - `StaticPng`: single looped transparent PNG (standard subtitles & `karaoke_mode == Off` broadcast box)
+/// - `AnimatedRawFifo`: rawvideo RGBA FIFO streaming frame-accurate karaoke animation (`Word` / `Char` / `Sweep`)
+#[derive(Debug, Clone)]
+pub enum SubtitleOverlayMedia {
+    StaticPng(PathBuf),
+    AnimatedRawFifo(PathBuf),
+}
+
 /// Writes one transparent PNG per cue (in `cues` order) for the export to overlay.
+#[allow(dead_code)]
 pub fn render_subtitle_cues_to_pngs(
     cues: &[SubtitleCue],
     width: u32,
@@ -202,4 +320,256 @@ pub fn render_subtitle_cues_to_pngs(
             Ok(path)
         })
         .collect()
+}
+
+/// Manages rawvideo RGBA FIFO pipes for animated karaoke subtitle cues (`Word` / `Char` / `Sweep`)
+/// during FFmpeg export, using state-change caching (`Word`/`Char`) and pre-rasterized layer
+/// compositing (`Sweep`) for both exact Preview parity and high export speed.
+#[cfg(unix)]
+pub(crate) struct KaraokeSubtitleFifoSession {
+    fifo_dir: PathBuf,
+    specs: Vec<(usize, PathBuf, SubtitleCue)>,
+    width: u32,
+    height: u32,
+    fps: u32,
+    cancel: Arc<AtomicBool>,
+    handles: Vec<JoinHandle<Result<(), String>>>,
+}
+
+#[cfg(unix)]
+impl KaraokeSubtitleFifoSession {
+    pub(crate) fn prepare(
+        cues: &[SubtitleCue],
+        width: u32,
+        height: u32,
+        fps: u32,
+        out_dir: &Path,
+    ) -> Result<(Vec<SubtitleOverlayMedia>, Option<Self>), TimelineError> {
+        fs::create_dir_all(out_dir).map_err(|err| {
+            TimelineError::Export(format!("字幕画像の一時フォルダを作れませんでした: {err}"))
+        })?;
+
+        let has_animated = cues.iter().any(SubtitleCue::has_animated_karaoke);
+        let fifo_dir = if has_animated {
+            let seq = KARAOKE_FIFO_COUNTER.fetch_add(1, Ordering::Relaxed);
+            let pid = std::process::id();
+            let dir = std::env::temp_dir().join(format!("shitateya_karaoke_fifo_{pid}_{seq}"));
+            fs::create_dir_all(&dir).map_err(|err| {
+                TimelineError::Export(format!("カラオケ字幕 FIFO フォルダを作れません: {err}"))
+            })?;
+            Some(dir)
+        } else {
+            None
+        };
+
+        let mut media = Vec::with_capacity(cues.len());
+        let mut fifo_specs = Vec::new();
+
+        for (idx, cue) in cues.iter().enumerate() {
+            if cue.has_animated_karaoke() {
+                let dir = fifo_dir.as_ref().expect("fifo_dir created");
+                let fifo_path = dir.join(format!("karaoke_cue_{idx:04}.raw"));
+                create_karaoke_fifo(&fifo_path).map_err(|err| {
+                    let _ = fs::remove_dir_all(dir);
+                    TimelineError::Export(err)
+                })?;
+                media.push(SubtitleOverlayMedia::AnimatedRawFifo(fifo_path.clone()));
+                fifo_specs.push((idx, fifo_path, cue.clone()));
+            } else {
+                let image = render_subtitle_cue_rgba(cue, width, height)
+                    .map_err(|err| TimelineError::Export(err.to_string()))?;
+                let path = out_dir.join(format!("cue_{idx:04}.png"));
+                image.save(&path).map_err(|err| {
+                    TimelineError::Export(format!("字幕画像を保存できませんでした: {err}"))
+                })?;
+                media.push(SubtitleOverlayMedia::StaticPng(path));
+            }
+        }
+
+        let session = fifo_dir.map(|dir| Self {
+            fifo_dir: dir,
+            specs: fifo_specs,
+            width,
+            height,
+            fps: fps.max(1),
+            cancel: Arc::new(AtomicBool::new(false)),
+            handles: Vec::new(),
+        });
+        Ok((media, session))
+    }
+
+    pub(crate) fn start_feeders(&mut self) {
+        for (_cue_idx, fifo_path, cue) in &self.specs {
+            let fifo_path = fifo_path.clone();
+            let cue = cue.clone();
+            let width = self.width;
+            let height = self.height;
+            let fps = self.fps;
+            let cancel = Arc::clone(&self.cancel);
+            let handle = thread::spawn(move || {
+                feed_karaoke_cue_to_fifo(&fifo_path, &cue, width, height, fps, &cancel)
+            });
+            self.handles.push(handle);
+        }
+    }
+
+    pub(crate) fn finish(mut self, ffmpeg_succeeded: bool) -> Result<(), TimelineError> {
+        self.cancel.store(true, Ordering::SeqCst);
+        for (_, fifo_path, _) in &self.specs {
+            let _ = OpenOptions::new().read(true).write(true).open(fifo_path);
+        }
+        let mut first_error: Option<String> = None;
+        for handle in self.handles.drain(..) {
+            match handle.join() {
+                Ok(Ok(())) => {}
+                Ok(Err(err)) => {
+                    if first_error.is_none() {
+                        first_error = Some(err);
+                    }
+                }
+                Err(_) => {
+                    if first_error.is_none() {
+                        first_error =
+                            Some("カラオケ字幕供給スレッドが異常終了しました".to_string());
+                    }
+                }
+            }
+        }
+        if ffmpeg_succeeded {
+            if let Some(err) = first_error {
+                return Err(TimelineError::Export(err));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(unix)]
+impl Drop for KaraokeSubtitleFifoSession {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::SeqCst);
+        for (_, fifo_path, _) in &self.specs {
+            let _ = OpenOptions::new().read(true).write(true).open(fifo_path);
+        }
+        for handle in self.handles.drain(..) {
+            let _ = handle.join();
+        }
+        let _ = fs::remove_dir_all(&self.fifo_dir);
+    }
+}
+
+#[cfg(unix)]
+fn create_karaoke_fifo(path: &Path) -> Result<(), String> {
+    let mkfifo_bin = if Path::new("/usr/bin/mkfifo").is_file() {
+        "/usr/bin/mkfifo"
+    } else {
+        "mkfifo"
+    };
+    let output = Command::new(mkfifo_bin)
+        .arg(path)
+        .output()
+        .map_err(|err| format!("mkfifo の起動に失敗しました: {err}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "カラオケ字幕 FIFO の作成に失敗しました: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn feed_karaoke_cue_to_fifo(
+    fifo_path: &Path,
+    cue: &SubtitleCue,
+    width: u32,
+    height: u32,
+    fps: u32,
+    cancel: &AtomicBool,
+) -> Result<(), String> {
+    let karaoke = cue
+        .karaoke
+        .as_ref()
+        .ok_or_else(|| "カラオケ字幕設定が欠落しています".to_string())?;
+    let dur_ms = cue.end_ms.saturating_sub(cue.start_ms).max(1);
+    let fps_f = f64::from(fps.max(1));
+    let frame_count = ((f64::from(dur_ms) * fps_f) / 1_000.0).ceil().max(1.0) as u32 + 1;
+    let frame_bytes = (width as usize) * (height as usize) * 4;
+
+    // Pre-prepare Sweep layers before blocking on FIFO open
+    let sweep_prepared = if karaoke.karaoke_mode == KaraokeMode::Sweep {
+        Some(
+            prepare_karaoke_sweep_layers(cue, karaoke, width, height)
+                .map_err(|err| err.to_string())?,
+        )
+    } else {
+        None
+    };
+
+    let fifo_file = File::create(fifo_path)
+        .map_err(|err| format!("カラオケ字幕 FIFO を開けませんでした: {err}"))?;
+    if cancel.load(Ordering::SeqCst) {
+        return Ok(());
+    }
+    let mut writer = BufWriter::with_capacity(frame_bytes.min(4 * 1024 * 1024), fifo_file);
+
+    if let Some(layers) = sweep_prepared {
+        let mut frame_buf = vec![0u8; frame_bytes];
+        for frame_idx in 0..frame_count {
+            if cancel.load(Ordering::SeqCst) {
+                return Ok(());
+            }
+            let timeline_ms = cue
+                .start_ms
+                .saturating_add(((f64::from(frame_idx) * 1_000.0) / fps_f).round() as u32);
+            composite_karaoke_sweep_frame_rgba(
+                &layers.base_rgba,
+                &layers.highlight_rgba,
+                width,
+                height,
+                &layers.lines,
+                timeline_ms,
+                &mut frame_buf,
+            );
+            if let Err(err) = writer.write_all(&frame_buf) {
+                if cancel.load(Ordering::SeqCst) || err.kind() == std::io::ErrorKind::BrokenPipe {
+                    return Ok(());
+                }
+                return Err(format!("カラオケ字幕 FIFO 書き込み失敗: {err}"));
+            }
+        }
+    } else {
+        // Word / Char mode: re-rasterize ONLY when discrete active token state changes
+        let mut last_state: Option<(Option<usize>, bool, bool)> = None;
+        let mut cached_rgba: Vec<u8> = Vec::new();
+        for frame_idx in 0..frame_count {
+            if cancel.load(Ordering::SeqCst) {
+                return Ok(());
+            }
+            let timeline_ms = cue
+                .start_ms
+                .saturating_add(((f64::from(frame_idx) * 1_000.0) / fps_f).round() as u32);
+            let eval = evaluate_karaoke_cue_state(cue, timeline_ms, karaoke);
+            let state_key = (
+                eval.active_token_index,
+                eval.is_within_cue,
+                timeline_ms >= cue.end_ms,
+            );
+            if last_state != Some(state_key) {
+                let img = render_subtitle_cue_rgba_at_ms(cue, timeline_ms, width, height)
+                    .map_err(|err| err.to_string())?;
+                cached_rgba = img.into_raw();
+                last_state = Some(state_key);
+            }
+            if let Err(err) = writer.write_all(&cached_rgba) {
+                if cancel.load(Ordering::SeqCst) || err.kind() == std::io::ErrorKind::BrokenPipe {
+                    return Ok(());
+                }
+                return Err(format!("カラオケ字幕 FIFO 書き込み失敗: {err}"));
+            }
+        }
+    }
+
+    let _ = writer.flush();
+    Ok(())
 }

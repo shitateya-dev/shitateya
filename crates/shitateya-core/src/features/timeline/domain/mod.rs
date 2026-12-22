@@ -1,6 +1,10 @@
+pub mod advanced_color;
 pub mod audio_dsp;
 pub mod audio_mix;
+pub mod color_pipeline;
+pub mod cube_lut;
 pub mod export_encoding;
+pub mod karaoke;
 pub mod markers;
 pub mod media_sources;
 pub mod model3d;
@@ -12,6 +16,29 @@ pub mod subtitle_wrap;
 pub mod subtitles;
 pub mod transitions;
 pub mod visibility;
+
+pub use advanced_color::{
+    evaluate_effective_grade_with_node_graph, ClipAdvancedColorSpec, ClipLutSpec, ColorCurvePoint,
+    ColorCurvesSpec, ColorNodeGraphSpec, ColorNodeKind, ColorNodePipelineSummary,
+    ColorNodeTopology, ColorPipelineNode, CustomLutEntry, FilmGrainSize, FilmLookSpec,
+    HslQualifierGrade, HslQualifierSpec, PowerWindowGrade, PowerWindowShape, PowerWindowSpec,
+    SerialCustomGradeDelta, MAX_COLOR_PIPELINE_NODES,
+};
+pub use color_pipeline::{
+    apply_base_color_adjustment_rgba, apply_clip_color_pipeline_rgba, apply_color_curves_rgba,
+    apply_film_look_rgba, apply_hsl_qualifier_rgba, apply_power_window_rgba, film_grain_frame_seed,
+};
+pub use cube_lut::{
+    apply_cube_lut_rgba, builtin_studio_lut_by_id, builtin_studio_luts, parse_cube_lut,
+    resolve_cube_lut, CubeLutKind, ParsedCubeLut,
+};
+pub use karaoke::{
+    build_karaoke_subtitle_svg_with_font, build_karaoke_sweep_render_plan,
+    composite_karaoke_sweep_frame_rgba, evaluate_karaoke_cue_state, strip_karaoke_delimiters,
+    tokenize_subtitle_for_karaoke, EvaluatedKaraokeToken, KaraokeCueEvaluation,
+    KaraokeLineEvaluation, KaraokeMode, KaraokeSubtitleSpec, KaraokeSweepLineGeometry,
+    KaraokeSweepRenderPlan, KaraokeToken, KaraokeTokenPhase,
+};
 
 pub use audio_dsp::{
     clamp_brickwall_stereo, constant_power_pan_gains, equal_power_fade_in, equal_power_fade_out,
@@ -1085,6 +1112,16 @@ pub struct TimelineSequence {
     /// (stored as JSON values to keep `timeline::domain` decoupled from `presets::domain`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub clip_scene_overlays: BTreeMap<String, Vec<serde_json::Value>>,
+    /// Per-clip advanced color grading specifications (Film Look, Node Graph, HSL Qualifier,
+    /// Selective Color Curves, Power Windows, 3D/1D `.cube` LUT).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub clip_advanced_color: BTreeMap<String, ClipAdvancedColorSpec>,
+    /// Project-embedded custom `.cube` LUT library persisted inside `.sht`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub custom_luts: BTreeMap<String, CustomLutEntry>,
+    /// Optional project-wide default karaoke / broadcast subtitle styling.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_karaoke_subtitle: Option<KaraokeSubtitleSpec>,
     pub revision: u32,
 }
 
@@ -1115,6 +1152,9 @@ impl TimelineSequence {
             clip_audio_dsp: BTreeMap::new(),
             clip_model3d: BTreeMap::new(),
             clip_scene_overlays: BTreeMap::new(),
+            clip_advanced_color: BTreeMap::new(),
+            custom_luts: BTreeMap::new(),
+            default_karaoke_subtitle: None,
             revision: 1,
         }
     }
@@ -1588,6 +1628,104 @@ impl TimelineSequence {
         } else {
             self.clip_scene_overlays.insert(clip_id.into(), overlays);
         }
+    }
+
+    pub fn clip_advanced_color(&self, clip_id: &str) -> Option<&ClipAdvancedColorSpec> {
+        self.clip_advanced_color.get(clip_id)
+    }
+
+    pub fn set_clip_advanced_color(
+        &mut self,
+        clip_id: &str,
+        spec: Option<ClipAdvancedColorSpec>,
+    ) -> Result<(), TimelineError> {
+        let (track, _) = self
+            .find_clip(clip_id)
+            .ok_or_else(|| TimelineError::ClipNotFound(clip_id.to_string()))?;
+        if track.kind != TrackKind::Video {
+            return Err(TimelineError::InvalidSpec(format!(
+                "Advanced color grading applies to video track clips only (clip '{clip_id}' is on a non-video track)"
+            )));
+        }
+        match spec {
+            Some(s) if !s.is_empty() => {
+                s.validate()?;
+                self.clip_advanced_color.insert(clip_id.to_string(), s);
+            }
+            _ => {
+                self.clip_advanced_color.remove(clip_id);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn upsert_custom_lut(&mut self, entry: CustomLutEntry) -> Result<(), TimelineError> {
+        entry.validate()?;
+        self.custom_luts.insert(entry.id.clone(), entry);
+        Ok(())
+    }
+
+    pub fn delete_custom_lut(&mut self, lut_id: &str) -> Result<(), TimelineError> {
+        self.custom_luts.remove(lut_id);
+        for spec in self.clip_advanced_color.values_mut() {
+            if let Some(ref mut lut) = spec.lut {
+                if lut.selected_lut_id.as_deref() == Some(lut_id) {
+                    lut.selected_lut_id = None;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn set_subtitle_karaoke(
+        &mut self,
+        track_id: &str,
+        cue_id: &str,
+        karaoke: Option<KaraokeSubtitleSpec>,
+    ) -> Result<(), TimelineError> {
+        let track = self
+            .tracks
+            .iter_mut()
+            .find(|t| t.id == track_id)
+            .ok_or_else(|| TimelineError::TrackNotFound(track_id.to_string()))?;
+        if track.kind != TrackKind::Subtitle {
+            return Err(TimelineError::InvalidSpec(format!(
+                "Track '{track_id}' is not a subtitle track"
+            )));
+        }
+        let cue = track
+            .subtitle_cues
+            .iter_mut()
+            .find(|c| c.id == cue_id)
+            .ok_or_else(|| TimelineError::SubtitleCueNotFound(cue_id.to_string()))?;
+        cue.karaoke = karaoke;
+        Ok(())
+    }
+
+    pub fn set_default_karaoke_subtitle(
+        &mut self,
+        karaoke: Option<KaraokeSubtitleSpec>,
+        apply_to_existing_cues: bool,
+    ) -> usize {
+        self.default_karaoke_subtitle = karaoke.clone();
+        let mut updated = 0usize;
+        if apply_to_existing_cues {
+            for track in &mut self.tracks {
+                if track.kind == TrackKind::Subtitle {
+                    for cue in &mut track.subtitle_cues {
+                        cue.karaoke = karaoke.clone();
+                        updated += 1;
+                    }
+                }
+            }
+        }
+        updated
+    }
+
+    pub fn resolve_cue_karaoke(&self, cue: &SubtitleCue) -> Option<KaraokeSubtitleSpec> {
+        cue.karaoke
+            .clone()
+            .or_else(|| self.default_karaoke_subtitle.clone())
     }
 
     pub fn add_model3d_clip(
@@ -2224,6 +2362,10 @@ impl TimelineSequence {
             self.clip_scene_overlays
                 .insert(candidate_right_id.clone(), overlays);
         }
+        if let Some(adv_color) = self.clip_advanced_color.get(clip_id).cloned() {
+            self.clip_advanced_color
+                .insert(candidate_right_id.clone(), adv_color);
+        }
         Ok(candidate_right_id)
     }
 
@@ -2247,6 +2389,7 @@ impl TimelineSequence {
         self.clip_audio_dsp.remove(clip_id);
         self.clip_model3d.remove(clip_id);
         self.clip_scene_overlays.remove(clip_id);
+        self.clip_advanced_color.remove(clip_id);
         Ok(())
     }
 
@@ -2302,7 +2445,13 @@ impl TimelineSequence {
             .filter(|t| is_subtitle_track_renderable(t))
             .flat_map(|t| t.subtitle_cues.iter())
             .filter(|cue| time_ms >= cue.start_ms && time_ms < cue.end_ms)
-            .cloned()
+            .map(|cue| {
+                let mut resolved = cue.clone();
+                if resolved.karaoke.is_none() {
+                    resolved.karaoke = self.default_karaoke_subtitle.clone();
+                }
+                resolved
+            })
             .collect();
         // Same stacking order as the exported video's overlays.
         active_subtitles.sort_by_key(|cue| (cue.start_ms, cue.end_ms));
@@ -2324,6 +2473,7 @@ impl TimelineSequence {
             project_id: self.project_id.clone(),
             revision: self.revision,
             time_ms,
+            fps: self.fps.max(1),
             width: out_width,
             height: out_height,
             preview_scale,
@@ -2333,6 +2483,7 @@ impl TimelineSequence {
             layers: active_layers,
             adjustment_clips: active_adjustment_clips,
             subtitles: active_subtitles,
+            custom_luts: self.custom_luts.clone(),
         }
     }
 
@@ -2395,6 +2546,14 @@ impl TimelineSequence {
             .clip_model3d(&clip.id)
             .cloned()
             .or_else(|| is_model3d_path(&clip.source_path).then(Model3dClipSpec::default));
+        let advanced_color = self.clip_advanced_color(&clip.id).cloned();
+        let uses_advanced_full_canvas = advanced_color
+            .as_ref()
+            .is_some_and(|adv| adv.is_active_for_mode(true))
+            && !matches!(
+                clip.transition_in.as_ref().map(|tr| tr.kind),
+                Some(TransitionKind::Slide)
+            );
         ActiveFrameLayer {
             track_id: track.id.clone(),
             track_order: video_track_order,
@@ -2409,9 +2568,10 @@ impl TimelineSequence {
             effects: active_effects,
             fit_mode,
             blend_mode: self.clip_blend_mode(&clip.id),
-            smooth_zoom,
+            smooth_zoom: smooth_zoom || uses_advanced_full_canvas,
             transition,
             model3d,
+            advanced_color,
         }
     }
 
@@ -2674,10 +2834,16 @@ pub struct ActiveFrameLayer {
     pub transition: Option<ActiveLayerTransition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model3d: Option<Model3dClipSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub advanced_color: Option<ClipAdvancedColorSpec>,
 }
 
 fn default_preview_scale() -> f64 {
     1.0
+}
+
+fn default_frame_fps() -> u32 {
+    30
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -2685,6 +2851,8 @@ pub struct TimelineFrameSpec {
     pub project_id: String,
     pub revision: u32,
     pub time_ms: u32,
+    #[serde(default = "default_frame_fps")]
+    pub fps: u32,
     pub width: u32,
     pub height: u32,
     /// Uniform preview-to-canvas scale factor (`1.0` when rendered at full sequence resolution).
@@ -2699,6 +2867,8 @@ pub struct TimelineFrameSpec {
     #[serde(default)]
     pub adjustment_clips: Vec<AdjustmentClip>,
     pub subtitles: Vec<SubtitleCue>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub custom_luts: BTreeMap<String, CustomLutEntry>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

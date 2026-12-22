@@ -306,6 +306,43 @@ pub struct SubtitleStyleDto {
     pub animation: SubtitleAnimationDto,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum KaraokeModeDto {
+    #[default]
+    Off,
+    Word,
+    Char,
+    Sweep,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct KaraokeSubtitleSpecDto {
+    #[serde(default)]
+    #[specta(optional)]
+    pub preset_id: Option<String>,
+    pub karaoke_mode: KaraokeModeDto,
+    pub active_highlight_color: String,
+    pub active_pill_color: String,
+    pub active_pill_opacity: f64,
+    pub active_scale: f64,
+    #[serde(default)]
+    #[specta(optional)]
+    pub active_glow_color: Option<String>,
+    pub passed_color: String,
+    pub unreached_opacity: f64,
+    pub font_weight: u16,
+    pub letter_spacing_em: f64,
+    #[serde(default)]
+    #[specta(optional)]
+    pub box_border_color: Option<String>,
+    pub box_border_radius_px: u32,
+    #[serde(default)]
+    #[specta(optional)]
+    pub custom_token_weights: Option<Vec<f64>>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SubtitleCueDto {
@@ -314,6 +351,9 @@ pub struct SubtitleCueDto {
     pub end_ms: u32,
     pub text: String,
     pub style: SubtitleStyleDto,
+    #[serde(default)]
+    #[specta(optional)]
+    pub karaoke: Option<KaraokeSubtitleSpecDto>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
@@ -489,6 +529,227 @@ pub struct Model3dClipSpecDto {
     pub camera_keyframes: Vec<Model3dCameraKeyframeDto>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Type)]
+pub enum FilmGrainSizeDto {
+    #[default]
+    #[serde(rename = "35mm")]
+    Gauge35mm,
+    #[serde(rename = "16mm")]
+    Gauge16mm,
+    #[serde(rename = "8mm")]
+    Gauge8mm,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct FilmLookSpecDto {
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub preset_id: Option<String>,
+    pub halation_strength: f64,
+    pub halation_threshold: f64,
+    pub halation_spread: f64,
+    pub halation_hue_shift: f64,
+    pub bloom_strength: f64,
+    pub bloom_radius: f64,
+    pub grain_amount: f64,
+    pub grain_size: FilmGrainSizeDto,
+    pub warmth: f64,
+    pub shadow_fade: f64,
+    pub vignette: f64,
+    #[serde(default)]
+    #[specta(optional)]
+    pub split_tone: Option<f64>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub monochrome: Option<bool>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum ColorNodeKindDto {
+    Primary,
+    HslQualifier,
+    PowerWindow,
+    LutFilm,
+    SerialCustom,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum ColorNodeTopologyDto {
+    #[default]
+    Serial,
+    Parallel,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SerialCustomGradeDeltaDto {
+    pub exposure: f64,
+    pub contrast: f64,
+    pub saturation: f64,
+    pub temperature: f64,
+    pub tint: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ColorPipelineNodeDto {
+    pub id: String,
+    pub kind: ColorNodeKindDto,
+    pub label: String,
+    pub bypassed: bool,
+    pub removable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub grade_delta: Option<SerialCustomGradeDeltaDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub role_hint: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ColorNodeGraphSpecDto {
+    pub version: u32,
+    pub topology: ColorNodeTopologyDto,
+    pub nodes: Vec<ColorPipelineNodeDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub selected_node_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub active_template_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct HslQualifierGradeDto {
+    pub hue_shift_deg: f64,
+    pub saturation: f64,
+    pub exposure: f64,
+    pub temperature: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct HslQualifierSpecDto {
+    pub enabled: bool,
+    pub hue_center_deg: f64,
+    pub hue_width_deg: f64,
+    pub hue_softness_deg: f64,
+    pub sat_min: f64,
+    pub sat_max: f64,
+    pub sat_softness: f64,
+    pub lum_min: f64,
+    pub lum_max: f64,
+    pub lum_softness: f64,
+    pub invert: bool,
+    pub show_matte_overlay: bool,
+    pub grade: HslQualifierGradeDto,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ColorCurvePointDto {
+    pub x: f64,
+    pub y: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ColorCurvesSpecDto {
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub preset_id: Option<String>,
+    #[serde(rename = "hue_vs_hue")]
+    pub hue_vs_hue: Vec<ColorCurvePointDto>,
+    #[serde(rename = "hue_vs_sat")]
+    pub hue_vs_sat: Vec<ColorCurvePointDto>,
+    #[serde(rename = "hue_vs_lum")]
+    pub hue_vs_lum: Vec<ColorCurvePointDto>,
+    #[serde(rename = "lum_vs_sat")]
+    pub lum_vs_sat: Vec<ColorCurvePointDto>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum PowerWindowShapeDto {
+    #[default]
+    Oval,
+    Rectangle,
+    Linear,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PowerWindowGradeDto {
+    pub exposure: f64,
+    pub contrast: f64,
+    pub saturation: f64,
+    pub temperature: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PowerWindowSpecDto {
+    pub enabled: bool,
+    pub shape: PowerWindowShapeDto,
+    pub center_x: f64,
+    pub center_y: f64,
+    pub radius_x: f64,
+    pub radius_y: f64,
+    pub rotation_deg: f64,
+    pub feather: f64,
+    pub invert: bool,
+    pub show_mask_overlay: bool,
+    pub grade: PowerWindowGradeDto,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipLutSpecDto {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub selected_lut_id: Option<String>,
+    pub intensity: f64,
+    pub bypassed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomLutEntryDto {
+    pub id: String,
+    pub title: String,
+    pub cube_text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipAdvancedColorSpecDto {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub film_look: Option<FilmLookSpecDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub node_graph: Option<ColorNodeGraphSpecDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub hsl_qualifier: Option<HslQualifierSpecDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub color_curves: Option<ColorCurvesSpecDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub power_window: Option<PowerWindowSpecDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub lut: Option<ClipLutSpecDto>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct TimelineClipDto {
@@ -525,6 +786,9 @@ pub struct TimelineClipDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub model3d: Option<Model3dClipSpecDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub advanced_color: Option<ClipAdvancedColorSpecDto>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
@@ -589,6 +853,12 @@ pub struct TimelineSnapshotDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub markers: Option<Vec<TimelineMarkerDto>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub custom_luts: Option<Vec<CustomLutEntryDto>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub default_karaoke_subtitle: Option<KaraokeSubtitleSpecDto>,
     pub revision: u32,
 }
 
@@ -1136,4 +1406,51 @@ pub struct PreparePreviewCacheInput {
 #[serde(rename_all = "camelCase")]
 pub struct CancelPreviewCacheInput {
     pub project_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SetClipAdvancedColorInput {
+    pub project_id: String,
+    pub clip_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub advanced_color: Option<ClipAdvancedColorSpecDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct UpsertCustomLutInput {
+    pub project_id: String,
+    pub entry: CustomLutEntryDto,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DeleteCustomLutInput {
+    pub project_id: String,
+    pub lut_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SetSubtitleKaraokeInput {
+    pub project_id: String,
+    pub track_id: String,
+    pub cue_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub karaoke: Option<KaraokeSubtitleSpecDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SetDefaultKaraokeSubtitleInput {
+    pub project_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub karaoke: Option<KaraokeSubtitleSpecDto>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub apply_to_existing_cues: Option<bool>,
 }

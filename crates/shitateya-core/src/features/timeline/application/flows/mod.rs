@@ -8,14 +8,14 @@ use crate::features::timeline::application::ports::{
 use crate::features::timeline::domain::{
     export_cues_to_srt, import_cues_from_srt, is_subtitle_track_renderable, mix_audio_window,
     AdjustmentClip, AudioMixPlan, AudioMixPreset, AudioSplitEdit, BeatDetectionOptions,
-    ClipAudioDspSpec, ClipColorAdjustment, ClipFitMode, ClipPlacementMode, ClipPresetPatch,
-    ClipTransform, DecodedClipAudio, DetectedBeats, DuckingRule, EffectSpec, FrameRateMode,
-    KeyframePatch, KeyframeSpec, Model3dClipMotionPatch, Model3dClipSpec, RenderedAudioChunk,
-    RenderedTimelineFrame, SpeedRampSpec, StyledTransitionSpec, SubtitleCue, SubtitleStyle,
-    TimelineBlendMode, TimelineClip, TimelineError, TimelineMarker, TimelineMarkerKind,
-    TimelineRenderPlan, TimelineSequence, TimelineTrack, TrackKind, TransitionSpec,
-    VideoEncodingSettings, VideoExportOutcome, VideoExportProgress, VideoExportSpec,
-    MAX_PREVIEW_CHUNK_FRAMES,
+    ClipAdvancedColorSpec, ClipAudioDspSpec, ClipColorAdjustment, ClipFitMode, ClipPlacementMode,
+    ClipPresetPatch, ClipTransform, CustomLutEntry, DecodedClipAudio, DetectedBeats, DuckingRule,
+    EffectSpec, FrameRateMode, KaraokeSubtitleSpec, KeyframePatch, KeyframeSpec,
+    Model3dClipMotionPatch, Model3dClipSpec, RenderedAudioChunk, RenderedTimelineFrame,
+    SpeedRampSpec, StyledTransitionSpec, SubtitleCue, SubtitleStyle, TimelineBlendMode,
+    TimelineClip, TimelineError, TimelineMarker, TimelineMarkerKind, TimelineRenderPlan,
+    TimelineSequence, TimelineTrack, TrackKind, TransitionSpec, VideoEncodingSettings,
+    VideoExportOutcome, VideoExportProgress, VideoExportSpec, MAX_PREVIEW_CHUNK_FRAMES,
 };
 
 #[derive(Debug, Clone)]
@@ -1163,6 +1163,57 @@ impl<'a> TimelineFlows<'a> {
             }
         })?;
         Ok((sequence, detected))
+    }
+
+    pub fn set_clip_advanced_color(
+        &self,
+        project_id: &str,
+        clip_id: &str,
+        spec: Option<ClipAdvancedColorSpec>,
+    ) -> Result<TimelineSequence, TimelineError> {
+        self.mutate_timeline(project_id, |sequence| {
+            sequence.set_clip_advanced_color(clip_id, spec)
+        })
+    }
+
+    pub fn upsert_custom_lut(
+        &self,
+        project_id: &str,
+        entry: CustomLutEntry,
+    ) -> Result<TimelineSequence, TimelineError> {
+        self.mutate_timeline(project_id, |sequence| sequence.upsert_custom_lut(entry))
+    }
+
+    pub fn delete_custom_lut(
+        &self,
+        project_id: &str,
+        lut_id: &str,
+    ) -> Result<TimelineSequence, TimelineError> {
+        self.mutate_timeline(project_id, |sequence| sequence.delete_custom_lut(lut_id))
+    }
+
+    pub fn set_subtitle_karaoke(
+        &self,
+        project_id: &str,
+        track_id: &str,
+        cue_id: &str,
+        karaoke: Option<KaraokeSubtitleSpec>,
+    ) -> Result<TimelineSequence, TimelineError> {
+        self.mutate_timeline(project_id, |sequence| {
+            sequence.set_subtitle_karaoke(track_id, cue_id, karaoke)
+        })
+    }
+
+    pub fn set_default_karaoke_subtitle(
+        &self,
+        project_id: &str,
+        karaoke: Option<KaraokeSubtitleSpec>,
+        apply_to_existing_cues: bool,
+    ) -> Result<TimelineSequence, TimelineError> {
+        self.mutate_timeline(project_id, |sequence| {
+            sequence.set_default_karaoke_subtitle(karaoke, apply_to_existing_cues);
+            Ok(())
+        })
     }
 
     fn mutate_timeline<F>(

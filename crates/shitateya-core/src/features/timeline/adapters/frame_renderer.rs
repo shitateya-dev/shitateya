@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
@@ -12,14 +13,15 @@ use image::{ColorType, ImageEncoder, ImageFormat, Rgba, RgbaImage};
 use super::adjustment_clip_renderer::apply_adjustment_clip;
 use super::smooth_zoom_renderer::{render_smooth_zoom_frame, render_smooth_zoom_opaque_frame};
 use super::styled_transition_renderer::apply_styled_transition;
-use super::subtitle_renderer::{composite_subtitle, render_subtitle_cue_rgba};
+use super::subtitle_renderer::{composite_subtitle, render_subtitle_cue_rgba_at_ms};
 use crate::features::timeline::application::ports::{
     TimelineFrameRendererPort, TimelineModel3dRendererPort,
 };
 use crate::features::timeline::domain::{
-    angled_wipe_mask_alpha, dip_to_color_channel, fit_target_box, is_model3d_path, slide_in_x_px,
+    angled_wipe_mask_alpha, apply_clip_color_pipeline_rgba, dip_to_color_channel,
+    film_grain_frame_seed, fit_target_box, is_model3d_path, slide_in_x_px,
     vignette_angle_for_intensity, ActiveFrameLayer, AdjustmentClip, AdjustmentPlacement,
-    ClipColorAdjustment, ClipFitMode, ClipTransform, EffectKind, EffectSpec, Model3dClipSpec,
+    ClipFitMode, ClipTransform, CustomLutEntry, EffectKind, EffectSpec, Model3dClipSpec,
     PreviewTransitionMode, RenderedTimelineFrame, SmoothZoomMapping, SubtitleMotionPlan,
     TimelineBlendMode, TimelineError, TimelineFrameSpec,
 };
@@ -215,7 +217,8 @@ impl RealTimelineFrameRenderer {
         }
 
         for cue in &spec.subtitles {
-            let subtitle = render_subtitle_cue_rgba(cue, spec.width, spec.height)?;
+            let subtitle =
+                render_subtitle_cue_rgba_at_ms(cue, spec.time_ms, spec.width, spec.height)?;
             let motion = SubtitleMotionPlan::for_cue(cue, spec.width, spec.height).at(spec.time_ms);
             composite_subtitle(&mut canvas, &subtitle, motion);
         }
@@ -269,6 +272,7 @@ fn render_track_layers_onto_canvas(
             .filter(|tr| tr.blend_with_previous)
             .map(|tr| tr.mode);
 
+        let frame_seed = film_grain_frame_seed(spec.time_ms, spec.fps);
         if let Some(mode) = next_paired_mode {
             let outgoing = &spec.layers[*idx];
             let incoming = &spec.layers[*idx + 1];
@@ -287,6 +291,8 @@ fn render_track_layers_onto_canvas(
                         spec.width,
                         spec.height,
                         spec.preview_scale,
+                        &spec.custom_luts,
+                        frame_seed,
                         model3d_renderer,
                     ) {
                         active_clip_ids.push(outgoing.clip_id.clone());
@@ -297,6 +303,8 @@ fn render_track_layers_onto_canvas(
                         spec.width,
                         spec.height,
                         spec.preview_scale,
+                        &spec.custom_luts,
+                        frame_seed,
                         model3d_renderer,
                     ) {
                         active_clip_ids.push(incoming.clip_id.clone());
@@ -314,6 +322,8 @@ fn render_track_layers_onto_canvas(
                         spec.preview_scale,
                         0.0,
                         None,
+                        &spec.custom_luts,
+                        frame_seed,
                         model3d_renderer,
                     );
                     let in_canvas = render_layer_onto_transparent_canvas(
@@ -323,6 +333,8 @@ fn render_track_layers_onto_canvas(
                         spec.preview_scale,
                         tr.blur_sigma,
                         None,
+                        &spec.custom_luts,
+                        frame_seed,
                         model3d_renderer,
                     );
                     if out_canvas.is_some() {
@@ -350,6 +362,8 @@ fn render_track_layers_onto_canvas(
             spec.width,
             spec.height,
             spec.preview_scale,
+            &spec.custom_luts,
+            frame_seed,
             model3d_renderer,
         ) {
             active_clip_ids.push(layer.clip_id.clone());
@@ -358,12 +372,15 @@ fn render_track_layers_onto_canvas(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_standalone_layer_onto_canvas(
     canvas: &mut RgbaImage,
     layer: &ActiveFrameLayer,
     canvas_w: u32,
     canvas_h: u32,
     preview_scale: f64,
+    custom_luts: &BTreeMap<String, CustomLutEntry>,
+    frame_seed: i32,
     model3d_renderer: Option<&dyn TimelineModel3dRendererPort>,
 ) -> bool {
     let scale = normalize_preview_scale(preview_scale);
@@ -455,7 +472,7 @@ fn render_standalone_layer_onto_canvas(
             );
             render_smooth_zoom_frame(&raw_img, &mapping)
         };
-        apply_color_adjustment(&mut processed, &layer.adjustment);
+        apply_layer_color_pipeline(&mut processed, layer, custom_luts, frame_seed);
         processed = apply_visual_effects(processed, layer, scale);
         if let Some(effect) = styled_effect {
             processed = apply_styled_transition(processed, effect, canvas_w, canvas_h, scale);
@@ -508,7 +525,7 @@ fn render_standalone_layer_onto_canvas(
                 render_smooth_zoom_frame(&raw_img, &mapping)
             }
         };
-        apply_color_adjustment(&mut processed, &layer.adjustment);
+        apply_layer_color_pipeline(&mut processed, layer, custom_luts, frame_seed);
         processed =
             apply_visual_effects_with_filter(processed, &layer.effects, scale, !has_frame_effects);
         if let Some(effect) = styled_effect {
@@ -534,7 +551,7 @@ fn render_standalone_layer_onto_canvas(
             return false;
         };
         let mut processed = apply_crop_and_scale(raw_img, layer, canvas_w, canvas_h);
-        apply_color_adjustment(&mut processed, &layer.adjustment);
+        apply_layer_color_pipeline(&mut processed, layer, custom_luts, frame_seed);
         processed = apply_visual_effects(processed, layer, scale);
         if let Some(effect) = styled_effect {
             processed =
@@ -561,6 +578,7 @@ fn render_standalone_layer_onto_canvas(
     true
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_layer_onto_transparent_canvas(
     layer: &ActiveFrameLayer,
     canvas_w: u32,
@@ -568,6 +586,8 @@ fn render_layer_onto_transparent_canvas(
     preview_scale: f64,
     extra_blur_sigma: f64,
     dip_color: Option<(Rgba<u8>, f64)>,
+    custom_luts: &BTreeMap<String, CustomLutEntry>,
+    frame_seed: i32,
     model3d_renderer: Option<&dyn TimelineModel3dRendererPort>,
 ) -> Option<RgbaImage> {
     let scale = normalize_preview_scale(preview_scale);
@@ -588,7 +608,7 @@ fn render_layer_onto_transparent_canvas(
             );
             render_smooth_zoom_frame(&raw_img, &mapping)
         };
-        apply_color_adjustment(&mut processed, &layer.adjustment);
+        apply_layer_color_pipeline(&mut processed, layer, custom_luts, frame_seed);
         processed = apply_visual_effects(processed, layer, scale);
         if scaled_extra_blur > 0.05 {
             processed = imageops::blur(&processed, (scaled_extra_blur as f32).clamp(0.1, 30.0));
@@ -632,7 +652,7 @@ fn render_layer_onto_transparent_canvas(
                 render_smooth_zoom_frame(&raw_img, &mapping)
             }
         };
-        apply_color_adjustment(&mut processed, &layer.adjustment);
+        apply_layer_color_pipeline(&mut processed, layer, custom_luts, frame_seed);
         processed =
             apply_visual_effects_with_filter(processed, &layer.effects, scale, !has_frame_effects);
         if scaled_extra_blur > 0.05 {
@@ -650,7 +670,7 @@ fn render_layer_onto_transparent_canvas(
     } else {
         let raw_img = load_layer_frame(layer)?;
         let mut processed = apply_crop_and_scale(raw_img, layer, canvas_w, canvas_h);
-        apply_color_adjustment(&mut processed, &layer.adjustment);
+        apply_layer_color_pipeline(&mut processed, layer, custom_luts, frame_seed);
         processed = apply_visual_effects(processed, layer, scale);
         if scaled_extra_blur > 0.05 {
             processed = imageops::blur(&processed, (scaled_extra_blur as f32).clamp(0.1, 30.0));
@@ -1085,59 +1105,23 @@ fn apply_crop_and_scale_for_transform(
     }
 }
 
-fn apply_color_adjustment(img: &mut RgbaImage, adj: &ClipColorAdjustment) {
-    let neutral = adj.exposure.abs() < 1e-4
-        && adj.contrast.abs() < 1e-4
-        && adj.highlights.abs() < 1e-4
-        && adj.shadows.abs() < 1e-4
-        && adj.saturation.abs() < 1e-4
-        && adj.temperature.abs() < 1e-4
-        && adj.tint.abs() < 1e-4;
-    if neutral {
-        return;
-    }
-
-    let exp_mult = 2.0_f64.powf(adj.exposure * 0.5);
-    let contrast_mult = 1.0 + adj.contrast * 0.6;
-    let sat_mult = (1.0 + adj.saturation).max(0.0);
-
-    for pixel in img.pixels_mut() {
-        let mut r = f64::from(pixel[0]) / 255.0;
-        let mut g = f64::from(pixel[1]) / 255.0;
-        let mut b = f64::from(pixel[2]) / 255.0;
-
-        r *= exp_mult;
-        g *= exp_mult;
-        b *= exp_mult;
-
-        // Shadows / highlights lift
-        let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-        let shadow_lift = adj.shadows * 0.2 * (1.0 - luma).max(0.0);
-        let highlight_shift = adj.highlights * 0.15 * luma.min(1.0);
-        r += shadow_lift + highlight_shift;
-        g += shadow_lift + highlight_shift;
-        b += shadow_lift + highlight_shift;
-
-        // Contrast around 0.5
-        r = (r - 0.5) * contrast_mult + 0.5;
-        g = (g - 0.5) * contrast_mult + 0.5;
-        b = (b - 0.5) * contrast_mult + 0.5;
-
-        // Saturation
-        let l2 = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-        r = l2 + (r - l2) * sat_mult;
-        g = l2 + (g - l2) * sat_mult;
-        b = l2 + (b - l2) * sat_mult;
-
-        // Temperature & tint
-        r += adj.temperature * 0.12;
-        b -= adj.temperature * 0.12;
-        g += adj.tint * 0.10;
-
-        pixel[0] = (r.clamp(0.0, 1.0) * 255.0).round() as u8;
-        pixel[1] = (g.clamp(0.0, 1.0) * 255.0).round() as u8;
-        pixel[2] = (b.clamp(0.0, 1.0) * 255.0).round() as u8;
-    }
+fn apply_layer_color_pipeline(
+    img: &mut RgbaImage,
+    layer: &ActiveFrameLayer,
+    custom_luts: &BTreeMap<String, CustomLutEntry>,
+    frame_seed: i32,
+) {
+    let (w, h) = img.dimensions();
+    apply_clip_color_pipeline_rgba(
+        img.as_mut(),
+        w,
+        h,
+        &layer.adjustment,
+        layer.advanced_color.as_ref(),
+        custom_luts,
+        frame_seed,
+        true,
+    );
 }
 
 fn apply_visual_effects(img: RgbaImage, layer: &ActiveFrameLayer, preview_scale: f64) -> RgbaImage {

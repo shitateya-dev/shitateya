@@ -1679,6 +1679,80 @@ impl ShitateyaApp {
         })
     }
 
+    pub fn set_clip_advanced_color(
+        &self,
+        project_id: &str,
+        clip_id: &str,
+        spec: Option<crate::features::timeline::domain::ClipAdvancedColorSpec>,
+        source: &str,
+    ) -> Result<TimelineSequence, CoreError> {
+        self.record_timeline_edit(project_id, source, "Clip advanced color updated", || {
+            Ok(self
+                .timeline_flows()
+                .set_clip_advanced_color(project_id, clip_id, spec)?)
+        })
+    }
+
+    pub fn upsert_custom_lut(
+        &self,
+        project_id: &str,
+        entry: crate::features::timeline::domain::CustomLutEntry,
+        source: &str,
+    ) -> Result<TimelineSequence, CoreError> {
+        self.record_timeline_edit(project_id, source, "Custom LUT saved", || {
+            Ok(self.timeline_flows().upsert_custom_lut(project_id, entry)?)
+        })
+    }
+
+    pub fn delete_custom_lut(
+        &self,
+        project_id: &str,
+        lut_id: &str,
+        source: &str,
+    ) -> Result<TimelineSequence, CoreError> {
+        self.record_timeline_edit(project_id, source, "Custom LUT deleted", || {
+            Ok(self
+                .timeline_flows()
+                .delete_custom_lut(project_id, lut_id)?)
+        })
+    }
+
+    pub fn set_subtitle_karaoke(
+        &self,
+        project_id: &str,
+        track_id: &str,
+        cue_id: &str,
+        karaoke: Option<crate::features::timeline::domain::KaraokeSubtitleSpec>,
+        source: &str,
+    ) -> Result<TimelineSequence, CoreError> {
+        self.record_timeline_edit(project_id, source, "Subtitle karaoke updated", || {
+            Ok(self
+                .timeline_flows()
+                .set_subtitle_karaoke(project_id, track_id, cue_id, karaoke)?)
+        })
+    }
+
+    pub fn set_default_karaoke_subtitle(
+        &self,
+        project_id: &str,
+        karaoke: Option<crate::features::timeline::domain::KaraokeSubtitleSpec>,
+        apply_to_existing_cues: bool,
+        source: &str,
+    ) -> Result<TimelineSequence, CoreError> {
+        self.record_timeline_edit(
+            project_id,
+            source,
+            "Default karaoke subtitle updated",
+            || {
+                Ok(self.timeline_flows().set_default_karaoke_subtitle(
+                    project_id,
+                    karaoke,
+                    apply_to_existing_cues,
+                )?)
+            },
+        )
+    }
+
     pub fn upsert_clip_keyframe(
         &self,
         project_id: &str,

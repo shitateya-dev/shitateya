@@ -492,6 +492,7 @@ fn scenario_timeline_photo_video_collage_keyframes_effects_ducking_and_music_onl
                 animation: SubtitleAnimation::Fade,
                 ..SubtitleStyle::default()
             },
+            karaoke: None,
         },
         "gui",
     )
@@ -510,6 +511,7 @@ fn scenario_timeline_photo_video_collage_keyframes_effects_ducking_and_music_onl
                 animation: SubtitleAnimation::SlideUp,
                 ..SubtitleStyle::default()
             },
+            karaoke: None,
         },
         "gui",
     )
@@ -1384,6 +1386,7 @@ fn scenario_subtitle_burnin_dynamic_opacity_crop_keyframes_and_portrait_cover_fi
                 animation: SubtitleAnimation::None,
                 ..SubtitleStyle::default()
             },
+            karaoke: None,
         },
         "gui",
     )
@@ -1408,6 +1411,7 @@ fn scenario_subtitle_burnin_dynamic_opacity_crop_keyframes_and_portrait_cover_fi
                 animation: SubtitleAnimation::SlideUp,
                 ..SubtitleStyle::default()
             },
+            karaoke: None,
         },
         "gui",
     )

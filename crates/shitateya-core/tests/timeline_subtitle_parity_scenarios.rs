@@ -273,6 +273,7 @@ fn two_line_serif_cue(animation: SubtitleAnimation, offset_y: f64) -> SubtitleCu
             animation,
             ..SubtitleStyle::default()
         },
+        karaoke: None,
     }
 }
 
@@ -294,6 +295,7 @@ fn long_sans_cue() -> SubtitleCue {
             animation: SubtitleAnimation::SlideUp,
             ..SubtitleStyle::default()
         },
+        karaoke: None,
     }
 }
 

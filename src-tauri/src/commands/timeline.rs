@@ -6,14 +6,18 @@ use shitateya_core::features::timeline::application::flows::TrackStatePatch;
 use shitateya_core::features::timeline::domain::{
     AdjustmentClip, AudioCompressorSpec, AudioEchoSpec, AudioEqSpec, AudioMixPreset,
     AudioNoiseReductionSpec, AudioPanKeyframe, AudioReverbSpec, AudioSplitEdit,
-    AudioVolumeInterpolation, AudioVolumeKeyframe, BeatDetectionOptions, ClipAudioDspSpec,
-    ClipColorAdjustment, ClipPlacementMode, ClipTransform, DuckingRule, EasingKind, EffectKind,
-    EffectSpec, ExportQuality, KeyframePatch, KeyframeProperty, KeyframeSpec, LoudnessPreset,
-    Model3dClipSpec, PreviewCachePlan, PreviewCacheSegmentState, PreviewCacheSegmentStatus,
-    SpeedRampSegment, SpeedRampSpec, StyledTransitionSpec, SubtitleAnimation, SubtitleCue,
-    SubtitlePosition, SubtitleStyle, TimelineBlendMode, TimelineClip, TimelineMarker,
-    TimelineMarkerKind, TimelineSequence, TimelineTrack, TrackKind, TransitionKind, TransitionSpec,
-    TransitionStyle, VideoEncodingSettings, VideoExportSpec,
+    AudioVolumeInterpolation, AudioVolumeKeyframe, BeatDetectionOptions, ClipAdvancedColorSpec,
+    ClipAudioDspSpec, ClipColorAdjustment, ClipLutSpec, ClipPlacementMode, ClipTransform,
+    ColorCurvePoint, ColorCurvesSpec, ColorNodeGraphSpec, ColorNodeKind, ColorNodeTopology,
+    ColorPipelineNode, CustomLutEntry, DuckingRule, EasingKind, EffectKind, EffectSpec,
+    ExportQuality, FilmGrainSize, FilmLookSpec, HslQualifierGrade, HslQualifierSpec, KaraokeMode,
+    KaraokeSubtitleSpec, KeyframePatch, KeyframeProperty, KeyframeSpec, LoudnessPreset,
+    Model3dClipSpec, PowerWindowGrade, PowerWindowShape, PowerWindowSpec, PreviewCachePlan,
+    PreviewCacheSegmentState, PreviewCacheSegmentStatus, SerialCustomGradeDelta, SpeedRampSegment,
+    SpeedRampSpec, StyledTransitionSpec, SubtitleAnimation, SubtitleCue, SubtitlePosition,
+    SubtitleStyle, TimelineBlendMode, TimelineClip, TimelineMarker, TimelineMarkerKind,
+    TimelineSequence, TimelineTrack, TrackKind, TransitionKind, TransitionSpec, TransitionStyle,
+    VideoEncodingSettings, VideoExportSpec,
 };
 use tauri::{AppHandle, Emitter, State};
 
@@ -24,27 +28,33 @@ use crate::contracts::{
     AppError, AppendMediaClipsInput, AudioCompressorSpecDto, AudioEchoSpecDto, AudioEqSpecDto,
     AudioMixPresetDto, AudioNoiseReductionSpecDto, AudioPanKeyframeDto, AudioReverbSpecDto,
     AudioSplitEditDto, AudioVolumeInterpolationDto, AudioVolumeKeyframeDto,
-    CancelPreviewCacheInput, ClipAudioDspSpecDto, ClipColorAdjustmentDto, ClipPlacementModeDto,
-    ClipTransformDto, DetectAudioBeatsInput, DetectAudioBeatsResultDto, DuckingRuleDto,
-    EasingKindDto, EffectKindDto, EffectSpecDto, ExportProgressEventDto, ExportSubtitlesSrtInput,
-    ExportVideoInput, ExportVideoResultDto, ImportSubtitlesSrtInput, InspectPreviewCacheInput,
-    KeyframePropertyDto, KeyframeSpecDto, Model3dCameraKeyframeDto, Model3dClipSpecDto,
-    Model3dTransformKeyframeDto, MoveTimelineClipInput, PreparePreviewCacheInput,
-    PreviewCachePlanDto, PreviewCacheSegmentStateDto, PreviewCacheSegmentStatusDto,
-    RemoveAdjustmentClipInput, RemoveAudioSplitEditInput, RemoveClipEffectInput,
-    RemoveClipKeyframeInput, RemoveClipSpeedRampInput, RemoveStyledTransitionInput,
-    RemoveSubtitleCueInput, RemoveTimelineClipInput, RemoveTimelineMarkerInput,
-    RenderTimelineFrameInput, SetAudioMixPresetInput, SetAudioSplitEditInput, SetClipAudioMixInput,
-    SetClipBlendModeInput, SetClipSpeedRampInput, SetStyledTransitionInput, SetTrackAudioMixInput,
-    SetTrackStateInput, SetTransitionInput, SnapToNearestMarkerInput, SnapToNearestMarkerResultDto,
-    SpeedRampSegmentDto, SpeedRampSpecDto, SplitTimelineClipInput, SplitTimelineClipResultDto,
-    StyledTransitionSpecDto, SubtitleAnimationDto, SubtitleCueDto, SubtitlePositionDto,
-    SubtitleStyleDto, TimelineBlendModeDto, TimelineClipDto, TimelineFrameMetaDto,
-    TimelineMarkerDto, TimelineMarkerKindDto, TimelineSnapshotDto, TimelineTrackDto, TrackKindDto,
-    TransitionKindDto, TransitionSpecDto, TransitionStyleDto, TrimTimelineClipInput,
-    UpdateClipAdjustmentInput, UpdateClipKeyframeInput, UpdateClipTransformInput,
-    UpsertAdjustmentClipInput, UpsertClipKeyframeInput, UpsertDuckingRuleInput,
-    UpsertSubtitleCueInput,
+    CancelPreviewCacheInput, ClipAdvancedColorSpecDto, ClipAudioDspSpecDto, ClipColorAdjustmentDto,
+    ClipLutSpecDto, ClipPlacementModeDto, ClipTransformDto, ColorCurvePointDto, ColorCurvesSpecDto,
+    ColorNodeGraphSpecDto, ColorNodeKindDto, ColorNodeTopologyDto, ColorPipelineNodeDto,
+    CustomLutEntryDto, DeleteCustomLutInput, DetectAudioBeatsInput, DetectAudioBeatsResultDto,
+    DuckingRuleDto, EasingKindDto, EffectKindDto, EffectSpecDto, ExportProgressEventDto,
+    ExportSubtitlesSrtInput, ExportVideoInput, ExportVideoResultDto, FilmGrainSizeDto,
+    FilmLookSpecDto, HslQualifierGradeDto, HslQualifierSpecDto, ImportSubtitlesSrtInput,
+    InspectPreviewCacheInput, KaraokeModeDto, KaraokeSubtitleSpecDto, KeyframePropertyDto,
+    KeyframeSpecDto, Model3dCameraKeyframeDto, Model3dClipSpecDto, Model3dTransformKeyframeDto,
+    MoveTimelineClipInput, PowerWindowGradeDto, PowerWindowShapeDto, PowerWindowSpecDto,
+    PreparePreviewCacheInput, PreviewCachePlanDto, PreviewCacheSegmentStateDto,
+    PreviewCacheSegmentStatusDto, RemoveAdjustmentClipInput, RemoveAudioSplitEditInput,
+    RemoveClipEffectInput, RemoveClipKeyframeInput, RemoveClipSpeedRampInput,
+    RemoveStyledTransitionInput, RemoveSubtitleCueInput, RemoveTimelineClipInput,
+    RemoveTimelineMarkerInput, RenderTimelineFrameInput, SerialCustomGradeDeltaDto,
+    SetAudioMixPresetInput, SetAudioSplitEditInput, SetClipAdvancedColorInput,
+    SetClipAudioMixInput, SetClipBlendModeInput, SetClipSpeedRampInput,
+    SetDefaultKaraokeSubtitleInput, SetStyledTransitionInput, SetSubtitleKaraokeInput,
+    SetTrackAudioMixInput, SetTrackStateInput, SetTransitionInput, SnapToNearestMarkerInput,
+    SnapToNearestMarkerResultDto, SpeedRampSegmentDto, SpeedRampSpecDto, SplitTimelineClipInput,
+    SplitTimelineClipResultDto, StyledTransitionSpecDto, SubtitleAnimationDto, SubtitleCueDto,
+    SubtitlePositionDto, SubtitleStyleDto, TimelineBlendModeDto, TimelineClipDto,
+    TimelineFrameMetaDto, TimelineMarkerDto, TimelineMarkerKindDto, TimelineSnapshotDto,
+    TimelineTrackDto, TrackKindDto, TransitionKindDto, TransitionSpecDto, TransitionStyleDto,
+    TrimTimelineClipInput, UpdateClipAdjustmentInput, UpdateClipKeyframeInput,
+    UpdateClipTransformInput, UpsertAdjustmentClipInput, UpsertClipKeyframeInput,
+    UpsertCustomLutInput, UpsertDuckingRuleInput, UpsertSubtitleCueInput,
 };
 
 #[tauri::command]
@@ -386,6 +396,82 @@ pub fn set_clip_blend_mode(
         &input.project_id,
         &input.clip_id,
         from_blend_mode_dto(input.blend_mode),
+        "gui",
+    )?;
+    Ok(to_timeline_snapshot_dto(seq))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn set_clip_advanced_color(
+    state: State<'_, AppState>,
+    input: SetClipAdvancedColorInput,
+) -> Result<TimelineSnapshotDto, AppError> {
+    let seq = state.core.set_clip_advanced_color(
+        &input.project_id,
+        &input.clip_id,
+        input.advanced_color.map(from_clip_advanced_color_dto),
+        "gui",
+    )?;
+    Ok(to_timeline_snapshot_dto(seq))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn upsert_custom_lut(
+    state: State<'_, AppState>,
+    input: UpsertCustomLutInput,
+) -> Result<TimelineSnapshotDto, AppError> {
+    let seq = state.core.upsert_custom_lut(
+        &input.project_id,
+        CustomLutEntry {
+            id: input.entry.id,
+            title: input.entry.title,
+            cube_text: input.entry.cube_text,
+        },
+        "gui",
+    )?;
+    Ok(to_timeline_snapshot_dto(seq))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn delete_custom_lut(
+    state: State<'_, AppState>,
+    input: DeleteCustomLutInput,
+) -> Result<TimelineSnapshotDto, AppError> {
+    let seq = state
+        .core
+        .delete_custom_lut(&input.project_id, &input.lut_id, "gui")?;
+    Ok(to_timeline_snapshot_dto(seq))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn set_subtitle_karaoke(
+    state: State<'_, AppState>,
+    input: SetSubtitleKaraokeInput,
+) -> Result<TimelineSnapshotDto, AppError> {
+    let seq = state.core.set_subtitle_karaoke(
+        &input.project_id,
+        &input.track_id,
+        &input.cue_id,
+        input.karaoke.map(from_karaoke_subtitle_dto),
+        "gui",
+    )?;
+    Ok(to_timeline_snapshot_dto(seq))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn set_default_karaoke_subtitle(
+    state: State<'_, AppState>,
+    input: SetDefaultKaraokeSubtitleInput,
+) -> Result<TimelineSnapshotDto, AppError> {
+    let seq = state.core.set_default_karaoke_subtitle(
+        &input.project_id,
+        input.karaoke.map(from_karaoke_subtitle_dto),
+        input.apply_to_existing_cues.unwrap_or(false),
         "gui",
     )?;
     Ok(to_timeline_snapshot_dto(seq))
@@ -1076,6 +1162,7 @@ fn from_subtitle_cue_dto(dto: SubtitleCueDto) -> SubtitleCue {
                 SubtitleAnimationDto::Pop => SubtitleAnimation::Pop,
             },
         },
+        karaoke: dto.karaoke.map(from_karaoke_subtitle_dto),
     }
 }
 
@@ -1113,6 +1200,317 @@ fn to_subtitle_cue_dto(cue: SubtitleCue) -> SubtitleCueDto {
         end_ms: cue.end_ms,
         text: cue.text,
         style: to_subtitle_style_dto(cue.style),
+        karaoke: cue.karaoke.map(to_karaoke_subtitle_dto),
+    }
+}
+
+fn from_karaoke_subtitle_dto(dto: KaraokeSubtitleSpecDto) -> KaraokeSubtitleSpec {
+    KaraokeSubtitleSpec {
+        preset_id: dto.preset_id,
+        karaoke_mode: match dto.karaoke_mode {
+            KaraokeModeDto::Off => KaraokeMode::Off,
+            KaraokeModeDto::Word => KaraokeMode::Word,
+            KaraokeModeDto::Char => KaraokeMode::Char,
+            KaraokeModeDto::Sweep => KaraokeMode::Sweep,
+        },
+        active_highlight_color: dto.active_highlight_color,
+        active_pill_color: dto.active_pill_color,
+        active_pill_opacity: dto.active_pill_opacity,
+        active_scale: dto.active_scale,
+        active_glow_color: dto.active_glow_color,
+        passed_color: dto.passed_color,
+        unreached_opacity: dto.unreached_opacity,
+        font_weight: dto.font_weight,
+        letter_spacing_em: dto.letter_spacing_em,
+        box_border_color: dto.box_border_color,
+        box_border_radius_px: dto.box_border_radius_px,
+        custom_token_weights: dto.custom_token_weights,
+    }
+}
+
+fn to_karaoke_subtitle_dto(spec: KaraokeSubtitleSpec) -> KaraokeSubtitleSpecDto {
+    KaraokeSubtitleSpecDto {
+        preset_id: spec.preset_id,
+        karaoke_mode: match spec.karaoke_mode {
+            KaraokeMode::Off => KaraokeModeDto::Off,
+            KaraokeMode::Word => KaraokeModeDto::Word,
+            KaraokeMode::Char => KaraokeModeDto::Char,
+            KaraokeMode::Sweep => KaraokeModeDto::Sweep,
+        },
+        active_highlight_color: spec.active_highlight_color,
+        active_pill_color: spec.active_pill_color,
+        active_pill_opacity: spec.active_pill_opacity,
+        active_scale: spec.active_scale,
+        active_glow_color: spec.active_glow_color,
+        passed_color: spec.passed_color,
+        unreached_opacity: spec.unreached_opacity,
+        font_weight: spec.font_weight,
+        letter_spacing_em: spec.letter_spacing_em,
+        box_border_color: spec.box_border_color,
+        box_border_radius_px: spec.box_border_radius_px,
+        custom_token_weights: spec.custom_token_weights,
+    }
+}
+
+fn from_clip_advanced_color_dto(dto: ClipAdvancedColorSpecDto) -> ClipAdvancedColorSpec {
+    ClipAdvancedColorSpec {
+        film_look: dto.film_look.map(|fl| FilmLookSpec {
+            enabled: fl.enabled,
+            preset_id: fl.preset_id,
+            halation_strength: fl.halation_strength,
+            halation_threshold: fl.halation_threshold,
+            halation_spread: fl.halation_spread,
+            halation_hue_shift: fl.halation_hue_shift,
+            bloom_strength: fl.bloom_strength,
+            bloom_radius: fl.bloom_radius,
+            grain_amount: fl.grain_amount,
+            grain_size: match fl.grain_size {
+                FilmGrainSizeDto::Gauge35mm => FilmGrainSize::Gauge35mm,
+                FilmGrainSizeDto::Gauge16mm => FilmGrainSize::Gauge16mm,
+                FilmGrainSizeDto::Gauge8mm => FilmGrainSize::Gauge8mm,
+            },
+            warmth: fl.warmth,
+            shadow_fade: fl.shadow_fade,
+            vignette: fl.vignette,
+            split_tone: fl.split_tone.unwrap_or(0.0),
+            monochrome: fl.monochrome.unwrap_or(false),
+        }),
+        node_graph: dto.node_graph.map(|g| ColorNodeGraphSpec {
+            version: g.version,
+            topology: match g.topology {
+                ColorNodeTopologyDto::Serial => ColorNodeTopology::Serial,
+                ColorNodeTopologyDto::Parallel => ColorNodeTopology::Parallel,
+            },
+            nodes: g
+                .nodes
+                .into_iter()
+                .map(|n| ColorPipelineNode {
+                    id: n.id,
+                    kind: match n.kind {
+                        ColorNodeKindDto::Primary => ColorNodeKind::Primary,
+                        ColorNodeKindDto::HslQualifier => ColorNodeKind::HslQualifier,
+                        ColorNodeKindDto::PowerWindow => ColorNodeKind::PowerWindow,
+                        ColorNodeKindDto::LutFilm => ColorNodeKind::LutFilm,
+                        ColorNodeKindDto::SerialCustom => ColorNodeKind::SerialCustom,
+                    },
+                    label: n.label,
+                    bypassed: n.bypassed,
+                    removable: n.removable,
+                    grade_delta: n.grade_delta.map(|d| SerialCustomGradeDelta {
+                        exposure: d.exposure,
+                        contrast: d.contrast,
+                        saturation: d.saturation,
+                        temperature: d.temperature,
+                        tint: d.tint,
+                    }),
+                    role_hint: n.role_hint,
+                })
+                .collect(),
+            selected_node_id: g.selected_node_id,
+            active_template_id: g.active_template_id,
+        }),
+        hsl_qualifier: dto.hsl_qualifier.map(|h| HslQualifierSpec {
+            enabled: h.enabled,
+            hue_center_deg: h.hue_center_deg,
+            hue_width_deg: h.hue_width_deg,
+            hue_softness_deg: h.hue_softness_deg,
+            sat_min: h.sat_min,
+            sat_max: h.sat_max,
+            sat_softness: h.sat_softness,
+            lum_min: h.lum_min,
+            lum_max: h.lum_max,
+            lum_softness: h.lum_softness,
+            invert: h.invert,
+            show_matte_overlay: h.show_matte_overlay,
+            grade: HslQualifierGrade {
+                hue_shift_deg: h.grade.hue_shift_deg,
+                saturation: h.grade.saturation,
+                exposure: h.grade.exposure,
+                temperature: h.grade.temperature,
+            },
+        }),
+        color_curves: dto.color_curves.map(|c| ColorCurvesSpec {
+            enabled: c.enabled,
+            preset_id: c.preset_id,
+            hue_vs_hue: c
+                .hue_vs_hue
+                .into_iter()
+                .map(|p| ColorCurvePoint { x: p.x, y: p.y })
+                .collect(),
+            hue_vs_sat: c
+                .hue_vs_sat
+                .into_iter()
+                .map(|p| ColorCurvePoint { x: p.x, y: p.y })
+                .collect(),
+            hue_vs_lum: c
+                .hue_vs_lum
+                .into_iter()
+                .map(|p| ColorCurvePoint { x: p.x, y: p.y })
+                .collect(),
+            lum_vs_sat: c
+                .lum_vs_sat
+                .into_iter()
+                .map(|p| ColorCurvePoint { x: p.x, y: p.y })
+                .collect(),
+        }),
+        power_window: dto.power_window.map(|pw| PowerWindowSpec {
+            enabled: pw.enabled,
+            shape: match pw.shape {
+                PowerWindowShapeDto::Oval => PowerWindowShape::Oval,
+                PowerWindowShapeDto::Rectangle => PowerWindowShape::Rectangle,
+                PowerWindowShapeDto::Linear => PowerWindowShape::Linear,
+            },
+            center_x: pw.center_x,
+            center_y: pw.center_y,
+            radius_x: pw.radius_x,
+            radius_y: pw.radius_y,
+            rotation_deg: pw.rotation_deg,
+            feather: pw.feather,
+            invert: pw.invert,
+            show_mask_overlay: pw.show_mask_overlay,
+            grade: PowerWindowGrade {
+                exposure: pw.grade.exposure,
+                contrast: pw.grade.contrast,
+                saturation: pw.grade.saturation,
+                temperature: pw.grade.temperature,
+            },
+        }),
+        lut: dto.lut.map(|l| ClipLutSpec {
+            selected_lut_id: l.selected_lut_id,
+            intensity: l.intensity,
+            bypassed: l.bypassed,
+        }),
+    }
+}
+
+fn to_clip_advanced_color_dto(spec: &ClipAdvancedColorSpec) -> ClipAdvancedColorSpecDto {
+    ClipAdvancedColorSpecDto {
+        film_look: spec.film_look.as_ref().map(|fl| FilmLookSpecDto {
+            enabled: fl.enabled,
+            preset_id: fl.preset_id.clone(),
+            halation_strength: fl.halation_strength,
+            halation_threshold: fl.halation_threshold,
+            halation_spread: fl.halation_spread,
+            halation_hue_shift: fl.halation_hue_shift,
+            bloom_strength: fl.bloom_strength,
+            bloom_radius: fl.bloom_radius,
+            grain_amount: fl.grain_amount,
+            grain_size: match fl.grain_size {
+                FilmGrainSize::Gauge35mm => FilmGrainSizeDto::Gauge35mm,
+                FilmGrainSize::Gauge16mm => FilmGrainSizeDto::Gauge16mm,
+                FilmGrainSize::Gauge8mm => FilmGrainSizeDto::Gauge8mm,
+            },
+            warmth: fl.warmth,
+            shadow_fade: fl.shadow_fade,
+            vignette: fl.vignette,
+            split_tone: Some(fl.split_tone),
+            monochrome: Some(fl.monochrome),
+        }),
+        node_graph: spec.node_graph.as_ref().map(|g| ColorNodeGraphSpecDto {
+            version: g.version,
+            topology: match g.topology {
+                ColorNodeTopology::Serial => ColorNodeTopologyDto::Serial,
+                ColorNodeTopology::Parallel => ColorNodeTopologyDto::Parallel,
+            },
+            nodes: g
+                .nodes
+                .iter()
+                .map(|n| ColorPipelineNodeDto {
+                    id: n.id.clone(),
+                    kind: match n.kind {
+                        ColorNodeKind::Primary => ColorNodeKindDto::Primary,
+                        ColorNodeKind::HslQualifier => ColorNodeKindDto::HslQualifier,
+                        ColorNodeKind::PowerWindow => ColorNodeKindDto::PowerWindow,
+                        ColorNodeKind::LutFilm => ColorNodeKindDto::LutFilm,
+                        ColorNodeKind::SerialCustom => ColorNodeKindDto::SerialCustom,
+                    },
+                    label: n.label.clone(),
+                    bypassed: n.bypassed,
+                    removable: n.removable,
+                    grade_delta: n.grade_delta.as_ref().map(|d| SerialCustomGradeDeltaDto {
+                        exposure: d.exposure,
+                        contrast: d.contrast,
+                        saturation: d.saturation,
+                        temperature: d.temperature,
+                        tint: d.tint,
+                    }),
+                    role_hint: n.role_hint.clone(),
+                })
+                .collect(),
+            selected_node_id: g.selected_node_id.clone(),
+            active_template_id: g.active_template_id.clone(),
+        }),
+        hsl_qualifier: spec.hsl_qualifier.as_ref().map(|h| HslQualifierSpecDto {
+            enabled: h.enabled,
+            hue_center_deg: h.hue_center_deg,
+            hue_width_deg: h.hue_width_deg,
+            hue_softness_deg: h.hue_softness_deg,
+            sat_min: h.sat_min,
+            sat_max: h.sat_max,
+            sat_softness: h.sat_softness,
+            lum_min: h.lum_min,
+            lum_max: h.lum_max,
+            lum_softness: h.lum_softness,
+            invert: h.invert,
+            show_matte_overlay: h.show_matte_overlay,
+            grade: HslQualifierGradeDto {
+                hue_shift_deg: h.grade.hue_shift_deg,
+                saturation: h.grade.saturation,
+                exposure: h.grade.exposure,
+                temperature: h.grade.temperature,
+            },
+        }),
+        color_curves: spec.color_curves.as_ref().map(|c| ColorCurvesSpecDto {
+            enabled: c.enabled,
+            preset_id: c.preset_id.clone(),
+            hue_vs_hue: c
+                .hue_vs_hue
+                .iter()
+                .map(|p| ColorCurvePointDto { x: p.x, y: p.y })
+                .collect(),
+            hue_vs_sat: c
+                .hue_vs_sat
+                .iter()
+                .map(|p| ColorCurvePointDto { x: p.x, y: p.y })
+                .collect(),
+            hue_vs_lum: c
+                .hue_vs_lum
+                .iter()
+                .map(|p| ColorCurvePointDto { x: p.x, y: p.y })
+                .collect(),
+            lum_vs_sat: c
+                .lum_vs_sat
+                .iter()
+                .map(|p| ColorCurvePointDto { x: p.x, y: p.y })
+                .collect(),
+        }),
+        power_window: spec.power_window.as_ref().map(|pw| PowerWindowSpecDto {
+            enabled: pw.enabled,
+            shape: match pw.shape {
+                PowerWindowShape::Oval => PowerWindowShapeDto::Oval,
+                PowerWindowShape::Rectangle => PowerWindowShapeDto::Rectangle,
+                PowerWindowShape::Linear => PowerWindowShapeDto::Linear,
+            },
+            center_x: pw.center_x,
+            center_y: pw.center_y,
+            radius_x: pw.radius_x,
+            radius_y: pw.radius_y,
+            rotation_deg: pw.rotation_deg,
+            feather: pw.feather,
+            invert: pw.invert,
+            show_mask_overlay: pw.show_mask_overlay,
+            grade: PowerWindowGradeDto {
+                exposure: pw.grade.exposure,
+                contrast: pw.grade.contrast,
+                saturation: pw.grade.saturation,
+                temperature: pw.grade.temperature,
+            },
+        }),
+        lut: spec.lut.as_ref().map(|l| ClipLutSpecDto {
+            selected_lut_id: l.selected_lut_id.clone(),
+            intensity: l.intensity,
+            bypassed: l.bypassed,
+        }),
     }
 }
 
@@ -1439,6 +1837,7 @@ fn to_clip_dto(
     blend_modes: &BTreeMap<String, TimelineBlendMode>,
     audio_dsp_map: &BTreeMap<String, ClipAudioDspSpec>,
     model3d_map: &BTreeMap<String, Model3dClipSpec>,
+    advanced_color_map: &BTreeMap<String, ClipAdvancedColorSpec>,
 ) -> TimelineClipDto {
     let blend_mode = blend_modes.get(&clip.id).copied().unwrap_or_default();
     let audio_dsp = audio_dsp_map
@@ -1446,6 +1845,10 @@ fn to_clip_dto(
         .filter(|spec| !spec.is_default())
         .map(to_clip_audio_dsp_dto);
     let model3d = model3d_map.get(&clip.id).map(to_model3d_clip_spec_dto);
+    let advanced_color = advanced_color_map
+        .get(&clip.id)
+        .filter(|spec| !spec.is_empty())
+        .map(to_clip_advanced_color_dto);
     TimelineClipDto {
         id: clip.id,
         name: clip.name,
@@ -1466,6 +1869,7 @@ fn to_clip_dto(
         blend_mode: Some(to_blend_mode_dto(blend_mode)),
         audio_dsp,
         model3d,
+        advanced_color,
     }
 }
 
@@ -1498,6 +1902,7 @@ fn to_track_dto(
     blend_modes: &BTreeMap<String, TimelineBlendMode>,
     audio_dsp_map: &BTreeMap<String, ClipAudioDspSpec>,
     model3d_map: &BTreeMap<String, Model3dClipSpec>,
+    advanced_color_map: &BTreeMap<String, ClipAdvancedColorSpec>,
 ) -> TimelineTrackDto {
     TimelineTrackDto {
         id: track.id,
@@ -1512,7 +1917,15 @@ fn to_track_dto(
         clips: track
             .clips
             .into_iter()
-            .map(|clip| to_clip_dto(clip, blend_modes, audio_dsp_map, model3d_map))
+            .map(|clip| {
+                to_clip_dto(
+                    clip,
+                    blend_modes,
+                    audio_dsp_map,
+                    model3d_map,
+                    advanced_color_map,
+                )
+            })
             .collect(),
         subtitle_cues: track
             .subtitle_cues
@@ -1731,6 +2144,17 @@ pub(crate) fn to_timeline_snapshot_dto(seq: TimelineSequence) -> TimelineSnapsho
     let blend_modes = seq.clip_blend_modes;
     let audio_dsp_map = seq.clip_audio_dsp;
     let model3d_map = seq.clip_model3d;
+    let advanced_color_map = seq.clip_advanced_color;
+    let custom_luts: Vec<CustomLutEntryDto> = seq
+        .custom_luts
+        .into_values()
+        .map(|entry| CustomLutEntryDto {
+            id: entry.id,
+            title: entry.title,
+            cube_text: entry.cube_text,
+        })
+        .collect();
+    let default_karaoke_subtitle = seq.default_karaoke_subtitle.map(to_karaoke_subtitle_dto);
     TimelineSnapshotDto {
         project_id: seq.project_id,
         width: seq.width,
@@ -1742,7 +2166,15 @@ pub(crate) fn to_timeline_snapshot_dto(seq: TimelineSequence) -> TimelineSnapsho
         tracks: seq
             .tracks
             .into_iter()
-            .map(|track| to_track_dto(track, &blend_modes, &audio_dsp_map, &model3d_map))
+            .map(|track| {
+                to_track_dto(
+                    track,
+                    &blend_modes,
+                    &audio_dsp_map,
+                    &model3d_map,
+                    &advanced_color_map,
+                )
+            })
             .collect(),
         ducking_rules: seq.ducking_rules.into_iter().map(to_ducking_dto).collect(),
         adjustment_clips: Some(
@@ -1770,6 +2202,8 @@ pub(crate) fn to_timeline_snapshot_dto(seq: TimelineSequence) -> TimelineSnapsho
                 .map(to_timeline_marker_dto)
                 .collect(),
         ),
+        custom_luts: (!custom_luts.is_empty()).then_some(custom_luts),
+        default_karaoke_subtitle,
         revision: seq.revision,
     }
 }

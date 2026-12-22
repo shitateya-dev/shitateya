@@ -1194,6 +1194,7 @@ fn scenario_subtitles_and_music_only_version_keep_working_with_social_loudness()
             end_ms: 11_000,
             text: "SAMPLE CAPTION".to_string(),
             style: SubtitleStyle::default(),
+            karaoke: None,
         },
         "scenario",
     )

@@ -906,6 +906,7 @@ fn scenario_5_subtitle_default_preset_and_cinemascope_dramatic_parity() {
             end_ms: (idx as u32) * 700 + 600,
             text: (*text).to_string(),
             style: SubtitleStyle::default(),
+            karaoke: None,
         };
         app.upsert_subtitle_cue(&project_id, "sub_1", cue, "test")
             .expect("upsert cue");
@@ -949,6 +950,7 @@ fn scenario_5_subtitle_default_preset_and_cinemascope_dramatic_parity() {
             color_hex: "#ffffff".to_string(),
             ..sub_outcome.style.clone()
         },
+        karaoke: None,
     };
     let seq_override = app
         .upsert_subtitle_cue(&project_id, "sub_1", custom_cue, "test")

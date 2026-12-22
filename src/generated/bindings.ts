@@ -80,6 +80,11 @@ export const commands = {
 	updateClipAdjustment: (input: UpdateClipAdjustmentInput, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("update_clip_adjustment", { input }, options),
 	setClipTransition: (input: SetTransitionInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("set_clip_transition", { input }, options),
 	setClipBlendMode: (input: SetClipBlendModeInput, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("set_clip_blend_mode", { input }, options),
+	setClipAdvancedColor: (input: SetClipAdvancedColorInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("set_clip_advanced_color", { input }, options),
+	upsertCustomLut: (input: UpsertCustomLutInput, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("upsert_custom_lut", { input }, options),
+	deleteCustomLut: (input: DeleteCustomLutInput, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("delete_custom_lut", { input }, options),
+	setSubtitleKaraoke: (input: SetSubtitleKaraokeInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("set_subtitle_karaoke", { input }, options),
+	setDefaultKaraokeSubtitle: (input: SetDefaultKaraokeSubtitleInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("set_default_karaoke_subtitle", { input }, options),
 	upsertClipKeyframe: (input: UpsertClipKeyframeInput, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("upsert_clip_keyframe", { input }, options),
 	updateClipKeyframe: (input: UpdateClipKeyframeInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("update_clip_keyframe", { input }, options),
 	removeClipKeyframe: (input: RemoveClipKeyframeInput, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("remove_clip_keyframe", { input }, options),
@@ -87,7 +92,7 @@ export const commands = {
 	removeClipEffect: (input: RemoveClipEffectInput, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("remove_clip_effect", { input }, options),
 	upsertDuckingRule: (input: UpsertDuckingRuleInput, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("upsert_ducking_rule", { input }, options),
 	setAudioMixPreset: (input: SetAudioMixPresetInput, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("set_audio_mix_preset", { input }, options),
-	upsertSubtitleCue: (input: UpsertSubtitleCueInput, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("upsert_subtitle_cue", { input }, options),
+	upsertSubtitleCue: (input: UpsertSubtitleCueInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("upsert_subtitle_cue", { input }, options),
 	removeSubtitleCue: (input: RemoveSubtitleCueInput, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("remove_subtitle_cue", { input }, options),
 	importSubtitlesSrt: (input: ImportSubtitlesSrtInput, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("import_subtitles_srt", { input }, options),
 	exportSubtitlesSrt: (input: ExportSubtitlesSrtInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<string>("export_subtitles_srt", { input }, options),
@@ -823,6 +828,26 @@ export type ClearSelectionInput = {
 	projectId: string,
 };
 
+export type ClipAdvancedColorSpecDto = ClipAdvancedColorSpecDto_Serialize | ClipAdvancedColorSpecDto_Deserialize;
+
+export type ClipAdvancedColorSpecDto_Deserialize = {
+	filmLook?: FilmLookSpecDto_Deserialize | null,
+	nodeGraph?: ColorNodeGraphSpecDto_Deserialize | null,
+	hslQualifier?: HslQualifierSpecDto | null,
+	colorCurves?: ColorCurvesSpecDto_Deserialize | null,
+	powerWindow?: PowerWindowSpecDto | null,
+	lut?: ClipLutSpecDto_Deserialize | null,
+};
+
+export type ClipAdvancedColorSpecDto_Serialize = {
+	filmLook?: FilmLookSpecDto_Serialize,
+	nodeGraph?: ColorNodeGraphSpecDto_Serialize,
+	hslQualifier?: HslQualifierSpecDto,
+	colorCurves?: ColorCurvesSpecDto_Serialize,
+	powerWindow?: PowerWindowSpecDto,
+	lut?: ClipLutSpecDto_Serialize,
+};
+
 export type ClipAudioDspSpecDto = ClipAudioDspSpecDto_Serialize | ClipAudioDspSpecDto_Deserialize;
 
 export type ClipAudioDspSpecDto_Deserialize = {
@@ -859,6 +884,20 @@ export type ClipColorAdjustmentDto = {
 	saturation: number | null,
 	temperature: number | null,
 	tint: number | null,
+};
+
+export type ClipLutSpecDto = ClipLutSpecDto_Serialize | ClipLutSpecDto_Deserialize;
+
+export type ClipLutSpecDto_Deserialize = {
+	selectedLutId?: string | null,
+	intensity: number | null,
+	bypassed: boolean,
+};
+
+export type ClipLutSpecDto_Serialize = {
+	selectedLutId?: string,
+	intensity: number | null,
+	bypassed: boolean,
 };
 
 export type ClipPlacementModeDto = "append" | "overlay" | "exact";
@@ -903,6 +942,75 @@ export type ColorAdjustmentDto_Serialize = {
 	vignette: number | null,
 	levels?: LevelsAdjustmentDto | null,
 	hsl?: HslAdjustmentDto | null,
+};
+
+export type ColorCurvePointDto = {
+	x: number | null,
+	y: number | null,
+};
+
+export type ColorCurvesSpecDto = ColorCurvesSpecDto_Serialize | ColorCurvesSpecDto_Deserialize;
+
+export type ColorCurvesSpecDto_Deserialize = {
+	enabled: boolean,
+	presetId?: string | null,
+	hue_vs_hue: ColorCurvePointDto[],
+	hue_vs_sat: ColorCurvePointDto[],
+	hue_vs_lum: ColorCurvePointDto[],
+	lum_vs_sat: ColorCurvePointDto[],
+};
+
+export type ColorCurvesSpecDto_Serialize = {
+	enabled: boolean,
+	presetId?: string,
+	hue_vs_hue: ColorCurvePointDto[],
+	hue_vs_sat: ColorCurvePointDto[],
+	hue_vs_lum: ColorCurvePointDto[],
+	lum_vs_sat: ColorCurvePointDto[],
+};
+
+export type ColorNodeGraphSpecDto = ColorNodeGraphSpecDto_Serialize | ColorNodeGraphSpecDto_Deserialize;
+
+export type ColorNodeGraphSpecDto_Deserialize = {
+	version: number,
+	topology: ColorNodeTopologyDto,
+	nodes: ColorPipelineNodeDto_Deserialize[],
+	selectedNodeId?: string | null,
+	activeTemplateId?: string | null,
+};
+
+export type ColorNodeGraphSpecDto_Serialize = {
+	version: number,
+	topology: ColorNodeTopologyDto,
+	nodes: ColorPipelineNodeDto_Serialize[],
+	selectedNodeId?: string,
+	activeTemplateId?: string,
+};
+
+export type ColorNodeKindDto = "primary" | "hsl_qualifier" | "power_window" | "lut_film" | "serial_custom";
+
+export type ColorNodeTopologyDto = "serial" | "parallel";
+
+export type ColorPipelineNodeDto = ColorPipelineNodeDto_Serialize | ColorPipelineNodeDto_Deserialize;
+
+export type ColorPipelineNodeDto_Deserialize = {
+	id: string,
+	kind: ColorNodeKindDto,
+	label: string,
+	bypassed: boolean,
+	removable: boolean,
+	gradeDelta?: SerialCustomGradeDeltaDto | null,
+	roleHint?: string | null,
+};
+
+export type ColorPipelineNodeDto_Serialize = {
+	id: string,
+	kind: ColorNodeKindDto,
+	label: string,
+	bypassed: boolean,
+	removable: boolean,
+	gradeDelta?: SerialCustomGradeDeltaDto,
+	roleHint?: string,
 };
 
 export type ColorWheelOffsetDto = {
@@ -981,6 +1089,12 @@ export type CurveControlPointDto = {
 	y: number | null,
 };
 
+export type CustomLutEntryDto = {
+	id: string,
+	title: string,
+	cubeText: string,
+};
+
 export type CustomMacroInputDto = CustomMacroInputDto_Serialize | CustomMacroInputDto_Deserialize;
 
 export type CustomMacroInputDto_Deserialize = {
@@ -1013,6 +1127,11 @@ export type CustomMacroInputDto_Serialize = {
 	colorGrade?: PresetColorTemplateDto,
 	cropMask?: PresetMaskTemplateDto_Serialize,
 	subtitleStyle?: PresetSubtitleTemplateDto,
+};
+
+export type DeleteCustomLutInput = {
+	projectId: string,
+	lutId: string,
 };
 
 export type DeletePresetInput = {
@@ -1377,6 +1496,46 @@ export type ExportVideoResultDto = {
 	ffmpegFilterSummary: string,
 };
 
+export type FilmGrainSizeDto = "35mm" | "16mm" | "8mm";
+
+export type FilmLookSpecDto = FilmLookSpecDto_Serialize | FilmLookSpecDto_Deserialize;
+
+export type FilmLookSpecDto_Deserialize = {
+	enabled: boolean,
+	presetId?: string | null,
+	halationStrength: number | null,
+	halationThreshold: number | null,
+	halationSpread: number | null,
+	halationHueShift: number | null,
+	bloomStrength: number | null,
+	bloomRadius: number | null,
+	grainAmount: number | null,
+	grainSize: FilmGrainSizeDto,
+	warmth: number | null,
+	shadowFade: number | null,
+	vignette: number | null,
+	splitTone?: number | null,
+	monochrome?: boolean | null,
+};
+
+export type FilmLookSpecDto_Serialize = {
+	enabled: boolean,
+	presetId?: string,
+	halationStrength: number | null,
+	halationThreshold: number | null,
+	halationSpread: number | null,
+	halationHueShift: number | null,
+	bloomStrength: number | null,
+	bloomRadius: number | null,
+	grainAmount: number | null,
+	grainSize: FilmGrainSizeDto,
+	warmth: number | null,
+	shadowFade: number | null,
+	vignette: number | null,
+	splitTone?: number | null,
+	monochrome?: boolean | null,
+};
+
 export type FilmStripEdgeDto = "top_bottom" | "left_right";
 
 export type FontResolutionDiagnosticDto = {
@@ -1414,6 +1573,29 @@ export type HslBandAdjustmentDto = {
 	hue: number | null,
 	saturation: number | null,
 	lightness: number | null,
+};
+
+export type HslQualifierGradeDto = {
+	hueShiftDeg: number | null,
+	saturation: number | null,
+	exposure: number | null,
+	temperature: number | null,
+};
+
+export type HslQualifierSpecDto = {
+	enabled: boolean,
+	hueCenterDeg: number | null,
+	hueWidthDeg: number | null,
+	hueSoftnessDeg: number | null,
+	satMin: number | null,
+	satMax: number | null,
+	satSoftness: number | null,
+	lumMin: number | null,
+	lumMax: number | null,
+	lumSoftness: number | null,
+	invert: boolean,
+	showMatteOverlay: boolean,
+	grade: HslQualifierGradeDto,
 };
 
 export type ImageExportFormatDto = "png" | "jpeg" | "webp";
@@ -1474,6 +1656,44 @@ export type InspectPreviewCacheInput_Serialize = {
 
 export type InspectScene3DMeshFileInput = {
 	path: string,
+};
+
+export type KaraokeModeDto = "off" | "word" | "char" | "sweep";
+
+export type KaraokeSubtitleSpecDto = KaraokeSubtitleSpecDto_Serialize | KaraokeSubtitleSpecDto_Deserialize;
+
+export type KaraokeSubtitleSpecDto_Deserialize = {
+	presetId?: string | null,
+	karaokeMode: KaraokeModeDto,
+	activeHighlightColor: string,
+	activePillColor: string,
+	activePillOpacity: number | null,
+	activeScale: number | null,
+	activeGlowColor?: string | null,
+	passedColor: string,
+	unreachedOpacity: number | null,
+	fontWeight: number,
+	letterSpacingEm: number | null,
+	boxBorderColor?: string | null,
+	boxBorderRadiusPx: number,
+	customTokenWeights?: (number | null)[] | null,
+};
+
+export type KaraokeSubtitleSpecDto_Serialize = {
+	presetId?: string | null,
+	karaokeMode: KaraokeModeDto,
+	activeHighlightColor: string,
+	activePillColor: string,
+	activePillOpacity: number | null,
+	activeScale: number | null,
+	activeGlowColor?: string | null,
+	passedColor: string,
+	unreachedOpacity: number | null,
+	fontWeight: number,
+	letterSpacingEm: number | null,
+	boxBorderColor?: string | null,
+	boxBorderRadiusPx: number,
+	customTokenWeights?: (number | null)[] | null,
 };
 
 export type KeyframePropertyDto = "pan_x" | "pan_y" | "zoom" | "rotation" | "opacity" | "crop_x" | "crop_y" | "crop_width" | "crop_height";
@@ -1698,6 +1918,29 @@ export type PhotoHistogramDto = {
 	luma: number[],
 	meanLuminance: number | null,
 	pixelCount: number | null,
+};
+
+export type PowerWindowGradeDto = {
+	exposure: number | null,
+	contrast: number | null,
+	saturation: number | null,
+	temperature: number | null,
+};
+
+export type PowerWindowShapeDto = "oval" | "rectangle" | "linear";
+
+export type PowerWindowSpecDto = {
+	enabled: boolean,
+	shape: PowerWindowShapeDto,
+	centerX: number | null,
+	centerY: number | null,
+	radiusX: number | null,
+	radiusY: number | null,
+	rotationDeg: number | null,
+	feather: number | null,
+	invert: boolean,
+	showMaskOverlay: boolean,
+	grade: PowerWindowGradeDto,
 };
 
 export type PreparePreviewCacheInput = PreparePreviewCacheInput_Serialize | PreparePreviewCacheInput_Deserialize;
@@ -2371,6 +2614,14 @@ export type SearchPresetsInput_Serialize = {
 
 export type SelectionShapeDto = "rectangle" | "ellipse";
 
+export type SerialCustomGradeDeltaDto = {
+	exposure: number | null,
+	contrast: number | null,
+	saturation: number | null,
+	temperature: number | null,
+	tint: number | null,
+};
+
 export type SetAudioMixPresetInput = {
 	projectId: string,
 	preset: AudioMixPresetDto,
@@ -2386,6 +2637,20 @@ export type SetAudioSplitEditInput_Deserialize = {
 export type SetAudioSplitEditInput_Serialize = {
 	projectId: string,
 	edit: AudioSplitEditDto_Serialize,
+};
+
+export type SetClipAdvancedColorInput = SetClipAdvancedColorInput_Serialize | SetClipAdvancedColorInput_Deserialize;
+
+export type SetClipAdvancedColorInput_Deserialize = {
+	projectId: string,
+	clipId: string,
+	advancedColor?: ClipAdvancedColorSpecDto_Deserialize | null,
+};
+
+export type SetClipAdvancedColorInput_Serialize = {
+	projectId: string,
+	clipId: string,
+	advancedColor?: ClipAdvancedColorSpecDto_Serialize,
 };
 
 export type SetClipAudioMixInput = SetClipAudioMixInput_Serialize | SetClipAudioMixInput_Deserialize;
@@ -2442,6 +2707,20 @@ export type SetColorWheelsInput = {
 	colorWheels: ColorWheelsSpecDto,
 };
 
+export type SetDefaultKaraokeSubtitleInput = SetDefaultKaraokeSubtitleInput_Serialize | SetDefaultKaraokeSubtitleInput_Deserialize;
+
+export type SetDefaultKaraokeSubtitleInput_Deserialize = {
+	projectId: string,
+	karaoke?: KaraokeSubtitleSpecDto_Deserialize | null,
+	applyToExistingCues?: boolean | null,
+};
+
+export type SetDefaultKaraokeSubtitleInput_Serialize = {
+	projectId: string,
+	karaoke?: KaraokeSubtitleSpecDto_Serialize,
+	applyToExistingCues?: boolean | null,
+};
+
 export type SetDefaultProjectsDirInput = {
 	dir: string,
 };
@@ -2478,6 +2757,22 @@ export type SetStyledTransitionInput_Deserialize = {
 export type SetStyledTransitionInput_Serialize = {
 	projectId: string,
 	transition: StyledTransitionSpecDto_Serialize,
+};
+
+export type SetSubtitleKaraokeInput = SetSubtitleKaraokeInput_Serialize | SetSubtitleKaraokeInput_Deserialize;
+
+export type SetSubtitleKaraokeInput_Deserialize = {
+	projectId: string,
+	trackId: string,
+	cueId: string,
+	karaoke?: KaraokeSubtitleSpecDto_Deserialize | null,
+};
+
+export type SetSubtitleKaraokeInput_Serialize = {
+	projectId: string,
+	trackId: string,
+	cueId: string,
+	karaoke?: KaraokeSubtitleSpecDto_Serialize,
 };
 
 export type SetToneCurveInput = {
@@ -2646,12 +2941,24 @@ export type StyledTransitionSpecDto_Serialize = {
 
 export type SubtitleAnimationDto = "none" | "fade" | "slide_up" | "pop";
 
-export type SubtitleCueDto = {
+export type SubtitleCueDto = SubtitleCueDto_Serialize | SubtitleCueDto_Deserialize;
+
+export type SubtitleCueDto_Deserialize = {
 	id: string,
 	startMs: number,
 	endMs: number,
 	text: string,
 	style: SubtitleStyleDto,
+	karaoke?: KaraokeSubtitleSpecDto_Deserialize | null,
+};
+
+export type SubtitleCueDto_Serialize = {
+	id: string,
+	startMs: number,
+	endMs: number,
+	text: string,
+	style: SubtitleStyleDto,
+	karaoke?: KaraokeSubtitleSpecDto_Serialize | null,
 };
 
 export type SubtitlePositionDto = "top" | "center" | "bottom";
@@ -2722,6 +3029,7 @@ export type TimelineClipDto_Deserialize = {
 	blendMode?: TimelineBlendModeDto | null,
 	audioDsp?: ClipAudioDspSpecDto_Deserialize | null,
 	model3d?: Model3dClipSpecDto | null,
+	advancedColor?: ClipAdvancedColorSpecDto_Deserialize | null,
 };
 
 export type TimelineClipDto_Serialize = {
@@ -2744,6 +3052,7 @@ export type TimelineClipDto_Serialize = {
 	blendMode?: TimelineBlendModeDto,
 	audioDsp?: ClipAudioDspSpecDto_Serialize,
 	model3d?: Model3dClipSpecDto,
+	advancedColor?: ClipAdvancedColorSpecDto_Serialize,
 };
 
 export type TimelineFrameMetaDto = {
@@ -2799,6 +3108,8 @@ export type TimelineSnapshotDto_Deserialize = {
 	speedRamps?: SpeedRampSpecDto[] | null,
 	styledTransitions?: StyledTransitionSpecDto_Deserialize[] | null,
 	markers?: TimelineMarkerDto_Deserialize[] | null,
+	customLuts?: CustomLutEntryDto[] | null,
+	defaultKaraokeSubtitle?: KaraokeSubtitleSpecDto_Deserialize | null,
 	revision: number,
 };
 
@@ -2817,6 +3128,8 @@ export type TimelineSnapshotDto_Serialize = {
 	speedRamps?: SpeedRampSpecDto[],
 	styledTransitions?: StyledTransitionSpecDto_Serialize[],
 	markers?: TimelineMarkerDto_Serialize[],
+	customLuts?: CustomLutEntryDto[],
+	defaultKaraokeSubtitle?: KaraokeSubtitleSpecDto_Serialize,
 	revision: number,
 };
 
@@ -2833,7 +3146,7 @@ export type TimelineTrackDto_Deserialize = {
 	gainDb?: number | null,
 	pan?: number | null,
 	clips: TimelineClipDto_Deserialize[],
-	subtitleCues: SubtitleCueDto[],
+	subtitleCues: SubtitleCueDto_Deserialize[],
 	defaultSubtitleStyle?: SubtitleStyleDto | null,
 };
 
@@ -2848,7 +3161,7 @@ export type TimelineTrackDto_Serialize = {
 	gainDb?: number | null,
 	pan?: number | null,
 	clips: TimelineClipDto_Serialize[],
-	subtitleCues: SubtitleCueDto[],
+	subtitleCues: SubtitleCueDto_Serialize[],
 	defaultSubtitleStyle?: SubtitleStyleDto,
 };
 
@@ -3094,15 +3407,28 @@ export type UpsertClipKeyframeInput = {
 	keyframe: KeyframeSpecDto,
 };
 
+export type UpsertCustomLutInput = {
+	projectId: string,
+	entry: CustomLutEntryDto,
+};
+
 export type UpsertDuckingRuleInput = {
 	projectId: string,
 	rule: DuckingRuleDto,
 };
 
-export type UpsertSubtitleCueInput = {
+export type UpsertSubtitleCueInput = UpsertSubtitleCueInput_Serialize | UpsertSubtitleCueInput_Deserialize;
+
+export type UpsertSubtitleCueInput_Deserialize = {
 	projectId: string,
 	trackId: string,
-	cue: SubtitleCueDto,
+	cue: SubtitleCueDto_Deserialize,
+};
+
+export type UpsertSubtitleCueInput_Serialize = {
+	projectId: string,
+	trackId: string,
+	cue: SubtitleCueDto_Serialize,
 };
 
 export type Vec3Dto = {

@@ -4,6 +4,7 @@
 //! [`render_smooth_zoom_frame_into`] を呼ぶことで、整数丸めによる座標揺れと多段縮小ボケを解消し、
 //! プレビューと書き出しの画質・構図を一致させる。
 
+use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
@@ -16,8 +17,9 @@ use image::RgbaImage;
 
 use crate::features::timeline::application::ports::TimelineModel3dRendererPort;
 use crate::features::timeline::domain::{
-    resolve_smooth_zoom_transform, smooth_zoom_frame_count, ClipTransform, Model3dClipSpec,
-    SmoothZoomMapping, TimelineError, TimelineRenderPlan, VideoLayerPlan,
+    apply_clip_color_pipeline_rgba, resolve_smooth_zoom_transform, smooth_zoom_frame_count,
+    ClipAdvancedColorSpec, ClipTransform, CustomLutEntry, Model3dClipSpec, SmoothZoomMapping,
+    TimelineError, TimelineRenderPlan, VideoLayerPlan,
 };
 
 const LANCZOS_RADIUS: f64 = 3.0;
@@ -1150,6 +1152,7 @@ pub(crate) struct SmoothZoomExportSession {
     canvas_w: u32,
     canvas_h: u32,
     fps: u32,
+    custom_luts: Arc<BTreeMap<String, CustomLutEntry>>,
     model3d_renderer: Option<Arc<dyn TimelineModel3dRendererPort>>,
     cancel: Arc<AtomicBool>,
     handles: Vec<JoinHandle<Result<(), String>>>,
@@ -1193,6 +1196,7 @@ impl SmoothZoomExportSession {
             canvas_w: plan.width,
             canvas_h: plan.height,
             fps: plan.fps,
+            custom_luts: Arc::new(plan.custom_luts.clone()),
             model3d_renderer,
             cancel: Arc::new(AtomicBool::new(false)),
             handles: Vec::new(),
@@ -1215,6 +1219,7 @@ impl SmoothZoomExportSession {
             let canvas_w = self.canvas_w;
             let canvas_h = self.canvas_h;
             let fps = self.fps;
+            let custom_luts = Arc::clone(&self.custom_luts);
             let model3d_renderer = self.model3d_renderer.clone();
             let cancel = Arc::clone(&self.cancel);
 
@@ -1226,6 +1231,7 @@ impl SmoothZoomExportSession {
                     canvas_w,
                     canvas_h,
                     fps,
+                    &custom_luts,
                     model3d_renderer.as_deref(),
                     &cancel,
                 )
@@ -1318,6 +1324,7 @@ fn feed_layer_to_fifo(
     canvas_w: u32,
     canvas_h: u32,
     fps: u32,
+    custom_luts: &BTreeMap<String, CustomLutEntry>,
     model3d_renderer: Option<&dyn TimelineModel3dRendererPort>,
     cancel: &AtomicBool,
 ) -> Result<(), String> {
@@ -1325,6 +1332,14 @@ fn feed_layer_to_fifo(
     let out_frame_bytes = (canvas_w as usize) * (canvas_h as usize) * 4;
     let mut out_buf = vec![0u8; out_frame_bytes];
     let mut scratch = SmoothZoomScratch::default();
+    let apply_adv_color = layer.has_advanced_color_grade();
+    let has_animated_grain = layer
+        .advanced_color
+        .as_ref()
+        .is_some_and(ClipAdvancedColorSpec::has_animated_grain);
+    let start_frame_seed = ((f64::from(layer.start_ms) * f64::from(fps.max(1))) / 1_000.0 - 1e-4)
+        .ceil()
+        .max(0.0) as i32;
 
     let is_model3d = layer.is_model3d();
     let default_model3d_spec = Model3dClipSpec::default();
@@ -1369,6 +1384,7 @@ fn feed_layer_to_fifo(
     let has_frame_effects = super::frame_renderer::has_box_frame_effects(&layer.effects);
     let mut has_video_frame = false;
     let mut last_still_tr: Option<ClipTransform> = None;
+    let mut still_base_buf: Vec<u8> = Vec::new();
 
     let stream_result = (|| -> Result<(), String> {
         if is_model3d {
@@ -1383,6 +1399,10 @@ fn feed_layer_to_fifo(
                 canvas_h,
                 fps,
                 out_frame_bytes,
+                custom_luts,
+                start_frame_seed,
+                apply_adv_color,
+                has_animated_grain,
                 &mut scratch,
                 &mut out_buf,
                 &mut writer,
@@ -1397,9 +1417,19 @@ fn feed_layer_to_fifo(
 
             let local_ms = f64::from(frame_idx) * 1_000.0 / f64::from(fps.max(1));
             let tr = resolve_smooth_zoom_transform(&layer.keyframes, &layer.transform, local_ms);
+            let frame_seed = start_frame_seed.saturating_add(frame_idx as i32);
 
             if let Some((ref img, opaque)) = still_img {
-                if last_still_tr.as_ref() != Some(&tr) {
+                let transform_changed = last_still_tr.as_ref() != Some(&tr);
+                if transform_changed {
+                    let target_buf: &mut [u8] = if apply_adv_color && has_animated_grain {
+                        if still_base_buf.len() != out_frame_bytes {
+                            still_base_buf.resize(out_frame_bytes, 0);
+                        }
+                        &mut still_base_buf
+                    } else {
+                        &mut out_buf
+                    };
                     if has_frame_effects {
                         let rendered =
                             super::frame_renderer::render_box_framed_layer_onto_full_canvas(
@@ -1411,7 +1441,7 @@ fn feed_layer_to_fifo(
                                 canvas_h,
                                 1.0,
                             );
-                        out_buf.copy_from_slice(rendered.as_raw());
+                        target_buf.copy_from_slice(rendered.as_raw());
                     } else {
                         let mapping = SmoothZoomMapping::compute(
                             img.width(),
@@ -1427,7 +1457,7 @@ fn feed_layer_to_fifo(
                                 img.width(),
                                 &mapping,
                                 &mut scratch,
-                                &mut out_buf,
+                                target_buf,
                             );
                         } else {
                             render_smooth_zoom_rgba_into(
@@ -1435,11 +1465,36 @@ fn feed_layer_to_fifo(
                                 img.width(),
                                 &mapping,
                                 &mut scratch,
-                                &mut out_buf,
+                                target_buf,
                             );
                         }
                     }
+                    if apply_adv_color && !has_animated_grain {
+                        apply_clip_color_pipeline_rgba(
+                            &mut out_buf,
+                            canvas_w,
+                            canvas_h,
+                            &layer.adjustment,
+                            layer.advanced_color.as_ref(),
+                            custom_luts,
+                            frame_seed,
+                            false,
+                        );
+                    }
                     last_still_tr = Some(tr);
+                }
+                if apply_adv_color && has_animated_grain {
+                    out_buf.copy_from_slice(&still_base_buf);
+                    apply_clip_color_pipeline_rgba(
+                        &mut out_buf,
+                        canvas_w,
+                        canvas_h,
+                        &layer.adjustment,
+                        layer.advanced_color.as_ref(),
+                        custom_luts,
+                        frame_seed,
+                        false,
+                    );
                 }
             } else if let Some((ref mut child, src_w, src_h, ref mut raw_buf)) = video_decoder {
                 let stdout = child
@@ -1494,6 +1549,18 @@ fn feed_layer_to_fifo(
                         &mapping,
                         &mut scratch,
                         &mut out_buf,
+                    );
+                }
+                if apply_adv_color {
+                    apply_clip_color_pipeline_rgba(
+                        &mut out_buf,
+                        canvas_w,
+                        canvas_h,
+                        &layer.adjustment,
+                        layer.advanced_color.as_ref(),
+                        custom_luts,
+                        frame_seed,
+                        false,
                     );
                 }
             }
@@ -1574,6 +1641,10 @@ fn stream_model3d_frames_to_writer(
     canvas_h: u32,
     fps: u32,
     out_frame_bytes: usize,
+    custom_luts: &BTreeMap<String, CustomLutEntry>,
+    start_frame_seed: i32,
+    apply_adv_color: bool,
+    has_animated_grain: bool,
     scratch: &mut SmoothZoomScratch,
     out_buf: &mut [u8],
     writer: &mut BufWriter<File>,
@@ -1586,6 +1657,7 @@ fn stream_model3d_frames_to_writer(
 
     let fps_f = f64::from(fps.max(1));
     let mut frame_idx: u32;
+    let mut written_frames = 0_u32;
 
     // Step 1: Render and immediately stream the first unique run (starting at frame 0).
     // If the clip is completely static, this single render serves the entire clip!
@@ -1631,7 +1703,11 @@ fn stream_model3d_frames_to_writer(
             &single_buf[0],
             &clip_tr0,
             repeat_count,
-            layer.fit_mode,
+            layer,
+            custom_luts,
+            start_frame_seed.saturating_add(written_frames as i32),
+            apply_adv_color,
+            has_animated_grain,
             canvas_w,
             canvas_h,
             out_frame_bytes,
@@ -1640,6 +1716,7 @@ fn stream_model3d_frames_to_writer(
             writer,
             cancel,
         )?;
+        written_frames = written_frames.saturating_add(repeat_count);
     }
 
     if frame_idx >= frame_count {
@@ -1760,7 +1837,11 @@ fn stream_model3d_frames_to_writer(
                             &batch.bufs[slot_idx],
                             clip_tr,
                             *repeat_count,
-                            layer.fit_mode,
+                            layer,
+                            custom_luts,
+                            start_frame_seed.saturating_add(written_frames as i32),
+                            apply_adv_color,
+                            has_animated_grain,
                             canvas_w,
                             canvas_h,
                             out_frame_bytes,
@@ -1772,6 +1853,7 @@ fn stream_model3d_frames_to_writer(
                             write_result = Err(err);
                             break;
                         }
+                        written_frames = written_frames.saturating_add(*repeat_count);
                         if cancel.load(Ordering::SeqCst) {
                             break;
                         }
@@ -1804,7 +1886,11 @@ fn write_model3d_rendered_run(
     rgba: &[u8],
     clip_tr: &ClipTransform,
     repeat_count: u32,
-    fit_mode: crate::features::timeline::domain::ClipFitMode,
+    layer: &VideoLayerPlan,
+    custom_luts: &BTreeMap<String, CustomLutEntry>,
+    run_start_frame_seed: i32,
+    apply_adv_color: bool,
+    has_animated_grain: bool,
     canvas_w: u32,
     canvas_h: u32,
     out_frame_bytes: usize,
@@ -1820,20 +1906,82 @@ fn write_model3d_rendered_run(
             out_frame_bytes
         ));
     }
-    let frame_slice: &[u8] = if is_identity_clip_transform(clip_tr) {
+    let transformed: &[u8] = if is_identity_clip_transform(clip_tr) {
         rgba
     } else {
-        let mapping =
-            SmoothZoomMapping::compute(canvas_w, canvas_h, canvas_w, canvas_h, fit_mode, clip_tr);
+        let mapping = SmoothZoomMapping::compute(
+            canvas_w,
+            canvas_h,
+            canvas_w,
+            canvas_h,
+            layer.fit_mode,
+            clip_tr,
+        );
         render_smooth_zoom_rgba_into(rgba, canvas_w, &mapping, scratch, out_buf);
         out_buf
     };
+
+    if apply_adv_color {
+        if has_animated_grain {
+            let base = transformed.to_vec();
+            let mut graded = vec![0u8; out_frame_bytes];
+            for rep in 0..repeat_count {
+                if cancel.load(Ordering::SeqCst) {
+                    return Ok(());
+                }
+                graded.copy_from_slice(&base);
+                apply_clip_color_pipeline_rgba(
+                    &mut graded,
+                    canvas_w,
+                    canvas_h,
+                    &layer.adjustment,
+                    layer.advanced_color.as_ref(),
+                    custom_luts,
+                    run_start_frame_seed.saturating_add(rep as i32),
+                    false,
+                );
+                if let Err(err) = writer.write_all(&graded) {
+                    if cancel.load(Ordering::SeqCst) || err.kind() == std::io::ErrorKind::BrokenPipe
+                    {
+                        return Ok(());
+                    }
+                    return Err(format!("ズーム映像のパイプ書き込みに失敗しました: {err}"));
+                }
+            }
+            return Ok(());
+        } else {
+            let mut graded = transformed.to_vec();
+            apply_clip_color_pipeline_rgba(
+                &mut graded,
+                canvas_w,
+                canvas_h,
+                &layer.adjustment,
+                layer.advanced_color.as_ref(),
+                custom_luts,
+                run_start_frame_seed,
+                false,
+            );
+            for _ in 0..repeat_count {
+                if cancel.load(Ordering::SeqCst) {
+                    return Ok(());
+                }
+                if let Err(err) = writer.write_all(&graded) {
+                    if cancel.load(Ordering::SeqCst) || err.kind() == std::io::ErrorKind::BrokenPipe
+                    {
+                        return Ok(());
+                    }
+                    return Err(format!("ズーム映像のパイプ書き込みに失敗しました: {err}"));
+                }
+            }
+            return Ok(());
+        }
+    }
 
     for _ in 0..repeat_count {
         if cancel.load(Ordering::SeqCst) {
             return Ok(());
         }
-        if let Err(err) = writer.write_all(frame_slice) {
+        if let Err(err) = writer.write_all(transformed) {
             if cancel.load(Ordering::SeqCst) || err.kind() == std::io::ErrorKind::BrokenPipe {
                 return Ok(());
             }

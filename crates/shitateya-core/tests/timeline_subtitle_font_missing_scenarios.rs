@@ -80,6 +80,7 @@ fn scenario_subtitles_without_any_usable_font_fail_instead_of_disappearing() {
             end_ms: 2_000,
             text: "今夜の主役は、あなた。".to_string(),
             style: SubtitleStyle::default(),
+            karaoke: None,
         },
         "gui",
     )

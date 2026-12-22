@@ -739,6 +739,7 @@ fn scenario_408_scoped_adjustment_clip_grades_footage_without_darkening_upper_wh
                     position: SubtitlePosition::Bottom,
                     ..SubtitleStyle::default()
                 },
+                karaoke: None,
             },
             "gui",
         )

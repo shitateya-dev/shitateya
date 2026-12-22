@@ -2082,12 +2082,13 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
     visibleVisualClips,
   ]);
 
-  // Live secondary color post-processing overlay (Power Window + HSL Qualifier) on top of Tauri native frame image
+  // Live secondary color post-processing overlay is only needed when NOT using Rust-rendered
+  // Tauri frames (Tauri frames already bake all 6 advanced color effects in Rust for 1:1 MP4 parity).
   useEffect(() => {
     if (
       isMulticamMode ||
       isSourceOnlyMode ||
-      !useTauriFrameImage ||
+      useTauriFrameImage ||
       !hasActiveSecondaryGradePostProcess
     ) {
       return;
@@ -2254,26 +2255,16 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
         }}
       >
         {useTauriFrameImage && visibleFrameUri ? (
-          <>
-            <img
-              src={visibleFrameUri}
-              crossOrigin="anonymous"
-              alt="タイムライン実フレームプレビュー"
-              onError={() => {
-                setFrameImgError(true);
-                setFrameLoadState("error");
-              }}
-              className="block h-full w-full object-contain"
-            />
-            {hasActiveSecondaryGradePostProcess && (
-              <canvas
-                ref={powerWindowOverlayCanvasRef}
-                data-testid="monitor-power-window-canvas"
-                className="pointer-events-none absolute inset-0 block h-full w-full object-contain"
-                aria-label="部分色補正・特定色キープレビュー"
-              />
-            )}
-          </>
+          <img
+            src={visibleFrameUri}
+            crossOrigin="anonymous"
+            alt="タイムライン実フレームプレビュー"
+            onError={() => {
+              setFrameImgError(true);
+              setFrameLoadState("error");
+            }}
+            className="block h-full w-full object-contain"
+          />
         ) : (
           <canvas
             ref={canvasRef}

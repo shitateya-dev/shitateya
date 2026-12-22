@@ -1,5 +1,8 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
+use super::advanced_color::{ClipAdvancedColorSpec, CustomLutEntry};
 use super::smooth_zoom::is_smooth_zoom_eligible;
 use super::subtitles::{SubtitleCue, SubtitleMotionPlan};
 use super::transitions::{
@@ -55,12 +58,22 @@ pub struct VideoLayerPlan {
     pub blend_mode: TimelineBlendMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model3d: Option<Model3dClipSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub advanced_color: Option<ClipAdvancedColorSpec>,
 }
 
 impl VideoLayerPlan {
     /// このレイヤーが 3D モデル（`.glb`/`.obj`）のソフトウェアレンダリング対象かを返す。
     pub fn is_model3d(&self) -> bool {
         self.model3d.is_some() || is_model3d_path(&self.source_path)
+    }
+
+    /// このレイヤーが高度な色補正パイプライン（Film Look / Node Graph / HSL Qualifier /
+    /// Selective Color Curves / Power Windows / 3D `.cube` LUT）の対象かを返す。
+    pub fn has_advanced_color_grade(&self) -> bool {
+        self.advanced_color
+            .as_ref()
+            .is_some_and(ClipAdvancedColorSpec::is_active)
     }
 
     /// このレイヤーが単一パス・サブピクセル Lanczos3 ズームの対象かを返す。
@@ -236,6 +249,8 @@ pub struct TimelineRenderPlan {
     #[serde(default)]
     pub adjustment_clips: Vec<AdjustmentClip>,
     pub subtitle_cues: Vec<SubtitleCue>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub custom_luts: BTreeMap<String, CustomLutEntry>,
     pub inputs: Vec<FfmpegInputSpec>,
     pub filter_complex: String,
     #[serde(default)]
@@ -423,6 +438,7 @@ impl TimelineRenderPlan {
             audio_tracks,
             adjustment_clips,
             subtitle_cues,
+            custom_luts: sequence.custom_luts.clone(),
             inputs: built.inputs,
             filter_complex: built.filter_complex,
             base_video_filters: built.base_video_filters,
@@ -468,14 +484,24 @@ impl TimelineRenderPlan {
     }
 
     /// raw RGBA FIFO ストリームで FFmpeg へ供給する `video_layers` のインデックス一覧
-    /// （スムーズズーム対象と 3D モデル描画対象の和集合）。
+    /// （スムーズズーム対象、3D モデル描画対象、高度色補正パイプライン対象の和集合）。
     pub fn raw_rgba_stream_layer_indices(&self) -> Vec<usize> {
         self.video_layers
             .iter()
             .enumerate()
             .filter_map(|(idx, layer)| {
-                (layer.uses_smooth_zoom() || layer.is_model3d()).then_some(idx)
+                (layer.uses_smooth_zoom() || layer.is_model3d() || layer.has_advanced_color_grade())
+                    .then_some(idx)
             })
+            .collect()
+    }
+
+    /// 動画フレームごとの動的カラオケ字幕（Word / Char / Sweep）を持つ字幕キューのインデックス一覧。
+    pub fn animated_karaoke_cue_indices(&self) -> Vec<usize> {
+        self.subtitle_cues
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, cue)| cue.has_animated_karaoke().then_some(idx))
             .collect()
     }
 
@@ -799,6 +825,7 @@ pub(crate) fn collect_video_layers(
             fit_mode,
             blend_mode: sequence.clip_blend_mode(&clip.id),
             model3d,
+            advanced_color: sequence.clip_advanced_color(&clip.id).cloned(),
         });
     }
 
@@ -1045,7 +1072,14 @@ fn collect_subtitle_cues(sequence: &TimelineSequence) -> Vec<SubtitleCue> {
         .tracks
         .iter()
         .filter(|track| is_subtitle_track_renderable(track))
-        .flat_map(|track| track.subtitle_cues.iter().cloned())
+        .flat_map(|track| track.subtitle_cues.iter())
+        .map(|cue| {
+            let mut resolved = cue.clone();
+            if resolved.karaoke.is_none() {
+                resolved.karaoke = sequence.default_karaoke_subtitle.clone();
+            }
+            resolved
+        })
         .collect();
     cues.sort_by_key(|cue| (cue.start_ms, cue.end_ms));
     cues
@@ -1445,13 +1479,20 @@ fn build_filter_graph(
                 prefix
             };
 
-            if let Some(eq_filter) = build_eq_filter(&layer.adjustment) {
-                chain.push(',');
-                chain.push_str(&eq_filter);
-            }
-            if let Some(cb_filter) = build_colorbalance_filter(&layer.adjustment) {
-                chain.push(',');
-                chain.push_str(&cb_filter);
+            // Skip FFmpeg `eq=` / `colorbalance=` when the Rust rawvideo RGBA FIFO stream
+            // already baked primary + advanced color grading (`apply_clip_color_pipeline_rgba`)
+            // so primary color adjustments are never double-applied.
+            let skip_ffmpeg_primary_color =
+                is_smooth_zoom_stream && layer.has_advanced_color_grade();
+            if !skip_ffmpeg_primary_color {
+                if let Some(eq_filter) = build_eq_filter(&layer.adjustment) {
+                    chain.push(',');
+                    chain.push_str(&eq_filter);
+                }
+                if let Some(cb_filter) = build_colorbalance_filter(&layer.adjustment) {
+                    chain.push(',');
+                    chain.push_str(&cb_filter);
+                }
             }
 
             chain.push_str(",format=rgba");

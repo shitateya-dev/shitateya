@@ -62,6 +62,7 @@ impl ShitateyaMcpExecutor<'_> {
             end_ms: required_u32(source_map, "end_ms")?,
             text: required_str(source_map, "text")?.to_string(),
             style,
+            karaoke: None,
         };
         let font_resolution = self.app.resolve_subtitle_font_with_weight(
             &cue.style.font_family,
