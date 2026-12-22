@@ -551,7 +551,8 @@ describe("書き出し前の演出反映チェック＆正直ガイド 利用者
     expect(allBackedHtml).toContain('data-parity-status="all_backed"');
     expect(allBackedHtml).toContain('data-unexported-count="0"');
     expect(allBackedHtml).toContain("書き出し反映チェック");
-    expect(allBackedHtml).toContain("✅ 使用中の演出はすべて書き出し動画に反映されます");
+    expect(allBackedHtml).toContain("使用中の演出はすべて書き出し動画に反映されます");
+    expect(allBackedHtml).not.toContain("✅ 使用中の演出はすべて書き出し動画に反映されます");
     expect(allBackedHtml).toContain("フィルムルック・ハレーション");
     expect(allBackedHtml).toContain("カラオケ字幕ハイライト");
     expect(allBackedHtml).toContain("色相・彩度・輝度カーブ");
@@ -570,8 +571,9 @@ describe("書き出し前の演出反映チェック＆正直ガイド 利用者
     expect(warningHtml).toContain('data-parity-status="preview_only_warning"');
     expect(warningHtml).toContain('data-unexported-count="1"');
     expect(warningHtml).toContain(
-      "⚠ 確認画面のみの演出が 1 件あります（書き出し動画には入りません）",
+      "確認画面のみの演出が 1 件あります（書き出し動画には入りません）",
     );
+    expect(warningHtml).not.toContain("⚠ 確認画面のみの演出が");
     expect(warningHtml).toContain("音声クリア化");
     expect(warningHtml).toContain('data-testid="export-parity-preview-only-list"');
   });

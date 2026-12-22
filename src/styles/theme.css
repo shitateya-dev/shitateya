@@ -1,6 +1,7 @@
 @import "tailwindcss";
 
 :root {
+  color-scheme: dark;
   --bg-canvas: #141518;
   --checker-a: #1c1e22;
   --checker-b: #24272d;
@@ -18,6 +19,25 @@
   --status-ok: #3fb97a;
   --status-warn: #d9a441;
   --status-danger: #e05a5a;
+
+  /* Explicit high-contrast native <select> & <option> tokens (WebKitGTK & Chromium Dark/Light safe) */
+  --select-bg: #25282e;
+  --select-fg: #f3f5f8;
+  --select-border: #3d434f;
+  --select-border-hover: #5b6475;
+  --select-bg-hover: #2f343d;
+  --select-bg-focus: #2a303a;
+  --select-bg-disabled: #1b1d22;
+  --select-fg-disabled: #a5acb9;
+  --select-border-disabled: #2b2f38;
+  --select-option-bg: #1e2024;
+  --select-option-fg: #f3f5f8;
+  --select-option-checked-bg: #2250a8;
+  --select-option-checked-fg: #ffffff;
+  --select-optgroup-bg: #181a1e;
+  --select-optgroup-fg: #aeb5c4;
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none'%3E%3Cpath d='M3 4.5L6 7.5L9 4.5' stroke='%23d7dce6' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  --select-chevron-disabled: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none'%3E%3Cpath d='M3 4.5L6 7.5L9 4.5' stroke='%237e8696' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
 
   /* Timeline 6-family track colors */
   --track-video-bg: #22354a;
@@ -43,6 +63,54 @@
   --track-sfx-bg: #452b1d;
   --track-sfx-bar: #cc6f3b;
   --track-sfx-sel: #e58b57;
+}
+
+/* Under OS Light appearance (e.g. Ubuntu Yaru Light GTK theme), Shitateya remains a dark studio UI.
+ * Re-assert explicit dark select/option tokens + color-scheme: dark so WebKitGTK never paints a
+ * native light/white button surface behind light foreground text. */
+@media (prefers-color-scheme: light) {
+  :root {
+    color-scheme: dark;
+    --select-bg: #25282e;
+    --select-fg: #f3f5f8;
+    --select-border: #3d434f;
+    --select-border-hover: #5b6475;
+    --select-bg-hover: #2f343d;
+    --select-bg-focus: #2a303a;
+    --select-bg-disabled: #1b1d22;
+    --select-fg-disabled: #a5acb9;
+    --select-border-disabled: #2b2f38;
+    --select-option-bg: #1e2024;
+    --select-option-fg: #f3f5f8;
+    --select-option-checked-bg: #2250a8;
+    --select-option-checked-fg: #ffffff;
+    --select-optgroup-bg: #181a1e;
+    --select-optgroup-fg: #aeb5c4;
+    --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none'%3E%3Cpath d='M3 4.5L6 7.5L9 4.5' stroke='%23d7dce6' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+    --select-chevron-disabled: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none'%3E%3Cpath d='M3 4.5L6 7.5L9 4.5' stroke='%237e8696' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  }
+}
+
+/* Explicit light-surface container opt-in (WCAG AAA >= 7:1 active, >= 4.5:1 disabled) */
+[data-theme="light"] {
+  color-scheme: light;
+  --select-bg: #ffffff;
+  --select-fg: #111827;
+  --select-border: #94a3b8;
+  --select-border-hover: #475569;
+  --select-bg-hover: #f1f5f9;
+  --select-bg-focus: #ffffff;
+  --select-bg-disabled: #e2e8f0;
+  --select-fg-disabled: #475569;
+  --select-border-disabled: #cbd5e1;
+  --select-option-bg: #ffffff;
+  --select-option-fg: #111827;
+  --select-option-checked-bg: #1d4ed8;
+  --select-option-checked-fg: #ffffff;
+  --select-optgroup-bg: #f1f5f9;
+  --select-optgroup-fg: #334155;
+  --select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none'%3E%3Cpath d='M3 4.5L6 7.5L9 4.5' stroke='%231e293b' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  --select-chevron-disabled: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none'%3E%3Cpath d='M3 4.5L6 7.5L9 4.5' stroke='%2364748b' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
 }
 
 * {
@@ -71,6 +139,75 @@ input,
 textarea,
 select {
   user-select: text;
+}
+
+/* Global high-contrast <select> & <option> system (fixes Linux WebKitGTK white-on-white dropdowns) */
+select {
+  -webkit-appearance: none;
+  -moz-appearance: none;
+  appearance: none;
+  color-scheme: dark;
+  background-color: var(--select-bg);
+  color: var(--select-fg);
+  border-color: var(--select-border);
+  background-image: var(--select-chevron);
+  background-repeat: no-repeat;
+  background-position: right 0.35rem center;
+  background-size: 10px 10px;
+  padding-right: 1.35rem;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+[data-theme="light"] select {
+  color-scheme: light;
+}
+
+select:hover {
+  background-color: var(--select-bg-hover);
+  border-color: var(--select-border-hover);
+  color: var(--select-fg);
+}
+
+select:focus {
+  background-color: var(--select-bg-focus);
+  border-color: var(--accent-focus);
+  color: var(--select-fg);
+}
+
+select:focus-visible {
+  background-color: var(--select-bg-focus);
+  border-color: var(--accent-focus);
+  color: var(--select-fg);
+  outline: 2px solid var(--accent-focus);
+  outline-offset: -1px;
+}
+
+select:disabled {
+  background-color: var(--select-bg-disabled);
+  color: var(--select-fg-disabled);
+  border-color: var(--select-border-disabled);
+  background-image: var(--select-chevron-disabled);
+  opacity: 1;
+  cursor: not-allowed;
+}
+
+select option {
+  background-color: var(--select-option-bg);
+  color: var(--select-option-fg);
+}
+
+select option:checked,
+select option:hover,
+select option:focus {
+  background-color: var(--select-option-checked-bg);
+  color: var(--select-option-checked-fg);
+}
+
+select optgroup {
+  background-color: var(--select-optgroup-bg);
+  color: var(--select-optgroup-fg);
+  font-weight: 600;
 }
 
 .tabular-nums {

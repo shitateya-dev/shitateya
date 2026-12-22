@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { type DragEvent, useState } from "react";
 import { PrecisionSlider } from "../../app/PrecisionSlider";
+import { formatTrackDisplayName } from "../../app/studioTypes";
 import { formatRulerLabel } from "../../app/timecode";
 import type { StudioStateController } from "../../app/useStudioState";
 import type { TimelineClipDto_Serialize } from "../../generated/bindings";
@@ -483,7 +484,7 @@ export function ProEditsInspectorTab({ studio, selectedClip }: ProEditsInspector
                 <div className="space-y-1">
                   {proEdits.adjustmentClips.map((adj) => {
                     const active = selectedAdjustment?.id === adj.id;
-                    const tags = summarizeAdjustmentEffects(adj);
+                    const tags = summarizeAdjustmentEffects(adj, timeline?.tracks);
                     return (
                       <div
                         key={adj.id}
@@ -760,6 +761,7 @@ export function ProEditsInspectorTab({ studio, selectedClip }: ProEditsInspector
                             <div className="flex flex-wrap gap-1.5 pt-0.5">
                               {videoTracks.map((track) => {
                                 const checked = targetIds.includes(track.id);
+                                const trackDisplayName = formatTrackDisplayName(track);
                                 return (
                                   <label
                                     key={track.id}
@@ -767,7 +769,7 @@ export function ProEditsInspectorTab({ studio, selectedClip }: ProEditsInspector
                                   >
                                     <input
                                       type="checkbox"
-                                      aria-label={`調整対象 ${track.name}`}
+                                      aria-label={`調整対象 ${trackDisplayName}`}
                                       disabled={!selectedAdjustment.enabled}
                                       checked={checked}
                                       onChange={(e) => {
@@ -784,7 +786,7 @@ export function ProEditsInspectorTab({ studio, selectedClip }: ProEditsInspector
                                       }}
                                       className="accent-[#a882ff]"
                                     />
-                                    <span>{track.name}</span>
+                                    <span>{trackDisplayName}</span>
                                   </label>
                                 );
                               })}
@@ -808,7 +810,7 @@ export function ProEditsInspectorTab({ studio, selectedClip }: ProEditsInspector
                               >
                                 {videoTracks.map((track) => (
                                   <option key={track.id} value={track.id}>
-                                    {track.name} より下
+                                    {formatTrackDisplayName(track)} より下
                                   </option>
                                 ))}
                               </select>

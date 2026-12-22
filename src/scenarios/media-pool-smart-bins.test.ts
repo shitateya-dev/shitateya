@@ -555,5 +555,14 @@ describe("メディアプール スマートビン・検索・色ラベル・使
     );
     expect(missingBinHtml).toContain('data-testid="media-asset-row-asset_missing_clip"');
     expect(missingBinHtml).not.toContain('data-testid="media-asset-row-asset_vid_4k"');
+
+    // 4. 空状態の追加 CTA は直上の 5 種別案内と矛盾せず 1 行固定（whitespace-nowrap）で収まる (Issue #426)
+    const emptyStudio = buildMockStudio(project, timeline, [], { density: "laptop" });
+    const emptyHtml = renderToStaticMarkup(createElement(MediaPool, { studio: emptyStudio }));
+    expect(emptyHtml).toContain("写真・動画・音声・PSD・3D");
+    expect(emptyHtml).toContain('data-testid="media-pool-empty-add-button"');
+    expect(emptyHtml).toContain("whitespace-nowrap");
+    expect(emptyHtml).toContain("<span>メディアを追加</span>");
+    expect(emptyHtml).not.toContain("メディアを追加（写真・動画・音声・PSD）");
   });
 });
