@@ -288,6 +288,7 @@ pub enum SubtitleAnimationDto {
     Fade,
     SlideUp,
     Pop,
+    Typewriter,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
@@ -306,6 +307,9 @@ pub struct SubtitleStyleDto {
     pub offset_y: f64,
     pub letter_spacing: f64,
     pub animation: SubtitleAnimationDto,
+    #[serde(default)]
+    #[specta(optional)]
+    pub typewriter_reveal_ms: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Type)]

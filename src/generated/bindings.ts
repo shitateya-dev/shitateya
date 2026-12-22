@@ -579,7 +579,7 @@ export type ApplySubtitleDefaultPresetResultDto_Deserialize = {
 	presetName: string,
 	trackId: string,
 	updatedCueCount: number,
-	style: SubtitleStyleDto,
+	style: SubtitleStyleDto_Deserialize,
 };
 
 export type ApplySubtitleDefaultPresetResultDto_Serialize = {
@@ -588,7 +588,7 @@ export type ApplySubtitleDefaultPresetResultDto_Serialize = {
 	presetName: string,
 	trackId: string,
 	updatedCueCount: number,
-	style: SubtitleStyleDto,
+	style: SubtitleStyleDto_Serialize,
 };
 
 export type AssetCreationRecipeDto = AssetCreationRecipeDto_Serialize | AssetCreationRecipeDto_Deserialize;
@@ -3518,7 +3518,7 @@ export type StyledTransitionSpecDto_Serialize = {
 	angleDeg?: number | null,
 };
 
-export type SubtitleAnimationDto = "none" | "fade" | "slide_up" | "pop";
+export type SubtitleAnimationDto = "none" | "fade" | "slide_up" | "pop" | "typewriter";
 
 export type SubtitleCueDto = SubtitleCueDto_Serialize | SubtitleCueDto_Deserialize;
 
@@ -3527,7 +3527,7 @@ export type SubtitleCueDto_Deserialize = {
 	startMs: number,
 	endMs: number,
 	text: string,
-	style: SubtitleStyleDto,
+	style: SubtitleStyleDto_Deserialize,
 	karaoke?: KaraokeSubtitleSpecDto_Deserialize | null,
 };
 
@@ -3536,13 +3536,15 @@ export type SubtitleCueDto_Serialize = {
 	startMs: number,
 	endMs: number,
 	text: string,
-	style: SubtitleStyleDto,
+	style: SubtitleStyleDto_Serialize,
 	karaoke?: KaraokeSubtitleSpecDto_Serialize | null,
 };
 
 export type SubtitlePositionDto = "top" | "center" | "bottom";
 
-export type SubtitleStyleDto = {
+export type SubtitleStyleDto = SubtitleStyleDto_Serialize | SubtitleStyleDto_Deserialize;
+
+export type SubtitleStyleDto_Deserialize = {
 	fontFamily: string,
 	fontSize: number,
 	fontWeight: number,
@@ -3556,6 +3558,24 @@ export type SubtitleStyleDto = {
 	offsetY: number | null,
 	letterSpacing: number | null,
 	animation: SubtitleAnimationDto,
+	typewriterRevealMs?: number | null,
+};
+
+export type SubtitleStyleDto_Serialize = {
+	fontFamily: string,
+	fontSize: number,
+	fontWeight: number,
+	colorHex: string,
+	outlineColorHex: string,
+	outlineWidth: number | null,
+	backgroundHex: string,
+	backgroundOpacity: number | null,
+	position: SubtitlePositionDto,
+	offsetX: number | null,
+	offsetY: number | null,
+	letterSpacing: number | null,
+	animation: SubtitleAnimationDto,
+	typewriterRevealMs?: number | null,
 };
 
 export type TextAlignDto = "left" | "center" | "right";
@@ -3760,7 +3780,7 @@ export type TimelineTrackDto_Deserialize = {
 	pan?: number | null,
 	clips: TimelineClipDto_Deserialize[],
 	subtitleCues: SubtitleCueDto_Deserialize[],
-	defaultSubtitleStyle?: SubtitleStyleDto | null,
+	defaultSubtitleStyle?: SubtitleStyleDto_Deserialize | null,
 };
 
 export type TimelineTrackDto_Serialize = {
@@ -3775,7 +3795,7 @@ export type TimelineTrackDto_Serialize = {
 	pan?: number | null,
 	clips: TimelineClipDto_Serialize[],
 	subtitleCues: SubtitleCueDto_Serialize[],
-	defaultSubtitleStyle?: SubtitleStyleDto,
+	defaultSubtitleStyle?: SubtitleStyleDto_Serialize,
 };
 
 export type TrackKindDto = "video" | "audio_bgm" | "audio_ambient" | "audio_sfx" | "subtitle";

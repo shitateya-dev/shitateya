@@ -393,6 +393,7 @@ fn multiaspect_batch_export_preserves_master_and_produces_verified_mp4s() {
                 offset_y: 0.0,
                 letter_spacing: 0.0,
                 animation: SubtitleAnimation::None,
+                typewriter_reveal_ms: None,
             },
             karaoke: None,
         },
@@ -804,6 +805,7 @@ fn multiaspect_batch_export_reflows_karaoke_subtitles_inside_safe_margins_for_al
         offset_y: 0.0,
         letter_spacing: 0.0,
         animation: SubtitleAnimation::None,
+        typewriter_reveal_ms: None,
     };
 
     let word_text = "横長マスタから|||縦長ショート動画へ|自動リフレーム|一括書き出しテスト";

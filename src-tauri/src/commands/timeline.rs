@@ -1424,7 +1424,9 @@ fn from_subtitle_cue_dto(dto: SubtitleCueDto) -> SubtitleCue {
                 SubtitleAnimationDto::Fade => SubtitleAnimation::Fade,
                 SubtitleAnimationDto::SlideUp => SubtitleAnimation::SlideUp,
                 SubtitleAnimationDto::Pop => SubtitleAnimation::Pop,
+                SubtitleAnimationDto::Typewriter => SubtitleAnimation::Typewriter,
             },
+            typewriter_reveal_ms: dto.style.typewriter_reveal_ms,
         },
         karaoke: dto.karaoke.map(from_karaoke_subtitle_dto),
     }
@@ -1453,7 +1455,9 @@ pub(crate) fn to_subtitle_style_dto(style: SubtitleStyle) -> SubtitleStyleDto {
             SubtitleAnimation::Fade => SubtitleAnimationDto::Fade,
             SubtitleAnimation::SlideUp => SubtitleAnimationDto::SlideUp,
             SubtitleAnimation::Pop => SubtitleAnimationDto::Pop,
+            SubtitleAnimation::Typewriter => SubtitleAnimationDto::Typewriter,
         },
+        typewriter_reveal_ms: style.typewriter_reveal_ms,
     }
 }
 

@@ -1158,6 +1158,7 @@ fn issue_411_all_seven_effects_preview_export_parity_and_sht_persistence() {
                 offset_y: 0.0,
                 letter_spacing: 0.0,
                 animation: SubtitleAnimation::None,
+                typewriter_reveal_ms: None,
             },
             karaoke: None,
         };
@@ -1414,6 +1415,7 @@ fn issue_442_karaoke_delimiter_only_cue_skips_cleanly_without_false_missing_font
         offset_y: 0.0,
         letter_spacing: 0.0,
         animation: SubtitleAnimation::None,
+        typewriter_reveal_ms: None,
     };
 
     let cases = [

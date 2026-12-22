@@ -70,6 +70,9 @@ export function cloneSubtitleStyle(style: SubtitleStyleDto): SubtitleStyleDto {
     offsetY: style.offsetY,
     letterSpacing: style.letterSpacing ?? DEFAULT_SUBTITLE_STYLE.letterSpacing,
     animation: style.animation,
+    ...(style.typewriterRevealMs !== undefined
+      ? { typewriterRevealMs: style.typewriterRevealMs }
+      : {}),
   };
 }
 

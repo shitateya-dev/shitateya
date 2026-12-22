@@ -399,7 +399,8 @@ function resolveSubtitleStyleFromPreset(preset: CreativePreset): SubtitleStyleDt
     sub.animation === "none" ||
     sub.animation === "fade" ||
     sub.animation === "slide_up" ||
-    sub.animation === "pop"
+    sub.animation === "pop" ||
+    sub.animation === "typewriter"
       ? sub.animation
       : "fade";
   const fontSizeParam = readPresetNumericParam(preset, "font_size");
