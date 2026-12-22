@@ -120,6 +120,14 @@ import {
   subscribeScene3D,
 } from "./features/scene3d/scene3dStore";
 import {
+  computeStoryboardTimelineLayout,
+  formatDurationSecondsAndFrames,
+  type StoryboardCut,
+  StoryboardWorkspace,
+  storyboardActions,
+  useStoryboardState,
+} from "./features/storyboard";
+import {
   adjustmentClipDtoToSpec,
   adjustmentClipSpecToDto,
 } from "./features/timeline/adjustmentClipPreview";
@@ -555,6 +563,7 @@ function readInitialStudioModeFromQuery(fallback: ProStudioMode): ProStudioMode 
   const raw = (params.get("studio") ?? params.get("workspace") ?? "").toLowerCase();
   if (raw === "audio" || raw === "fairlight") return "audio";
   if (raw === "3d" || raw === "scene3d" || raw === "fusion") return "scene3d";
+  if (raw === "storyboard" || raw === "animatic") return "storyboard";
   if (raw === "timeline" || raw === "video") return "timeline";
   if (raw === "photo") return "photo";
   return fallback;
@@ -919,7 +928,7 @@ export async function applyTimelineHistorySnapshot(
 }
 
 function toHistoryWorkspaceKind(mode: ProStudioMode): HistoryWorkspaceKind {
-  return mode;
+  return mode === "storyboard" ? "timeline" : mode;
 }
 
 const selectPhotoHistogramDiagnostic = (s: PhotoProState) => s.histogramDiagnostic;
@@ -958,6 +967,7 @@ export function App({
   const photoExtendedTool = usePhotoProSelector(selectPhotoExtendedTool);
   const timelineEditing = useTimelineEditingSession();
   const playbackMixerState = useAudioMixerState();
+  const storyboardState = useStoryboardState();
   const activeProjectId = studio.project?.id ?? null;
   const fairlightSession = useFairlightStudioSession(activeProjectId);
 
@@ -2010,6 +2020,9 @@ export function App({
   ]);
 
   const handleUnifiedUndo = useCallback(() => {
+    if (activeStudioMode === "storyboard" && storyboardActions.undo()) {
+      return;
+    }
     if (historyStore.canUndo()) {
       const restored = historyStore.undo();
       if (restored) {
@@ -2020,9 +2033,12 @@ export function App({
     if (studio.project?.canUndo) {
       void studio.undo();
     }
-  }, [handleApplyHistoryEntry, historyStore, studio]);
+  }, [activeStudioMode, handleApplyHistoryEntry, historyStore, studio]);
 
   const handleUnifiedRedo = useCallback(() => {
+    if (activeStudioMode === "storyboard" && storyboardActions.redo()) {
+      return;
+    }
     if (historyStore.canRedo()) {
       const restored = historyStore.redo();
       if (restored) {
@@ -2033,7 +2049,7 @@ export function App({
     if (studio.project?.canRedo) {
       void studio.redo();
     }
-  }, [handleApplyHistoryEntry, historyStore, studio]);
+  }, [activeStudioMode, handleApplyHistoryEntry, historyStore, studio]);
 
   // Pro Studio keyboard shortcuts: Escape drawer/modal close,
   // and Cmd/Ctrl+Z/Y unified undo/redo outside Photo-only native stack.
@@ -2514,9 +2530,11 @@ export function App({
         ? `適用先: Fairlight 音響プリセット (${activeAudioTarget.label})`
         : activeStudioMode === "scene3d"
           ? "3D 画面: 閲覧・調整専用（適用は Photo / Timeline 画面）"
-          : studio.selectedClipId
-            ? "適用先: Timeline 選択クリップ / 字幕 / 音響"
-            : "適用先: Timeline 先頭クリップ / 字幕 / 音響";
+          : activeStudioMode === "storyboard"
+            ? "絵コンテ画面: タイムライン反映後に本編へ適用"
+            : studio.selectedClipId
+              ? "適用先: Timeline 選択クリップ / 字幕 / 音響"
+              : "適用先: Timeline 先頭クリップ / 字幕 / 音響";
 
   const effectiveWidth = hasCustomProjectSettings
     ? projectSettings.width
@@ -2635,6 +2653,34 @@ export function App({
     [buildHistorySnapshot, effectiveHeight, effectiveWidth, historyStore, studio],
   );
 
+  const handleSyncStoryboardToTimeline = useCallback(
+    async (cuts: readonly StoryboardCut[]) => {
+      const result = await studio.syncStoryboardCutsToTimeline?.(cuts);
+      if (!result) return null;
+      historyStore.pushEntry({
+        label: `絵コンテを本編タイムラインへ反映 (${result.syncedCutCount} カット)`,
+        workspace: "timeline",
+        summary: `合計 ${(result.totalDurationMs / 1000).toFixed(1)}秒 · 字幕 ${result.syncedSubtitleCount} 件`,
+        snapshot: buildHistorySnapshot({
+          studioMode: "storyboard",
+          timeline: result.timeline,
+        }),
+      });
+      recoveryStoreActions.pushToast({
+        severity: "success",
+        title: "本編タイムラインへ反映しました",
+        message: `絵コンテ ${result.syncedCutCount} カット（合計 ${(result.totalDurationMs / 1000).toFixed(1)}秒）と字幕 ${result.syncedSubtitleCount} 件を同期しました。`,
+      });
+      return result;
+    },
+    [buildHistorySnapshot, historyStore, studio],
+  );
+
+  const storyboardLayout = useMemo(
+    () => computeStoryboardTimelineLayout(storyboardState.session.cuts),
+    [storyboardState.session.cuts],
+  );
+
   const shortcutPlatform = isMacShortcutPlatform() ? "mac" : "win";
 
   return (
@@ -2657,8 +2703,16 @@ export function App({
         historyPanelOpen={historyPanelOpen}
         onToggleHistoryPanel={handleToggleHistoryPanel}
         historyStepCount={historySummary.totalCount}
-        historyCanUndo={historySummary.canUndo}
-        historyCanRedo={historySummary.canRedo}
+        historyCanUndo={
+          activeStudioMode === "storyboard"
+            ? storyboardState.session.past.length > 0 || historySummary.canUndo
+            : historySummary.canUndo
+        }
+        historyCanRedo={
+          activeStudioMode === "storyboard"
+            ? storyboardState.session.future.length > 0 || historySummary.canRedo
+            : historySummary.canRedo
+        }
         onHistoryUndo={handleUnifiedUndo}
         onHistoryRedo={handleUnifiedRedo}
         projectSettings={{
@@ -2881,6 +2935,15 @@ export function App({
               className="min-h-0 flex-1 rounded-none border-0"
             />
           </div>
+        ) : activeStudioMode === "storyboard" ? (
+          <StoryboardWorkspace
+            projectId={activeProjectId}
+            fps={effectiveFps}
+            mediaPool={studio.mediaPool}
+            mediaThumbUrls={studio.mediaThumbUrls}
+            onSyncToTimeline={handleSyncStoryboardToTimeline}
+            onOpenTimelineWorkspace={() => handleSelectStudioMode("timeline")}
+          />
         ) : (
           <div
             data-testid="scene3d-studio-workspace"
@@ -3005,7 +3068,7 @@ export function App({
               </div>
             </div>
             <PresetsStudioPanel
-              activeStudioMode={activeStudioMode}
+              activeStudioMode={activeStudioMode === "storyboard" ? "timeline" : activeStudioMode}
               onApplyPreset={(preset) => void studio.applyCreativePreset?.(preset)}
               onExecuteActionStep={handleExecuteActionMacroStep}
               className="min-h-0 flex-1 rounded-none border-0"
@@ -3088,6 +3151,19 @@ export function App({
                 FX
               </span>
             </>
+          ) : activeStudioMode === "storyboard" ? (
+            <>
+              <span className="shrink-0">絵コンテ / アニマティック</span>
+              <span className="shrink-0 text-[var(--text-muted)]">|</span>
+              <span className="shrink-0">
+                {storyboardLayout.cutCount} カット · 合計{" "}
+                {formatDurationSecondsAndFrames(storyboardLayout.totalDurationMs, effectiveFps)}
+              </span>
+              <span className="shrink-0 text-[var(--text-muted)]">|</span>
+              <span className="shrink-0">
+                出力基準: {effectiveWidth}×{effectiveHeight} · {effectiveFps}fps
+              </span>
+            </>
           ) : activeStudioMode === "scene3d" ? (
             <>
               <span className="shrink-0">3Dスタジオ</span>
@@ -3148,7 +3224,11 @@ export function App({
       <ExportModal
         studio={exportStudio}
         initialTarget={
-          activeStudioMode === "timeline" || activeStudioMode === "audio" ? "video" : "photo"
+          activeStudioMode === "timeline" ||
+          activeStudioMode === "audio" ||
+          activeStudioMode === "storyboard"
+            ? "video"
+            : "photo"
         }
         initialRangeMode={
           exportIoRangeMs &&
