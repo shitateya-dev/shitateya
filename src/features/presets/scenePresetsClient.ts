@@ -702,7 +702,10 @@ export function templateToSubtitleStyleDto(tpl: PresetSubtitleTemplateDto): Subt
       ? tpl.position
       : "bottom";
   const animation: SubtitleAnimationDto =
-    tpl.animation === "fade" || tpl.animation === "slide_up" || tpl.animation === "pop"
+    tpl.animation === "fade" ||
+    tpl.animation === "slide_up" ||
+    tpl.animation === "pop" ||
+    tpl.animation === "typewriter"
       ? tpl.animation
       : "none";
   return {

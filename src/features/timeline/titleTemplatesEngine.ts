@@ -54,7 +54,17 @@ export interface TitleTemplateDefinition {
   readonly defaults: TitleTemplateDefaults;
 }
 
-export type TitleTemplateOverrides = Partial<TitleTemplateDefaults>;
+export type TitleTemplateOverrides = Partial<TitleTemplateDefaults> & {
+  readonly typewriterRevealMs?: number | null;
+};
+
+export interface TitleAnimationCompatibility {
+  readonly canInsert: boolean;
+  readonly reproducible: boolean;
+  readonly level: "ok" | "warning" | "error";
+  readonly mappedSubtitleAnimation: SubtitleAnimationDto;
+  readonly message: string | null;
+}
 
 export interface TitleTemplateCategoryMeta {
   readonly id: TitleTemplateCategory;
@@ -670,11 +680,85 @@ function mapAnimationToSubtitleDto(preset: TitleAnimationPreset): SubtitleAnimat
     case "pop_bounce":
       return "pop";
     case "fade_scale":
-    case "typewriter":
       return "fade";
+    case "typewriter":
+      return "typewriter";
     case "none":
       return "none";
   }
+}
+
+/**
+ * Evaluates BEFORE inserting a title template whether the selected animation & typewriter timing
+ * can be faithfully reproduced in timeline preview and final MP4 export.
+ */
+export function evaluateTitleAnimationCompatibility(params: {
+  readonly animationIn: TitleAnimationPreset;
+  readonly animationOut: TitleAnimationPreset;
+  readonly durationMs: number;
+  readonly typewriterRevealMs?: number | null;
+}): TitleAnimationCompatibility {
+  const mapped = mapAnimationToSubtitleDto(params.animationIn);
+  const safeDurationMs = Math.max(1, Math.round(params.durationMs));
+
+  if (params.animationIn === "typewriter") {
+    if (params.typewriterRevealMs !== undefined && params.typewriterRevealMs !== null) {
+      if (!Number.isFinite(params.typewriterRevealMs) || params.typewriterRevealMs <= 0) {
+        return {
+          canInsert: false,
+          reproducible: false,
+          level: "error",
+          mappedSubtitleAnimation: mapped,
+          message: "文字送り完了時間は 1ms 以上を指定してください（適用前に修正が必要です）",
+        };
+      }
+      if (Math.round(params.typewriterRevealMs) > safeDurationMs) {
+        return {
+          canInsert: false,
+          reproducible: false,
+          level: "error",
+          mappedSubtitleAnimation: mapped,
+          message: `文字送り完了時間（${Math.round(params.typewriterRevealMs)}ms）が表示時間（${safeDurationMs}ms）を超えているため適用できません`,
+        };
+      }
+    }
+    if (params.animationOut !== "none") {
+      return {
+        canInsert: true,
+        reproducible: true,
+        level: "warning",
+        mappedSubtitleAnimation: mapped,
+        message:
+          "タイプライターは 1 文字ずつ納品映像まで一致します（終了アニメーションは字幕書き出しでは省略され全文字を保持します）",
+      };
+    }
+    return {
+      canInsert: true,
+      reproducible: true,
+      level: "ok",
+      mappedSubtitleAnimation: mapped,
+      message: null,
+    };
+  }
+
+  if (params.animationIn === "wipe_bar") {
+    return {
+      canInsert: true,
+      reproducible: false,
+      level: "warning",
+      mappedSubtitleAnimation: mapped,
+      message:
+        "「ワイプバー」はタイムライン字幕の書き出しでは完全再現できないため、「スライドアップ」へ代替されます",
+    };
+  }
+
+  return {
+    canInsert: true,
+    reproducible: true,
+    level: "ok",
+    mappedSubtitleAnimation: mapped,
+    message: null,
+  };
 }
 
 function mapPositionYToSubtitlePosition(normalizedY: number): SubtitlePositionDto {
@@ -889,6 +973,25 @@ export function buildTitleInsertionPayload(
   const offsetX = Number((normalizedX - 0.5).toFixed(4));
   const offsetY = Number((normalizedY - baseSubtitleY).toFixed(4));
 
+  const mappedSubtitleAnimation = mapAnimationToSubtitleDto(resolvedSettings.animationIn);
+  const rawTypewriterRevealMs = overrides.typewriterRevealMs;
+  let validatedTypewriterRevealMs: number | undefined;
+  if (
+    mappedSubtitleAnimation === "typewriter" &&
+    rawTypewriterRevealMs !== undefined &&
+    rawTypewriterRevealMs !== null
+  ) {
+    if (!Number.isFinite(rawTypewriterRevealMs) || rawTypewriterRevealMs <= 0) {
+      sanitizedWarnings.push("文字送り完了時間は 1ms 以上を指定してください");
+    } else if (Math.round(rawTypewriterRevealMs) > resolvedSettings.durationMs) {
+      sanitizedWarnings.push(
+        `文字送り完了時間（${Math.round(rawTypewriterRevealMs)}ms）が表示時間（${resolvedSettings.durationMs}ms）を超えています`,
+      );
+    } else {
+      validatedTypewriterRevealMs = Math.round(rawTypewriterRevealMs);
+    }
+  }
+
   const subtitleCue: SubtitleCueDto = {
     id,
     startMs: safeStartMs,
@@ -907,7 +1010,10 @@ export function buildTitleInsertionPayload(
       offsetX,
       offsetY,
       letterSpacing: 0,
-      animation: mapAnimationToSubtitleDto(resolvedSettings.animationIn),
+      animation: mappedSubtitleAnimation,
+      ...(validatedTypewriterRevealMs !== undefined
+        ? { typewriterRevealMs: validatedTypewriterRevealMs }
+        : {}),
     },
   };
 

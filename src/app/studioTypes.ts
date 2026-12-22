@@ -357,6 +357,7 @@ export const SUBTITLE_ANIMATION_OPTIONS: readonly { id: SubtitleAnimationDto; la
   { id: "fade", label: "フェード" },
   { id: "slide_up", label: "スライドアップ" },
   { id: "pop", label: "ポップ" },
+  { id: "typewriter", label: "タイプライター（1文字ずつ）" },
 ];
 
 export interface HistogramBuckets {
