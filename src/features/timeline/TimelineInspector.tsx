@@ -6,9 +6,11 @@ import {
   Diamond,
   Disc,
   Download,
+  FolderOpen,
   Gauge,
   Layers,
   MessageSquareText,
+  RefreshCw,
   Scissors,
   SlidersHorizontal,
   Sparkles,
@@ -17,7 +19,7 @@ import {
   VolumeX,
   X,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { PrecisionSlider } from "../../app/PrecisionSlider";
 import {
   DEFAULT_CLIP_TRANSFORM,
@@ -54,6 +56,13 @@ import {
   useClipSpeedRampState,
 } from "./clipSpeedRampStore";
 import { applyColorGradeClipboard, type ColorGradeClipboard } from "./colorWheelsModel";
+import {
+  compoundSequenceStoreActions,
+  extractCompoundIdFromClip,
+  getActiveEditableContext,
+  isCompoundProxyClip,
+  useCompoundSequenceState,
+} from "./compoundSequenceStore";
 import { EffectsInspectorTab } from "./EffectsInspectorTab";
 import { KeyframeInspectorTab } from "./KeyframeInspectorTab";
 import { ProEditsInspectorTab } from "./ProEditsInspectorTab";
@@ -122,10 +131,34 @@ export function TimelineInspector({
   );
 
   const timeline = studio.timeline;
+  const compoundState = useCompoundSequenceState();
+  const activeCompoundContext = useMemo(() => {
+    if (!timeline || compoundState.projectId !== timeline.projectId) return null;
+    return getActiveEditableContext(compoundState);
+  }, [compoundState, timeline]);
+  const currentCompound = activeCompoundContext?.currentCompound ?? null;
+  const effectiveTracks = currentCompound
+    ? (activeCompoundContext?.tracks ?? [])
+    : (timeline?.tracks ?? []);
   const timelineFps = Math.max(1, timeline?.fps ?? 30);
   const playheadFrame = frameIndexForTimeMs(studio.playheadMs, timelineFps);
-  const selectedTrack = timeline?.tracks.find((t) => t.id === studio.selectedTrackId) ?? null;
+  const selectedTrack = effectiveTracks.find((t) => t.id === studio.selectedTrackId) ?? null;
   const selectedClip = selectedTrack?.clips.find((c) => c.id === studio.selectedClipId) ?? null;
+  const selectedCompoundId = useMemo(() => {
+    if (!selectedClip || currentCompound || !activeCompoundContext) return null;
+    if (!isCompoundProxyClip(selectedClip) && !selectedClip.compoundClipId) return null;
+    const cid = selectedClip.compoundClipId ?? extractCompoundIdFromClip(selectedClip);
+    return cid && activeCompoundContext.sequence.compoundClips[cid] ? cid : null;
+  }, [activeCompoundContext, currentCompound, selectedClip]);
+  const selectedCompoundSpec = selectedCompoundId
+    ? (activeCompoundContext?.sequence.compoundClips[selectedCompoundId] ?? null)
+    : null;
+  const [nestedSourceDraft, setNestedSourceDraft] = useState(() => selectedClip?.sourcePath ?? "");
+  const [nestedNameDraft, setNestedNameDraft] = useState(() => selectedClip?.name ?? "");
+  useEffect(() => {
+    setNestedSourceDraft(selectedClip?.sourcePath ?? "");
+    setNestedNameDraft(selectedClip?.name ?? "");
+  }, [selectedClip?.sourcePath, selectedClip?.name]);
   const isSelectedVideoClip = Boolean(selectedClip && selectedTrack?.kind === "video");
   const isSelectedFrameBased = Boolean(
     selectedClip && (selectedClip.startFrame != null || selectedClip.durationFrames != null),
@@ -265,11 +298,73 @@ export function TimelineInspector({
         : "w-[260px]";
 
   const updateTransform = (patch: Partial<ClipTransformDto>) => {
-    void studio.updateSelectedClipTransform({ ...transform, ...patch });
+    const nextTransform = { ...transform, ...patch };
+    if (currentCompound && selectedTrack && selectedClip) {
+      if (studio.updateCompoundNestedClip) {
+        void studio.updateCompoundNestedClip(
+          currentCompound.id,
+          selectedTrack.id,
+          selectedClip.id,
+          {
+            transform: nextTransform,
+          },
+        );
+        return;
+      }
+      compoundSequenceStoreActions.updateNestedClipInCompound(
+        currentCompound.id,
+        selectedTrack.id,
+        selectedClip.id,
+        (clip) => ({ ...clip, transform: nextTransform }),
+      );
+      return;
+    }
+    void studio.updateSelectedClipTransform(nextTransform);
   };
 
   const updateClipGrade = (patch: Partial<ClipColorAdjustmentDto>) => {
-    void studio.updateSelectedClipAdjustment({ ...clipAdj, ...patch });
+    const nextAdjustment = { ...clipAdj, ...patch };
+    if (currentCompound && selectedTrack && selectedClip) {
+      if (studio.updateCompoundNestedClip) {
+        void studio.updateCompoundNestedClip(
+          currentCompound.id,
+          selectedTrack.id,
+          selectedClip.id,
+          {
+            adjustment: nextAdjustment,
+          },
+        );
+        return;
+      }
+      compoundSequenceStoreActions.updateNestedClipInCompound(
+        currentCompound.id,
+        selectedTrack.id,
+        selectedClip.id,
+        (clip) => ({ ...clip, adjustment: nextAdjustment }),
+      );
+      return;
+    }
+    void studio.updateSelectedClipAdjustment(nextAdjustment);
+  };
+
+  const handleApplyNestedSourceSwap = async (nextSourcePath?: string, nextName?: string) => {
+    if (!currentCompound || !selectedTrack || !selectedClip) return;
+    const resolvedPath = (nextSourcePath ?? nestedSourceDraft).trim();
+    if (!resolvedPath) return;
+    const resolvedName = (nextName ?? nestedNameDraft).trim() || selectedClip.name;
+    if (studio.updateCompoundNestedClip) {
+      await studio.updateCompoundNestedClip(currentCompound.id, selectedTrack.id, selectedClip.id, {
+        sourcePath: resolvedPath,
+        name: resolvedName,
+      });
+      return;
+    }
+    compoundSequenceStoreActions.updateNestedClipInCompound(
+      currentCompound.id,
+      selectedTrack.id,
+      selectedClip.id,
+      (clip) => ({ ...clip, sourcePath: resolvedPath, name: resolvedName }),
+    );
   };
 
   const handleApplySpeedRamp = async (nextConfig: SpeedRampConfig) => {
@@ -684,8 +779,20 @@ export function TimelineInspector({
             {/* Selected Clip Banner + Quick Actions */}
             <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2.5 py-1.5 text-[11px]">
               <div className="min-w-0 flex-1">
-                <div className="text-[10px] text-[var(--text-muted)]">選択クリップ</div>
-                <div className="truncate font-medium text-[var(--text-primary)]">
+                <div className="flex items-center gap-1.5 text-[10px] text-[var(--text-muted)]">
+                  <span>
+                    {currentCompound ? `複合内 (${currentCompound.name})` : "選択クリップ"}
+                  </span>
+                  {selectedTrack && (
+                    <span className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 text-[9px] text-[var(--text-secondary)]">
+                      {selectedTrack.id.toUpperCase()}
+                    </span>
+                  )}
+                </div>
+                <div
+                  data-testid="inspector-selected-clip-name"
+                  className="truncate font-medium text-[var(--text-primary)]"
+                >
                   {selectedClip ? selectedClip.name : "クリップ未選択"}
                 </div>
                 {selectedClip && (
@@ -704,7 +811,7 @@ export function TimelineInspector({
                   </div>
                 )}
               </div>
-              {selectedClip && (
+              {selectedClip && !currentCompound && (
                 <div className="flex shrink-0 items-center gap-1">
                   <button
                     type="button"
@@ -727,6 +834,144 @@ export function TimelineInspector({
                 </div>
               )}
             </div>
+
+            {/* Parent Compound Clip Summary & Open Action */}
+            {selectedCompoundSpec && !currentCompound && (
+              <div
+                data-testid="inspector-compound-summary"
+                className="space-y-1.5 border-b border-[#8b5cf6]/40 bg-[var(--bg-surface)] px-2.5 py-2 text-[10px]"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-[var(--text-primary)]">
+                    複合クリップ（内包 {selectedCompoundSpec.containedClips.length} クリップ）
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="inspector-open-compound-btn"
+                    onClick={() => {
+                      compoundSequenceStoreActions.openCompoundClip(selectedCompoundSpec.id);
+                      timelineEditingStoreActions.clearClipSelection();
+                      studio.clearClipSelection();
+                      studio.setPlayheadMs(0);
+                    }}
+                    className="flex h-[22px] items-center gap-1 rounded-[2px] border border-[#8b5cf6] bg-[#8b5cf6]/20 px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[#8b5cf6]/30"
+                  >
+                    <FolderOpen className="h-3 w-3 text-[#8b5cf6]" />
+                    <span>中身を開く</span>
+                  </button>
+                </div>
+                <p className="text-[9px] leading-relaxed text-[var(--text-secondary)]">
+                  中の映像・ロゴ・音を個別に選んで差し替えられます。本編の前後配置と音合わせは維持されます。
+                </p>
+              </div>
+            )}
+
+            {/* Nested Clip Individual Source Swap Panel (inside compound clip) */}
+            {currentCompound && selectedClip && selectedTrack && (
+              <div
+                data-testid="inspector-nested-clip-panel"
+                className="space-y-1.5 border-b border-[#8b5cf6]/40 bg-[var(--bg-surface)] px-2.5 py-2 text-[10px]"
+              >
+                <div className="flex items-center justify-between gap-1.5">
+                  <span className="font-semibold text-[var(--text-primary)]">
+                    複合内クリップの素材差し替え
+                  </span>
+                  <span className="rounded-[2px] border border-[#8b5cf6]/50 bg-[#8b5cf6]/15 px-1 py-0.5 text-[9px] font-medium text-[#8b5cf6]">
+                    1段ネスト
+                  </span>
+                </div>
+                <div className="space-y-1">
+                  <label
+                    htmlFor="nested-clip-source-path-input"
+                    className="block text-[9px] text-[var(--text-muted)]"
+                  >
+                    素材パス
+                  </label>
+                  <div className="flex items-center gap-1">
+                    <input
+                      id="nested-clip-source-path-input"
+                      data-testid="nested-clip-source-path-input"
+                      type="text"
+                      value={nestedSourceDraft}
+                      onChange={(e) => setNestedSourceDraft(e.target.value)}
+                      className="h-[22px] min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-primary)] outline-none focus:border-[#8b5cf6]"
+                    />
+                    <button
+                      type="button"
+                      data-testid="nested-clip-source-apply-btn"
+                      onClick={() => void handleApplyNestedSourceSwap()}
+                      className="flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border border-[#8b5cf6] bg-[#8b5cf6]/20 px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[#8b5cf6]/30"
+                    >
+                      <RefreshCw className="h-2.5 w-2.5 text-[#8b5cf6]" />
+                      <span>差し替え</span>
+                    </button>
+                  </div>
+                </div>
+                {(studio.project?.mediaPool.length ?? 0) > 0 && (
+                  <div className="space-y-1 pt-0.5">
+                    <div className="text-[9px] text-[var(--text-muted)]">
+                      素材プールから差し替え
+                    </div>
+                    <div className="flex flex-wrap gap-1">
+                      {studio.project?.mediaPool.slice(0, 6).map((asset) => {
+                        const active = selectedClip.sourcePath === asset.path;
+                        return (
+                          <button
+                            key={asset.id}
+                            type="button"
+                            data-testid={`nested-clip-swap-asset-${asset.id}`}
+                            disabled={active}
+                            onClick={() => void handleApplyNestedSourceSwap(asset.path, asset.name)}
+                            className={`max-w-[130px] truncate rounded-[2px] border px-1.5 py-0.5 text-[9px] ${
+                              active
+                                ? "border-[#8b5cf6] bg-[#8b5cf6]/20 font-medium text-[var(--text-primary)]"
+                                : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:border-[#8b5cf6] hover:text-[var(--text-primary)]"
+                            }`}
+                          >
+                            {asset.name}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Clip Scene Setting References (Characters / Location / Costume) */}
+            {selectedClip?.sceneSettingRefs &&
+              (selectedClip.sceneSettingRefs.characterIds.length > 0 ||
+                selectedClip.sceneSettingRefs.locationId ||
+                selectedClip.sceneSettingRefs.costumeId) && (
+                <div
+                  data-testid="inspector-clip-scene-settings"
+                  className="space-y-1 border-b border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2.5 py-1.5 text-[10px]"
+                >
+                  <div className="text-[9px] font-semibold text-[var(--text-secondary)]">
+                    カット設定参照（保持）
+                  </div>
+                  <div className="flex flex-wrap gap-1 text-[9px]">
+                    {selectedClip.sceneSettingRefs.characterIds.map((cid) => (
+                      <span
+                        key={cid}
+                        className="rounded-[2px] border border-[#0284c7]/45 bg-[#0284c7]/12 px-1.5 py-0.5 text-[var(--text-primary)]"
+                      >
+                        人物: {cid}
+                      </span>
+                    ))}
+                    {selectedClip.sceneSettingRefs.locationId && (
+                      <span className="rounded-[2px] border border-[#059669]/45 bg-[#059669]/12 px-1.5 py-0.5 text-[var(--text-primary)]">
+                        場所: {selectedClip.sceneSettingRefs.locationId}
+                      </span>
+                    )}
+                    {selectedClip.sceneSettingRefs.costumeId && (
+                      <span className="rounded-[2px] border border-[#d97706]/45 bg-[#d97706]/12 px-1.5 py-0.5 text-[var(--text-primary)]">
+                        衣装: {selectedClip.sceneSettingRefs.costumeId}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              )}
 
             {/* Frame-Precision Video Clip Placement & Duration Controls (Video tracks only; audio stays time-based) */}
             {isSelectedVideoClip && selectedClip && selectedTrack && (
