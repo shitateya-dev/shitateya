@@ -285,12 +285,13 @@ pub fn move_timeline_clip(
     state: State<'_, AppState>,
     input: MoveTimelineClipInput,
 ) -> Result<TimelineSnapshotDto, AppError> {
-    let seq = state.core.move_timeline_clip(
+    let seq = state.core.move_timeline_clip_with_frame(
         &input.project_id,
         &input.from_track_id,
         &input.clip_id,
         &input.to_track_id,
         input.target_start_ms,
+        input.target_start_frame.map(u64::from),
         "gui",
     )?;
     Ok(to_timeline_snapshot_dto(seq))
@@ -310,6 +311,9 @@ pub fn trim_timeline_clip(
             start_ms: input.start_ms,
             duration_ms: input.duration_ms,
             source_in_ms: input.source_in_ms,
+            start_frame: input.start_frame.map(u64::from),
+            duration_frames: input.duration_frames.map(u64::from),
+            source_in_frame: input.source_in_frame.map(u64::from),
         },
         "gui",
     )?;
@@ -767,20 +771,36 @@ pub async fn render_timeline_frame(
 ) -> Result<TimelineFrameMetaDto, AppError> {
     let core = Arc::clone(&state.core);
     run_blocking(move || {
-        let frame = core.render_timeline_frame(
-            &input.project_id,
-            input.time_ms,
-            input.max_width.or(Some(960)),
-        )?;
+        let frame = match input.frame_index {
+            Some(frame_idx) => core.render_timeline_frame_at_index(
+                &input.project_id,
+                u64::from(frame_idx),
+                input.max_width.or(Some(960)),
+            )?,
+            None => core.render_timeline_frame(
+                &input.project_id,
+                input.time_ms,
+                input.max_width.or(Some(960)),
+            )?,
+        };
         let byte_size = u32::try_from(frame.bytes.len()).unwrap_or(u32::MAX);
-        Ok(TimelineFrameMetaDto {
-            media_uri: format!(
+        let frame_index_u32 = u32::try_from(frame.frame_index).ok();
+        let media_uri = match frame_index_u32 {
+            Some(idx) => format!(
+                "{MEDIA_PROTOCOL_SCHEME}://localhost/timeline-frame/{}?frameIndex={idx}&timeMs={}&rev={}",
+                frame.project_id, frame.time_ms, frame.revision
+            ),
+            None => format!(
                 "{MEDIA_PROTOCOL_SCHEME}://localhost/timeline-frame/{}?timeMs={}&rev={}",
                 frame.project_id, frame.time_ms, frame.revision
             ),
+        };
+        Ok(TimelineFrameMetaDto {
+            media_uri,
             project_id: frame.project_id,
             revision: frame.revision,
             time_ms: frame.time_ms,
+            frame_index: frame_index_u32,
             width: frame.width,
             height: frame.height,
             mime_type: frame.mime_type,
@@ -1824,6 +1844,9 @@ fn from_clip_dto(dto: TimelineClipDto) -> TimelineClip {
         fade_out_ms: dto.fade_out_ms.unwrap_or(0),
         muted: dto.muted,
         fit_mode: None,
+        start_frame: dto.start_frame.map(u64::from),
+        duration_frames: dto.duration_frames.map(u64::from),
+        source_in_frame: dto.source_in_frame.map(u64::from),
     }
 }
 
@@ -2402,6 +2425,9 @@ fn to_clip_dto(
         start_ms: clip.start_ms,
         duration_ms: clip.duration_ms,
         source_in_ms: clip.source_in_ms,
+        start_frame: clip.start_frame.and_then(|v| u32::try_from(v).ok()),
+        duration_frames: clip.duration_frames.and_then(|v| u32::try_from(v).ok()),
+        source_in_frame: clip.source_in_frame.and_then(|v| u32::try_from(v).ok()),
         transform: to_transform_dto(clip.transform),
         adjustment: to_clip_adjustment_dto(clip.adjustment),
         transition_in: clip.transition_in.map(to_transition_dto),

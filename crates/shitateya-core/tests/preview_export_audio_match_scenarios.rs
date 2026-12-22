@@ -213,6 +213,9 @@ fn clip(
         fade_out_ms: 0,
         muted: false,
         fit_mode: None,
+        start_frame: None,
+        duration_frames: None,
+        source_in_frame: None,
     }
 }
 

@@ -517,6 +517,9 @@ impl ShitateyaApp {
                 fade_out_ms: 0,
                 muted: false,
                 fit_mode,
+                start_frame: None,
+                duration_frames: None,
+                source_in_frame: None,
             };
 
             if media.is_model3d {
@@ -576,6 +579,9 @@ impl ShitateyaApp {
                 fade_out_ms: 0,
                 muted: true,
                 fit_mode: Some(ClipFitMode::Contain),
+                start_frame: None,
+                duration_frames: None,
+                source_in_frame: None,
             };
             sequence.place_clip(&overlay_track_id, overlay_clip, ClipPlacementMode::Exact)?;
             let overlay_meta: Vec<serde_json::Value> = preset

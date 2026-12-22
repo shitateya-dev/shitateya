@@ -438,6 +438,9 @@ impl<'a> TimelineFlows<'a> {
                     fade_out_ms: 0,
                     muted: false,
                     fit_mode: None,
+                    start_frame: None,
+                    duration_frames: None,
+                    source_in_frame: None,
                 };
                 sequence.place_clip(track_id, clip, placement_mode)?;
                 if placement_mode == ClipPlacementMode::Append {
@@ -461,6 +464,26 @@ impl<'a> TimelineFlows<'a> {
         })
     }
 
+    pub fn move_clip_with_frame(
+        &self,
+        project_id: &str,
+        from_track_id: &str,
+        clip_id: &str,
+        to_track_id: &str,
+        target_start_ms: u32,
+        target_start_frame: Option<u64>,
+    ) -> Result<TimelineSequence, TimelineError> {
+        self.mutate_timeline(project_id, |sequence| {
+            sequence.move_clip_with_frame(
+                from_track_id,
+                clip_id,
+                to_track_id,
+                target_start_ms,
+                target_start_frame,
+            )
+        })
+    }
+
     pub fn trim_clip(
         &self,
         project_id: &str,
@@ -472,6 +495,33 @@ impl<'a> TimelineFlows<'a> {
     ) -> Result<TimelineSequence, TimelineError> {
         self.mutate_timeline(project_id, |sequence| {
             sequence.trim_clip(track_id, clip_id, start_ms, duration_ms, source_in_ms)
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn trim_clip_with_frames(
+        &self,
+        project_id: &str,
+        track_id: &str,
+        clip_id: &str,
+        start_ms: Option<u32>,
+        duration_ms: Option<u32>,
+        source_in_ms: Option<u32>,
+        start_frame: Option<u64>,
+        duration_frames: Option<u64>,
+        source_in_frame: Option<u64>,
+    ) -> Result<TimelineSequence, TimelineError> {
+        self.mutate_timeline(project_id, |sequence| {
+            sequence.trim_clip_with_frames(
+                track_id,
+                clip_id,
+                start_ms,
+                duration_ms,
+                source_in_ms,
+                start_frame,
+                duration_frames,
+                source_in_frame,
+            )
         })
     }
 
@@ -839,6 +889,18 @@ impl<'a> TimelineFlows<'a> {
     ) -> Result<RenderedTimelineFrame, TimelineError> {
         let sequence = self.repository.load(project_id)?;
         let spec = sequence.build_frame_spec(time_ms, max_width, background_hex);
+        self.frame_renderer.render_frame(&spec)
+    }
+
+    pub fn render_timeline_frame_at_index(
+        &self,
+        project_id: &str,
+        frame_index: u64,
+        max_width: Option<u32>,
+        background_hex: String,
+    ) -> Result<RenderedTimelineFrame, TimelineError> {
+        let sequence = self.repository.load(project_id)?;
+        let spec = sequence.build_frame_spec_at_frame(frame_index, max_width, background_hex);
         self.frame_renderer.render_frame(&spec)
     }
 
