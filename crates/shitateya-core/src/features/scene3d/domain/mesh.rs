@@ -128,6 +128,9 @@ pub struct MeshMaterial3D {
     /// Optional index into `Mesh3D::textures` for the sRGB base-color texture map.
     #[serde(default)]
     pub base_color_texture: Option<u32>,
+    /// Optional index into `Mesh3D::textures` for the sRGB emissive texture map (glTF 2.0 `emissiveTexture`).
+    #[serde(default)]
+    pub emissive_texture: Option<u32>,
     /// Alpha compositing mode (`Opaque`, `Mask(cutoff)`, or `Blend`).
     #[serde(default)]
     pub alpha_mode: AlphaMode3D,
@@ -145,6 +148,7 @@ impl Default for MeshMaterial3D {
             emissive: ColorRgb::BLACK,
             double_sided: true,
             base_color_texture: None,
+            emissive_texture: None,
             alpha_mode: AlphaMode3D::Opaque,
             emissive_factor: [0.0, 0.0, 0.0],
         }
@@ -190,6 +194,13 @@ impl MeshMaterial3D {
             if (tex_idx as usize) >= texture_count {
                 return Err(Scene3DError::InvalidConfig(format!(
                     "mesh material base_color_texture index {tex_idx} out of bounds (textures={texture_count})"
+                )));
+            }
+        }
+        if let Some(tex_idx) = self.emissive_texture {
+            if (tex_idx as usize) >= texture_count {
+                return Err(Scene3DError::InvalidConfig(format!(
+                    "mesh material emissive_texture index {tex_idx} out of bounds (textures={texture_count})"
                 )));
             }
         }

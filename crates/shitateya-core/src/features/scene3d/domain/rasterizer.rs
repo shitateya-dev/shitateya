@@ -197,16 +197,16 @@ struct ResolvedTriangleMaterial<'a> {
     alpha_mode: AlphaMode3D,
     emissive_linear: Vec3,
     base_color_texture: Option<&'a MeshTexture3D>,
+    emissive_texture: Option<&'a MeshTexture3D>,
     apply_vertex_color: bool,
 }
 
 impl ResolvedTriangleMaterial<'_> {
     fn is_translucent(&self) -> bool {
-        match self.alpha_mode {
-            AlphaMode3D::Blend => true,
-            AlphaMode3D::Mask(_) => false,
-            AlphaMode3D::Opaque => self.material.base_color.a < 0.99,
-        }
+        // Per glTF 2.0 §3.9.4: only `BLEND` renders in the translucent pass;
+        // `OPAQUE` and `MASK` always render in the opaque z-write pass regardless
+        // of `baseColorFactor[3]` or `baseColorTexture` alpha.
+        matches!(self.alpha_mode, AlphaMode3D::Blend)
     }
 }
 
@@ -298,6 +298,9 @@ pub fn render_scene_frame(
                         base_color_texture: mesh_mat
                             .base_color_texture
                             .and_then(|tex_idx| obj.mesh.textures.get(tex_idx as usize)),
+                        emissive_texture: mesh_mat
+                            .emissive_texture
+                            .and_then(|tex_idx| obj.mesh.textures.get(tex_idx as usize)),
                         apply_vertex_color,
                     }
                 }
@@ -316,6 +319,7 @@ pub fn render_scene_frame(
                         alpha_mode,
                         emissive_linear: fallback.emissive.to_linear(),
                         base_color_texture: None,
+                        emissive_texture: None,
                         apply_vertex_color,
                     }
                 }
@@ -574,6 +578,7 @@ fn rasterize_triangle(
 ) {
     let material = &resolved.material;
     let base_color_texture = resolved.base_color_texture;
+    let emissive_texture = resolved.emissive_texture;
     let apply_vertex_color = resolved.apply_vertex_color;
 
     let [v0, v1, v2] = tri;
@@ -605,7 +610,11 @@ fn rasterize_triangle(
         return;
     }
 
-    let base_alpha = material.base_color.a.clamp(0.0, 1.0);
+    let base_alpha = if matches!(resolved.alpha_mode, AlphaMode3D::Opaque) {
+        1.0
+    } else {
+        material.base_color.a.clamp(0.0, 1.0)
+    };
     if base_alpha <= 0.0 {
         return;
     }
@@ -658,12 +667,16 @@ fn rasterize_triangle(
 
             let mut albedo = base_albedo;
             let mut alpha = base_alpha;
-            if let Some(tex) = base_color_texture {
-                let uv = Vec2::new(
+            let uv = if base_color_texture.is_some() || emissive_texture.is_some() {
+                Some(Vec2::new(
                     (a.uv_over_w.x * l0 + b.uv_over_w.x * l1 + c.uv_over_w.x * l2) * w,
                     (a.uv_over_w.y * l0 + b.uv_over_w.y * l1 + c.uv_over_w.y * l2) * w,
-                );
-                let sample = tex.sample_bilinear(uv);
+                ))
+            } else {
+                None
+            };
+            if let Some(tex) = base_color_texture {
+                let sample = tex.sample_bilinear(uv.expect("uv computed for base_color_texture"));
                 albedo = albedo.component_mul(sample.rgb().to_linear());
                 alpha *= sample.a.clamp(0.0, 1.0);
             }
@@ -687,21 +700,32 @@ fn rasterize_triangle(
             }
 
             match resolved.alpha_mode {
+                AlphaMode3D::Opaque => {
+                    // Per glTF 2.0 §3.9.4: `OPAQUE` ignores alpha from `baseColorFactor`,
+                    // `baseColorTexture`, and `COLOR_0` and always writes full opacity + depth.
+                    alpha = 1.0;
+                }
                 AlphaMode3D::Mask(cutoff) => {
                     if alpha < cutoff {
                         continue;
                     }
                     alpha = 1.0;
                 }
-                AlphaMode3D::Opaque if !is_translucent_pass && base_color_texture.is_none() => {
-                    alpha = 1.0;
-                }
-                _ => {}
+                AlphaMode3D::Blend => {}
             }
 
             if alpha <= 0.0 {
                 continue;
             }
+
+            let emissive_linear = if let Some(em_tex) = emissive_texture {
+                let sample = em_tex.sample_bilinear(uv.expect("uv computed for emissive_texture"));
+                resolved
+                    .emissive_linear
+                    .component_mul(sample.rgb().to_linear())
+            } else {
+                resolved.emissive_linear
+            };
 
             let fresnel_glass = if is_translucent_pass && material.metallic < 0.5 {
                 let view_dir = (eye_world - world_pos).normalize_or(Vec3::UNIT_Z);
@@ -717,7 +741,7 @@ fn rasterize_triangle(
                 eye_world,
                 albedo,
                 material,
-                resolved.emissive_linear,
+                emissive_linear,
                 fresnel_glass,
                 lighting,
             );

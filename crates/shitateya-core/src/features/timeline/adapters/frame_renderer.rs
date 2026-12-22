@@ -683,18 +683,24 @@ fn load_layer_frame(layer: &ActiveFrameLayer) -> Option<RgbaImage> {
     }
 
     let ffmpeg = resolve_media_binary(MediaBinary::Ffmpeg).ok()?;
-    let target_sec = f64::from(layer.source_time_ms) / 1_000.0;
+    let target_sec = layer
+        .source_time_sec
+        .filter(|v| v.is_finite() && *v >= 0.0)
+        .unwrap_or_else(|| f64::from(layer.source_time_ms) / 1_000.0);
 
     // Select the exact source frame matching export's `-ss {source_in}` +
     // `fps={fps}:start_time=0:round=up:eof_action=pass` sample selection across CFR and VFR clips:
     // - At a trimmed clip's exact first frame (`local_time_ms == 0` with `source_in_ms > 0`),
     //   use input `-ss {target_sec}` so the initial frame matches export's `-ss {source_in}` cut.
-    // - Otherwise select the last decoded frame with `PTS <= target_sec` (+0.4ms epsilon to absorb
-    //   <=0.333ms integer-ms quantization for 24/30/60fps CFR without grabbing a VFR frame ahead).
+    // - Otherwise normalize to a microsecond timebase (`settb=1/1000000`) and select the last
+    //   decoded frame with `PTS <= target_sec`. Because `trim=end` is strictly exclusive
+    //   (`pts < end`) in the stream timebase, a `+5 µs` guard retains exact rational-grid CFR
+    //   frames (`PTS == target_sec`) while strictly excluding smartphone VFR frames that land
+    //   `+11..67 µs` past the target grid boundary.
     if target_sec > 0.0 {
         if layer.local_time_ms > 0 {
             let pre_sec = (target_sec - 0.15).max(0.0);
-            let rel_end_sec = (target_sec - pre_sec) + 0.0004;
+            let rel_end_sec = (target_sec - pre_sec) + 0.000_005;
             let active_frame = Command::new(&ffmpeg.path)
                 .args([
                     "-v",
@@ -704,7 +710,7 @@ fn load_layer_frame(layer: &ActiveFrameLayer) -> Option<RgbaImage> {
                     "-i",
                     &layer.source_path,
                     "-vf",
-                    &format!("trim=end={rel_end_sec:.6},reverse"),
+                    &format!("settb=1/1000000,trim=end={rel_end_sec:.6},reverse"),
                     "-frames:v",
                     "1",
                     "-f",

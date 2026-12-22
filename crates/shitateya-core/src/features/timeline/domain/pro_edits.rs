@@ -693,7 +693,8 @@ impl SpeedRampSpec {
     pub fn map_output_to_source_ms(&self, output_ms: u32) -> u32 {
         let span_ms = self.total_output_duration_ms().max(output_ms);
         let segments = self.resolved_segments_for_output(span_ms);
-        map_output_ms_with_segments(&segments, output_ms).min(u64::from(u32::MAX)) as u32
+        let src_sec = map_output_sec_with_segments(&segments, f64::from(output_ms) / 1_000.0);
+        (src_sec * 1_000.0).round().clamp(0.0, f64::from(u32::MAX)) as u32
     }
 }
 
@@ -743,27 +744,48 @@ pub fn map_clip_output_to_source_ms(
     speed_ramp: Option<&SpeedRampSpec>,
     local_output_ms: u32,
 ) -> u64 {
-    let span_ms = clip.duration_ms.max(local_output_ms);
-    let segments = speed_ramp_segments_for_output(span_ms, clip.effective_speed(), speed_ramp);
-    let offset_ms = map_output_ms_with_segments(&segments, local_output_ms);
-    u64::from(clip.source_in_ms).saturating_add(offset_ms)
+    let sec = map_clip_output_to_source_sec(clip, speed_ramp, f64::from(local_output_ms) / 1_000.0);
+    (sec * 1_000.0).round().max(0.0) as u64
 }
 
-fn map_output_ms_with_segments(segments: &[ResolvedSpeedRampSegment], local_output_ms: u32) -> u64 {
+/// High-precision version of [`map_clip_output_to_source_ms`] operating in seconds so
+/// rational frame-grid timestamps (e.g. `1/30 s`, `1/24 s`, `1/60 s`) retain exact
+/// sub-millisecond alignment with export's `fps={fps}:start_time=0:round=up` filter.
+pub fn map_clip_output_to_source_sec(
+    clip: &TimelineClip,
+    speed_ramp: Option<&SpeedRampSpec>,
+    local_output_sec: f64,
+) -> f64 {
+    let clamped_local_sec = if local_output_sec.is_finite() {
+        local_output_sec.max(0.0)
+    } else {
+        0.0
+    };
+    let span_ms = clip
+        .duration_ms
+        .max((clamped_local_sec * 1_000.0).ceil() as u32);
+    let segments = speed_ramp_segments_for_output(span_ms, clip.effective_speed(), speed_ramp);
+    let offset_sec = map_output_sec_with_segments(&segments, clamped_local_sec);
+    (f64::from(clip.source_in_ms) / 1_000.0) + offset_sec
+}
+
+fn map_output_sec_with_segments(
+    segments: &[ResolvedSpeedRampSegment],
+    local_output_sec: f64,
+) -> f64 {
     if segments.is_empty() {
-        return u64::from(local_output_ms);
+        return local_output_sec;
     }
     for seg in segments {
-        if local_output_ms <= seg.out_end_ms {
-            let local_in_seg_sec =
-                f64::from(local_output_ms.saturating_sub(seg.out_start_ms)) / 1_000.0;
-            let src_sec = seg.src_start_sec + local_in_seg_sec * seg.speed;
-            return (src_sec * 1_000.0).round().max(0.0) as u64;
+        let seg_end_sec = f64::from(seg.out_end_ms) / 1_000.0;
+        if local_output_sec <= seg_end_sec + 1e-9 {
+            let local_in_seg_sec = (local_output_sec - seg.out_start_sec()).max(0.0);
+            return seg.src_start_sec + local_in_seg_sec * seg.speed;
         }
     }
     let last = segments.last().expect("checked non-empty");
-    let extra_sec = f64::from(local_output_ms.saturating_sub(last.out_end_ms)) / 1_000.0;
-    ((last.src_end_sec + extra_sec) * 1_000.0).round().max(0.0) as u64
+    let extra_sec = (local_output_sec - f64::from(last.out_end_ms) / 1_000.0).max(0.0);
+    last.src_end_sec + extra_sec
 }
 
 pub(crate) fn validate_hex_color(field_name: &str, raw: &str) -> Result<(), TimelineError> {

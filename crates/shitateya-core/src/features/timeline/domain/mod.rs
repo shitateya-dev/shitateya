@@ -54,10 +54,11 @@ pub use model3d::{
     Model3dClipMotionPatch, Model3dClipSpec, Model3dTransformKeyframeSpec,
 };
 pub use pro_edits::{
-    map_clip_output_to_source_ms, required_source_duration_ms, speed_ramp_segments_for_output,
-    AdjustmentClip, AudioSplitEdit, ResolvedAudioWindow, ResolvedSpeedRampSegment, SpeedKeyframe,
-    SpeedRampSegment, SpeedRampSpec, StyledTransitionSpec, TransitionStyle, MAX_ADJUSTMENT_ZOOM,
-    MAX_SPEED_MULTIPLIER, MAX_TRANSITION_DURATION_MS, MIN_ADJUSTMENT_ZOOM, MIN_SPEED_MULTIPLIER,
+    map_clip_output_to_source_ms, map_clip_output_to_source_sec, required_source_duration_ms,
+    speed_ramp_segments_for_output, AdjustmentClip, AudioSplitEdit, ResolvedAudioWindow,
+    ResolvedSpeedRampSegment, SpeedKeyframe, SpeedRampSegment, SpeedRampSpec, StyledTransitionSpec,
+    TransitionStyle, MAX_ADJUSTMENT_ZOOM, MAX_SPEED_MULTIPLIER, MAX_TRANSITION_DURATION_MS,
+    MIN_ADJUSTMENT_ZOOM, MIN_SPEED_MULTIPLIER,
 };
 pub(crate) use render_plan::build_video_cfr_retime_filter;
 pub use render_plan::{
@@ -2233,7 +2234,6 @@ impl TimelineSequence {
             ((sx + sy) * 0.5).clamp(1e-3, 1.0)
         };
 
-        let frame_step_ms = (1_000 / self.fps.max(1)).max(1);
         let active_layers: Vec<ActiveFrameLayer> = resolve_visible_visual_clips_at(self, time_ms)
             .into_iter()
             .map(|entry| {
@@ -2244,7 +2244,6 @@ impl TimelineSequence {
                     out_width,
                     out_height,
                     time_ms,
-                    frame_step_ms,
                     entry.transition,
                 )
             })
@@ -2291,7 +2290,6 @@ impl TimelineSequence {
         out_width: u32,
         out_height: u32,
         time_ms: u32,
-        frame_step_ms: u32,
         transition: Option<ActiveLayerTransition>,
     ) -> ActiveFrameLayer {
         let holding_tail = time_ms >= clip.end_ms();
@@ -2300,11 +2298,15 @@ impl TimelineSequence {
         } else {
             time_ms.saturating_sub(clip.start_ms)
         };
-        let sample_local_ms = if holding_tail {
+        let sample_local_sec = if holding_tail {
             // 動画素材の末尾フレームを確実に抽出するため、EOF を避けて 1 フレーム手前を参照する。
-            clip.duration_ms.saturating_sub(frame_step_ms)
+            let end_sec = snap_timeline_ms_to_frame_sec(clip.duration_ms, self.fps);
+            let step_sec = 1.0 / f64::from(self.fps.max(1));
+            (end_sec - step_sec).max(0.0)
         } else {
-            transform_local_ms
+            let t_sec = snap_timeline_ms_to_frame_sec(time_ms, self.fps);
+            let start_sec = snap_timeline_ms_to_frame_sec(clip.start_ms, self.fps);
+            (t_sec - start_sec).max(0.0)
         };
         let evaluated_transform = clip.evaluate_transform_at(transform_local_ms);
         let active_effects: Vec<EffectSpec> =
@@ -2326,9 +2328,14 @@ impl TimelineSequence {
             self.styled_transition_for_clip(&clip.id),
             self.speed_ramp_for_clip(&clip.id),
         );
-        let source_time_ms =
-            map_clip_output_to_source_ms(clip, self.speed_ramp_for_clip(&clip.id), sample_local_ms)
-                .min(u64::from(u32::MAX)) as u32;
+        let source_time_sec = map_clip_output_to_source_sec(
+            clip,
+            self.speed_ramp_for_clip(&clip.id),
+            sample_local_sec,
+        );
+        let source_time_ms = (source_time_sec * 1_000.0)
+            .round()
+            .clamp(0.0, f64::from(u32::MAX)) as u32;
         let model3d = self
             .clip_model3d(&clip.id)
             .cloned()
@@ -2339,6 +2346,7 @@ impl TimelineSequence {
             source_path: clip.source_path.clone(),
             is_still_image: is_still_image_path(&clip.source_path),
             source_time_ms,
+            source_time_sec: Some(source_time_sec),
             local_time_ms: transform_local_ms,
             transform: evaluated_transform,
             adjustment: clip.adjustment.clone(),
@@ -2485,6 +2493,21 @@ fn even_px(val: u32) -> u32 {
     }
 }
 
+fn snap_timeline_ms_to_frame_sec(ms: u32, fps: u32) -> f64 {
+    let raw_sec = f64::from(ms) / 1_000.0;
+    if fps == 0 {
+        return raw_sec;
+    }
+    let fps_f = f64::from(fps);
+    let nearest_frame = (raw_sec * fps_f).round();
+    let grid_sec = nearest_frame / fps_f;
+    if (raw_sec - grid_sec).abs() <= 0.000_51 {
+        grid_sec
+    } else {
+        raw_sec
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ActiveFrameLayer {
     pub track_id: String,
@@ -2492,6 +2515,10 @@ pub struct ActiveFrameLayer {
     pub source_path: String,
     pub is_still_image: bool,
     pub source_time_ms: u32,
+    /// Exact rational-grid source timestamp in seconds (eliminates integer-ms rounding drift
+    /// against export's `fps={fps}:start_time=0:round=up` filter without wide margin fudge).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_time_sec: Option<f64>,
     #[serde(default)]
     pub local_time_ms: u32,
     pub transform: ClipTransform,
