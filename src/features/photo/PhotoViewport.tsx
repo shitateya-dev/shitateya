@@ -2,6 +2,7 @@ import {
   AlertTriangle,
   Check,
   ChevronsLeftRight,
+  ChevronsUpDown,
   Eye,
   EyeOff,
   FilePlus2,
@@ -11,12 +12,14 @@ import {
   Layers,
   Maximize2,
   Minus,
+  Pipette,
   Plus,
   RefreshCw,
   RotateCcw,
   RotateCw,
   Scissors,
   Trash2,
+  Undo2,
   Upload,
   X,
 } from "lucide-react";
@@ -25,13 +28,18 @@ import {
   type DragEvent,
   type MouseEvent,
   type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
   useCallback,
   useEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
-import { type PhotoToolId, PROJECT_ASPECT_PRESETS } from "../../app/studioTypes";
+import {
+  type PhotoToolId,
+  PROJECT_ASPECT_PRESETS,
+  ZERO_COLOR_ADJUSTMENT,
+} from "../../app/studioTypes";
 import type { StudioStateController } from "../../app/useStudioState";
 import type { LayerTransformDto, ProjectSnapshotDto_Serialize } from "../../generated/bindings";
 import { convertPhotoHistogramDto } from "../inspector/RgbHistogram";
@@ -55,6 +63,13 @@ import {
   usePhotoGuidesState,
 } from "./guidesAlignmentEngine";
 import { samplePixelHexAtNormalizedCoords } from "./magicWandRefineEngine";
+import {
+  applyToneEyedropperSample,
+  getPhotoCompareEyedropperState,
+  photoCompareEyedropperActions,
+  undoLastToneEyedropperSample,
+  usePhotoCompareEyedropperState,
+} from "./photoCompareEyedropperStore";
 import { type PhotoErrorDiagnostic, photoErrorCategoryLabel } from "./photoErrorDiagnostics";
 import {
   executeAddShapeLayer,
@@ -107,14 +122,21 @@ import {
   createSampledColor,
   rgbaToHex,
 } from "./selectionGeometry";
+import {
+  buildSplitBeforeClipPath,
+  computeSplitPositionFromPointer,
+  getToneEyedropperOption,
+  MAX_SPLIT_POSITION,
+  MIN_SPLIT_POSITION,
+  type SplitCompareMode,
+  sampleCanvasRegionAverageRgb,
+} from "./toneBalanceEyedropper";
 import { flattenVectorPenPath, polygonToSvgD, vectorPenPathToSvgD } from "./vectorPathMath";
 import {
-  clampSplitRatio,
   clampViewportZoom,
   classifyDroppedFiles,
   computeWheelZoom,
   computeZoomAnchoredPan,
-  DEFAULT_SPLIT_RATIO,
   type Point2D,
   stepViewportZoom,
   VIEWPORT_ZOOM_PRESETS,
@@ -421,8 +443,19 @@ export function PhotoViewport({
 }: PhotoViewportProps) {
   const proState = usePhotoProState();
   const safeZoneState = usePhotoSafeZoneState();
+  const compareEyedropperState = usePhotoCompareEyedropperState();
   const { activeTool, selectTool } = useEffectivePhotoTool(studio);
   useSyncPendingLayerAttachment(studio.project);
+
+  const effectiveSplitMode: SplitCompareMode =
+    compareEyedropperState.splitMode !== "off"
+      ? compareEyedropperState.splitMode
+      : studio.compareBefore
+        ? "vertical"
+        : "off";
+  const isSplitCompareActive = effectiveSplitMode !== "off";
+  const splitPosition = compareEyedropperState.splitPosition;
+  const activeToneEyedropper = compareEyedropperState.activeEyedropper;
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const beforeCanvasRef = useRef<HTMLCanvasElement>(null);
@@ -438,7 +471,6 @@ export function PhotoViewport({
   const [isPanning, setIsPanning] = useState(false);
   const [isSpacePanning, setIsSpacePanning] = useState(false);
   const [isDragOverFile, setIsDragOverFile] = useState(false);
-  const [splitRatio, setSplitRatio] = useState<number>(DEFAULT_SPLIT_RATIO);
   const [containerSize, setContainerSize] = useState({ width: 960, height: 600 });
   const [draftCrop, setDraftCrop] = useState<CropBox | null>(null);
   const [activeStroke, setActiveStroke] = useState<BrushStrokeRecord | null>(null);
@@ -882,6 +914,11 @@ export function PhotoViewport({
       const current = getPhotoProState();
 
       if (e.key === "Escape") {
+        if (getPhotoCompareEyedropperState().activeEyedropper) {
+          e.preventDefault();
+          photoCompareEyedropperActions.disarmEyedropper();
+          return;
+        }
         if (current.magicWandSeedPickActive) {
           e.preventDefault();
           photoProActions.setMagicWandSeedPickActive(false);
@@ -940,6 +977,17 @@ export function PhotoViewport({
       }
     };
   }, []);
+
+  // Auto-dismiss transient tone eyedropper toast after 4 seconds
+  useEffect(() => {
+    if (!compareEyedropperState.statusToast) return;
+    const timer = setTimeout(() => {
+      photoCompareEyedropperActions.clearStatusToast();
+    }, 4000);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [compareEyedropperState.statusToast]);
 
   // Enter to confirm / Escape to cancel while Crop tool is active
   useEffect(() => {
@@ -1048,7 +1096,7 @@ export function PhotoViewport({
       setHistogram(hist);
     }
 
-    if (studio.compareBefore && beforeCanvasRef.current) {
+    if (isSplitCompareActive && beforeCanvasRef.current) {
       const beforeCanvas = beforeCanvasRef.current;
       if (beforeCanvas.width !== renderW || beforeCanvas.height !== renderH) {
         beforeCanvas.width = renderW;
@@ -1078,7 +1126,7 @@ export function PhotoViewport({
     project,
     hasLayers,
     studio.clientMode,
-    studio.compareBefore,
+    isSplitCompareActive,
     studio.loadedImages,
     tauriPreviewImage,
     setHistogram,
@@ -2161,45 +2209,100 @@ export function PhotoViewport({
     window.addEventListener("mouseup", onUp);
   };
 
-  const beginSplitDrag = (e: MouseEvent) => {
+  const sampleToneEyedropperAt = (clientX: number, clientY: number): boolean => {
+    if (!activeToneEyedropper || !project) return false;
+    const canvas = canvasRef.current;
+    if (!canvas) return false;
+    const rect = canvas.getBoundingClientRect();
+    if (
+      rect.width <= 0 ||
+      rect.height <= 0 ||
+      clientX < rect.left ||
+      clientX > rect.right ||
+      clientY < rect.top ||
+      clientY > rect.bottom
+    ) {
+      return false;
+    }
+    const nx = (clientX - rect.left) / Math.max(1, rect.width);
+    const ny = (clientY - rect.top) / Math.max(1, rect.height);
+    const px = Math.min(canvas.width - 1, Math.max(0, Math.floor(nx * canvas.width)));
+    const py = Math.min(canvas.height - 1, Math.max(0, Math.floor(ny * canvas.height)));
+    const rgb = sampleCanvasRegionAverageRgb(canvas, px, py, 1);
+    if (!rgb) return false;
+
+    applyToneEyedropperSample({
+      mode: activeToneEyedropper,
+      rgb,
+      projectId: project.id,
+      currentLevels: activeLevels,
+      currentAdjustment: project.masterAdjustment ?? ZERO_COLOR_ADJUSTMENT,
+      setLevels: (next, targetProjectId) => photoProActions.setLevels(next, targetProjectId),
+      applyMasterAdjustment: (next) => studio.applyMasterAdjustment(next),
+    });
+    return true;
+  };
+
+  const beginSplitDrag = (e: ReactPointerEvent<HTMLDivElement>) => {
     e.stopPropagation();
     e.preventDefault();
+    if (effectiveSplitMode === "off") return;
     const stageEl = stageRef.current;
     if (!stageEl) return;
 
-    const updateFromClientX = (clientX: number) => {
+    const dragMode = effectiveSplitMode;
+    const targetEl = e.currentTarget;
+    try {
+      targetEl.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore synthetic pointer events without an active pointer ID
+    }
+
+    const updateFromClient = (clientX: number, clientY: number) => {
       const rect = stageEl.getBoundingClientRect();
-      const nextRatio = (clientX - rect.left) / Math.max(1, rect.width);
-      setSplitRatio(clampSplitRatio(nextRatio));
+      const nextPos = computeSplitPositionFromPointer(dragMode, clientX, clientY, rect);
+      photoCompareEyedropperActions.setSplitPosition(nextPos);
     };
 
-    updateFromClientX(e.clientX);
+    updateFromClient(e.clientX, e.clientY);
 
-    const onMove = (ev: globalThis.MouseEvent) => {
-      updateFromClientX(ev.clientX);
+    const onMove = (ev: PointerEvent) => {
+      updateFromClient(ev.clientX, ev.clientY);
     };
     const onUp = () => {
-      window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("mouseup", onUp);
+      try {
+        if (targetEl.hasPointerCapture(e.pointerId)) {
+          targetEl.releasePointerCapture(e.pointerId);
+        }
+      } catch {
+        // Ignore capture release errors
+      }
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
     };
-    window.addEventListener("mousemove", onMove);
-    window.addEventListener("mouseup", onUp);
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
   };
 
   const handleSplitKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (effectiveSplitMode === "off") return;
     const step = e.shiftKey ? 0.01 : 0.05;
-    if (e.key === "ArrowLeft") {
+    const decKey = effectiveSplitMode === "horizontal" ? "ArrowUp" : "ArrowLeft";
+    const incKey = effectiveSplitMode === "horizontal" ? "ArrowDown" : "ArrowRight";
+    if (e.key === decKey) {
       e.preventDefault();
-      setSplitRatio((r) => clampSplitRatio(r - step));
-    } else if (e.key === "ArrowRight") {
+      photoCompareEyedropperActions.setSplitPosition(splitPosition - step);
+    } else if (e.key === incKey) {
       e.preventDefault();
-      setSplitRatio((r) => clampSplitRatio(r + step));
+      photoCompareEyedropperActions.setSplitPosition(splitPosition + step);
     } else if (e.key === "Home") {
       e.preventDefault();
-      setSplitRatio(clampSplitRatio(0));
+      photoCompareEyedropperActions.setSplitPosition(MIN_SPLIT_POSITION);
     } else if (e.key === "End") {
       e.preventDefault();
-      setSplitRatio(clampSplitRatio(1));
+      photoCompareEyedropperActions.setSplitPosition(MAX_SPLIT_POSITION);
     }
   };
 
@@ -2229,6 +2332,12 @@ export function PhotoViewport({
     }
 
     if (!hasLayers) return;
+
+    if (activeToneEyedropper) {
+      e.preventDefault();
+      sampleToneEyedropperAt(e.clientX, e.clientY);
+      return;
+    }
 
     if (proState.magicWandSeedPickActive || activeTool === "magic_wand") {
       e.preventDefault();
@@ -2330,7 +2439,7 @@ export function PhotoViewport({
       selectedLayer &&
       selectedLayer.visible &&
       !selectedLayer.locked &&
-      !studio.compareBefore
+      !isSplitCompareActive
     ) {
       const stageEl = stageRef.current;
       if (stageEl && target && stageEl.contains(target)) {
@@ -2545,7 +2654,7 @@ export function PhotoViewport({
     ? "cursor-grabbing"
     : activeTool === "hand" || isSpacePanning
       ? "cursor-grab"
-      : isMagicWandPicking
+      : activeToneEyedropper || isMagicWandPicking
         ? "cursor-crosshair"
         : activeTool === "zoom"
           ? "cursor-zoom-in"
@@ -2689,7 +2798,7 @@ export function PhotoViewport({
     hasVisibleSelectedLayer: Boolean(selectedLayer?.visible),
     activeTool,
     isSpacePanning,
-    compareBefore: studio.compareBefore,
+    compareBefore: isSplitCompareActive || Boolean(activeToneEyedropper),
     magicWandSeedPickActive: proState.magicWandSeedPickActive,
   });
   const effectiveSelectedTransform = selectedLayer
@@ -3312,7 +3421,7 @@ export function PhotoViewport({
           )}
 
           {/* Vector Pen & Freehand/Polygonal Lasso Interactive SVG Overlay */}
-          {!studio.compareBefore && (activePenPath || activeDraftLasso || activeCommittedLasso) && (
+          {!isSplitCompareActive && (activePenPath || activeDraftLasso || activeCommittedLasso) && (
             <svg
               data-testid="vector-path-overlay"
               viewBox={`0 0 ${project.canvas.width} ${project.canvas.height}`}
@@ -3457,7 +3566,7 @@ export function PhotoViewport({
           )}
 
           {/* Interactive Vector Pen Anchor & Bezier Control Handle Buttons */}
-          {!studio.compareBefore && activePenPath && activePenPath.anchors.length > 0 && (
+          {!isSplitCompareActive && activePenPath && activePenPath.anchors.length > 0 && (
             <div
               data-testid="vector-pen-handles-layer"
               className="pointer-events-none absolute inset-0 z-20"
@@ -3536,7 +3645,7 @@ export function PhotoViewport({
           )}
 
           {/* Floating Mini-Bar on Committed Vector Pen / Lasso Path */}
-          {!studio.compareBefore && committedPathBarInfo && (
+          {!isSplitCompareActive && committedPathBarInfo && (
             <div
               role="toolbar"
               aria-label="確定パス操作バー"
@@ -3610,7 +3719,7 @@ export function PhotoViewport({
           )}
 
           {/* Vector Pen / Lasso Bottom-Left Tool Guidance HUD */}
-          {isVectorOrLassoTool && !studio.compareBefore && (
+          {isVectorOrLassoTool && !isSplitCompareActive && (
             <div
               data-testid="vector-path-tool-hint"
               className="pointer-events-none absolute bottom-2 left-2 z-30 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)]/90 px-2 py-0.5 text-[10px] font-medium text-[var(--text-secondary)] shadow"
@@ -3942,50 +4051,139 @@ export function PhotoViewport({
             </>
           )}
 
-          {/* Before / After Interactive Split View */}
-          {studio.compareBefore && (
-            <div className="absolute inset-0 z-10 overflow-hidden">
+          {/* Before / After Interactive Split Curtain Wipe */}
+          {isSplitCompareActive && (
+            <div
+              data-testid="photo-split-curtain-overlay"
+              data-split-mode={effectiveSplitMode}
+              data-split-position={splitPosition.toFixed(2)}
+              className="pointer-events-none absolute inset-0 z-10 overflow-hidden"
+            >
               <canvas
                 ref={beforeCanvasRef}
+                data-testid="photo-before-canvas"
                 aria-label="補正前プレビューキャンバス"
                 className="pointer-events-none absolute inset-0 block h-full w-full"
                 style={{
-                  clipPath: `inset(0 ${(1 - splitRatio) * 100}% 0 0)`,
+                  clipPath: buildSplitBeforeClipPath(effectiveSplitMode, splitPosition),
                 }}
               />
 
-              {/* Badges */}
-              <div className="pointer-events-none absolute left-2 top-2 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)]/85 px-2 py-0.5 text-[10px] font-medium text-[var(--text-primary)]">
-                補正前 (Original)
+              {/* Subtle Pill Badges */}
+              <div
+                data-testid="photo-split-badge-before"
+                className="pointer-events-none absolute left-2 top-2 rounded-full border border-white/25 bg-[var(--bg-canvas)]/85 px-2.5 py-0.5 text-[10px] font-semibold tracking-[0.02em] text-[var(--text-primary)] shadow-sm backdrop-blur-[2px]"
+              >
+                原本
               </div>
-              <div className="pointer-events-none absolute right-2 top-2 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)]/85 px-2 py-0.5 text-[10px] font-medium text-[var(--text-primary)]">
-                補正後 (Graded)
+              <div
+                data-testid="photo-split-badge-after"
+                className={`pointer-events-none absolute rounded-full border border-[var(--accent-focus)]/50 bg-[var(--bg-canvas)]/85 px-2.5 py-0.5 text-[10px] font-semibold tracking-[0.02em] text-[var(--text-primary)] shadow-sm backdrop-blur-[2px] ${
+                  effectiveSplitMode === "horizontal" ? "bottom-2 left-2" : "right-2 top-2"
+                }`}
+              >
+                調整後
               </div>
 
-              {/* Vertical Split Divider & Draggable Handle */}
+              {/* Draggable Split Curtain Divider & Handle */}
               <div
                 role="slider"
                 tabIndex={0}
+                data-testid="photo-split-divider"
+                data-split-mode={effectiveSplitMode}
                 data-viewport-control="true"
                 aria-label="前後比較スプリット位置"
-                aria-valuemin={0}
-                aria-valuemax={100}
-                aria-valuenow={Math.round(splitRatio * 100)}
-                onMouseDown={beginSplitDrag}
+                aria-orientation={effectiveSplitMode === "horizontal" ? "vertical" : "horizontal"}
+                aria-valuemin={Math.round(MIN_SPLIT_POSITION * 100)}
+                aria-valuemax={Math.round(MAX_SPLIT_POSITION * 100)}
+                aria-valuenow={Math.round(splitPosition * 100)}
+                onPointerDown={beginSplitDrag}
                 onDoubleClick={(e) => {
                   e.stopPropagation();
-                  setSplitRatio(DEFAULT_SPLIT_RATIO);
+                  photoCompareEyedropperActions.resetSplitPosition();
                 }}
                 onKeyDown={handleSplitKeyDown}
-                title="左右にドラッグして補正前・補正後を比較（ダブルクリックで中央へ戻す）"
-                className="absolute bottom-0 top-0 z-20 -ml-2 flex w-4 cursor-ew-resize items-center justify-center outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-focus)]"
-                style={{ left: `${splitRatio * 100}%` }}
+                title={
+                  effectiveSplitMode === "horizontal"
+                    ? "上下にドラッグして原本・調整後を比較（ダブルクリックで中央へ戻す）"
+                    : "左右にドラッグして原本・調整後を比較（ダブルクリックで中央へ戻す）"
+                }
+                className={
+                  effectiveSplitMode === "horizontal"
+                    ? "pointer-events-auto absolute left-0 right-0 z-20 -mt-2.5 flex h-5 cursor-ns-resize items-center justify-center outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-focus)]"
+                    : "pointer-events-auto absolute bottom-0 top-0 z-20 -ml-2.5 flex w-5 cursor-ew-resize items-center justify-center outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-focus)]"
+                }
+                style={
+                  effectiveSplitMode === "horizontal"
+                    ? { top: `${splitPosition * 100}%` }
+                    : { left: `${splitPosition * 100}%` }
+                }
               >
-                <span className="h-full w-[2px] bg-white/90 shadow-[0_0_2px_rgba(0,0,0,0.85)]" />
-                <span className="absolute flex h-7 w-7 items-center justify-center rounded-full border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] shadow">
-                  <ChevronsLeftRight className="h-3.5 w-3.5" strokeWidth={1.8} />
+                <span
+                  className={
+                    effectiveSplitMode === "horizontal"
+                      ? "h-[2px] w-full bg-white/95 shadow-[0_0_3px_rgba(0,0,0,0.9)]"
+                      : "h-full w-[2px] bg-white/95 shadow-[0_0_3px_rgba(0,0,0,0.9)]"
+                  }
+                />
+                <span className="absolute flex h-7 w-7 items-center justify-center rounded-full border border-white/50 bg-[var(--bg-panel)]/95 text-[var(--text-primary)] shadow-md">
+                  {effectiveSplitMode === "horizontal" ? (
+                    <ChevronsUpDown className="h-3.5 w-3.5" strokeWidth={1.8} />
+                  ) : (
+                    <ChevronsLeftRight className="h-3.5 w-3.5" strokeWidth={1.8} />
+                  )}
                 </span>
               </div>
+            </div>
+          )}
+
+          {/* Armed Tone Eyedropper HUD Banner */}
+          {activeToneEyedropper && (
+            <div
+              data-testid="tone-eyedropper-armed-hud"
+              data-viewport-control="true"
+              className="absolute left-1/2 top-2 z-30 flex -translate-x-1/2 items-center gap-1.5 whitespace-nowrap rounded-[3px] border border-cyan-400/70 bg-[var(--bg-canvas)]/92 px-2.5 py-1 text-[10px] font-medium text-cyan-100 shadow-md"
+            >
+              <Pipette className="h-3 w-3 shrink-0 text-cyan-300" />
+              <span>{getToneEyedropperOption(activeToneEyedropper).hint}</span>
+              <button
+                type="button"
+                data-testid="tone-eyedropper-hud-cancel"
+                onClick={() => photoCompareEyedropperActions.disarmEyedropper()}
+                className="ml-1 rounded-[2px] border border-white/20 px-1 py-0.5 text-[9px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              >
+                Esc
+              </button>
+            </div>
+          )}
+
+          {/* Transient Tone Eyedropper Status Toast */}
+          {!activeToneEyedropper && compareEyedropperState.statusToast && (
+            <div
+              role="status"
+              data-testid="tone-eyedropper-toast"
+              data-viewport-control="true"
+              className="absolute bottom-3 left-1/2 z-30 flex -translate-x-1/2 items-center gap-2 whitespace-nowrap rounded-[3px] border border-cyan-400/50 bg-[var(--bg-panel)]/95 px-2.5 py-1 text-[10px] font-medium text-[var(--text-primary)] shadow-lg"
+            >
+              <Pipette className="h-3 w-3 shrink-0 text-cyan-300" />
+              <span>{compareEyedropperState.statusToast}</span>
+              {compareEyedropperState.lastSample && (
+                <button
+                  type="button"
+                  data-testid="tone-eyedropper-toast-undo"
+                  onClick={() =>
+                    undoLastToneEyedropperSample({
+                      setLevels: (next, targetProjectId) =>
+                        photoProActions.setLevels(next, targetProjectId),
+                      applyMasterAdjustment: (next) => studio.applyMasterAdjustment(next),
+                    })
+                  }
+                  className="flex items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[9px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                >
+                  <Undo2 className="h-2.5 w-2.5" />
+                  <span>元に戻す</span>
+                </button>
+              )}
             </div>
           )}
 

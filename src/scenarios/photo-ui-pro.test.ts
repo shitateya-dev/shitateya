@@ -426,8 +426,8 @@ describe("Photo ワークスペース プロ向けインタラクティブ GUI �
         studio: buildMockStudioController(projectWithLayer, { compareBefore: true }),
       }),
     );
-    expect(splitHtml).toContain("補正前 (Original)");
-    expect(splitHtml).toContain("補正後 (Graded)");
+    expect(splitHtml).toContain("原本");
+    expect(splitHtml).toContain("調整後");
     expect(splitHtml).toContain('aria-label="前後比較スプリット位置"');
     expect(splitHtml).toContain("800%");
     expect(splitHtml).toContain("10%");

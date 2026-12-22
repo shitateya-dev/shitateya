@@ -7,6 +7,11 @@ import {
   useState,
 } from "react";
 import type { HistogramBuckets } from "../../app/studioTypes";
+import {
+  photoCompareEyedropperActions,
+  usePhotoCompareEyedropperState,
+} from "../photo/photoCompareEyedropperStore";
+import { TONE_EYEDROPPER_OPTIONS } from "../photo/toneBalanceEyedropper";
 import { InspectorSlider } from "./InspectorSlider";
 
 // ---------------------------------------------------------------------------
@@ -662,6 +667,7 @@ export function PhotoLevelsHslPanel({
   const [activeLevelsChannel, setActiveLevelsChannel] =
     useState<LevelsChannelId>(initialLevelsChannel);
   const [activeHslBand, setActiveHslBand] = useState<HslColorBandId>(initialHslBand);
+  const compareEyedropperState = usePhotoCompareEyedropperState();
 
   const levels = controlledLevels ?? localLevels;
   const hsl = controlledHsl ?? localHsl;
@@ -933,6 +939,41 @@ export function PhotoLevelsHslPanel({
             </button>
           </div>
         </div>
+
+        {/* Black / Neutral-Gray / White Point Tone Eyedroppers */}
+        <fieldset
+          data-testid="levels-tone-eyedropper-bar"
+          aria-label="レベル黒点・中間灰・白点スポイト"
+          className="m-0 flex flex-wrap items-center gap-1 border-0 p-0"
+        >
+          {TONE_EYEDROPPER_OPTIONS.map((opt) => {
+            const isArmed = compareEyedropperState.activeEyedropper === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                disabled={disabled}
+                data-testid={`levels-eyedropper-${opt.id}`}
+                data-armed={isArmed ? "true" : "false"}
+                aria-pressed={isArmed}
+                title={opt.title}
+                onClick={() => photoCompareEyedropperActions.armEyedropper(opt.id)}
+                className={`flex h-[20px] flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1 text-[9.5px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-35 ${
+                  isArmed
+                    ? "border-cyan-400 bg-cyan-500/20 text-cyan-100 ring-1 ring-inset ring-cyan-400/70"
+                    : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                <span
+                  aria-hidden="true"
+                  className="inline-block h-2 w-2 shrink-0 rounded-[1px] border border-white/45"
+                  style={{ backgroundColor: opt.swatchHex }}
+                />
+                <span>{opt.label}</span>
+              </button>
+            );
+          })}
+        </fieldset>
 
         {/* Channel Selector Tabs [RGB / R / G / B] */}
         <div className="flex items-center justify-between gap-1">

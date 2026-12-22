@@ -1,5 +1,6 @@
 import {
   Check,
+  Columns2,
   Contrast,
   Copy,
   Crosshair,
@@ -7,6 +8,7 @@ import {
   Paintbrush,
   Plus,
   RotateCcw,
+  Rows2,
   Ruler,
   Scissors,
   Trash2,
@@ -18,6 +20,10 @@ import type { StudioStateController } from "../../app/useStudioState";
 import type { ShapeKindDto, TextAlignDto } from "../../generated/bindings";
 import { AlignDistributePopover } from "./AlignDistributePopover";
 import { getActiveDraftCrop, setActiveDraftCrop } from "./cropGeometry";
+import {
+  photoCompareEyedropperActions,
+  usePhotoCompareEyedropperState,
+} from "./photoCompareEyedropperStore";
 import {
   executeAddShapeLayer,
   executeAddTextLayer,
@@ -40,6 +46,11 @@ import {
   isDefaultLayerTransform,
   useSelectionInverted,
 } from "./photoTransformHandles";
+import {
+  cycleSplitCompareMode,
+  getSplitCompareModeMeta,
+  type SplitCompareMode,
+} from "./toneBalanceEyedropper";
 
 export interface PhotoOptionBarProps {
   studio: StudioStateController;
@@ -147,8 +158,24 @@ export function formatPhotoStatusBarToolLabel(tool: ExtendedPhotoToolId): string
 
 export function PhotoOptionBar({ studio, initialGuidesPopoverOpen = false }: PhotoOptionBarProps) {
   const proState = usePhotoProState();
+  const compareEyedropperState = usePhotoCompareEyedropperState();
   const { activeTool, selectTool } = useEffectivePhotoTool(studio);
   const [copiedHex, setCopiedHex] = useState(false);
+
+  const effectiveSplitMode: SplitCompareMode =
+    compareEyedropperState.splitMode !== "off"
+      ? compareEyedropperState.splitMode
+      : studio.compareBefore
+        ? "vertical"
+        : "off";
+  const splitModeMeta = getSplitCompareModeMeta(effectiveSplitMode);
+  const isSplitCompareActive = effectiveSplitMode !== "off";
+
+  const handleCycleSplitCompareMode = () => {
+    const nextMode = cycleSplitCompareMode(effectiveSplitMode);
+    photoCompareEyedropperActions.setSplitMode(nextMode);
+    studio.setCompareBefore(nextMode !== "off");
+  };
 
   const project = useEffectivePhotoProject(studio.project, proState);
   const isSelectionInverted = useSelectionInverted(Boolean(proState.selection));
@@ -1270,29 +1297,38 @@ export function PhotoOptionBar({ studio, initialGuidesPopoverOpen = false }: Pho
           onClick={() => studio.setShowRulers(!studio.showRulers)}
           aria-pressed={studio.showRulers}
           title="ルーラー表示切替"
-          className={`flex h-[22px] items-center gap-1 rounded-[2px] px-1.5 text-[11px] ${
+          className={`flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] px-1.5 text-[11px] ${
             studio.showRulers
               ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
               : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
           }`}
         >
-          <Ruler className="h-3 w-3" strokeWidth={1.6} />
+          <Ruler className="h-3 w-3 shrink-0" strokeWidth={1.6} />
           <span className="hidden sm:inline">ルーラー</span>
         </button>
 
         <button
           type="button"
-          onClick={() => studio.setCompareBefore(!studio.compareBefore)}
-          aria-pressed={studio.compareBefore}
-          title="前後比較スプリットビュー切替 (\\ キー長押しで一時比較)"
-          className={`flex h-[22px] items-center gap-1 rounded-[2px] px-1.5 text-[11px] ${
-            studio.compareBefore
+          data-testid="photo-split-compare-toggle"
+          data-split-mode={effectiveSplitMode}
+          onClick={handleCycleSplitCompareMode}
+          aria-pressed={isSplitCompareActive}
+          aria-label={`前後比較・比較カーテン切替 (${splitModeMeta.label})`}
+          title="前後比較・比較カーテン切替（オフ → 左右分割 → 上下分割 / \ キー長押しで一時比較）"
+          className={`flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] px-1.5 text-[11px] ${
+            isSplitCompareActive
               ? "bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
               : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
           }`}
         >
-          <Eye className="h-3 w-3" strokeWidth={1.6} />
-          <span>{studio.compareBefore ? "スプリット比較中" : "前後比較"}</span>
+          {effectiveSplitMode === "horizontal" ? (
+            <Rows2 className="h-3 w-3 shrink-0" strokeWidth={1.6} />
+          ) : effectiveSplitMode === "vertical" ? (
+            <Columns2 className="h-3 w-3 shrink-0" strokeWidth={1.6} />
+          ) : (
+            <Eye className="h-3 w-3 shrink-0" strokeWidth={1.6} />
+          )}
+          <span>{splitModeMeta.buttonLabel}</span>
         </button>
       </div>
     </div>
