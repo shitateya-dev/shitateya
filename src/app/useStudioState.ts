@@ -1503,6 +1503,10 @@ export interface StudioStateController {
       eq?: import("../generated/bindings").AudioEqSpecDto_Deserialize | null;
       compressor?: import("../generated/bindings").AudioCompressorSpecDto | null;
       noiseReduction?: import("../generated/bindings").AudioNoiseReductionSpecDto | null;
+      reverb?: import("../generated/bindings").AudioReverbSpecDto | null;
+      echo?: import("../generated/bindings").AudioEchoSpecDto | null;
+      panKeyframes?: import("../generated/bindings").AudioPanKeyframeDto_Deserialize[] | null;
+      pitchSemitones?: number | null;
       crossfadeInMs?: number | null;
       crossfadeOutMs?: number | null;
     },
@@ -3972,6 +3976,10 @@ export function useStudioState(
         eq?: import("../generated/bindings").AudioEqSpecDto_Deserialize | null;
         compressor?: import("../generated/bindings").AudioCompressorSpecDto | null;
         noiseReduction?: import("../generated/bindings").AudioNoiseReductionSpecDto | null;
+        reverb?: import("../generated/bindings").AudioReverbSpecDto | null;
+        echo?: import("../generated/bindings").AudioEchoSpecDto | null;
+        panKeyframes?: import("../generated/bindings").AudioPanKeyframeDto_Deserialize[] | null;
+        pitchSemitones?: number | null;
         crossfadeInMs?: number | null;
         crossfadeOutMs?: number | null;
       },

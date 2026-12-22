@@ -33,6 +33,8 @@ import {
   type FairlightAudioChain,
   MAX_OUTPUT_GAIN_DB,
   MIN_OUTPUT_GAIN_DB,
+  normalizeAudioPanEasing,
+  normalizeBackendReverbPreset,
 } from "./audioDspTypes";
 import {
   createDefaultFairlightCrossfade,
@@ -246,12 +248,31 @@ function sanitizeRestoredChain(raw: unknown): FairlightAudioChain | null {
     },
     denoise: { ...base.denoise, ...(candidate.denoise ?? {}) },
     spatial: {
-      reverb: { ...base.spatial.reverb, ...(candidate.spatial?.reverb ?? {}) },
+      reverb: {
+        ...base.spatial.reverb,
+        ...(candidate.spatial?.reverb ?? {}),
+        ...(candidate.spatial?.reverb?.backendPreset
+          ? { backendPreset: normalizeBackendReverbPreset(candidate.spatial.reverb.backendPreset) }
+          : {}),
+      },
       delay: { ...base.spatial.delay, ...(candidate.spatial?.delay ?? {}) },
     },
     pitchTime: { ...base.pitchTime, ...(candidate.pitchTime ?? {}) },
     volumeAutomation: candidate.volumeAutomation ?? base.volumeAutomation,
-    panAutomation: candidate.panAutomation ?? base.panAutomation,
+    panAutomation: candidate.panAutomation
+      ? {
+          enabled: Boolean(candidate.panAutomation.enabled),
+          points: Array.isArray(candidate.panAutomation.points)
+            ? candidate.panAutomation.points
+                .filter((pt) => pt && Number.isFinite(pt.timeMs) && Number.isFinite(pt.value))
+                .map((pt) => ({
+                  timeMs: Math.max(0, Math.round(pt.timeMs)),
+                  value: clampFinite(pt.value, -1, 1, 0),
+                  easing: normalizeAudioPanEasing(pt.easing),
+                }))
+            : base.panAutomation.points,
+        }
+      : base.panAutomation,
     outputGainDb: clampFinite(
       typeof candidate.outputGainDb === "number" ? candidate.outputGainDb : 0,
       MIN_OUTPUT_GAIN_DB,

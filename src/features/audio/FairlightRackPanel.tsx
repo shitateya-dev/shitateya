@@ -29,6 +29,7 @@ import {
 import { PrecisionSlider } from "../../app/PrecisionSlider";
 import type { AudioSpectrumAnalysisDto_Serialize } from "../../generated/bindings";
 import { AudioAutomationEnvelopePanel } from "./AudioAutomationEnvelopePanel";
+import { AudioSpatialPitchPanel } from "./AudioSpatialPitchPanel";
 import { AudioSpectrumPhasePanel } from "./AudioSpectrumPhasePanel";
 import {
   type Audio3dIpcBridge,
@@ -66,6 +67,7 @@ import {
   REVERB_ROOM_PRESETS,
   type ReverbRoomPresetId,
   resetFairlightChain,
+  roomPresetToBackendReverbPreset,
   updateEqBandInChain,
 } from "./audioDspTypes";
 import {
@@ -1280,6 +1282,7 @@ export function FairlightRackPanel({
         reverb: {
           ...chain.spatial.reverb,
           enabled: true,
+          backendPreset: roomPresetToBackendReverbPreset(preset.id),
           roomPreset: preset.id,
           roomSize: preset.roomSize,
           decaySec: preset.decaySec,
@@ -1949,6 +1952,18 @@ export function FairlightRackPanel({
                 previewSourceId={previewSourceId}
                 isPreviewPlaying={isPreviewPlaying}
                 inputLevelDb={inputLevelDb}
+              />
+            )}
+
+            {/* ================================================================ */}
+            {/* RACK 0.6: Collapsible Spatial Reverb, Echo, Pitch & Pan Panel    */}
+            {/* ================================================================ */}
+            {(activeSection === "all" || showFx || showPitchAuto) && (
+              <AudioSpatialPitchPanel
+                chain={chain}
+                durationMs={effectiveDurationMs}
+                disabled={chainBypassed}
+                onChangeChain={commitChain}
               />
             )}
 

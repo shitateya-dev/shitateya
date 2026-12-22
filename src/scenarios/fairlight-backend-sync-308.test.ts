@@ -195,6 +195,23 @@ describe("Fairlight 音声スタジオ ↔ バックエンド Clip Audio DSP 双
         strength: 0.6,
         floorDb: -46,
       },
+      reverb: {
+        enabled: false,
+        preset: "room",
+        wetMix: 0.28,
+        decaySec: 1.2,
+        damping: 0.4,
+        preDelayMs: 20,
+      },
+      echo: {
+        enabled: false,
+        delayMs: 240,
+        feedback: 0.35,
+        wetMix: 0.25,
+        pingPong: false,
+      },
+      panKeyframes: [],
+      pitchSemitones: 0,
       crossfadeInMs: 650,
       crossfadeOutMs: 850,
     });
