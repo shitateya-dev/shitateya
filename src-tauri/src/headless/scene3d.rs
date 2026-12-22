@@ -7,11 +7,13 @@ use shitateya_core::features::agent_bridge::domain::{
     format_missing_id_hint, format_out_of_range_hint, AgentBridgeError,
 };
 use shitateya_core::features::project::application::flows::LayerPatch;
-use shitateya_core::features::project::domain::{BlendMode, Model3dLayerSpec, ProjectError};
+use shitateya_core::features::project::domain::{
+    BlendMode, Model3dLayerEnvironmentPreset, Model3dLayerSpec, ProjectError,
+};
 use shitateya_core::features::timeline::domain::{
     ClipColorAdjustment, ClipPlacementMode, ClipTransform, EasingKind, Model3dCameraKeyframeSpec,
-    Model3dClipMotionPatch, Model3dClipSpec, Model3dTransformKeyframeSpec, TimelineClip,
-    TimelineError,
+    Model3dClipMotionPatch, Model3dClipSpec, Model3dEnvironmentPreset,
+    Model3dTransformKeyframeSpec, TimelineClip, TimelineError,
 };
 
 use super::args::{
@@ -90,9 +92,15 @@ impl ShitateyaMcpExecutor<'_> {
                 lighting,
                 &[
                     "ambient_intensity",
+                    "environment_intensity",
+                    "environment_preset",
+                    "ground_shadow_enabled",
+                    "ground_shadow_opacity",
+                    "ground_shadow_softness",
                     "key_light_color_hex",
                     "key_light_direction",
                     "key_light_intensity",
+                    "rim_light_intensity",
                 ],
             )?;
             if let Some(ambient) = opt_f64(lighting, "ambient_intensity")? {
@@ -108,6 +116,46 @@ impl ShitateyaMcpExecutor<'_> {
             }
             if let Some(color) = opt_str(lighting, "key_light_color_hex")? {
                 spec.key_light_color_hex = color.to_string();
+            }
+            if let Some(env_key) = opt_str(lighting, "environment_preset")? {
+                spec.environment_preset = parse_layer_environment_preset(env_key)?;
+            }
+            if let Some(env_intensity) = opt_f64(lighting, "environment_intensity")? {
+                validate_f64_range(
+                    "lighting.environment_intensity",
+                    env_intensity,
+                    0.0,
+                    2.0,
+                    None,
+                )?;
+                spec.environment_intensity = env_intensity;
+            }
+            if let Some(rim_intensity) = opt_f64(lighting, "rim_light_intensity")? {
+                validate_f64_range(
+                    "lighting.rim_light_intensity",
+                    rim_intensity,
+                    0.0,
+                    2.0,
+                    None,
+                )?;
+                spec.rim_light_intensity = rim_intensity;
+            }
+            if let Some(gs_enabled) = opt_bool(lighting, "ground_shadow_enabled")? {
+                spec.ground_shadow_enabled = gs_enabled;
+            }
+            if let Some(gs_opacity) = opt_f64(lighting, "ground_shadow_opacity")? {
+                validate_f64_range("lighting.ground_shadow_opacity", gs_opacity, 0.0, 1.0, None)?;
+                spec.ground_shadow_opacity = gs_opacity;
+            }
+            if let Some(gs_softness) = opt_f64(lighting, "ground_shadow_softness")? {
+                validate_f64_range(
+                    "lighting.ground_shadow_softness",
+                    gs_softness,
+                    0.0,
+                    1.0,
+                    None,
+                )?;
+                spec.ground_shadow_softness = gs_softness;
             }
         }
         if let Some(material) = opt_object(args, "material")? {
@@ -382,9 +430,15 @@ fn parse_model3d_motion_patch(
             lighting,
             &[
                 "ambient_intensity",
+                "environment_intensity",
+                "environment_preset",
+                "ground_shadow_enabled",
+                "ground_shadow_opacity",
+                "ground_shadow_softness",
                 "key_light_color_hex",
                 "key_light_direction",
                 "key_light_intensity",
+                "rim_light_intensity",
             ],
         )?;
         if let Some(ambient) = opt_f64(lighting, "ambient_intensity")? {
@@ -397,6 +451,44 @@ fn parse_model3d_motion_patch(
             patch.key_light_intensity = Some(intensity);
         }
         patch.key_light_color_hex = opt_str(lighting, "key_light_color_hex")?.map(str::to_string);
+        if let Some(env_key) = opt_str(lighting, "environment_preset")? {
+            patch.environment_preset = Some(parse_timeline_environment_preset(env_key)?);
+        }
+        if let Some(env_intensity) = opt_f64(lighting, "environment_intensity")? {
+            validate_f64_range(
+                "lighting.environment_intensity",
+                env_intensity,
+                0.0,
+                2.0,
+                None,
+            )?;
+            patch.environment_intensity = Some(env_intensity);
+        }
+        if let Some(rim_intensity) = opt_f64(lighting, "rim_light_intensity")? {
+            validate_f64_range(
+                "lighting.rim_light_intensity",
+                rim_intensity,
+                0.0,
+                2.0,
+                None,
+            )?;
+            patch.rim_light_intensity = Some(rim_intensity);
+        }
+        patch.ground_shadow_enabled = opt_bool(lighting, "ground_shadow_enabled")?;
+        if let Some(gs_opacity) = opt_f64(lighting, "ground_shadow_opacity")? {
+            validate_f64_range("lighting.ground_shadow_opacity", gs_opacity, 0.0, 1.0, None)?;
+            patch.ground_shadow_opacity = Some(gs_opacity);
+        }
+        if let Some(gs_softness) = opt_f64(lighting, "ground_shadow_softness")? {
+            validate_f64_range(
+                "lighting.ground_shadow_softness",
+                gs_softness,
+                0.0,
+                1.0,
+                None,
+            )?;
+            patch.ground_shadow_softness = Some(gs_softness);
+        }
     }
 
     if let Some(material) = opt_object(args, "material")? {
@@ -566,6 +658,26 @@ fn opt_scale_vec3(
         }
     }
     Ok(Some(vec))
+}
+
+fn parse_layer_environment_preset(
+    key: &str,
+) -> Result<Model3dLayerEnvironmentPreset, AgentBridgeError> {
+    Model3dLayerEnvironmentPreset::from_str_key(key).ok_or_else(|| {
+        AgentBridgeError::InvalidRequest(format!(
+            "Invalid lighting.environment_preset '{key}' (expected one of: none, studio_softbox, warm_sunset, cyber_neon, natural_daylight)"
+        ))
+    })
+}
+
+fn parse_timeline_environment_preset(
+    key: &str,
+) -> Result<Model3dEnvironmentPreset, AgentBridgeError> {
+    Model3dEnvironmentPreset::from_str_key(key).ok_or_else(|| {
+        AgentBridgeError::InvalidRequest(format!(
+            "Invalid lighting.environment_preset '{key}' (expected one of: none, studio_softbox, warm_sunset, cyber_neon, natural_daylight)"
+        ))
+    })
 }
 
 fn parse_supersample(val: u32) -> Result<u8, AgentBridgeError> {

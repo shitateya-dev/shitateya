@@ -368,6 +368,7 @@ fn scenario_3_extruded_3d_text_luminance_responds_markedly_to_lighting_direction
             enabled: true,
         }],
         point_lights: Vec::new(),
+        ..LightingRig::default()
     };
     let backlit_img = flows
         .render_frame(&backlit_scene, 0.0, &settings)
@@ -393,6 +394,7 @@ fn scenario_3_extruded_3d_text_luminance_responds_markedly_to_lighting_direction
             range: 12.0,
             enabled: true,
         }],
+        ..LightingRig::default()
     };
     let frontlit_img = flows
         .render_frame(&frontlit_scene, 0.0, &settings)

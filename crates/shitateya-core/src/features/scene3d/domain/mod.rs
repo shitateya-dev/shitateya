@@ -4,6 +4,7 @@ pub mod mesh;
 pub mod parsers;
 pub mod rasterizer;
 pub mod scene;
+pub mod studio_lighting;
 
 pub use animation::{
     evaluate_camera_at_time, evaluate_easing, evaluate_transform_at_time, Camera3D, CameraKeyframe,
@@ -34,4 +35,8 @@ pub use scene::{
     validate_camera, AlphaMode, AmbientLight, BackgroundMode, DirectionalLight, LightingRig,
     Material3D, PointLight, RenderSettings, Scene3D, Scene3DError, SceneObject3D,
     MAX_RENDER_DIMENSION,
+};
+pub use studio_lighting::{
+    evaluate_studio_rim_and_fill, sample_studio_environment, sample_studio_environment_irradiance,
+    ObjectShadowFootprint, PreparedGroundShadow, StudioEnvPreset,
 };

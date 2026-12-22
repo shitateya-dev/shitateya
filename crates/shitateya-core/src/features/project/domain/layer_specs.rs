@@ -564,6 +564,53 @@ fn default_model3d_supersample() -> u8 {
     1
 }
 
+fn default_model3d_environment_intensity() -> f64 {
+    0.85
+}
+
+fn default_model3d_ground_shadow_opacity() -> f64 {
+    0.52
+}
+
+fn default_model3d_ground_shadow_softness() -> f64 {
+    0.45
+}
+
+/// Procedural studio HDRI environment reflection preset for Photo 3D layers.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Model3dLayerEnvironmentPreset {
+    #[default]
+    None,
+    StudioSoftbox,
+    WarmSunset,
+    CyberNeon,
+    NaturalDaylight,
+}
+
+impl Model3dLayerEnvironmentPreset {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::StudioSoftbox => "studio_softbox",
+            Self::WarmSunset => "warm_sunset",
+            Self::CyberNeon => "cyber_neon",
+            Self::NaturalDaylight => "natural_daylight",
+        }
+    }
+
+    pub fn from_str_key(key: &str) -> Option<Self> {
+        match key.trim().to_ascii_lowercase().as_str() {
+            "none" | "off" => Some(Self::None),
+            "studio_softbox" | "softbox" => Some(Self::StudioSoftbox),
+            "warm_sunset" | "sunset" => Some(Self::WarmSunset),
+            "cyber_neon" | "neon" => Some(Self::CyberNeon),
+            "natural_daylight" | "daylight" => Some(Self::NaturalDaylight),
+            _ => None,
+        }
+    }
+}
+
 /// Non-destructive 3D model placement, camera, material, and lighting parameters
 /// for a Photo `LayerKind::Model3d` layer.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -598,6 +645,18 @@ pub struct Model3dLayerSpec {
     pub roughness: f64,
     #[serde(default = "default_model3d_supersample")]
     pub supersample: u8,
+    #[serde(default)]
+    pub environment_preset: Model3dLayerEnvironmentPreset,
+    #[serde(default = "default_model3d_environment_intensity")]
+    pub environment_intensity: f64,
+    #[serde(default)]
+    pub rim_light_intensity: f64,
+    #[serde(default)]
+    pub ground_shadow_enabled: bool,
+    #[serde(default = "default_model3d_ground_shadow_opacity")]
+    pub ground_shadow_opacity: f64,
+    #[serde(default = "default_model3d_ground_shadow_softness")]
+    pub ground_shadow_softness: f64,
 }
 
 impl Default for Model3dLayerSpec {
@@ -618,6 +677,12 @@ impl Default for Model3dLayerSpec {
             metallic: default_model3d_metallic(),
             roughness: default_model3d_roughness(),
             supersample: default_model3d_supersample(),
+            environment_preset: Model3dLayerEnvironmentPreset::None,
+            environment_intensity: default_model3d_environment_intensity(),
+            rim_light_intensity: 0.0,
+            ground_shadow_enabled: false,
+            ground_shadow_opacity: default_model3d_ground_shadow_opacity(),
+            ground_shadow_softness: default_model3d_ground_shadow_softness(),
         }
     }
 }
@@ -699,6 +764,37 @@ impl Model3dLayerSpec {
                 self.supersample
             )));
         }
+        if !self.environment_intensity.is_finite()
+            || !(0.0..=2.0).contains(&self.environment_intensity)
+        {
+            return Err(ProjectError::InvalidSpec(format!(
+                "model3d_spec.environment_intensity ({}) must be within [0.0, 2.0]",
+                self.environment_intensity
+            )));
+        }
+        if !self.rim_light_intensity.is_finite() || !(0.0..=2.0).contains(&self.rim_light_intensity)
+        {
+            return Err(ProjectError::InvalidSpec(format!(
+                "model3d_spec.rim_light_intensity ({}) must be within [0.0, 2.0]",
+                self.rim_light_intensity
+            )));
+        }
+        if !self.ground_shadow_opacity.is_finite()
+            || !(0.0..=1.0).contains(&self.ground_shadow_opacity)
+        {
+            return Err(ProjectError::InvalidSpec(format!(
+                "model3d_spec.ground_shadow_opacity ({}) must be within [0.0, 1.0]",
+                self.ground_shadow_opacity
+            )));
+        }
+        if !self.ground_shadow_softness.is_finite()
+            || !(0.0..=1.0).contains(&self.ground_shadow_softness)
+        {
+            return Err(ProjectError::InvalidSpec(format!(
+                "model3d_spec.ground_shadow_softness ({}) must be within [0.0, 1.0]",
+                self.ground_shadow_softness
+            )));
+        }
         Ok(())
     }
 }
@@ -721,6 +817,12 @@ pub struct Model3dLayerPatch {
     pub metallic: Option<f64>,
     pub roughness: Option<f64>,
     pub supersample: Option<u8>,
+    pub environment_preset: Option<Model3dLayerEnvironmentPreset>,
+    pub environment_intensity: Option<f64>,
+    pub rim_light_intensity: Option<f64>,
+    pub ground_shadow_enabled: Option<bool>,
+    pub ground_shadow_opacity: Option<f64>,
+    pub ground_shadow_softness: Option<f64>,
 }
 
 impl Model3dLayerPatch {
@@ -770,6 +872,24 @@ impl Model3dLayerPatch {
         }
         if let Some(supersample) = self.supersample {
             next.supersample = supersample;
+        }
+        if let Some(environment_preset) = self.environment_preset {
+            next.environment_preset = environment_preset;
+        }
+        if let Some(environment_intensity) = self.environment_intensity {
+            next.environment_intensity = environment_intensity;
+        }
+        if let Some(rim_light_intensity) = self.rim_light_intensity {
+            next.rim_light_intensity = rim_light_intensity;
+        }
+        if let Some(ground_shadow_enabled) = self.ground_shadow_enabled {
+            next.ground_shadow_enabled = ground_shadow_enabled;
+        }
+        if let Some(ground_shadow_opacity) = self.ground_shadow_opacity {
+            next.ground_shadow_opacity = ground_shadow_opacity;
+        }
+        if let Some(ground_shadow_softness) = self.ground_shadow_softness {
+            next.ground_shadow_softness = ground_shadow_softness;
         }
         next.validate()?;
         Ok(next)

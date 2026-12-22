@@ -60,9 +60,10 @@ use crate::features::project::domain::{
     BlendMode, BrushStrokeMode, CanvasSelection, CanvasSpec, ColorAdjustment, ColorWheelsSpec,
     CropRect, HslAdjustment, HslBandAdjustment, LayerBrushStroke, LayerEffectEntry,
     LayerEffectKind, LayerKind, LayerTransform, LevelsAdjustment, LevelsChannel, MediaAsset,
-    MediaAssetKind, Model3dLayerPatch, Model3dLayerSpec, ProjectDocument, ProjectError,
-    ProjectToneCurve, SelectionShape as ProjectSelectionShape, ShapeKind, ShapeLayerPatch,
-    ShapeLayerSpec, TextAlign, TextLayerPatch, TextLayerSpec, WorkspaceMode,
+    MediaAssetKind, Model3dLayerEnvironmentPreset, Model3dLayerPatch, Model3dLayerSpec,
+    ProjectDocument, ProjectError, ProjectToneCurve, SelectionShape as ProjectSelectionShape,
+    ShapeKind, ShapeLayerPatch, ShapeLayerSpec, TextAlign, TextLayerPatch, TextLayerSpec,
+    WorkspaceMode,
 };
 use crate::features::render::adapters::{
     resolve_photo_text_font as resolve_photo_text_font_adapter, InMemoryCompositeFrameCache,
@@ -72,11 +73,12 @@ use crate::features::render::application::flows::RenderFlows;
 use crate::features::render::domain::{
     build_channel_lut, BrushPoint, BrushStrokeSpec, BrushTarget, CurvePoint, DecodedLayerImage,
     ImageExportFormat, ImageExportOptions, ImageExportResult, LayerEffectSpec, LayerTransformSpec,
-    Model3dLayerRenderSpec, ProLayerSpec, PsdExportResult, RenderAdjustment, RenderCropBounds,
-    RenderError, RenderHslAdjustment, RenderHslBandAdjustment, RenderLevelsAdjustment,
-    RenderLevelsChannel, RenderedPreview, RetouchLayerSpec, RetouchRenderRequest, RgbHistogram,
-    SelectionShape as RenderSelectionShape, SelectionSpec, ShapeKindSpec, ShapeRenderSpec,
-    TextAlignSpec, TextRenderSpec, ToneCurveSpec, VectorContentSpec, VectorLayerSpec,
+    Model3dLayerRenderSpec, Model3dRenderEnvPreset, ProLayerSpec, PsdExportResult,
+    RenderAdjustment, RenderCropBounds, RenderError, RenderHslAdjustment, RenderHslBandAdjustment,
+    RenderLevelsAdjustment, RenderLevelsChannel, RenderedPreview, RetouchLayerSpec,
+    RetouchRenderRequest, RgbHistogram, SelectionShape as RenderSelectionShape, SelectionSpec,
+    ShapeKindSpec, ShapeRenderSpec, TextAlignSpec, TextRenderSpec, ToneCurveSpec,
+    VectorContentSpec, VectorLayerSpec,
 };
 use crate::features::timeline::adapters::{
     resolve_subtitle_font as resolve_subtitle_font_adapter,
@@ -2607,6 +2609,20 @@ fn to_render_model3d(spec: &Model3dLayerSpec) -> Model3dLayerRenderSpec {
         metallic: spec.metallic,
         roughness: spec.roughness,
         supersample: spec.supersample,
+        environment_preset: match spec.environment_preset {
+            Model3dLayerEnvironmentPreset::None => Model3dRenderEnvPreset::None,
+            Model3dLayerEnvironmentPreset::StudioSoftbox => Model3dRenderEnvPreset::StudioSoftbox,
+            Model3dLayerEnvironmentPreset::WarmSunset => Model3dRenderEnvPreset::WarmSunset,
+            Model3dLayerEnvironmentPreset::CyberNeon => Model3dRenderEnvPreset::CyberNeon,
+            Model3dLayerEnvironmentPreset::NaturalDaylight => {
+                Model3dRenderEnvPreset::NaturalDaylight
+            }
+        },
+        environment_intensity: spec.environment_intensity,
+        rim_light_intensity: spec.rim_light_intensity,
+        ground_shadow_enabled: spec.ground_shadow_enabled,
+        ground_shadow_opacity: spec.ground_shadow_opacity,
+        ground_shadow_softness: spec.ground_shadow_softness,
     }
 }
 

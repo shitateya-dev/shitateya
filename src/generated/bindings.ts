@@ -2031,9 +2031,17 @@ export type Model3dClipSpecDto = {
 	metallic: number | null,
 	roughness: number | null,
 	supersample: number,
+	environmentPreset: Model3dEnvironmentPresetDto,
+	environmentIntensity: number | null,
+	rimLightIntensity: number | null,
+	groundShadowEnabled: boolean,
+	groundShadowOpacity: number | null,
+	groundShadowSoftness: number | null,
 	transformKeyframes: Model3dTransformKeyframeDto[],
 	cameraKeyframes: Model3dCameraKeyframeDto[],
 };
+
+export type Model3dEnvironmentPresetDto = "none" | "studio_softbox" | "warm_sunset" | "cyber_neon" | "natural_daylight";
 
 export type Model3dLayerSpecDto = {
 	position: [(number | null), (number | null), (number | null)],
@@ -2051,6 +2059,12 @@ export type Model3dLayerSpecDto = {
 	metallic: number | null,
 	roughness: number | null,
 	supersample: number,
+	environmentPreset: string,
+	environmentIntensity: number | null,
+	rimLightIntensity: number | null,
+	groundShadowEnabled: boolean,
+	groundShadowOpacity: number | null,
+	groundShadowSoftness: number | null,
 };
 
 export type Model3dTransformKeyframeDto = {

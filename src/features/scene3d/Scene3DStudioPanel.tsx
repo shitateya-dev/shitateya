@@ -68,9 +68,11 @@ import {
 } from "./lookDevEngine";
 import {
   getScene3DBackdropPreset,
+  getStudioEnvPreset,
   normalizeText3DExtrusionStyle,
   SCENE3D_ENVIRONMENT_BACKDROPS,
   type Scene3DBackdropPresetId,
+  STUDIO_ENV_PRESETS,
 } from "./scene3dEnvironment";
 import { computeFitCameraForObjects } from "./scene3dMath";
 import {
@@ -407,6 +409,10 @@ export function Scene3DStudioPanel({
   const activeBackdropPreset = useMemo(
     () => getScene3DBackdropPreset(scene.environment.backdropId),
     [scene.environment.backdropId],
+  );
+  const activeStudioEnvPreset = useMemo(
+    () => getStudioEnvPreset(scene.environment.environmentPreset),
+    [scene.environment.environmentPreset],
   );
   const activeTextExtrusion = useMemo(() => {
     if (selectedObject?.kind === "text3d") {
@@ -2454,6 +2460,121 @@ export function Scene3DStudioPanel({
                   <p className="text-[9px] leading-relaxed text-[var(--text-muted)]">
                     {activeLightingRig.description}
                   </p>
+                </div>
+
+                {/* スタジオ HDRI 環境映り込み（ソフトボックス／暖色サンセット／ネオン夜景／自然光） */}
+                <div
+                  data-testid="scene3d-studio-env-card"
+                  className="space-y-2 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/60 p-2"
+                >
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="text-[10px] font-semibold text-[var(--text-primary)]">
+                      スタジオ環境映り込み (HDRI)
+                    </span>
+                    <span className="truncate text-[9px] text-[var(--text-muted)]">
+                      {activeStudioEnvPreset.label}
+                    </span>
+                  </div>
+                  <div data-testid="scene3d-studio-env-presets" className="grid grid-cols-2 gap-1">
+                    {STUDIO_ENV_PRESETS.map((preset) => {
+                      const active = scene.environment.environmentPreset === preset.id;
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          data-scene3d-env-preset={preset.id}
+                          aria-pressed={active}
+                          title={preset.description}
+                          onClick={() => scene3dActions.setStudioEnvPreset(preset.id)}
+                          className={`flex items-center gap-1.5 truncate rounded-[2px] border px-1.5 py-1 text-left text-[9px] font-medium transition-colors ${
+                            active
+                              ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                              : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                          }`}
+                        >
+                          <span
+                            aria-hidden="true"
+                            className="h-2.5 w-2.5 shrink-0 rounded-[2px] border border-white/25"
+                            style={{ background: preset.swatchStyle }}
+                          />
+                          <span className="truncate">{preset.shortLabel}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <p className="text-[9px] leading-relaxed text-[var(--text-muted)]">
+                    {activeStudioEnvPreset.description}
+                  </p>
+                  <CompactRangeField
+                    label="環境映り込み強度"
+                    dataTestId="scene3d-env-intensity-slider"
+                    value={scene.environment.environmentIntensity}
+                    min={0}
+                    max={2}
+                    step={0.05}
+                    disabled={scene.environment.environmentPreset === "none"}
+                    onChange={(environmentIntensity) =>
+                      scene3dActions.updateEnvironment({ environmentIntensity })
+                    }
+                  />
+                  <CompactRangeField
+                    label="リムライト強度"
+                    dataTestId="scene3d-rim-intensity-slider"
+                    value={scene.environment.rimLightIntensity}
+                    min={0}
+                    max={2}
+                    step={0.05}
+                    onChange={(rimLightIntensity) =>
+                      scene3dActions.updateEnvironment({ rimLightIntensity })
+                    }
+                  />
+                </div>
+
+                {/* 透過背景対応ソフト接地影（シャドウキャッチャー） */}
+                <div
+                  data-testid="scene3d-lighting-ground-shadow-card"
+                  className="space-y-2 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/60 p-2"
+                >
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="text-[10px] font-semibold text-[var(--text-primary)]">
+                      接地影 (シャドウキャッチャー)
+                    </span>
+                    <label className="flex cursor-pointer items-center gap-1 text-[10px] text-[var(--text-secondary)]">
+                      <input
+                        type="checkbox"
+                        data-testid="scene3d-lighting-ground-shadow-toggle"
+                        checked={scene.environment.contactShadowEnabled}
+                        onChange={(e) =>
+                          scene3dActions.updateEnvironment({
+                            contactShadowEnabled: e.target.checked,
+                          })
+                        }
+                      />
+                      <span>有効</span>
+                    </label>
+                  </div>
+                  <CompactRangeField
+                    label="影の濃さ"
+                    dataTestId="scene3d-lighting-shadow-opacity-slider"
+                    value={scene.environment.shadowOpacity}
+                    min={0}
+                    max={1}
+                    step={0.02}
+                    disabled={!scene.environment.contactShadowEnabled}
+                    onChange={(shadowOpacity) =>
+                      scene3dActions.updateEnvironment({ shadowOpacity })
+                    }
+                  />
+                  <CompactRangeField
+                    label="影の柔らかさ"
+                    dataTestId="scene3d-lighting-shadow-softness-slider"
+                    value={scene.environment.shadowBlur}
+                    min={0}
+                    max={1}
+                    step={0.02}
+                    disabled={!scene.environment.contactShadowEnabled}
+                    onChange={(shadowBlur) => scene3dActions.updateEnvironment({ shadowBlur })}
+                  />
                 </div>
 
                 <div className="space-y-2 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/60 p-2">

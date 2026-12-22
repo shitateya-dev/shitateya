@@ -6,6 +6,7 @@ use crate::features::scene3d::domain::animation::{
 };
 use crate::features::scene3d::domain::math::{ColorRgb, ColorRgba, Vec3};
 use crate::features::scene3d::domain::mesh::Mesh3D;
+use crate::features::scene3d::domain::studio_lighting::StudioEnvPreset;
 
 /// Maximum supported software render target edge length in pixels.
 pub const MAX_RENDER_DIMENSION: u32 = 8192;
@@ -139,12 +140,42 @@ impl Default for PointLight {
     }
 }
 
+fn default_environment_intensity() -> f32 {
+    0.85
+}
+
+fn default_ground_shadow_opacity() -> f32 {
+    0.52
+}
+
+fn default_ground_shadow_softness() -> f32 {
+    0.45
+}
+
 /// Complete scene lighting setup.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LightingRig {
     pub ambient: AmbientLight,
     pub directional_lights: Vec<DirectionalLight>,
     pub point_lights: Vec<PointLight>,
+    /// Procedural studio HDRI environment reflection preset (`none` by default for legacy parity).
+    #[serde(default)]
+    pub environment_preset: StudioEnvPreset,
+    /// Studio environment reflection strength `[0.0, 2.0]`.
+    #[serde(default = "default_environment_intensity")]
+    pub environment_intensity: f32,
+    /// Studio 3-point rim/fill accent strength `[0.0, 2.0]` (`0.0` uses preset default when active).
+    #[serde(default)]
+    pub rim_light_intensity: f32,
+    /// Transparent-background soft ground contact shadow catcher toggle.
+    #[serde(default)]
+    pub ground_shadow_enabled: bool,
+    /// Ground contact shadow maximum darkness `[0.0, 1.0]`.
+    #[serde(default = "default_ground_shadow_opacity")]
+    pub ground_shadow_opacity: f32,
+    /// Ground contact shadow feather softness `[0.0, 1.0]`.
+    #[serde(default = "default_ground_shadow_softness")]
+    pub ground_shadow_softness: f32,
 }
 
 impl Default for LightingRig {
@@ -153,6 +184,12 @@ impl Default for LightingRig {
             ambient: AmbientLight::default(),
             directional_lights: vec![DirectionalLight::default()],
             point_lights: vec![PointLight::default()],
+            environment_preset: StudioEnvPreset::None,
+            environment_intensity: default_environment_intensity(),
+            rim_light_intensity: 0.0,
+            ground_shadow_enabled: false,
+            ground_shadow_opacity: default_ground_shadow_opacity(),
+            ground_shadow_softness: default_ground_shadow_softness(),
         }
     }
 }
@@ -190,6 +227,37 @@ impl LightingRig {
                     "point light #{i} has invalid parameters"
                 )));
             }
+        }
+        if !self.environment_intensity.is_finite()
+            || !(0.0..=2.0).contains(&self.environment_intensity)
+        {
+            return Err(Scene3DError::InvalidConfig(format!(
+                "environment_intensity ({}) must be finite and within [0.0, 2.0]",
+                self.environment_intensity
+            )));
+        }
+        if !self.rim_light_intensity.is_finite() || !(0.0..=2.0).contains(&self.rim_light_intensity)
+        {
+            return Err(Scene3DError::InvalidConfig(format!(
+                "rim_light_intensity ({}) must be finite and within [0.0, 2.0]",
+                self.rim_light_intensity
+            )));
+        }
+        if !self.ground_shadow_opacity.is_finite()
+            || !(0.0..=1.0).contains(&self.ground_shadow_opacity)
+        {
+            return Err(Scene3DError::InvalidConfig(format!(
+                "ground_shadow_opacity ({}) must be finite and within [0.0, 1.0]",
+                self.ground_shadow_opacity
+            )));
+        }
+        if !self.ground_shadow_softness.is_finite()
+            || !(0.0..=1.0).contains(&self.ground_shadow_softness)
+        {
+            return Err(Scene3DError::InvalidConfig(format!(
+                "ground_shadow_softness ({}) must be finite and within [0.0, 1.0]",
+                self.ground_shadow_softness
+            )));
         }
         Ok(())
     }
