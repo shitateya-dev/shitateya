@@ -4,8 +4,10 @@ import {
   Clapperboard,
   Clock,
   CloudSun,
+  Copy,
   Film,
   FolderKanban,
+  Info,
   Layers,
   MapPin,
   Package,
@@ -31,7 +33,6 @@ import {
   excludeField,
   extractTimelineCuts,
   type FieldOverride,
-  formatShortCutId,
   formatTimecodeShort,
   generateCastingId,
   makeCastingScopeKey,
@@ -357,6 +358,8 @@ export function ShotCastingBoard({ context, bibleEntries, timeline }: ShotCastin
   const [newCastTitle, setNewCastTitle] = useState("");
   const [newCastInitialCostume, setNewCastInitialCostume] = useState("");
   const [selectedBibleCastId, setSelectedBibleCastId] = useState("");
+  const [showCutAdminInfo, setShowCutAdminInfo] = useState(false);
+  const [copiedCutAdminId, setCopiedCutAdminId] = useState(false);
 
   const seriesEnabled = canUseSeriesScope(context);
   const effectiveProjectId = context.projectId?.trim() || "project_default";
@@ -905,9 +908,6 @@ export function ShotCastingBoard({ context, bibleEntries, timeline }: ShotCastin
                             {cut.clipName}
                           </span>
                         </div>
-                        <span className="shrink-0 font-mono text-[9px] text-[var(--text-secondary)]">
-                          {formatShortCutId(cut.clipId)}
-                        </span>
                       </div>
 
                       <div className="flex flex-wrap items-center gap-1 text-[10px] text-[var(--text-secondary)]">
@@ -989,11 +989,39 @@ export function ShotCastingBoard({ context, bibleEntries, timeline }: ShotCastin
                   {activeTargetHeading}
                 </h2>
                 {effectiveLevel === "cut" && selectedCut && (
-                  <span className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]">
-                    不変ID: {selectedCut.clipId}
-                  </span>
+                  <button
+                    type="button"
+                    data-testid="casting-cut-admin-info-toggle"
+                    aria-expanded={showCutAdminInfo}
+                    title="カット参照の管理情報を確認・コピー"
+                    onClick={() => setShowCutAdminInfo((prev) => !prev)}
+                    className="inline-flex h-[22px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  >
+                    <Info className="h-3 w-3" />
+                    <span>管理情報</span>
+                  </button>
                 )}
               </div>
+              {effectiveLevel === "cut" && selectedCut && showCutAdminInfo && (
+                <div
+                  data-testid="casting-cut-admin-info-panel"
+                  className="mt-1.5 flex flex-wrap items-center gap-2 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[10px] text-[var(--text-secondary)]"
+                >
+                  <span className="font-mono">管理識別子: {selectedCut.clipId}</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void navigator.clipboard?.writeText(selectedCut.clipId);
+                      setCopiedCutAdminId(true);
+                      window.setTimeout(() => setCopiedCutAdminId(false), 1500);
+                    }}
+                    className="inline-flex items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[9.5px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                  >
+                    <Copy className="h-3 w-3" />
+                    <span>{copiedCutAdminId ? "コピー済み" : "コピー"}</span>
+                  </button>
+                </div>
+              )}
               <p className="mt-1 text-[11px] text-[var(--text-secondary)]">
                 {CASTING_SCOPE_META[effectiveLevel].descriptionJa}
               </p>
