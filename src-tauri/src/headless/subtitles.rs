@@ -178,6 +178,7 @@ fn merge_subtitle_style(
             "outline_color_hex",
             "outline_width",
             "position",
+            "typewriter_reveal_ms",
         ],
     )?;
     let position = match opt_str(patch, "position")? {
@@ -196,6 +197,7 @@ fn merge_subtitle_style(
         Some("fade") => SubtitleAnimation::Fade,
         Some("slide_up") => SubtitleAnimation::SlideUp,
         Some("pop") => SubtitleAnimation::Pop,
+        Some("typewriter") => SubtitleAnimation::Typewriter,
         Some(other) => {
             return Err(AgentBridgeError::InvalidRequest(format!(
                 "Invalid subtitle animation '{other}'"
@@ -208,6 +210,11 @@ fn merge_subtitle_style(
             AgentBridgeError::InvalidRequest(format!("Invalid subtitle font_weight '{raw}'"))
         })?,
         None => base.font_weight,
+    };
+    let typewriter_reveal_ms = match patch.get("typewriter_reveal_ms") {
+        None => base.typewriter_reveal_ms,
+        Some(Value::Null) => None,
+        Some(_) => opt_u32(patch, "typewriter_reveal_ms")?,
     };
     Ok(SubtitleStyle {
         font_family: opt_str(patch, "font_family")?
@@ -232,5 +239,6 @@ fn merge_subtitle_style(
         offset_y: opt_f64(patch, "offset_y")?.unwrap_or(base.offset_y),
         letter_spacing: opt_f64(patch, "letter_spacing")?.unwrap_or(base.letter_spacing),
         animation,
+        typewriter_reveal_ms,
     })
 }

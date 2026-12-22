@@ -78,6 +78,11 @@ import {
   shiftSubtitleCuesTiming,
 } from "./subtitleFileCodec";
 import {
+  evaluateSubtitleTypewriterAt,
+  resolveTypewriterRevealDurationMs,
+  validateSubtitleAnimationSpec,
+} from "./subtitleLayoutParity";
+import {
   createTitleTemplatesPanelActions,
   TitleTemplatesPanel,
   type TitleTemplatesPanelActions,
@@ -596,6 +601,14 @@ export function SubtitleInspectorTab({
   );
   const [autoCapStatus, setAutoCapStatus] = useState<string | null>(null);
   const [autoCapBusy, setAutoCapBusy] = useState(false);
+  const [typewriterDraft, setTypewriterDraft] = useState<{
+    cueId: string;
+    rawValue: string;
+  } | null>(null);
+  const [pendingAnimationError, setPendingAnimationError] = useState<{
+    cueId: string;
+    message: string;
+  } | null>(null);
   const scenePresetsState = useScenePresetsState();
   const subtitleDefaultPresetOptions = useMemo(
     () => listAvailableSubtitleDefaultPresets(scenePresetsState.presets),
@@ -743,25 +756,146 @@ export function SubtitleInspectorTab({
 
   const updateSelectedCue = (patch: Partial<SubtitleCueDto>) => {
     if (!selectedCue) return;
-    const nextStart = patch.startMs ?? selectedCue.startMs;
-    const nextEnd = Math.max(nextStart + 200, patch.endMs ?? selectedCue.endMs);
+    const nextStart = Math.max(0, Math.round(patch.startMs ?? selectedCue.startMs));
+    const nextEnd = Math.max(nextStart + 200, Math.round(patch.endMs ?? selectedCue.endMs));
+    const nextDurationMs = nextEnd - nextStart;
+    const nextValidation = validateSubtitleAnimationSpec({
+      animation: selectedCue.style.animation,
+      cueDurationMs: nextDurationMs,
+      typewriterRevealMs: selectedCue.style.typewriterRevealMs,
+      hasActiveKaraoke: activeKaraokeConfig.karaokeMode !== "off",
+    });
+    if (!nextValidation.valid && nextValidation.message) {
+      setPendingAnimationError({ cueId: selectedCue.id, message: nextValidation.message });
+      return;
+    }
+    if (pendingAnimationError?.cueId === selectedCue.id) {
+      setPendingAnimationError(null);
+    }
     void studio.upsertSubtitleCue({
       ...selectedCue,
       ...patch,
-      startMs: Math.max(0, Math.round(nextStart)),
-      endMs: Math.round(nextEnd),
+      startMs: nextStart,
+      endMs: nextEnd,
     });
   };
 
   const updateSelectedStyle = (patch: Partial<SubtitleCueDto["style"]>) => {
     if (!selectedCue) return;
+    const nextStyle = {
+      ...selectedCue.style,
+      ...patch,
+    };
+    const cueDurationMs = Math.max(1, selectedCue.endMs - selectedCue.startMs);
+    const validation = validateSubtitleAnimationSpec({
+      animation: nextStyle.animation,
+      cueDurationMs,
+      typewriterRevealMs: nextStyle.typewriterRevealMs,
+      hasActiveKaraoke: activeKaraokeConfig.karaokeMode !== "off",
+    });
+    if (!validation.valid && validation.message) {
+      setPendingAnimationError({ cueId: selectedCue.id, message: validation.message });
+      return;
+    }
+    if (pendingAnimationError?.cueId === selectedCue.id) {
+      setPendingAnimationError(null);
+    }
     void studio.upsertSubtitleCue({
       ...selectedCue,
-      style: {
-        ...selectedCue.style,
-        ...patch,
-      },
+      style: nextStyle,
     });
+  };
+
+  const selectedCueDurationMs = selectedCue
+    ? Math.max(1, selectedCue.endMs - selectedCue.startMs)
+    : 1;
+  const activeTypewriterDraftRaw =
+    selectedCue && typewriterDraft?.cueId === selectedCue.id
+      ? typewriterDraft.rawValue
+      : selectedCue?.style.typewriterRevealMs != null
+        ? String(selectedCue.style.typewriterRevealMs)
+        : "";
+  const parsedDraftRevealMs =
+    activeTypewriterDraftRaw.trim() === "" ? null : Number(activeTypewriterDraftRaw.trim());
+  const liveAnimationValidation = useMemo(() => {
+    if (!selectedCue) return null;
+    if (
+      selectedCue.style.animation === "typewriter" &&
+      activeTypewriterDraftRaw.trim() !== "" &&
+      (parsedDraftRevealMs === null || Number.isNaN(parsedDraftRevealMs))
+    ) {
+      return {
+        valid: false,
+        level: "error" as const,
+        code: "invalid_reveal_non_positive" as const,
+        message: "タイプライターの文字送り完了時間は 1ms 以上の数値で指定してください",
+      };
+    }
+    return validateSubtitleAnimationSpec({
+      animation: selectedCue.style.animation,
+      cueDurationMs: selectedCueDurationMs,
+      typewriterRevealMs:
+        selectedCue.style.animation === "typewriter"
+          ? parsedDraftRevealMs
+          : selectedCue.style.typewriterRevealMs,
+      hasActiveKaraoke: activeKaraokeConfig.karaokeMode !== "off",
+    });
+  }, [
+    selectedCue,
+    selectedCueDurationMs,
+    activeTypewriterDraftRaw,
+    parsedDraftRevealMs,
+    activeKaraokeConfig.karaokeMode,
+  ]);
+
+  const activeAnimationWarningMessage =
+    (selectedCue && pendingAnimationError?.cueId === selectedCue.id
+      ? pendingAnimationError.message
+      : null) ??
+    (liveAnimationValidation && !liveAnimationValidation.valid
+      ? liveAnimationValidation.message
+      : null);
+
+  const selectedTypewriterPreview = useMemo(() => {
+    if (selectedCue?.style.animation !== "typewriter") return null;
+    const rawLines = selectedCue.text
+      .replace(/\r\n/g, "\n")
+      .replace(/\r/g, "\n")
+      .trim()
+      .split("\n")
+      .map((l) => l.trim())
+      .filter((l) => l.length > 0);
+    return evaluateSubtitleTypewriterAt(
+      selectedCue,
+      rawLines.length > 0 ? rawLines : [selectedCue.text.trim()],
+      studio.playheadMs,
+    );
+  }, [selectedCue, studio.playheadMs]);
+
+  const handleTypewriterRevealDraftChange = (rawValue: string) => {
+    if (!selectedCue) return;
+    setTypewriterDraft({ cueId: selectedCue.id, rawValue });
+    const trimmed = rawValue.trim();
+    if (trimmed === "") {
+      setPendingAnimationError(null);
+      updateSelectedStyle({ typewriterRevealMs: null });
+      return;
+    }
+    const parsed = Number(trimmed);
+    const validation = validateSubtitleAnimationSpec({
+      animation: "typewriter",
+      cueDurationMs: selectedCueDurationMs,
+      typewriterRevealMs: parsed,
+      hasActiveKaraoke: activeKaraokeConfig.karaokeMode !== "off",
+    });
+    if (!validation.valid) {
+      setPendingAnimationError(
+        validation.message ? { cueId: selectedCue.id, message: validation.message } : null,
+      );
+      return;
+    }
+    setPendingAnimationError(null);
+    updateSelectedStyle({ typewriterRevealMs: Math.round(parsed) });
   };
 
   const handleImportSubtitleText = async (
@@ -1722,10 +1856,21 @@ export function SubtitleInspectorTab({
                     <span className="text-[10px] text-[var(--text-secondary)]">アニメーション</span>
                     <select
                       aria-label="字幕アニメーション"
+                      data-testid="subtitle-animation-select"
                       value={selectedCue.style.animation}
-                      onChange={(e) =>
-                        updateSelectedStyle({ animation: e.target.value as SubtitleAnimationDto })
-                      }
+                      onChange={(e) => {
+                        const nextAnimation = e.target.value as SubtitleAnimationDto;
+                        if (nextAnimation !== "typewriter") {
+                          setTypewriterDraft(null);
+                          setPendingAnimationError(null);
+                          updateSelectedStyle({
+                            animation: nextAnimation,
+                            typewriterRevealMs: null,
+                          });
+                        } else {
+                          updateSelectedStyle({ animation: nextAnimation });
+                        }
+                      }}
                       className="h-[24px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[11px] text-[var(--text-primary)] outline-none"
                     >
                       {SUBTITLE_ANIMATION_OPTIONS.map((opt) => (
@@ -1736,6 +1881,98 @@ export function SubtitleInspectorTab({
                     </select>
                   </label>
                 </div>
+
+                {/* Typewriter Character Reveal Controls */}
+                {selectedCue.style.animation === "typewriter" && (
+                  <div
+                    data-testid="subtitle-typewriter-controls"
+                    className="space-y-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-2"
+                  >
+                    <div className="flex items-center justify-between gap-1 text-[10px]">
+                      <span className="font-medium text-[var(--text-primary)]">
+                        文字送り完了時間 (ms)
+                      </span>
+                      <span className="font-mono text-[9px] text-[var(--text-muted)] tabular-nums">
+                        字幕尺 {selectedCueDurationMs}ms
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="number"
+                        data-testid="subtitle-typewriter-reveal-ms-input"
+                        aria-label="文字送り完了時間 (ms)"
+                        step={100}
+                        placeholder={`自動 (${resolveTypewriterRevealDurationMs(selectedCueDurationMs, null)}ms)`}
+                        value={activeTypewriterDraftRaw}
+                        onChange={(e) => handleTypewriterRevealDraftChange(e.target.value)}
+                        className="h-[24px] flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 font-mono text-[11px] text-[var(--text-primary)] tabular-nums outline-none focus:border-[var(--accent-focus)]"
+                      />
+                      <button
+                        type="button"
+                        data-testid="subtitle-typewriter-auto-btn"
+                        onClick={() => handleTypewriterRevealDraftChange("")}
+                        className="h-[24px] shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[9px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)]"
+                      >
+                        自動 (60%)
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-3 gap-1">
+                      {[0.5, 0.75, 1.0].map((ratio) => {
+                        const targetMs = Math.max(1, Math.round(selectedCueDurationMs * ratio));
+                        return (
+                          <button
+                            key={ratio}
+                            type="button"
+                            onClick={() => handleTypewriterRevealDraftChange(String(targetMs))}
+                            className="h-[20px] rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[9px] text-[var(--text-secondary)] tabular-nums hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)]"
+                          >
+                            {Math.round(ratio * 100)}% ({(targetMs / 1000).toFixed(1)}s)
+                          </button>
+                        );
+                      })}
+                    </div>
+                    {selectedTypewriterPreview && (
+                      <div
+                        data-testid="subtitle-typewriter-schedule-summary"
+                        className="rounded-[2px] bg-[var(--bg-canvas)] px-1.5 py-1 text-[9px] leading-snug text-[var(--text-secondary)] tabular-nums"
+                      >
+                        <div>
+                          全 {selectedTypewriterPreview.totalGraphemes} 文字 · 完了時点{" "}
+                          {formatRulerLabel(selectedTypewriterPreview.completionTimeMs)}（開始 +
+                          {(selectedTypewriterPreview.revealDurationMs / 1000).toFixed(2)}秒）
+                        </div>
+                        <div className="mt-0.5 text-[var(--text-primary)]">
+                          現在表示 ({selectedTypewriterPreview.visibleGraphemes}/
+                          {selectedTypewriterPreview.totalGraphemes}): 「
+                          {selectedTypewriterPreview.visibleText.replace(/\n/g, " / ")}」
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {activeAnimationWarningMessage && (
+                  <div
+                    role="alert"
+                    data-testid="subtitle-animation-validation-warning"
+                    className="space-y-1 rounded-[2px] border border-[var(--status-danger)]/60 bg-[var(--status-danger)]/10 px-2 py-1.5 text-[9px] leading-snug text-[var(--status-danger)]"
+                  >
+                    <p>{activeAnimationWarningMessage}</p>
+                    {selectedCue.style.animation === "typewriter" &&
+                      liveAnimationValidation?.code === "reveal_exceeds_cue_duration" && (
+                        <button
+                          type="button"
+                          data-testid="subtitle-typewriter-clamp-btn"
+                          onClick={() =>
+                            handleTypewriterRevealDraftChange(String(selectedCueDurationMs))
+                          }
+                          className="rounded-[2px] border border-[var(--status-danger)]/50 bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[9px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)]"
+                        >
+                          字幕尺（{selectedCueDurationMs}ms）に合わせる
+                        </button>
+                      )}
+                  </div>
+                )}
 
                 <PrecisionSlider
                   label="フォントサイズ"

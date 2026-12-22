@@ -221,6 +221,14 @@ function cloneClip(clip: TimelineClipDto_Serialize): TimelineClipDto_Serialize {
     transitionIn: clip.transitionIn ? { ...clip.transitionIn } : null,
     keyframes: clip.keyframes.map((kf) => ({ ...kf })),
     effects: clip.effects.map((fx) => ({ ...fx })),
+    ...(clip.sceneSettingRefs
+      ? {
+          sceneSettingRefs: {
+            ...clip.sceneSettingRefs,
+            characterIds: [...clip.sceneSettingRefs.characterIds],
+          },
+        }
+      : {}),
   };
 }
 
@@ -438,6 +446,49 @@ export function composeCompoundAdjustment(
   };
 }
 
+export function hydrateCompoundClipsFromTimelineSnapshot(
+  timeline: TimelineSnapshotDto_Serialize,
+): Record<string, CompoundClipSpec> {
+  const defs = timeline.compoundDefinitions;
+  if (!defs) return {};
+  const result: Record<string, CompoundClipSpec> = {};
+  for (const [compoundId, def] of Object.entries(defs)) {
+    if (!def) continue;
+    let hostTrackId = timeline.tracks[0]?.id ?? "v1";
+    let hostClip: TimelineClipDto_Serialize | null = null;
+    for (const track of timeline.tracks) {
+      const found = track.clips.find(
+        (clip) =>
+          clip.compoundClipId === compoundId ||
+          clip.id === compoundId ||
+          clip.sourcePath === `${COMPOUND_SOURCE_PREFIX}${compoundId}`,
+      );
+      if (found) {
+        hostTrackId = track.id;
+        hostClip = found;
+        break;
+      }
+    }
+    const nestedTracks = def.tracks.map(cloneTrack);
+    result[compoundId] = {
+      id: def.id,
+      name: def.name,
+      hostTrackId,
+      hostClipId: hostClip?.id ?? def.id,
+      startMs: hostClip ? sanitizeMs(hostClip.startMs) : 0,
+      durationMs: Math.max(1, sanitizeMs(hostClip?.durationMs ?? def.durationMs, 1)),
+      nestedTracks,
+      containedClips: buildContainedClipsFromTracks(nestedTracks),
+      transform: hostClip ? { ...hostClip.transform } : { ...DEFAULT_CLIP_TRANSFORM },
+      adjustment: hostClip ? { ...hostClip.adjustment } : { ...ZERO_CLIP_ADJUSTMENT },
+      transitionIn: hostClip?.transitionIn ? { ...hostClip.transitionIn } : null,
+      accentHex: DEFAULT_COMPOUND_ACCENT_HEX,
+      revision: Math.max(1, def.revision),
+    };
+  }
+  return result;
+}
+
 export function createSequenceFromTimelineSnapshot(
   timeline: TimelineSnapshotDto_Serialize,
   options?: { id?: string; name?: string; presetId?: SequencePresetId },
@@ -445,6 +496,7 @@ export function createSequenceFromTimelineSnapshot(
   const presetId = options?.presetId ?? inferSequencePresetId(timeline.width, timeline.height);
   const preset = findSequencePreset(presetId);
   const tracks = timeline.tracks.map(cloneTrack);
+  const compoundClips = hydrateCompoundClipsFromTimelineSnapshot(timeline);
   return {
     id: options?.id?.trim() || nextGeneratedId("seq"),
     name: options?.name?.trim() || "メイン本編",
@@ -456,7 +508,7 @@ export function createSequenceFromTimelineSnapshot(
     tracks,
     totalDurationMs: Math.max(timeline.totalDurationMs, computeTracksDurationMs(tracks)),
     playheadMs: 0,
-    compoundClips: {},
+    compoundClips,
     reframeMeta: null,
     revision: Math.max(1, timeline.revision),
   };

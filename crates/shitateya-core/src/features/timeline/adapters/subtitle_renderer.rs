@@ -20,9 +20,10 @@ use resvg::usvg::{self, FontData, FontKey, FontResolver};
 
 use crate::features::timeline::domain::{
     build_karaoke_subtitle_svg_with_font, build_karaoke_sweep_render_plan,
-    build_subtitle_overlay_svg_with_font, composite_karaoke_sweep_frame_rgba,
-    evaluate_karaoke_cue_state, has_visible_karaoke_text, strip_karaoke_delimiters, KaraokeMode,
-    KaraokeSubtitleSpec, KaraokeSweepLineGeometry, SubtitleCue, SubtitleMotion, TimelineError,
+    build_subtitle_overlay_svg_at_ms_with_font, composite_karaoke_sweep_frame_rgba,
+    evaluate_karaoke_cue_state, evaluate_typewriter_cue_visible_count, has_visible_karaoke_text,
+    strip_karaoke_delimiters, KaraokeMode, KaraokeSubtitleSpec, KaraokeSweepLineGeometry,
+    SubtitleCue, SubtitleMotion, TimelineError,
 };
 use crate::shared::font_catalog::{FontCatalog, FontCatalogError, FontResolution};
 
@@ -283,8 +284,9 @@ pub fn render_subtitle_cue_rgba_at_ms(
     }
 
     let (catalog, resolution) = resolve_cue_font(cue, None)?;
-    let svg = build_subtitle_overlay_svg_with_font(
+    let svg = build_subtitle_overlay_svg_at_ms_with_font(
         cue,
+        time_ms,
         width,
         height,
         &resolution.resolved_family,
@@ -391,13 +393,15 @@ impl KaraokeSubtitleFifoSession {
             TimelineError::Export(format!("字幕画像の一時フォルダを作れませんでした: {err}"))
         })?;
 
-        let has_animated = cues.iter().any(SubtitleCue::has_animated_karaoke);
+        let has_animated = cues.iter().any(SubtitleCue::has_animated_frames);
         let fifo_dir = if has_animated {
             let seq = KARAOKE_FIFO_COUNTER.fetch_add(1, Ordering::Relaxed);
             let pid = std::process::id();
             let dir = std::env::temp_dir().join(format!("shitateya_karaoke_fifo_{pid}_{seq}"));
             fs::create_dir_all(&dir).map_err(|err| {
-                TimelineError::Export(format!("カラオケ字幕 FIFO フォルダを作れません: {err}"))
+                TimelineError::Export(format!(
+                    "アニメーション字幕 FIFO フォルダを作れません: {err}"
+                ))
             })?;
             Some(dir)
         } else {
@@ -408,9 +412,9 @@ impl KaraokeSubtitleFifoSession {
         let mut fifo_specs = Vec::new();
 
         for (idx, cue) in cues.iter().enumerate() {
-            if cue.has_animated_karaoke() {
+            if cue.has_animated_frames() {
                 let dir = fifo_dir.as_ref().expect("fifo_dir created");
-                let fifo_path = dir.join(format!("karaoke_cue_{idx:04}.raw"));
+                let fifo_path = dir.join(format!("animated_cue_{idx:04}.raw"));
                 create_karaoke_fifo(&fifo_path).map_err(|err| {
                     let _ = fs::remove_dir_all(dir);
                     TimelineError::Export(err)
@@ -529,6 +533,9 @@ fn feed_karaoke_cue_to_fifo(
     fps: u32,
     cancel: &AtomicBool,
 ) -> Result<(), String> {
+    if cue.has_animated_typewriter() {
+        return feed_typewriter_cue_to_fifo(fifo_path, cue, width, height, fps, cancel);
+    }
     let karaoke = cue
         .karaoke
         .as_ref()
@@ -609,6 +616,56 @@ fn feed_karaoke_cue_to_fifo(
                 }
                 return Err(format!("カラオケ字幕 FIFO 書き込み失敗: {err}"));
             }
+        }
+    }
+
+    let _ = writer.flush();
+    Ok(())
+}
+
+#[cfg(unix)]
+fn feed_typewriter_cue_to_fifo(
+    fifo_path: &Path,
+    cue: &SubtitleCue,
+    width: u32,
+    height: u32,
+    fps: u32,
+    cancel: &AtomicBool,
+) -> Result<(), String> {
+    let dur_ms = cue.end_ms.saturating_sub(cue.start_ms).max(1);
+    let fps_f = f64::from(fps.max(1));
+    let frame_count = ((f64::from(dur_ms) * fps_f) / 1_000.0).ceil().max(1.0) as u32 + 1;
+    let frame_bytes = (width as usize) * (height as usize) * 4;
+
+    let fifo_file = File::create(fifo_path)
+        .map_err(|err| format!("タイプライター字幕 FIFO を開けませんでした: {err}"))?;
+    if cancel.load(Ordering::SeqCst) {
+        return Ok(());
+    }
+    let mut writer = BufWriter::with_capacity(frame_bytes.min(4 * 1024 * 1024), fifo_file);
+
+    // Re-rasterize only when the discrete revealed character count advances.
+    let mut last_visible_count: Option<usize> = None;
+    let mut cached_rgba: Vec<u8> = Vec::new();
+    for frame_idx in 0..frame_count {
+        if cancel.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        let timeline_ms = cue
+            .start_ms
+            .saturating_add(((f64::from(frame_idx) * 1_000.0) / fps_f).round() as u32);
+        let visible_count = evaluate_typewriter_cue_visible_count(cue, timeline_ms, width, height);
+        if last_visible_count != Some(visible_count) {
+            let img = render_subtitle_cue_rgba_at_ms(cue, timeline_ms, width, height)
+                .map_err(|err| err.to_string())?;
+            cached_rgba = img.into_raw();
+            last_visible_count = Some(visible_count);
+        }
+        if let Err(err) = writer.write_all(&cached_rgba) {
+            if cancel.load(Ordering::SeqCst) || err.kind() == std::io::ErrorKind::BrokenPipe {
+                return Ok(());
+            }
+            return Err(format!("タイプライター字幕 FIFO 書き込み失敗: {err}"));
         }
     }
 

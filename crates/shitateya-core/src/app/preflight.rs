@@ -33,6 +33,8 @@ fn build_preflight_project(
     document: &ProjectDocument,
     timeline: &TimelineSequence,
 ) -> PreflightProject {
+    let expanded_timeline = timeline.expanded_for_evaluation();
+    let timeline = expanded_timeline.as_ref();
     let mut photo_font_cache: HashMap<(String, String), Option<PreflightFontCheck>> =
         HashMap::new();
     let mut subtitle_font_cache: HashMap<(String, String), Option<PreflightFontCheck>> =

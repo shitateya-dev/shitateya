@@ -21,6 +21,7 @@ import {
   customTitleTemplatesStore,
   DEFAULT_CANVAS_HEIGHT,
   DEFAULT_CANVAS_WIDTH,
+  evaluateTitleAnimationCompatibility,
   filterTitleTemplates,
   getTitleAnimationLabel,
   getTitleCategoryLabel,
@@ -619,12 +620,28 @@ export function TitleTemplatesPanel({
     [selectedTemplate, overrides, previewDimensions, playheadMs],
   );
 
+  const animationCompatibility = useMemo(
+    () =>
+      evaluateTitleAnimationCompatibility({
+        animationIn: livePayload.resolvedSettings.animationIn,
+        animationOut: livePayload.resolvedSettings.animationOut,
+        durationMs: livePayload.resolvedSettings.durationMs,
+        typewriterRevealMs: overrides.typewriterRevealMs,
+      }),
+    [
+      livePayload.resolvedSettings.animationIn,
+      livePayload.resolvedSettings.animationOut,
+      livePayload.resolvedSettings.durationMs,
+      overrides.typewriterRevealMs,
+    ],
+  );
+
   const activeSettings = livePayload.resolvedSettings;
   const hasOverrides = Object.keys(overrides).length > 0;
 
-  const updateOverride = <K extends keyof TitleTemplateDefaults>(
+  const updateOverride = <K extends keyof TitleTemplateOverrides>(
     key: K,
-    value: TitleTemplateDefaults[K],
+    value: TitleTemplateOverrides[K],
   ) => {
     setOverrides((prev) => ({ ...prev, [key]: value }));
   };
@@ -1166,14 +1183,57 @@ export function TitleTemplatesPanel({
           </label>
         </div>
 
+        {/* Typewriter Reveal Duration Override */}
+        {activeSettings.animationIn === "typewriter" && (
+          <label className="block space-y-0.5">
+            <div className="flex items-center justify-between text-[9px] text-[var(--text-secondary)]">
+              <span>文字送り完了時間 (ms)</span>
+              <span className="font-mono tabular-nums text-[var(--text-muted)]">
+                空欄 = 自動（表示時間の60%）
+              </span>
+            </div>
+            <input
+              type="number"
+              data-testid="title-input-typewriter-reveal-ms"
+              aria-label="タイトル文字送り完了時間 (ms)"
+              min={1}
+              max={activeSettings.durationMs}
+              step={100}
+              placeholder={String(Math.round(activeSettings.durationMs * 0.6))}
+              value={overrides.typewriterRevealMs ?? ""}
+              onChange={(event) => {
+                const raw = event.target.value.trim();
+                updateOverride("typewriterRevealMs", raw === "" ? null : Number.parseInt(raw, 10));
+              }}
+              className="h-[22px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 font-mono text-[10px] tabular-nums text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+            />
+          </label>
+        )}
+
+        {/* Pre-application Animation Compatibility / Validation Notice */}
+        {animationCompatibility.message && (
+          <div
+            role={animationCompatibility.level === "error" ? "alert" : "status"}
+            data-testid="title-animation-compatibility-notice"
+            data-compatibility-level={animationCompatibility.level}
+            className={`rounded-[2px] border px-2 py-1 text-[9px] leading-snug ${
+              animationCompatibility.level === "error"
+                ? "border-[var(--status-danger)]/60 bg-[var(--status-danger)]/10 text-[var(--status-danger)]"
+                : "border-amber-500/50 bg-amber-500/10 text-amber-300"
+            }`}
+          >
+            {animationCompatibility.message}
+          </div>
+        )}
+
         {/* Primary Insert Action + Reset */}
         <div className="flex items-center gap-1.5 pt-1">
           <button
             type="button"
-            disabled={disabled}
+            disabled={disabled || !animationCompatibility.canInsert}
             data-testid="title-insert-button"
             onClick={handleInsertTitle}
-            className="flex h-[26px] flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-semibold text-[var(--text-primary)] transition-colors hover:bg-[var(--accent-focus)]/25"
+            className="flex h-[26px] flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-semibold text-[var(--text-primary)] transition-colors hover:bg-[var(--accent-focus)]/25 disabled:opacity-40"
           >
             <Plus className="h-3.5 w-3.5 shrink-0" />
             <span>タイムラインへ挿入</span>

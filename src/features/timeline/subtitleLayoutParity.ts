@@ -6,6 +6,279 @@ export const MAX_SUBTITLE_FONT_WEIGHT = 900;
 export const DEFAULT_SUBTITLE_LETTER_SPACING = 0;
 export const MIN_SUBTITLE_LETTER_SPACING = -10;
 export const MAX_SUBTITLE_LETTER_SPACING = 50;
+export const DEFAULT_TYPEWRITER_REVEAL_RATIO = 0.6;
+
+const SUPPORTED_SUBTITLE_ANIMATIONS = new Set<string>([
+  "none",
+  "fade",
+  "slide_up",
+  "pop",
+  "typewriter",
+]);
+
+function isGraphemeExtenderCodePoint(cp: number): boolean {
+  return (
+    (cp >= 0x0300 && cp <= 0x036f) ||
+    (cp >= 0x1ab0 && cp <= 0x1aff) ||
+    (cp >= 0x1dc0 && cp <= 0x1dff) ||
+    (cp >= 0x20d0 && cp <= 0x20ff) ||
+    (cp >= 0x3099 && cp <= 0x309a) ||
+    (cp >= 0xfe00 && cp <= 0xfe0f) ||
+    (cp >= 0xfe20 && cp <= 0xfe2f) ||
+    (cp >= 0x1f3fb && cp <= 0x1f3ff) ||
+    (cp >= 0xe0100 && cp <= 0xe01ef)
+  );
+}
+
+/**
+ * Mirrors Rust `split_typewriter_graphemes`: splits text into user-perceived character clusters
+ * so Japanese characters, combining dakuten, variation selectors, and ZWJ sequences stay intact.
+ */
+export function splitTypewriterGraphemes(text: string): string[] {
+  const codePoints = Array.from(text);
+  const clusters: string[] = [];
+  let i = 0;
+  while (i < codePoints.length) {
+    let cluster = codePoints[i];
+    let afterZwj = codePoints[i] === "\u200d";
+    i += 1;
+    while (i < codePoints.length) {
+      const next = codePoints[i];
+      const nextCp = next.codePointAt(0) ?? 0;
+      if (next === "\u200d") {
+        cluster += next;
+        i += 1;
+        afterZwj = true;
+        continue;
+      }
+      if (afterZwj || isGraphemeExtenderCodePoint(nextCp)) {
+        cluster += next;
+        i += 1;
+        afterZwj = false;
+        continue;
+      }
+      break;
+    }
+    clusters.push(cluster);
+  }
+  return clusters;
+}
+
+/**
+ * Mirrors Rust `resolve_typewriter_reveal_duration_ms`.
+ */
+export function resolveTypewriterRevealDurationMs(
+  cueDurationMs: number,
+  configuredRevealMs?: number | null,
+): number {
+  const safeCueMs = Math.max(1, Math.round(Number.isFinite(cueDurationMs) ? cueDurationMs : 1));
+  if (
+    typeof configuredRevealMs === "number" &&
+    Number.isFinite(configuredRevealMs) &&
+    configuredRevealMs > 0
+  ) {
+    return Math.min(Math.round(configuredRevealMs), safeCueMs);
+  }
+  return Math.max(1, Math.min(safeCueMs, Math.round(safeCueMs * DEFAULT_TYPEWRITER_REVEAL_RATIO)));
+}
+
+/**
+ * Mirrors Rust `resolve_typewriter_visible_count_for_total` with identical integer arithmetic.
+ */
+export function resolveTypewriterVisibleCountForTotal(
+  totalGraphemes: number,
+  elapsedMs: number,
+  cueDurationMs: number,
+  revealDurationMs?: number | null,
+): number {
+  if (totalGraphemes <= 0) return 0;
+  if (totalGraphemes === 1) return 1;
+  const effectiveRevealMs = resolveTypewriterRevealDurationMs(cueDurationMs, revealDurationMs);
+  const safeElapsedMs = Math.max(0, Math.floor(Number.isFinite(elapsedMs) ? elapsedMs : 0));
+  if (safeElapsedMs >= effectiveRevealMs) {
+    return totalGraphemes;
+  }
+  const intervals = totalGraphemes - 1;
+  const revealedExtra = Math.floor((safeElapsedMs * intervals) / effectiveRevealMs);
+  return 1 + Math.min(intervals, revealedExtra);
+}
+
+/**
+ * Mirrors Rust `resolve_typewriter_visible_graphemes`.
+ */
+export function resolveTypewriterVisibleGraphemes(
+  text: string,
+  elapsedMs: number,
+  cueDurationMs: number,
+  revealDurationMs?: number | null,
+): number {
+  const normalized = text.replace(/\r\n/g, "\n").replace(/\r/g, "\n").trim();
+  let total = 0;
+  for (const rawLine of normalized.split("\n")) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+    total += splitTypewriterGraphemes(trimmed).length;
+  }
+  return resolveTypewriterVisibleCountForTotal(total, elapsedMs, cueDurationMs, revealDurationMs);
+}
+
+export interface SubtitleTypewriterLineSlice {
+  readonly lineKey: string;
+  readonly fullLine: string;
+  readonly visibleText: string;
+  readonly hiddenText: string;
+}
+
+export interface SubtitleTypewriterState {
+  readonly active: boolean;
+  readonly totalGraphemes: number;
+  readonly visibleGraphemes: number;
+  readonly revealDurationMs: number;
+  readonly completionTimeMs: number;
+  readonly visibleText: string;
+  readonly lineSlices: readonly SubtitleTypewriterLineSlice[];
+}
+
+export function evaluateSubtitleTypewriterAt(
+  cue: SubtitleCueDto,
+  lines: readonly string[],
+  playheadMs: number,
+): SubtitleTypewriterState {
+  const lineClusters = lines.map((line) => splitTypewriterGraphemes(line));
+  const totalGraphemes = lineClusters.reduce((sum, clusters) => sum + clusters.length, 0);
+  const cueDurationMs = Math.max(1, Math.round(cue.endMs - cue.startMs));
+  const revealDurationMs = resolveTypewriterRevealDurationMs(
+    cueDurationMs,
+    cue.style.typewriterRevealMs,
+  );
+  const completionTimeMs = cue.startMs + revealDurationMs;
+
+  if (cue.style.animation !== "typewriter") {
+    return {
+      active: false,
+      totalGraphemes,
+      visibleGraphemes: totalGraphemes,
+      revealDurationMs,
+      completionTimeMs,
+      visibleText: lines.join("\n"),
+      lineSlices: lines.map((line, idx) => ({
+        lineKey: `line-${idx}-${line}`,
+        fullLine: line,
+        visibleText: line,
+        hiddenText: "",
+      })),
+    };
+  }
+
+  const elapsedMs = Math.max(0, Math.round(playheadMs - cue.startMs));
+  const visibleGraphemes = resolveTypewriterVisibleCountForTotal(
+    totalGraphemes,
+    elapsedMs,
+    cueDurationMs,
+    cue.style.typewriterRevealMs,
+  );
+
+  let remaining = visibleGraphemes;
+  const lineSlices: SubtitleTypewriterLineSlice[] = [];
+  const visibleLines: string[] = [];
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const clusters = lineClusters[i];
+    const take = Math.min(remaining, clusters.length);
+    remaining = Math.max(0, remaining - clusters.length);
+    const visibleText = clusters.slice(0, take).join("");
+    const hiddenText = clusters.slice(take).join("");
+    lineSlices.push({
+      lineKey: `line-${i}-${lines[i]}`,
+      fullLine: lines[i],
+      visibleText,
+      hiddenText,
+    });
+    if (visibleText.length > 0) {
+      visibleLines.push(visibleText);
+    }
+  }
+
+  return {
+    active: true,
+    totalGraphemes,
+    visibleGraphemes,
+    revealDurationMs,
+    completionTimeMs,
+    visibleText: visibleLines.join("\n"),
+    lineSlices,
+  };
+}
+
+export interface SubtitleAnimationValidationResult {
+  readonly valid: boolean;
+  readonly level: "ok" | "warning" | "error";
+  readonly code:
+    | "ok"
+    | "unsupported_animation"
+    | "invalid_reveal_non_positive"
+    | "reveal_exceeds_cue_duration"
+    | "karaoke_conflict";
+  readonly message: string | null;
+}
+
+/**
+ * Pre-application domain validator mirroring Rust `SubtitleCue::validate()` so
+ * unreproducible animation settings are clearly surfaced before applying.
+ */
+export function validateSubtitleAnimationSpec(params: {
+  readonly animation: string;
+  readonly cueDurationMs: number;
+  readonly typewriterRevealMs?: number | null;
+  readonly hasActiveKaraoke?: boolean;
+}): SubtitleAnimationValidationResult {
+  if (!SUPPORTED_SUBTITLE_ANIMATIONS.has(params.animation)) {
+    return {
+      valid: false,
+      level: "error",
+      code: "unsupported_animation",
+      message: `未対応の字幕アニメーション「${params.animation}」は納品映像で再現できないため適用できません`,
+    };
+  }
+
+  const safeCueDurationMs = Math.max(
+    1,
+    Math.round(Number.isFinite(params.cueDurationMs) ? params.cueDurationMs : 0),
+  );
+  if (params.typewriterRevealMs !== undefined && params.typewriterRevealMs !== null) {
+    if (!Number.isFinite(params.typewriterRevealMs) || params.typewriterRevealMs <= 0) {
+      return {
+        valid: false,
+        level: "error",
+        code: "invalid_reveal_non_positive",
+        message: "タイプライターの文字送り完了時間は 1ms 以上を指定してください",
+      };
+    }
+    if (
+      params.animation === "typewriter" &&
+      Math.round(params.typewriterRevealMs) > safeCueDurationMs
+    ) {
+      return {
+        valid: false,
+        level: "error",
+        code: "reveal_exceeds_cue_duration",
+        message: `文字送り完了時間（${Math.round(params.typewriterRevealMs)}ms）が字幕の表示時間（${safeCueDurationMs}ms）を超えているため適用できません（1〜${safeCueDurationMs}ms で指定してください）`,
+      };
+    }
+  }
+
+  if (params.animation === "typewriter" && params.hasActiveKaraoke) {
+    return {
+      valid: false,
+      level: "error",
+      code: "karaoke_conflict",
+      message:
+        "カラオケ字幕アニメーションが有効なため、タイプライター演出と同時に適用できません（先にカラオケをオフにしてください）",
+    };
+  }
+
+  return { valid: true, level: "ok", code: "ok", message: null };
+}
 
 const FADE_SEC = 0.25;
 const SLIDE_UP_SEC = 0.3;
@@ -441,6 +714,7 @@ export interface SubtitleOverlayLayout {
   readonly offsetXPx: number;
   readonly offsetYPx: number;
   readonly opacity: number;
+  readonly typewriter: SubtitleTypewriterState;
 }
 
 export function computeSubtitleOverlayLayout(
@@ -476,6 +750,7 @@ export function computeSubtitleOverlayLayout(
   const maxTextWidthPx = Math.max(fontSizePx * 2, safeW * 0.86);
   const lines = wrapSubtitleLinesKinsoku(cue.text, fontSizePx, maxTextWidthPx, letterSpacingPx);
   const motion = evaluateSubtitleMotionAt(cue, playheadMs, safeW, safeH);
+  const typewriter = evaluateSubtitleTypewriterAt(cue, lines, playheadMs);
 
   const padXPx = Math.max(8 * scale, fontSizePx * 0.55);
   const padYPx = Math.max(6 * scale, fontSizePx * 0.32);
@@ -499,5 +774,6 @@ export function computeSubtitleOverlayLayout(
     offsetXPx,
     offsetYPx,
     opacity: motion.opacity,
+    typewriter,
   };
 }

@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   Clock,
   FileImage,
+  GitCompareArrows,
   MapPin,
   Plus,
   RefreshCw,
@@ -15,6 +16,7 @@ import {
 } from "lucide-react";
 import { type ChangeEvent, useRef, useState } from "react";
 import type { MediaPoolItem } from "../../app/studioTypes";
+import { CUT_VERSION_STATUS_LABELS, resolveActiveCutVersion } from "./cutReviewEngine";
 import {
   formatDurationSecondsAndFrames,
   type StoryboardCharacterAppearance,
@@ -31,6 +33,7 @@ export interface StoryboardCutEditorProps {
   fps: number;
   mediaPool: readonly MediaPoolItem[];
   mediaThumbUrls: ReadonlyMap<string, string>;
+  onOpenReviewCompare?: () => void;
   onUpdateCut: (cutId: string, patch: StoryboardCutPatch, label?: string) => void;
   onSetDurationMs: (cutId: string, durationMs: number) => void;
   onNudgeDurationMs: (cutId: string, deltaMs: number) => void;
@@ -65,6 +68,7 @@ export function StoryboardCutEditor({
   fps,
   mediaPool,
   mediaThumbUrls,
+  onOpenReviewCompare,
   onUpdateCut,
   onSetDurationMs,
   onNudgeDurationMs,
@@ -565,6 +569,34 @@ export function StoryboardCutEditor({
                   </span>
                 </div>
               )}
+
+              {/* Active Version & Quick Jump to Frame.io-grade Version Compare */}
+              {(() => {
+                const activeVer = resolveActiveCutVersion(cut);
+                if (!activeVer) return null;
+                return (
+                  <div className="flex items-center justify-between gap-2 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1.5 text-[10px]">
+                    <div className="min-w-0 truncate text-[var(--text-secondary)]">
+                      採用版:{" "}
+                      <strong className="text-[var(--text-primary)]">
+                        {activeVer.versionLabel}
+                      </strong>{" "}
+                      ({CUT_VERSION_STATUS_LABELS[activeVer.status]} · 全{cut.versions.length}版)
+                    </div>
+                    {onOpenReviewCompare && (
+                      <button
+                        type="button"
+                        data-testid="cut-editor-open-review-compare-btn"
+                        onClick={onOpenReviewCompare}
+                        className="flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                      >
+                        <GitCompareArrows className="h-3 w-3 text-[var(--accent-focus)]" />
+                        <span>版比較・修正指示</span>
+                      </button>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
           </>
         ) : (

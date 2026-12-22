@@ -25,16 +25,21 @@ pub struct TimelineMediaSource {
 
 impl TimelineSequence {
     /// タイムラインが使う素材ファイルの一覧（重複を含む、トラック順・クリップ順）。
+    /// 複合クリップの参照パス (`compound://...`) は除外し、内包する実素材パスを含める。
     pub fn media_sources(&self) -> Vec<TimelineMediaSource> {
         let clips = self.tracks.iter().flat_map(|track| {
-            track.clips.iter().map(|clip| TimelineMediaSource {
-                path: clip.source_path.clone(),
-                user: TimelineMediaUser::Clip {
-                    track_id: track.id.clone(),
-                    clip_id: clip.id.clone(),
-                    name: clip.name.clone(),
-                },
-            })
+            track
+                .clips
+                .iter()
+                .filter(|clip| !clip.is_compound_clip())
+                .map(|clip| TimelineMediaSource {
+                    path: clip.source_path.clone(),
+                    user: TimelineMediaUser::Clip {
+                        track_id: track.id.clone(),
+                        clip_id: clip.id.clone(),
+                        name: clip.name.clone(),
+                    },
+                })
         });
         let separate_audio = self.audio_split_edits.iter().filter_map(|edit| {
             edit.audio_source_path
@@ -46,7 +51,39 @@ impl TimelineSequence {
                     },
                 })
         });
-        clips.chain(separate_audio).collect()
+        let nested_clips = self.compound_definitions.values().flat_map(|def| {
+            def.tracks.iter().flat_map(|track| {
+                track
+                    .clips
+                    .iter()
+                    .filter(|clip| !clip.is_compound_clip())
+                    .map(|clip| TimelineMediaSource {
+                        path: clip.source_path.clone(),
+                        user: TimelineMediaUser::Clip {
+                            track_id: track.id.clone(),
+                            clip_id: clip.id.clone(),
+                            name: clip.name.clone(),
+                        },
+                    })
+            })
+        });
+        let nested_separate_audio = self.compound_definitions.values().flat_map(|def| {
+            def.audio_split_edits.iter().filter_map(|edit| {
+                edit.audio_source_path
+                    .as_ref()
+                    .map(|path| TimelineMediaSource {
+                        path: path.clone(),
+                        user: TimelineMediaUser::SeparateAudio {
+                            clip_id: edit.clip_id.clone(),
+                        },
+                    })
+            })
+        });
+        clips
+            .chain(separate_audio)
+            .chain(nested_clips)
+            .chain(nested_separate_audio)
+            .collect()
     }
 
     /// 付け替え表に載っている素材の場所を書き換え、書き換えた箇所の数を返す。
@@ -66,6 +103,24 @@ impl TimelineSequence {
             if let Some(next) = edit.audio_source_path.as_ref().and_then(|p| remap.get(p)) {
                 edit.audio_source_path = Some(next.clone());
                 changed += 1;
+            }
+        }
+        for def in self.compound_definitions.values_mut() {
+            for clip in def
+                .tracks
+                .iter_mut()
+                .flat_map(|track| track.clips.iter_mut())
+            {
+                if let Some(next) = remap.get(&clip.source_path) {
+                    clip.source_path = next.clone();
+                    changed += 1;
+                }
+            }
+            for edit in &mut def.audio_split_edits {
+                if let Some(next) = edit.audio_source_path.as_ref().and_then(|p| remap.get(p)) {
+                    edit.audio_source_path = Some(next.clone());
+                    changed += 1;
+                }
             }
         }
         changed

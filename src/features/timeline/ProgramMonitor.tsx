@@ -255,9 +255,22 @@ function SubtitleOverlay({
               data-testid="program-monitor-subtitle-cue"
               data-cue-id={cue.id}
               data-subtitle-cue-id={cue.id}
+              data-subtitle-animation={style.animation}
               data-wrapped-lines={String(layout.lines.length)}
               data-font-weight={String(layout.fontWeight)}
               data-letter-spacing={String(style.letterSpacing ?? 0)}
+              data-typewriter-visible-count={
+                layout.typewriter.active ? String(layout.typewriter.visibleGraphemes) : undefined
+              }
+              data-typewriter-total-count={
+                layout.typewriter.active ? String(layout.typewriter.totalGraphemes) : undefined
+              }
+              data-typewriter-visible-text={
+                layout.typewriter.active ? layout.typewriter.visibleText : undefined
+              }
+              data-typewriter-completion-ms={
+                layout.typewriter.active ? String(layout.typewriter.completionTimeMs) : undefined
+              }
               className={`absolute inset-x-0 flex justify-center ${posClass}`}
               style={{
                 opacity: layout.opacity,
@@ -286,7 +299,22 @@ function SubtitleOverlay({
                       : "transparent",
                 }}
               >
-                {layout.lines.join("\n")}
+                {layout.typewriter.active
+                  ? layout.typewriter.lineSlices.map((slice) => (
+                      <span key={`${cue.id}-${slice.lineKey}`} className="block">
+                        <span data-testid="typewriter-visible-segment">{slice.visibleText}</span>
+                        {slice.hiddenText.length > 0 && (
+                          <span
+                            data-testid="typewriter-hidden-segment"
+                            aria-hidden="true"
+                            style={{ visibility: "hidden" }}
+                          >
+                            {slice.hiddenText}
+                          </span>
+                        )}
+                      </span>
+                    ))
+                  : layout.lines.join("\n")}
               </span>
             </div>
           );

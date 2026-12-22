@@ -836,7 +836,7 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
                     "text": { "type": "string" },
                     "style": {
                         "type": "object",
-                        "description": "Optional SubtitleStyle fields: font_family, font_size (8..240), font_weight (100..900, default 700), letter_spacing (-10..50 px on 1080px short side, default 0), color_hex, outline_color_hex, outline_width, background_hex, background_opacity, position (top/center/bottom), offset_x, offset_y, animation (none/fade/slide_up/pop)"
+                        "description": "Optional SubtitleStyle fields: font_family, font_size (8..240), font_weight (100..900, default 700), letter_spacing (-10..50 px on 1080px short side, default 0), color_hex, outline_color_hex, outline_width, background_hex, background_opacity, position (top/center/bottom), offset_x, offset_y, animation (none/fade/slide_up/pop/typewriter), typewriter_reveal_ms (1..=cue_duration_ms)"
                     }
                 }
             }),

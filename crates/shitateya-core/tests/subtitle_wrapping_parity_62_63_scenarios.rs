@@ -345,6 +345,7 @@ fn scenario_1_vertical_and_horizontal_parity_newlines_fonts_and_box() {
             offset_y: -0.04,
             letter_spacing: 0.0,
             animation: SubtitleAnimation::None,
+            typewriter_reveal_ms: None,
         },
         karaoke: None,
     };
@@ -545,6 +546,7 @@ fn scenario_3_font_weight_and_letter_spacing_rendered_in_preview_and_export() {
             offset_y: 0.0,
             letter_spacing,
             animation: SubtitleAnimation::None,
+            typewriter_reveal_ms: None,
         },
         karaoke: None,
     };

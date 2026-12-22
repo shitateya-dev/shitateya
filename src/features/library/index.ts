@@ -51,6 +51,7 @@ export {
   type MultiAssetStyleBibleOptions,
   type MultiAssetStyleBibleResult,
   type StyleBibleFormat,
+  type StyleBibleSourceCitation,
 } from "./assetLibraryStyleBible";
 export {
   SharedAssetLibraryModal,
