@@ -110,12 +110,13 @@ pub use model3d::{
 pub use motion_tracking::{
     apply_tracked_mosaic_blur_rgba, compute_required_auto_crop_zoom, compute_stabilization_offsets,
     estimate_camera_motion_across_rgba_frames, evaluate_stabilization_transform,
-    evaluate_track_pin_offset, track_region_across_rgba_frames, AnalysisRgbaFrame,
-    CameraMotionSampleSpec, ClipMotionTrackSpec, ClipMotionTrackingSpec, ClipStabilizationSpec,
-    MotionTrackAnalysisOptions, MotionTrackAttachmentSpec, MotionTrackPinSpec, ResolvedTrackPin,
-    StabilizationAnalysisOptions, StabilizationFrameOffset, StabilizationMode,
-    StabilizationOffsetPlan, StabilizationSmoothingKernel, TrackPointSpec,
-    TrackingFollowTargetKind, TrackingRegionSpec,
+    evaluate_track_pin_offset, evaluate_tracked_position_with_overrides,
+    track_region_across_rgba_frames, AnalysisRgbaFrame, CameraMotionSampleSpec,
+    ClipMotionTrackSpec, ClipMotionTrackingSpec, ClipStabilizationSpec, MotionTrackAnalysisOptions,
+    MotionTrackAttachmentSpec, MotionTrackManualOverrideSpec, MotionTrackOverrideKeyframeSpec,
+    MotionTrackOverrideMode, MotionTrackPinSpec, ResolvedTrackPin, StabilizationAnalysisOptions,
+    StabilizationFrameOffset, StabilizationMode, StabilizationOffsetPlan,
+    StabilizationSmoothingKernel, TrackPointSpec, TrackingFollowTargetKind, TrackingRegionSpec,
 };
 pub use preview_cache::{
     build_preview_cache_media_url, collect_visual_source_paths, is_safe_cache_identifier,

@@ -1079,6 +1079,7 @@ export type ClipMotionTrackSpecDto_Deserialize = {
 	points?: TrackPointSpecDto_Deserialize[],
 	attachment: MotionTrackAttachmentSpecDto_Deserialize,
 	bypassed?: boolean,
+	manualOverrides?: MotionTrackManualOverrideSpecDto_Deserialize[],
 };
 
 export type ClipMotionTrackSpecDto_Serialize = {
@@ -1089,6 +1090,7 @@ export type ClipMotionTrackSpecDto_Serialize = {
 	points: TrackPointSpecDto_Serialize[],
 	attachment: MotionTrackAttachmentSpecDto_Serialize,
 	bypassed: boolean,
+	manualOverrides?: MotionTrackManualOverrideSpecDto_Serialize[],
 };
 
 export type ClipMotionTrackingSpecDto = ClipMotionTrackingSpecDto_Serialize | ClipMotionTrackingSpecDto_Deserialize;
@@ -2396,6 +2398,42 @@ export type MotionTrackAttachmentSpecDto_Serialize = {
 	lockX: boolean,
 	lockY: boolean,
 };
+
+export type MotionTrackManualOverrideSpecDto = MotionTrackManualOverrideSpecDto_Serialize | MotionTrackManualOverrideSpecDto_Deserialize;
+
+export type MotionTrackManualOverrideSpecDto_Deserialize = {
+	id: string,
+	startMs: number | null,
+	endMs: number | null,
+	offsetX: number | null,
+	offsetY: number | null,
+	mode?: MotionTrackOverrideModeDto,
+	keyframes?: MotionTrackOverrideKeyframeSpecDto[],
+	featherMs?: number | null,
+	enabled?: boolean,
+	label?: string,
+};
+
+export type MotionTrackManualOverrideSpecDto_Serialize = {
+	id: string,
+	startMs: number | null,
+	endMs: number | null,
+	offsetX: number | null,
+	offsetY: number | null,
+	mode?: MotionTrackOverrideModeDto,
+	keyframes?: MotionTrackOverrideKeyframeSpecDto[],
+	featherMs?: number | null,
+	enabled?: boolean,
+	label?: string,
+};
+
+export type MotionTrackOverrideKeyframeSpecDto = {
+	timeMs: number | null,
+	offsetX: number | null,
+	offsetY: number | null,
+};
+
+export type MotionTrackOverrideModeDto = "relative_offset" | "absolute_offset";
 
 export type MotionTrackPinSpecDto = {
 	sourceClipId: string,

@@ -191,21 +191,27 @@ export function EffectsInspectorTab({
       ? initialMotionTrackingTab
       : activeMotionState.activeTab;
 
+  const activeOverrideCount = activeMotionState.manualOverrides.filter((ov) => ov.enabled).length;
+
   const hasMotionActivity =
-    activeMotionState.bakedKeyframeCount > 0 || activeMotionState.stabilizationApplied;
+    activeMotionState.bakedKeyframeCount > 0 ||
+    activeMotionState.stabilizationApplied ||
+    activeOverrideCount > 0;
 
   const motionStatusBadge =
     activeMotionState.bakedKeyframeCount > 0 && activeMotionState.stabilizationApplied
       ? "KF+補正"
       : activeMotionState.bakedKeyframeCount > 0
         ? `KF ${activeMotionState.bakedKeyframeCount}`
-        : activeMotionState.stabilizationApplied && activeMotionState.stabilization.enabled
-          ? `補正 ${(activeMotionState.lastStabilizationResult?.appliedZoom ?? 1).toFixed(2)}x`
-          : activeMotionTab === "stabilization"
-            ? activeMotionState.stabilization.enabled
-              ? "手ブレ補正"
-              : "OFF"
-            : "追従";
+        : activeOverrideCount > 0 && activeMotionTab === "tracking"
+          ? `手動補正 ${activeOverrideCount}区間`
+          : activeMotionState.stabilizationApplied && activeMotionState.stabilization.enabled
+            ? `補正 ${(activeMotionState.lastStabilizationResult?.appliedZoom ?? 1).toFixed(2)}x`
+            : activeMotionTab === "stabilization"
+              ? activeMotionState.stabilization.enabled
+                ? "手ブレ補正"
+                : "OFF"
+              : "追従";
 
   const persistClipMotionTracking = async (
     nextState: ReturnType<typeof clipMotionTrackingActions.getClipState>,
@@ -377,9 +383,13 @@ export function EffectsInspectorTab({
     }
   };
 
+  const safePlayheadMs =
+    typeof studio.playheadMs === "number" && Number.isFinite(studio.playheadMs)
+      ? studio.playheadMs
+      : selectedClip.startMs;
   const clipLocalMs = Math.max(
     0,
-    Math.min(selectedClip.durationMs, Math.round(studio.playheadMs - selectedClip.startMs)),
+    Math.min(selectedClip.durationMs, Math.round(safePlayheadMs - selectedClip.startMs)),
   );
   const blurKeyframes = selectedClip.keyframes
     .filter((kf) => kf.property === "blur_radius")
@@ -594,6 +604,19 @@ export function EffectsInspectorTab({
                 const updated = clipMotionTrackingActions.setClipAttachment(
                   selectedClip.id,
                   nextAttachment,
+                  canvasSize,
+                );
+                if (updated.lastTrackResult && updated.lastTrackResult.points.length > 0) {
+                  void persistClipMotionTracking(updated);
+                }
+              }}
+              manualOverrides={activeMotionState.manualOverrides}
+              clipDurationMs={selectedClip.durationMs}
+              currentLocalTimeMs={clipLocalMs}
+              onManualOverridesChange={(nextOverrides) => {
+                const updated = clipMotionTrackingActions.setClipManualOverrides(
+                  selectedClip.id,
+                  nextOverrides,
                   canvasSize,
                 );
                 if (updated.lastTrackResult && updated.lastTrackResult.points.length > 0) {
