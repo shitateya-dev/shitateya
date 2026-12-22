@@ -86,6 +86,11 @@ import {
 } from "./audioEqMath";
 import { FairlightMixerConsole } from "./FairlightMixerConsole";
 import {
+  createDefaultFairlightCrossfade,
+  type FairlightCrossfadeState,
+  normalizeCrossfadeForDuration,
+} from "./fairlightBackendBridge";
+import {
   createDefaultFairlightMixerState,
   evaluateFairlightMixer,
   type FairlightMixerState,
@@ -144,13 +149,23 @@ export interface FairlightTargetOption {
   label: string;
 }
 
+export interface FairlightClipSyncStatus {
+  mode: "synced" | "syncing" | "local";
+  clipId?: string;
+  clipName?: string;
+  trackName?: string;
+}
+
 export interface FairlightRackPanelProps {
   chain?: FairlightAudioChain;
-  onChange?: (next: FairlightAudioChain) => void;
+  onChange?: (next: FairlightAudioChain, meta?: { immediate?: boolean }) => void;
   targetLabel?: string;
   targetOptions?: readonly FairlightTargetOption[];
   selectedTargetId?: string;
   onSelectTargetId?: (targetId: string) => void;
+  boundClipSyncStatus?: FairlightClipSyncStatus;
+  clipCrossfade?: FairlightCrossfadeState;
+  onClipCrossfadeChange?: (next: FairlightCrossfadeState, meta?: { immediate?: boolean }) => void;
   sampleRateLabel?: string;
   mixPresetLabel?: string;
   inputLevelDb?: number;
@@ -190,7 +205,11 @@ export interface FairlightRackPanelProps {
   analysisSamples?: Float32Array | null;
   speechRanges?: readonly AudioSpeechRange[];
   volumeAutomationPoints?: readonly AudioAutomationPoint[];
-  onVolumeAutomationPointsChange?: (nextPoints: AudioAutomationPoint[], enabled: boolean) => void;
+  onVolumeAutomationPointsChange?: (
+    nextPoints: AudioAutomationPoint[],
+    enabled: boolean,
+    meta?: { immediate?: boolean },
+  ) => void;
   duckingCurveOptions?: AutoDuckingCurveOptions;
   onDuckingCurveOptionsChange?: (next: Required<AutoDuckingCurveOptions>) => void;
 }
@@ -369,6 +388,7 @@ interface ModuleHeaderProps {
   enabled: boolean;
   disabled?: boolean;
   toggleLabel: string;
+  testId?: string;
   onToggle: () => void;
 }
 
@@ -378,6 +398,7 @@ function ModuleHeader({
   enabled,
   disabled = false,
   toggleLabel,
+  testId,
   onToggle,
 }: ModuleHeaderProps) {
   return (
@@ -398,18 +419,19 @@ function ModuleHeader({
       </div>
       <button
         type="button"
+        data-testid={testId}
         disabled={disabled}
         aria-label={toggleLabel}
         aria-pressed={enabled}
         onClick={onToggle}
-        className={`flex h-[18px] items-center gap-1 rounded-[2px] px-1.5 text-[9px] font-semibold transition-colors ${
+        className={`flex h-[18px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] px-1.5 text-[9px] font-semibold transition-colors ${
           enabled
             ? "bg-[var(--accent-focus)]/20 text-[var(--accent-focus)] ring-1 ring-inset ring-[var(--accent-focus)]/60"
             : "border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
         } disabled:opacity-40`}
       >
-        <Power className="h-2.5 w-2.5" />
-        <span>{enabled ? "ON" : "OFF"}</span>
+        <Power className="h-2.5 w-2.5 shrink-0" />
+        <span>{enabled ? "有効" : "無効"}</span>
       </button>
     </div>
   );
@@ -422,6 +444,9 @@ export function FairlightRackPanel({
   targetOptions,
   selectedTargetId,
   onSelectTargetId,
+  boundClipSyncStatus,
+  clipCrossfade: controlledClipCrossfade,
+  onClipCrossfadeChange,
   sampleRateLabel,
   mixPresetLabel,
   inputLevelDb,
@@ -467,6 +492,9 @@ export function FairlightRackPanel({
 }: FairlightRackPanelProps) {
   const [internalChain, setInternalChain] = useState<FairlightAudioChain>(
     createDefaultFairlightChain,
+  );
+  const [internalCrossfade, setInternalCrossfade] = useState<FairlightCrossfadeState>(
+    createDefaultFairlightCrossfade,
   );
   const [internalView, setInternalView] = useState<FairlightWorkspaceView>(initialView);
   const [internalMixerState, setInternalMixerState] = useState<FairlightMixerState>(() =>
@@ -594,11 +622,25 @@ export function FairlightRackPanel({
     [rawSelectedMixerStripId, resolvedMixerState.tracks, targetLabel],
   );
 
-  const commitChain = (next: FairlightAudioChain) => {
+  const commitChain = (next: FairlightAudioChain, meta?: { immediate?: boolean }) => {
     if (controlledOnChange) {
-      controlledOnChange(next);
+      controlledOnChange(next, meta);
     } else {
       setInternalChain(next);
+    }
+  };
+
+  const effectiveCrossfade = controlledClipCrossfade ?? internalCrossfade;
+  const commitCrossfade = (next: FairlightCrossfadeState, meta?: { immediate?: boolean }) => {
+    const normalized = normalizeCrossfadeForDuration(
+      next.crossfadeInMs,
+      next.crossfadeOutMs,
+      effectiveDurationMs,
+    );
+    if (onClipCrossfadeChange) {
+      onClipCrossfadeChange(normalized, meta);
+    } else {
+      setInternalCrossfade(normalized);
     }
   };
 
@@ -1117,22 +1159,27 @@ export function FairlightRackPanel({
   const handleVolumeAutomationEnvelopeChange = (
     nextPoints: AudioAutomationPoint[],
     enabled: boolean,
+    meta?: { immediate?: boolean },
   ) => {
     if (onVolumeAutomationPointsChange) {
-      onVolumeAutomationPointsChange(nextPoints, enabled);
+      onVolumeAutomationPointsChange(nextPoints, enabled, meta);
     } else {
-      commitChain({
-        ...chain,
-        activePresetId: null,
-        volumeAutomation: pointsToAutomationLane(nextPoints, enabled),
-      });
+      commitChain(
+        {
+          ...chain,
+          activePresetId: null,
+          volumeAutomation: pointsToAutomationLane(nextPoints, enabled),
+        },
+        meta,
+      );
     }
   };
 
   const updateSelectedBand = (
     patch: Partial<Pick<EqBandConfig, "enabled" | "filterType" | "frequencyHz" | "gainDb" | "q">>,
+    meta?: { immediate?: boolean },
   ) => {
-    commitChain(updateEqBandInChain(chain, selectedBandIndex, patch));
+    commitChain(updateEqBandInChain(chain, selectedBandIndex, patch), meta);
   };
 
   const handleBandPointerDown = (e: ReactPointerEvent<SVGGElement>, bandIndex: number) => {
@@ -1165,6 +1212,7 @@ export function FairlightRackPanel({
       if (e.currentTarget.hasPointerCapture(e.pointerId)) {
         e.currentTarget.releasePointerCapture(e.pointerId);
       }
+      commitChain(chain, { immediate: true });
     }
   };
 
@@ -1183,7 +1231,8 @@ export function FairlightRackPanel({
     setInternalMasteringAb(createInitialMasteringAbState());
     setInternalLastNormalizeDeltaDb(null);
     setInternalLastNormalizeCeilingLimited(false);
-    commitChain(resetFairlightChain());
+    commitChain(resetFairlightChain(), { immediate: true });
+    commitCrossfade(createDefaultFairlightCrossfade(), { immediate: true });
     setSelectedBandIndex(3);
   };
 
@@ -1297,7 +1346,7 @@ export function FairlightRackPanel({
                     data-fairlight-view={viewTab.id}
                     title={viewTab.description}
                     onClick={() => handleSelectView(viewTab.id)}
-                    className={`flex h-[20px] items-center gap-1 rounded-[2px] px-2 text-[10px] font-semibold transition-colors ${
+                    className={`flex h-[20px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] px-2 text-[10px] font-semibold transition-colors ${
                       active
                         ? "bg-[var(--accent-focus)] text-[#0d0f14]"
                         : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -1403,14 +1452,16 @@ export function FairlightRackPanel({
                   data-testid="fairlight-global-bypass"
                   aria-label="DSP チェーン全体バイパス"
                   aria-pressed={chainBypassed}
-                  onClick={() => commitChain({ ...chain, enabled: !chain.enabled })}
-                  className={`flex h-[22px] items-center gap-1 rounded-[2px] px-2 text-[10px] font-semibold transition-colors ${
+                  onClick={() =>
+                    commitChain({ ...chain, enabled: !chain.enabled }, { immediate: true })
+                  }
+                  className={`flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] px-2 text-[10px] font-semibold transition-colors ${
                     chainBypassed
                       ? "bg-[var(--status-warn)] text-[#141518]"
                       : "border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                   }`}
                 >
-                  <Power className="h-3 w-3" />
+                  <Power className="h-3 w-3 shrink-0" />
                   <span>{chainBypassed ? "バイパス中" : "全体バイパス"}</span>
                 </button>
 
@@ -1419,9 +1470,9 @@ export function FairlightRackPanel({
                   data-testid="fairlight-global-reset"
                   aria-label="DSP 設定をすべてリセット"
                   onClick={handleResetAll}
-                  className="flex h-[22px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  className="flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                 >
-                  <RotateCcw className="h-3 w-3" />
+                  <RotateCcw className="h-3 w-3 shrink-0" />
                   <span>リセット</span>
                 </button>
 
@@ -1432,7 +1483,7 @@ export function FairlightRackPanel({
                   aria-expanded={effectiveIpcDrawerOpen}
                   aria-controls="fairlight-advanced-ipc-drawer"
                   onClick={handleToggleIpcDrawer}
-                  className={`flex h-[22px] items-center gap-1 rounded-[2px] border px-2 text-[10px] font-medium transition-colors ${
+                  className={`flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border px-2 text-[10px] font-medium transition-colors ${
                     effectiveIpcDrawerOpen
                       ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--accent-focus)]"
                       : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -1469,7 +1520,7 @@ export function FairlightRackPanel({
               aria-label={isPreviewPlaying ? "リアルタイム試聴を停止" : "リアルタイム試聴を再生"}
               aria-pressed={isPreviewPlaying}
               onClick={handleTogglePreviewPlayback}
-              className={`flex h-[20px] items-center gap-1 rounded-[2px] px-2 text-[10px] font-semibold transition-colors ${
+              className={`flex h-[20px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] px-2 text-[10px] font-semibold transition-colors ${
                 isPreviewPlaying
                   ? "bg-[var(--status-ok)] text-[#0d0f14]"
                   : "bg-[var(--accent-focus)] text-[#0d0f14] hover:brightness-110"
@@ -1535,46 +1586,83 @@ export function FairlightRackPanel({
             </div>
           </div>
 
-          {activeView === "dsp" && (
-            <div className="flex min-w-0 items-center gap-2">
-              {activeMasteringPresetId && (
-                <span
-                  data-testid="fairlight-header-active-preset"
-                  className="hidden truncate rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[9.5px] text-[var(--text-secondary)] md:inline"
-                >
-                  適用中: {getMasteringPreset(activeMasteringPresetId).labelJa}
-                </span>
-              )}
+          {/* Bound Clip Live-Sync Status Pill Badge */}
+          <div className="flex min-w-0 items-center gap-2">
+            <span
+              data-testid="fairlight-clip-sync-badge"
+              data-sync-mode={boundClipSyncStatus?.mode ?? "local"}
+              data-bound-clip-id={boundClipSyncStatus?.clipId ?? ""}
+              title={
+                boundClipSyncStatus?.clipName
+                  ? `対象クリップ: ${boundClipSyncStatus.clipName}${boundClipSyncStatus.trackName ? ` (${boundClipSyncStatus.trackName})` : ""} · 作品へ自動同期`
+                  : "タイムラインに音声クリップが未配置のためローカル試聴モードです"
+              }
+              className={`inline-flex h-[20px] min-w-0 max-w-[300px] items-center gap-1.5 rounded-[2px] border px-2 text-[9.5px] font-medium ${
+                boundClipSyncStatus?.clipName
+                  ? "border-[var(--status-ok)]/40 bg-[var(--status-ok)]/10 text-[var(--text-primary)]"
+                  : "border-[var(--border-subtle)] bg-[#101216] text-[var(--text-muted)]"
+              }`}
+            >
+              <span
+                aria-hidden="true"
+                className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                  boundClipSyncStatus?.mode === "syncing"
+                    ? "bg-[var(--status-warn)]"
+                    : boundClipSyncStatus?.clipName
+                      ? "bg-[var(--status-ok)]"
+                      : "bg-[var(--text-muted)]/50"
+                }`}
+              />
+              <span className="truncate whitespace-nowrap">
+                {boundClipSyncStatus?.clipName
+                  ? `対象クリップ: ${boundClipSyncStatus.clipName} · ${
+                      boundClipSyncStatus.mode === "syncing" ? "作品へ同期中" : "作品へ自動同期"
+                    }`
+                  : "クリップ未配置（ローカル試聴）"}
+              </span>
+            </span>
 
-              {/* Compact Rack Section Tabs */}
-              <div
-                role="tablist"
-                aria-label="Fairlight ラック表示切替"
-                className="flex shrink-0 items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-0.5"
-              >
-                {RACK_SECTION_TABS.map((tab) => {
-                  const active = activeSection === tab.id;
-                  return (
-                    <button
-                      key={tab.id}
-                      type="button"
-                      role="tab"
-                      aria-selected={active}
-                      data-rack-tab={tab.id}
-                      onClick={() => handleSelectSection(tab.id)}
-                      className={`h-[18px] whitespace-nowrap rounded-[2px] px-1.5 text-[9.5px] font-medium ${
-                        active
-                          ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
-                          : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                      }`}
-                    >
-                      {tab.label}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          )}
+            {activeView === "dsp" && (
+              <>
+                {activeMasteringPresetId && (
+                  <span
+                    data-testid="fairlight-header-active-preset"
+                    className="hidden truncate rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[9.5px] text-[var(--text-secondary)] xl:inline"
+                  >
+                    適用中: {getMasteringPreset(activeMasteringPresetId).labelJa}
+                  </span>
+                )}
+
+                {/* Compact Rack Section Tabs */}
+                <div
+                  role="tablist"
+                  aria-label="Fairlight ラック表示切替"
+                  className="flex shrink-0 items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-0.5"
+                >
+                  {RACK_SECTION_TABS.map((tab) => {
+                    const active = activeSection === tab.id;
+                    return (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={active}
+                        data-rack-tab={tab.id}
+                        onClick={() => handleSelectSection(tab.id)}
+                        className={`h-[18px] whitespace-nowrap rounded-[2px] px-1.5 text-[9.5px] font-medium ${
+                          active
+                            ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
+                            : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                        }`}
+                      >
+                        {tab.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </>
+            )}
+          </div>
         </div>
       </div>
 
@@ -1840,35 +1928,42 @@ export function FairlightRackPanel({
                       type="button"
                       aria-label="EQ をフラットへ初期化"
                       onClick={() =>
-                        commitChain({
-                          ...chain,
-                          activePresetId: null,
-                          eq: { ...chain.eq, bands: createDefaultEqBands() },
-                        })
+                        commitChain(
+                          {
+                            ...chain,
+                            activePresetId: null,
+                            eq: { ...chain.eq, bands: createDefaultEqBands() },
+                          },
+                          { immediate: true },
+                        )
                       }
-                      className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[9px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                      className="shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[9px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                     >
                       フラット
                     </button>
                     <button
                       type="button"
+                      data-testid="fairlight-eq-toggle"
                       aria-label="6バンド EQ 有効切替"
                       aria-pressed={chain.eq.enabled}
                       onClick={() =>
-                        commitChain({
-                          ...chain,
-                          activePresetId: null,
-                          eq: { ...chain.eq, enabled: !chain.eq.enabled },
-                        })
+                        commitChain(
+                          {
+                            ...chain,
+                            activePresetId: null,
+                            eq: { ...chain.eq, enabled: !chain.eq.enabled },
+                          },
+                          { immediate: true },
+                        )
                       }
-                      className={`flex h-[18px] items-center gap-1 rounded-[2px] px-1.5 text-[9px] font-semibold ${
+                      className={`flex h-[18px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] px-1.5 text-[9px] font-semibold ${
                         chain.eq.enabled
                           ? "bg-[var(--accent-focus)]/20 text-[var(--accent-focus)] ring-1 ring-inset ring-[var(--accent-focus)]/60"
                           : "border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-muted)]"
                       }`}
                     >
-                      <Power className="h-2.5 w-2.5" />
-                      <span>{chain.eq.enabled ? "EQ ON" : "EQ OFF"}</span>
+                      <Power className="h-2.5 w-2.5 shrink-0" />
+                      <span>{chain.eq.enabled ? "有効" : "無効"}</span>
                     </button>
                   </div>
                 </div>
@@ -2157,20 +2252,22 @@ export function FairlightRackPanel({
                           </button>
                           <button
                             type="button"
+                            data-testid={`fairlight-eq-band-toggle-${band.index}`}
                             aria-label={`バンド${band.index + 1} ${band.label} バイパス切替`}
                             aria-pressed={band.enabled}
                             onClick={() =>
                               commitChain(
                                 updateEqBandInChain(chain, band.index, { enabled: !band.enabled }),
+                                { immediate: true },
                               )
                             }
-                            className={`rounded-[2px] px-1 text-[8px] font-semibold ${
+                            className={`shrink-0 whitespace-nowrap rounded-[2px] px-1 text-[8px] font-semibold ${
                               band.enabled
                                 ? "bg-[var(--status-ok)]/20 text-[var(--status-ok)]"
                                 : "bg-[#101216] text-[var(--text-muted)]"
                             }`}
                           >
-                            {band.enabled ? "ON" : "OFF"}
+                            {band.enabled ? "有効" : "無効"}
                           </button>
                         </div>
                         <button
@@ -2212,9 +2309,12 @@ export function FairlightRackPanel({
                             aria-pressed={active}
                             title={opt.label}
                             onClick={() =>
-                              updateSelectedBand({ filterType: opt.id, enabled: true })
+                              updateSelectedBand(
+                                { filterType: opt.id, enabled: true },
+                                { immediate: true },
+                              )
                             }
-                            className={`rounded-[2px] py-1 text-[9px] font-semibold ${
+                            className={`whitespace-nowrap rounded-[2px] py-1 text-[9px] font-semibold ${
                               active
                                 ? "bg-[var(--accent-focus)] text-[#0d0f14]"
                                 : "border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
@@ -2240,7 +2340,18 @@ export function FairlightRackPanel({
                       unit=" Hz"
                       precision={0}
                       disabled={chainBypassed || !chain.eq.enabled}
-                      onChange={(next) => updateSelectedBand({ frequencyHz: next, enabled: true })}
+                      onChange={(next) =>
+                        updateSelectedBand(
+                          { frequencyHz: next, enabled: true },
+                          { immediate: false },
+                        )
+                      }
+                      onCommit={(next) =>
+                        updateSelectedBand(
+                          { frequencyHz: next, enabled: true },
+                          { immediate: true },
+                        )
+                      }
                     />
                   </div>
 
@@ -2261,7 +2372,12 @@ export function FairlightRackPanel({
                         selectedBand.filterType === "high_pass" ||
                         selectedBand.filterType === "low_pass"
                       }
-                      onChange={(next) => updateSelectedBand({ gainDb: next, enabled: true })}
+                      onChange={(next) =>
+                        updateSelectedBand({ gainDb: next, enabled: true }, { immediate: false })
+                      }
+                      onCommit={(next) =>
+                        updateSelectedBand({ gainDb: next, enabled: true }, { immediate: true })
+                      }
                     />
                   </div>
 
@@ -2317,18 +2433,22 @@ export function FairlightRackPanel({
                     enabled={chain.dynamics.compressor.enabled}
                     disabled={chainBypassed}
                     toggleLabel="コンプレッサー有効切替"
+                    testId="fairlight-compressor-toggle"
                     onToggle={() =>
-                      commitChain({
-                        ...chain,
-                        activePresetId: null,
-                        dynamics: {
-                          ...chain.dynamics,
-                          compressor: {
-                            ...chain.dynamics.compressor,
-                            enabled: !chain.dynamics.compressor.enabled,
+                      commitChain(
+                        {
+                          ...chain,
+                          activePresetId: null,
+                          dynamics: {
+                            ...chain.dynamics,
+                            compressor: {
+                              ...chain.dynamics.compressor,
+                              enabled: !chain.dynamics.compressor.enabled,
+                            },
                           },
                         },
-                      })
+                        { immediate: true },
+                      )
                     }
                   />
 
@@ -2444,18 +2564,38 @@ export function FairlightRackPanel({
                         precision={1}
                         disabled={chainBypassed}
                         onChange={(next) =>
-                          commitChain({
-                            ...chain,
-                            activePresetId: null,
-                            dynamics: {
-                              ...chain.dynamics,
-                              compressor: {
-                                ...chain.dynamics.compressor,
-                                enabled: true,
-                                thresholdDb: next,
+                          commitChain(
+                            {
+                              ...chain,
+                              activePresetId: null,
+                              dynamics: {
+                                ...chain.dynamics,
+                                compressor: {
+                                  ...chain.dynamics.compressor,
+                                  enabled: true,
+                                  thresholdDb: next,
+                                },
                               },
                             },
-                          })
+                            { immediate: false },
+                          )
+                        }
+                        onCommit={(next) =>
+                          commitChain(
+                            {
+                              ...chain,
+                              activePresetId: null,
+                              dynamics: {
+                                ...chain.dynamics,
+                                compressor: {
+                                  ...chain.dynamics.compressor,
+                                  enabled: true,
+                                  thresholdDb: next,
+                                },
+                              },
+                            },
+                            { immediate: true },
+                          )
                         }
                       />
                       <PrecisionSlider
@@ -2469,18 +2609,38 @@ export function FairlightRackPanel({
                         precision={1}
                         disabled={chainBypassed}
                         onChange={(next) =>
-                          commitChain({
-                            ...chain,
-                            activePresetId: null,
-                            dynamics: {
-                              ...chain.dynamics,
-                              compressor: {
-                                ...chain.dynamics.compressor,
-                                enabled: true,
-                                ratio: next,
+                          commitChain(
+                            {
+                              ...chain,
+                              activePresetId: null,
+                              dynamics: {
+                                ...chain.dynamics,
+                                compressor: {
+                                  ...chain.dynamics.compressor,
+                                  enabled: true,
+                                  ratio: next,
+                                },
                               },
                             },
-                          })
+                            { immediate: false },
+                          )
+                        }
+                        onCommit={(next) =>
+                          commitChain(
+                            {
+                              ...chain,
+                              activePresetId: null,
+                              dynamics: {
+                                ...chain.dynamics,
+                                compressor: {
+                                  ...chain.dynamics.compressor,
+                                  enabled: true,
+                                  ratio: next,
+                                },
+                              },
+                            },
+                            { immediate: true },
+                          )
                         }
                       />
                       <PrecisionSlider
@@ -2494,18 +2654,38 @@ export function FairlightRackPanel({
                         precision={1}
                         disabled={chainBypassed}
                         onChange={(next) =>
-                          commitChain({
-                            ...chain,
-                            activePresetId: null,
-                            dynamics: {
-                              ...chain.dynamics,
-                              compressor: {
-                                ...chain.dynamics.compressor,
-                                enabled: true,
-                                attackMs: next,
+                          commitChain(
+                            {
+                              ...chain,
+                              activePresetId: null,
+                              dynamics: {
+                                ...chain.dynamics,
+                                compressor: {
+                                  ...chain.dynamics.compressor,
+                                  enabled: true,
+                                  attackMs: next,
+                                },
                               },
                             },
-                          })
+                            { immediate: false },
+                          )
+                        }
+                        onCommit={(next) =>
+                          commitChain(
+                            {
+                              ...chain,
+                              activePresetId: null,
+                              dynamics: {
+                                ...chain.dynamics,
+                                compressor: {
+                                  ...chain.dynamics.compressor,
+                                  enabled: true,
+                                  attackMs: next,
+                                },
+                              },
+                            },
+                            { immediate: true },
+                          )
                         }
                       />
                       <PrecisionSlider
@@ -2519,18 +2699,38 @@ export function FairlightRackPanel({
                         precision={0}
                         disabled={chainBypassed}
                         onChange={(next) =>
-                          commitChain({
-                            ...chain,
-                            activePresetId: null,
-                            dynamics: {
-                              ...chain.dynamics,
-                              compressor: {
-                                ...chain.dynamics.compressor,
-                                enabled: true,
-                                releaseMs: next,
+                          commitChain(
+                            {
+                              ...chain,
+                              activePresetId: null,
+                              dynamics: {
+                                ...chain.dynamics,
+                                compressor: {
+                                  ...chain.dynamics.compressor,
+                                  enabled: true,
+                                  releaseMs: next,
+                                },
                               },
                             },
-                          })
+                            { immediate: false },
+                          )
+                        }
+                        onCommit={(next) =>
+                          commitChain(
+                            {
+                              ...chain,
+                              activePresetId: null,
+                              dynamics: {
+                                ...chain.dynamics,
+                                compressor: {
+                                  ...chain.dynamics.compressor,
+                                  enabled: true,
+                                  releaseMs: next,
+                                },
+                              },
+                            },
+                            { immediate: true },
+                          )
                         }
                       />
                       <PrecisionSlider
@@ -2544,18 +2744,38 @@ export function FairlightRackPanel({
                         precision={1}
                         disabled={chainBypassed}
                         onChange={(next) =>
-                          commitChain({
-                            ...chain,
-                            activePresetId: null,
-                            dynamics: {
-                              ...chain.dynamics,
-                              compressor: {
-                                ...chain.dynamics.compressor,
-                                enabled: true,
-                                makeupGainDb: next,
+                          commitChain(
+                            {
+                              ...chain,
+                              activePresetId: null,
+                              dynamics: {
+                                ...chain.dynamics,
+                                compressor: {
+                                  ...chain.dynamics.compressor,
+                                  enabled: true,
+                                  makeupGainDb: next,
+                                },
                               },
                             },
-                          })
+                            { immediate: false },
+                          )
+                        }
+                        onCommit={(next) =>
+                          commitChain(
+                            {
+                              ...chain,
+                              activePresetId: null,
+                              dynamics: {
+                                ...chain.dynamics,
+                                compressor: {
+                                  ...chain.dynamics.compressor,
+                                  enabled: true,
+                                  makeupGainDb: next,
+                                },
+                              },
+                            },
+                            { immediate: true },
+                          )
                         }
                       />
                       <PrecisionSlider
@@ -2785,12 +3005,16 @@ export function FairlightRackPanel({
                     enabled={chain.denoise.enabled}
                     disabled={chainBypassed}
                     toggleLabel="ノイズ除去有効切替"
+                    testId="fairlight-denoise-toggle"
                     onToggle={() =>
-                      commitChain({
-                        ...chain,
-                        activePresetId: null,
-                        denoise: { ...chain.denoise, enabled: !chain.denoise.enabled },
-                      })
+                      commitChain(
+                        {
+                          ...chain,
+                          activePresetId: null,
+                          denoise: { ...chain.denoise, enabled: !chain.denoise.enabled },
+                        },
+                        { immediate: true },
+                      )
                     }
                   />
                   <div className="space-y-1.5 p-2">
@@ -2805,11 +3029,24 @@ export function FairlightRackPanel({
                       precision={1}
                       disabled={chainBypassed}
                       onChange={(next) =>
-                        commitChain({
-                          ...chain,
-                          activePresetId: null,
-                          denoise: { ...chain.denoise, enabled: true, reductionDb: next },
-                        })
+                        commitChain(
+                          {
+                            ...chain,
+                            activePresetId: null,
+                            denoise: { ...chain.denoise, enabled: true, reductionDb: next },
+                          },
+                          { immediate: false },
+                        )
+                      }
+                      onCommit={(next) =>
+                        commitChain(
+                          {
+                            ...chain,
+                            activePresetId: null,
+                            denoise: { ...chain.denoise, enabled: true, reductionDb: next },
+                          },
+                          { immediate: true },
+                        )
                       }
                     />
                     <div className="space-y-1">
@@ -2826,13 +3063,16 @@ export function FairlightRackPanel({
                               title={opt.description}
                               disabled={chainBypassed}
                               onClick={() =>
-                                commitChain({
-                                  ...chain,
-                                  activePresetId: null,
-                                  denoise: { ...chain.denoise, enabled: true, bandMode: opt.id },
-                                })
+                                commitChain(
+                                  {
+                                    ...chain,
+                                    activePresetId: null,
+                                    denoise: { ...chain.denoise, enabled: true, bandMode: opt.id },
+                                  },
+                                  { immediate: true },
+                                )
                               }
-                              className={`rounded-[2px] px-1.5 py-1 text-[10px] font-medium ${
+                              className={`whitespace-nowrap rounded-[2px] px-1.5 py-1 text-[10px] font-medium ${
                                 active
                                   ? "bg-[var(--accent-focus)]/20 text-[var(--accent-focus)] ring-1 ring-inset ring-[var(--accent-focus)]"
                                   : "border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
@@ -2848,18 +3088,31 @@ export function FairlightRackPanel({
                       label="ノイズフロア"
                       value={chain.denoise.noiseFloorDb}
                       min={-80}
-                      max={-20}
+                      max={-10}
                       step={1}
-                      defaultValue={-45}
+                      defaultValue={-40}
                       unit=" dB"
                       precision={0}
                       disabled={chainBypassed}
                       onChange={(next) =>
-                        commitChain({
-                          ...chain,
-                          activePresetId: null,
-                          denoise: { ...chain.denoise, enabled: true, noiseFloorDb: next },
-                        })
+                        commitChain(
+                          {
+                            ...chain,
+                            activePresetId: null,
+                            denoise: { ...chain.denoise, enabled: true, noiseFloorDb: next },
+                          },
+                          { immediate: false },
+                        )
+                      }
+                      onCommit={(next) =>
+                        commitChain(
+                          {
+                            ...chain,
+                            activePresetId: null,
+                            denoise: { ...chain.denoise, enabled: true, noiseFloorDb: next },
+                          },
+                          { immediate: true },
+                        )
                       }
                     />
                   </div>
@@ -3116,13 +3369,13 @@ export function FairlightRackPanel({
                             },
                           })
                         }
-                        className={`rounded-[2px] px-2 py-0.5 text-[10px] font-semibold ${
+                        className={`shrink-0 whitespace-nowrap rounded-[2px] px-2 py-0.5 text-[10px] font-semibold ${
                           chain.spatial.delay.pingPong
                             ? "bg-[var(--accent-focus)] text-[#0d0f14]"
                             : "border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
                         }`}
                       >
-                        {chain.spatial.delay.pingPong ? "左右交互 ON" : "左右交互 OFF"}
+                        {chain.spatial.delay.pingPong ? "左右交互 有効" : "左右交互 無効"}
                       </button>
                     </div>
                   </div>
@@ -3231,13 +3484,13 @@ export function FairlightRackPanel({
                             },
                           })
                         }
-                        className={`rounded-[2px] px-2 py-0.5 text-[10px] font-semibold ${
+                        className={`shrink-0 whitespace-nowrap rounded-[2px] px-2 py-0.5 text-[10px] font-semibold ${
                           chain.pitchTime.preservePitch
                             ? "bg-[var(--status-ok)]/20 text-[var(--status-ok)] ring-1 ring-inset ring-[var(--status-ok)]/60"
                             : "border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-muted)]"
                         }`}
                       >
-                        {chain.pitchTime.preservePitch ? "ピッチ維持 ON" : "ピッチ連動"}
+                        {chain.pitchTime.preservePitch ? "ピッチ維持 有効" : "ピッチ連動"}
                       </button>
                     </div>
 
@@ -3257,11 +3510,104 @@ export function FairlightRackPanel({
                             precision={1}
                             disabled={chainBypassed}
                             onChange={(next) =>
-                              commitChain({ ...chain, activePresetId: null, outputGainDb: next })
+                              commitChain(
+                                { ...chain, activePresetId: null, outputGainDb: next },
+                                { immediate: false },
+                              )
+                            }
+                            onCommit={(next) =>
+                              commitChain(
+                                { ...chain, activePresetId: null, outputGainDb: next },
+                                { immediate: true },
+                              )
                             }
                           />
                         </div>
                       </div>
+                    </div>
+
+                    {/* Equal-Power Clip Crossfade In / Out (ms) */}
+                    <div
+                      data-testid="fairlight-crossfade-section"
+                      data-crossfade-in-ms={effectiveCrossfade.crossfadeInMs}
+                      data-crossfade-out-ms={effectiveCrossfade.crossfadeOutMs}
+                      className="space-y-1 border-t border-[var(--border-subtle)] pt-1.5"
+                    >
+                      <div className="flex items-center justify-between text-[10px]">
+                        <span className="font-semibold text-[var(--text-primary)]">
+                          等電力クロスフェード
+                        </span>
+                        <span className="font-timecode text-[9px] text-[var(--text-muted)]">
+                          入 {effectiveCrossfade.crossfadeInMs}ms / 出{" "}
+                          {effectiveCrossfade.crossfadeOutMs}ms
+                        </span>
+                      </div>
+                      <PrecisionSlider
+                        label="クロスフェード入 (ms)"
+                        value={effectiveCrossfade.crossfadeInMs}
+                        min={0}
+                        max={Math.min(10_000, effectiveDurationMs)}
+                        step={10}
+                        defaultValue={0}
+                        unit=" ms"
+                        precision={0}
+                        disabled={chainBypassed}
+                        onChange={(next) =>
+                          commitCrossfade(
+                            normalizeCrossfadeForDuration(
+                              next,
+                              effectiveCrossfade.crossfadeOutMs,
+                              effectiveDurationMs,
+                              "in",
+                            ),
+                            { immediate: false },
+                          )
+                        }
+                        onCommit={(next) =>
+                          commitCrossfade(
+                            normalizeCrossfadeForDuration(
+                              next,
+                              effectiveCrossfade.crossfadeOutMs,
+                              effectiveDurationMs,
+                              "in",
+                            ),
+                            { immediate: true },
+                          )
+                        }
+                      />
+                      <PrecisionSlider
+                        label="クロスフェード出 (ms)"
+                        value={effectiveCrossfade.crossfadeOutMs}
+                        min={0}
+                        max={Math.min(10_000, effectiveDurationMs)}
+                        step={10}
+                        defaultValue={0}
+                        unit=" ms"
+                        precision={0}
+                        disabled={chainBypassed}
+                        onChange={(next) =>
+                          commitCrossfade(
+                            normalizeCrossfadeForDuration(
+                              effectiveCrossfade.crossfadeInMs,
+                              next,
+                              effectiveDurationMs,
+                              "out",
+                            ),
+                            { immediate: false },
+                          )
+                        }
+                        onCommit={(next) =>
+                          commitCrossfade(
+                            normalizeCrossfadeForDuration(
+                              effectiveCrossfade.crossfadeInMs,
+                              next,
+                              effectiveDurationMs,
+                              "out",
+                            ),
+                            { immediate: true },
+                          )
+                        }
+                      />
                     </div>
                   </div>
                 </div>

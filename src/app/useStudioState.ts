@@ -1070,6 +1070,14 @@ export interface StudioStateController {
     audioGainDb: number,
     fadeInMs: number,
     fadeOutMs: number,
+    dspPatch?: {
+      volumeKeyframes?: import("../generated/bindings").AudioVolumeKeyframeDto_Deserialize[] | null;
+      eq?: import("../generated/bindings").AudioEqSpecDto_Deserialize | null;
+      compressor?: import("../generated/bindings").AudioCompressorSpecDto | null;
+      noiseReduction?: import("../generated/bindings").AudioNoiseReductionSpecDto | null;
+      crossfadeInMs?: number | null;
+      crossfadeOutMs?: number | null;
+    },
   ) => Promise<void>;
   setClipMuted?: (trackId: string, clipId: string, muted: boolean) => Promise<void>;
   lastExportSummary: string | null;
@@ -3312,7 +3320,22 @@ export function useStudioState(
   );
 
   const setClipAudioMix = useCallback(
-    async (clipId: string, audioGainDb: number, fadeInMs: number, fadeOutMs: number) => {
+    async (
+      clipId: string,
+      audioGainDb: number,
+      fadeInMs: number,
+      fadeOutMs: number,
+      dspPatch?: {
+        volumeKeyframes?:
+          | import("../generated/bindings").AudioVolumeKeyframeDto_Deserialize[]
+          | null;
+        eq?: import("../generated/bindings").AudioEqSpecDto_Deserialize | null;
+        compressor?: import("../generated/bindings").AudioCompressorSpecDto | null;
+        noiseReduction?: import("../generated/bindings").AudioNoiseReductionSpecDto | null;
+        crossfadeInMs?: number | null;
+        crossfadeOutMs?: number | null;
+      },
+    ) => {
       if (!project) return;
       const setClipAudioMixFn = (client as ExtendedStudioClient).setClipAudioMix;
       if (!setClipAudioMixFn) return;
@@ -3323,6 +3346,7 @@ export function useStudioState(
           audioGainDb,
           fadeInMs: Math.max(0, Math.round(fadeInMs)),
           fadeOutMs: Math.max(0, Math.round(fadeOutMs)),
+          ...(dspPatch ?? {}),
         }),
       );
       if (updated) {

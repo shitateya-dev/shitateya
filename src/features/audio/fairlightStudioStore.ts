@@ -35,6 +35,11 @@ import {
   MIN_OUTPUT_GAIN_DB,
 } from "./audioDspTypes";
 import {
+  createDefaultFairlightCrossfade,
+  type FairlightClipRackState,
+  type FairlightCrossfadeState,
+} from "./fairlightBackendBridge";
+import {
   clampMixerPan,
   createDefaultFairlightMixerState,
   type FairlightMixerState,
@@ -75,6 +80,7 @@ export interface FairlightStudioProjectSession {
   lastSyncedTimelineRevision: number | null;
   audioChainsByTarget: Record<string, FairlightAudioChain>;
   volumeAutomationByTarget: Record<string, AudioAutomationTrackState>;
+  clipCrossfadeByTarget: Record<string, FairlightCrossfadeState>;
   masteringStandardId: LoudnessStandardId;
   activeMasteringPresetId: FairlightMasteringPresetId | null;
   masteringAbCompare: MasteringAbCompareState;
@@ -128,6 +134,9 @@ function createDefaultSession(): FairlightStudioProjectSession {
     },
     volumeAutomationByTarget: {
       master: createDefaultAudioAutomationTrackState(),
+    },
+    clipCrossfadeByTarget: {
+      master: createDefaultFairlightCrossfade(),
     },
     masteringStandardId: DEFAULT_LOUDNESS_STANDARD_ID,
     activeMasteringPresetId: null,
@@ -268,12 +277,37 @@ function cloneMixerState(state: FairlightMixerState): FairlightMixerState {
   };
 }
 
+function cloneCrossfadeByTarget(
+  map: Readonly<Record<string, FairlightCrossfadeState>> | undefined,
+): Record<string, FairlightCrossfadeState> {
+  const out: Record<string, FairlightCrossfadeState> = {};
+  if (map) {
+    for (const [targetId, xf] of Object.entries(map)) {
+      out[targetId] = {
+        crossfadeInMs: Math.max(
+          0,
+          Math.round(Number.isFinite(xf?.crossfadeInMs) ? xf.crossfadeInMs : 0),
+        ),
+        crossfadeOutMs: Math.max(
+          0,
+          Math.round(Number.isFinite(xf?.crossfadeOutMs) ? xf.crossfadeOutMs : 0),
+        ),
+      };
+    }
+  }
+  if (!out.master) {
+    out.master = createDefaultFairlightCrossfade();
+  }
+  return out;
+}
+
 function cloneSession(session: FairlightStudioProjectSession): FairlightStudioProjectSession {
   return {
     ...session,
     mixerState: cloneMixerState(session.mixerState),
     audioChainsByTarget: cloneChainsByTarget(session.audioChainsByTarget),
     volumeAutomationByTarget: cloneVolumeAutomationByTarget(session.volumeAutomationByTarget),
+    clipCrossfadeByTarget: cloneCrossfadeByTarget(session.clipCrossfadeByTarget),
     masteringAbCompare: cloneMasteringAbState(session.masteringAbCompare),
   };
 }
@@ -757,6 +791,7 @@ function hydrateFromStorageOnce(): void {
             : null,
         audioChainsByTarget: restoredChains,
         volumeAutomationByTarget: restoredVolumeAutomation,
+        clipCrossfadeByTarget: cloneCrossfadeByTarget(session.clipCrossfadeByTarget),
         masteringStandardId: isValidLoudnessStandardId(session.masteringStandardId)
           ? session.masteringStandardId
           : DEFAULT_LOUDNESS_STANDARD_ID,
@@ -991,6 +1026,80 @@ export const fairlightStudioActions = {
             points: normalizedPoints,
             duckingOptions: nextDuckingOptions,
           },
+        },
+      };
+    });
+  },
+
+  setClipCrossfade(
+    projectId: string | null | undefined,
+    targetId: string,
+    crossfade: FairlightCrossfadeState,
+  ): FairlightStudioProjectSession {
+    const resolvedTarget = targetId.trim() || "master";
+    const nextCrossfade: FairlightCrossfadeState = {
+      crossfadeInMs: Math.max(0, Math.round(crossfade.crossfadeInMs)),
+      crossfadeOutMs: Math.max(0, Math.round(crossfade.crossfadeOutMs)),
+    };
+    return updateSession(projectId, (current) => {
+      const prev = current.clipCrossfadeByTarget[resolvedTarget];
+      if (
+        prev &&
+        prev.crossfadeInMs === nextCrossfade.crossfadeInMs &&
+        prev.crossfadeOutMs === nextCrossfade.crossfadeOutMs
+      ) {
+        return current;
+      }
+      return {
+        ...current,
+        clipCrossfadeByTarget: {
+          ...cloneCrossfadeByTarget(current.clipCrossfadeByTarget),
+          [resolvedTarget]: nextCrossfade,
+        },
+      };
+    });
+  },
+
+  hydrateTargetFromClipDsp(
+    projectId: string | null | undefined,
+    targetId: string,
+    hydrated: FairlightClipRackState,
+  ): FairlightStudioProjectSession {
+    const resolvedTarget = targetId.trim() || "master";
+    return updateSession(projectId, (current) => {
+      const nextChain = cloneFairlightAudioChain(hydrated.chain);
+      const nextAuto = cloneAudioAutomationTrackState(hydrated.volumeAutomation);
+      const nextCrossfade: FairlightCrossfadeState = {
+        crossfadeInMs: Math.max(0, Math.round(hydrated.crossfade.crossfadeInMs)),
+        crossfadeOutMs: Math.max(0, Math.round(hydrated.crossfade.crossfadeOutMs)),
+      };
+      const prevChain = current.audioChainsByTarget[resolvedTarget];
+      const prevAuto = current.volumeAutomationByTarget[resolvedTarget];
+      const prevCrossfade = current.clipCrossfadeByTarget[resolvedTarget];
+      if (
+        prevChain &&
+        prevAuto &&
+        prevCrossfade &&
+        JSON.stringify(prevChain) === JSON.stringify(nextChain) &&
+        JSON.stringify(prevAuto) === JSON.stringify(nextAuto) &&
+        prevCrossfade.crossfadeInMs === nextCrossfade.crossfadeInMs &&
+        prevCrossfade.crossfadeOutMs === nextCrossfade.crossfadeOutMs
+      ) {
+        return current;
+      }
+      return {
+        ...current,
+        audioChainsByTarget: {
+          ...cloneChainsByTarget(current.audioChainsByTarget),
+          [resolvedTarget]: nextChain,
+        },
+        volumeAutomationByTarget: {
+          ...cloneVolumeAutomationByTarget(current.volumeAutomationByTarget),
+          [resolvedTarget]: nextAuto,
+        },
+        clipCrossfadeByTarget: {
+          ...cloneCrossfadeByTarget(current.clipCrossfadeByTarget),
+          [resolvedTarget]: nextCrossfade,
         },
       };
     });
