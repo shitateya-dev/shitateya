@@ -10,8 +10,11 @@
 import type { ExtendedStudioClient } from "../../app/studioClient";
 import type {
   AudioCompressorSpecDto,
+  AudioEchoSpecDto,
   AudioEqSpecDto_Serialize,
   AudioNoiseReductionSpecDto,
+  AudioPanKeyframeDto_Serialize,
+  AudioReverbSpecDto,
   AudioVolumeInterpolationDto,
   AudioVolumeKeyframeDto_Serialize,
   ClipAudioDspSpecDto,
@@ -35,7 +38,9 @@ import {
   resolveAutomationDurationMs,
 } from "./audioAutomationEngine";
 import {
+  BACKEND_REVERB_PRESETS,
   BUTTERWORTH_Q,
+  backendReverbPresetToRoomPreset,
   clampFinite,
   createDefaultEqBands,
   createDefaultFairlightChain,
@@ -43,6 +48,9 @@ import {
   type FairlightAudioChain,
   MAX_OUTPUT_GAIN_DB,
   MIN_OUTPUT_GAIN_DB,
+  normalizeAudioPanEasing,
+  normalizeBackendReverbPreset,
+  resolveBackendReverbPreset,
 } from "./audioDspTypes";
 import { cloneFairlightAudioChain } from "./loudnessMasteringEngine";
 
@@ -70,6 +78,24 @@ export const BACKEND_CLIP_DSP_LIMITS = {
   MIN_NOISE_REDUCTION_FLOOR_DB: -80,
   MAX_NOISE_REDUCTION_FLOOR_DB: -10,
   MAX_DENOISE_REDUCTION_DB: 48,
+  MIN_REVERB_WET_MIX: 0,
+  MAX_REVERB_WET_MIX: 1,
+  MIN_REVERB_DECAY_SEC: 0.1,
+  MAX_REVERB_DECAY_SEC: 6.0,
+  MIN_REVERB_DAMPING: 0,
+  MAX_REVERB_DAMPING: 1,
+  MIN_REVERB_PRE_DELAY_MS: 0,
+  MAX_REVERB_PRE_DELAY_MS: 120,
+  MIN_ECHO_DELAY_MS: 40,
+  MAX_ECHO_DELAY_MS: 1_500,
+  MIN_ECHO_FEEDBACK: 0,
+  MAX_ECHO_FEEDBACK: 0.85,
+  MIN_ECHO_WET_MIX: 0,
+  MAX_ECHO_WET_MIX: 1,
+  MIN_PAN_VALUE: -1,
+  MAX_PAN_VALUE: 1,
+  MIN_PITCH_SEMITONES: -12,
+  MAX_PITCH_SEMITONES: 12,
 } as const;
 
 const AUDIO_VIDEO_EXTENSION_RE = /\.(?:mp4|mov|mkv|webm|avi|m4v|wav|mp3|m4a|aac|flac|ogg)$/i;
@@ -109,6 +135,10 @@ export interface ClipAudioDspPatch {
   eq?: SetClipAudioMixInput_Deserialize["eq"];
   compressor?: SetClipAudioMixInput_Deserialize["compressor"];
   noiseReduction?: SetClipAudioMixInput_Deserialize["noiseReduction"];
+  reverb?: SetClipAudioMixInput_Deserialize["reverb"];
+  echo?: SetClipAudioMixInput_Deserialize["echo"];
+  panKeyframes?: SetClipAudioMixInput_Deserialize["panKeyframes"];
+  pitchSemitones?: SetClipAudioMixInput_Deserialize["pitchSemitones"];
   crossfadeInMs?: SetClipAudioMixInput_Deserialize["crossfadeInMs"];
   crossfadeOutMs?: SetClipAudioMixInput_Deserialize["crossfadeOutMs"];
 }
@@ -156,6 +186,23 @@ export function createDefaultClipAudioDspSpec(): ClipAudioDspSpecDto_Serialize {
       strength: 0.5,
       floorDb: -40,
     },
+    reverb: {
+      enabled: false,
+      preset: "room",
+      wetMix: 0.25,
+      decaySec: 1.2,
+      damping: 0.45,
+      preDelayMs: 12,
+    },
+    echo: {
+      enabled: false,
+      delayMs: 250,
+      feedback: 0.35,
+      wetMix: 0.3,
+      pingPong: false,
+    },
+    panKeyframes: [],
+    pitchSemitones: 0,
     crossfadeInMs: 0,
     crossfadeOutMs: 0,
   };
@@ -233,6 +280,51 @@ function normalizeVolumeKeyframesForBackend(
   for (const kf of sorted) {
     const prev = deduped[deduped.length - 1];
     if (prev && prev.timeMs === kf.timeMs) {
+      deduped[deduped.length - 1] = kf;
+    } else {
+      deduped.push(kf);
+    }
+  }
+  return deduped;
+}
+
+function normalizePanKeyframesForBackend(
+  keyframes: readonly {
+    offsetMs: number;
+    pan: number | null;
+    easing?: string | null;
+  }[],
+  clipDurationMs?: number | null,
+): AudioPanKeyframeDto_Serialize[] {
+  const hasMaxDuration =
+    typeof clipDurationMs === "number" && Number.isFinite(clipDurationMs) && clipDurationMs > 0;
+  const maxDurationMs = hasMaxDuration ? Math.round(clipDurationMs) : Number.POSITIVE_INFINITY;
+
+  const sorted = keyframes
+    .filter((kf) => kf && Number.isFinite(kf.offsetMs))
+    .map((kf) => {
+      const clampedOffset = Math.max(0, Math.min(maxDurationMs, Math.round(kf.offsetMs)));
+      const clampedPan = roundTo(
+        clampFinite(
+          typeof kf.pan === "number" ? kf.pan : 0,
+          BACKEND_CLIP_DSP_LIMITS.MIN_PAN_VALUE,
+          BACKEND_CLIP_DSP_LIMITS.MAX_PAN_VALUE,
+          0,
+        ),
+        3,
+      );
+      return {
+        offsetMs: clampedOffset,
+        pan: clampedPan,
+        easing: normalizeAudioPanEasing(kf.easing),
+      };
+    })
+    .sort((a, b) => a.offsetMs - b.offsetMs);
+
+  const deduped: AudioPanKeyframeDto_Serialize[] = [];
+  for (const kf of sorted) {
+    const prev = deduped[deduped.length - 1];
+    if (prev && prev.offsetMs === kf.offsetMs) {
       deduped[deduped.length - 1] = kf;
     } else {
       deduped.push(kf);
@@ -365,6 +457,96 @@ export function normalizeClipAudioDspSpec(
     ),
   };
 
+  const rawReverb = dsp.reverb ?? defaults.reverb;
+  const reverb: AudioReverbSpecDto = {
+    enabled: Boolean(rawReverb?.enabled),
+    preset: normalizeBackendReverbPreset(rawReverb?.preset),
+    wetMix: roundTo(
+      clampFinite(
+        rawReverb?.wetMix ?? 0.25,
+        BACKEND_CLIP_DSP_LIMITS.MIN_REVERB_WET_MIX,
+        BACKEND_CLIP_DSP_LIMITS.MAX_REVERB_WET_MIX,
+        0.25,
+      ),
+      3,
+    ),
+    decaySec: roundTo(
+      clampFinite(
+        rawReverb?.decaySec ?? 1.2,
+        BACKEND_CLIP_DSP_LIMITS.MIN_REVERB_DECAY_SEC,
+        BACKEND_CLIP_DSP_LIMITS.MAX_REVERB_DECAY_SEC,
+        1.2,
+      ),
+      2,
+    ),
+    damping: roundTo(
+      clampFinite(
+        rawReverb?.damping ?? 0.45,
+        BACKEND_CLIP_DSP_LIMITS.MIN_REVERB_DAMPING,
+        BACKEND_CLIP_DSP_LIMITS.MAX_REVERB_DAMPING,
+        0.45,
+      ),
+      3,
+    ),
+    preDelayMs: roundTo(
+      clampFinite(
+        rawReverb?.preDelayMs ?? 12,
+        BACKEND_CLIP_DSP_LIMITS.MIN_REVERB_PRE_DELAY_MS,
+        BACKEND_CLIP_DSP_LIMITS.MAX_REVERB_PRE_DELAY_MS,
+        12,
+      ),
+      1,
+    ),
+  };
+
+  const rawEcho = dsp.echo ?? defaults.echo;
+  const echo: AudioEchoSpecDto = {
+    enabled: Boolean(rawEcho?.enabled),
+    delayMs: roundTo(
+      clampFinite(
+        rawEcho?.delayMs ?? 250,
+        BACKEND_CLIP_DSP_LIMITS.MIN_ECHO_DELAY_MS,
+        BACKEND_CLIP_DSP_LIMITS.MAX_ECHO_DELAY_MS,
+        250,
+      ),
+      1,
+    ),
+    feedback: roundTo(
+      clampFinite(
+        rawEcho?.feedback ?? 0.35,
+        BACKEND_CLIP_DSP_LIMITS.MIN_ECHO_FEEDBACK,
+        BACKEND_CLIP_DSP_LIMITS.MAX_ECHO_FEEDBACK,
+        0.35,
+      ),
+      3,
+    ),
+    wetMix: roundTo(
+      clampFinite(
+        rawEcho?.wetMix ?? 0.3,
+        BACKEND_CLIP_DSP_LIMITS.MIN_ECHO_WET_MIX,
+        BACKEND_CLIP_DSP_LIMITS.MAX_ECHO_WET_MIX,
+        0.3,
+      ),
+      3,
+    ),
+    pingPong: Boolean(rawEcho?.pingPong),
+  };
+
+  const panKeyframes = normalizePanKeyframesForBackend(
+    Array.isArray(dsp.panKeyframes) ? dsp.panKeyframes : [],
+    clipDurationMs,
+  );
+
+  const pitchSemitones = roundTo(
+    clampFinite(
+      typeof dsp.pitchSemitones === "number" ? dsp.pitchSemitones : 0,
+      BACKEND_CLIP_DSP_LIMITS.MIN_PITCH_SEMITONES,
+      BACKEND_CLIP_DSP_LIMITS.MAX_PITCH_SEMITONES,
+      0,
+    ),
+    2,
+  );
+
   const crossfade = normalizeCrossfadeForDuration(
     dsp.crossfadeInMs ?? 0,
     dsp.crossfadeOutMs ?? 0,
@@ -381,6 +563,10 @@ export function normalizeClipAudioDspSpec(
     eq,
     compressor,
     noiseReduction,
+    reverb,
+    echo,
+    panKeyframes,
+    pitchSemitones,
     crossfadeInMs: crossfade.crossfadeInMs,
     crossfadeOutMs: crossfade.crossfadeOutMs,
   };
@@ -474,6 +660,33 @@ export function clipDspToFairlightRackState(
       ? roundTo(clampFinite(options.clipAudioGainDb, MIN_OUTPUT_GAIN_DB, MAX_OUTPUT_GAIN_DB, 0), 2)
       : baseChain.outputGainDb;
 
+  const reverbPreset = normalizeBackendReverbPreset(normalized.reverb?.preset);
+  const reverbPresetOption =
+    BACKEND_REVERB_PRESETS.find((item) => item.id === reverbPreset) ?? BACKEND_REVERB_PRESETS[0];
+
+  const normalizedPanKeyframes = normalized.panKeyframes ?? [];
+  const hasPanKeyframes = normalizedPanKeyframes.length > 0;
+  const panPoints = hasPanKeyframes
+    ? normalizedPanKeyframes.map((kf) => ({
+        timeMs: kf.offsetMs,
+        value: clampFinite(kf.pan ?? 0, -1, 1, 0),
+        easing: normalizeAudioPanEasing(kf.easing),
+      }))
+    : [
+        { timeMs: 0, value: 0, easing: "linear" as const },
+        { timeMs: safeDurationMs, value: 0, easing: "linear" as const },
+      ];
+
+  const normalizedPitchSemitones = roundTo(
+    clampFinite(
+      normalized.pitchSemitones ?? 0,
+      BACKEND_CLIP_DSP_LIMITS.MIN_PITCH_SEMITONES,
+      BACKEND_CLIP_DSP_LIMITS.MAX_PITCH_SEMITONES,
+      0,
+    ),
+    2,
+  );
+
   const chain: FairlightAudioChain = {
     ...baseChain,
     enabled: true,
@@ -509,7 +722,39 @@ export function clipDspToFairlightRackState(
       ),
       noiseFloorDb: normalized.noiseReduction.floorDb ?? -40,
     },
+    spatial: {
+      reverb: {
+        ...baseChain.spatial.reverb,
+        enabled: Boolean(normalized.reverb?.enabled),
+        backendPreset: reverbPreset,
+        roomPreset: backendReverbPresetToRoomPreset(reverbPreset),
+        roomSize: reverbPresetOption.roomSize,
+        wetMix: normalized.reverb?.wetMix ?? 0.25,
+        decaySec: normalized.reverb?.decaySec ?? 1.2,
+        damping: normalized.reverb?.damping ?? 0.45,
+        preDelayMs: normalized.reverb?.preDelayMs ?? 12,
+      },
+      delay: {
+        ...baseChain.spatial.delay,
+        enabled: Boolean(normalized.echo?.enabled),
+        delayMs: normalized.echo?.delayMs ?? 250,
+        feedback: normalized.echo?.feedback ?? 0.35,
+        wetMix: normalized.echo?.wetMix ?? 0.3,
+        pingPong: Boolean(normalized.echo?.pingPong),
+      },
+    },
+    pitchTime: {
+      ...baseChain.pitchTime,
+      enabled: Math.abs(normalizedPitchSemitones) > 1e-4,
+      pitchSemitones: normalizedPitchSemitones,
+      pitchCents: 0,
+      preservePitch: true,
+    },
     volumeAutomation: pointsToAutomationLane(volumeAutomation.points, volumeAutomation.enabled),
+    panAutomation: {
+      enabled: hasPanKeyframes,
+      points: panPoints,
+    },
     outputGainDb,
   };
 
@@ -685,6 +930,104 @@ export function fairlightStateToClipAudioMixPatch(
         )
       : [];
 
+  const reverb: AudioReverbSpecDto = {
+    enabled: chainActive && Boolean(chain.spatial.reverb.enabled),
+    preset: resolveBackendReverbPreset(chain.spatial.reverb),
+    wetMix: roundTo(
+      clampFinite(
+        chain.spatial.reverb.wetMix,
+        BACKEND_CLIP_DSP_LIMITS.MIN_REVERB_WET_MIX,
+        BACKEND_CLIP_DSP_LIMITS.MAX_REVERB_WET_MIX,
+        0.25,
+      ),
+      3,
+    ),
+    decaySec: roundTo(
+      clampFinite(
+        chain.spatial.reverb.decaySec,
+        BACKEND_CLIP_DSP_LIMITS.MIN_REVERB_DECAY_SEC,
+        BACKEND_CLIP_DSP_LIMITS.MAX_REVERB_DECAY_SEC,
+        1.2,
+      ),
+      2,
+    ),
+    damping: roundTo(
+      clampFinite(
+        chain.spatial.reverb.damping,
+        BACKEND_CLIP_DSP_LIMITS.MIN_REVERB_DAMPING,
+        BACKEND_CLIP_DSP_LIMITS.MAX_REVERB_DAMPING,
+        0.45,
+      ),
+      3,
+    ),
+    preDelayMs: roundTo(
+      clampFinite(
+        chain.spatial.reverb.preDelayMs,
+        BACKEND_CLIP_DSP_LIMITS.MIN_REVERB_PRE_DELAY_MS,
+        BACKEND_CLIP_DSP_LIMITS.MAX_REVERB_PRE_DELAY_MS,
+        12,
+      ),
+      1,
+    ),
+  };
+
+  const echo: AudioEchoSpecDto = {
+    enabled: chainActive && Boolean(chain.spatial.delay.enabled),
+    delayMs: roundTo(
+      clampFinite(
+        chain.spatial.delay.delayMs,
+        BACKEND_CLIP_DSP_LIMITS.MIN_ECHO_DELAY_MS,
+        BACKEND_CLIP_DSP_LIMITS.MAX_ECHO_DELAY_MS,
+        250,
+      ),
+      1,
+    ),
+    feedback: roundTo(
+      clampFinite(
+        chain.spatial.delay.feedback,
+        BACKEND_CLIP_DSP_LIMITS.MIN_ECHO_FEEDBACK,
+        BACKEND_CLIP_DSP_LIMITS.MAX_ECHO_FEEDBACK,
+        0.35,
+      ),
+      3,
+    ),
+    wetMix: roundTo(
+      clampFinite(
+        chain.spatial.delay.wetMix,
+        BACKEND_CLIP_DSP_LIMITS.MIN_ECHO_WET_MIX,
+        BACKEND_CLIP_DSP_LIMITS.MAX_ECHO_WET_MIX,
+        0.3,
+      ),
+      3,
+    ),
+    pingPong: Boolean(chain.spatial.delay.pingPong),
+  };
+
+  const panKeyframes: AudioPanKeyframeDto_Serialize[] =
+    chainActive && chain.panAutomation.enabled && chain.panAutomation.points.length > 0
+      ? normalizePanKeyframesForBackend(
+          chain.panAutomation.points.map((pt) => ({
+            offsetMs: pt.timeMs,
+            pan: pt.value,
+            easing: normalizeAudioPanEasing(pt.easing),
+          })),
+          clipDurationMs,
+        )
+      : [];
+
+  const pitchSemitones =
+    chainActive && chain.pitchTime.enabled
+      ? roundTo(
+          clampFinite(
+            chain.pitchTime.pitchSemitones + chain.pitchTime.pitchCents / 100,
+            BACKEND_CLIP_DSP_LIMITS.MIN_PITCH_SEMITONES,
+            BACKEND_CLIP_DSP_LIMITS.MAX_PITCH_SEMITONES,
+            0,
+          ),
+          2,
+        )
+      : 0;
+
   const crossfade = normalizeCrossfadeForDuration(
     rackState.crossfade?.crossfadeInMs ?? 0,
     rackState.crossfade?.crossfadeOutMs ?? 0,
@@ -713,6 +1056,10 @@ export function fairlightStateToClipAudioMixPatch(
     eq,
     compressor,
     noiseReduction,
+    reverb,
+    echo,
+    panKeyframes,
+    pitchSemitones,
     crossfadeInMs: crossfade.crossfadeInMs,
     crossfadeOutMs: crossfade.crossfadeOutMs,
   };
@@ -754,6 +1101,10 @@ export function serializeSetClipAudioMixPayload(
       eq: payload.eq ?? defaults.eq,
       compressor: payload.compressor ?? defaults.compressor,
       noiseReduction: payload.noiseReduction ?? defaults.noiseReduction,
+      reverb: payload.reverb ?? defaults.reverb,
+      echo: payload.echo ?? defaults.echo,
+      panKeyframes: payload.panKeyframes ?? defaults.panKeyframes,
+      pitchSemitones: payload.pitchSemitones ?? defaults.pitchSemitones,
       crossfadeInMs: payload.crossfadeInMs ?? defaults.crossfadeInMs,
       crossfadeOutMs: payload.crossfadeOutMs ?? defaults.crossfadeOutMs,
     },

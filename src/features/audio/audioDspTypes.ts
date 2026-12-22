@@ -178,9 +178,84 @@ export const REVERB_ROOM_PRESETS: readonly ReverbRoomPresetOption[] = [
   },
 ] as const;
 
+export type BackendReverbPresetId = "room" | "hall" | "plate" | "ambient";
+
+export interface BackendReverbPresetOption {
+  id: BackendReverbPresetId;
+  labelJa: string;
+  roomPreset: ReverbRoomPresetId;
+  roomSize: number;
+  decaySec: number;
+  damping: number;
+  preDelayMs: number;
+  wetMix: number;
+}
+
+export const BACKEND_REVERB_PRESETS: readonly BackendReverbPresetOption[] = [
+  {
+    id: "room",
+    labelJa: "ルーム",
+    roomPreset: "small_room",
+    roomSize: 0.4,
+    decaySec: 1.0,
+    damping: 0.5,
+    preDelayMs: 12,
+    wetMix: 0.25,
+  },
+  {
+    id: "hall",
+    labelJa: "ホール",
+    roomPreset: "large_hall",
+    roomSize: 0.85,
+    decaySec: 2.4,
+    damping: 0.35,
+    preDelayMs: 28,
+    wetMix: 0.38,
+  },
+  {
+    id: "plate",
+    labelJa: "プレート",
+    roomPreset: "medium_chamber",
+    roomSize: 0.6,
+    decaySec: 1.6,
+    damping: 0.3,
+    preDelayMs: 8,
+    wetMix: 0.32,
+  },
+  {
+    id: "ambient",
+    labelJa: "アンビエント",
+    roomPreset: "cathedral",
+    roomSize: 0.98,
+    decaySec: 4.2,
+    damping: 0.25,
+    preDelayMs: 42,
+    wetMix: 0.52,
+  },
+] as const;
+
+export type AudioPanEasing = "linear" | "smooth" | "ease_in" | "ease_out" | "ease_in_out";
+
+export interface AudioPanEasingOption {
+  id: AudioPanEasing;
+  labelJa: string;
+}
+
+export const AUDIO_PAN_EASING_OPTIONS: readonly AudioPanEasingOption[] = [
+  { id: "linear", labelJa: "直線" },
+  { id: "smooth", labelJa: "なめらか" },
+  { id: "ease_in", labelJa: "ゆっくり開始" },
+  { id: "ease_out", labelJa: "ゆっくり減速" },
+  { id: "ease_in_out", labelJa: "なめらか加減速" },
+] as const;
+
+export type PanSweepPresetId =
+  "center_hold" | "left_to_right" | "right_to_left" | "lr_sway" | "clear";
+
 export interface ReverbSettings {
   enabled: boolean;
   roomPreset: ReverbRoomPresetId;
+  backendPreset?: BackendReverbPresetId;
   roomSize: number;
   decaySec: number;
   preDelayMs: number;
@@ -212,6 +287,7 @@ export interface PitchTimeSettings {
 export interface AutomationKeyframe {
   timeMs: number;
   value: number;
+  easing?: AudioPanEasing;
 }
 
 export interface AutomationLane {
@@ -1055,6 +1131,309 @@ export function applyInteractiveEqBandEdit(
     ...patch,
   };
   return updateEqBandInChain(chain, bandIndex, effectivePatch, { autoEnableEq: true });
+}
+
+export function normalizeBackendReverbPreset(
+  value: string | null | undefined,
+): BackendReverbPresetId {
+  switch (value) {
+    case "hall":
+    case "plate":
+    case "ambient":
+    case "room":
+      return value;
+    default:
+      return "room";
+  }
+}
+
+export function roomPresetToBackendReverbPreset(
+  roomPreset: ReverbRoomPresetId,
+): BackendReverbPresetId {
+  switch (roomPreset) {
+    case "large_hall":
+      return "hall";
+    case "medium_chamber":
+      return "plate";
+    case "cathedral":
+      return "ambient";
+    default:
+      return "room";
+  }
+}
+
+export function backendReverbPresetToRoomPreset(preset: BackendReverbPresetId): ReverbRoomPresetId {
+  switch (preset) {
+    case "hall":
+      return "large_hall";
+    case "plate":
+      return "medium_chamber";
+    case "ambient":
+      return "cathedral";
+    default:
+      return "small_room";
+  }
+}
+
+export function resolveBackendReverbPreset(
+  reverb: Pick<ReverbSettings, "backendPreset" | "roomPreset">,
+): BackendReverbPresetId {
+  if (reverb.backendPreset) {
+    return normalizeBackendReverbPreset(reverb.backendPreset);
+  }
+  return roomPresetToBackendReverbPreset(reverb.roomPreset);
+}
+
+export function normalizeAudioPanEasing(value: string | null | undefined): AudioPanEasing {
+  switch (value) {
+    case "smooth":
+    case "ease_in":
+    case "ease_out":
+    case "ease_in_out":
+    case "linear":
+      return value;
+    default:
+      return "linear";
+  }
+}
+
+export function applyBackendReverbPresetToChain(
+  chain: FairlightAudioChain,
+  presetId: BackendReverbPresetId,
+): FairlightAudioChain {
+  const preset =
+    BACKEND_REVERB_PRESETS.find((item) => item.id === presetId) ?? BACKEND_REVERB_PRESETS[0];
+  return {
+    ...chain,
+    activePresetId: null,
+    spatial: {
+      ...chain.spatial,
+      reverb: {
+        ...chain.spatial.reverb,
+        enabled: true,
+        backendPreset: preset.id,
+        roomPreset: preset.roomPreset,
+        roomSize: preset.roomSize,
+        decaySec: preset.decaySec,
+        damping: preset.damping,
+        preDelayMs: preset.preDelayMs,
+        wetMix: preset.wetMix,
+      },
+    },
+  };
+}
+
+export function applyInteractiveReverbEdit(
+  chain: FairlightAudioChain,
+  patch: Partial<ReverbSettings>,
+): FairlightAudioChain {
+  const nextEnabled = patch.enabled !== undefined ? patch.enabled : true;
+  const nextBackendPreset =
+    patch.backendPreset !== undefined
+      ? normalizeBackendReverbPreset(patch.backendPreset)
+      : patch.roomPreset !== undefined
+        ? roomPresetToBackendReverbPreset(patch.roomPreset)
+        : resolveBackendReverbPreset(chain.spatial.reverb);
+  const nextRoomPreset =
+    patch.roomPreset !== undefined
+      ? patch.roomPreset
+      : patch.backendPreset !== undefined
+        ? backendReverbPresetToRoomPreset(nextBackendPreset)
+        : chain.spatial.reverb.roomPreset;
+  return {
+    ...chain,
+    activePresetId: null,
+    spatial: {
+      ...chain.spatial,
+      reverb: {
+        ...chain.spatial.reverb,
+        ...patch,
+        enabled: nextEnabled,
+        backendPreset: nextBackendPreset,
+        roomPreset: nextRoomPreset,
+        wetMix: clampFinite(
+          patch.wetMix ?? chain.spatial.reverb.wetMix,
+          0,
+          1,
+          chain.spatial.reverb.wetMix,
+        ),
+        decaySec: clampFinite(
+          patch.decaySec ?? chain.spatial.reverb.decaySec,
+          0.1,
+          6.0,
+          chain.spatial.reverb.decaySec,
+        ),
+        damping: clampFinite(
+          patch.damping ?? chain.spatial.reverb.damping,
+          0,
+          1,
+          chain.spatial.reverb.damping,
+        ),
+        preDelayMs: clampFinite(
+          patch.preDelayMs ?? chain.spatial.reverb.preDelayMs,
+          0,
+          120,
+          chain.spatial.reverb.preDelayMs,
+        ),
+      },
+    },
+  };
+}
+
+export function applyInteractiveEchoEdit(
+  chain: FairlightAudioChain,
+  patch: Partial<DelaySettings>,
+): FairlightAudioChain {
+  const nextEnabled = patch.enabled !== undefined ? patch.enabled : true;
+  return {
+    ...chain,
+    activePresetId: null,
+    spatial: {
+      ...chain.spatial,
+      delay: {
+        ...chain.spatial.delay,
+        ...patch,
+        enabled: nextEnabled,
+        delayMs: clampFinite(
+          patch.delayMs ?? chain.spatial.delay.delayMs,
+          40,
+          1_500,
+          chain.spatial.delay.delayMs,
+        ),
+        feedback: clampFinite(
+          patch.feedback ?? chain.spatial.delay.feedback,
+          0,
+          0.85,
+          chain.spatial.delay.feedback,
+        ),
+        wetMix: clampFinite(
+          patch.wetMix ?? chain.spatial.delay.wetMix,
+          0,
+          1,
+          chain.spatial.delay.wetMix,
+        ),
+        pingPong:
+          patch.pingPong !== undefined ? Boolean(patch.pingPong) : chain.spatial.delay.pingPong,
+      },
+    },
+  };
+}
+
+export function applyInteractivePitchEdit(
+  chain: FairlightAudioChain,
+  semitones: number,
+  options?: { enabled?: boolean },
+): FairlightAudioChain {
+  const clamped = Number(
+    clampFinite(semitones, MIN_PITCH_SEMITONES, MAX_PITCH_SEMITONES, 0).toFixed(2),
+  );
+  const normalized = Object.is(clamped, -0) ? 0 : clamped;
+  const nextEnabled =
+    options?.enabled !== undefined ? options.enabled : Math.abs(normalized) > 1e-4;
+  return {
+    ...chain,
+    activePresetId: null,
+    pitchTime: {
+      ...chain.pitchTime,
+      enabled: nextEnabled,
+      pitchSemitones: normalized,
+      pitchCents: 0,
+      preservePitch: true,
+    },
+  };
+}
+
+export function buildPanSweepAutomationLane(
+  presetId: PanSweepPresetId,
+  durationMs: number,
+): AutomationLane {
+  const safeDuration = Math.max(
+    1_000,
+    Math.round(Number.isFinite(durationMs) && durationMs > 0 ? durationMs : 10_000),
+  );
+  switch (presetId) {
+    case "center_hold":
+      return {
+        enabled: true,
+        points: [
+          { timeMs: 0, value: 0, easing: "linear" },
+          { timeMs: safeDuration, value: 0, easing: "linear" },
+        ],
+      };
+    case "left_to_right":
+      return {
+        enabled: true,
+        points: [
+          { timeMs: 0, value: -1, easing: "smooth" },
+          { timeMs: safeDuration, value: 1, easing: "smooth" },
+        ],
+      };
+    case "right_to_left":
+      return {
+        enabled: true,
+        points: [
+          { timeMs: 0, value: 1, easing: "smooth" },
+          { timeMs: safeDuration, value: -1, easing: "smooth" },
+        ],
+      };
+    case "lr_sway":
+      return {
+        enabled: true,
+        points: [
+          { timeMs: 0, value: -0.8, easing: "smooth" },
+          { timeMs: Math.round(safeDuration * 0.25), value: 0.8, easing: "smooth" },
+          { timeMs: Math.round(safeDuration * 0.5), value: -0.8, easing: "smooth" },
+          { timeMs: Math.round(safeDuration * 0.75), value: 0.8, easing: "smooth" },
+          { timeMs: safeDuration, value: 0, easing: "smooth" },
+        ],
+      };
+    case "clear":
+      return {
+        enabled: false,
+        points: [
+          { timeMs: 0, value: 0, easing: "linear" },
+          { timeMs: safeDuration, value: 0, easing: "linear" },
+        ],
+      };
+  }
+}
+
+export function evaluatePanAutomationAt(
+  points: readonly AutomationKeyframe[],
+  timeMs: number,
+): number {
+  if (points.length === 0) return 0;
+  const sorted = [...points]
+    .filter((pt) => Number.isFinite(pt.timeMs) && Number.isFinite(pt.value))
+    .sort((a, b) => a.timeMs - b.timeMs);
+  if (sorted.length === 0) return 0;
+  if (sorted.length === 1 || timeMs <= sorted[0].timeMs) {
+    return clampFinite(sorted[0].value, -1, 1, 0);
+  }
+  const last = sorted[sorted.length - 1];
+  if (timeMs >= last.timeMs) {
+    return clampFinite(last.value, -1, 1, 0);
+  }
+
+  for (let i = 0; i < sorted.length - 1; i += 1) {
+    const start = sorted[i];
+    const end = sorted[i + 1];
+    if (timeMs >= start.timeMs && timeMs <= end.timeMs) {
+      const span = Math.max(1e-6, end.timeMs - start.timeMs);
+      const rawT = clampFinite((timeMs - start.timeMs) / span, 0, 1, 0);
+      const easing = normalizeAudioPanEasing(end.easing ?? start.easing);
+      let easedT = rawT;
+      if (easing === "smooth" || easing === "ease_in_out") {
+        easedT = rawT * rawT * (3 - 2 * rawT);
+      } else if (easing === "ease_in") {
+        easedT = rawT * rawT;
+      } else if (easing === "ease_out") {
+        easedT = 1 - (1 - rawT) * (1 - rawT);
+      }
+      return clampFinite(start.value + (end.value - start.value) * easedT, -1, 1, 0);
+    }
+  }
+  return 0;
 }
 
 function toRustBandType(filterType: EqFilterType, index: number): RustEqBandTypeDto {
