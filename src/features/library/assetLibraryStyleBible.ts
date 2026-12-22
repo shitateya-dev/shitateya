@@ -82,10 +82,22 @@ export interface AssetComparisonReport {
 
 export type StyleBibleFormat = "standard" | "compact";
 
+export interface StyleBibleSourceCitation {
+  readonly entryId: string;
+  readonly kindLabelJa: string;
+  readonly title: string;
+  readonly disambiguationTag?: string;
+  readonly scopeLabelJa: string;
+  readonly summary: string;
+  readonly rules: readonly string[];
+  readonly matchedSampleRoles?: readonly string[];
+}
+
 export interface MultiAssetStyleBibleOptions {
   targetTheme?: string;
   format?: StyleBibleFormat;
   maxScriptExcerptLines?: number;
+  worldBibleCitations?: readonly StyleBibleSourceCitation[];
 }
 
 export interface MultiAssetStyleBibleResult {
@@ -104,6 +116,7 @@ export interface MultiAssetStyleBibleResult {
   scriptLanguages: string[];
   fileExtensions: string[];
   englishKeywords: string[];
+  citations: StyleBibleSourceCitation[];
 }
 
 const JA_TAG_TO_ENGLISH_KEYWORD: Record<string, string> = {
@@ -643,6 +656,11 @@ export function buildMultiAssetStyleBible(
   const format: StyleBibleFormat = options.format ?? "standard";
   const targetTheme = (options.targetTheme ?? "").trim();
   const maxScriptLines = options.maxScriptExcerptLines ?? (format === "compact" ? 8 : 18);
+  const citations: StyleBibleSourceCitation[] = (options.worldBibleCitations ?? []).map((item) => ({
+    ...item,
+    rules: [...item.rules],
+    matchedSampleRoles: item.matchedSampleRoles ? [...item.matchedSampleRoles] : undefined,
+  }));
 
   if (entries.length === 0) {
     return {
@@ -662,6 +680,7 @@ export function buildMultiAssetStyleBible(
       scriptLanguages: [],
       fileExtensions: [],
       englishKeywords: [],
+      citations,
     };
   }
 
@@ -734,6 +753,29 @@ export function buildMultiAssetStyleBible(
         lines.push(`\`\`\`${lang}`, excerpt, "```");
       }
     });
+    if (citations.length > 0) {
+      lines.push("", "## 根拠となる設定資料（出典・守るべき決まり）");
+      citations.forEach((cite, idx) => {
+        const disambig = cite.disambiguationTag?.trim()
+          ? `（${cite.disambiguationTag.trim()}）`
+          : "";
+        const roles =
+          cite.matchedSampleRoles && cite.matchedSampleRoles.length > 0
+            ? ` · 役割: ${cite.matchedSampleRoles.join(" / ")}`
+            : "";
+        lines.push(
+          `${idx + 1}. **${cite.title}${disambig}** [${cite.kindLabelJa} · ${cite.scopeLabelJa} · 出典ID: \`${cite.entryId}\`${roles}]`,
+        );
+        if (cite.summary.trim()) {
+          lines.push(`   - 要点: ${cite.summary.trim()}`);
+        }
+        for (const rule of cite.rules) {
+          if (rule.trim()) {
+            lines.push(`   - 決まり: ${rule.trim()}`);
+          }
+        }
+      });
+    }
     lines.push(
       "",
       "## AI への統一指示",
@@ -845,6 +887,35 @@ export function buildMultiAssetStyleBible(
     lines.push(
       `- **クオリティ下限と納品物**: 最低 ★${minRating}/5・目標 ★${maxRating}/5 水準を満たし、${fileExtensions.join(" / ")} 形式の成果物とあわせて、Shitateya 共有素材ライブラリーへ再登録できる生成スクリプトまたはプロンプト・品質メモを出力すること。`,
     );
+
+    if (citations.length > 0) {
+      lines.push(
+        "",
+        "## 6. 根拠となる設定資料（出典・守るべき決まり） / Source World Bible Citations",
+      );
+      citations.forEach((cite, idx) => {
+        const disambig = cite.disambiguationTag?.trim()
+          ? `（${cite.disambiguationTag.trim()}）`
+          : "";
+        const roles =
+          cite.matchedSampleRoles && cite.matchedSampleRoles.length > 0
+            ? ` / 紐づけ役割: ${cite.matchedSampleRoles.join("・")}`
+            : "";
+        lines.push(
+          `### ${idx + 1}. ${cite.title}${disambig}（${cite.kindLabelJa} · ${cite.scopeLabelJa} · 出典ID: \`${cite.entryId}\`${roles}）`,
+        );
+        if (cite.summary.trim()) {
+          lines.push(`- **要点**: ${cite.summary.trim()}`);
+        }
+        if (cite.rules.length > 0) {
+          for (const rule of cite.rules) {
+            if (rule.trim()) {
+              lines.push(`- **決まり**: ${rule.trim()}`);
+            }
+          }
+        }
+      });
+    }
   }
 
   return {
@@ -863,5 +934,6 @@ export function buildMultiAssetStyleBible(
     scriptLanguages,
     fileExtensions,
     englishKeywords,
+    citations,
   };
 }

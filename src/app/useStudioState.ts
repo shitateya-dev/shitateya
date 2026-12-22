@@ -1612,7 +1612,8 @@ function mediaAssetToPoolItem(
   };
 }
 
-export type StudioWorkspaceMode = "photo" | "timeline" | "audio" | "scene3d" | "storyboard";
+export type StudioWorkspaceMode =
+  "photo" | "timeline" | "audio" | "scene3d" | "storyboard" | "bible";
 
 export interface UseStudioStateOptions {
   activeStudioMode?: StudioWorkspaceMode;

@@ -1,12 +1,17 @@
-import { BookOpen, Check, Copy, Sparkles, Star, X } from "lucide-react";
+import { BookOpen, Check, Copy, ExternalLink, Sparkles, Star, X } from "lucide-react";
 import { useMemo } from "react";
 import type { AssetLibraryEntryDto_Serialize } from "../../generated/bindings";
 import { ASSET_KIND_META } from "./assetLibraryClient";
-import { buildMultiAssetStyleBible, type StyleBibleFormat } from "./assetLibraryStyleBible";
+import {
+  buildMultiAssetStyleBible,
+  type StyleBibleFormat,
+  type StyleBibleSourceCitation,
+} from "./assetLibraryStyleBible";
 
 export interface AssetStyleBiblePanelProps {
   pickedEntries: readonly AssetLibraryEntryDto_Serialize[];
   candidateEntries: readonly AssetLibraryEntryDto_Serialize[];
+  worldBibleCitations?: readonly StyleBibleSourceCitation[];
   targetTheme: string;
   format: StyleBibleFormat;
   copied: boolean;
@@ -17,11 +22,13 @@ export interface AssetStyleBiblePanelProps {
   onRemoveReference: (entryId: string) => void;
   onCopyBible: (markdown: string, referenceCount: number) => void;
   onQuickPickTopThree: () => void;
+  onOpenBibleEntry?: (entryId: string) => void;
 }
 
 export function AssetStyleBiblePanel({
   pickedEntries,
   candidateEntries,
+  worldBibleCitations = [],
   targetTheme,
   format,
   copied,
@@ -32,14 +39,16 @@ export function AssetStyleBiblePanel({
   onRemoveReference,
   onCopyBible,
   onQuickPickTopThree,
+  onOpenBibleEntry,
 }: AssetStyleBiblePanelProps) {
   const bible = useMemo(
     () =>
       buildMultiAssetStyleBible(pickedEntries, {
         targetTheme,
         format,
+        worldBibleCitations,
       }),
-    [format, pickedEntries, targetTheme],
+    [format, pickedEntries, targetTheme, worldBibleCitations],
   );
 
   if (pickedEntries.length < 2) {
@@ -229,6 +238,45 @@ export function AssetStyleBiblePanel({
             </span>
           ))}
         </div>
+
+        {/* Linked World Bible Citations */}
+        {bible.citations.length > 0 && (
+          <div
+            data-testid="asset-library-bible-world-citations"
+            className="space-y-1.5 rounded-[5px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2.5 py-2"
+          >
+            <div className="flex items-center justify-between gap-2 text-[10.5px]">
+              <span className="flex items-center gap-1 font-semibold text-[var(--text-primary)]">
+                <BookOpen className="h-3 w-3 text-[var(--accent-focus)]" />
+                <span>出典となる設定資料（{bible.citations.length} 件を自動引用）</span>
+              </span>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {bible.citations.map((cite) => (
+                <button
+                  key={cite.entryId}
+                  type="button"
+                  data-testid={`asset-library-bible-cite-${cite.entryId}`}
+                  disabled={!onOpenBibleEntry}
+                  onClick={() => onOpenBibleEntry?.(cite.entryId)}
+                  className="inline-flex items-center gap-1 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10px] text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-default"
+                >
+                  <span className="text-[var(--text-secondary)]">[{cite.kindLabelJa}]</span>
+                  <span className="font-semibold">
+                    {cite.title}
+                    {cite.disambiguationTag ? `（${cite.disambiguationTag}）` : ""}
+                  </span>
+                  <span className="font-mono text-[9px] text-[var(--text-muted)]">
+                    {cite.entryId}
+                  </span>
+                  {onOpenBibleEntry && (
+                    <ExternalLink className="h-2.5 w-2.5 text-[var(--accent-focus)]" />
+                  )}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
 
         {/* Generated Markdown Preview */}
         <div className="overflow-hidden rounded-[6px] border border-[#2f4970] bg-[#111722]">

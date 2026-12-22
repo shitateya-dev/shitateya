@@ -5,6 +5,7 @@ import {
   Code2,
   Copy,
   Download,
+  ExternalLink,
   Film,
   FolderPlus,
   Image as ImageIcon,
@@ -24,6 +25,14 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { StudioStateController } from "../../app/useStudioState";
 import type { AssetLibraryEntryDto_Serialize, AssetLibraryKindDto } from "../../generated/bindings";
+import {
+  buildStyleBibleCitationsForSamples,
+  findBibleEntriesBySampleAssetId,
+  getWorldBibleScopeLabel,
+  useWorldBibleState,
+  WORLD_BIBLE_KIND_META,
+  type WorldBibleContext,
+} from "../bible";
 import { AssetComparisonPanel } from "./AssetComparisonPanel";
 import { AssetStyleBiblePanel } from "./AssetStyleBiblePanel";
 import {
@@ -48,6 +57,7 @@ export interface SharedAssetLibraryModalProps {
   open: boolean;
   studio: StudioStateController;
   onClose: () => void;
+  onOpenBibleEntry?: (entryId: string) => void;
 }
 
 const KIND_TABS: readonly { id: AssetLibraryKindFilter; label: string }[] = [
@@ -204,8 +214,14 @@ function KindIcon({
   }
 }
 
-export function SharedAssetLibraryModal({ open, studio, onClose }: SharedAssetLibraryModalProps) {
+export function SharedAssetLibraryModal({
+  open,
+  studio,
+  onClose,
+  onOpenBibleEntry,
+}: SharedAssetLibraryModalProps) {
   const state = useAssetLibraryState();
+  const bibleState = useWorldBibleState();
   const [editing, setEditing] = useState(false);
   const [editDraft, setEditDraft] = useState<EditDraft | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -311,6 +327,33 @@ export function SharedAssetLibraryModal({ open, studio, onClose }: SharedAssetLi
     }
     return resolved;
   }, [state.entries, state.pickedEntryIds]);
+
+  const activeBibleContext: WorldBibleContext = useMemo(
+    () => ({
+      projectId: studio.project?.id ?? null,
+      projectTitle: studio.project?.name ?? null,
+      seriesId: studio.project?.productionContext?.seriesId ?? null,
+      seriesTitle: studio.project?.productionContext?.seriesTitle ?? null,
+      sharedScopeId: studio.project?.productionContext?.sharedScopeId,
+    }),
+    [
+      studio.project?.id,
+      studio.project?.name,
+      studio.project?.productionContext?.seriesId,
+      studio.project?.productionContext?.seriesTitle,
+      studio.project?.productionContext?.sharedScopeId,
+    ],
+  );
+
+  const pickedWorldBibleCitations = useMemo(
+    () =>
+      buildStyleBibleCitationsForSamples(
+        bibleState.entries,
+        pickedEntries.map((entry) => entry.id),
+        activeBibleContext,
+      ),
+    [activeBibleContext, bibleState.entries, pickedEntries],
+  );
 
   const pickedOrderMap = useMemo(() => {
     const map = new Map<string, number>();
@@ -1397,6 +1440,7 @@ export function SharedAssetLibraryModal({ open, studio, onClose }: SharedAssetLi
               <AssetStyleBiblePanel
                 pickedEntries={pickedEntries}
                 candidateEntries={filteredEntries.length >= 2 ? filteredEntries : state.entries}
+                worldBibleCitations={pickedWorldBibleCitations}
                 targetTheme={state.styleBibleTargetTheme}
                 format={state.styleBibleFormat}
                 copied={copiedMode === "bible"}
@@ -1407,6 +1451,7 @@ export function SharedAssetLibraryModal({ open, studio, onClose }: SharedAssetLi
                 onRemoveReference={(entryId) => assetLibraryActions.togglePickedEntry(entryId)}
                 onCopyBible={(markdown, count) => void handleCopyStyleBible(markdown, count)}
                 onQuickPickTopThree={() => handleQuickPickVisible(3)}
+                onOpenBibleEntry={onOpenBibleEntry}
               />
             ) : selectedEntry ? (
               <div
@@ -1480,6 +1525,84 @@ export function SharedAssetLibraryModal({ open, studio, onClose }: SharedAssetLi
                       </div>
                     </div>
                   </div>
+
+                  {/* Referencing World Bible Entries (Reverse Lookup by immutable assetId) */}
+                  {(() => {
+                    const referencingEntries = findBibleEntriesBySampleAssetId(
+                      bibleState.entries,
+                      selectedEntry.id,
+                      activeBibleContext,
+                    );
+                    return (
+                      <div
+                        data-testid="asset-library-linked-bible-entries"
+                        className="rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-2.5"
+                      >
+                        <div className="mb-1.5 flex items-center justify-between gap-2">
+                          <span className="flex items-center gap-1.5 text-[11px] font-semibold text-[var(--text-primary)]">
+                            <BookOpen
+                              className="h-3.5 w-3.5 text-[var(--accent-focus)]"
+                              strokeWidth={1.7}
+                            />
+                            <span>
+                              この見本を使っている設定資料（{referencingEntries.length} 件）
+                            </span>
+                          </span>
+                        </div>
+                        {referencingEntries.length === 0 ? (
+                          <p className="text-[11px] text-[var(--text-muted)]">
+                            この見本に紐づく設定資料はまだありません。「設定資料」ワークスペースから関連付けできます。
+                          </p>
+                        ) : (
+                          <div className="space-y-1.5">
+                            {referencingEntries.map((bibleEntry) => {
+                              const matchedRef = bibleEntry.linkedSamples.find(
+                                (ref) => ref.assetId === selectedEntry.id,
+                              );
+                              const kindMeta = WORLD_BIBLE_KIND_META[bibleEntry.kind];
+                              return (
+                                <button
+                                  key={bibleEntry.entryId}
+                                  type="button"
+                                  data-testid={`asset-library-jump-bible-${bibleEntry.entryId}`}
+                                  onClick={() => onOpenBibleEntry?.(bibleEntry.entryId)}
+                                  className="flex w-full items-center justify-between gap-2 rounded-[4px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-left transition-colors hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)]"
+                                >
+                                  <div className="min-w-0 flex-1">
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <span
+                                        className={`rounded-[3px] border px-1.5 py-0.5 text-[9.5px] font-semibold ${kindMeta.badgeClass}`}
+                                      >
+                                        {kindMeta.shortLabelJa}
+                                      </span>
+                                      <span className="rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[9.5px] text-[var(--text-secondary)]">
+                                        {getWorldBibleScopeLabel(bibleEntry.scope)}
+                                      </span>
+                                      {matchedRef?.roleLabel && (
+                                        <span className="text-[10px] text-[var(--text-secondary)]">
+                                          役割: {matchedRef.roleLabel}
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div className="mt-0.5 truncate text-[11.5px] font-semibold text-[var(--text-primary)]">
+                                      {bibleEntry.title}
+                                      {bibleEntry.disambiguationTag
+                                        ? `（${bibleEntry.disambiguationTag}）`
+                                        : ""}
+                                    </div>
+                                  </div>
+                                  <span className="flex shrink-0 items-center gap-1 text-[10px] font-semibold text-[var(--accent-focus)]">
+                                    <span>設定を開く</span>
+                                    <ExternalLink className="h-3 w-3" />
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
 
                   {/* 3D Geometry Specs */}
                   {selectedEntry.geometry && (
