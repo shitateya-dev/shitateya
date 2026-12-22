@@ -72,6 +72,7 @@ import {
   useCompoundSequenceState,
 } from "./compoundSequenceStore";
 import { EffectsInspectorTab } from "./EffectsInspectorTab";
+import { ImageSequencePanel } from "./ImageSequencePanel";
 import { KeyframeInspectorTab } from "./KeyframeInspectorTab";
 import { ProEditsInspectorTab } from "./ProEditsInspectorTab";
 import {
@@ -1897,6 +1898,9 @@ export function TimelineInspector({
                 </div>
               )}
             </div>
+
+            {/* Transparent PNG Image Sequence (Issue #489) */}
+            <ImageSequencePanel studio={studio} selectedClip={selectedClip} />
 
             {/* Audio Ducking Settings */}
             <div>

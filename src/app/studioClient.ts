@@ -2314,6 +2314,24 @@ export function createBrowserStudioClient(options?: {
                 : {}),
             }
           : undefined,
+        imageSequence: input.clip.imageSequence
+          ? {
+              prefix: input.clip.imageSequence.prefix,
+              padWidth: input.clip.imageSequence.padWidth,
+              startNumber: input.clip.imageSequence.startNumber,
+              endNumber: input.clip.imageSequence.endNumber,
+              totalSlots: input.clip.imageSequence.totalSlots,
+              frames: input.clip.imageSequence.frames.map((f) => ({
+                number: f.number,
+                path: f.path,
+              })),
+              missingIndices: [...(input.clip.imageSequence.missingIndices ?? [])],
+              gapPolicy: input.clip.imageSequence.gapPolicy,
+              ...(input.clip.imageSequence.substitutePath
+                ? { substitutePath: input.clip.imageSequence.substitutePath }
+                : {}),
+            }
+          : undefined,
         audioDsp: input.clip.audioDsp
           ? {
               ...input.clip.audioDsp,
