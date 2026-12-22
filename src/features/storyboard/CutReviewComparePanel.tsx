@@ -1,31 +1,47 @@
 import {
   AlertTriangle,
+  ArrowUpRight,
   BookOpen,
+  Check,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Columns2,
+  Copy,
   Crosshair,
+  Edit3,
   GitCompareArrows,
   History,
+  Layers,
   MapPin,
+  MessageSquare,
   MessageSquarePlus,
   RotateCcw,
+  Send,
   SlidersHorizontal,
+  Square,
   Trash2,
   Upload,
   User,
+  X,
 } from "lucide-react";
-import { type ChangeEvent, type MouseEvent, useEffect, useMemo, useRef, useState } from "react";
+import { type ChangeEvent, type PointerEvent, useEffect, useMemo, useRef, useState } from "react";
 import { formatTimecode } from "../../app/timecode";
 import {
+  buildCutReviewSummaryMarkdown,
   type CreateCutReviewAnnotationInput,
   CUT_ANNOTATION_STATUS_LABELS,
   CUT_VERSION_STATUS_LABELS,
+  type CutAnnotationMarkup,
+  type CutAnnotationMarkupKind,
   type CutReviewAnnotation,
   type CutReviewAnnotationStatus,
   type CutReviewFilterMode,
   type CutReviewJumpTarget,
+  type CutReviewReply,
   type CutVersionStatus,
   type CutVersionTake,
+  clampReviewLocalFrame,
   compareCutVersionReferences,
   countOutOfRangeAnnotations,
   createRevisedBoardVariantDataUrl,
@@ -33,8 +49,11 @@ import {
   getCutFrameCount,
   localFrameIndexToMs,
   msToLocalFrameIndex,
+  normalizeAnnotationMarkup,
   type RegisterCutVersionInput,
   resolveAnnotationVisibility,
+  resolveCutVersionActionKind,
+  resolveNextOpenAnnotationId,
   type StoryboardSharedReferenceMaster,
 } from "./cutReviewEngine";
 import {
@@ -43,7 +62,7 @@ import {
   type StoryboardCutLayoutEntry,
 } from "./storyboardEngine";
 
-export type CutCompareDisplayMode = "side-by-side" | "split";
+export type CutCompareDisplayMode = "side-by-side" | "split" | "flip";
 
 export interface CutReviewComparePanelProps {
   cuts: readonly StoryboardCut[];
@@ -63,9 +82,16 @@ export interface CutReviewComparePanelProps {
   onRollbackCutVersion: (cutId: string, targetVersionId: string, rollbackNote?: string) => void;
   onSetCutVersionStatus: (cutId: string, versionId: string, status: CutVersionStatus) => void;
   onAddAnnotation: (input: CreateCutReviewAnnotationInput) => CutReviewAnnotation | null;
+  onEditAnnotationInstruction?: (annotationId: string, nextInstruction: string) => boolean;
+  onAddAnnotationReply?: (
+    annotationId: string,
+    author: string,
+    body: string,
+  ) => CutReviewReply | null;
   onSetAnnotationStatus: (annotationId: string, status: CutReviewAnnotationStatus) => void;
   onRemoveAnnotation: (annotationId: string) => void;
   onJumpToAnnotation: (annotationId: string, fps: number) => CutReviewJumpTarget | null;
+  initialCompareMode?: CutCompareDisplayMode;
 }
 
 function readImageAsDataUrl(file: File): Promise<string> {
@@ -83,11 +109,11 @@ function readImageAsDataUrl(file: File): Promise<string> {
 function versionStatusBadgeClass(status: CutVersionStatus): string {
   switch (status) {
     case "approved":
-      return "border-[var(--status-ok)]/50 bg-[var(--status-ok)]/15 text-[var(--status-ok)]";
+      return "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]";
     case "changes_requested":
-      return "border-[var(--status-danger)]/50 bg-[var(--status-danger)]/15 text-[var(--status-danger)]";
+      return "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]";
     case "in_review":
-      return "border-[var(--accent-focus)]/50 bg-[var(--accent-tint)] text-[var(--accent-focus)]";
+      return "border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]";
     default:
       return "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)]";
   }
@@ -96,14 +122,25 @@ function versionStatusBadgeClass(status: CutVersionStatus): string {
 function annotationStatusBadgeClass(status: CutReviewAnnotationStatus): string {
   switch (status) {
     case "resolved":
-      return "border-[var(--status-ok)]/50 bg-[var(--status-ok)]/15 text-[var(--status-ok)]";
+      return "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]";
     case "needs_attention":
-      return "border-[var(--status-danger)]/55 bg-[var(--status-danger)]/15 text-[var(--status-danger)]";
+      return "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]";
     case "in_progress":
-      return "border-[var(--status-warn)]/50 bg-[var(--status-warn)]/15 text-[var(--status-warn)]";
+      return "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]";
     default:
-      return "border-[var(--accent-focus)]/50 bg-[var(--accent-tint)] text-[var(--accent-focus)]";
+      return "border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]";
   }
+}
+
+function annotationStrokeHex(
+  status: CutReviewAnnotationStatus,
+  isOut: boolean,
+  isFocused: boolean,
+): string {
+  if (isOut) return "#ef4444";
+  if (isFocused) return "#f59e0b";
+  if (status === "resolved") return "#10b981";
+  return "#3b82f6";
 }
 
 export function CutReviewComparePanel({
@@ -120,9 +157,12 @@ export function CutReviewComparePanel({
   onRollbackCutVersion,
   onSetCutVersionStatus,
   onAddAnnotation,
+  onEditAnnotationInstruction,
+  onAddAnnotationReply,
   onSetAnnotationStatus,
   onRemoveAnnotation,
   onJumpToAnnotation,
+  initialCompareMode = "side-by-side",
 }: CutReviewComparePanelProps) {
   const layout = useMemo(() => computeStoryboardTimelineLayout(cuts), [cuts]);
   const selectedEntry: StoryboardCutLayoutEntry | null =
@@ -130,19 +170,36 @@ export function CutReviewComparePanel({
   const selectedCut = selectedEntry?.cut ?? null;
   const versions = selectedCut?.versions ?? [];
 
-  const [compareMode, setCompareMode] = useState<CutCompareDisplayMode>("side-by-side");
+  const [compareMode, setCompareMode] = useState<CutCompareDisplayMode>(initialCompareMode);
   const [splitPercent, setSplitPercent] = useState(50);
+  const [flipShowingSide, setFlipShowingSide] = useState<"left" | "right">("right");
   const [leftVersionId, setLeftVersionId] = useState<string>("");
   const [rightVersionId, setRightVersionId] = useState<string>("");
   const [filterMode, setFilterMode] = useState<CutReviewFilterMode>("all");
+  const [assigneeFilter, setAssigneeFilter] = useState<string>("all");
   const [focusedAnnotationId, setFocusedAnnotationId] = useState<string | null>(null);
+  const [copiedSummary, setCopiedSummary] = useState(false);
 
-  // Draft annotation state
+  // Draft annotation state (Pin / Box / Arrow)
+  const [draftMarkupKind, setDraftMarkupKind] = useState<CutAnnotationMarkupKind>("pin");
   const [draftPin, setDraftPin] = useState<{ x: number; y: number }>({ x: 0.5, y: 0.42 });
+  const [draftMarkup, setDraftMarkup] = useState<CutAnnotationMarkup | undefined>(undefined);
+  const [dragOrigin, setDragOrigin] = useState<{
+    x: number;
+    y: number;
+    versionId: string;
+  } | null>(null);
   const [draftTargetVersionId, setDraftTargetVersionId] = useState<string>("");
   const [draftLocalFrame, setDraftLocalFrame] = useState<number>(0);
   const [draftAssignee, setDraftAssignee] = useState<string>("作画・佐藤");
   const [draftInstruction, setDraftInstruction] = useState<string>("");
+
+  // Inline annotation edit & reply thread UI state
+  const [editingAnnotationId, setEditingAnnotationId] = useState<string | null>(null);
+  const [editingInstructionDraft, setEditingInstructionDraft] = useState<string>("");
+  const [replyOpenAnnotationId, setReplyOpenAnnotationId] = useState<string | null>(null);
+  const [replyAuthorDraft, setReplyAuthorDraft] = useState<string>("作画・佐藤");
+  const [replyBodyDraft, setReplyBodyDraft] = useState<string>("");
 
   // Quick new version registration drawer state
   const [showNewVersionForm, setShowNewVersionForm] = useState(false);
@@ -162,10 +219,23 @@ export function CutReviewComparePanel({
   const currentLocalTimeMs = selectedEntry
     ? Math.max(0, Math.min(selectedEntry.durationMs, playheadMs - selectedEntry.startMs))
     : 0;
-  const currentLocalFrame = Math.min(
-    selectedCutFrameCount - 1,
+  const currentLocalFrame = clampReviewLocalFrame(
     msToLocalFrameIndex(currentLocalTimeMs, fps),
+    selectedCutFrameCount,
   );
+
+  // カット切替・尺変更時に修正指示フォームの対象コマ番号を有効範囲内へ自動同期（前カットのコマ番号残留による誤登録防止）
+  const prevCutIdRef = useRef<string | null>(selectedCut?.cutId ?? null);
+  useEffect(() => {
+    const nextCutId = selectedCut?.cutId ?? null;
+    if (prevCutIdRef.current !== nextCutId) {
+      prevCutIdRef.current = nextCutId;
+      setDraftLocalFrame(clampReviewLocalFrame(currentLocalFrame, selectedCutFrameCount));
+      setDraftMarkup(undefined);
+    } else {
+      setDraftLocalFrame((prev) => clampReviewLocalFrame(prev, selectedCutFrameCount));
+    }
+  }, [selectedCut?.cutId, selectedCutFrameCount, currentLocalFrame]);
 
   // Keep left/right comparison version selections valid when cut or version list changes
   useEffect(() => {
@@ -206,13 +276,31 @@ export function CutReviewComparePanel({
     [annotations, cuts, fps],
   );
 
+  const uniqueAssignees = useMemo(() => {
+    const set = new Set<string>();
+    for (const ann of annotations) {
+      if (ann.assignee.trim()) set.add(ann.assignee.trim());
+    }
+    return Array.from(set);
+  }, [annotations]);
+
+  const openAnnotationCount = useMemo(
+    () =>
+      annotations.filter(
+        (ann) =>
+          ann.status === "open" || ann.status === "in_progress" || ann.status === "needs_attention",
+      ).length,
+    [annotations],
+  );
+
   const filteredAnnotations = useMemo(
     () =>
       filterReviewAnnotations(annotations, cuts, fps, {
         filter: filterMode,
         selectedCutId: selectedCut?.cutId ?? null,
+        assignee: assigneeFilter,
       }),
-    [annotations, cuts, fps, filterMode, selectedCut?.cutId],
+    [annotations, cuts, fps, filterMode, selectedCut?.cutId, assigneeFilter],
   );
 
   const entryByCutId = useMemo(
@@ -225,22 +313,80 @@ export function CutReviewComparePanel({
     [annotations],
   );
 
-  const handleImagePinClick = (
-    event: MouseEvent<HTMLElement>,
+  const readNormalizedPointer = (event: PointerEvent<HTMLElement>) => {
+    const rect = event.currentTarget.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    const x =
+      Math.round(Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width)) * 1000) / 1000;
+    const y =
+      Math.round(Math.max(0, Math.min(1, (event.clientY - rect.top) / rect.height)) * 1000) / 1000;
+    return { x, y };
+  };
+
+  const handleStagePointerDown = (
+    event: PointerEvent<HTMLElement>,
     targetVersion: CutVersionTake | null,
   ) => {
-    const rect = event.currentTarget.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return;
-    const x = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
-    const y = Math.max(0, Math.min(1, (event.clientY - rect.top) / rect.height));
-    setDraftPin({
-      x: Math.round(x * 1000) / 1000,
-      y: Math.round(y * 1000) / 1000,
-    });
-    if (targetVersion) {
-      setDraftTargetVersionId(targetVersion.versionId);
-    }
+    const pos = readNormalizedPointer(event);
+    if (!pos || !targetVersion) return;
+    setDraftTargetVersionId(targetVersion.versionId);
     setDraftLocalFrame(currentLocalFrame);
+    setDraftPin(pos);
+
+    if (draftMarkupKind === "pin") {
+      setDraftMarkup(undefined);
+      setDragOrigin(null);
+      return;
+    }
+
+    setDragOrigin({ x: pos.x, y: pos.y, versionId: targetVersion.versionId });
+    if (draftMarkupKind === "box") {
+      setDraftMarkup(
+        normalizeAnnotationMarkup({ kind: "box", x: pos.x, y: pos.y, w: 0.14, h: 0.12 }),
+      );
+    } else if (draftMarkupKind === "arrow") {
+      setDraftMarkup(
+        normalizeAnnotationMarkup({
+          kind: "arrow",
+          fromX: pos.x,
+          fromY: pos.y,
+          toX: pos.x + 0.12,
+          toY: pos.y - 0.08,
+        }),
+      );
+    }
+  };
+
+  const handleStagePointerMove = (
+    event: PointerEvent<HTMLElement>,
+    targetVersion: CutVersionTake | null,
+  ) => {
+    if (!dragOrigin || !targetVersion || dragOrigin.versionId !== targetVersion.versionId) return;
+    const pos = readNormalizedPointer(event);
+    if (!pos) return;
+    if (draftMarkupKind === "box") {
+      const minX = Math.min(dragOrigin.x, pos.x);
+      const minY = Math.min(dragOrigin.y, pos.y);
+      const w = Math.abs(pos.x - dragOrigin.x);
+      const h = Math.abs(pos.y - dragOrigin.y);
+      setDraftMarkup(normalizeAnnotationMarkup({ kind: "box", x: minX, y: minY, w, h }));
+      setDraftPin({ x: minX, y: minY });
+    } else if (draftMarkupKind === "arrow") {
+      setDraftMarkup(
+        normalizeAnnotationMarkup({
+          kind: "arrow",
+          fromX: dragOrigin.x,
+          fromY: dragOrigin.y,
+          toX: pos.x,
+          toY: pos.y,
+        }),
+      );
+      setDraftPin({ x: dragOrigin.x, y: dragOrigin.y });
+    }
+  };
+
+  const handleStagePointerUp = () => {
+    setDragOrigin(null);
   };
 
   const handleSubmitAnnotation = () => {
@@ -249,11 +395,28 @@ export function CutReviewComparePanel({
       versions.find((v) => v.versionId === draftTargetVersionId) ?? rightVersion ?? leftVersion;
     if (!targetVersion) return;
 
+    const effectiveMarkup =
+      draftMarkupKind === "pin"
+        ? undefined
+        : normalizeAnnotationMarkup(
+            draftMarkup ??
+              (draftMarkupKind === "box"
+                ? { kind: "box", x: draftPin.x - 0.07, y: draftPin.y - 0.06, w: 0.14, h: 0.12 }
+                : {
+                    kind: "arrow",
+                    fromX: draftPin.x,
+                    fromY: draftPin.y,
+                    toX: draftPin.x + 0.12,
+                    toY: draftPin.y - 0.08,
+                  }),
+          );
+
     const added = onAddAnnotation({
       cutId: selectedCut.cutId,
-      localFrameIndex: draftLocalFrame,
+      localFrameIndex: clampReviewLocalFrame(draftLocalFrame, selectedCutFrameCount),
       targetVersionId: targetVersion.versionId,
       locationPin: draftPin,
+      markup: effectiveMarkup,
       assignee: draftAssignee,
       instruction: draftInstruction,
       status: "open",
@@ -261,6 +424,7 @@ export function CutReviewComparePanel({
     if (added) {
       setFocusedAnnotationId(added.annotationId);
       setDraftInstruction("");
+      setDraftMarkup(undefined);
     }
   };
 
@@ -270,6 +434,8 @@ export function CutReviewComparePanel({
     setFocusedAnnotationId(annotationId);
     const targetCut = cuts.find((c) => c.cutId === target.cutId);
     if (targetCut) {
+      const targetFrameCount = getCutFrameCount(targetCut.durationMs, fps);
+      setDraftLocalFrame(clampReviewLocalFrame(target.localFrameIndex, targetFrameCount));
       const targetVer = targetCut.versions.find((v) => v.versionId === target.targetVersionId);
       if (targetVer) {
         if (
@@ -278,10 +444,31 @@ export function CutReviewComparePanel({
         ) {
           setLeftVersionId(targetVer.versionId);
           setRightVersionId(targetCut.versions[targetCut.versions.length - 1].versionId);
+          setFlipShowingSide("left");
         } else {
           setRightVersionId(targetVer.versionId);
+          setFlipShowingSide("right");
         }
       }
+    }
+  };
+
+  const handleCycleOpenAnnotation = (direction: -1 | 1) => {
+    const nextId = resolveNextOpenAnnotationId(annotations, focusedAnnotationId, direction);
+    if (!nextId) return;
+    const ann = annotations.find((a) => a.annotationId === nextId);
+    if (ann) onSelectCut(ann.cutId);
+    handleJumpClick(nextId);
+  };
+
+  const handleCopySummary = async () => {
+    const text = buildCutReviewSummaryMarkdown(annotations, cuts, fps);
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedSummary(true);
+      window.setTimeout(() => setCopiedSummary(false), 1800);
+    } catch {
+      setCopiedSummary(false);
     }
   };
 
@@ -340,18 +527,225 @@ export function CutReviewComparePanel({
 
   const handleSeekLocalFrame = (frameIdx: number) => {
     if (!selectedEntry) return;
-    const clampedFrame = Math.max(0, Math.min(selectedCutFrameCount - 1, Math.floor(frameIdx)));
+    const clampedFrame = clampReviewLocalFrame(frameIdx, selectedCutFrameCount);
     setDraftLocalFrame(clampedFrame);
     onSetPlayheadMs(selectedEntry.startMs + localFrameIndexToMs(clampedFrame, fps));
   };
 
-  const renderVersionPins = (version: CutVersionTake | null) => {
+  const renderVersionActionControls = (
+    ver: CutVersionTake | null,
+    testIdPrefix: string,
+    compact = false,
+  ) => {
+    if (!selectedCut || !ver) return null;
+    const actionKind = resolveCutVersionActionKind(
+      versions,
+      selectedCut.activeVersionId,
+      ver.versionId,
+    );
+    const isApproved = selectedCut.approvedVersionId === ver.versionId;
+
+    return (
+      <div className="flex shrink-0 items-center gap-1">
+        {actionKind === "active" ? (
+          <span
+            data-testid={`${testIdPrefix}-active-badge`}
+            className="inline-flex items-center gap-0.5 text-[9.5px] font-semibold text-[var(--status-ok)]"
+          >
+            <CheckCircle2 className="h-3 w-3" />
+            <span>{isApproved ? "承認・採用中" : "表示採用中"}</span>
+          </span>
+        ) : actionKind === "rollback" ? (
+          <button
+            type="button"
+            data-testid={testIdPrefix}
+            onClick={() => onRollbackCutVersion(selectedCut.cutId, ver.versionId)}
+            className="flex h-[21px] items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-2 text-[10px] font-semibold text-[var(--tone-amber-fg)] hover:brightness-105"
+          >
+            <RotateCcw className="h-3 w-3" />
+            <span>
+              {compact
+                ? `${ver.versionLabel}へ差し戻し`
+                : `このカットだけ ${ver.versionLabel} へ差し戻し`}
+            </span>
+          </button>
+        ) : (
+          <button
+            type="button"
+            data-testid={testIdPrefix}
+            onClick={() =>
+              onAdoptCutVersion(selectedCut.cutId, ver.versionId, {
+                markApproved: true,
+              })
+            }
+            className="flex h-[21px] items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-2 text-[10px] font-semibold text-[var(--tone-emerald-fg)] hover:brightness-105"
+          >
+            <CheckCircle2 className="h-3 w-3" />
+            <span>{ver.versionLabel} を採用・承認</span>
+          </button>
+        )}
+        <select
+          aria-label={`${ver.versionLabel}の確認状況`}
+          data-testid={`${testIdPrefix}-status-select`}
+          value={ver.status}
+          onChange={(e) =>
+            onSetCutVersionStatus(
+              selectedCut.cutId,
+              ver.versionId,
+              e.target.value as CutVersionStatus,
+            )
+          }
+          className="h-[21px] rounded-[2px] border px-1 text-[9.5px]"
+        >
+          {(Object.keys(CUT_VERSION_STATUS_LABELS) as CutVersionStatus[]).map((st) => (
+            <option key={st} value={st}>
+              {CUT_VERSION_STATUS_LABELS[st]}
+            </option>
+          ))}
+        </select>
+      </div>
+    );
+  };
+
+  const renderVersionAnnotationsOverlay = (version: CutVersionTake | null, showDraft = true) => {
     if (!selectedCut || !version) return null;
     const pinsForPane = annotations.filter(
       (ann) => ann.cutId === selectedCut.cutId && ann.targetVersionId === version.versionId,
     );
+    const hasDraftOnThisVersion = showDraft && draftTargetVersionId === version.versionId;
+
     return (
       <>
+        {/* SVG 図形注釈（囲み枠・矢印）＋ドラフトプレビュー */}
+        <svg
+          viewBox="0 0 100 100"
+          preserveAspectRatio="none"
+          className="pointer-events-none absolute inset-0 z-[5] h-full w-full"
+          aria-hidden="true"
+        >
+          <defs>
+            <marker
+              id={`rev-arrow-${version.versionId}`}
+              markerWidth="6"
+              markerHeight="6"
+              refX="5"
+              refY="3"
+              orient="auto"
+            >
+              <path d="M 0 0 L 6 3 L 0 6 z" fill="#f59e0b" />
+            </marker>
+            <marker
+              id={`rev-arrow-blue-${version.versionId}`}
+              markerWidth="6"
+              markerHeight="6"
+              refX="5"
+              refY="3"
+              orient="auto"
+            >
+              <path d="M 0 0 L 6 3 L 0 6 z" fill="#3b82f6" />
+            </marker>
+            <marker
+              id={`rev-arrow-green-${version.versionId}`}
+              markerWidth="6"
+              markerHeight="6"
+              refX="5"
+              refY="3"
+              orient="auto"
+            >
+              <path d="M 0 0 L 6 3 L 0 6 z" fill="#10b981" />
+            </marker>
+            <marker
+              id={`rev-arrow-red-${version.versionId}`}
+              markerWidth="6"
+              markerHeight="6"
+              refX="5"
+              refY="3"
+              orient="auto"
+            >
+              <path d="M 0 0 L 6 3 L 0 6 z" fill="#ef4444" />
+            </marker>
+          </defs>
+          {pinsForPane.map((ann) => {
+            if (!ann.markup) return null;
+            const vis = resolveAnnotationVisibility(
+              ann,
+              selectedCut,
+              fps,
+              selectedEntry ?? undefined,
+            );
+            const isOut = vis.state === "out_of_range";
+            const isFocused = focusedAnnotationId === ann.annotationId;
+            const stroke = annotationStrokeHex(ann.status, isOut, isFocused);
+            if (ann.markup.kind === "box") {
+              return (
+                <rect
+                  key={`shape_${ann.annotationId}`}
+                  data-testid={`review-markup-box-${ann.annotationId}`}
+                  x={ann.markup.x * 100}
+                  y={ann.markup.y * 100}
+                  width={ann.markup.w * 100}
+                  height={ann.markup.h * 100}
+                  fill={`${stroke}22`}
+                  stroke={stroke}
+                  strokeWidth={isFocused ? "1.1" : "0.85"}
+                  vectorEffect="non-scaling-stroke"
+                />
+              );
+            }
+            const markerId = isOut
+              ? `rev-arrow-red-${version.versionId}`
+              : isFocused
+                ? `rev-arrow-${version.versionId}`
+                : ann.status === "resolved"
+                  ? `rev-arrow-green-${version.versionId}`
+                  : `rev-arrow-blue-${version.versionId}`;
+            return (
+              <line
+                key={`shape_${ann.annotationId}`}
+                data-testid={`review-markup-arrow-${ann.annotationId}`}
+                x1={ann.markup.fromX * 100}
+                y1={ann.markup.fromY * 100}
+                x2={ann.markup.toX * 100}
+                y2={ann.markup.toY * 100}
+                stroke={stroke}
+                strokeWidth={isFocused ? "1.2" : "0.95"}
+                markerEnd={`url(#${markerId})`}
+                vectorEffect="non-scaling-stroke"
+              />
+            );
+          })}
+
+          {hasDraftOnThisVersion && draftMarkup?.kind === "box" && (
+            <rect
+              data-testid="review-draft-markup-box"
+              x={draftMarkup.x * 100}
+              y={draftMarkup.y * 100}
+              width={draftMarkup.w * 100}
+              height={draftMarkup.h * 100}
+              fill="rgba(250, 204, 21, 0.16)"
+              stroke="#facc15"
+              strokeWidth="1"
+              strokeDasharray="2 1.5"
+              vectorEffect="non-scaling-stroke"
+            />
+          )}
+          {hasDraftOnThisVersion && draftMarkup?.kind === "arrow" && (
+            <line
+              data-testid="review-draft-markup-arrow"
+              x1={draftMarkup.fromX * 100}
+              y1={draftMarkup.fromY * 100}
+              x2={draftMarkup.toX * 100}
+              y2={draftMarkup.toY * 100}
+              stroke="#facc15"
+              strokeWidth="1.1"
+              strokeDasharray="2 1.5"
+              markerEnd={`url(#rev-arrow-${version.versionId})`}
+              vectorEffect="non-scaling-stroke"
+            />
+          )}
+        </svg>
+
+        {/* 番号ピンボタン */}
         {pinsForPane.map((ann) => {
           const pinNo = annotationIndexById.get(ann.annotationId) ?? 1;
           const vis = resolveAnnotationVisibility(
@@ -390,14 +784,15 @@ export function CutReviewComparePanel({
             </button>
           );
         })}
-        {draftTargetVersionId === version.versionId && (
+
+        {hasDraftOnThisVersion && (
           <div
             data-testid="review-draft-pin-marker"
             style={{
               left: `${draftPin.x * 100}%`,
               top: `${draftPin.y * 100}%`,
             }}
-            className="pointer-events-none absolute flex h-[20px] w-[20px] -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-2 border-dashed border-[#facc15] bg-[#facc15]/25 text-[9px] font-bold text-[#facc15]"
+            className="pointer-events-none absolute z-10 flex h-[20px] w-[20px] -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border-2 border-dashed border-[#facc15] bg-[#facc15]/25 text-[9px] font-bold text-[#facc15]"
           >
             +
           </div>
@@ -418,6 +813,7 @@ export function CutReviewComparePanel({
   }
 
   const otherCutCount = Math.max(0, cuts.length - 1);
+  const flipVersion = flipShowingSide === "left" ? leftVersion : rightVersion;
 
   return (
     <section
@@ -436,7 +832,7 @@ export function CutReviewComparePanel({
       {/* Left / Center: Comparison Viewer Stage */}
       <section className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden border-r border-[var(--border-default)]">
         {/* Stage Toolbar */}
-        <div className="flex h-[32px] shrink-0 items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-[10px]">
+        <div className="flex min-h-[32px] shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1 text-[10px]">
           <div className="flex min-w-0 items-center gap-1.5">
             <GitCompareArrows className="h-3.5 w-3.5 shrink-0 text-[var(--accent-focus)]" />
             <span className="truncate font-semibold text-[var(--text-primary)]">
@@ -447,8 +843,8 @@ export function CutReviewComparePanel({
             </span>
           </div>
 
-          <div className="flex shrink-0 items-center gap-1.5">
-            {/* Side-by-Side vs Split Toggle */}
+          <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+            {/* Side-by-Side / Split / Flip Toggle */}
             <div className="flex items-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-0.5">
               <button
                 type="button"
@@ -457,7 +853,7 @@ export function CutReviewComparePanel({
                 onClick={() => setCompareMode("side-by-side")}
                 className={`flex h-[20px] items-center gap-1 rounded-[2px] px-1.5 text-[10px] font-medium ${
                   compareMode === "side-by-side"
-                    ? "bg-[var(--accent-tint)] text-[var(--accent-focus)]"
+                    ? "bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
                     : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                 }`}
               >
@@ -471,12 +867,26 @@ export function CutReviewComparePanel({
                 onClick={() => setCompareMode("split")}
                 className={`flex h-[20px] items-center gap-1 rounded-[2px] px-1.5 text-[10px] font-medium ${
                   compareMode === "split"
-                    ? "bg-[var(--accent-tint)] text-[var(--accent-focus)]"
+                    ? "bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
                     : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                 }`}
               >
                 <SlidersHorizontal className="h-3 w-3" />
                 <span>スプリット</span>
+              </button>
+              <button
+                type="button"
+                data-testid="compare-mode-flip-btn"
+                aria-pressed={compareMode === "flip"}
+                onClick={() => setCompareMode("flip")}
+                className={`flex h-[20px] items-center gap-1 rounded-[2px] px-1.5 text-[10px] font-medium ${
+                  compareMode === "flip"
+                    ? "bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
+                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                <Layers className="h-3 w-3" />
+                <span>交互切替</span>
               </button>
             </div>
 
@@ -496,10 +906,10 @@ export function CutReviewComparePanel({
         {outOfRangeCount > 0 && (
           <div
             data-testid="cut-review-out-of-range-banner"
-            className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--status-danger)]/45 bg-[var(--status-danger)]/12 px-2.5 py-1 text-[10px] text-[var(--text-primary)]"
+            className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-2.5 py-1 text-[10px] text-[var(--btn-danger-fg)]"
           >
             <div className="flex min-w-0 items-center gap-1.5">
-              <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-[var(--status-danger)]" />
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
               <span className="truncate font-semibold">
                 短縮により対象コマが範囲外となった修正指示が {outOfRangeCount}{" "}
                 件あります（別コマへ移動せず保持中）
@@ -509,7 +919,7 @@ export function CutReviewComparePanel({
               type="button"
               data-testid="cut-review-filter-out-of-range-banner-btn"
               onClick={() => setFilterMode("out_of_range")}
-              className="shrink-0 rounded-[2px] border border-[var(--status-danger)]/60 bg-[var(--bg-surface)] px-2 py-0.5 text-[10px] font-semibold text-[var(--status-danger)] hover:bg-[var(--bg-hover)]"
+              className="shrink-0 rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10px] font-semibold text-[var(--btn-danger-fg)] hover:bg-[var(--bg-hover)]"
             >
               要確認だけ表示
             </button>
@@ -569,7 +979,7 @@ export function CutReviewComparePanel({
                 type="button"
                 data-testid="new-version-submit-btn"
                 onClick={handleCreateNewVersion}
-                className="h-[23px] shrink-0 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2.5 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                className="h-[23px] shrink-0 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-2.5 text-[10px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110"
               >
                 このカットへ新版を追加
               </button>
@@ -579,12 +989,12 @@ export function CutReviewComparePanel({
 
         {/* Main Comparison Canvas Area */}
         <div className="flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto p-2">
-          {compareMode === "side-by-side" ? (
+          {compareMode === "side-by-side" && (
             <div className="grid min-h-0 flex-1 grid-cols-2 gap-2">
               {[
                 {
                   slot: "left" as const,
-                  label: "比較A（修正前）",
+                  label: "比較A",
                   version: leftVersion,
                   selectedId: leftVersion?.versionId ?? "",
                   onSelectId: setLeftVersionId,
@@ -593,7 +1003,7 @@ export function CutReviewComparePanel({
                 },
                 {
                   slot: "right" as const,
-                  label: "比較B（修正後）",
+                  label: "比較B",
                   version: rightVersion,
                   selectedId: rightVersion?.versionId ?? "",
                   onSelectId: setRightVersionId,
@@ -603,8 +1013,6 @@ export function CutReviewComparePanel({
               ].map((pane) => {
                 const ver = pane.version;
                 const isActive = Boolean(ver && selectedCut.activeVersionId === ver.versionId);
-                const isApproved = Boolean(ver && selectedCut.approvedVersionId === ver.versionId);
-                const canRollback = Boolean(ver && !isActive && pane.slot === "left");
 
                 return (
                   <div
@@ -650,7 +1058,7 @@ export function CutReviewComparePanel({
                       </div>
                     </div>
 
-                    {/* Interactive Image Stage with Click-to-Pin */}
+                    {/* Interactive Image Stage with Pin / Box / Arrow Drag */}
                     <div className="relative flex min-h-[120px] flex-1 items-center justify-center overflow-hidden bg-[#101218] p-1">
                       {ver && (
                         <div className="relative aspect-video max-h-full max-w-full overflow-hidden rounded-[2px] border border-white/10 bg-[#14171e]">
@@ -663,91 +1071,50 @@ export function CutReviewComparePanel({
                           <button
                             type="button"
                             aria-label={`${ver.versionLabel}の画像上で修正箇所を指定`}
-                            onClick={(e) => handleImagePinClick(e, ver)}
+                            onPointerDown={(e) => handleStagePointerDown(e, ver)}
+                            onPointerMove={(e) => handleStagePointerMove(e, ver)}
+                            onPointerUp={handleStagePointerUp}
                             className="absolute inset-0 z-0 cursor-crosshair bg-transparent"
                           />
-                          {renderVersionPins(ver)}
+                          {renderVersionAnnotationsOverlay(ver)}
                           <span className="pointer-events-none absolute bottom-1 left-1 z-10 rounded-[2px] bg-black/75 px-1.5 py-0.5 text-[9px] text-white/90">
-                            {ver.versionLabel} · クリックで修正箇所ピン指定
+                            {ver.versionLabel} ·{" "}
+                            {draftMarkupKind === "box"
+                              ? "ドラッグで囲み枠指定"
+                              : draftMarkupKind === "arrow"
+                                ? "ドラッグで矢印指定"
+                                : "クリックでピン指定"}
                           </span>
                         </div>
                       )}
                     </div>
 
-                    {/* Pane Footer: Summary & Single-Cut Adopt/Rollback Action */}
+                    {/* Pane Footer: Summary & Version-Order Adopt/Rollback Action */}
                     {ver && (
                       <div className="flex shrink-0 items-center justify-between gap-1.5 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[10px]">
                         <span className="min-w-0 truncate text-[var(--text-secondary)]">
                           {ver.summary || ver.mediaName}
                         </span>
-                        <div className="flex shrink-0 items-center gap-1">
-                          {isActive ? (
-                            <span className="inline-flex items-center gap-0.5 text-[9px] font-semibold text-[var(--status-ok)]">
-                              <CheckCircle2 className="h-3 w-3" />
-                              {isApproved ? "承認・採用中" : "表示採用中"}
-                            </span>
-                          ) : canRollback ? (
-                            <button
-                              type="button"
-                              data-testid={pane.adoptTestId}
-                              onClick={() => onRollbackCutVersion(selectedCut.cutId, ver.versionId)}
-                              className="flex h-[21px] items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--status-warn)] bg-[var(--status-warn)]/15 px-2 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-                            >
-                              <RotateCcw className="h-3 w-3 text-[var(--status-warn)]" />
-                              <span>このカットだけ {ver.versionLabel} へ差し戻し</span>
-                            </button>
-                          ) : (
-                            <button
-                              type="button"
-                              data-testid={pane.adoptTestId}
-                              onClick={() =>
-                                onAdoptCutVersion(selectedCut.cutId, ver.versionId, {
-                                  markApproved: true,
-                                })
-                              }
-                              className="flex h-[21px] items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--status-ok)] bg-[var(--status-ok)]/15 px-2 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-                            >
-                              <CheckCircle2 className="h-3 w-3 text-[var(--status-ok)]" />
-                              <span>{ver.versionLabel} を採用・承認</span>
-                            </button>
-                          )}
-                          <select
-                            aria-label={`${ver.versionLabel}の確認状況`}
-                            value={ver.status}
-                            onChange={(e) =>
-                              onSetCutVersionStatus(
-                                selectedCut.cutId,
-                                ver.versionId,
-                                e.target.value as CutVersionStatus,
-                              )
-                            }
-                            className="h-[21px] rounded-[2px] border px-1 text-[9px]"
-                          >
-                            {(Object.keys(CUT_VERSION_STATUS_LABELS) as CutVersionStatus[]).map(
-                              (st) => (
-                                <option key={st} value={st}>
-                                  {CUT_VERSION_STATUS_LABELS[st]}
-                                </option>
-                              ),
-                            )}
-                          </select>
-                        </div>
+                        {renderVersionActionControls(ver, pane.adoptTestId)}
                       </div>
                     )}
                   </div>
                 );
               })}
             </div>
-          ) : (
-            /* Split Wipe Comparison View */
+          )}
+
+          {compareMode === "split" && (
             <div
               data-testid="cut-review-compare-split"
               className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)]"
             >
-              <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[10px]">
+              <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[10px]">
                 <div className="flex items-center gap-1.5">
-                  <span className="font-semibold text-[var(--text-secondary)]">左(前):</span>
+                  <span className="font-semibold text-[var(--text-secondary)]">左(A):</span>
                   <select
+                    aria-label="スプリット左の版を選択"
+                    data-testid="split-select-left"
                     value={leftVersion?.versionId ?? ""}
                     onChange={(e) => setLeftVersionId(e.target.value)}
                     className="h-[20px] rounded-[2px] border px-1 text-[10px]"
@@ -758,8 +1125,10 @@ export function CutReviewComparePanel({
                       </option>
                     ))}
                   </select>
-                  <span className="font-semibold text-[var(--text-secondary)]">右(後):</span>
+                  <span className="font-semibold text-[var(--text-secondary)]">右(B):</span>
                   <select
+                    aria-label="スプリット右の版を選択"
+                    data-testid="split-select-right"
                     value={rightVersion?.versionId ?? ""}
                     onChange={(e) => setRightVersionId(e.target.value)}
                     className="h-[20px] rounded-[2px] border px-1 text-[10px]"
@@ -782,42 +1151,166 @@ export function CutReviewComparePanel({
                     max={95}
                     value={splitPercent}
                     onChange={(e) => setSplitPercent(Number(e.target.value))}
-                    className="w-[100px]"
+                    className="w-[100px] accent-[var(--accent-focus)]"
                   />
                 </div>
               </div>
+
               <div className="relative flex min-h-[140px] flex-1 items-center justify-center overflow-hidden bg-[#101218] p-1.5">
                 {leftVersion && rightVersion && (
                   <div className="relative aspect-video max-h-full max-w-full overflow-hidden rounded-[2px] border border-white/15 bg-[#14171e]">
-                    <img
-                      src={leftVersion.mediaUrl}
-                      alt={leftVersion.versionLabel}
-                      className="h-full w-full select-none object-contain"
-                      draggable={false}
-                    />
+                    {/* 右側ベース層（比較B画像） */}
                     <img
                       src={rightVersion.mediaUrl}
                       alt={rightVersion.versionLabel}
+                      className="h-full w-full select-none object-contain"
+                      draggable={false}
+                    />
+
+                    {/* 左側クリップ層（比較A画像） */}
+                    <div
+                      className="pointer-events-none absolute inset-0"
+                      style={{ clipPath: `inset(0 ${100 - splitPercent}% 0 0)` }}
+                    >
+                      <img
+                        src={leftVersion.mediaUrl}
+                        alt={leftVersion.versionLabel}
+                        className="h-full w-full select-none object-contain"
+                        draggable={false}
+                      />
+                    </div>
+
+                    {/* ステージクリック・ドラッグ受付層 */}
+                    <button
+                      type="button"
+                      aria-label="スプリット比較上で修正箇所を指定"
+                      onPointerDown={(e) => handleStagePointerDown(e, rightVersion)}
+                      onPointerMove={(e) => handleStagePointerMove(e, rightVersion)}
+                      onPointerUp={handleStagePointerUp}
+                      className="absolute inset-0 z-0 cursor-crosshair bg-transparent"
+                    />
+
+                    {/* 右版注釈オーバーレイ（右領域へクリップ） */}
+                    <div
+                      className="pointer-events-none absolute inset-0 z-10"
                       style={{ clipPath: `inset(0 0 0 ${splitPercent}%)` }}
-                      className="absolute inset-0 h-full w-full select-none object-contain"
+                    >
+                      {renderVersionAnnotationsOverlay(rightVersion, true)}
+                    </div>
+
+                    {/* 左版注釈オーバーレイ（左領域へクリップ） */}
+                    <div
+                      className="pointer-events-none absolute inset-0 z-10"
+                      style={{ clipPath: `inset(0 ${100 - splitPercent}% 0 0)` }}
+                    >
+                      {renderVersionAnnotationsOverlay(leftVersion, false)}
+                    </div>
+
+                    <div
+                      style={{ left: `${splitPercent}%` }}
+                      className="pointer-events-none absolute inset-y-0 z-20 w-[2px] bg-[var(--accent-focus)] shadow"
+                    />
+                    <span className="pointer-events-none absolute left-2 top-2 z-20 rounded-[2px] bg-black/75 px-1.5 py-0.5 text-[9px] font-semibold text-white">
+                      左: {leftVersion.versionLabel}
+                    </span>
+                    <span className="pointer-events-none absolute right-2 top-2 z-20 rounded-[2px] bg-black/75 px-1.5 py-0.5 text-[9px] font-semibold text-white">
+                      右: {rightVersion.versionLabel}
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              {/* スプリット比較でも左版・右版それぞれの採用・差し戻しと確認状況をその場で操作可能 */}
+              <div
+                data-testid="cut-review-split-actions-bar"
+                className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[10px]"
+              >
+                <div className="flex items-center gap-1.5">
+                  <span className="font-semibold text-[var(--text-secondary)]">
+                    左({leftVersion?.versionLabel}):
+                  </span>
+                  {renderVersionActionControls(leftVersion, "cut-review-split-left-action", true)}
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <span className="font-semibold text-[var(--text-secondary)]">
+                    右({rightVersion?.versionLabel}):
+                  </span>
+                  {renderVersionActionControls(rightVersion, "cut-review-split-right-action", true)}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {compareMode === "flip" && (
+            <div
+              data-testid="cut-review-compare-flip"
+              className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)]"
+            >
+              <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[10px]">
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    data-testid="cut-review-flip-toggle-btn"
+                    onClick={() =>
+                      setFlipShowingSide((prev) => (prev === "left" ? "right" : "left"))
+                    }
+                    className="flex h-[22px] items-center gap-1 rounded-[2px] bg-[var(--accent-focus)] px-2.5 text-[10px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110"
+                  >
+                    <Layers className="h-3 w-3" />
+                    <span>
+                      表示中: {flipShowingSide === "left" ? "A" : "B"}（{flipVersion?.versionLabel}
+                      ）を交互切替
+                    </span>
+                  </button>
+                  <select
+                    aria-label="交互切替Aの版"
+                    value={leftVersion?.versionId ?? ""}
+                    onChange={(e) => setLeftVersionId(e.target.value)}
+                    className="h-[20px] rounded-[2px] border px-1 text-[10px]"
+                  >
+                    {versions.map((v) => (
+                      <option key={v.versionId} value={v.versionId}>
+                        A: {v.versionLabel}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    aria-label="交互切替Bの版"
+                    value={rightVersion?.versionId ?? ""}
+                    onChange={(e) => setRightVersionId(e.target.value)}
+                    className="h-[20px] rounded-[2px] border px-1 text-[10px]"
+                  >
+                    {versions.map((v) => (
+                      <option key={v.versionId} value={v.versionId}>
+                        B: {v.versionLabel}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                {renderVersionActionControls(flipVersion, "cut-review-flip-action", true)}
+              </div>
+
+              <div className="relative flex min-h-[140px] flex-1 items-center justify-center overflow-hidden bg-[#101218] p-1.5">
+                {flipVersion && (
+                  <div className="relative aspect-video max-h-full max-w-full overflow-hidden rounded-[2px] border border-white/15 bg-[#14171e]">
+                    <img
+                      src={flipVersion.mediaUrl}
+                      alt={`${selectedCut.cutCode} ${flipVersion.versionLabel}`}
+                      className="h-full w-full select-none object-contain"
                       draggable={false}
                     />
                     <button
                       type="button"
-                      aria-label="スプリット比較上で修正箇所を指定"
-                      onClick={(e) => handleImagePinClick(e, rightVersion)}
+                      aria-label="交互切替画面上で修正箇所を指定"
+                      onPointerDown={(e) => handleStagePointerDown(e, flipVersion)}
+                      onPointerMove={(e) => handleStagePointerMove(e, flipVersion)}
+                      onPointerUp={handleStagePointerUp}
                       className="absolute inset-0 z-0 cursor-crosshair bg-transparent"
                     />
-                    <div
-                      style={{ left: `${splitPercent}%` }}
-                      className="pointer-events-none absolute inset-y-0 z-10 w-[2px] bg-[var(--accent-focus)] shadow"
-                    />
-                    {renderVersionPins(rightVersion)}
-                    <span className="pointer-events-none absolute left-2 top-2 z-10 rounded-[2px] bg-black/75 px-1.5 py-0.5 text-[9px] font-semibold text-white">
-                      {leftVersion.versionLabel}
-                    </span>
-                    <span className="pointer-events-none absolute right-2 top-2 z-10 rounded-[2px] bg-black/75 px-1.5 py-0.5 text-[9px] font-semibold text-white">
-                      {rightVersion.versionLabel}
+                    {renderVersionAnnotationsOverlay(flipVersion, true)}
+                    <span className="pointer-events-none absolute left-2 top-2 z-10 rounded-[2px] bg-black/75 px-1.5 py-0.5 text-[9.5px] font-semibold text-white">
+                      {flipShowingSide === "left" ? "比較A" : "比較B"} · {flipVersion.versionLabel}{" "}
+                      ({flipVersion.title})
                     </span>
                   </div>
                 )}
@@ -825,18 +1318,37 @@ export function CutReviewComparePanel({
             </div>
           )}
 
-          {/* Frame Scrubber + Setting/Script Version Comparison Strip */}
+          {/* Frame Scrubber (-1f / +1f) + Setting/Script Version Comparison Strip */}
           <div className="shrink-0 space-y-1.5">
-            {/* Local Frame Control Row */}
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[10px]">
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
                 <span className="font-semibold text-[var(--text-primary)]">カット内コマ:</span>
+                <button
+                  type="button"
+                  data-testid="cut-review-step-prev-frame-btn"
+                  aria-label="1コマ戻す"
+                  onClick={() => handleSeekLocalFrame(currentLocalFrame - 1)}
+                  className="flex h-[20px] items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[9.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                >
+                  <ChevronLeft className="h-3 w-3" />
+                  <span>-1f</span>
+                </button>
                 <span
                   data-testid="cut-review-local-frame-readout"
                   className="font-timecode rounded-[2px] bg-[var(--bg-panel)] px-1.5 py-0.5 font-semibold text-[var(--accent-focus)]"
                 >
                   {currentLocalFrame}f / {selectedCutFrameCount}f
                 </span>
+                <button
+                  type="button"
+                  data-testid="cut-review-step-next-frame-btn"
+                  aria-label="1コマ進める"
+                  onClick={() => handleSeekLocalFrame(currentLocalFrame + 1)}
+                  className="flex h-[20px] items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[9.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                >
+                  <span>+1f</span>
+                  <ChevronRight className="h-3 w-3" />
+                </button>
                 <input
                   type="range"
                   aria-label="カット内コマ位置"
@@ -844,7 +1356,7 @@ export function CutReviewComparePanel({
                   max={Math.max(0, selectedCutFrameCount - 1)}
                   value={currentLocalFrame}
                   onChange={(e) => handleSeekLocalFrame(Number(e.target.value))}
-                  className="w-[120px] xl:w-[170px]"
+                  className="w-[100px] accent-[var(--accent-focus)] xl:w-[150px]"
                 />
                 <span className="font-timecode text-[var(--text-secondary)]">
                   全体 {formatTimecode(playheadMs, fps)}
@@ -856,7 +1368,7 @@ export function CutReviewComparePanel({
               </span>
             </div>
 
-            {/* Setting & Script Version Comparison (Close Condition #4) */}
+            {/* Setting & Script Version Comparison */}
             {leftVersion && rightVersion && (
               <div
                 data-testid="cut-review-reference-diff"
@@ -871,7 +1383,7 @@ export function CutReviewComparePanel({
                     {referenceDiff.hasAnyDiff ? (
                       <span
                         data-testid="cut-review-reference-diff-badge"
-                        className="rounded-[2px] border border-[var(--status-warn)]/50 bg-[var(--status-warn)]/15 px-1.5 py-0 text-[9px] font-semibold text-[var(--status-warn)]"
+                        className="rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1.5 py-0 text-[9px] font-semibold text-[var(--tone-amber-fg)]"
                       >
                         差分あり: {referenceDiff.changedFields.join("・")}
                       </span>
@@ -928,40 +1440,95 @@ export function CutReviewComparePanel({
         </div>
       </section>
 
-      {/* Right Sidebar: Review Annotations List & Registration Form */}
+      {/* Right Sidebar: Review Annotations Filter, Cycle, Thread & Markup Form */}
       <aside
         data-testid="cut-review-sidebar"
         aria-label="修正指示一覧と登録"
-        className="flex min-h-0 w-[360px] shrink-0 flex-col overflow-hidden bg-[var(--bg-panel)] xl:w-[410px]"
+        className="flex min-h-0 w-[370px] shrink-0 flex-col overflow-hidden bg-[var(--bg-panel)] xl:w-[420px]"
       >
         {/* Filter Header */}
-        <div className="flex h-[32px] shrink-0 items-center justify-between gap-1 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px]">
-          <div className="flex items-center gap-0.5">
-            {(
-              [
-                { id: "all", label: `すべて (${annotations.length})` },
-                { id: "active_cut", label: "選択カット" },
-                { id: "open", label: "未完了" },
-                { id: "out_of_range", label: `要確認 (${outOfRangeCount})` },
-              ] as const
-            ).map((tab) => (
+        <div className="flex shrink-0 flex-col gap-1 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1.5 text-[10px]">
+          <div className="flex items-center justify-between gap-1">
+            <div className="flex items-center gap-0.5">
+              {(
+                [
+                  { id: "all", label: `すべて (${annotations.length})` },
+                  { id: "active_cut", label: "選択カット" },
+                  { id: "open", label: `未完了 (${openAnnotationCount})` },
+                  { id: "out_of_range", label: `要確認 (${outOfRangeCount})` },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  data-testid={`review-filter-${tab.id}`}
+                  aria-pressed={filterMode === tab.id}
+                  onClick={() => setFilterMode(tab.id)}
+                  className={`h-[21px] rounded-[2px] border px-1.5 text-[9.5px] font-semibold transition-colors ${
+                    filterMode === tab.id
+                      ? tab.id === "out_of_range" && outOfRangeCount > 0
+                        ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
+                        : "border-[var(--accent-focus)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
+                      : "border-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* 担当者別絞り込み・未完了の連続巡回・確認サマリーコピー */}
+          <div className="flex flex-wrap items-center justify-between gap-1">
+            <select
+              aria-label="担当者で絞り込み"
+              data-testid="review-assignee-filter"
+              value={assigneeFilter}
+              onChange={(e) => setAssigneeFilter(e.target.value)}
+              className="h-[21px] max-w-[130px] rounded-[2px] border px-1 text-[9.5px]"
+            >
+              <option value="all">全担当者</option>
+              {uniqueAssignees.map((name) => (
+                <option key={name} value={name}>
+                  {name}
+                </option>
+              ))}
+            </select>
+
+            <div className="flex items-center gap-1">
               <button
-                key={tab.id}
                 type="button"
-                data-testid={`review-filter-${tab.id}`}
-                aria-pressed={filterMode === tab.id}
-                onClick={() => setFilterMode(tab.id)}
-                className={`h-[21px] rounded-[2px] border px-1.5 text-[10px] font-semibold transition-colors ${
-                  filterMode === tab.id
-                    ? tab.id === "out_of_range" && outOfRangeCount > 0
-                      ? "border-[var(--status-danger)] bg-[var(--status-danger)]/15 text-[var(--status-danger)]"
-                      : "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
-                    : "border-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                }`}
+                data-testid="review-prev-open-btn"
+                disabled={openAnnotationCount === 0}
+                onClick={() => handleCycleOpenAnnotation(-1)}
+                title="前の未完了指示へ移動"
+                className="flex h-[21px] items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[9.5px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
               >
-                {tab.label}
+                <ChevronLeft className="h-3 w-3" />
+                <span>前未完</span>
               </button>
-            ))}
+              <button
+                type="button"
+                data-testid="review-next-open-btn"
+                disabled={openAnnotationCount === 0}
+                onClick={() => handleCycleOpenAnnotation(1)}
+                title="次の未完了指示へ移動"
+                className="flex h-[21px] items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[9.5px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+              >
+                <span>次未完</span>
+                <ChevronRight className="h-3 w-3" />
+              </button>
+              <button
+                type="button"
+                data-testid="review-copy-summary-btn"
+                onClick={handleCopySummary}
+                title="修正指示サマリーをコピー"
+                className="flex h-[21px] items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[9.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              >
+                <Copy className="h-2.5 w-2.5" />
+                <span>{copiedSummary ? "済" : "要約"}</span>
+              </button>
+            </div>
           </div>
         </div>
 
@@ -969,7 +1536,7 @@ export function CutReviewComparePanel({
         <div className="min-h-0 flex-1 space-y-1.5 overflow-y-auto p-2">
           {filteredAnnotations.length === 0 ? (
             <div className="rounded-[3px] border border-dashed border-[var(--border-default)] bg-[var(--bg-surface)] p-3 text-center text-[10px] text-[var(--text-muted)]">
-              該当する修正指示はありません。左の比較画像をクリックしてピンを置き、下のフォームから登録できます。
+              該当する修正指示はありません。左の比較画像でピン・囲み枠・矢印を指定し、下のフォームから登録できます。
             </div>
           ) : (
             filteredAnnotations.map((ann) => {
@@ -979,6 +1546,9 @@ export function CutReviewComparePanel({
               const pinNo = annotationIndexById.get(ann.annotationId) ?? 1;
               const isOut = vis.state === "out_of_range" || vis.state === "missing_cut";
               const isFocused = focusedAnnotationId === ann.annotationId;
+              const isEditing = editingAnnotationId === ann.annotationId;
+              const isReplyOpen = replyOpenAnnotationId === ann.annotationId;
+              const replies = ann.replies ?? [];
 
               return (
                 <div
@@ -986,7 +1556,7 @@ export function CutReviewComparePanel({
                   data-testid={`review-annotation-card-${ann.annotationId}`}
                   className={`space-y-1.5 rounded-[3px] border p-2 text-[10px] transition-colors ${
                     isOut
-                      ? "border-[var(--status-danger)]/70 bg-[var(--status-danger)]/8"
+                      ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)]"
                       : isFocused
                         ? "border-[var(--accent-focus)] bg-[var(--bg-surface)]"
                         : "border-[var(--border-default)] bg-[var(--bg-surface)]"
@@ -1016,6 +1586,11 @@ export function CutReviewComparePanel({
                       <span className="shrink-0 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1 text-[9px] text-[var(--text-secondary)]">
                         {vis.targetVersionLabel ?? "版不明"}
                       </span>
+                      {ann.markup && (
+                        <span className="shrink-0 rounded-[2px] border border-[var(--tone-purple-border)] bg-[var(--tone-purple-bg)] px-1 text-[8.5px] font-semibold text-[var(--tone-purple-fg)]">
+                          {ann.markup.kind === "box" ? "囲み枠" : "矢印"}
+                        </span>
+                      )}
                     </div>
 
                     <div className="flex shrink-0 items-center gap-1">
@@ -1038,6 +1613,21 @@ export function CutReviewComparePanel({
                           </option>
                         ))}
                       </select>
+                      {onEditAnnotationInstruction && !isEditing && (
+                        <button
+                          type="button"
+                          data-testid={`annotation-edit-btn-${ann.annotationId}`}
+                          aria-label={`指示 #${pinNo} を編集`}
+                          title="指示文面を編集"
+                          onClick={() => {
+                            setEditingAnnotationId(ann.annotationId);
+                            setEditingInstructionDraft(ann.instruction);
+                          }}
+                          className="flex h-[19px] w-[19px] items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                        >
+                          <Edit3 className="h-3 w-3" />
+                        </button>
+                      )}
                       <button
                         type="button"
                         aria-label={`指示 #${pinNo} を削除`}
@@ -1053,19 +1643,133 @@ export function CutReviewComparePanel({
                   {isOut && (
                     <div
                       data-testid={`annotation-out-of-range-${ann.annotationId}`}
-                      className="flex items-start gap-1 rounded-[2px] border border-[var(--status-danger)]/50 bg-[var(--status-danger)]/15 px-1.5 py-1 text-[9px] font-semibold text-[var(--status-danger)]"
+                      className="flex items-start gap-1 rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--bg-surface)] px-1.5 py-1 text-[9px] font-semibold text-[var(--btn-danger-fg)]"
                     >
                       <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />
                       <span>{vis.reason}</span>
                     </div>
                   )}
 
-                  {/* Instruction Body */}
-                  <p className="leading-snug text-[var(--text-primary)]">{ann.instruction}</p>
+                  {/* Instruction Body or Inline Editor */}
+                  {isEditing ? (
+                    <div className="flex items-center gap-1">
+                      <input
+                        type="text"
+                        data-testid={`annotation-edit-input-${ann.annotationId}`}
+                        value={editingInstructionDraft}
+                        onChange={(e) => setEditingInstructionDraft(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" && editingInstructionDraft.trim()) {
+                            onEditAnnotationInstruction?.(
+                              ann.annotationId,
+                              editingInstructionDraft,
+                            );
+                            setEditingAnnotationId(null);
+                          } else if (e.key === "Escape") {
+                            setEditingAnnotationId(null);
+                          }
+                        }}
+                        className="h-[22px] min-w-0 flex-1 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)]"
+                      />
+                      <button
+                        type="button"
+                        data-testid={`annotation-edit-save-${ann.annotationId}`}
+                        disabled={!editingInstructionDraft.trim()}
+                        onClick={() => {
+                          if (
+                            onEditAnnotationInstruction?.(ann.annotationId, editingInstructionDraft)
+                          ) {
+                            setEditingAnnotationId(null);
+                          }
+                        }}
+                        className="flex h-[22px] items-center gap-0.5 rounded-[2px] bg-[var(--accent-focus)] px-1.5 text-[9.5px] font-semibold text-[var(--accent-on-solid)] disabled:opacity-40"
+                      >
+                        <Check className="h-3 w-3" />
+                        <span>保存</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEditingAnnotationId(null)}
+                        className="flex h-[22px] w-[22px] items-center justify-center rounded-[2px] border border-[var(--border-default)] text-[var(--text-secondary)]"
+                        aria-label="編集を取消"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </div>
+                  ) : (
+                    <p className="leading-snug text-[var(--text-primary)]">{ann.instruction}</p>
+                  )}
 
-                  {/* Assignee, Pin & Jump Action */}
+                  {/* Replies Thread */}
+                  {replies.length > 0 && (
+                    <div
+                      data-testid={`annotation-replies-${ann.annotationId}`}
+                      className="space-y-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1"
+                    >
+                      {replies.map((rep) => (
+                        <div key={rep.replyId} className="text-[9.5px] leading-snug">
+                          <span className="font-semibold text-[var(--accent-focus)]">
+                            {rep.author}:{" "}
+                          </span>
+                          <span className="text-[var(--text-primary)]">{rep.body}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* Inline Reply Composer */}
+                  {isReplyOpen && onAddAnnotationReply && (
+                    <div
+                      data-testid={`annotation-reply-form-${ann.annotationId}`}
+                      className="flex items-center gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-1"
+                    >
+                      <input
+                        type="text"
+                        aria-label="返信者名"
+                        value={replyAuthorDraft}
+                        onChange={(e) => setReplyAuthorDraft(e.target.value)}
+                        className="h-[21px] w-[72px] shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 text-[9.5px] text-[var(--text-primary)]"
+                      />
+                      <input
+                        type="text"
+                        data-testid={`annotation-reply-input-${ann.annotationId}`}
+                        value={replyBodyDraft}
+                        onChange={(e) => setReplyBodyDraft(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" && replyBodyDraft.trim()) {
+                            onAddAnnotationReply(
+                              ann.annotationId,
+                              replyAuthorDraft,
+                              replyBodyDraft,
+                            );
+                            setReplyBodyDraft("");
+                          }
+                        }}
+                        placeholder="対応報告や確認メモを返信..."
+                        className="h-[21px] min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[9.5px] text-[var(--text-primary)]"
+                      />
+                      <button
+                        type="button"
+                        data-testid={`annotation-reply-submit-${ann.annotationId}`}
+                        disabled={!replyBodyDraft.trim()}
+                        onClick={() => {
+                          if (
+                            onAddAnnotationReply(ann.annotationId, replyAuthorDraft, replyBodyDraft)
+                          ) {
+                            setReplyBodyDraft("");
+                          }
+                        }}
+                        className="flex h-[21px] shrink-0 items-center gap-0.5 rounded-[2px] bg-[var(--accent-focus)] px-1.5 text-[9.5px] font-semibold text-[var(--accent-on-solid)] disabled:opacity-40"
+                      >
+                        <Send className="h-2.5 w-2.5" />
+                        <span>返信</span>
+                      </button>
+                    </div>
+                  )}
+
+                  {/* Assignee, Pin, Reply Toggle & Jump Action */}
                   <div className="flex items-center justify-between gap-1 pt-0.5 text-[9px] text-[var(--text-secondary)]">
-                    <div className="flex min-w-0 items-center gap-2">
+                    <div className="flex min-w-0 items-center gap-1.5">
                       <span className="inline-flex items-center gap-0.5 truncate">
                         <User className="h-2.5 w-2.5 shrink-0" />
                         {ann.assignee}
@@ -1075,18 +1779,34 @@ export function CutReviewComparePanel({
                         {Math.round(ann.locationPin.y * 100)}%
                       </span>
                     </div>
-                    <button
-                      type="button"
-                      data-testid={`annotation-jump-btn-${ann.annotationId}`}
-                      onClick={() => {
-                        if (cut) onSelectCut(cut.cutId);
-                        handleJumpClick(ann.annotationId);
-                      }}
-                      className="flex h-[20px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--accent-focus)]/60 bg-[var(--accent-tint)] px-1.5 text-[9px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-                    >
-                      <Crosshair className="h-2.5 w-2.5 text-[var(--accent-focus)]" />
-                      <span>この場面・コマへ戻る</span>
-                    </button>
+                    <div className="flex shrink-0 items-center gap-1">
+                      {onAddAnnotationReply && (
+                        <button
+                          type="button"
+                          data-testid={`annotation-reply-toggle-${ann.annotationId}`}
+                          onClick={() => {
+                            setReplyAuthorDraft(ann.assignee);
+                            setReplyOpenAnnotationId(isReplyOpen ? null : ann.annotationId);
+                          }}
+                          className="flex h-[20px] items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[9px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                        >
+                          <MessageSquare className="h-2.5 w-2.5" />
+                          <span>返信{replies.length > 0 ? `(${replies.length})` : ""}</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        data-testid={`annotation-jump-btn-${ann.annotationId}`}
+                        onClick={() => {
+                          if (cut) onSelectCut(cut.cutId);
+                          handleJumpClick(ann.annotationId);
+                        }}
+                        className="flex h-[20px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--accent-focus)]/60 bg-[var(--tone-blue-bg)] px-1.5 text-[9px] font-semibold text-[var(--tone-blue-fg)] hover:brightness-105"
+                      >
+                        <Crosshair className="h-2.5 w-2.5" />
+                        <span>この場面・コマへ戻る</span>
+                      </button>
+                    </div>
                   </div>
                 </div>
               );
@@ -1094,25 +1814,73 @@ export function CutReviewComparePanel({
           )}
         </div>
 
-        {/* New Review Annotation Form */}
+        {/* New Review Annotation Form (with Pin / Box / Arrow Selector) */}
         <div
           data-testid="cut-review-new-annotation-form"
           className="shrink-0 space-y-1.5 border-t border-[var(--border-default)] bg-[var(--bg-surface)] p-2 text-[10px]"
         >
-          <div className="flex items-center justify-between gap-1">
+          <div className="flex flex-wrap items-center justify-between gap-1">
             <span className="flex items-center gap-1 font-semibold text-[var(--text-primary)]">
               <MessageSquarePlus className="h-3 w-3 text-[var(--accent-focus)]" />
               {selectedCut.cutCode} へ修正指示を追加
             </span>
-            <span
-              data-testid="draft-pin-coords-badge"
-              className="rounded-[2px] bg-[var(--bg-panel)] px-1.5 py-0 text-[9px] tabular-nums text-[var(--text-secondary)]"
-            >
-              ピン X{Math.round(draftPin.x * 100)}% / Y{Math.round(draftPin.y * 100)}%
-            </span>
+            <div className="flex items-center gap-0.5">
+              {(
+                [
+                  { id: "pin", label: "ピン", icon: MapPin },
+                  { id: "box", label: "囲み枠", icon: Square },
+                  { id: "arrow", label: "矢印", icon: ArrowUpRight },
+                ] as const
+              ).map((tool) => {
+                const Icon = tool.icon;
+                const active = draftMarkupKind === tool.id;
+                return (
+                  <button
+                    key={tool.id}
+                    type="button"
+                    data-testid={`review-markup-tool-${tool.id}`}
+                    aria-pressed={active}
+                    onClick={() => {
+                      setDraftMarkupKind(tool.id);
+                      if (tool.id === "pin") {
+                        setDraftMarkup(undefined);
+                      } else if (tool.id === "box") {
+                        setDraftMarkup(
+                          normalizeAnnotationMarkup({
+                            kind: "box",
+                            x: draftPin.x - 0.08,
+                            y: draftPin.y - 0.07,
+                            w: 0.16,
+                            h: 0.14,
+                          }),
+                        );
+                      } else {
+                        setDraftMarkup(
+                          normalizeAnnotationMarkup({
+                            kind: "arrow",
+                            fromX: draftPin.x,
+                            fromY: draftPin.y,
+                            toX: draftPin.x + 0.12,
+                            toY: draftPin.y - 0.08,
+                          }),
+                        );
+                      }
+                    }}
+                    className={`flex h-[20px] items-center gap-0.5 rounded-[2px] border px-1.5 text-[9.5px] font-medium ${
+                      active
+                        ? "border-[var(--accent-focus)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
+                        : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                    }`}
+                  >
+                    <Icon className="h-2.5 w-2.5" />
+                    <span>{tool.label}</span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
-          <div className="grid grid-cols-[1fr_72px_1fr] gap-1">
+          <div className="grid grid-cols-[1fr_68px_1fr] gap-1">
             <select
               aria-label="対象の版"
               data-testid="annotation-form-version-select"
@@ -1133,8 +1901,12 @@ export function CutReviewComparePanel({
               min={0}
               max={Math.max(0, selectedCutFrameCount - 1)}
               value={draftLocalFrame}
-              onChange={(e) => setDraftLocalFrame(Math.max(0, Number(e.target.value) || 0))}
-              title="カット先頭からのコマ番号 (0始まり)"
+              onChange={(e) =>
+                setDraftLocalFrame(
+                  clampReviewLocalFrame(Number(e.target.value) || 0, selectedCutFrameCount),
+                )
+              }
+              title={`カット先頭からのコマ番号 (0〜${Math.max(0, selectedCutFrameCount - 1)})`}
               className="h-[23px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-center text-[10px] tabular-nums text-[var(--text-primary)]"
             />
             <input
@@ -1169,7 +1941,7 @@ export function CutReviewComparePanel({
               data-testid="annotation-form-submit-btn"
               disabled={!draftInstruction.trim()}
               onClick={handleSubmitAnnotation}
-              className="h-[25px] shrink-0 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2.5 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+              className="h-[25px] shrink-0 rounded-[2px] bg-[var(--accent-focus)] px-2.5 text-[10px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110 disabled:opacity-40"
             >
               登録
             </button>
