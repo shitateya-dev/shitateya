@@ -1,0 +1,1178 @@
+import {
+  AlertTriangle,
+  Check,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  Columns2,
+  Copy,
+  FileText,
+  Lock,
+  Pause,
+  Play,
+  RotateCcw,
+  ShieldCheck,
+  SlidersHorizontal,
+  Sparkles,
+  SplitSquareHorizontal,
+  X,
+  XCircle,
+} from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { registerModalEscapeHandler } from "../../app/useStudioShortcuts";
+import {
+  buildInbetweenEvaluationReport,
+  computeSceneEvaluationMetrics,
+  INBETWEEN_COSTUME_PRESETS,
+  INBETWEEN_MOTION_LABELS,
+  INBETWEEN_MOTION_ORDER,
+  type InbetweenAnomaly,
+  type InbetweenCostumeVariant,
+  type InbetweenSceneState,
+  type InbetweenStroke,
+  resolveComparisonFrameStrokes,
+  verifySceneInvariants,
+} from "./inbetweenEvalEngine";
+import {
+  inbetweenEvalActions,
+  resolveProjectInbetweenEval,
+  useInbetweenEvalState,
+} from "./inbetweenEvalStore";
+
+export interface InbetweenFrameCanvasSvgProps {
+  readonly strokes: readonly InbetweenStroke[];
+  readonly anomalies?: readonly InbetweenAnomaly[];
+  readonly showAnomalies?: boolean;
+  readonly labelJa: string;
+  readonly subLabelJa?: string;
+  readonly compact?: boolean;
+  readonly frameless?: boolean;
+  readonly testId?: string;
+}
+
+function buildSvgPolylinePath(
+  points: readonly { readonly x: number; readonly y: number }[],
+): string {
+  if (points.length === 0) return "";
+  return points
+    .map(
+      (pt, idx) => `${idx === 0 ? "M" : "L"} ${(pt.x * 320).toFixed(1)} ${(pt.y * 220).toFixed(1)}`,
+    )
+    .join(" ");
+}
+
+/**
+ * 決定済み原画・手描き版・中割り候補版をアニメ作画用紙トーン上に精密描画する SVG レンダラー。
+ * 手のオクルージョンマスク適用時（手描き版または隠れ修正済み候補）は、
+ * 手のひら領域を紙色で遮蔽した上に前面の手ストロークを描くことで隠れの正否を目視判別できる。
+ */
+export function InbetweenFrameCanvasSvg({
+  strokes,
+  anomalies = [],
+  showAnomalies = true,
+  labelJa,
+  subLabelJa,
+  compact = false,
+  frameless = false,
+  testId,
+}: InbetweenFrameCanvasSvgProps) {
+  const sortedStrokes = useMemo(
+    () => [...strokes].sort((a, b) => a.depthLayer - b.depthLayer),
+    [strokes],
+  );
+  const handPalmStroke = useMemo(
+    () => sortedStrokes.find((s) => s.strokeKey === "hand_palm"),
+    [sortedStrokes],
+  );
+  const hasOccludedClippedFace = useMemo(
+    () => sortedStrokes.some((s) => s.occludedClipped === true),
+    [sortedStrokes],
+  );
+
+  return (
+    <div
+      data-testid={testId}
+      className={
+        frameless
+          ? "relative h-full w-full overflow-hidden bg-[#f8fafc]"
+          : "relative overflow-hidden rounded-[4px] border border-[var(--border-default)] bg-[#f8fafc]"
+      }
+    >
+      {labelJa.length > 0 && (
+        <div className="flex items-center justify-between gap-1.5 border-b border-slate-200 bg-slate-100/95 px-2 py-1 text-[10px] font-semibold text-slate-800">
+          <span className="truncate">{labelJa}</span>
+          {subLabelJa && (
+            <span className="shrink-0 truncate font-mono text-[9.5px] font-normal text-slate-600">
+              {subLabelJa}
+            </span>
+          )}
+        </div>
+      )}
+      <svg
+        viewBox="0 0 320 220"
+        className={`block w-full ${compact ? "h-[126px]" : "h-[248px]"}`}
+        role="img"
+        aria-label={labelJa}
+      >
+        {/* アニメタップ穴ガイド（作画用紙の視覚表現） */}
+        <rect x="0" y="0" width="320" height="220" fill="#fbfcfd" />
+        <line x1="0" y1="18" x2="320" y2="18" stroke="#e2e8f0" strokeWidth="1" />
+        <circle cx="110" cy="9" r="3" fill="#cbd5e1" />
+        <rect x="148" y="6" width="24" height="6" rx="3" fill="#cbd5e1" />
+        <circle cx="210" cy="9" r="3" fill="#cbd5e1" />
+        {/* 中心レジストレーション十字 */}
+        <line x1="160" y1="22" x2="160" y2="214" stroke="#f1f5f9" strokeWidth="1" />
+        <line x1="12" y1="110" x2="308" y2="110" stroke="#f1f5f9" strokeWidth="1" />
+
+        {/* 背面ストローク（顔・髪・肩・衣装） */}
+        {sortedStrokes
+          .filter((s) => s.depthLayer < 20)
+          .map((stroke) => (
+            <path
+              key={stroke.strokeKey}
+              d={buildSvgPolylinePath(stroke.points)}
+              fill="none"
+              stroke={stroke.colorHex}
+              strokeWidth={stroke.widthPx}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          ))}
+
+        {/* 隠れ（オクルージョン）正常時: 手のひら輪郭で背面の顔線を遮蔽 */}
+        {handPalmStroke && hasOccludedClippedFace && (
+          <path
+            d={`${buildSvgPolylinePath(handPalmStroke.points)} Z`}
+            fill="#fbfcfd"
+            stroke="none"
+          />
+        )}
+
+        {/* 前面ストローク（手） */}
+        {sortedStrokes
+          .filter((s) => s.depthLayer >= 20)
+          .map((stroke) => (
+            <path
+              key={stroke.strokeKey}
+              d={buildSvgPolylinePath(stroke.points)}
+              fill="none"
+              stroke={stroke.colorHex}
+              strokeWidth={stroke.widthPx}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          ))}
+
+        {/* 輪郭崩れ・隠れ誤り・衣装不整合の自動検出ハイライト枠 */}
+        {showAnomalies &&
+          anomalies
+            .filter((a) => !a.resolved)
+            .map((anomaly) => {
+              const strokeColor = anomaly.severity === "error" ? "#dc2626" : "#d97706";
+              const fillColor =
+                anomaly.severity === "error"
+                  ? "rgba(220, 38, 38, 0.14)"
+                  : "rgba(217, 119, 6, 0.16)";
+              const tagText =
+                anomaly.kind === "occlusion_error"
+                  ? "隠れ誤り"
+                  : anomaly.kind === "costume_mismatch"
+                    ? "衣装不整合"
+                    : "輪郭崩れ";
+              const rx = anomaly.region.x * 320;
+              const ry = anomaly.region.y * 220;
+              const rw = Math.max(24, anomaly.region.w * 320);
+              const rh = Math.max(20, anomaly.region.h * 220);
+              const anomalyKey = `${anomaly.kind}_${anomaly.region.x}_${anomaly.region.y}_${anomaly.metricValue}`;
+              return (
+                <g key={anomalyKey}>
+                  <rect
+                    x={rx}
+                    y={ry}
+                    width={rw}
+                    height={rh}
+                    rx="3"
+                    fill={fillColor}
+                    stroke={strokeColor}
+                    strokeWidth="2"
+                    strokeDasharray="4 2"
+                  />
+                  <rect
+                    x={Math.min(242, Math.max(4, rx))}
+                    y={Math.max(20, ry - 15)}
+                    width="64"
+                    height="14"
+                    rx="2"
+                    fill={strokeColor}
+                  />
+                  <text
+                    x={Math.min(242, Math.max(4, rx)) + 5}
+                    y={Math.max(20, ry - 15) + 10}
+                    fill="#ffffff"
+                    fontSize="8.5"
+                    fontWeight="700"
+                  >
+                    {tagText}
+                  </text>
+                </g>
+              );
+            })}
+      </svg>
+    </div>
+  );
+}
+
+export interface InbetweenSplitCompareStageProps {
+  readonly handDrawnStrokes: readonly InbetweenStroke[];
+  readonly candidateStrokes: readonly InbetweenStroke[];
+  readonly anomalies: readonly InbetweenAnomaly[];
+  readonly showAnomalies: boolean;
+  readonly splitPercent: number;
+  readonly frameSummaryJa: string;
+  readonly compact?: boolean;
+}
+
+export function InbetweenSplitCompareStage({
+  handDrawnStrokes,
+  candidateStrokes,
+  anomalies,
+  showAnomalies,
+  splitPercent,
+  frameSummaryJa,
+  compact = false,
+}: InbetweenSplitCompareStageProps) {
+  return (
+    <div
+      data-testid="inbetween-split-compare-stage"
+      className="relative overflow-hidden rounded-[4px] border border-[var(--border-default)] bg-[#f8fafc]"
+    >
+      <div className="flex items-center justify-between gap-2 border-b border-slate-200 bg-slate-100/95 px-2 py-1 text-[10px] font-semibold text-slate-800">
+        <span>左: 手描き版 ({splitPercent}%)</span>
+        <span className="truncate font-mono text-[9.5px] font-normal text-slate-600">
+          {frameSummaryJa}
+        </span>
+        <span>右: 中割り候補版 ({100 - splitPercent}%)</span>
+      </div>
+      <div className={`relative w-full ${compact ? "h-[126px]" : "h-[248px]"}`}>
+        {/* 右側ベース: 中割り候補版 */}
+        <div className="absolute inset-0">
+          <InbetweenFrameCanvasSvg
+            strokes={candidateStrokes}
+            anomalies={anomalies}
+            showAnomalies={showAnomalies}
+            labelJa=""
+            compact={compact}
+            frameless
+          />
+        </div>
+        {/* 左側クリップ: 手描き版 */}
+        <div
+          className="absolute inset-0 overflow-hidden"
+          style={{ clipPath: `inset(0 ${100 - splitPercent}% 0 0)` }}
+        >
+          <InbetweenFrameCanvasSvg
+            strokes={handDrawnStrokes}
+            showAnomalies={false}
+            labelJa=""
+            compact={compact}
+            frameless
+          />
+        </div>
+        {/* スプリット境界線 */}
+        <div
+          className="pointer-events-none absolute top-0 bottom-0 w-[2px] bg-blue-600 shadow-sm"
+          style={{ left: `${splitPercent}%` }}
+        />
+      </div>
+    </div>
+  );
+}
+
+export interface InbetweenEvalStudioModalProps {
+  readonly open: boolean;
+  readonly projectId: string | null;
+  readonly onClose: () => void;
+}
+
+type StudioRightTab = "frame" | "costume" | "report";
+
+function verdictBadgeClass(verdict: "adopt_conditional" | "defer_reject" | "needs_review"): string {
+  if (verdict === "adopt_conditional") {
+    return "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]";
+  }
+  if (verdict === "defer_reject") {
+    return "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]";
+  }
+  return "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]";
+}
+
+function decisionLabelJa(decision: "pending" | "adopted" | "rejected"): string {
+  if (decision === "adopted") return "採用";
+  if (decision === "rejected") return "不採用";
+  return "未判定";
+}
+
+/**
+ * 作画監督向けの広画面・同速比較評価スタジオ（並置／スプリット比較・24/12fps 同期再生・
+ * コマ別手直し＆原画/止め不変ガード・回想/現在衣装＆設定版(#509)検証・動き別採否レポート）。
+ */
+export function InbetweenEvalStudioModal({
+  open,
+  projectId,
+  onClose,
+}: InbetweenEvalStudioModalProps) {
+  const storeState = useInbetweenEvalState();
+  const projectState = resolveProjectInbetweenEval(storeState, projectId);
+  const activeScene: InbetweenSceneState = projectState.scenes[projectState.activeMotionKind];
+  const [rightTab, setRightTab] = useState<StudioRightTab>("frame");
+  const [copiedReport, setCopiedReport] = useState(false);
+
+  const comparison = useMemo(
+    () => resolveComparisonFrameStrokes(activeScene, projectState.currentFrameIndex),
+    [activeScene, projectState.currentFrameIndex],
+  );
+  const activeMetrics = useMemo(() => computeSceneEvaluationMetrics(activeScene), [activeScene]);
+  const invariants = useMemo(() => verifySceneInvariants(activeScene), [activeScene]);
+  const fullReport = useMemo(() => buildInbetweenEvaluationReport(projectState), [projectState]);
+
+  useEffect(() => {
+    if (!open) return;
+    return registerModalEscapeHandler(() => {
+      inbetweenEvalActions.setPlaying(false);
+      onClose();
+    });
+  }, [open, onClose]);
+
+  useEffect(() => {
+    if (!open || !storeState.playing) return;
+    const intervalMs = Math.round(1000 / projectState.fps);
+    const timer = window.setInterval(() => {
+      inbetweenEvalActions.stepFrame(1, projectId);
+    }, intervalMs);
+    return () => window.clearInterval(timer);
+  }, [open, storeState.playing, projectState.fps, projectId]);
+
+  if (!open) return null;
+
+  const currentFrame = comparison.frame;
+  const candidate = currentFrame.candidate;
+  const isProtectedFrame = currentFrame.role === "key" || currentFrame.role === "hold";
+
+  const handleCopyReport = async () => {
+    try {
+      await navigator.clipboard.writeText(fullReport.formattedMarkdownJa);
+      setCopiedReport(true);
+      window.setTimeout(() => setCopiedReport(false), 1800);
+    } catch {
+      setCopiedReport(false);
+    }
+  };
+
+  return (
+    <div
+      data-testid="inbetween-eval-studio-modal"
+      role="dialog"
+      aria-modal="true"
+      aria-label="中割り補間・輪郭/隠れ不整合 評価スタジオ"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-3 backdrop-blur-[1px]"
+    >
+      <div className="flex max-h-[90vh] w-[95vw] max-w-[1180px] flex-col overflow-hidden rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] shadow-2xl">
+        {/* ヘッダー */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-3.5 py-2">
+          <div className="flex min-w-0 items-center gap-2">
+            <Sparkles className="h-4 w-4 shrink-0 text-[var(--accent-focus)]" />
+            <div className="min-w-0">
+              <h2 className="m-0 truncate text-[13px] font-semibold text-[var(--text-primary)]">
+                前後原画参照の中割り補間・輪郭/隠れ不整合 評価スタジオ
+              </h2>
+              <p className="m-0 truncate text-[10.5px] text-[var(--text-secondary)]">
+                {activeScene.license.sourceLabelJa} ・ 採用設定:{" "}
+                {activeScene.costumeBinding.cutLabelJa}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <span
+              data-testid="inbetween-local-only-badge"
+              className="inline-flex items-center gap-1 rounded-[3px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-2 py-0.5 text-[10px] font-medium text-[var(--tone-emerald-fg)]"
+            >
+              <ShieldCheck className="h-3 w-3 shrink-0" />
+              <span>ローカル専用（外部送信 0 件）</span>
+            </span>
+            <button
+              type="button"
+              data-testid="inbetween-studio-close-btn"
+              onClick={() => {
+                inbetweenEvalActions.setPlaying(false);
+                onClose();
+              }}
+              className="flex h-7 w-7 items-center justify-center rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              aria-label="閉じる"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+
+        {/* 3 種類の動き切替バー */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-3.5 py-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {INBETWEEN_MOTION_ORDER.map((kind) => {
+              const m = fullReport.scenes.find((item) => item.motionKind === kind);
+              const active = projectState.activeMotionKind === kind;
+              return (
+                <button
+                  key={kind}
+                  type="button"
+                  data-testid={`inbetween-studio-motion-${kind}`}
+                  onClick={() => inbetweenEvalActions.selectMotionKind(kind, projectId)}
+                  className={`flex items-center gap-1.5 rounded-[3px] border px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                    active
+                      ? "border-[var(--accent-focus)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
+                      : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  <span>{INBETWEEN_MOTION_LABELS[kind]}</span>
+                  {m && (
+                    <span
+                      className={`rounded-[2px] border px-1 py-0 text-[9.5px] ${verdictBadgeClass(m.verdict)}`}
+                    >
+                      {m.verdictLabelJa}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+          <div className="flex items-center gap-2 text-[10.5px] text-[var(--text-secondary)]">
+            <span>
+              固定原画:{" "}
+              <strong className="text-[var(--text-primary)]">
+                {invariants.keyDrawingCount}枚 ({invariants.keyDrawingMatchPercent}%)
+              </strong>
+            </span>
+            <span>
+              止め除外:{" "}
+              <strong className="text-[var(--text-primary)]">
+                {invariants.excludedHoldFrameCount}コマ
+              </strong>
+            </span>
+            <span>
+              衣装不整合:{" "}
+              <strong
+                className={
+                  invariants.costumeMismatchCount === 0
+                    ? "text-[var(--status-ok)]"
+                    : "text-[var(--status-danger)]"
+                }
+              >
+                {invariants.costumeMismatchCount}件
+              </strong>
+            </span>
+          </div>
+        </div>
+
+        {/* 通知バナー（原画/止め不変ガード・手直し完了通知） */}
+        {storeState.lastNotice && (
+          <div
+            data-testid="inbetween-studio-notice"
+            className={`flex items-center justify-between gap-2 border-b px-3.5 py-1.5 text-[11px] ${
+              storeState.lastNotice.tone === "warning"
+                ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                : storeState.lastNotice.tone === "success"
+                  ? "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
+                  : "border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
+            }`}
+          >
+            <span className="min-w-0 truncate font-medium">{storeState.lastNotice.messageJa}</span>
+            <button
+              type="button"
+              onClick={() => inbetweenEvalActions.clearNotice()}
+              className="shrink-0 rounded-[2px] px-1.5 py-0.5 text-[10px] underline hover:opacity-80"
+            >
+              閉じる
+            </button>
+          </div>
+        )}
+
+        {/* メイン 2 ペイン */}
+        <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-y-auto p-3.5 lg:grid-cols-[minmax(0,1.35fr)_minmax(340px,1fr)]">
+          {/* 左カラム: 同速比較ステージ + 再生操作 + 12 コマフィルムストリップ */}
+          <div className="flex min-w-0 flex-col gap-2.5">
+            {/* 比較モード＆再生速度ツールバー */}
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-[4px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5">
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  data-testid="inbetween-mode-side-by-side"
+                  onClick={() => inbetweenEvalActions.setCompareMode("side_by_side", projectId)}
+                  className={`flex items-center gap-1 rounded-[3px] border px-2 py-1 text-[10.5px] font-medium ${
+                    projectState.compareMode === "side_by_side"
+                      ? "border-[var(--accent-focus)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
+                      : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                  }`}
+                >
+                  <Columns2 className="h-3.5 w-3.5" />
+                  <span>並置比較</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="inbetween-mode-split"
+                  onClick={() => inbetweenEvalActions.setCompareMode("split", projectId)}
+                  className={`flex items-center gap-1 rounded-[3px] border px-2 py-1 text-[10.5px] font-medium ${
+                    projectState.compareMode === "split"
+                      ? "border-[var(--accent-focus)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
+                      : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                  }`}
+                >
+                  <SplitSquareHorizontal className="h-3.5 w-3.5" />
+                  <span>スプリット</span>
+                </button>
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                <span className="text-[10px] text-[var(--text-secondary)]">再生速度:</span>
+                {([24, 12] as const).map((fpsOption) => (
+                  <button
+                    key={fpsOption}
+                    type="button"
+                    data-testid={`inbetween-fps-${fpsOption}`}
+                    onClick={() => inbetweenEvalActions.setFps(fpsOption, projectId)}
+                    className={`rounded-[3px] border px-2 py-0.5 font-mono text-[10.5px] font-medium tabular-nums ${
+                      projectState.fps === fpsOption
+                        ? "border-[var(--accent-focus)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
+                        : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                    }`}
+                  >
+                    {fpsOption}fps
+                  </button>
+                ))}
+                <label className="ml-1 flex cursor-pointer items-center gap-1 text-[10.5px] text-[var(--text-secondary)]">
+                  <input
+                    type="checkbox"
+                    checked={projectState.showAnomalyOverlay}
+                    onChange={(e) =>
+                      inbetweenEvalActions.setShowAnomalyOverlay(e.target.checked, projectId)
+                    }
+                    className="accent-[var(--accent-focus)]"
+                  />
+                  <span>不整合枠</span>
+                </label>
+              </div>
+            </div>
+
+            {/* 比較ビューポート */}
+            {projectState.compareMode === "side_by_side" ? (
+              <div data-testid="inbetween-side-by-side-stage" className="grid grid-cols-2 gap-2">
+                <InbetweenFrameCanvasSvg
+                  strokes={comparison.handDrawnStrokes}
+                  showAnomalies={false}
+                  labelJa="手描き版（基準）"
+                  subLabelJa={`F${currentFrame.frameNumber} / ${projectState.fps}fps`}
+                  testId="inbetween-stage-handdrawn"
+                />
+                <InbetweenFrameCanvasSvg
+                  strokes={comparison.candidateStrokes}
+                  anomalies={comparison.activeAnomalies}
+                  showAnomalies={projectState.showAnomalyOverlay}
+                  labelJa={
+                    currentFrame.role === "key"
+                      ? "固定原画（不変）"
+                      : currentFrame.role === "hold"
+                        ? "止め区間（補間除外）"
+                        : `中割り候補（${decisionLabelJa(candidate?.decision ?? "pending")}）`
+                  }
+                  subLabelJa={`F${currentFrame.frameNumber} / ${projectState.fps}fps`}
+                  testId="inbetween-stage-candidate"
+                />
+              </div>
+            ) : (
+              <div className="flex flex-col gap-1.5">
+                <InbetweenSplitCompareStage
+                  handDrawnStrokes={comparison.handDrawnStrokes}
+                  candidateStrokes={comparison.candidateStrokes}
+                  anomalies={comparison.activeAnomalies}
+                  showAnomalies={projectState.showAnomalyOverlay}
+                  splitPercent={projectState.splitPercent}
+                  frameSummaryJa={`コマ ${currentFrame.frameNumber}（${currentFrame.displayLabelJa}）・${projectState.fps}fps`}
+                />
+                <label className="flex items-center gap-2 text-[10.5px] text-[var(--text-secondary)]">
+                  <span className="shrink-0">ワイプ位置</span>
+                  <input
+                    type="range"
+                    min={10}
+                    max={90}
+                    step={5}
+                    value={projectState.splitPercent}
+                    onChange={(e) =>
+                      inbetweenEvalActions.setSplitPercent(Number(e.target.value), projectId)
+                    }
+                    className="w-full accent-[var(--accent-focus)]"
+                  />
+                  <span className="w-9 shrink-0 text-right font-mono tabular-nums">
+                    {projectState.splitPercent}%
+                  </span>
+                </label>
+              </div>
+            )}
+
+            {/* 同期トランスポートバー */}
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-[4px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5">
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  data-testid="inbetween-step-prev-btn"
+                  onClick={() => inbetweenEvalActions.stepFrame(-1, projectId)}
+                  className="flex items-center gap-0.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1 text-[10.5px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" />
+                  <span>前コマ</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="inbetween-play-toggle-btn"
+                  onClick={() => inbetweenEvalActions.togglePlaying()}
+                  className="flex items-center gap-1 rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-3 py-1 text-[10.5px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110"
+                >
+                  {storeState.playing ? (
+                    <Pause className="h-3.5 w-3.5" />
+                  ) : (
+                    <Play className="h-3.5 w-3.5" />
+                  )}
+                  <span>
+                    {storeState.playing ? "一時停止" : `同速再生 (${projectState.fps}fps)`}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="inbetween-step-next-btn"
+                  onClick={() => inbetweenEvalActions.stepFrame(1, projectId)}
+                  className="flex items-center gap-0.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1 text-[10.5px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                >
+                  <span>次コマ</span>
+                  <ChevronRight className="h-3.5 w-3.5" />
+                </button>
+              </div>
+              <button
+                type="button"
+                data-testid="inbetween-jump-anomaly-btn"
+                onClick={() => inbetweenEvalActions.jumpToNextAnomalyFrame(projectId)}
+                className="flex items-center gap-1 rounded-[3px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-2 py-1 text-[10.5px] font-medium text-[var(--tone-amber-fg)] hover:brightness-95"
+              >
+                <AlertTriangle className="h-3.5 w-3.5" />
+                <span>次の不整合コマへ</span>
+              </button>
+            </div>
+
+            {/* 12 コマ フィルムストリップ（原画 / 止め除外 / 中割り候補を明確に色分け） */}
+            <div className="rounded-[4px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2">
+              <div className="mb-1.5 flex items-center justify-between text-[10px] text-[var(--text-secondary)]">
+                <span>
+                  コマ列（全 {activeScene.frames.length} コマ・現在: コマ {currentFrame.frameNumber}{" "}
+                  {currentFrame.displayLabelJa}）
+                </span>
+                <span className="font-mono">
+                  採用 {activeMetrics.adoptedFrameCount} / 不採用 {activeMetrics.rejectedFrameCount}{" "}
+                  / 修正 {activeMetrics.editedFrameCount}
+                </span>
+              </div>
+              <div
+                data-testid="inbetween-frame-strip"
+                className="grid grid-cols-6 gap-1 sm:grid-cols-12"
+              >
+                {activeScene.frames.map((slot) => {
+                  const isSelected = slot.frameIndex === projectState.currentFrameIndex;
+                  const hasIssue =
+                    slot.candidate?.currentAnomalies.some((a) => !a.resolved) ?? false;
+                  const roleTone =
+                    slot.role === "key"
+                      ? "border-[var(--tone-purple-border)] bg-[var(--tone-purple-bg)] text-[var(--tone-purple-fg)]"
+                      : slot.role === "hold"
+                        ? "border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] text-[var(--tone-cyan-fg)]"
+                        : slot.candidate?.decision === "adopted"
+                          ? "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
+                          : slot.candidate?.decision === "rejected"
+                            ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
+                            : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)]";
+                  return (
+                    <button
+                      key={slot.frameIndex}
+                      type="button"
+                      data-testid={`inbetween-frame-cell-${slot.frameIndex}`}
+                      onClick={() =>
+                        inbetweenEvalActions.setCurrentFrameIndex(slot.frameIndex, projectId)
+                      }
+                      className={`relative flex flex-col items-center justify-center rounded-[3px] border px-1 py-1 text-center transition-all ${roleTone} ${
+                        isSelected
+                          ? "ring-2 ring-[var(--accent-focus)]"
+                          : "opacity-90 hover:opacity-100"
+                      }`}
+                    >
+                      <span className="font-mono text-[10px] font-semibold tabular-nums">
+                        F{slot.frameNumber}
+                      </span>
+                      <span className="text-[8.5px] leading-tight">
+                        {slot.role === "key"
+                          ? "原画"
+                          : slot.role === "hold"
+                            ? "止め"
+                            : slot.candidate?.decision === "adopted"
+                              ? "採用"
+                              : slot.candidate?.decision === "rejected"
+                                ? "取消"
+                                : "候補"}
+                      </span>
+                      {hasIssue && (
+                        <span
+                          title="不整合あり"
+                          className="absolute top-0.5 right-0.5 h-1.5 w-1.5 rounded-full bg-[var(--status-danger)]"
+                        />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+
+          {/* 右カラム: タブ切替（コマ別手直し・保護 / 衣装＆設定版整合 / 動き別集計＆採否レポート） */}
+          <div className="flex min-w-0 flex-col gap-2.5 rounded-[4px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5">
+            <div className="grid grid-cols-3 gap-1">
+              {(
+                [
+                  { id: "frame", label: "コマ手直し・保護" },
+                  { id: "costume", label: "衣装・設定版" },
+                  { id: "report", label: "集計・採否判定" },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  data-testid={`inbetween-studio-tab-${tab.id}`}
+                  onClick={() => setRightTab(tab.id)}
+                  className={`rounded-[3px] border px-2 py-1 text-[10.5px] font-semibold transition-colors ${
+                    rightTab === tab.id
+                      ? "border-[var(--accent-focus)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
+                      : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+
+            {rightTab === "frame" && (
+              <div data-testid="inbetween-studio-frame-tab" className="flex flex-col gap-2.5">
+                <div className="flex items-center justify-between gap-2 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2.5 py-2">
+                  <div className="min-w-0">
+                    <div className="text-[11.5px] font-semibold text-[var(--text-primary)]">
+                      コマ {currentFrame.frameNumber}: {currentFrame.displayLabelJa}
+                    </div>
+                    <div className="text-[10px] text-[var(--text-secondary)]">
+                      {currentFrame.role === "key"
+                        ? "決定済みの原画（固定保護・変更不可）"
+                        : currentFrame.role === "hold"
+                          ? "意図した止め区間（補間対象から自動除外・長さ不変）"
+                          : "原画層から分離された中割り候補層（このコマだけ手直し・採否可）"}
+                    </div>
+                  </div>
+                  {isProtectedFrame && (
+                    <span className="inline-flex shrink-0 items-center gap-1 rounded-[3px] border border-[var(--tone-purple-border)] bg-[var(--tone-purple-bg)] px-1.5 py-0.5 text-[9.5px] font-semibold text-[var(--tone-purple-fg)]">
+                      <Lock className="h-3 w-3" />
+                      <span>不変保護</span>
+                    </span>
+                  )}
+                </div>
+
+                {isProtectedFrame ? (
+                  <div className="flex flex-col gap-2 rounded-[3px] border border-[var(--tone-purple-border)] bg-[var(--tone-purple-bg)] p-2.5 text-[10.5px] text-[var(--tone-purple-fg)]">
+                    <p className="m-0 leading-relaxed">
+                      {currentFrame.role === "key"
+                        ? "このコマは決定済みの原画です。中割り候補の生成・手直し・採用・取り消しによって原画が 1 点も書き換わらないよう保護されています。"
+                        : "このコマは意図した止め区間です。補間対象から自動除外されており、芝居の間（止めコマ数）は維持されます。"}
+                    </p>
+                    <button
+                      type="button"
+                      data-testid="inbetween-verify-guard-btn"
+                      onClick={() =>
+                        inbetweenEvalActions.editCandidateFrame(
+                          currentFrame.frameIndex,
+                          { contourCorrection: 1 },
+                          projectId,
+                        )
+                      }
+                      className="self-start rounded-[3px] border border-[var(--tone-purple-border)] bg-[var(--bg-panel)] px-2 py-1 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                    >
+                      不変保護ガードの動作を確認
+                    </button>
+                  </div>
+                ) : (
+                  candidate && (
+                    <>
+                      {/* 検出された不整合一覧 */}
+                      <div className="flex flex-col gap-1.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-2">
+                        <div className="flex items-center justify-between text-[10.5px] font-semibold text-[var(--text-secondary)]">
+                          <span>自動検出された輪郭・隠れ・衣装チェック</span>
+                          <span className="font-mono text-[10px]">
+                            未解消 {candidate.currentAnomalies.filter((a) => !a.resolved).length} 件
+                          </span>
+                        </div>
+                        {candidate.currentAnomalies.length === 0 ? (
+                          <div className="flex items-center gap-1.5 rounded-[3px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-2 py-1.5 text-[10.5px] text-[var(--tone-emerald-fg)]">
+                            <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                            <span>このコマに輪郭崩れ・隠れ誤り・衣装取り違えはありません</span>
+                          </div>
+                        ) : (
+                          candidate.currentAnomalies.map((anomaly) => (
+                            <div
+                              key={`${anomaly.kind}_${anomaly.region.x}_${anomaly.region.y}_${anomaly.metricValue}`}
+                              className={`flex items-start gap-1.5 rounded-[3px] border px-2 py-1.5 text-[10.5px] ${
+                                anomaly.severity === "error"
+                                  ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
+                                  : "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                              }`}
+                            >
+                              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                              <span className="leading-snug">{anomaly.messageJa}</span>
+                            </div>
+                          ))
+                        )}
+                      </div>
+
+                      {/* コマ単位の個別手直し */}
+                      <div className="flex flex-col gap-2 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-2.5">
+                        <div className="flex items-center justify-between">
+                          <span className="flex items-center gap-1 text-[10.5px] font-semibold text-[var(--text-primary)]">
+                            <SlidersHorizontal className="h-3.5 w-3.5 text-[var(--accent-focus)]" />
+                            <span>このコマだけ個別に手直し</span>
+                          </span>
+                          <button
+                            type="button"
+                            data-testid="inbetween-reset-frame-edit-btn"
+                            disabled={!candidate.edited}
+                            onClick={() =>
+                              inbetweenEvalActions.resetCandidateEdit(
+                                currentFrame.frameIndex,
+                                projectId,
+                              )
+                            }
+                            className="flex items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:opacity-45"
+                          >
+                            <RotateCcw className="h-3 w-3" />
+                            <span>補間直後へ戻す</span>
+                          </button>
+                        </div>
+
+                        <label className="flex flex-col gap-1 text-[10px] text-[var(--text-secondary)]">
+                          <span className="flex justify-between">
+                            <span>輪郭カーブ補正（頬・鼻筋の立体復元）</span>
+                            <span className="font-mono tabular-nums">
+                              {Math.round(candidate.manualAdjustment.contourCorrection * 100)}%
+                            </span>
+                          </span>
+                          <input
+                            type="range"
+                            data-testid="inbetween-contour-fix-slider"
+                            min={0}
+                            max={100}
+                            step={10}
+                            value={Math.round(candidate.manualAdjustment.contourCorrection * 100)}
+                            onChange={(e) =>
+                              inbetweenEvalActions.editCandidateFrame(
+                                currentFrame.frameIndex,
+                                { contourCorrection: Number(e.target.value) / 100 },
+                                projectId,
+                              )
+                            }
+                            className="w-full accent-[var(--accent-focus)]"
+                          />
+                        </label>
+
+                        <label className="flex cursor-pointer items-center justify-between gap-2 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5 text-[10.5px] text-[var(--text-primary)]">
+                          <span>手と顔の隠れ（オクルージョン）重なり順を手直し</span>
+                          <input
+                            type="checkbox"
+                            data-testid="inbetween-occlusion-fix-toggle"
+                            checked={candidate.manualAdjustment.occlusionFixed}
+                            onChange={(e) =>
+                              inbetweenEvalActions.editCandidateFrame(
+                                currentFrame.frameIndex,
+                                { occlusionFixed: e.target.checked },
+                                projectId,
+                              )
+                            }
+                            className="accent-[var(--accent-focus)]"
+                          />
+                        </label>
+
+                        {/* 採否操作ボタン */}
+                        <div className="grid grid-cols-3 gap-1.5 pt-1">
+                          <button
+                            type="button"
+                            data-testid="inbetween-adopt-frame-btn"
+                            onClick={() =>
+                              inbetweenEvalActions.setFrameDecision(
+                                currentFrame.frameIndex,
+                                "adopted",
+                                projectId,
+                              )
+                            }
+                            className={`flex items-center justify-center gap-1 rounded-[3px] border px-2 py-1.5 text-[10.5px] font-semibold ${
+                              candidate.decision === "adopted"
+                                ? "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg-strong)] text-[var(--tone-emerald-fg)]"
+                                : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                            }`}
+                          >
+                            <Check className="h-3.5 w-3.5" />
+                            <span>採用</span>
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="inbetween-reject-frame-btn"
+                            onClick={() =>
+                              inbetweenEvalActions.setFrameDecision(
+                                currentFrame.frameIndex,
+                                "rejected",
+                                projectId,
+                              )
+                            }
+                            className={`flex items-center justify-center gap-1 rounded-[3px] border px-2 py-1.5 text-[10.5px] font-semibold ${
+                              candidate.decision === "rejected"
+                                ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
+                                : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                            }`}
+                          >
+                            <XCircle className="h-3.5 w-3.5" />
+                            <span>取り消し</span>
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="inbetween-pending-frame-btn"
+                            onClick={() =>
+                              inbetweenEvalActions.setFrameDecision(
+                                currentFrame.frameIndex,
+                                "pending",
+                                projectId,
+                              )
+                            }
+                            className="flex items-center justify-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1.5 text-[10.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                          >
+                            <span>未判定へ</span>
+                          </button>
+                        </div>
+                      </div>
+                    </>
+                  )
+                )}
+              </div>
+            )}
+
+            {rightTab === "costume" && (
+              <div data-testid="inbetween-studio-costume-tab" className="flex flex-col gap-2.5">
+                <div className="rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-2.5">
+                  <div className="mb-1.5 text-[11px] font-semibold text-[var(--text-primary)]">
+                    カット採用衣装（回想衣装 vs 現在衣装）の固定参照
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {(["flashback", "present"] as readonly InbetweenCostumeVariant[]).map(
+                      (variant) => {
+                        const preset = INBETWEEN_COSTUME_PRESETS[variant];
+                        const isActive = activeScene.costumeBinding.adoptedCostume === variant;
+                        return (
+                          <button
+                            key={variant}
+                            type="button"
+                            data-testid={`inbetween-costume-${variant}-btn`}
+                            onClick={() =>
+                              inbetweenEvalActions.switchSceneCostume(variant, projectId)
+                            }
+                            className={`flex flex-col gap-1 rounded-[3px] border p-2 text-left transition-colors ${
+                              isActive
+                                ? "border-[var(--accent-focus)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
+                                : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                            }`}
+                          >
+                            <span className="flex items-center gap-1.5 text-[11px] font-semibold">
+                              <span
+                                className="h-2.5 w-2.5 rounded-full border border-white/40"
+                                style={{ backgroundColor: preset.accentColorHex }}
+                              />
+                              <span>{preset.shortLabelJa}</span>
+                            </span>
+                            <span className="text-[9.5px] leading-snug opacity-90">
+                              {preset.labelJa}
+                            </span>
+                          </button>
+                        );
+                      },
+                    )}
+                  </div>
+                </div>
+
+                {/* 条件 4 検証サマリー */}
+                <div className="flex flex-col gap-1.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-2.5 text-[10.5px]">
+                  <div className="font-semibold text-[var(--text-primary)]">
+                    固定原画・採用設定版（#509）・衣装整合性の検証結果
+                  </div>
+                  <div className="flex items-center justify-between border-b border-[var(--border-subtle)] py-1">
+                    <span className="text-[var(--text-secondary)]">参照する設定記事</span>
+                    <span className="font-medium text-[var(--text-primary)]">
+                      {activeScene.costumeBinding.bibleEntryTitleJa}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between border-b border-[var(--border-subtle)] py-1">
+                    <span className="text-[var(--text-secondary)]">採用設定版（#509）</span>
+                    <span className="font-medium text-[var(--tone-emerald-fg)]">
+                      {invariants.adoptedBibleVersionLabel}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between border-b border-[var(--border-subtle)] py-1">
+                    <span className="text-[var(--text-secondary)]">回想／現在衣装の取り違え</span>
+                    <span className="font-semibold text-[var(--status-ok)]">
+                      {invariants.costumeMismatchCount} 件（混同なし）
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between border-b border-[var(--border-subtle)] py-1">
+                    <span className="text-[var(--text-secondary)]">決定済み原画の維持</span>
+                    <span className="font-semibold text-[var(--status-ok)]">
+                      {invariants.keyDrawingCount} 枚・{invariants.keyDrawingMatchPercent}% 維持
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between py-1">
+                    <span className="text-[var(--text-secondary)]">止め区間（補間除外）の維持</span>
+                    <span className="font-semibold text-[var(--status-ok)]">
+                      {invariants.holdSpansIntact
+                        ? `100% 維持（${invariants.excludedHoldFrameCount} コマ保護）`
+                        : "不整合あり"}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {rightTab === "report" && (
+              <div data-testid="inbetween-studio-report-tab" className="flex flex-col gap-2">
+                {/* 現在の動きの時間入力（確認・修正・手描き時間） */}
+                <div className="grid grid-cols-3 gap-1.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-2 text-[10px]">
+                  <label className="flex flex-col gap-0.5 text-[var(--text-secondary)]">
+                    <span>確認時間(分)</span>
+                    <input
+                      type="number"
+                      min={0}
+                      step={0.5}
+                      value={activeScene.timing.reviewMinutes}
+                      onChange={(e) =>
+                        inbetweenEvalActions.updateTimingRecord(
+                          { reviewMinutes: Number(e.target.value) },
+                          projectId,
+                        )
+                      }
+                      className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--text-primary)]"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-0.5 text-[var(--text-secondary)]">
+                    <span>修正時間(分)</span>
+                    <input
+                      type="number"
+                      min={0}
+                      step={0.5}
+                      value={activeScene.timing.repairMinutes}
+                      onChange={(e) =>
+                        inbetweenEvalActions.updateTimingRecord(
+                          { repairMinutes: Number(e.target.value) },
+                          projectId,
+                        )
+                      }
+                      className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--text-primary)]"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-0.5 text-[var(--text-secondary)]">
+                    <span>手描き時間(分)</span>
+                    <input
+                      type="number"
+                      min={1}
+                      step={1}
+                      value={activeScene.timing.handDrawnMinutes}
+                      onChange={(e) =>
+                        inbetweenEvalActions.updateTimingRecord(
+                          { handDrawnMinutes: Number(e.target.value) },
+                          projectId,
+                        )
+                      }
+                      className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--text-primary)]"
+                    />
+                  </label>
+                </div>
+
+                {/* 3 種の動き別集計カード */}
+                <div className="flex flex-col gap-1.5">
+                  {fullReport.scenes.map((m) => (
+                    <div
+                      key={m.motionKind}
+                      className="rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-2 text-[10px]"
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="font-semibold text-[var(--text-primary)]">
+                          {m.titleJa}
+                        </span>
+                        <span
+                          className={`rounded-[2px] border px-1.5 py-0.5 text-[9.5px] font-semibold ${verdictBadgeClass(m.verdict)}`}
+                        >
+                          {m.verdictLabelJa}
+                        </span>
+                      </div>
+                      <div className="mt-1 grid grid-cols-2 gap-x-2 gap-y-0.5 text-[var(--text-secondary)]">
+                        <span>
+                          輪郭崩れ: {m.initialContourBreakCount}件 (未解消{" "}
+                          {m.unresolvedContourBreakCount})
+                        </span>
+                        <span>
+                          隠れ誤り: {m.initialOcclusionErrorCount}件 (未解消{" "}
+                          {m.unresolvedOcclusionErrorCount})
+                        </span>
+                        <span>
+                          修正枚数: {m.editedFrameCount}枚 / 採用 {m.adoptedFrameCount}枚
+                        </span>
+                        <span>
+                          総時間 {m.totalEvaluationMinutes}分 vs 手描き {m.handDrawnMinutes}分 (
+                          {m.timeReductionPercent >= 0 ? "+" : ""}
+                          {m.timeReductionPercent}%)
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                {/* 採用できる条件・見送りの理由 + コピー出力 */}
+                <div className="flex flex-col gap-1.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-2">
+                  <div className="flex items-center justify-between">
+                    <span className="flex items-center gap-1 text-[10.5px] font-semibold text-[var(--text-primary)]">
+                      <FileText className="h-3.5 w-3.5 text-[var(--accent-focus)]" />
+                      <span>採否根拠・衣装検証レポート</span>
+                    </span>
+                    <button
+                      type="button"
+                      data-testid="inbetween-copy-report-btn"
+                      onClick={handleCopyReport}
+                      className="flex items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                    >
+                      <Copy className="h-3 w-3" />
+                      <span>{copiedReport ? "コピー済み" : "レポートをコピー"}</span>
+                    </button>
+                  </div>
+                  <pre
+                    data-testid="inbetween-report-markdown"
+                    className="m-0 max-h-[140px] overflow-auto rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 font-mono text-[9.5px] leading-relaxed whitespace-pre-wrap text-[var(--text-primary)] select-text"
+                  >
+                    {fullReport.formattedMarkdownJa}
+                  </pre>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
