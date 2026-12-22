@@ -76,12 +76,14 @@ for bin in "${FFMPEG_DEST}" "${FFPROBE_DEST}"; do
 done
 
 echo "Verifying bundled binaries execution..."
-PATH="" "${FFMPEG_DEST}" -version | head -n 2
-PATH="" "${FFPROBE_DEST}" -version | head -n 2
+ffmpeg_version="$(PATH="" "${FFMPEG_DEST}" -version)"
+sed -n '1,2p' <<< "${ffmpeg_version}"
+ffprobe_version="$(PATH="" "${FFPROBE_DEST}" -version)"
+sed -n '1,2p' <<< "${ffprobe_version}"
 
 encoders="$(PATH="" "${FFMPEG_DEST}" -hide_banner -encoders)"
 for req_encoder in libx264 aac png; do
-  if ! printf '%s\n' "${encoders}" | grep -qE "[[:space:]]${req_encoder}[[:space:]]"; then
+  if ! grep -E "[[:space:]]${req_encoder}[[:space:]]" <<< "${encoders}" >/dev/null; then
     echo "Error: Bundled ffmpeg is missing required encoder '${req_encoder}'." >&2
     exit 1
   fi
@@ -91,7 +93,7 @@ done
 # blending, loudness measurement/normalization).
 filters="$(PATH="" "${FFMPEG_DEST}" -hide_banner -filters)"
 for req_filter in scale setparams framerate loudnorm ebur128 nullsink aresample; do
-  if ! printf '%s\n' "${filters}" | grep -qE "[[:space:]]${req_filter}[[:space:]]"; then
+  if ! grep -E "[[:space:]]${req_filter}[[:space:]]" <<< "${filters}" >/dev/null; then
     echo "Error: Bundled ffmpeg is missing required filter '${req_filter}'." >&2
     exit 1
   fi
