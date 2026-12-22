@@ -74,6 +74,11 @@ import {
   type MagicWandPreviewSample,
 } from "./magicWandRefineEngine";
 import {
+  applyPerspectiveWarpToImageData,
+  hasActivePerspectiveWarp,
+  type PerspectiveWarpConfig,
+} from "./perspectiveWarpEngine";
+import {
   applyPhotoDetailDehazeToImageData,
   hasActivePhotoDetailDehaze,
   type PhotoDetailDehazeSpec,
@@ -94,6 +99,7 @@ import {
   resolveProjectLiquifyMap,
   resolveProjectLutGrading,
   resolveProjectMagicWand,
+  resolveProjectPerspectiveWarpMap,
   resolveProjectSmartFilters,
   type SpotHealingPatchRecord,
 } from "./photoProStore";
@@ -140,6 +146,7 @@ export interface PhotoProRenderOptions {
   magicWand?: MagicWandConfig | null;
   layerStyles?: Readonly<Record<string, LayerStyleConfig>> | null;
   layerLiquify?: Readonly<Record<string, LiquifyConfig>> | null;
+  layerPerspectiveWarp?: Readonly<Record<string, PerspectiveWarpConfig>> | null;
   layerBlendIf?: Readonly<Record<string, BlendIfConfig>> | null;
   layerGradientPattern?: Readonly<Record<string, LayerGradientPatternConfig>> | null;
   layerTextWarpTelop?: Readonly<Record<string, TextWarpTelopConfig>> | null;
@@ -1442,6 +1449,28 @@ function resolveFallbackLayerLiquifyToApply(
   return active;
 }
 
+function resolveFallbackLayerPerspectiveWarpToApply(
+  project: ProjectSnapshotDto_Serialize,
+  layerPerspectiveWarp: Readonly<Record<string, PerspectiveWarpConfig>>,
+  activeLayerId?: string | null,
+): PerspectiveWarpConfig[] {
+  if (activeLayerId) {
+    const target = project.layers.find((layer) => layer.id === activeLayerId);
+    if (!target?.visible) return [];
+    const warp = layerPerspectiveWarp[target.id];
+    return warp && hasActivePerspectiveWarp(warp) ? [warp] : [];
+  }
+  const active: PerspectiveWarpConfig[] = [];
+  for (const layer of project.layers) {
+    if (!layer.visible) continue;
+    const warp = layerPerspectiveWarp[layer.id];
+    if (warp && hasActivePerspectiveWarp(warp)) {
+      active.push(warp);
+    }
+  }
+  return active;
+}
+
 function resolveFallbackLayerBlendIfToApply(
   project: ProjectSnapshotDto_Serialize,
   layerBlendIf: Readonly<Record<string, BlendIfConfig>>,
@@ -1678,6 +1707,10 @@ export function renderPhotoProToCanvas(
     options.layerLiquify !== undefined
       ? (options.layerLiquify ?? {})
       : resolveProjectLiquifyMap(proState, project.id);
+  const effectiveLayerPerspectiveWarp: Readonly<Record<string, PerspectiveWarpConfig>> =
+    options.layerPerspectiveWarp !== undefined
+      ? (options.layerPerspectiveWarp ?? {})
+      : resolveProjectPerspectiveWarpMap(proState, project.id);
   const effectiveLayerBlendIf: Readonly<Record<string, BlendIfConfig>> =
     options.layerBlendIf !== undefined
       ? (options.layerBlendIf ?? {})
@@ -1847,6 +1880,14 @@ export function renderPhotoProToCanvas(
         for (const liquifyConfig of fallbackLayerLiquify) {
           applyLiquifyWarpToImageData(imageData, liquifyConfig);
         }
+        const fallbackLayerPerspectiveWarp = resolveFallbackLayerPerspectiveWarpToApply(
+          project,
+          effectiveLayerPerspectiveWarp,
+          options.activeLayerId,
+        );
+        for (const warpConfig of fallbackLayerPerspectiveWarp) {
+          applyPerspectiveWarpToImageData(imageData, warpConfig);
+        }
         const fallbackLayerGradientPattern = resolveFallbackLayerGradientPatternToApply(
           project,
           effectiveLayerGradientPattern,
@@ -1957,6 +1998,7 @@ export function renderPhotoProToCanvas(
       : (visibleLayers[visibleLayers.length - 1]?.id ?? null);
   let appliedPerLayerStylesOffscreen = false;
   let appliedPerLayerLiquifyOffscreen = false;
+  let appliedPerLayerPerspectiveWarpOffscreen = false;
   let appliedPerLayerBlendIfOffscreen = false;
   let appliedPerLayerGradientPatternOffscreen = false;
   let appliedPerLayerRetouchHealOffscreen = false;
@@ -1969,6 +2011,12 @@ export function renderPhotoProToCanvas(
     const layerHasActiveStyles = Boolean(styleConfig && hasActiveLayerStyles(styleConfig));
     const liquifyConfig = !options.bypassAdjustment ? effectiveLayerLiquify[layer.id] : undefined;
     const layerHasActiveLiquify = Boolean(liquifyConfig && hasActiveLiquify(liquifyConfig));
+    const perspectiveWarpConfig = !options.bypassAdjustment
+      ? effectiveLayerPerspectiveWarp[layer.id]
+      : undefined;
+    const layerHasActivePerspectiveWarp = Boolean(
+      perspectiveWarpConfig && hasActivePerspectiveWarp(perspectiveWarpConfig),
+    );
     const blendIfConfig = !options.bypassAdjustment ? effectiveLayerBlendIf[layer.id] : undefined;
     const layerHasActiveBlendIf = Boolean(blendIfConfig && hasActiveBlendIf(blendIfConfig));
     const gradPatConfig = !options.bypassAdjustment
@@ -2006,6 +2054,7 @@ export function renderPhotoProToCanvas(
     if (
       layerHasActiveStyles ||
       layerHasActiveLiquify ||
+      layerHasActivePerspectiveWarp ||
       layerHasMagicWand ||
       layerHasActiveBlendIf ||
       layerHasActiveGradientPattern ||
@@ -2042,6 +2091,9 @@ export function renderPhotoProToCanvas(
             if (warped !== layerImageData.data) {
               layerImageData.data.set(warped);
             }
+          }
+          if (layerHasActivePerspectiveWarp && perspectiveWarpConfig) {
+            applyPerspectiveWarpToImageData(layerImageData, perspectiveWarpConfig);
           }
           if (layerHasMagicWand && effectiveMagicWand) {
             const masked = applyRefinedMaskToRgbaBuffer(
@@ -2091,6 +2143,9 @@ export function renderPhotoProToCanvas(
           }
           if (layerHasActiveLiquify) {
             appliedPerLayerLiquifyOffscreen = true;
+          }
+          if (layerHasActivePerspectiveWarp) {
+            appliedPerLayerPerspectiveWarpOffscreen = true;
           }
           if (layerHasActiveGradientPattern) {
             appliedPerLayerGradientPatternOffscreen = true;
@@ -2184,6 +2239,16 @@ export function renderPhotoProToCanvas(
     );
     for (const liquifyConfig of fallbackLayerLiquify) {
       applyLiquifyWarpToImageData(imageData, liquifyConfig);
+    }
+  }
+  if (!options.bypassAdjustment && !appliedPerLayerPerspectiveWarpOffscreen) {
+    const fallbackLayerPerspectiveWarp = resolveFallbackLayerPerspectiveWarpToApply(
+      project,
+      effectiveLayerPerspectiveWarp,
+      options.activeLayerId,
+    );
+    for (const warpConfig of fallbackLayerPerspectiveWarp) {
+      applyPerspectiveWarpToImageData(imageData, warpConfig);
     }
   }
   if (hasMagicWand && effectiveMagicWand && !appliedMagicWandOffscreen) {
@@ -2345,6 +2410,7 @@ export function captureMagicWandPreviewSample(
     magicWand: null,
     layerStyles: null,
     layerLiquify: null,
+    layerPerspectiveWarp: null,
     layerBlendIf: null,
     layerGradientPattern: null,
     layerTextWarpTelop: null,
