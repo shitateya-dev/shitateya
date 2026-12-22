@@ -1366,6 +1366,7 @@ fn feed_layer_to_fifo(
     }
     let mut writer = BufWriter::with_capacity(out_frame_bytes.min(4 * 1024 * 1024), fifo_file);
 
+    let has_frame_effects = super::frame_renderer::has_box_frame_effects(&layer.effects);
     let mut has_video_frame = false;
     let mut last_still_tr: Option<ClipTransform> = None;
 
@@ -1431,30 +1432,44 @@ fn feed_layer_to_fifo(
                 }
             } else if let Some((ref img, opaque)) = still_img {
                 if last_still_tr.as_ref() != Some(&tr) {
-                    let mapping = SmoothZoomMapping::compute(
-                        img.width(),
-                        img.height(),
-                        canvas_w,
-                        canvas_h,
-                        layer.fit_mode,
-                        &tr,
-                    );
-                    if opaque {
-                        render_smooth_zoom_opaque_rgba_into(
-                            img.as_raw(),
-                            img.width(),
-                            &mapping,
-                            &mut scratch,
-                            &mut out_buf,
-                        );
+                    if has_frame_effects {
+                        let rendered =
+                            super::frame_renderer::render_box_framed_layer_onto_full_canvas(
+                                img,
+                                &tr,
+                                layer.fit_mode,
+                                &layer.effects,
+                                canvas_w,
+                                canvas_h,
+                                1.0,
+                            );
+                        out_buf.copy_from_slice(rendered.as_raw());
                     } else {
-                        render_smooth_zoom_rgba_into(
-                            img.as_raw(),
+                        let mapping = SmoothZoomMapping::compute(
                             img.width(),
-                            &mapping,
-                            &mut scratch,
-                            &mut out_buf,
+                            img.height(),
+                            canvas_w,
+                            canvas_h,
+                            layer.fit_mode,
+                            &tr,
                         );
+                        if opaque {
+                            render_smooth_zoom_opaque_rgba_into(
+                                img.as_raw(),
+                                img.width(),
+                                &mapping,
+                                &mut scratch,
+                                &mut out_buf,
+                            );
+                        } else {
+                            render_smooth_zoom_rgba_into(
+                                img.as_raw(),
+                                img.width(),
+                                &mapping,
+                                &mut scratch,
+                                &mut out_buf,
+                            );
+                        }
                     }
                     last_still_tr = Some(tr);
                 }
@@ -1482,21 +1497,37 @@ fn feed_layer_to_fifo(
                         ));
                     }
                 }
-                let mapping = SmoothZoomMapping::compute(
-                    src_w,
-                    src_h,
-                    canvas_w,
-                    canvas_h,
-                    layer.fit_mode,
-                    &tr,
-                );
-                render_smooth_zoom_opaque_rgba_into(
-                    raw_buf,
-                    src_w,
-                    &mapping,
-                    &mut scratch,
-                    &mut out_buf,
-                );
+                if has_frame_effects {
+                    if let Some(frame_img) = RgbaImage::from_raw(src_w, src_h, raw_buf.clone()) {
+                        let rendered =
+                            super::frame_renderer::render_box_framed_layer_onto_full_canvas(
+                                &frame_img,
+                                &tr,
+                                layer.fit_mode,
+                                &layer.effects,
+                                canvas_w,
+                                canvas_h,
+                                1.0,
+                            );
+                        out_buf.copy_from_slice(rendered.as_raw());
+                    }
+                } else {
+                    let mapping = SmoothZoomMapping::compute(
+                        src_w,
+                        src_h,
+                        canvas_w,
+                        canvas_h,
+                        layer.fit_mode,
+                        &tr,
+                    );
+                    render_smooth_zoom_opaque_rgba_into(
+                        raw_buf,
+                        src_w,
+                        &mapping,
+                        &mut scratch,
+                        &mut out_buf,
+                    );
+                }
             }
 
             if let Err(err) = writer.write_all(&out_buf) {

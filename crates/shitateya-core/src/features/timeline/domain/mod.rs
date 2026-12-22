@@ -1072,6 +1072,10 @@ pub struct TimelineSequence {
     pub clip_audio_dsp: BTreeMap<String, ClipAudioDspSpec>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub clip_model3d: BTreeMap<String, Model3dClipSpec>,
+    /// Declarative scene overlay specifications attached to generated overlay clips
+    /// (stored as JSON values to keep `timeline::domain` decoupled from `presets::domain`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub clip_scene_overlays: BTreeMap<String, Vec<serde_json::Value>>,
     pub revision: u32,
 }
 
@@ -1101,6 +1105,7 @@ impl TimelineSequence {
             clip_blend_modes: BTreeMap::new(),
             clip_audio_dsp: BTreeMap::new(),
             clip_model3d: BTreeMap::new(),
+            clip_scene_overlays: BTreeMap::new(),
             revision: 1,
         }
     }
@@ -1558,6 +1563,22 @@ impl TimelineSequence {
 
     pub fn clip_model3d(&self, clip_id: &str) -> Option<&Model3dClipSpec> {
         self.clip_model3d.get(clip_id)
+    }
+
+    pub fn clip_scene_overlays(&self, clip_id: &str) -> Option<&[serde_json::Value]> {
+        self.clip_scene_overlays.get(clip_id).map(Vec::as_slice)
+    }
+
+    pub fn set_clip_scene_overlays(
+        &mut self,
+        clip_id: impl Into<String>,
+        overlays: Vec<serde_json::Value>,
+    ) {
+        if overlays.is_empty() {
+            self.clip_scene_overlays.remove(&clip_id.into());
+        } else {
+            self.clip_scene_overlays.insert(clip_id.into(), overlays);
+        }
     }
 
     pub fn add_model3d_clip(
@@ -2190,6 +2211,10 @@ impl TimelineSequence {
             self.clip_model3d
                 .insert(candidate_right_id.clone(), right_m);
         }
+        if let Some(overlays) = self.clip_scene_overlays.get(clip_id).cloned() {
+            self.clip_scene_overlays
+                .insert(candidate_right_id.clone(), overlays);
+        }
         Ok(candidate_right_id)
     }
 
@@ -2212,6 +2237,7 @@ impl TimelineSequence {
         self.clip_blend_modes.remove(clip_id);
         self.clip_audio_dsp.remove(clip_id);
         self.clip_model3d.remove(clip_id);
+        self.clip_scene_overlays.remove(clip_id);
         Ok(())
     }
 
