@@ -26,7 +26,20 @@ import {
 import { type ParsedLut, resolveActiveLut } from "../color/lutCubeEngine";
 import type { ScopeColorGradeParams } from "../scopes/scopeMath";
 import { type VideoScopeMode, VideoScopesPanel } from "../scopes/VideoScopesPanel";
+import { ColorCurvesPanel } from "./ColorCurvesPanel";
 import { ColorNodeGraphPanel, type ColorNodeLiveStatus } from "./ColorNodeGraphPanel";
+import {
+  type ColorCurveKind,
+  type ColorCurvesPresetId,
+  type ColorCurvesSpec,
+  getColorCurvesSummaryBadge,
+  hasActiveColorCurvesEffect,
+} from "./colorCurvesEngine";
+import {
+  colorCurvesActions,
+  resolveClipColorCurves,
+  useColorCurvesStore,
+} from "./colorCurvesStore";
 import {
   type ColorNodeTemplateId,
   type ColorNodeTopology,
@@ -125,6 +138,7 @@ export interface ColorWheelsPanelProps {
   initialHslQualifierOpen?: boolean;
   initialNodeGraphOpen?: boolean;
   initialFilmLookOpen?: boolean;
+  initialColorCurvesOpen?: boolean;
   clipLutGrading?: LutGradingState;
   customLuts?: readonly ParsedLut[];
   clipColorMatch?: ColorMatchWipeState;
@@ -401,6 +415,7 @@ export function ColorWheelsPanel({
   initialHslQualifierOpen,
   initialNodeGraphOpen,
   initialFilmLookOpen,
+  initialColorCurvesOpen,
   clipLutGrading: controlledClipLutGrading,
   customLuts: controlledCustomLuts,
   clipColorMatch: controlledClipColorMatch,
@@ -424,6 +439,7 @@ export function ColorWheelsPanel({
   const [hslQualifierOpen, setHslQualifierOpen] = useState(initialHslQualifierOpen ?? false);
   const [nodeGraphOpen, setNodeGraphOpen] = useState(initialNodeGraphOpen ?? false);
   const [filmLookOpen, setFilmLookOpen] = useState(initialFilmLookOpen ?? false);
+  const [colorCurvesOpen, setColorCurvesOpen] = useState(initialColorCurvesOpen ?? false);
   const [powerGradesFeedback, setPowerGradesFeedback] = useState<string | null>(null);
   const [powerGradesImportError, setPowerGradesImportError] = useState<string | null>(null);
   const clipLutStore = useClipLutStore();
@@ -432,6 +448,7 @@ export function ColorWheelsPanel({
   const proEditsState = useProEditsState();
   const colorNodeGraphStore = useColorNodeGraphStore();
   const filmLookStore = useFilmLookStore();
+  const colorCurvesStore = useColorCurvesStore();
   const projectScopeId = studio.project?.id ?? "default";
   const pasteMaskHasAny = hasAnyGradePasteMaskSelected(powerGradesStore.pasteMask);
   const pasteMaskSummary = formatUnifiedMaskSummary(powerGradesStore.pasteMask);
@@ -525,6 +542,16 @@ export function ColorWheelsPanel({
   const clipFilmLookModified = Boolean(selectedClip && !isFilmLookDefault(activeClipFilmLook));
   const clipFilmLookBadgeLabel = clipFilmLookActive
     ? getFilmLookSummaryBadge(activeClipFilmLook)
+    : null;
+  const activeClipColorCurves: ColorCurvesSpec = useMemo(
+    () => resolveClipColorCurves(colorCurvesStore, projectScopeId, selectedClip?.id),
+    [colorCurvesStore, projectScopeId, selectedClip?.id],
+  );
+  const clipColorCurvesActive = Boolean(
+    selectedClip && hasActiveColorCurvesEffect(activeClipColorCurves),
+  );
+  const clipColorCurvesBadgeLabel = clipColorCurvesActive
+    ? getColorCurvesSummaryBadge(activeClipColorCurves)
     : null;
   const scopeTargetLabel = selectedClip
     ? selectedClip.name.length > 20
@@ -705,6 +732,42 @@ export function ColorWheelsPanel({
   const handleResetFilmLook = () => {
     if (!selectedClip) return;
     filmLookActions.resetClipFilmLook(projectScopeId, selectedClip.id);
+  };
+
+  const handleColorCurvesChange = (nextSpec: ColorCurvesSpec) => {
+    if (!selectedClip) return;
+    colorCurvesActions.setClipColorCurves(projectScopeId, selectedClip.id, nextSpec);
+    if (nextSpec.enabled && activeClipNodeSummary.hslBypassed) {
+      colorNodeGraphActions.setNodeBypassByKind(
+        projectScopeId,
+        selectedClip.id,
+        "hsl_qualifier",
+        false,
+      );
+    }
+  };
+
+  const handleApplyColorCurvesPreset = (presetId: ColorCurvesPresetId) => {
+    if (!selectedClip) return;
+    colorCurvesActions.applyPreset(projectScopeId, selectedClip.id, presetId);
+    if (activeClipNodeSummary.hslBypassed) {
+      colorNodeGraphActions.setNodeBypassByKind(
+        projectScopeId,
+        selectedClip.id,
+        "hsl_qualifier",
+        false,
+      );
+    }
+  };
+
+  const handleResetColorCurveKind = (kind: ColorCurveKind) => {
+    if (!selectedClip) return;
+    colorCurvesActions.resetCurve(projectScopeId, selectedClip.id, kind);
+  };
+
+  const handleResetAllColorCurves = () => {
+    if (!selectedClip) return;
+    colorCurvesActions.resetClipColorCurves(projectScopeId, selectedClip.id);
   };
 
   const handleSelectColorNode = (nodeId: string) => {
@@ -1501,6 +1564,62 @@ export function ColorWheelsPanel({
             onChange={handleFilmLookChange}
             onApplyPreset={handleApplyFilmLookPreset}
             onReset={handleResetFilmLook}
+          />
+        </div>
+      </details>
+
+      {/* Collapsible Per-Clip Selective Color Curves Studio (Default-Collapsed <details> Accordion) */}
+      <details
+        data-testid="timeline-color-curves-section"
+        open={colorCurvesOpen}
+        onToggle={(e) => setColorCurvesOpen(e.currentTarget.open)}
+        className="overflow-hidden rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/50"
+      >
+        <summary
+          data-testid="timeline-color-curves-summary"
+          className="flex h-[28px] cursor-pointer list-none items-center justify-between gap-1 bg-[var(--bg-surface)] px-2 select-none [&::-webkit-details-marker]:hidden"
+        >
+          <span className="flex min-w-0 items-center gap-1 text-[10px] font-semibold tracking-[0.03em] text-[var(--text-secondary)] hover:text-[var(--text-primary)]">
+            {colorCurvesOpen ? (
+              <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+            ) : (
+              <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+            )}
+            <span className="whitespace-nowrap">色相・彩度・輝度カーブ</span>
+            {clipColorCurvesBadgeLabel && (
+              <span
+                data-testid="timeline-color-curves-badge"
+                className="shrink-0 whitespace-nowrap rounded-[2px] bg-[var(--bg-panel)] px-1 text-[9px] text-[var(--text-muted)]"
+              >
+                {clipColorCurvesBadgeLabel}
+              </span>
+            )}
+            {clipColorCurvesActive && (
+              <span
+                aria-hidden="true"
+                data-testid="timeline-color-curves-active-dot"
+                className="ml-0.5 inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent-focus)]"
+              />
+            )}
+          </span>
+          <span className="shrink-0 whitespace-nowrap text-[9px] text-[var(--text-muted)]">
+            {clipColorCurvesActive
+              ? activeClipNodeSummary.hslBypassed
+                ? "バイパス"
+                : "有効"
+              : "無効"}
+          </span>
+        </summary>
+
+        <div className="border-t border-[var(--border-subtle)] p-1.5">
+          <ColorCurvesPanel
+            spec={activeClipColorCurves}
+            disabled={!selectedClip}
+            nodeBypassed={activeClipNodeSummary.hslBypassed}
+            onChange={handleColorCurvesChange}
+            onApplyPreset={handleApplyColorCurvesPreset}
+            onResetCurve={handleResetColorCurveKind}
+            onResetAll={handleResetAllColorCurves}
           />
         </div>
       </details>

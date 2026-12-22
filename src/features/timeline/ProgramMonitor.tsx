@@ -36,6 +36,12 @@ import { resolveClipActiveLut, useClipLutStore } from "../color/clipLutStore";
 import { applyLutToRgbaBuffer, type ParsedLut } from "../color/lutCubeEngine";
 import { recoveryStoreActions } from "../recovery/recoveryStore";
 import {
+  applyColorCurvesToImageData,
+  type ColorCurvesSpec,
+  hasActiveColorCurvesEffect,
+} from "./colorCurvesEngine";
+import { resolveActiveColorCurvesForFrame, useColorCurvesStore } from "./colorCurvesStore";
+import {
   evaluateEffectiveGradeWithNodeGraph,
   summarizeColorNodePipeline,
 } from "./colorNodeGraphEngine";
@@ -600,6 +606,25 @@ export function applyClipLutPostProcessToCanvas(
   }
 }
 
+export function applyColorCurvesPostProcessToCanvas(
+  canvas: HTMLCanvasElement,
+  spec: ColorCurvesSpec | null | undefined,
+): boolean {
+  if (!hasActiveColorCurvesEffect(spec) || canvas.width <= 0 || canvas.height <= 0) {
+    return false;
+  }
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  if (!ctx) return false;
+  try {
+    const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    applyColorCurvesToImageData(imgData, spec);
+    ctx.putImageData(imgData, 0, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function applyFilmLookPostProcessToCanvas(
   canvas: HTMLCanvasElement,
   spec: FilmLookSpec | null | undefined,
@@ -672,6 +697,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
   const colorNodeGraphState = useColorNodeGraphStore();
   const clipLutState = useClipLutStore();
   const filmLookState = useFilmLookStore();
+  const colorCurvesState = useColorCurvesStore();
   const karaokeSnapshot = useKaraokeSubtitleStore();
   const project = studio.project;
   const timeline = studio.timeline;
@@ -1281,9 +1307,26 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
     studio.selectedClipId,
   ]);
 
+  const activeColorCurves = useMemo(() => {
+    if (activeColorNodeSummary.hslBypassed) return null;
+    return resolveActiveColorCurvesForFrame(
+      colorCurvesState,
+      project?.id,
+      activeVideoClips,
+      studio.selectedClipId,
+    );
+  }, [
+    activeColorNodeSummary.hslBypassed,
+    activeVideoClips,
+    colorCurvesState,
+    project?.id,
+    studio.selectedClipId,
+  ]);
+
   const hasActiveSecondaryGradePostProcess = Boolean(
     activePowerWindow?.enabled ||
       activeHslQualifier?.enabled ||
+      hasActiveColorCurvesEffect(activeColorCurves) ||
       activeClipLut ||
       hasActiveFilmLookEffect(activeFilmLook),
   );
@@ -1758,6 +1801,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
       );
       applyPowerWindowPostProcessToCanvas(canvas, activePowerWindow);
       applyHslQualifierPostProcessToCanvas(canvas, activeHslQualifier);
+      applyColorCurvesPostProcessToCanvas(canvas, activeColorCurves);
       applyClipLutPostProcessToCanvas(canvas, activeClipLut);
       applyFilmLookPostProcessToCanvas(canvas, activeFilmLook, filmLookFrameSeed);
       return;
@@ -1832,10 +1876,12 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
     applyColorGradePostProcessToCanvas(canvas, activeEffectiveColorGrade);
     applyPowerWindowPostProcessToCanvas(canvas, activePowerWindow);
     applyHslQualifierPostProcessToCanvas(canvas, activeHslQualifier);
+    applyColorCurvesPostProcessToCanvas(canvas, activeColorCurves);
     applyClipLutPostProcessToCanvas(canvas, activeClipLut);
     applyFilmLookPostProcessToCanvas(canvas, activeFilmLook, filmLookFrameSeed);
   }, [
     activeClipLut,
+    activeColorCurves,
     activeEffectiveColorGrade,
     activeFilmLook,
     activeHslQualifier,
@@ -1892,10 +1938,12 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
     ctx.drawImage(img, (renderW - dw) / 2, (renderH - dh) / 2, dw, dh);
     applyPowerWindowPostProcessToCanvas(overlayCanvas, activePowerWindow);
     applyHslQualifierPostProcessToCanvas(overlayCanvas, activeHslQualifier);
+    applyColorCurvesPostProcessToCanvas(overlayCanvas, activeColorCurves);
     applyClipLutPostProcessToCanvas(overlayCanvas, activeClipLut);
     applyFilmLookPostProcessToCanvas(overlayCanvas, activeFilmLook, filmLookFrameSeed);
   }, [
     activeClipLut,
+    activeColorCurves,
     activeFilmLook,
     activeHslQualifier,
     activePowerWindow,
@@ -2006,6 +2054,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
           activePowerWindow?.enabled && activePowerWindow.showMaskOverlay ? "true" : "false"
         }
         data-hsl-qualifier-active={activeHslQualifier?.enabled ? "true" : "false"}
+        data-color-curves-active={hasActiveColorCurvesEffect(activeColorCurves) ? "true" : "false"}
         data-hsl-qualifier-matte-overlay={
           activeHslQualifier?.enabled && activeHslQualifier.showMatteOverlay ? "true" : "false"
         }
