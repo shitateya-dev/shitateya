@@ -104,6 +104,12 @@ export const commands = {
 	inspectScene3dMeshFile: (input: InspectScene3DMeshFileInput, options?: InvokeOptions) => __TAURI_INVOKE<Scene3DMeshInfoDto_Serialize>("inspect_scene3d_mesh_file", { input }, options),
 	renderScene3dFramePng: (input: RenderScene3DFramePngInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<RenderScene3DFramePngResultDto>("render_scene3d_frame_png", { input }, options),
 	exportScene3dAnimationVideo: (input: ExportScene3DAnimationVideoInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ExportScene3DAnimationVideoResultDto>("export_scene3d_animation_video", { input }, options),
+	listAssetLibraryEntries: (query: AssetLibraryQueryDto_Deserialize | null, options?: InvokeOptions) => __TAURI_INVOKE<AssetLibraryEntryDto_Serialize[]>("list_asset_library_entries", { query }, options),
+	getAssetLibraryEntry: (entryId: string, options?: InvokeOptions) => __TAURI_INVOKE<AssetLibraryEntryDto_Serialize>("get_asset_library_entry", { entryId }, options),
+	saveAssetToLibrary: (request: SaveAssetToLibraryRequestDto_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<AssetLibraryEntryDto_Serialize>("save_asset_to_library", { request }, options),
+	updateAssetLibraryEntry: (request: UpdateAssetLibraryEntryRequestDto_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<AssetLibraryEntryDto_Serialize>("update_asset_library_entry", { request }, options),
+	deleteAssetLibraryEntry: (entryId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_asset_library_entry", { entryId }, options),
+	importLibraryAssetToProject: (projectId: string, entryId: string, options?: InvokeOptions) => __TAURI_INVOKE<ImportLibraryAssetResultDto_Serialize>("import_library_asset_to_project", { projectId, entryId }, options),
 };
 
 /* Types */
@@ -372,6 +378,93 @@ export type ApplyCropInput_Deserialize = {
 export type ApplyCropInput_Serialize = {
 	projectId: string,
 	crop: CropRectDto | null,
+};
+
+export type AssetCreationRecipeDto = AssetCreationRecipeDto_Serialize | AssetCreationRecipeDto_Deserialize;
+
+export type AssetCreationRecipeDto_Deserialize = {
+	language?: string | null,
+	script?: string | null,
+	prompt?: string | null,
+	qualityNotes: string,
+	styleSummary: string,
+	tags: string[],
+	rating: number,
+};
+
+export type AssetCreationRecipeDto_Serialize = {
+	language?: string,
+	script?: string,
+	prompt?: string,
+	qualityNotes: string,
+	styleSummary: string,
+	tags: string[],
+	rating: number,
+};
+
+export type AssetGeometrySpecsDto = {
+	format: string,
+	vertexCount: number,
+	triangleCount: number,
+	materialCount: number,
+	boundsSize: [(number | null), (number | null), (number | null)],
+	hasTextures: boolean,
+};
+
+export type AssetLibraryEntryDto = AssetLibraryEntryDto_Serialize | AssetLibraryEntryDto_Deserialize;
+
+export type AssetLibraryEntryDto_Deserialize = {
+	id: string,
+	title: string,
+	kind: AssetLibraryKindDto,
+	originalFilename: string,
+	storedRelPath: string,
+	companionRelPaths: string[],
+	thumbnailRelPath?: string | null,
+	thumbnailUri?: string | null,
+	fileSizeBytes: number | null,
+	geometry?: AssetGeometrySpecsDto | null,
+	recipe: AssetCreationRecipeDto_Deserialize,
+	createdAtIso: string,
+	updatedAtIso: string,
+	usedInProjects: string[],
+};
+
+export type AssetLibraryEntryDto_Serialize = {
+	id: string,
+	title: string,
+	kind: AssetLibraryKindDto,
+	originalFilename: string,
+	storedRelPath: string,
+	companionRelPaths: string[],
+	thumbnailRelPath: string | null,
+	thumbnailUri: string | null,
+	fileSizeBytes: number | null,
+	geometry: AssetGeometrySpecsDto | null,
+	recipe: AssetCreationRecipeDto_Serialize,
+	createdAtIso: string,
+	updatedAtIso: string,
+	usedInProjects: string[],
+};
+
+export type AssetLibraryKindDto = "model3d" | "image" | "video" | "audio";
+
+export type AssetLibraryQueryDto = AssetLibraryQueryDto_Serialize | AssetLibraryQueryDto_Deserialize;
+
+export type AssetLibraryQueryDto_Deserialize = {
+	text?: string | null,
+	kind?: AssetLibraryKindDto | null,
+	tags?: string[] | null,
+	minRating?: number | null,
+	limit?: number | null,
+};
+
+export type AssetLibraryQueryDto_Serialize = {
+	text?: string,
+	kind?: AssetLibraryKindDto,
+	tags?: string[],
+	minRating?: number,
+	limit?: number,
 };
 
 export type AudioCompressorSpecDto = {
@@ -1100,6 +1193,22 @@ export type HslBandAdjustmentDto = {
 
 export type ImageExportFormatDto = "png" | "jpeg" | "webp";
 
+export type ImportLibraryAssetResultDto = ImportLibraryAssetResultDto_Serialize | ImportLibraryAssetResultDto_Deserialize;
+
+export type ImportLibraryAssetResultDto_Deserialize = {
+	entry: AssetLibraryEntryDto_Deserialize,
+	importedPath: string,
+	mediaAssetId: string,
+	snapshot: ProjectSnapshotDto_Deserialize,
+};
+
+export type ImportLibraryAssetResultDto_Serialize = {
+	entry: AssetLibraryEntryDto_Serialize,
+	importedPath: string,
+	mediaAssetId: string,
+	snapshot: ProjectSnapshotDto_Serialize,
+};
+
 export type ImportPresetJsonInput = ImportPresetJsonInput_Serialize | ImportPresetJsonInput_Deserialize;
 
 export type ImportPresetJsonInput_Deserialize = {
@@ -1725,6 +1834,36 @@ export type SampledPixelDto = {
 	hex: string,
 };
 
+export type SaveAssetToLibraryRequestDto = SaveAssetToLibraryRequestDto_Serialize | SaveAssetToLibraryRequestDto_Deserialize;
+
+export type SaveAssetToLibraryRequestDto_Deserialize = {
+	sourcePath: string,
+	title: string,
+	kind?: AssetLibraryKindDto | null,
+	language?: string | null,
+	script?: string | null,
+	prompt?: string | null,
+	qualityNotes?: string | null,
+	styleSummary?: string | null,
+	tags?: string[] | null,
+	rating?: number | null,
+	sourceProject?: string | null,
+};
+
+export type SaveAssetToLibraryRequestDto_Serialize = {
+	sourcePath: string,
+	title: string,
+	kind?: AssetLibraryKindDto,
+	language?: string,
+	script?: string,
+	prompt?: string,
+	qualityNotes?: string,
+	styleSummary?: string,
+	tags?: string[],
+	rating?: number,
+	sourceProject?: string,
+};
+
 export type SaveCustomMacroInput = SaveCustomMacroInput_Serialize | SaveCustomMacroInput_Deserialize;
 
 export type SaveCustomMacroInput_Deserialize = {
@@ -2294,6 +2433,32 @@ export type TunePresetInput_Deserialize = {
 export type TunePresetInput_Serialize = {
 	basePresetId: string,
 	overrides: PresetTuningOverridesDto_Serialize,
+};
+
+export type UpdateAssetLibraryEntryRequestDto = UpdateAssetLibraryEntryRequestDto_Serialize | UpdateAssetLibraryEntryRequestDto_Deserialize;
+
+export type UpdateAssetLibraryEntryRequestDto_Deserialize = {
+	entryId: string,
+	title?: string | null,
+	language?: string | null,
+	script?: string | null,
+	prompt?: string | null,
+	qualityNotes?: string | null,
+	styleSummary?: string | null,
+	tags?: string[] | null,
+	rating?: number | null,
+};
+
+export type UpdateAssetLibraryEntryRequestDto_Serialize = {
+	entryId: string,
+	title?: string,
+	language?: string,
+	script?: string,
+	prompt?: string,
+	qualityNotes?: string,
+	styleSummary?: string,
+	tags?: string[],
+	rating?: number,
 };
 
 export type UpdateClipAdjustmentInput = {

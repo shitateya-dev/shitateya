@@ -8,6 +8,7 @@
 mod args;
 mod audio;
 mod cli;
+mod library;
 mod photo;
 mod presets;
 mod project;
@@ -338,6 +339,9 @@ impl McpToolExecutorPort for ShitateyaMcpExecutor<'_> {
         if let Some(result) = presets::try_execute_stateless(self, tool_name, args) {
             return result;
         }
+        if let Some(result) = library::try_execute_stateless(self, tool_name, args) {
+            return result;
+        }
 
         let project_path = args::required_str(args, "project_path")?;
 
@@ -360,6 +364,9 @@ impl McpToolExecutorPort for ShitateyaMcpExecutor<'_> {
             return result;
         }
         if let Some(result) = scene3d::try_execute(self, tool_name, project_path, args) {
+            return result;
+        }
+        if let Some(result) = library::try_execute(self, tool_name, project_path, args) {
             return result;
         }
 
