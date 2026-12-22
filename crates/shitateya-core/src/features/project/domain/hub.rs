@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use super::production::{ProjectProductionContext, SeriesRecord};
 use super::{normalize_project_save_path, ProjectError, PROJECT_FILE_EXTENSION};
 
 pub const PROJECT_HUB_CONFIG_VERSION: u32 = 1;
@@ -91,6 +92,10 @@ pub struct ProjectHubConfig {
     pub recent_projects: Vec<RecentProjectEntry>,
     #[serde(default)]
     pub dialog_dirs: DialogDirs,
+    #[serde(default)]
+    pub series: Vec<SeriesRecord>,
+    #[serde(default)]
+    pub next_production_uid_seq: u64,
 }
 
 fn default_hub_config_version() -> u32 {
@@ -105,6 +110,8 @@ impl Default for ProjectHubConfig {
             registered_folders: Vec::new(),
             recent_projects: Vec::new(),
             dialog_dirs: DialogDirs::default(),
+            series: Vec::new(),
+            next_production_uid_seq: 0,
         }
     }
 }
@@ -139,6 +146,8 @@ pub struct DiscoveredProjectFile {
     pub is_recent: bool,
     pub is_last_opened: bool,
     pub last_opened_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub production_context: Option<ProjectProductionContext>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -150,6 +159,8 @@ pub struct ProjectHubSnapshot {
     pub last_opened_project_path: Option<String>,
     pub dialog_dirs: DialogDirs,
     pub projects: Vec<DiscoveredProjectFile>,
+    #[serde(default)]
+    pub series: Vec<SeriesRecord>,
 }
 
 /// Sanitizes an arbitrary project title into a safe, human-readable filename stem

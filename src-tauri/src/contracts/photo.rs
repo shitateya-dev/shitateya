@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
+use super::project_hub::ProjectProductionContextDto;
 use super::timeline::TimelineSnapshotDto;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -423,6 +424,9 @@ pub struct ProjectSnapshotDto {
     pub can_undo: bool,
     pub can_redo: bool,
     pub preview_uri: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub production_context: Option<ProjectProductionContextDto>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]

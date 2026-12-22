@@ -1388,5 +1388,8 @@ pub fn to_project_snapshot_dto(snapshot: ProjectSnapshot) -> ProjectSnapshotDto 
         can_undo: snapshot.can_undo,
         can_redo: snapshot.can_redo,
         preview_uri,
+        production_context: doc
+            .production_context
+            .map(crate::commands::project_hub::to_production_context_dto),
     }
 }

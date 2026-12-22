@@ -55,9 +55,11 @@ use crate::commands::presets::{
     save_custom_macro, search_presets, tune_preset,
 };
 use crate::commands::project_hub::{
-    add_registered_project_folder, get_dialog_dir, get_project_hub, record_recent_project,
-    remove_registered_project_folder, resolve_new_project_save_path, set_default_projects_dir,
-    set_dialog_dir,
+    add_registered_project_folder, add_series_episode, assign_project_file_production,
+    assign_project_production, create_project_series, get_dialog_dir, get_project_hub,
+    record_recent_project, remove_registered_project_folder, rename_project_series,
+    rename_series_episode, reorder_series_episodes, resolve_new_project_save_path,
+    set_default_projects_dir, set_dialog_dir,
 };
 use crate::commands::scene3d::{
     export_scene3d_animation_video, inspect_scene3d_mesh_file, render_scene3d_frame_png,
@@ -420,6 +422,13 @@ pub fn build_specta_builder() -> Builder<tauri::Wry> {
             get_dialog_dir,
             set_dialog_dir,
             resolve_new_project_save_path,
+            create_project_series,
+            rename_project_series,
+            add_series_episode,
+            rename_series_episode,
+            reorder_series_episodes,
+            assign_project_production,
+            assign_project_file_production,
             set_workspace,
             update_project_settings,
             add_media_assets,
