@@ -8,6 +8,29 @@ import type { StudioStateController, StudioWorkspaceMode } from "./useStudioStat
 
 const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
 
+const activeModalEscapeHandlers: Array<() => void> = [];
+
+export function registerModalEscapeHandler(onEscape: () => void): () => void {
+  activeModalEscapeHandlers.push(onEscape);
+  return () => {
+    const idx = activeModalEscapeHandlers.lastIndexOf(onEscape);
+    if (idx >= 0) {
+      activeModalEscapeHandlers.splice(idx, 1);
+    }
+  };
+}
+
+export function hasActiveModalEscapeHandler(): boolean {
+  return activeModalEscapeHandlers.length > 0;
+}
+
+export function invokeTopModalEscapeHandler(): boolean {
+  const top = activeModalEscapeHandlers[activeModalEscapeHandlers.length - 1];
+  if (!top) return false;
+  top();
+  return true;
+}
+
 export interface ShortcutKeyboardEventLike {
   key: string;
   code: string;
@@ -49,7 +72,8 @@ export function isStudioBlockingModalOpen(
     recovery.pendingGuard ||
       recovery.shortcutsModalOpen ||
       studio.exportModalOpen ||
-      options?.modalOpen,
+      options?.modalOpen ||
+      hasActiveModalEscapeHandler(),
   );
 }
 
@@ -91,6 +115,11 @@ export function handleStudioPriorityShortcutKeyDown(
       event.preventDefault();
       event.stopImmediatePropagation?.();
       recoveryStoreActions.setShortcutsModalOpen(false);
+      return true;
+    }
+    if (invokeTopModalEscapeHandler()) {
+      event.preventDefault();
+      event.stopImmediatePropagation?.();
       return true;
     }
     if (options?.modalOpen && options.onCloseModal?.()) {

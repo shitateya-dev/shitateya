@@ -597,6 +597,30 @@ pub struct ProImageExportResult {
     pub histogram: RgbHistogram,
 }
 
+fn default_render_env_intensity() -> f64 {
+    0.85
+}
+
+fn default_render_ground_shadow_opacity() -> f64 {
+    0.52
+}
+
+fn default_render_ground_shadow_softness() -> f64 {
+    0.45
+}
+
+/// Studio HDRI environment preset identifier for Photo 3D layer rendering.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Model3dRenderEnvPreset {
+    #[default]
+    None,
+    StudioSoftbox,
+    WarmSunset,
+    CyberNeon,
+    NaturalDaylight,
+}
+
 /// Non-destructive 3D model placement, camera, lighting, and material settings
 /// rendered directly into a transparent RGBA8 layer buffer during Photo compositing.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -616,6 +640,18 @@ pub struct Model3dLayerRenderSpec {
     pub metallic: f64,
     pub roughness: f64,
     pub supersample: u8,
+    #[serde(default)]
+    pub environment_preset: Model3dRenderEnvPreset,
+    #[serde(default = "default_render_env_intensity")]
+    pub environment_intensity: f64,
+    #[serde(default)]
+    pub rim_light_intensity: f64,
+    #[serde(default)]
+    pub ground_shadow_enabled: bool,
+    #[serde(default = "default_render_ground_shadow_opacity")]
+    pub ground_shadow_opacity: f64,
+    #[serde(default = "default_render_ground_shadow_softness")]
+    pub ground_shadow_softness: f64,
 }
 
 impl Default for Model3dLayerRenderSpec {
@@ -636,6 +672,12 @@ impl Default for Model3dLayerRenderSpec {
             metallic: 0.25,
             roughness: 0.35,
             supersample: 1,
+            environment_preset: Model3dRenderEnvPreset::None,
+            environment_intensity: default_render_env_intensity(),
+            rim_light_intensity: 0.0,
+            ground_shadow_enabled: false,
+            ground_shadow_opacity: default_render_ground_shadow_opacity(),
+            ground_shadow_softness: default_render_ground_shadow_softness(),
         }
     }
 }

@@ -1,7 +1,9 @@
-import { createElement } from "react";
+import { act, createElement, useState } from "react";
+import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createBrowserStudioClient } from "../app/studioClient";
+import { useStudioShortcuts } from "../app/useStudioShortcuts";
 import type { StudioStateController } from "../app/useStudioState";
 import { PHOTO_INSPECTOR_CATEGORIES, PhotoInspector } from "../features/inspector/PhotoInspector";
 import { SnsBatchExportModal } from "../features/photo/SnsBatchExportModal";
@@ -198,6 +200,48 @@ function createMinimalStudioController(
     deleteSubtitleCue: async () => {},
     exportTimelineVideo: async () => null,
   } as unknown as StudioStateController;
+}
+
+function NestedExportEscHarness({
+  project,
+  onExportOpenChange,
+}: {
+  project: ProjectSnapshotDto_Serialize;
+  onExportOpenChange: (next: boolean) => void;
+}) {
+  const [exportModalOpen, setExportModalOpenState] = useState(true);
+  const studio: StudioStateController = {
+    ...createMinimalStudioController(project),
+    exportModalOpen,
+    setExportModalOpen: (next: boolean) => {
+      onExportOpenChange(next);
+      setExportModalOpenState(next);
+    },
+  };
+  // Mount global shortcut capture listener FIRST, matching <App> mount order
+  useStudioShortcuts(studio, { activeStudioMode: "photo" });
+  return createElement(ExportModal, { studio, initialTarget: "photo" });
+}
+
+function DirectSnsHarness({
+  project,
+  setExportModalOpen,
+}: {
+  project: ProjectSnapshotDto_Serialize;
+  setExportModalOpen: (next: boolean) => void;
+}) {
+  const [open, setOpen] = useState(true);
+  const studio: StudioStateController = {
+    ...createMinimalStudioController(project),
+    exportModalOpen: false,
+    setExportModalOpen,
+  };
+  useStudioShortcuts(studio, { activeStudioMode: "photo" });
+  return createElement(SnsBatchExportModal, {
+    open,
+    studio,
+    onClose: () => setOpen(false),
+  });
 }
 
 describe("Issue #440: Photo Multi-Size SNS Variant Preview & One-Click Batch Export Studio", () => {
@@ -513,5 +557,462 @@ describe("Issue #440: Photo Multi-Size SNS Variant Preview & One-Click Batch Exp
     }
     // Ensure <select> elements inherit theme.css high-contrast token border without overriding dark/light bg/text
     expect(modalHtml).toContain("border-[var(--select-border)]");
+  });
+
+  it("Issue #454: closes only nested SnsBatchExportModal on 1st Esc (keeping ExportModal open), then closes ExportModal on 2nd Esc, and closes direct modal on 1st Esc", async () => {
+    // Lightweight DOM + Window capture/bubble event harness that faithfully enforces
+    // DOM Level 3 registration-order dispatch and stopImmediatePropagation / preventDefault.
+    class TestNode {
+      nodeType: number;
+      nodeName: string;
+      parentNode: TestNode | null = null;
+      childNodes: TestNode[] = [];
+      ownerDocument: TestDocument | null;
+      protected _text = "";
+      private listeners = new Map<string, Set<(ev: unknown) => void>>();
+
+      constructor(nodeType: number, nodeName: string, ownerDocument: TestDocument | null) {
+        this.nodeType = nodeType;
+        this.nodeName = nodeName;
+        this.ownerDocument = ownerDocument;
+      }
+
+      get textContent(): string {
+        return this._text;
+      }
+      set textContent(val: string) {
+        this._text = val;
+      }
+      get firstChild(): TestNode | null {
+        return this.childNodes[0] ?? null;
+      }
+      get lastChild(): TestNode | null {
+        return this.childNodes[this.childNodes.length - 1] ?? null;
+      }
+      get nextSibling(): TestNode | null {
+        if (!this.parentNode) return null;
+        const idx = this.parentNode.childNodes.indexOf(this);
+        return idx >= 0 ? (this.parentNode.childNodes[idx + 1] ?? null) : null;
+      }
+      get previousSibling(): TestNode | null {
+        if (!this.parentNode) return null;
+        const idx = this.parentNode.childNodes.indexOf(this);
+        return idx > 0 ? (this.parentNode.childNodes[idx - 1] ?? null) : null;
+      }
+      appendChild<T extends TestNode>(child: T): T {
+        if (child.parentNode) child.parentNode.removeChild(child);
+        child.parentNode = this;
+        this.childNodes.push(child);
+        return child;
+      }
+      insertBefore<T extends TestNode>(child: T, ref: TestNode | null): T {
+        if (!ref) return this.appendChild(child);
+        if (child.parentNode) child.parentNode.removeChild(child);
+        const idx = this.childNodes.indexOf(ref);
+        child.parentNode = this;
+        if (idx < 0) this.childNodes.push(child);
+        else this.childNodes.splice(idx, 0, child);
+        return child;
+      }
+      removeChild<T extends TestNode>(child: T): T {
+        const idx = this.childNodes.indexOf(child);
+        if (idx >= 0) {
+          this.childNodes.splice(idx, 1);
+          child.parentNode = null;
+        }
+        return child;
+      }
+      contains(other: TestNode | null): boolean {
+        let cur = other;
+        while (cur) {
+          if (cur === this) return true;
+          cur = cur.parentNode;
+        }
+        return false;
+      }
+      addEventListener(type: string, fn: (ev: unknown) => void): void {
+        let set = this.listeners.get(type);
+        if (!set) {
+          set = new Set();
+          this.listeners.set(type, set);
+        }
+        set.add(fn);
+      }
+      removeEventListener(type: string, fn: (ev: unknown) => void): void {
+        this.listeners.get(type)?.delete(fn);
+      }
+      dispatchEvent(ev: {
+        type: string;
+        target?: unknown;
+        currentTarget?: unknown;
+        bubbles?: boolean;
+      }): boolean {
+        ev.target = ev.target ?? this;
+        let cur: TestNode | null = this;
+        while (cur) {
+          ev.currentTarget = cur;
+          const set = cur.listeners.get(ev.type);
+          if (set) {
+            for (const fn of [...set]) fn(ev);
+          }
+          if (!ev.bubbles) break;
+          cur = cur.parentNode;
+        }
+        return true;
+      }
+    }
+
+    class TestText extends TestNode {
+      private _data: string;
+      constructor(data: string, doc: TestDocument | null) {
+        super(3, "#text", doc);
+        this._data = String(data);
+        this._text = this._data;
+      }
+      get nodeValue(): string {
+        return this._data;
+      }
+      set nodeValue(v: string) {
+        this._data = String(v);
+        this._text = this._data;
+      }
+      get data(): string {
+        return this._data;
+      }
+      set data(v: string) {
+        this._data = String(v);
+        this._text = this._data;
+      }
+    }
+
+    class TestComment extends TestNode {
+      data: string;
+      constructor(data: string, doc: TestDocument | null) {
+        super(8, "#comment", doc);
+        this.data = String(data);
+      }
+    }
+
+    class TestElement extends TestNode {
+      tagName: string;
+      namespaceURI: string;
+      attributes = new Map<string, string>();
+      style: Record<string, string> = {};
+      value = "";
+      checked = false;
+      selected = false;
+      defaultSelected = false;
+      selectedIndex = 0;
+      disabled = false;
+      tabIndex = 0;
+      isContentEditable = false;
+
+      constructor(tag: string, doc: TestDocument | null, ns = "http://www.w3.org/1999/xhtml") {
+        super(1, tag.toUpperCase(), doc);
+        this.tagName = tag.toUpperCase();
+        this.namespaceURI = ns;
+      }
+      get options(): TestElement[] {
+        return this.findAll((el) => el.tagName === "OPTION");
+      }
+      get className(): string {
+        return this.attributes.get("class") ?? "";
+      }
+      set className(v: string) {
+        this.attributes.set("class", String(v));
+      }
+      setAttribute(name: string, value: string): void {
+        this.attributes.set(name, String(value));
+      }
+      setAttributeNS(_ns: string | null, name: string, value: string): void {
+        this.attributes.set(name, String(value));
+      }
+      getAttribute(name: string): string | null {
+        return this.attributes.get(name) ?? null;
+      }
+      removeAttribute(name: string): void {
+        this.attributes.delete(name);
+      }
+      hasAttribute(name: string): boolean {
+        return this.attributes.has(name);
+      }
+      getContext(): null {
+        return null;
+      }
+      focus(): void {}
+      blur(): void {}
+      findAll(pred: (el: TestElement) => boolean): TestElement[] {
+        const out: TestElement[] = [];
+        const walk = (node: TestNode) => {
+          for (const child of node.childNodes) {
+            if (child instanceof TestElement) {
+              if (pred(child)) out.push(child);
+              walk(child);
+            }
+          }
+        };
+        walk(this);
+        return out;
+      }
+      findByTestId(testId: string): TestElement | null {
+        return this.findAll((el) => el.getAttribute("data-testid") === testId)[0] ?? null;
+      }
+      click(): void {
+        this.dispatchEvent({
+          type: "click",
+          bubbles: true,
+          target: this,
+        });
+      }
+    }
+
+    class TestDocument extends TestNode {
+      body: TestElement;
+      head: TestElement;
+      documentElement: TestElement;
+      defaultView: Record<string, unknown>;
+      activeElement: TestNode | null = null;
+
+      constructor(view: Record<string, unknown>) {
+        super(9, "#document", null);
+        this.defaultView = view;
+        this.documentElement = new TestElement("html", this);
+        this.head = new TestElement("head", this);
+        this.body = new TestElement("body", this);
+        this.documentElement.appendChild(this.head);
+        this.documentElement.appendChild(this.body);
+        this.appendChild(this.documentElement);
+      }
+      createElement(tag: string): TestElement {
+        return new TestElement(tag, this);
+      }
+      createElementNS(ns: string, tag: string): TestElement {
+        return new TestElement(tag, this, ns);
+      }
+      createTextNode(text: string): TestText {
+        return new TestText(text, this);
+      }
+      createComment(text: string): TestComment {
+        return new TestComment(text, this);
+      }
+      querySelector(): null {
+        return null;
+      }
+    }
+
+    interface WindowListenerEntry {
+      fn: (ev: KeyboardEvent) => void;
+      capture: boolean;
+    }
+
+    const windowListeners = new Map<string, WindowListenerEntry[]>();
+    const normalizeCapture = (opt?: boolean | AddEventListenerOptions): boolean =>
+      typeof opt === "boolean" ? opt : Boolean(opt?.capture);
+
+    const dispatchWindowKeyDown = (key: string, target: EventTarget | null) => {
+      let defaultPrevented = false;
+      let propagationStopped = false;
+      let immediateStopped = false;
+      const ev = {
+        type: "keydown",
+        key,
+        code: key === "Escape" ? "Escape" : key,
+        metaKey: false,
+        ctrlKey: false,
+        shiftKey: false,
+        altKey: false,
+        repeat: false,
+        target,
+        get defaultPrevented() {
+          return defaultPrevented;
+        },
+        preventDefault: () => {
+          defaultPrevented = true;
+        },
+        stopPropagation: () => {
+          propagationStopped = true;
+        },
+        stopImmediatePropagation: () => {
+          immediateStopped = true;
+          propagationStopped = true;
+        },
+      } as unknown as KeyboardEvent;
+
+      const all = [...(windowListeners.get("keydown") ?? [])];
+      for (const entry of all.filter((item) => item.capture)) {
+        if (immediateStopped) break;
+        entry.fn(ev);
+      }
+      if (!propagationStopped) {
+        for (const entry of all.filter((item) => !item.capture)) {
+          if (immediateStopped) break;
+          entry.fn(ev);
+        }
+      }
+      return { defaultPrevented, propagationStopped, immediateStopped };
+    };
+
+    const prevGlobals = {
+      window: (globalThis as Record<string, unknown>).window,
+      document: (globalThis as Record<string, unknown>).document,
+      HTMLElement: (globalThis as Record<string, unknown>).HTMLElement,
+      HTMLIFrameElement: (globalThis as Record<string, unknown>).HTMLIFrameElement,
+      Element: (globalThis as Record<string, unknown>).Element,
+      Node: (globalThis as Record<string, unknown>).Node,
+      IS_REACT_ACT_ENVIRONMENT: (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT,
+    };
+
+    class TestIFrameElement extends TestElement {}
+
+    const mockWindow: Record<string, unknown> = {
+      innerWidth: 1280,
+      innerHeight: 720,
+      location: { search: "" },
+      navigator: { platform: "MacIntel", userAgent: "Mozilla/5.0" },
+      addEventListener: (
+        type: string,
+        fn: (ev: KeyboardEvent) => void,
+        opt?: boolean | AddEventListenerOptions,
+      ) => {
+        const capture = normalizeCapture(opt);
+        const list = windowListeners.get(type) ?? [];
+        if (!list.some((item) => item.fn === fn && item.capture === capture)) {
+          list.push({ fn, capture });
+          windowListeners.set(type, list);
+        }
+      },
+      removeEventListener: (
+        type: string,
+        fn: (ev: KeyboardEvent) => void,
+        opt?: boolean | AddEventListenerOptions,
+      ) => {
+        const capture = normalizeCapture(opt);
+        const list = windowListeners.get(type);
+        if (!list) return;
+        const idx = list.findIndex((item) => item.fn === fn && item.capture === capture);
+        if (idx >= 0) list.splice(idx, 1);
+      },
+      requestAnimationFrame: (cb: FrameRequestCallback) => setTimeout(() => cb(Date.now()), 0),
+      cancelAnimationFrame: (id: ReturnType<typeof setTimeout>) => clearTimeout(id),
+      setTimeout,
+      clearTimeout,
+      HTMLElement: TestElement,
+      HTMLIFrameElement: TestIFrameElement,
+      SVGElement: TestElement,
+      Element: TestElement,
+      Node: TestNode,
+    };
+    const mockDocument = new TestDocument(mockWindow);
+    mockWindow.document = mockDocument;
+    mockWindow.window = mockWindow;
+    const container = mockDocument.createElement("div");
+    mockDocument.body.appendChild(container);
+
+    (globalThis as Record<string, unknown>).window = mockWindow;
+    (globalThis as Record<string, unknown>).document = mockDocument;
+    (globalThis as Record<string, unknown>).HTMLElement = TestElement;
+    (globalThis as Record<string, unknown>).HTMLIFrameElement = TestIFrameElement;
+    (globalThis as Record<string, unknown>).Element = TestElement;
+    (globalThis as Record<string, unknown>).Node = TestNode;
+    (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+
+    let root: Root | null = null;
+    try {
+      const client = createBrowserStudioClient();
+      const project = await client.createProject({
+        name: "SNSエスケープ検証",
+        canvas: { width: 1920, height: 1080, fps: 30, backgroundHex: "#141518" },
+      });
+
+      const exportOpenChanges: boolean[] = [];
+
+      root = createRoot(container as unknown as Element);
+      await act(async () => {
+        root?.render(
+          createElement(NestedExportEscHarness, {
+            project,
+            onExportOpenChange: (next: boolean) => exportOpenChanges.push(next),
+          }),
+        );
+      });
+
+      // 1. ExportModal opens and exposes the SNS batch button
+      expect(container.findByTestId("export-modal")).not.toBeNull();
+      expect(container.findByTestId("sns-batch-export-modal")).toBeNull();
+
+      // 2. Open nested SnsBatchExportModal from ExportModal
+      const openBtn = container.findByTestId("export-open-sns-batch-btn");
+      expect(openBtn).not.toBeNull();
+      await act(async () => {
+        openBtn?.click();
+      });
+      expect(container.findByTestId("export-modal")).not.toBeNull();
+      expect(container.findByTestId("sns-batch-export-modal")).not.toBeNull();
+
+      // 3. 1st Escape (non-editable target): closes ONLY SnsBatchExportModal, keeping ExportModal open
+      await act(async () => {
+        const res = dispatchWindowKeyDown("Escape", mockDocument.body as unknown as EventTarget);
+        expect(res.defaultPrevented).toBe(true);
+        expect(res.immediateStopped).toBe(true);
+      });
+      expect(container.findByTestId("sns-batch-export-modal")).toBeNull();
+      expect(container.findByTestId("export-modal")).not.toBeNull();
+      expect(exportOpenChanges).toEqual([]);
+
+      // 4. Re-open SnsBatchExportModal and press Escape while an <input> inside it is focused
+      await act(async () => {
+        container.findByTestId("export-open-sns-batch-btn")?.click();
+      });
+      const baseNameInput = container.findByTestId("sns-batch-basename-input");
+      expect(baseNameInput).not.toBeNull();
+      await act(async () => {
+        const res = dispatchWindowKeyDown("Escape", baseNameInput as unknown as EventTarget);
+        expect(res.defaultPrevented).toBe(true);
+        expect(res.immediateStopped).toBe(true);
+      });
+      expect(container.findByTestId("sns-batch-export-modal")).toBeNull();
+      expect(container.findByTestId("export-modal")).not.toBeNull();
+      expect(exportOpenChanges).toEqual([]);
+
+      // 5. 2nd Escape: now closes ExportModal cleanly
+      await act(async () => {
+        const res = dispatchWindowKeyDown("Escape", mockDocument.body as unknown as EventTarget);
+        expect(res.defaultPrevented).toBe(true);
+      });
+      expect(container.findByTestId("export-modal")).toBeNull();
+      expect(exportOpenChanges).toEqual([false]);
+
+      // 6. Direct SnsBatchExportModal flow (opened from PhotoInspector without ExportModal)
+      const setExportSpy = vi.fn();
+
+      await act(async () => {
+        root?.render(
+          createElement(DirectSnsHarness, {
+            project,
+            setExportModalOpen: setExportSpy,
+          }),
+        );
+      });
+      expect(container.findByTestId("sns-batch-export-modal")).not.toBeNull();
+      await act(async () => {
+        const res = dispatchWindowKeyDown("Escape", mockDocument.body as unknown as EventTarget);
+        expect(res.defaultPrevented).toBe(true);
+      });
+      expect(container.findByTestId("sns-batch-export-modal")).toBeNull();
+      expect(setExportSpy).not.toHaveBeenCalled();
+    } finally {
+      if (root) {
+        await act(async () => {
+          root?.unmount();
+        });
+      }
+      for (const [k, v] of Object.entries(prevGlobals)) {
+        if (v === undefined) {
+          delete (globalThis as Record<string, unknown>)[k];
+        } else {
+          (globalThis as Record<string, unknown>)[k] = v;
+        }
+      }
+    }
   });
 });

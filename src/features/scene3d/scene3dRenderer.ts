@@ -305,6 +305,10 @@ export function buildScene3DRenderPlan(options: Scene3DRenderOptions): Scene3DRe
   const projectedTriangles: ProjectedTriangle2D[] = [];
   const textExtrusions: Scene3DTextExtrusionPlanItem[] = [];
   const studioRig = options.lightingRigId ? getStudioLightingRig(options.lightingRigId) : null;
+  const envPreset = options.environment?.environmentPreset ?? "none";
+  const envIntensity = options.environment?.environmentIntensity ?? 0.85;
+  const rimLightIntensity = options.environment?.rimLightIntensity ?? 0;
+  const hasStudioEnvironment = (envPreset !== "none" && envIntensity > 0) || rimLightIntensity > 0;
   let totalTriangles = 0;
   let culledTriangles = 0;
   let visibleObjects = 0;
@@ -403,7 +407,7 @@ export function buildScene3DRenderPlan(options: Scene3DRenderOptions): Scene3DRe
                   cameraPos: cameraEye,
                   isBackface,
                 })
-              : studioRig || materialPreset
+              : studioRig || materialPreset || hasStudioEnvironment
                 ? shadeSurfaceWithStudioRig({
                     normal: faceNormal,
                     worldPos: center,
@@ -412,6 +416,9 @@ export function buildScene3DRenderPlan(options: Scene3DRenderOptions): Scene3DRe
                     materialPreset,
                     studioRig,
                     fallbackLighting: options.lighting,
+                    environmentPreset: envPreset,
+                    environmentIntensity: envIntensity,
+                    rimLightIntensity,
                   })
                 : shadeSurfacePoint({
                     normal: faceNormal,
@@ -621,6 +628,9 @@ export function renderScene3DToCanvas(
     ? normalizeScene3DEnvironment(options.environment)
     : {
         backdropId: "studio_dark",
+        environmentPreset: "none",
+        environmentIntensity: 0.85,
+        rimLightIntensity: 0,
         contactShadowEnabled: false,
         shadowOpacity: 0,
         shadowBlur: 0.55,

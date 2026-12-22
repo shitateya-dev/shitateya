@@ -120,6 +120,7 @@ impl AssetLibraryInspectorPort for Scene3dLibraryInspector {
                     range: 14.0,
                     enabled: true,
                 }],
+                ..LightingRig::default()
             },
             duration_sec: 1.0,
         };

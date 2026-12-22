@@ -4,6 +4,13 @@
  */
 
 import {
+  evaluateStudioRimAndFillRgb,
+  getStudioEnvPreset,
+  type StudioEnvPresetId,
+  sampleStudioEnvironmentIrradianceRgb,
+  sampleStudioEnvironmentRgb,
+} from "./scene3dEnvironment";
+import {
   addVec3,
   type Camera3D,
   clampNumber,
@@ -613,9 +620,22 @@ export function shadeSurfaceWithStudioRig(params: {
   materialPreset?: MaterialPreset3D | null;
   studioRig?: StudioLightingRig | null;
   fallbackLighting?: LightingRig3D;
+  environmentPreset?: StudioEnvPresetId;
+  environmentIntensity?: number;
+  rimLightIntensity?: number;
 }): ShadedColorResult {
-  const { normal, worldPos, cameraPos, material, materialPreset, studioRig, fallbackLighting } =
-    params;
+  const {
+    normal,
+    worldPos,
+    cameraPos,
+    material,
+    materialPreset,
+    studioRig,
+    fallbackLighting,
+    environmentPreset = "none",
+    environmentIntensity = 0.85,
+    rimLightIntensity = 0,
+  } = params;
 
   const n = normalizeVec3(normal);
   const viewDir = normalizeVec3(subVec3(cameraPos, worldPos));
@@ -751,6 +771,60 @@ export function shadeSurfaceWithStudioRig(params: {
           outB += specTintB * specTerm * lB;
         }
       }
+    }
+  }
+
+  // スタジオ HDRI 環境映り込み（Schlick Fresnel + 拡散環境光ラップ + 3点リム／フィル光）
+  const envPreset: StudioEnvPresetId = environmentPreset;
+  const envIntensity = clampNumber(environmentIntensity, 0, 2);
+  const effectiveRim =
+    rimLightIntensity > 0
+      ? clampNumber(rimLightIntensity, 0, 2)
+      : getStudioEnvPreset(envPreset).defaultRimIntensity;
+
+  if ((envPreset !== "none" && envIntensity > 0) || effectiveRim > 0) {
+    if (envPreset !== "none" && envIntensity > 0) {
+      const ndvSigned = dotVec3(n, viewDir);
+      const reflectDir: Vec3 = {
+        x: n.x * 2 * ndvSigned - viewDir.x,
+        y: n.y * 2 * ndvSigned - viewDir.y,
+        z: n.z * 2 * ndvSigned - viewDir.z,
+      };
+      const envSpec = sampleStudioEnvironmentRgb(envPreset, reflectDir, roughness);
+      const om = clampNumber(1 - ndotv, 0, 1);
+      const om5 = om * om * om * om * om;
+      const f0R = lerpNumber(0.04, baseR, metallic);
+      const f0G = lerpNumber(0.04, baseG, metallic);
+      const f0B = lerpNumber(0.04, baseB, metallic);
+      const invR = 1 - roughness;
+      const frR = f0R + (Math.max(invR, f0R) - f0R) * om5;
+      const frG = f0G + (Math.max(invR, f0G) - f0G) * om5;
+      const frB = f0B + (Math.max(invR, f0B) - f0B) * om5;
+
+      outR += envSpec[0] * frR * envIntensity * 0.72;
+      outG += envSpec[1] * frG * envIntensity * 0.72;
+      outB += envSpec[2] * frB * envIntensity * 0.72;
+
+      const envDiff = sampleStudioEnvironmentIrradianceRgb(envPreset, n);
+      const diffScale = (1 - metallic) * 0.24 * envIntensity;
+      outR += baseR * envDiff[0] * diffScale;
+      outG += baseG * envDiff[1] * diffScale;
+      outB += baseB * envDiff[2] * diffScale;
+
+      if (materialPreset?.id === "glass_clear" || material.opacity < 0.88) {
+        const glassFresnel = 0.04 + 0.96 * om5;
+        const glassScale = glassFresnel * 0.65 * envIntensity * (1 - roughness * 0.45);
+        outR += envSpec[0] * glassScale;
+        outG += envSpec[1] * glassScale;
+        outB += envSpec[2] * glassScale;
+      }
+    }
+
+    if (effectiveRim > 0) {
+      const rimFill = evaluateStudioRimAndFillRgb(envPreset, n, ndotv, effectiveRim);
+      outR += rimFill[0] * 0.55;
+      outG += rimFill[1] * 0.55;
+      outB += rimFill[2] * 0.55;
     }
   }
 

@@ -1683,7 +1683,7 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
                     },
                     "lighting": {
                         "type": "object",
-                        "description": "Optional lighting rig: { ambient_intensity?: number, key_light_direction?: [x,y,z], key_light_intensity?: number, key_light_color_hex?: string }"
+                        "description": "Optional lighting rig: { ambient_intensity?: number, key_light_direction?: [x,y,z], key_light_intensity?: number, key_light_color_hex?: string, environment_preset?: 'none'|'studio_softbox'|'warm_sunset'|'cyber_neon'|'natural_daylight', environment_intensity?: number, rim_light_intensity?: number, ground_shadow_enabled?: boolean, ground_shadow_opacity?: number, ground_shadow_softness?: number }"
                     },
                     "material": {
                         "type": "object",
@@ -1727,7 +1727,7 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
                     },
                     "lighting": {
                         "type": "object",
-                        "description": "Lighting setup: { ambient_intensity?, key_light_direction?, key_light_intensity?, key_light_color_hex? }"
+                        "description": "Lighting setup: { ambient_intensity?, key_light_direction?, key_light_intensity?, key_light_color_hex?, environment_preset?: 'none'|'studio_softbox'|'warm_sunset'|'cyber_neon'|'natural_daylight', environment_intensity?, rim_light_intensity?, ground_shadow_enabled?, ground_shadow_opacity?, ground_shadow_softness? }"
                     },
                     "material": {
                         "type": "object",

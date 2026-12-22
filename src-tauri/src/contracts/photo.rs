@@ -353,6 +353,12 @@ pub struct Model3dLayerSpecDto {
     pub metallic: f64,
     pub roughness: f64,
     pub supersample: u8,
+    pub environment_preset: String,
+    pub environment_intensity: f64,
+    pub rim_light_intensity: f64,
+    pub ground_shadow_enabled: bool,
+    pub ground_shadow_opacity: f64,
+    pub ground_shadow_softness: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]

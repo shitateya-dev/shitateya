@@ -94,7 +94,8 @@ pub use markers::{
 };
 pub use model3d::{
     is_model3d_path, EvaluatedModel3dCamera, EvaluatedModel3dTransform, Model3dCameraKeyframeSpec,
-    Model3dClipMotionPatch, Model3dClipSpec, Model3dTransformKeyframeSpec,
+    Model3dClipMotionPatch, Model3dClipSpec, Model3dEnvironmentPreset,
+    Model3dTransformKeyframeSpec,
 };
 pub use motion_tracking::{
     apply_tracked_mosaic_blur_rgba, compute_required_auto_crop_zoom, compute_stabilization_offsets,

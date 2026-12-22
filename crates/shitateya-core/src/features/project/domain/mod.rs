@@ -13,9 +13,9 @@ pub use hub::{
     ProjectSourceKind, RecentProjectEntry, RegisteredFolder,
 };
 pub use layer_specs::{
-    validate_hex_color, LayerEffectEntry, LayerEffectKind, LayerTransform, Model3dLayerPatch,
-    Model3dLayerSpec, ShapeKind, ShapeLayerPatch, ShapeLayerSpec, TextAlign, TextLayerPatch,
-    TextLayerSpec,
+    validate_hex_color, LayerEffectEntry, LayerEffectKind, LayerTransform,
+    Model3dLayerEnvironmentPreset, Model3dLayerPatch, Model3dLayerSpec, ShapeKind, ShapeLayerPatch,
+    ShapeLayerSpec, TextAlign, TextLayerPatch, TextLayerSpec,
 };
 pub use retouch::{
     BrushStrokeMode, CanvasSelection, ColorWheelOffset, ColorWheelsSpec, CurveControlPoint,
