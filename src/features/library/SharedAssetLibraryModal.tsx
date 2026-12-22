@@ -1,4 +1,5 @@
 import {
+  BookOpen,
   Box,
   Check,
   Code2,
@@ -12,6 +13,7 @@ import {
   Pencil,
   Plus,
   RefreshCw,
+  Scale,
   Search,
   Sparkles,
   Star,
@@ -22,14 +24,14 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { StudioStateController } from "../../app/useStudioState";
 import type { AssetLibraryEntryDto_Serialize, AssetLibraryKindDto } from "../../generated/bindings";
+import { AssetComparisonPanel } from "./AssetComparisonPanel";
+import { AssetStyleBiblePanel } from "./AssetStyleBiblePanel";
 import {
   ASSET_KIND_META,
   type AssetLibraryKindFilter,
   type AssetLibrarySortBy,
   buildAiReferenceHandoffText,
   buildAssetThumbnailDataUri,
-  extractLibraryTagCounts,
-  filterAssetLibraryEntries,
   formatCompactGeometryBadge,
   formatFileSizeLabel,
   formatGeometryBounds,
@@ -40,6 +42,7 @@ import {
   assetLibraryActions,
   useAssetLibraryState,
 } from "./assetLibraryStore";
+import { extractTopLibraryTags, filterLibraryEntries } from "./assetLibraryStyleBible";
 
 export interface SharedAssetLibraryModalProps {
   open: boolean;
@@ -206,7 +209,7 @@ export function SharedAssetLibraryModal({ open, studio, onClose }: SharedAssetLi
   const [editing, setEditing] = useState(false);
   const [editDraft, setEditDraft] = useState<EditDraft | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
-  const [copiedMode, setCopiedMode] = useState<"handoff" | "script" | null>(null);
+  const [copiedMode, setCopiedMode] = useState<"handoff" | "script" | "bible" | null>(null);
   const [registerDraft, setRegisterDraft] = useState<RegisterDraft>(() =>
     mergeRegisterPrefill(state.pendingRegisterPrefill),
   );
@@ -250,19 +253,23 @@ export function SharedAssetLibraryModal({ open, studio, onClose }: SharedAssetLi
 
   const filteredEntries = useMemo(
     () =>
-      filterAssetLibraryEntries(state.entries, {
+      filterLibraryEntries(state.entries, {
         text: state.searchText,
         kind: state.kindFilter,
         tag: state.selectedTag,
+        selectedTags: state.selectedTags,
         minRating: state.minRating,
+        onlyWithScript: state.onlyWithScript,
         sortBy: state.sortBy,
       }),
     [
       state.entries,
       state.kindFilter,
       state.minRating,
+      state.onlyWithScript,
       state.searchText,
       state.selectedTag,
+      state.selectedTags,
       state.sortBy,
     ],
   );
@@ -281,10 +288,37 @@ export function SharedAssetLibraryModal({ open, studio, onClose }: SharedAssetLi
     return counts;
   }, [state.entries]);
 
-  const tagCounts = useMemo(
-    () => extractLibraryTagCounts(state.entries).slice(0, 12),
-    [state.entries],
-  );
+  const tagCounts = useMemo(() => extractTopLibraryTags(state.entries, 12), [state.entries]);
+
+  const selectedTagKeySet = useMemo(() => {
+    const set = new Set<string>();
+    for (const tag of state.selectedTags) {
+      const k = tag.trim().toLowerCase();
+      if (k) set.add(k);
+    }
+    if (state.selectedTag?.trim()) {
+      set.add(state.selectedTag.trim().toLowerCase());
+    }
+    return set;
+  }, [state.selectedTag, state.selectedTags]);
+
+  const pickedEntries = useMemo(() => {
+    const byId = new Map(state.entries.map((entry) => [entry.id, entry]));
+    const resolved: AssetLibraryEntryDto_Serialize[] = [];
+    for (const id of state.pickedEntryIds) {
+      const found = byId.get(id);
+      if (found) resolved.push(found);
+    }
+    return resolved;
+  }, [state.entries, state.pickedEntryIds]);
+
+  const pickedOrderMap = useMemo(() => {
+    const map = new Map<string, number>();
+    pickedEntries.forEach((entry, idx) => {
+      map.set(entry.id, idx + 1);
+    });
+    return map;
+  }, [pickedEntries]);
 
   const selectedEntry = useMemo(() => {
     if (state.selectedEntryId) {
@@ -308,8 +342,11 @@ export function SharedAssetLibraryModal({ open, studio, onClose }: SharedAssetLi
   const activeFiltersCount =
     (state.searchText.trim() ? 1 : 0) +
     (state.kindFilter !== "all" ? 1 : 0) +
-    (state.selectedTag ? 1 : 0) +
-    (state.minRating > 0 ? 1 : 0);
+    selectedTagKeySet.size +
+    (state.minRating > 0 ? 1 : 0) +
+    (state.onlyWithScript ? 1 : 0);
+
+  const isWideInspector = !state.registerFormOpen && state.inspectorMode !== "detail";
 
   if (!open) {
     return null;
@@ -437,6 +474,34 @@ export function SharedAssetLibraryModal({ open, studio, onClose }: SharedAssetLi
     window.setTimeout(() => {
       setCopiedMode((cur) => (cur === "script" ? null : cur));
     }, 2200);
+  };
+
+  const handleCopyStyleBible = async (markdown: string, referenceCount: number) => {
+    await copyTextSafe(markdown);
+    setCopiedMode("bible");
+    assetLibraryActions.setStatusBanner({
+      tone: "success",
+      message: `${referenceCount} 件のお手本素材から作成した統一スタイルバイブルをクリップボードへコピーしました`,
+    });
+    window.setTimeout(() => {
+      setCopiedMode((cur) => (cur === "bible" ? null : cur));
+    }, 2200);
+  };
+
+  const handleThumbError = (entryId: string) => {
+    setFallbackThumbIds((prev) => (prev[entryId] ? prev : { ...prev, [entryId]: true }));
+  };
+
+  const handleSelectCard = (entryId: string) => {
+    setEditing(false);
+    setEditDraft(null);
+    setConfirmDeleteId(null);
+    assetLibraryActions.selectEntry(entryId);
+  };
+
+  const handleQuickPickVisible = (count: number) => {
+    const source = filteredEntries.length >= 2 ? filteredEntries : state.entries;
+    assetLibraryActions.setPickedEntries(source.slice(0, count).map((item) => item.id));
   };
 
   const handleImportToCurrentProject = async (entry: AssetLibraryEntryDto_Serialize) => {
@@ -651,13 +716,17 @@ export function SharedAssetLibraryModal({ open, studio, onClose }: SharedAssetLi
                   })}
                 </div>
 
-                <div className="flex items-center gap-1">
+                <div
+                  data-testid="asset-library-quick-filters"
+                  className="flex flex-wrap items-center gap-1"
+                >
                   {RATING_FILTERS.map((opt) => {
                     const active = state.minRating === opt.value;
                     return (
                       <button
                         key={opt.value}
                         type="button"
+                        aria-pressed={active}
                         data-testid={`asset-library-rating-${opt.value}`}
                         onClick={() => assetLibraryActions.setMinRating(opt.value)}
                         className={`h-[24px] shrink-0 whitespace-nowrap rounded-[3px] border px-2 text-[10px] font-medium transition-colors ${
@@ -670,6 +739,20 @@ export function SharedAssetLibraryModal({ open, studio, onClose }: SharedAssetLi
                       </button>
                     );
                   })}
+                  <button
+                    type="button"
+                    aria-pressed={state.onlyWithScript}
+                    data-testid="asset-library-filter-script-only"
+                    onClick={() => assetLibraryActions.setOnlyWithScript(!state.onlyWithScript)}
+                    className={`flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[3px] border px-2 text-[10px] font-medium transition-colors ${
+                      state.onlyWithScript
+                        ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                        : "border-[var(--border-default)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    }`}
+                  >
+                    <Code2 className="h-3 w-3 shrink-0" />
+                    <span>スクリプト付き</span>
+                  </button>
                   {activeFiltersCount > 0 && (
                     <button
                       type="button"
@@ -683,21 +766,22 @@ export function SharedAssetLibraryModal({ open, studio, onClose }: SharedAssetLi
                 </div>
               </div>
 
-              {/* Tag Filter Chips */}
+              {/* Tag Filter Chips (Multi-Select Quick Chips) */}
               {tagCounts.length > 0 && (
                 <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
                   <Tag className="h-3 w-3 shrink-0 text-[var(--text-muted)]" strokeWidth={1.7} />
                   {tagCounts.map(({ tag, count }) => {
-                    const active = state.selectedTag === tag;
+                    const active = selectedTagKeySet.has(tag.trim().toLowerCase());
                     return (
                       <button
                         key={tag}
                         type="button"
+                        aria-pressed={active}
                         data-testid={`asset-library-tag-${tag}`}
-                        onClick={() => assetLibraryActions.setSelectedTag(tag)}
+                        onClick={() => assetLibraryActions.toggleTagFilter(tag)}
                         className={`flex h-[21px] shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2 text-[10px] transition-colors ${
                           active
-                            ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                            ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] font-medium text-[var(--text-primary)]"
                             : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-default)] hover:text-[var(--text-primary)]"
                         }`}
                       >
@@ -737,40 +821,42 @@ export function SharedAssetLibraryModal({ open, studio, onClose }: SharedAssetLi
               ) : (
                 <div
                   data-testid="asset-library-grid"
-                  className="grid grid-cols-2 gap-2.5 xl:grid-cols-3"
+                  className={`grid grid-cols-2 gap-2.5 ${isWideInspector ? "" : "xl:grid-cols-3"}`}
                 >
                   {filteredEntries.map((entry) => {
-                    const isSelected = !state.registerFormOpen && selectedEntry?.id === entry.id;
+                    const isSelected =
+                      !state.registerFormOpen &&
+                      state.inspectorMode === "detail" &&
+                      selectedEntry?.id === entry.id;
+                    const pickOrder = pickedOrderMap.get(entry.id) ?? null;
+                    const isPicked = pickOrder !== null;
                     const kindMeta = ASSET_KIND_META[entry.kind];
                     const geoBadge = formatCompactGeometryBadge(entry.geometry);
                     return (
-                      <button
+                      <div
                         key={entry.id}
-                        type="button"
                         data-testid={`asset-library-card-${entry.id}`}
                         data-selected={isSelected ? "true" : "false"}
-                        onClick={() => {
-                          setEditing(false);
-                          setEditDraft(null);
-                          setConfirmDeleteId(null);
-                          assetLibraryActions.selectEntry(entry.id);
-                        }}
+                        data-picked={isPicked ? "true" : "false"}
                         className={`group flex flex-col overflow-hidden rounded-[6px] border text-left transition-all ${
                           isSelected
                             ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] ring-1 ring-inset ring-[var(--accent-focus)]"
-                            : "border-[var(--border-default)] bg-[var(--bg-panel)] hover:border-[#4b5263] hover:bg-[var(--bg-surface)]"
+                            : isPicked
+                              ? "border-[var(--accent-focus)]/80 bg-[var(--bg-surface)] ring-1 ring-inset ring-[var(--accent-focus)]/45"
+                              : "border-[var(--border-default)] bg-[var(--bg-panel)] hover:border-[#4b5263] hover:bg-[var(--bg-surface)]"
                         }`}
                       >
-                        {/* Thumbnail Stage */}
-                        <div className="relative aspect-[16/11] w-full overflow-hidden border-b border-[var(--border-subtle)] bg-[#111318]">
+                        {/* Thumbnail Stage (Clickable for Detail) */}
+                        <button
+                          type="button"
+                          onClick={() => handleSelectCard(entry.id)}
+                          aria-label={`${entry.title}の詳細を表示`}
+                          className="relative block aspect-[16/11] w-full overflow-hidden border-b border-[var(--border-subtle)] bg-[#111318] text-left"
+                        >
                           <img
                             src={resolveThumbSrc(entry)}
                             alt={entry.title}
-                            onError={() => {
-                              setFallbackThumbIds((prev) =>
-                                prev[entry.id] ? prev : { ...prev, [entry.id]: true },
-                              );
-                            }}
+                            onError={() => handleThumbError(entry.id)}
                             className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
                           />
 
@@ -793,25 +879,59 @@ export function SharedAssetLibraryModal({ open, studio, onClose }: SharedAssetLi
                             <span>{entry.recipe.rating}</span>
                           </span>
 
+                          {/* Picked Order Badge */}
+                          {pickOrder !== null && (
+                            <span
+                              data-testid={`asset-library-pick-badge-${entry.id}`}
+                              className="absolute bottom-1.5 left-1.5 rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-1.5 py-0.5 text-[9.5px] font-bold tabular-nums text-white shadow-sm"
+                            >
+                              選択 #{pickOrder}
+                            </span>
+                          )}
+
                           {/* 3D Polycount / Format Badge */}
                           {geoBadge && (
                             <span className="absolute bottom-1.5 right-1.5 rounded-[3px] border border-white/15 bg-black/78 px-1.5 py-0.5 font-mono text-[9.5px] tabular-nums text-[#e5e7eb]">
                               {geoBadge}
                             </span>
                           )}
-                        </div>
+                        </button>
 
                         {/* Card Meta */}
                         <div className="flex flex-1 flex-col justify-between gap-1.5 p-2.5">
-                          <div>
-                            <div className="truncate text-[12px] font-semibold text-[var(--text-primary)]">
-                              {entry.title}
-                            </div>
-                            <div className="mt-0.5 line-clamp-2 text-[10.5px] leading-snug text-[var(--text-secondary)]">
-                              {entry.recipe.styleSummary ||
-                                entry.recipe.qualityNotes ||
-                                entry.originalFilename}
-                            </div>
+                          <div className="flex items-start gap-2">
+                            <label
+                              title="お手本/比較に選択"
+                              className={`mt-0.5 flex h-[16px] w-[16px] shrink-0 cursor-pointer items-center justify-center rounded-[3px] border transition-colors focus-within:ring-2 focus-within:ring-[var(--accent-focus)] ${
+                                isPicked
+                                  ? "border-[var(--accent-focus)] bg-[var(--accent-focus)] text-white"
+                                  : "border-[var(--border-default)] bg-[var(--bg-canvas)] text-transparent hover:border-[var(--accent-focus)]"
+                              }`}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={isPicked}
+                                aria-label={`${entry.title}をお手本・比較に選択`}
+                                data-testid={`asset-library-pick-${entry.id}`}
+                                onChange={() => assetLibraryActions.togglePickedEntry(entry.id)}
+                                className="sr-only"
+                              />
+                              <Check className="h-3 w-3" strokeWidth={2.8} />
+                            </label>
+                            <button
+                              type="button"
+                              onClick={() => handleSelectCard(entry.id)}
+                              className="min-w-0 flex-1 text-left"
+                            >
+                              <div className="truncate text-[12px] font-semibold text-[var(--text-primary)]">
+                                {entry.title}
+                              </div>
+                              <div className="mt-0.5 line-clamp-2 text-[10.5px] leading-snug text-[var(--text-secondary)]">
+                                {entry.recipe.styleSummary ||
+                                  entry.recipe.qualityNotes ||
+                                  entry.originalFilename}
+                              </div>
+                            </button>
                           </div>
 
                           <div className="flex items-center justify-between gap-1 pt-0.5">
@@ -836,19 +956,146 @@ export function SharedAssetLibraryModal({ open, studio, onClose }: SharedAssetLi
                             </span>
                           </div>
                         </div>
-                      </button>
+                      </div>
                     );
                   })}
                 </div>
               )}
             </div>
+
+            {/* Multi-Selection Action Bar */}
+            {pickedEntries.length > 0 && (
+              <div
+                data-testid="asset-library-selection-bar"
+                className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--accent-focus)]/45 bg-[var(--bg-panel)] px-3 py-2"
+              >
+                <div className="flex min-w-0 items-center gap-2">
+                  <span
+                    data-testid="asset-library-selection-count"
+                    className="shrink-0 rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 py-0.5 text-[11px] font-semibold tabular-nums text-[var(--text-primary)]"
+                  >
+                    {pickedEntries.length} 件選択中
+                  </span>
+                  {pickedEntries.length === 1 && (
+                    <span className="truncate text-[10.5px] text-[var(--text-secondary)]">
+                      もう 1 件選ぶと比較・統一レシピを作成できます
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    data-testid="asset-library-open-compare-btn"
+                    disabled={pickedEntries.length < 2}
+                    onClick={() => assetLibraryActions.openCompareMode()}
+                    className={`flex h-[26px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[4px] border px-2.5 text-[11px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
+                      state.inspectorMode === "compare" && !state.registerFormOpen
+                        ? "border-[var(--accent-focus)] bg-[var(--accent-focus)] text-white"
+                        : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                    }`}
+                  >
+                    <Scale className="h-3 w-3 shrink-0" />
+                    <span>2 件を並べて比較</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="asset-library-open-style-bible-btn"
+                    disabled={pickedEntries.length < 2}
+                    onClick={() => assetLibraryActions.openStyleBibleMode()}
+                    className={`flex h-[26px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[4px] border px-2.5 text-[11px] font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
+                      state.inspectorMode === "style_bible" && !state.registerFormOpen
+                        ? "border-[var(--accent-focus)] bg-[var(--accent-focus)] text-white"
+                        : "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)] hover:bg-[var(--accent-focus)]/25"
+                    }`}
+                  >
+                    <Sparkles className="h-3 w-3 shrink-0" />
+                    <span>統一制作レシピを作成</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="asset-library-clear-selection-btn"
+                    onClick={() => assetLibraryActions.clearPickedEntries()}
+                    className="h-[26px] shrink-0 whitespace-nowrap rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-[10.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  >
+                    選択解除
+                  </button>
+                </div>
+              </div>
+            )}
           </section>
 
-          {/* Right Pane: Register Form OR Asset Detail + AI Reference Recipe Card */}
+          {/* Right Pane: Register Form OR Mode Switcher (Detail / 2-Asset Compare / Unified Style Bible) */}
           <aside
-            aria-label="素材詳細・AI再現レシピ"
-            className="flex w-[448px] shrink-0 flex-col overflow-hidden bg-[var(--bg-surface)] xl:w-[520px]"
+            aria-label="素材詳細・比較・統一スタイルバイブル"
+            className={`flex shrink-0 flex-col overflow-hidden bg-[var(--bg-surface)] transition-[width] duration-150 ${
+              isWideInspector ? "w-[580px] xl:w-[680px]" : "w-[448px] xl:w-[520px]"
+            }`}
           >
+            {!state.registerFormOpen && (
+              <div
+                data-testid="asset-library-inspector-tabs"
+                role="tablist"
+                aria-label="右ペイン表示モード"
+                className="flex shrink-0 items-center gap-1 border-b border-[var(--border-default)] bg-[var(--bg-panel)] px-3 py-1.5"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={state.inspectorMode === "detail"}
+                  data-testid="asset-library-mode-detail"
+                  onClick={() => assetLibraryActions.setInspectorMode("detail")}
+                  className={`flex h-[26px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[4px] px-2.5 text-[11px] font-medium transition-colors ${
+                    state.inspectorMode === "detail"
+                      ? "bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
+                      : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  <Library className="h-3 w-3 shrink-0" />
+                  <span>素材詳細</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={state.inspectorMode === "compare"}
+                  data-testid="asset-library-mode-compare"
+                  onClick={() => assetLibraryActions.openCompareMode()}
+                  className={`flex h-[26px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[4px] px-2.5 text-[11px] font-medium transition-colors ${
+                    state.inspectorMode === "compare"
+                      ? "bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
+                      : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  <Scale className="h-3 w-3 shrink-0" />
+                  <span>2 件比較</span>
+                  {pickedEntries.length >= 2 && (
+                    <span className="rounded-full bg-[var(--accent-focus)] px-1.5 text-[9.5px] font-semibold tabular-nums text-white">
+                      2
+                    </span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={state.inspectorMode === "style_bible"}
+                  data-testid="asset-library-mode-style-bible"
+                  onClick={() => assetLibraryActions.openStyleBibleMode()}
+                  className={`flex h-[26px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[4px] px-2.5 text-[11px] font-medium transition-colors ${
+                    state.inspectorMode === "style_bible"
+                      ? "bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
+                      : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  <BookOpen className="h-3 w-3 shrink-0" />
+                  <span>統一スタイルバイブル</span>
+                  {pickedEntries.length >= 2 && (
+                    <span className="rounded-full bg-[var(--accent-focus)] px-1.5 text-[9.5px] font-semibold tabular-nums text-white">
+                      {pickedEntries.length}
+                    </span>
+                  )}
+                </button>
+              </div>
+            )}
             {state.registerFormOpen ? (
               <div
                 data-testid="asset-library-register-form"
@@ -1130,6 +1377,37 @@ export function SharedAssetLibraryModal({ open, studio, onClose }: SharedAssetLi
                   </button>
                 </div>
               </div>
+            ) : state.inspectorMode === "compare" ? (
+              <AssetComparisonPanel
+                pickedEntries={pickedEntries}
+                candidateEntries={filteredEntries.length >= 2 ? filteredEntries : state.entries}
+                mutating={state.mutating}
+                projectName={projectName}
+                resolveThumbSrc={resolveThumbSrc}
+                onThumbError={handleThumbError}
+                onImportEntry={(entry) => void handleImportToCurrentProject(entry)}
+                onOpenDetail={(entryId) => handleSelectCard(entryId)}
+                onSwapPair={(leftId, rightId) =>
+                  assetLibraryActions.swapComparePair(leftId, rightId)
+                }
+                onOpenStyleBible={() => assetLibraryActions.openStyleBibleMode()}
+                onQuickPickTopTwo={() => handleQuickPickVisible(2)}
+              />
+            ) : state.inspectorMode === "style_bible" ? (
+              <AssetStyleBiblePanel
+                pickedEntries={pickedEntries}
+                candidateEntries={filteredEntries.length >= 2 ? filteredEntries : state.entries}
+                targetTheme={state.styleBibleTargetTheme}
+                format={state.styleBibleFormat}
+                copied={copiedMode === "bible"}
+                resolveThumbSrc={resolveThumbSrc}
+                onThumbError={handleThumbError}
+                onChangeTargetTheme={(theme) => assetLibraryActions.setStyleBibleTargetTheme(theme)}
+                onChangeFormat={(fmt) => assetLibraryActions.setStyleBibleFormat(fmt)}
+                onRemoveReference={(entryId) => assetLibraryActions.togglePickedEntry(entryId)}
+                onCopyBible={(markdown, count) => void handleCopyStyleBible(markdown, count)}
+                onQuickPickTopThree={() => handleQuickPickVisible(3)}
+              />
             ) : selectedEntry ? (
               <div
                 data-testid="asset-library-inspector"
