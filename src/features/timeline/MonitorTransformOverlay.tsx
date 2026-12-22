@@ -5,6 +5,7 @@ import type {
   ClipTransformDto,
   SubtitleCueDto,
   TimelineClipDto_Serialize,
+  TimelineSnapshotDto_Serialize,
 } from "../../generated/bindings";
 import {
   type ActiveMonitorDragSession,
@@ -21,6 +22,7 @@ import {
   stepClipTransformDragSession,
   stepSubtitleVerticalDragSession,
 } from "./monitorTransformMath";
+import { evaluateClipWorldTransformAtMs } from "./parentAnchorMath";
 
 const CORNER_HANDLE_META: readonly {
   readonly id: ClipCornerHandleId;
@@ -39,6 +41,7 @@ export interface MonitorTransformOverlayProps {
   readonly frameWidth: number;
   readonly frameHeight: number;
   readonly playheadMs: number;
+  readonly timeline?: TimelineSnapshotDto_Serialize | null;
   readonly selectedClip: TimelineClipDto_Serialize | null;
   readonly activeSubtitleCues: readonly SubtitleCueDto[];
   readonly selectedSubtitleCueId?: string | null;
@@ -201,6 +204,7 @@ export function MonitorTransformOverlay({
   frameWidth,
   frameHeight,
   playheadMs,
+  timeline = null,
   selectedClip,
   activeSubtitleCues,
   selectedSubtitleCueId = null,
@@ -348,6 +352,22 @@ export function MonitorTransformOverlay({
     }
   }, []);
 
+  const effectiveWorldEvaluation = useMemo(() => {
+    if (!selectedClip) return null;
+    const hasHierarchy =
+      Boolean(selectedClip.parentClipId) ||
+      Math.abs(selectedClip.anchorX ?? 0) > 1e-4 ||
+      Math.abs(selectedClip.anchorY ?? 0) > 1e-4;
+    if (!hasHierarchy) return null;
+    return evaluateClipWorldTransformAtMs(
+      timeline,
+      selectedClip,
+      playheadMs,
+      Math.max(1, canvasRect.width),
+      Math.max(1, canvasRect.height),
+    );
+  }, [canvasRect.height, canvasRect.width, playheadMs, selectedClip, timeline]);
+
   const effectiveClipBox = useMemo(() => {
     if (!selectedClip) return null;
     if (dragSession?.kind === "clip" && dragSession.clipId === selectedClip.id) {
@@ -358,9 +378,17 @@ export function MonitorTransformOverlay({
         rotationDeg: dragSession.currentTransform.rotationDeg ?? 0,
       });
     }
+    if (effectiveWorldEvaluation) {
+      return computeClipScreenBoundingBox(canvasRect, {
+        panX: effectiveWorldEvaluation.worldTransform.panX ?? 0,
+        panY: effectiveWorldEvaluation.worldTransform.panY ?? 0,
+        zoom: effectiveWorldEvaluation.worldTransform.zoom ?? 1,
+        rotationDeg: effectiveWorldEvaluation.worldTransform.rotationDeg ?? 0,
+      });
+    }
     const evaluated = evaluateClipTransformAtPlayhead(selectedClip, playheadMs);
     return computeClipScreenBoundingBox(canvasRect, evaluated);
-  }, [canvasRect, dragSession, playheadMs, selectedClip]);
+  }, [canvasRect, dragSession, effectiveWorldEvaluation, playheadMs, selectedClip]);
 
   const subtitleBoxes = useMemo(() => {
     return activeSubtitleCues.map((cue) => {
@@ -381,6 +409,18 @@ export function MonitorTransformOverlay({
 
   const rectLeft = canvasRect.left ?? 0;
   const rectTop = canvasRect.top ?? 0;
+  const anchorCrosshairPoint: Point2D | null = effectiveClipBox
+    ? effectiveWorldEvaluation
+      ? {
+          x: rectLeft + effectiveWorldEvaluation.worldAnchorPx.x,
+          y: rectTop + effectiveWorldEvaluation.worldAnchorPx.y,
+        }
+      : {
+          x: effectiveClipBox.centerX,
+          y: effectiveClipBox.centerY,
+        }
+    : null;
+  const hasCustomAnchorOrParent = Boolean(effectiveWorldEvaluation);
   const stageW = Math.max(16, rectLeft * 2 + canvasRect.width);
   const stageH = Math.max(16, rectTop * 2 + canvasRect.height);
   const centerGuideX = rectLeft + canvasRect.width * 0.5;
@@ -505,23 +545,38 @@ export function MonitorTransformOverlay({
               stroke="#38bdf8"
               strokeWidth="1.5"
             />
-            {/* Center Pivot Crosshair */}
+            {/* Center / Anchor Point Pivot Crosshair */}
             <g
               data-testid="monitor-transform-pivot-crosshair"
-              transform={`translate(${effectiveClipBox.centerX}, ${effectiveClipBox.centerY})`}
+              data-custom-anchor={hasCustomAnchorOrParent ? "true" : "false"}
+              transform={`translate(${anchorCrosshairPoint?.x ?? effectiveClipBox.centerX}, ${anchorCrosshairPoint?.y ?? effectiveClipBox.centerY})`}
             >
-              <line x1="-8" y1="0" x2="8" y2="0" stroke="rgba(0,0,0,0.75)" strokeWidth="2.5" />
-              <line x1="0" y1="-8" x2="0" y2="8" stroke="rgba(0,0,0,0.75)" strokeWidth="2.5" />
-              <line x1="-7" y1="0" x2="7" y2="0" stroke="#38bdf8" strokeWidth="1.25" />
-              <line x1="0" y1="-7" x2="0" y2="7" stroke="#38bdf8" strokeWidth="1.25" />
+              <line x1="-9" y1="0" x2="9" y2="0" stroke="rgba(0,0,0,0.8)" strokeWidth="2.5" />
+              <line x1="0" y1="-9" x2="0" y2="9" stroke="rgba(0,0,0,0.8)" strokeWidth="2.5" />
+              <line
+                x1="-8"
+                y1="0"
+                x2="8"
+                y2="0"
+                stroke={hasCustomAnchorOrParent ? "#f59e0b" : "#38bdf8"}
+                strokeWidth="1.4"
+              />
+              <line
+                x1="0"
+                y1="-8"
+                x2="0"
+                y2="8"
+                stroke={hasCustomAnchorOrParent ? "#f59e0b" : "#38bdf8"}
+                strokeWidth="1.4"
+              />
               <circle
                 cx="0"
                 cy="0"
-                r="3.2"
-                fill="#ffffff"
+                r={hasCustomAnchorOrParent ? "4.4" : "3.2"}
+                fill={hasCustomAnchorOrParent ? "rgba(245,158,11,0.22)" : "#ffffff"}
                 fillOpacity="0.9"
-                stroke="#38bdf8"
-                strokeWidth="1.4"
+                stroke={hasCustomAnchorOrParent ? "#f59e0b" : "#38bdf8"}
+                strokeWidth="1.5"
               />
             </g>
           </svg>

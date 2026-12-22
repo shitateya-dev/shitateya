@@ -5,6 +5,7 @@ import {
   listAllVideoTrackIds,
   mergeEffectiveAdjustmentClips,
 } from "../features/timeline/adjustmentClipPreview";
+import { evaluateClipWorldTransformAtMs } from "../features/timeline/parentAnchorMath";
 import {
   isSubtitleTrackRenderable,
   resolveVisibleVisualClipsAt,
@@ -521,10 +522,12 @@ export function renderTimelineFrameToCanvas(
     (targetCtx, { clip: activeClip }) => {
       drewAnyClip = true;
 
-      const tr = activeClip.transform;
+      const worldEval = evaluateClipWorldTransformAtMs(timeline, activeClip, playheadMs, w, h);
+      const tr = worldEval.worldTransform;
       const zoom = tr.zoom ?? 1;
       const panX = tr.panX ?? 0;
       const panY = tr.panY ?? 0;
+      const rotationDeg = tr.rotationDeg ?? 0;
       const baseOpacity = tr.opacity ?? 1;
 
       // Transition opacity ramp
@@ -542,35 +545,38 @@ export function renderTimelineFrameToCanvas(
         clipCtx.save();
         clipCtx.globalAlpha = Math.max(0, Math.min(1, baseOpacity * transAlpha));
 
-        const drawW = w * zoom;
-        const drawH = h * zoom;
-        const dx = (w - drawW) / 2 + panX * w;
-        const dy = (h - drawH) / 2 + panY * h;
+        const centerX = w * 0.5 + panX * w;
+        const centerY = h * 0.5 + panY * h;
+        clipCtx.translate(centerX, centerY);
+        if (Math.abs(rotationDeg) > 1e-4) {
+          clipCtx.rotate((rotationDeg * Math.PI) / 180);
+        }
+        clipCtx.scale(zoom, zoom);
+        clipCtx.translate(-w * 0.5, -h * 0.5);
 
-        // Clip crop mask
-        const cx = dx + (tr.cropX ?? 0) * drawW;
-        const cy = dy + (tr.cropY ?? 0) * drawH;
-        const cw = (tr.cropWidth ?? 1) * drawW;
-        const ch = (tr.cropHeight ?? 1) * drawH;
+        // Clip crop mask in clip local space
+        const cx = (tr.cropX ?? 0) * w;
+        const cy = (tr.cropY ?? 0) * h;
+        const cw = (tr.cropWidth ?? 1) * w;
+        const ch = (tr.cropHeight ?? 1) * h;
         clipCtx.beginPath();
         clipCtx.rect(cx, cy, cw, ch);
         clipCtx.clip();
-
-        clipCtx.translate(dx, dy);
-        clipCtx.scale(zoom, zoom);
 
         drawTimelineClipVisual(clipCtx, activeClip, w, h, timeSec, project, loadedImages);
         clipCtx.restore();
       });
 
       if (activeClip.id === selectedClipId) {
-        const drawW = w * zoom;
-        const drawH = h * zoom;
-        const dx = (w - drawW) / 2 + panX * w;
-        const dy = (h - drawH) / 2 + panY * h;
+        const centerX = w * 0.5 + panX * w;
+        const centerY = h * 0.5 + panY * h;
         targetCtx.save();
-        targetCtx.translate(dx, dy);
+        targetCtx.translate(centerX, centerY);
+        if (Math.abs(rotationDeg) > 1e-4) {
+          targetCtx.rotate((rotationDeg * Math.PI) / 180);
+        }
         targetCtx.scale(zoom, zoom);
+        targetCtx.translate(-w * 0.5, -h * 0.5);
         targetCtx.strokeStyle = "#4b8df8";
         targetCtx.lineWidth = 2 / Math.max(0.25, zoom);
         targetCtx.strokeRect(2, 2, w - 4, h - 4);

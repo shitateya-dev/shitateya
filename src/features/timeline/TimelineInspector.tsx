@@ -72,6 +72,7 @@ import {
 } from "./compoundSequenceStore";
 import { EffectsInspectorTab } from "./EffectsInspectorTab";
 import { KeyframeInspectorTab } from "./KeyframeInspectorTab";
+import { ParentAnchorSection } from "./ParentAnchorSection";
 import { ProEditsInspectorTab } from "./ProEditsInspectorTab";
 import {
   findTransitionStyleMeta,
@@ -1616,6 +1617,13 @@ export function TimelineInspector({
                     unit="%"
                     disabled={!selectedClip}
                     onChange={(pct) => updateTransform({ opacity: pct / 100 })}
+                  />
+
+                  <ParentAnchorSection
+                    studio={studio}
+                    selectedTrack={selectedTrack}
+                    selectedClip={selectedClip}
+                    disabled={Boolean(currentCompound)}
                   />
 
                   <div className="flex items-center gap-2 pt-1">
