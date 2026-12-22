@@ -32,7 +32,13 @@ import type {
   ClipTransformDto,
   TimelineBlendModeDto,
 } from "../../generated/bindings";
+import { ClipAttributesTagsPanel } from "./ClipAttributesTagsPanel";
 import { ColorWheelsPanel } from "./ColorWheelsPanel";
+import { getClipColorTagMeta } from "./clipAttributesTagsEngine";
+import {
+  resolveProjectClipAttributesTags,
+  useClipAttributesTagsStore,
+} from "./clipAttributesTagsStore";
 import {
   applyClipSpeedRampToTimeline,
   clipSpeedRampActions,
@@ -76,6 +82,7 @@ export interface TimelineInspectorProps {
   initialSubtitleView?: SubtitleInspectorView;
   initialSpeedRampOpen?: boolean;
   initialAudioMixOpen?: boolean;
+  initialAttrsTagsOpen?: boolean;
   onSpeedRampApply?: (clipId: string, config: SpeedRampConfig, retimedDurationMs: number) => void;
 }
 
@@ -89,10 +96,12 @@ export function TimelineInspector({
   initialSubtitleView = "editor",
   initialSpeedRampOpen = true,
   initialAudioMixOpen = false,
+  initialAttrsTagsOpen = false,
   onSpeedRampApply,
 }: TimelineInspectorProps) {
   const [activeTab, setActiveTab] = useState<InspectorTabId>(initialTab);
   const [audioMixOpen, setAudioMixOpen] = useState(initialAudioMixOpen);
+  const [attrsTagsOpen, setAttrsTagsOpen] = useState(initialAttrsTagsOpen);
   const [colorClipboard, setColorClipboard] = useState<ColorGradeClipboard | null>(null);
   const [transformOpen, setTransformOpen] = useState(true);
   const [speedRampOpen, setSpeedRampOpen] = useState(initialSpeedRampOpen);
@@ -100,6 +109,11 @@ export function TimelineInspector({
   const [duckingOpen, setDuckingOpen] = useState(false);
   const proEdits = useProEditsState();
   const editingSession = useTimelineEditingSession();
+  const clipAttrsTagsSnapshot = useClipAttributesTagsStore();
+  const projectClipAttrsTags = resolveProjectClipAttributesTags(
+    clipAttrsTagsSnapshot,
+    studio.project?.id ?? studio.timeline?.projectId,
+  );
 
   const timeline = studio.timeline;
   const selectedTrack = timeline?.tracks.find((t) => t.id === studio.selectedTrackId) ?? null;
@@ -736,6 +750,55 @@ export function TimelineInspector({
                 </p>
               </div>
             )}
+
+            {/* DaVinci Clip Attributes Paste, Color Tags & Ripple Close Gaps (Default Collapsed) */}
+            <details
+              data-testid="inspector-clip-attrs-tags-details"
+              open={attrsTagsOpen}
+              onToggle={(e) => setAttrsTagsOpen(e.currentTarget.open)}
+              className="group border-b border-[var(--border-subtle)]"
+            >
+              <summary
+                data-testid="inspector-clip-attrs-tags-summary"
+                className="flex h-[26px] cursor-pointer list-none items-center justify-between gap-1.5 bg-[var(--bg-surface)] px-2.5 text-[11px] font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)] select-none [&::-webkit-details-marker]:hidden"
+              >
+                <span className="flex min-w-0 items-center gap-1">
+                  {attrsTagsOpen ? (
+                    <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+                  ) : (
+                    <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+                  )}
+                  <span className="truncate whitespace-nowrap">
+                    属性コピー・色タグ・ギャップ詰め
+                  </span>
+                </span>
+                <span className="flex shrink-0 items-center gap-1">
+                  {selectedClip &&
+                    projectClipAttrsTags.clipTags[selectedClip.id] &&
+                    projectClipAttrsTags.clipTags[selectedClip.id] !== "none" && (
+                      <span
+                        data-testid="inspector-clip-attrs-tags-summary-dot"
+                        className="inline-block h-2 w-2 rounded-full border border-white/40"
+                        style={{
+                          backgroundColor: getClipColorTagMeta(
+                            projectClipAttrsTags.clipTags[selectedClip.id],
+                          ).swatchHex,
+                        }}
+                      />
+                    )}
+                  {projectClipAttrsTags.copiedAttributes && (
+                    <span className="rounded-[2px] bg-[var(--accent-tint)] px-1 text-[8.5px] font-medium text-[var(--accent-focus)]">
+                      コピー済
+                    </span>
+                  )}
+                </span>
+              </summary>
+              <ClipAttributesTagsPanel
+                studio={studio}
+                selectedTrack={selectedTrack}
+                selectedClip={selectedClip}
+              />
+            </details>
 
             {/* Transform & Crop & Transition */}
             <div className="border-b border-[var(--border-subtle)]">
