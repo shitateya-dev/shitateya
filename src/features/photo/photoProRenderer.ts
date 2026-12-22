@@ -82,6 +82,13 @@ import {
   type SpotHealingPatchRecord,
 } from "./photoProStore";
 import {
+  applyRetouchStrokesToImageData,
+  hasActiveRetouchHeal,
+  type LayerRetouchHealState,
+  type RetouchStroke,
+} from "./retouchHealEngine";
+import { getRetouchHealState, resolveProjectRetouchHealMap } from "./retouchHealStore";
+import {
   type BrushStrokeRecord,
   hexToRgba,
   isPointInSelection,
@@ -120,6 +127,8 @@ export interface PhotoProRenderOptions {
   layerBlendIf?: Readonly<Record<string, BlendIfConfig>> | null;
   layerGradientPattern?: Readonly<Record<string, LayerGradientPatternConfig>> | null;
   layerTextWarpTelop?: Readonly<Record<string, TextWarpTelopConfig>> | null;
+  layerRetouchHeal?: Readonly<Record<string, LayerRetouchHealState>> | null;
+  activeRetouchHealStroke?: RetouchStroke | null;
   lensPerspective?: LensPerspectiveConfig | null;
   cropStraighten?: CropStraightenConfig | null;
   canvasExtensionFill?: CanvasExtensionFillConfig | null;
@@ -1458,6 +1467,44 @@ function resolveFallbackLayerGradientPatternToApply(
   return active;
 }
 
+function collectLayerRetouchStrokes(
+  state: LayerRetouchHealState | undefined,
+  activeStroke: RetouchStroke | null | undefined,
+): RetouchStroke[] {
+  if (state && (!state.enabled || state.showBeforeOriginal)) {
+    return [];
+  }
+  const strokes: RetouchStroke[] = [];
+  if (state && hasActiveRetouchHeal(state)) {
+    strokes.push(...state.strokes);
+  }
+  if (activeStroke) {
+    strokes.push(activeStroke);
+  }
+  return strokes;
+}
+
+function resolveFallbackLayerRetouchStrokesToApply(
+  project: ProjectSnapshotDto_Serialize,
+  layerRetouchHeal: Readonly<Record<string, LayerRetouchHealState>>,
+  activeLayerId?: string | null,
+  activeStroke?: RetouchStroke | null,
+): RetouchStroke[] {
+  const visibleLayers = project.layers.filter((layer) => layer.visible);
+  const targetActiveId =
+    activeLayerId && visibleLayers.some((layer) => layer.id === activeLayerId)
+      ? activeLayerId
+      : (visibleLayers[visibleLayers.length - 1]?.id ?? null);
+
+  const strokes: RetouchStroke[] = [];
+  for (const layer of visibleLayers) {
+    const cfg = layerRetouchHeal[layer.id];
+    const extra = layer.id === targetActiveId ? activeStroke : null;
+    strokes.push(...collectLayerRetouchStrokes(cfg, extra));
+  }
+  return strokes;
+}
+
 function createSolidRgbaBuffer(width: number, height: number, hex: string): Uint8ClampedArray {
   const [r, g, b] = hexToRgba(hex || "#141518");
   const out = new Uint8ClampedArray(width * height * 4);
@@ -1571,6 +1618,10 @@ export function renderPhotoProToCanvas(
     options.layerTextWarpTelop !== undefined
       ? (options.layerTextWarpTelop ?? {})
       : resolveProjectTextWarpTelopMap(getTextWarpTelopState(), project.id);
+  const effectiveLayerRetouchHeal: Readonly<Record<string, LayerRetouchHealState>> =
+    options.layerRetouchHeal !== undefined
+      ? (options.layerRetouchHeal ?? {})
+      : resolveProjectRetouchHealMap(getRetouchHealState(), project.id);
   const effectiveMagicWand: MagicWandConfig | null =
     options.magicWand !== undefined
       ? options.magicWand
@@ -1680,6 +1731,15 @@ export function renderPhotoProToCanvas(
         const beforeWipeSnapshot = hasSplitScreenWipe
           ? new Uint8ClampedArray(imageData.data)
           : null;
+        const fallbackRetouchStrokes = resolveFallbackLayerRetouchStrokesToApply(
+          project,
+          effectiveLayerRetouchHeal,
+          options.activeLayerId,
+          options.activeRetouchHealStroke,
+        );
+        if (fallbackRetouchStrokes.length > 0) {
+          applyRetouchStrokesToImageData(imageData, fallbackRetouchStrokes);
+        }
         if (hasMagicWand && effectiveMagicWand) {
           applyMagicWandToImageData(imageData, effectiveMagicWand);
         }
@@ -1795,10 +1855,15 @@ export function renderPhotoProToCanvas(
     }
   }
 
+  const retouchTargetLayerId: string | null =
+    options.activeLayerId && visibleLayers.some((layer) => layer.id === options.activeLayerId)
+      ? options.activeLayerId
+      : (visibleLayers[visibleLayers.length - 1]?.id ?? null);
   let appliedPerLayerStylesOffscreen = false;
   let appliedPerLayerLiquifyOffscreen = false;
   let appliedPerLayerBlendIfOffscreen = false;
   let appliedPerLayerGradientPatternOffscreen = false;
+  let appliedPerLayerRetouchHealOffscreen = false;
   let appliedMagicWandOffscreen = false;
   for (const layer of project.layers) {
     if (!layer.visible) continue;
@@ -1814,6 +1879,13 @@ export function renderPhotoProToCanvas(
     const textWarpTelopConfig = !options.bypassAdjustment
       ? effectiveLayerTextWarpTelop[layer.id]
       : undefined;
+    const layerRetouchStrokes = !options.bypassAdjustment
+      ? collectLayerRetouchStrokes(
+          effectiveLayerRetouchHeal[layer.id],
+          layer.id === retouchTargetLayerId ? options.activeRetouchHealStroke : null,
+        )
+      : [];
+    const layerHasActiveRetouchHeal = layerRetouchStrokes.length > 0;
     const layerHasActiveGradientPattern = Boolean(
       gradPatConfig && hasActiveGradientPattern(gradPatConfig),
     );
@@ -1825,7 +1897,8 @@ export function renderPhotoProToCanvas(
       layerHasActiveLiquify ||
       layerHasMagicWand ||
       layerHasActiveBlendIf ||
-      layerHasActiveGradientPattern
+      layerHasActiveGradientPattern ||
+      layerHasActiveRetouchHeal
     ) {
       const offscreen = createOffscreenStyleCanvas(w, h, options.createOffscreenCanvas);
       if (offscreen) {
@@ -1842,6 +1915,9 @@ export function renderPhotoProToCanvas(
         );
         try {
           const layerImageData = offscreen.ctx.getImageData(0, 0, w, h);
+          if (layerHasActiveRetouchHeal) {
+            applyRetouchStrokesToImageData(layerImageData, layerRetouchStrokes);
+          }
           if (layerHasActiveLiquify && liquifyConfig) {
             const warped = applyLiquifyWarpToRgba(layerImageData.data, w, h, liquifyConfig);
             if (warped !== layerImageData.data) {
@@ -1906,6 +1982,9 @@ export function renderPhotoProToCanvas(
           if (layerHasActiveBlendIf) {
             appliedPerLayerBlendIfOffscreen = true;
           }
+          if (layerHasActiveRetouchHeal) {
+            appliedPerLayerRetouchHealOffscreen = true;
+          }
           continue;
         } catch {
           // Fallback to direct layer draw if offscreen pixel read is restricted.
@@ -1941,6 +2020,17 @@ export function renderPhotoProToCanvas(
 
   const imageData = ctx.getImageData(0, 0, w, h);
   const beforeWipeSnapshot = hasSplitScreenWipe ? new Uint8ClampedArray(imageData.data) : null;
+  if (!options.bypassAdjustment && !appliedPerLayerRetouchHealOffscreen) {
+    const fallbackRetouchStrokes = resolveFallbackLayerRetouchStrokesToApply(
+      project,
+      effectiveLayerRetouchHeal,
+      options.activeLayerId,
+      options.activeRetouchHealStroke,
+    );
+    if (fallbackRetouchStrokes.length > 0) {
+      applyRetouchStrokesToImageData(imageData, fallbackRetouchStrokes);
+    }
+  }
   if (!options.bypassAdjustment && !appliedPerLayerLiquifyOffscreen) {
     const fallbackLayerLiquify = resolveFallbackLayerLiquifyToApply(
       project,
@@ -2113,6 +2203,7 @@ export function captureMagicWandPreviewSample(
     layerBlendIf: null,
     layerGradientPattern: null,
     layerTextWarpTelop: null,
+    layerRetouchHeal: null,
     colorMatchWipe: null,
     lensPerspective: null,
     cropStraighten: null,

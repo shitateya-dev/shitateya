@@ -100,6 +100,14 @@ import {
   useEffectivePhotoProject,
   usePhotoProState,
 } from "../photo/photoProStore";
+import { RetouchHealPanel } from "../photo/RetouchHealPanel";
+import { hasActiveRetouchHeal, type RetouchMode } from "../photo/retouchHealEngine";
+import {
+  type RetouchBrushParamsPatch,
+  resolveLayerRetouchHeal,
+  retouchHealActions,
+  useRetouchHealState,
+} from "../photo/retouchHealStore";
 import { hasActiveSmartFilters, type SmartFilterStack } from "../photo/smartFilterMath";
 import { TextWarpTelopPanel } from "../photo/TextWarpTelopPanel";
 import {
@@ -263,6 +271,7 @@ export interface PhotoInspectorProps {
   initialBlendIfOpen?: boolean;
   initialGradientPatternOpen?: boolean;
   initialTextWarpTelopOpen?: boolean;
+  initialRetouchHealOpen?: boolean;
   initialMagicWandOpen?: boolean;
   initialLiquifyOpen?: boolean;
   initialCropStraightenOpen?: boolean;
@@ -342,6 +351,7 @@ export function PhotoInspector({
   initialBlendIfOpen,
   initialGradientPatternOpen,
   initialTextWarpTelopOpen,
+  initialRetouchHealOpen,
   initialMagicWandOpen,
   initialLiquifyOpen,
   initialCropStraightenOpen,
@@ -369,6 +379,7 @@ export function PhotoInspector({
   const proState = usePhotoProState();
   const gradientPatternState = useGradientPatternState();
   const textWarpTelopState = useTextWarpTelopState();
+  const retouchHealState = useRetouchHealState();
   const compareEyedropperState = usePhotoCompareEyedropperState();
   const isAllOpenInitial = initialOpenSection === "all";
   const normalizedInitialSection = normalizePhotoInspectorSectionId(initialOpenSection);
@@ -410,6 +421,7 @@ export function PhotoInspector({
     initialGradientPatternOpen ?? false,
   );
   const [textWarpTelopOpen, setTextWarpTelopOpen] = useState(initialTextWarpTelopOpen ?? false);
+  const [retouchHealOpen, setRetouchHealOpen] = useState(initialRetouchHealOpen ?? false);
   const [magicWandOpen, setMagicWandOpen] = useState(
     initialMagicWandOpen ?? (isAllOpenInitial || normalizedInitialSection === "magicWand"),
   );
@@ -1152,6 +1164,58 @@ export function PhotoInspector({
     onLiquifyChange?.(targetLayerId, resetConfig ?? createDefaultLiquifyConfig());
   };
 
+  const activeRetouchLayerId =
+    selectedLayer?.id ?? project?.layers[project.layers.length - 1]?.id ?? null;
+  const activeRetouchHeal = useMemo(
+    () => resolveLayerRetouchHeal(retouchHealState, activeRetouchLayerId, project?.id ?? null),
+    [retouchHealState, activeRetouchLayerId, project?.id],
+  );
+  const retouchHealModified = hasActiveRetouchHeal(activeRetouchHeal);
+
+  useEffect(() => {
+    if (!activeRetouchLayerId) return;
+    if (proState.extendedTool === "healing") {
+      retouchHealActions.setMode(activeRetouchLayerId, "spot_heal", project?.id ?? null);
+    } else if (proState.extendedTool === "clone") {
+      retouchHealActions.setMode(activeRetouchLayerId, "clone_stamp", project?.id ?? null);
+    }
+  }, [proState.extendedTool, activeRetouchLayerId, project?.id]);
+
+  const handleRetouchSetMode = (mode: RetouchMode) => {
+    if (!activeRetouchLayerId) return;
+    retouchHealActions.setMode(activeRetouchLayerId, mode, project?.id ?? null);
+  };
+
+  const handleRetouchUpdateBrushParams = (patch: RetouchBrushParamsPatch) => {
+    if (!activeRetouchLayerId) return;
+    retouchHealActions.setBrushParams(activeRetouchLayerId, patch, project?.id ?? null);
+  };
+
+  const handleRetouchToggleEnabled = () => {
+    if (!activeRetouchLayerId) return;
+    retouchHealActions.toggleEnabled(activeRetouchLayerId, project?.id ?? null);
+  };
+
+  const handleRetouchToggleShowBefore = (showBefore: boolean) => {
+    if (!activeRetouchLayerId) return;
+    retouchHealActions.setShowBeforeOriginal(activeRetouchLayerId, showBefore, project?.id ?? null);
+  };
+
+  const handleRetouchUndoStroke = () => {
+    if (!activeRetouchLayerId) return;
+    retouchHealActions.undoLastStroke(activeRetouchLayerId, project?.id ?? null);
+  };
+
+  const handleRetouchClearStrokes = () => {
+    if (!activeRetouchLayerId) return;
+    retouchHealActions.clearStrokes(activeRetouchLayerId, project?.id ?? null);
+  };
+
+  const handleRetouchQuickDemoHeal = () => {
+    if (!activeRetouchLayerId) return;
+    retouchHealActions.applyQuickDemoHeal(activeRetouchLayerId, project?.id ?? null);
+  };
+
   const handleToggleMagicWandSeedPick = () => {
     if (!project || layers.length === 0) return;
     photoProActions.toggleMagicWandSeedPickActive();
@@ -1321,6 +1385,65 @@ export function PhotoInspector({
             />
           </div>
         )}
+
+        {/* スポット修復・コピースタンプ（初期折りたたみ <details>） */}
+        <details
+          data-testid="photo-inspector-retouch-heal-section"
+          open={retouchHealOpen}
+          onToggle={(e) => setRetouchHealOpen(e.currentTarget.open)}
+          className="border-b border-[var(--border-subtle)]"
+        >
+          <summary
+            data-testid="photo-retouch-heal-summary"
+            className="flex h-[28px] cursor-pointer list-none items-center justify-between gap-1 bg-[var(--bg-surface)] px-2.5 text-[11px] font-semibold tracking-[0.03em] text-[var(--text-secondary)] select-none hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] [&::-webkit-details-marker]:hidden"
+          >
+            <span className="flex min-w-0 items-center gap-1">
+              {retouchHealOpen ? (
+                <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+              ) : (
+                <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+              )}
+              <span className="truncate whitespace-nowrap">スポット修復・コピースタンプ</span>
+              {(!activeRetouchHeal.enabled || activeRetouchHeal.strokes.length > 0) && (
+                <span
+                  data-testid="photo-retouch-heal-badge"
+                  className="shrink-0 whitespace-nowrap rounded-[2px] bg-[var(--bg-panel)] px-1 font-mono text-[9px] text-[var(--text-muted)] tabular-nums"
+                >
+                  {activeRetouchHeal.showBeforeOriginal
+                    ? "比較中"
+                    : !activeRetouchHeal.enabled
+                      ? "一時無効"
+                      : `${activeRetouchHeal.strokes.length}回`}
+                </span>
+              )}
+            </span>
+            {retouchHealModified && (
+              <span
+                aria-hidden="true"
+                data-testid="photo-retouch-heal-modified-dot"
+                className="inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent-focus)]"
+              />
+            )}
+          </summary>
+          <RetouchHealPanel
+            state={activeRetouchHeal}
+            layerName={selectedLayer?.name}
+            paintActive={retouchHealState.paintActive}
+            pickingCloneSource={retouchHealState.pickingCloneSource}
+            disabled={!project || !activeRetouchLayerId}
+            onSetMode={handleRetouchSetMode}
+            onUpdateBrushParams={handleRetouchUpdateBrushParams}
+            onTogglePaintActive={() => retouchHealActions.togglePaintActive()}
+            onStartPickCloneSource={() =>
+              retouchHealActions.setPickingCloneSource(!retouchHealState.pickingCloneSource)
+            }
+            onToggleEnabled={handleRetouchToggleEnabled}
+            onToggleShowBeforeOriginal={handleRetouchToggleShowBefore}
+            onUndoLastStroke={handleRetouchUndoStroke}
+            onClearStrokes={handleRetouchClearStrokes}
+            onQuickDemoHeal={handleRetouchQuickDemoHeal}
+          />
+        </details>
 
         {/* Color Grading Section (Default Open) */}
         <div
