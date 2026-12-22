@@ -11,6 +11,7 @@ mod bible;
 mod cli;
 mod compositing;
 mod library;
+mod mograph;
 mod photo;
 mod presets;
 mod project;
@@ -428,6 +429,9 @@ impl McpToolExecutorPort for ShitateyaMcpExecutor<'_> {
             return result;
         }
         if let Some(result) = compositing::try_execute(self, tool_name, project_path, args) {
+            return result;
+        }
+        if let Some(result) = mograph::try_execute(self, tool_name, project_path, args) {
             return result;
         }
 

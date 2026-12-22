@@ -2157,6 +2157,138 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
                 }
             }),
         ),
+        tool(
+            "get_mograph_state",
+            "Read-only inspection of parent/child transform hierarchy & anchor points (#486), trim path overlays (#485), and image sequence clip specs (#489) on the project timeline.",
+            json!({
+                "type": "object",
+                "required": ["project_path"],
+                "properties": {
+                    "project_path": { "type": "string", "description": "Target .sht project path" }
+                }
+            }),
+        ),
+        tool(
+            "set_clip_parent_anchor",
+            "Set or update a video clip's anchor pivot point and/or parent clip relationship (#486), or detach from parent while preserving visual pose at at_time_ms. Validates both anchor and parent (including cycle rejection) upfront before mutating. When both anchor and parent change in one call, applies anchor first then parent (up to 2 undo entries; single-field changes push 1 undo entry). Idempotent when values are unchanged.",
+            json!({
+                "type": "object",
+                "required": ["project_path", "clip_id"],
+                "properties": {
+                    "project_path": { "type": "string", "description": "Target .sht project path" },
+                    "clip_id": { "type": "string", "description": "Target video clip ID" },
+                    "anchor_x": { "type": "number", "description": "Normalized horizontal anchor offset (-2.0..=2.0)" },
+                    "anchor_y": { "type": "number", "description": "Normalized vertical anchor offset (-2.0..=2.0)" },
+                    "preserve_visual_position": { "type": "boolean", "default": true, "description": "Compensate local position when changing anchor so the clip stays visually in place" },
+                    "parent_clip_id": { "type": "string", "description": "Parent video clip ID to follow, or null to unparent (omit to leave unchanged)" },
+                    "preserve_visual_pose": { "type": "boolean", "default": true, "description": "Preserve on-screen pose at at_time_ms when attaching or detaching parent" },
+                    "unparent_preserving_pose": { "type": "boolean", "default": false, "description": "Shorthand to detach from parent while preserving exact visual pose at at_time_ms" },
+                    "at_time_ms": { "type": "integer", "description": "Timeline time in ms for visual pose/position compensation (defaults to clip start_ms)" }
+                }
+            }),
+        ),
+        tool(
+            "upsert_trim_path",
+            "Create or partially update a non-destructive Trim Path vector stroke animation and tip-following marker overlay (#485). Colors must use #RRGGBB or #RRGGBBAA (3-digit #RGB is rejected).",
+            json!({
+                "type": "object",
+                "required": ["project_path", "id"],
+                "properties": {
+                    "project_path": { "type": "string", "description": "Target .sht project path" },
+                    "id": { "type": "string", "description": "Unique trim path overlay ID" },
+                    "name": { "type": "string", "description": "Display name (required on create)" },
+                    "enabled": { "type": "boolean", "default": true },
+                    "start_ms": { "type": "integer", "description": "Start time in ms (required on create)" },
+                    "duration_ms": { "type": "integer", "description": "Total display duration in ms >= 1 (required on create)" },
+                    "draw_duration_ms": { "type": "integer", "description": "Optional draw completion duration in ms (1..=duration_ms); pass null to clear back to full duration_ms" },
+                    "trim_start_pct": { "type": "number", "default": 0.0, "description": "Start fraction (0.0..=1.0)" },
+                    "trim_end_pct": { "type": "number", "default": 1.0, "description": "End fraction (0.0..=1.0, >= trim_start_pct)" },
+                    "easing": { "type": "string", "enum": ["linear", "ease_in", "ease_out", "ease_in_out", "hold", "cubic_bezier"], "default": "linear" },
+                    "bezier": { "type": "array", "items": { "type": "number" }, "description": "[x1, y1, x2, y2] control points when easing='cubic_bezier'" },
+                    "anchors": { "type": "array", "items": { "type": "object" }, "description": "2+ anchor objects {x, y, handle_in_x?, handle_in_y?, handle_out_x?, handle_out_y?} within -0.5..=1.5 (required on create)" },
+                    "closed": { "type": "boolean", "default": false },
+                    "stroke_color_hex": { "type": "string", "default": "#38bdf8", "description": "#RRGGBB or #RRGGBBAA stroke color" },
+                    "stroke_width_px": { "type": "number", "default": 8.0, "description": "Stroke width in px (1.0..=200.0)" },
+                    "line_cap": { "type": "string", "enum": ["round", "butt", "square"], "default": "round" },
+                    "line_join": { "type": "string", "enum": ["round", "miter", "bevel"], "default": "round" },
+                    "opacity": { "type": "number", "default": 1.0, "description": "Overlay opacity (0.0..=1.0)" },
+                    "dashed": { "type": "boolean", "default": false },
+                    "dash_length_px": { "type": "number", "default": 18.0 },
+                    "dash_gap_px": { "type": "number", "default": 12.0 },
+                    "marker": { "type": "object", "description": "Tip marker patch {kind?: none|arrow|pin|circle|image, size_px?, color_hex?, border_color_hex?, image_path?, orient_to_path?, rotation_offset_deg?, visible_at_start?}" }
+                }
+            }),
+        ),
+        tool(
+            "remove_trim_path",
+            "Remove a trim path overlay from the project timeline by trim_path_id (#485).",
+            json!({
+                "type": "object",
+                "required": ["project_path", "trim_path_id"],
+                "properties": {
+                    "project_path": { "type": "string", "description": "Target .sht project path" },
+                    "trim_path_id": { "type": "string", "description": "ID of the trim path overlay to remove" }
+                }
+            }),
+        ),
+        tool(
+            "import_image_sequence",
+            "Import numbered transparent PNG files (via either 'paths' or 'dir_path') in natural numeric order with missing-frame detection as a frame-accurate video clip (#489).",
+            json!({
+                "type": "object",
+                "required": ["project_path", "track_id", "clip_id", "name"],
+                "properties": {
+                    "project_path": { "type": "string", "description": "Target .sht project path" },
+                    "track_id": { "type": "string", "description": "Destination video track ID" },
+                    "clip_id": { "type": "string", "description": "Unique new clip ID" },
+                    "name": { "type": "string", "description": "Display clip name" },
+                    "paths": { "type": "array", "items": { "type": "string" }, "description": "Explicit list of numbered PNG file paths (mutually exclusive with dir_path)" },
+                    "dir_path": { "type": "string", "description": "Directory containing numbered PNG files (mutually exclusive with paths)" },
+                    "gap_policy": { "type": "string", "enum": ["leave_blank", "hold_previous", "substitute_path"], "default": "leave_blank" },
+                    "substitute_path": { "type": "string", "description": "Replacement PNG path when gap_policy='substitute_path'" },
+                    "start_frame": { "type": "integer", "default": 0, "description": "Starting timeline frame index" },
+                    "placement_mode": { "type": "string", "enum": ["append", "overlay", "exact"], "default": "exact" },
+                    "transform": { "type": "object", "description": "Optional initial ClipTransform overrides" }
+                }
+            }),
+        ),
+        tool(
+            "update_image_sequence",
+            "Update an existing image sequence clip's gap handling policy and/or replace or fill a single numbered frame slot without shifting sibling frames (#489). Idempotent when gap_policy and substitute_path are unchanged without frame replacement.",
+            json!({
+                "type": "object",
+                "required": ["project_path", "clip_id"],
+                "properties": {
+                    "project_path": { "type": "string", "description": "Target .sht project path" },
+                    "clip_id": { "type": "string", "description": "Existing image sequence clip ID" },
+                    "gap_policy": { "type": "string", "enum": ["leave_blank", "hold_previous", "substitute_path"] },
+                    "substitute_path": { "type": "string", "description": "Replacement PNG path (required when gap_policy='substitute_path' and missing frames remain)" },
+                    "replace_frame_number": { "type": "integer", "description": "Frame number to replace/fill (must be paired with replace_frame_path)" },
+                    "replace_frame_path": { "type": "string", "description": "Existing replacement PNG path (must be paired with replace_frame_number)" }
+                }
+            }),
+        ),
+        tool(
+            "export_timeline_png_sequence",
+            "Export the timeline (or specified frame range) as a numbered lossless RGBA8 PNG sequence using the exact same renderer as Preview PNG (#489).",
+            json!({
+                "type": "object",
+                "required": ["project_path", "output_dir"],
+                "properties": {
+                    "project_path": { "type": "string", "description": "Target .sht project path" },
+                    "output_dir": { "type": "string", "description": "Destination folder path" },
+                    "prefix": { "type": "string", "default": "frame_", "description": "Filename prefix (no '/', '\\', or '..')" },
+                    "start_number": { "type": "integer", "default": 1, "description": "First output frame number" },
+                    "pad_width": { "type": "integer", "default": 4, "description": "Zero-padding width (0..=12)" },
+                    "width": { "type": "integer", "description": "Optional export width (16..=7680, requires height)" },
+                    "height": { "type": "integer", "description": "Optional export height (16..=7680, requires width)" },
+                    "start_frame": { "type": "integer", "description": "Optional inclusive start timeline frame index" },
+                    "end_frame": { "type": "integer", "description": "Optional exclusive end timeline frame index" },
+                    "transparent_background": { "type": "boolean", "default": true },
+                    "background_hex": { "type": "string", "description": "Background hex color (#RGB/#RRGGBB/#RRGGBBAA) when transparent_background=false" }
+                }
+            }),
+        ),
     ]
 }
 
