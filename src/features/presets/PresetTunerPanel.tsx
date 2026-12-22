@@ -242,7 +242,7 @@ export function PresetTunerPanel({
               className={`shrink-0 rounded-[2px] border px-1 text-[9px] font-semibold ${
                 isBuiltinSelected
                   ? "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
-                  : "border-[#3fb97a]/50 bg-[#3fb97a]/15 text-[#3fb97a]"
+                  : "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
               }`}
             >
               {isBuiltinSelected ? "標準" : "独自"}

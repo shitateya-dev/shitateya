@@ -249,7 +249,7 @@ export function SceneLayoutSvgPreview({
       role="img"
       aria-label={`シーン構成レイアウトプレビュー（${preset.slots.length}スロット）`}
       data-testid={compact ? "scene-mini-svg-preview" : "scene-stage-svg-preview"}
-      className={`block shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[#101217] ${className}`}
+      className={`block shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--meter-well-bg)] ${className}`}
     >
       {/* Subtle 16:9 stage grid */}
       <line
@@ -1111,7 +1111,7 @@ export function SceneCompositionPresetsPanel({
       {captureOpen && (
         <div
           data-testid="scene-preset-capture-form"
-          className="border-b border-[var(--border-default)] bg-[#171b24] px-2.5 py-2"
+          className="border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-2"
         >
           <div className="mb-1.5 flex items-center justify-between gap-2">
             <span className="text-[10px] font-semibold text-[var(--text-primary)]">
@@ -1185,8 +1185,8 @@ export function SceneCompositionPresetsPanel({
           }
           className={`flex items-center justify-between gap-2 border-b px-2.5 py-1.5 text-[10px] ${
             store.lastError
-              ? "border-red-500/40 bg-red-500/15 text-red-200"
-              : "border-emerald-500/40 bg-emerald-500/15 text-emerald-200"
+              ? "border-[var(--btn-danger-border)] bg-[var(--toast-error-bg)] text-[var(--btn-danger-fg)]"
+              : "border-[var(--tone-emerald-border)] bg-[var(--toast-success-bg)] text-[var(--tone-emerald-fg)]"
           }`}
         >
           <span className="min-w-0 flex-1 leading-snug">
@@ -1251,7 +1251,7 @@ export function SceneCompositionPresetsPanel({
                       className={`rounded-[2px] border transition-colors ${
                         isSelected
                           ? "border-[var(--accent-focus)] bg-[var(--accent-tint)]"
-                          : "border-[var(--border-default)] bg-[var(--bg-surface)] hover:border-[#4b5363] hover:bg-[var(--bg-hover)]"
+                          : "border-[var(--border-default)] bg-[var(--bg-surface)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)]"
                       }`}
                     >
                       <button
@@ -1276,7 +1276,7 @@ export function SceneCompositionPresetsPanel({
                               className={`shrink-0 rounded-[2px] border px-1 py-0 text-[9px] font-semibold ${
                                 preset.isBuiltin
                                   ? "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)]"
-                                  : "border-[#3fb97a]/50 bg-[#3fb97a]/15 text-[#3fb97a]"
+                                  : "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
                               }`}
                             >
                               {preset.isBuiltin ? "標準" : "独自"}
@@ -1291,17 +1291,17 @@ export function SceneCompositionPresetsPanel({
                             </span>
                             <span>{(preset.defaultDurationMs / 1000).toFixed(1)}秒</span>
                             {preset.overlays.length > 0 && (
-                              <span className="rounded-[2px] bg-amber-500/15 px-1 text-amber-300">
+                              <span className="rounded-[2px] bg-[var(--tone-amber-bg)] px-1 text-[var(--tone-amber-fg)]">
                                 装飾枠
                               </span>
                             )}
                             {preset.sceneColorGrade && (
-                              <span className="rounded-[2px] bg-sky-500/15 px-1 text-sky-300">
+                              <span className="rounded-[2px] bg-[var(--tone-cyan-bg)] px-1 text-[var(--tone-cyan-fg)]">
                                 色調
                               </span>
                             )}
                             {preset.subtitleDefault && (
-                              <span className="rounded-[2px] bg-purple-500/15 px-1 text-purple-300">
+                              <span className="rounded-[2px] bg-[var(--tone-purple-bg)] px-1 text-[var(--tone-purple-fg)]">
                                 既定字幕
                               </span>
                             )}
@@ -1354,7 +1354,7 @@ export function SceneCompositionPresetsPanel({
                 </div>
 
                 {/* Live Real-time Stage Preview */}
-                <div className="flex justify-center rounded-[2px] border border-[var(--border-subtle)] bg-[#0c0e13] p-1.5">
+                <div className="flex justify-center rounded-[2px] border border-[var(--border-subtle)] bg-[var(--meter-well-bg)] p-1.5">
                   <SceneLayoutSvgPreview
                     preset={builderPreviewPreset}
                     highlightedSlotKey={activeBuilderSlot?.slotKey ?? null}
@@ -1484,7 +1484,7 @@ export function SceneCompositionPresetsPanel({
                             });
                             setSelectedBuilderSlotIdx((i) => Math.max(0, i - 1));
                           }}
-                          className="flex h-[20px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-red-500/40 bg-red-500/10 px-1.5 text-[9px] text-red-300 hover:bg-red-500/20 disabled:opacity-35"
+                          className="flex h-[20px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-1.5 text-[9px] text-[var(--btn-danger-fg)] hover:bg-[var(--btn-danger-bg-hover)] disabled:opacity-35"
                         >
                           <Trash2 className="h-2.5 w-2.5 shrink-0" />
                           <span>削除</span>
@@ -1754,7 +1754,7 @@ export function SceneCompositionPresetsPanel({
                       onClick={() => toggleBuilderOverlay("film_strip_frame")}
                       className={`h-[22px] shrink-0 whitespace-nowrap rounded-[2px] border px-2 text-[10px] ${
                         builderDraft.overlays.some((o) => o.kind === "film_strip_frame")
-                          ? "border-amber-400 bg-amber-500/20 text-amber-200"
+                          ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
                           : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
                       }`}
                     >
@@ -1766,7 +1766,7 @@ export function SceneCompositionPresetsPanel({
                       onClick={() => toggleBuilderOverlay("cinema_letterbox")}
                       className={`h-[22px] shrink-0 whitespace-nowrap rounded-[2px] border px-2 text-[10px] ${
                         builderDraft.overlays.some((o) => o.kind === "cinema_letterbox")
-                          ? "border-amber-400 bg-amber-500/20 text-amber-200"
+                          ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
                           : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
                       }`}
                     >
@@ -1780,7 +1780,7 @@ export function SceneCompositionPresetsPanel({
                         builderDraft.overlays.some(
                           (o) => o.kind === "split_divider" && o.orientation === "horizontal",
                         )
-                          ? "border-amber-400 bg-amber-500/20 text-amber-200"
+                          ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
                           : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
                       }`}
                     >
@@ -1794,7 +1794,7 @@ export function SceneCompositionPresetsPanel({
                         builderDraft.overlays.some(
                           (o) => o.kind === "split_divider" && o.orientation === "vertical",
                         )
-                          ? "border-amber-400 bg-amber-500/20 text-amber-200"
+                          ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
                           : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
                       }`}
                     >
@@ -1889,7 +1889,7 @@ export function SceneCompositionPresetsPanel({
                         className={`shrink-0 rounded-[2px] border px-1 text-[9px] font-semibold ${
                           selectedPreset.isBuiltin
                             ? "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
-                            : "border-[#3fb97a]/50 bg-[#3fb97a]/15 text-[#3fb97a]"
+                            : "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
                         }`}
                       >
                         {selectedPreset.isBuiltin ? "標準" : "独自"}
@@ -1934,7 +1934,7 @@ export function SceneCompositionPresetsPanel({
                           onClick={() =>
                             void scenePresetsStoreActions.deletePreset(selectedPreset.id)
                           }
-                          className="flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-red-500/40 bg-red-500/10 px-2 text-[10px] text-red-300 hover:bg-red-500/20"
+                          className="flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-2 text-[10px] text-[var(--btn-danger-fg)] hover:bg-[var(--btn-danger-bg-hover)]"
                         >
                           <Trash2 className="h-3 w-3 shrink-0" />
                           <span>削除</span>
@@ -1945,7 +1945,7 @@ export function SceneCompositionPresetsPanel({
                 </div>
 
                 {/* Live Large SVG Composition Stage */}
-                <div className="flex flex-col items-center gap-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[#0c0e13] p-2">
+                <div className="flex flex-col items-center gap-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--meter-well-bg)] p-2">
                   <SceneLayoutSvgPreview preset={selectedPreset} className="h-[158px] w-[280px]" />
                   <div className="flex flex-wrap items-center justify-center gap-1.5 text-[9px] text-[var(--text-secondary)]">
                     <span className="rounded-[2px] bg-[var(--bg-surface)] px-1.5 py-0.5">
@@ -1954,21 +1954,21 @@ export function SceneCompositionPresetsPanel({
                     {selectedPreset.overlays.map((ov) => (
                       <span
                         key={overlaySemanticKey(ov)}
-                        className="inline-flex items-center gap-1 rounded-[2px] bg-amber-500/15 px-1.5 py-0.5 text-amber-200"
+                        className="inline-flex items-center gap-1 rounded-[2px] bg-[var(--tone-amber-bg)] px-1.5 py-0.5 text-[var(--tone-amber-fg)]"
                       >
                         <Film className="h-2.5 w-2.5 shrink-0" />
                         {formatOverlaySummaryJa(ov)}
                       </span>
                     ))}
                     {selectedPreset.sceneColorGrade && (
-                      <span className="rounded-[2px] bg-sky-500/15 px-1.5 py-0.5 text-sky-200">
+                      <span className="rounded-[2px] bg-[var(--tone-cyan-bg)] px-1.5 py-0.5 text-[var(--tone-cyan-fg)]">
                         全体色調（コントラスト{" "}
                         {(selectedPreset.sceneColorGrade.contrast ?? 0) >= 0 ? "+" : ""}
                         {Math.round((selectedPreset.sceneColorGrade.contrast ?? 0) * 100)}%）
                       </span>
                     )}
                     {selectedPreset.subtitleDefault && (
-                      <span className="rounded-[2px] bg-purple-500/15 px-1.5 py-0.5 text-purple-200">
+                      <span className="rounded-[2px] bg-[var(--tone-purple-bg)] px-1.5 py-0.5 text-[var(--tone-purple-fg)]">
                         既定字幕: {selectedPreset.subtitleDefault.fontFamily}
                       </span>
                     )}
@@ -2126,7 +2126,7 @@ export function SceneCompositionPresetsPanel({
             className="shrink-0 border-t border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-2"
           >
             <div className="mb-1 flex items-center gap-1.5 text-[10px] font-semibold text-[var(--text-primary)]">
-              <Subtitles className="h-3.5 w-3.5 shrink-0 text-[#c78d36]" />
+              <Subtitles className="h-3.5 w-3.5 shrink-0 text-[var(--tone-amber-fg)]" />
               <span>字幕トラックの既定デザイン設定</span>
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
