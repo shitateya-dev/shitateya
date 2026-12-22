@@ -21,6 +21,7 @@ import {
   SceneLayoutSvgPreview,
   scenePresetsStoreActions,
 } from "../features/presets";
+import { computeSlotPreviewLabelLayouts } from "../features/presets/SceneCompositionPresetsPanel";
 import { SubtitleInspectorTab } from "../features/timeline/SubtitleInspectorTab";
 import type { commands, SceneCompositionPresetDto_Deserialize } from "../generated/bindings";
 
@@ -596,5 +597,96 @@ describe("Issue #370 汎用Nスロット・シーン構成プリセットスタ�
     expect(subTabHtml).toContain("字幕トラック既定デザイン");
     expect(subTabHtml).toContain('data-testid="subtitle-track-default-badge"');
     expect(subTabHtml).toContain("既存字幕へも一括反映");
+  });
+
+  it("シナリオ 5: 全画面クリップを重ねたタイムライン取り込みシーン構成でも SVG プレビューのスロット名・Z順ピルが互いに重ならない (Issue #425)", () => {
+    const stackedPreset = {
+      slots: [
+        {
+          slotKey: "slot_v1",
+          label: "clip-v1.png",
+          zOrder: 0,
+          startOffsetMs: 0,
+          acceptedKinds: ["image" as const, "video" as const],
+          posX: 0,
+          posY: 0,
+          scale: 1,
+          rotation: 0,
+          opacity: 1,
+          keyframes: [],
+          effects: [],
+        },
+        {
+          slotKey: "slot_v2",
+          label: "clip-v2.png",
+          zOrder: 1,
+          startOffsetMs: 0,
+          acceptedKinds: ["image" as const, "video" as const],
+          posX: 0,
+          posY: 0,
+          scale: 1,
+          rotation: 0,
+          opacity: 1,
+          keyframes: [],
+          effects: [],
+        },
+        {
+          slotKey: "slot_v3",
+          label: "title-overlay.png",
+          zOrder: 2,
+          startOffsetMs: 0,
+          acceptedKinds: ["image" as const],
+          posX: 0,
+          posY: 0,
+          scale: 1,
+          rotation: 0,
+          opacity: 1,
+          keyframes: [],
+          effects: [],
+        },
+      ],
+      overlays: [],
+      sceneColorGrade: undefined,
+      subtitleDefault: undefined,
+    };
+
+    const sorted = stackedPreset.slots.map((slot, index) => ({ slot, index }));
+    const assertZeroOverlap = (boxes: ReturnType<typeof computeSlotPreviewLabelLayouts>) => {
+      for (let i = 0; i < boxes.length; i += 1) {
+        for (let j = i + 1; j < boxes.length; j += 1) {
+          const a = boxes[i];
+          const b = boxes[j];
+          const overlaps = !(
+            a.x + a.width <= b.x ||
+            b.x + b.width <= a.x ||
+            a.y + a.height <= b.y ||
+            b.y + b.height <= a.y
+          );
+          expect(overlaps).toBe(false);
+        }
+      }
+    };
+
+    // 1. フルサイズプレビュー (320x180) とコンパクトプレビュー (128x72) の両方で完全非重複
+    const fullLayouts = computeSlotPreviewLabelLayouts(sorted, 320, 180, false);
+    expect(fullLayouts).toHaveLength(3);
+    assertZeroOverlap(fullLayouts);
+    expect(fullLayouts[1].y).toBeGreaterThanOrEqual(fullLayouts[0].y + fullLayouts[0].height);
+    expect(fullLayouts[2].y).toBeGreaterThanOrEqual(fullLayouts[1].y + fullLayouts[1].height);
+
+    const compactLayouts = computeSlotPreviewLabelLayouts(sorted, 128, 72, true);
+    expect(compactLayouts).toHaveLength(3);
+    assertZeroOverlap(compactLayouts);
+
+    // 2. 実 SVG 描画にも全スロット名・Z順・data-slot-label-pill が出力される
+    const svgHtml = renderToStaticMarkup(
+      createElement(SceneLayoutSvgPreview, { preset: stackedPreset }),
+    );
+    expect(svgHtml).toContain('data-slot-label-pill="slot_v1"');
+    expect(svgHtml).toContain('data-slot-label-pill="slot_v2"');
+    expect(svgHtml).toContain('data-slot-label-pill="slot_v3"');
+    expect(svgHtml).toContain("clip-v1.png");
+    expect(svgHtml).toContain("clip-v2.png");
+    expect(svgHtml).toContain("title-overlay…");
   });
 });

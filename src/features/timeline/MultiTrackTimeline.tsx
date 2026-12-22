@@ -4018,7 +4018,7 @@ export function MultiTrackTimeline({
                       const displayStart = isDraggingAdj ? dragState.currentStartMs : adj.startMs;
                       const leftPx = msToPx(displayStart);
                       const widthPx = Math.max(28, msToPx(adj.durationMs));
-                      const tags = summarizeAdjustmentEffects(adj);
+                      const tags = summarizeAdjustmentEffects(adj, timeline.tracks);
 
                       return (
                         <button

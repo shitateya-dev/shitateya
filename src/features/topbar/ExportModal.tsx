@@ -1230,7 +1230,7 @@ export function ExportModal({
                               : "font-medium leading-snug text-[var(--status-ok)]"
                           }
                         >
-                          {parityAudit.summaryJa}
+                          {parityAudit.summaryJa.replace(/^[⚠✅]\s*/u, "")}
                         </span>
                       </div>
                       {parityAudit.hasUnexportedEffects && (
