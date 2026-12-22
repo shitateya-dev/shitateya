@@ -5,6 +5,7 @@ import {
   Copy,
   Crosshair,
   Eye,
+  Maximize2,
   Paintbrush,
   Plus,
   RotateCcw,
@@ -19,6 +20,7 @@ import { useMemo, useState } from "react";
 import type { StudioStateController } from "../../app/useStudioState";
 import type { ShapeKindDto, TextAlignDto } from "../../generated/bindings";
 import { AlignDistributePopover } from "./AlignDistributePopover";
+import { CanvasSizeModal } from "./CanvasSizeModal";
 import { getActiveDraftCrop, setActiveDraftCrop } from "./cropGeometry";
 import {
   photoCompareEyedropperActions,
@@ -55,6 +57,7 @@ import {
 export interface PhotoOptionBarProps {
   studio: StudioStateController;
   initialGuidesPopoverOpen?: boolean;
+  initialCanvasSizeModalOpen?: boolean;
 }
 
 const CROP_RATIOS: { label: string; ratio: number | null }[] = [
@@ -156,11 +159,16 @@ export function formatPhotoStatusBarToolLabel(tool: ExtendedPhotoToolId): string
   }
 }
 
-export function PhotoOptionBar({ studio, initialGuidesPopoverOpen = false }: PhotoOptionBarProps) {
+export function PhotoOptionBar({
+  studio,
+  initialGuidesPopoverOpen = false,
+  initialCanvasSizeModalOpen = false,
+}: PhotoOptionBarProps) {
   const proState = usePhotoProState();
   const compareEyedropperState = usePhotoCompareEyedropperState();
   const { activeTool, selectTool } = useEffectivePhotoTool(studio);
   const [copiedHex, setCopiedHex] = useState(false);
+  const [canvasSizeOpen, setCanvasSizeOpen] = useState(initialCanvasSizeModalOpen);
 
   const effectiveSplitMode: SplitCompareMode =
     compareEyedropperState.splitMode !== "off"
@@ -1285,6 +1293,23 @@ export function PhotoOptionBar({ studio, initialGuidesPopoverOpen = false }: Pho
       </div>
 
       <div className="relative flex shrink-0 items-center gap-1">
+        <button
+          type="button"
+          data-testid="photo-canvas-size-button"
+          onClick={() => setCanvasSizeOpen(true)}
+          aria-haspopup="dialog"
+          aria-expanded={canvasSizeOpen}
+          title="キャンバスサイズ・余白変更（9点基準アンカー・SNSサイズ変換）"
+          className={`flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] px-1.5 text-[11px] ${
+            canvasSizeOpen
+              ? "bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
+              : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          }`}
+        >
+          <Maximize2 className="h-3 w-3 shrink-0" strokeWidth={1.6} />
+          <span>キャンバスサイズ</span>
+        </button>
+
         <AlignDistributePopover
           studio={studio}
           project={project}
@@ -1331,6 +1356,13 @@ export function PhotoOptionBar({ studio, initialGuidesPopoverOpen = false }: Pho
           <span>{splitModeMeta.buttonLabel}</span>
         </button>
       </div>
+
+      <CanvasSizeModal
+        open={canvasSizeOpen}
+        studio={studio}
+        project={project}
+        onClose={() => setCanvasSizeOpen(false)}
+      />
     </div>
   );
 }
