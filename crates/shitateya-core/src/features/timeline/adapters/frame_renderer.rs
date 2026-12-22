@@ -16,6 +16,7 @@ use super::particle_renderer::composite_particle_layers_onto_canvas;
 use super::smooth_zoom_renderer::{render_smooth_zoom_frame, render_smooth_zoom_opaque_frame};
 use super::styled_transition_renderer::apply_styled_transition;
 use super::subtitle_renderer::{composite_subtitle, render_subtitle_cue_rgba_at_ms};
+use super::track_matte_renderer::apply_track_matte_rgba;
 use super::trim_path_renderer::composite_trim_paths_onto_canvas;
 use crate::features::timeline::application::ports::{
     TimelineFrameRendererPort, TimelineModel3dRendererPort,
@@ -375,6 +376,7 @@ fn render_track_layers_onto_canvas(
                         spec.height,
                         spec.preview_scale,
                         &spec.custom_luts,
+                        &spec.track_matte_sources,
                         frame_seed,
                         model3d_renderer,
                     ) {
@@ -387,6 +389,7 @@ fn render_track_layers_onto_canvas(
                         spec.height,
                         spec.preview_scale,
                         &spec.custom_luts,
+                        &spec.track_matte_sources,
                         frame_seed,
                         model3d_renderer,
                     ) {
@@ -446,6 +449,7 @@ fn render_track_layers_onto_canvas(
             spec.height,
             spec.preview_scale,
             &spec.custom_luts,
+            &spec.track_matte_sources,
             frame_seed,
             model3d_renderer,
         ) {
@@ -463,6 +467,7 @@ fn render_standalone_layer_onto_canvas(
     canvas_h: u32,
     preview_scale: f64,
     custom_luts: &BTreeMap<String, CustomLutEntry>,
+    track_matte_sources: &BTreeMap<String, ActiveFrameLayer>,
     frame_seed: i32,
     model3d_renderer: Option<&dyn TimelineModel3dRendererPort>,
 ) -> bool {
@@ -574,6 +579,17 @@ fn render_standalone_layer_onto_canvas(
         if let Some((angle_deg, progress)) = angled_wipe {
             apply_angled_wipe_mask(&mut processed, angle_deg, progress);
         }
+        apply_layer_track_matte(
+            &mut processed,
+            layer,
+            canvas_w,
+            canvas_h,
+            preview_scale,
+            custom_luts,
+            track_matte_sources,
+            frame_seed,
+            model3d_renderer,
+        );
         composite_full_canvas(
             canvas,
             &processed,
@@ -640,6 +656,17 @@ fn render_standalone_layer_onto_canvas(
         if let Some((angle_deg, progress)) = angled_wipe {
             apply_angled_wipe_mask(&mut processed, angle_deg, progress);
         }
+        apply_layer_track_matte(
+            &mut processed,
+            layer,
+            canvas_w,
+            canvas_h,
+            preview_scale,
+            custom_luts,
+            track_matte_sources,
+            frame_seed,
+            model3d_renderer,
+        );
         composite_full_canvas(
             canvas,
             &processed,
@@ -866,6 +893,50 @@ fn apply_angled_wipe_mask(img: &mut RgbaImage, angle_deg: f64, progress: f64) {
         let mask = angled_wipe_mask_alpha(f64::from(x), f64::from(y), w, h, angle_deg, progress);
         px[3] = (f64::from(px[3]) * mask).round().clamp(0.0, 255.0) as u8;
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_layer_track_matte(
+    processed: &mut RgbaImage,
+    layer: &ActiveFrameLayer,
+    canvas_w: u32,
+    canvas_h: u32,
+    preview_scale: f64,
+    custom_luts: &BTreeMap<String, CustomLutEntry>,
+    track_matte_sources: &BTreeMap<String, ActiveFrameLayer>,
+    frame_seed: i32,
+    model3d_renderer: Option<&dyn TimelineModel3dRendererPort>,
+) {
+    let Some(ref matte_spec) = layer.track_matte else {
+        return;
+    };
+    if !matte_spec.is_active() {
+        return;
+    }
+    let scale = normalize_preview_scale(preview_scale);
+    let matte_img = track_matte_sources
+        .get(matte_spec.matte_clip_id.trim())
+        .and_then(|matte_layer| {
+            render_layer_onto_transparent_canvas(
+                matte_layer,
+                canvas_w,
+                canvas_h,
+                preview_scale,
+                0.0,
+                None,
+                custom_luts,
+                frame_seed,
+                model3d_renderer,
+            )
+        });
+    apply_track_matte_rgba(
+        processed.as_mut(),
+        matte_img.as_ref().map(|img| img.as_raw().as_slice()),
+        canvas_w,
+        canvas_h,
+        matte_spec,
+        scale,
+    );
 }
 
 /// 2 枚のフルキャンバス RGBA レイヤーをプレマルチプライ線形補間

@@ -22,6 +22,7 @@ pub mod render_plan;
 pub mod smooth_zoom;
 pub mod subtitle_wrap;
 pub mod subtitles;
+pub mod track_matte;
 pub mod transform_hierarchy;
 pub mod transitions;
 pub mod trim_path;
@@ -77,6 +78,11 @@ pub use karaoke::{
 pub use keying::{
     apply_clip_keyer_rgba, apply_clip_keyer_rgba_scaled, ClipKeyerSpec, KeyerMode, LumaKeyMode,
     DEFAULT_KEY_COLOR_RGB,
+};
+pub use track_matte::{
+    hidden_track_matte_source_ids, matte_factor_from_channel, raw_matte_channel_value,
+    referenced_track_matte_source_ids, validate_sequence_track_matte, ClipTrackMatteSpec,
+    TrackMatteMode, MAX_TRACK_MATTE_FEATHER_PX,
 };
 
 pub use audio_dsp::{
@@ -1487,6 +1493,9 @@ pub struct TimelineSequence {
     /// Per-clip Anchor Point (pivot) and parent-child 2D transform hierarchy persisted inside `.sht`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub clip_transform_hierarchy: BTreeMap<String, ClipTransformHierarchySpec>,
+    /// Per-clip Track Matte (Alpha / Luma matte & inverted) specifications persisted inside `.sht`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub clip_track_mattes: BTreeMap<String, ClipTrackMatteSpec>,
     /// Optional per-clip scene setting references (characters, location, costume) persisted inside `.sht`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub clip_scene_settings: BTreeMap<String, ClipSceneSettingRefs>,
@@ -1549,6 +1558,7 @@ impl TimelineSequence {
             clip_keyers: BTreeMap::new(),
             clip_motion_tracking: BTreeMap::new(),
             clip_transform_hierarchy: BTreeMap::new(),
+            clip_track_mattes: BTreeMap::new(),
             clip_scene_settings: BTreeMap::new(),
             clip_image_sequences: BTreeMap::new(),
             cel_timesheet: None,
@@ -2729,6 +2739,30 @@ impl TimelineSequence {
         Ok(())
     }
 
+    pub fn clip_track_matte(&self, clip_id: &str) -> Option<&ClipTrackMatteSpec> {
+        self.clip_track_mattes.get(clip_id)
+    }
+
+    pub fn set_clip_track_matte(
+        &mut self,
+        clip_id: &str,
+        spec: Option<ClipTrackMatteSpec>,
+    ) -> Result<(), TimelineError> {
+        match spec {
+            Some(s) => {
+                validate_sequence_track_matte(self, clip_id, &s)?;
+                self.clip_track_mattes.insert(clip_id.to_string(), s);
+            }
+            None => {
+                if self.find_clip(clip_id).is_none() {
+                    return Err(TimelineError::ClipNotFound(clip_id.to_string()));
+                }
+                self.clip_track_mattes.remove(clip_id);
+            }
+        }
+        Ok(())
+    }
+
     pub fn set_clip_motion_tracking(
         &mut self,
         clip_id: &str,
@@ -3661,6 +3695,10 @@ impl TimelineSequence {
             self.clip_transform_hierarchy
                 .insert(candidate_right_id.clone(), hierarchy);
         }
+        if let Some(track_matte) = self.clip_track_mattes.get(clip_id).cloned() {
+            self.clip_track_mattes
+                .insert(candidate_right_id.clone(), track_matte);
+        }
         if let Some(settings) = self.clip_scene_settings.get(clip_id).cloned() {
             self.clip_scene_settings
                 .insert(candidate_right_id.clone(), settings);
@@ -3702,6 +3740,9 @@ impl TimelineSequence {
         self.clip_depth_planes.remove(clip_id);
         self.clip_motion_tracking.remove(clip_id);
         self.clip_transform_hierarchy.remove(clip_id);
+        self.clip_track_mattes.remove(clip_id);
+        self.clip_track_mattes
+            .retain(|_, spec| spec.matte_clip_id.trim() != clip_id);
         let orphaned_children: Vec<String> = self
             .clip_transform_hierarchy
             .iter()
@@ -3777,9 +3818,48 @@ impl TimelineSequence {
             ((sx + sy) * 0.5).clamp(1e-3, 1.0)
         };
 
+        let hidden_matte_ids = hidden_track_matte_source_ids(&seq.clip_track_mattes);
+        let referenced_matte_ids = referenced_track_matte_source_ids(&seq.clip_track_mattes);
+
+        let mut track_matte_sources: BTreeMap<String, ActiveFrameLayer> = BTreeMap::new();
+        if !referenced_matte_ids.is_empty() {
+            let mut video_track_order = 0usize;
+            for track in &seq.tracks {
+                if track.kind != TrackKind::Video {
+                    continue;
+                }
+                for clip in &track.clips {
+                    if !referenced_matte_ids.contains(&clip.id) {
+                        continue;
+                    }
+                    let is_active = match clip.effective_frame_range(seq.fps) {
+                        Some((sf, ef)) => frame_index >= sf && frame_index < ef,
+                        None => time_ms >= clip.start_ms && time_ms < clip.end_ms(),
+                    };
+                    if is_active {
+                        let mut matte_layer = seq.build_active_frame_layer(
+                            track,
+                            clip,
+                            video_track_order,
+                            out_width,
+                            out_height,
+                            frame_index,
+                            time_ms,
+                            None,
+                        );
+                        matte_layer.smooth_zoom = true;
+                        matte_layer.track_matte = None;
+                        track_matte_sources.insert(clip.id.clone(), matte_layer);
+                    }
+                }
+                video_track_order += 1;
+            }
+        }
+
         let active_layers: Vec<ActiveFrameLayer> =
             resolve_visible_visual_clips_at_frame(seq, frame_index, time_ms)
                 .into_iter()
+                .filter(|entry| !hidden_matte_ids.contains(&entry.clip.id))
                 .map(|entry| {
                     seq.build_active_frame_layer(
                         entry.track,
@@ -3866,6 +3946,7 @@ impl TimelineSequence {
             all_video_track_ids,
             video_track_ids,
             layers: active_layers,
+            track_matte_sources,
             adjustment_clips: active_adjustment_clips,
             trim_paths: active_trim_paths,
             particle_layers: active_particle_layers,
@@ -4040,6 +4121,11 @@ impl TimelineSequence {
         let uses_motion_full_canvas =
             (has_motion_tracking || has_transform_hierarchy) && !is_slide_transition;
         let uses_keyframed_blur_full_canvas = has_keyframed_blur && !is_slide_transition;
+        let track_matte = self
+            .clip_track_matte(&clip.id)
+            .filter(|m| m.is_active())
+            .cloned();
+        let uses_track_matte_full_canvas = track_matte.is_some() && !is_slide_transition;
         let (resolved_source_path, resolved_is_still, is_blank_frame, uses_image_seq_full_canvas) =
             if let Some(seq_spec) = self.clip_image_sequence(&clip.id) {
                 let local_frame_offset = if holding_tail {
@@ -4097,12 +4183,14 @@ impl TimelineSequence {
                 || uses_keyer_full_canvas
                 || uses_motion_full_canvas
                 || uses_keyframed_blur_full_canvas
+                || uses_track_matte_full_canvas
                 || uses_image_seq_full_canvas,
             transition,
             model3d,
             advanced_color,
             keyer,
             motion_track: active_mosaic_track,
+            track_matte,
             depth_plane: self.clip_depth_plane(&clip.id).cloned(),
         }
     }
@@ -4388,6 +4476,8 @@ pub struct ActiveFrameLayer {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub motion_track: Option<ClipMotionTrackSpec>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub track_matte: Option<ClipTrackMatteSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub depth_plane: Option<ClipDepthPlaneSpec>,
 }
 
@@ -4419,6 +4509,8 @@ pub struct TimelineFrameSpec {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub video_track_ids: Vec<String>,
     pub layers: Vec<ActiveFrameLayer>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub track_matte_sources: BTreeMap<String, ActiveFrameLayer>,
     #[serde(default)]
     pub adjustment_clips: Vec<AdjustmentClip>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

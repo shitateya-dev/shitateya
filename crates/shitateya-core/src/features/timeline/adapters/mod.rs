@@ -14,6 +14,7 @@ mod preview_cache_renderer;
 mod smooth_zoom_renderer;
 mod styled_transition_renderer;
 mod subtitle_renderer;
+mod track_matte_renderer;
 mod trim_path_renderer;
 
 use std::collections::HashMap;

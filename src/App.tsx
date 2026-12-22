@@ -167,7 +167,12 @@ import {
   proEditsStoreActions,
 } from "./features/timeline/proEditsStore";
 import { TimelineInspector } from "./features/timeline/TimelineInspector";
+import { TrackMatteStudioModal } from "./features/timeline/TrackMatteStudioModal";
 import { useTimelineEditingSession } from "./features/timeline/timelineEditingMath";
+import {
+  clipTrackMatteSpecToDto,
+  trackMatteStoreActions,
+} from "./features/timeline/trackMatteStore";
 import { trimPathSpecToDto, trimPathStoreActions } from "./features/timeline/trimPathStore";
 import { ExportModal } from "./features/topbar/ExportModal";
 import { OpenProjectModal } from "./features/topbar/OpenProjectModal";
@@ -1357,6 +1362,12 @@ export function App({
   }, [studio.timeline?.trimPaths, studio.timeline?.tracks]);
 
   useEffect(() => {
+    if (studio.timeline?.clipTrackMattes !== undefined) {
+      trackMatteStoreActions.hydrateFromTimeline(studio.timeline.clipTrackMattes);
+    }
+  }, [studio.timeline?.clipTrackMattes]);
+
+  useEffect(() => {
     if (studio.timeline?.particleLayers) {
       particleStoreActions.hydrateFromTimeline(studio.timeline.particleLayers, activeProjectId);
     } else if (activeProjectId === null) {
@@ -2391,6 +2402,22 @@ export function App({
           }
         },
       });
+      trackMatteStoreActions.setIpcBridge({
+        async setClipTrackMatte(clipId, spec) {
+          const projectId = latestProjectIdRef.current;
+          if (!projectId) return;
+          try {
+            const updated = await commands.setClipTrackMatte({
+              projectId,
+              clipId,
+              trackMatte: spec ? clipTrackMatteSpecToDto(spec) : null,
+            });
+            syncTimelineSnapshotRef.current?.(updated);
+          } catch {
+            // IPC failure surfaces through timeline error banner
+          }
+        },
+      });
       particleStoreActions.setIpcBridge({
         async upsertParticleLayer(layer) {
           const projectId = latestProjectIdRef.current;
@@ -2557,6 +2584,7 @@ export function App({
         photoProActions.setRetouchIpcBridge(null);
         proEditsStoreActions.setIpcBridge(null);
         trimPathStoreActions.setIpcBridge(null);
+        trackMatteStoreActions.setIpcBridge(null);
         particleStoreActions.setIpcBridge(null);
         depthCameraStoreActions.setIpcBridge(null);
         imageSequenceStoreActions.setIpcBridge(null);
@@ -2565,6 +2593,7 @@ export function App({
     presetStoreActions.setIpcBridge(null);
     photoProActions.setRetouchIpcBridge(null);
     trimPathStoreActions.setIpcBridge(null);
+    trackMatteStoreActions.setIpcBridge(null);
     particleStoreActions.setIpcBridge(null);
     depthCameraStoreActions.setIpcBridge(null);
     imageSequenceStoreActions.setIpcBridge(null);
@@ -3620,6 +3649,7 @@ export function App({
         studio={studio}
         onClose={() => studio.setSaveProjectModalOpen?.(false)}
       />
+      <TrackMatteStudioModal studio={studio} />
       <StudioOverlays studio={studio} />
     </div>
   );

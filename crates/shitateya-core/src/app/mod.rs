@@ -2194,6 +2194,20 @@ impl ShitateyaApp {
         })
     }
 
+    pub fn set_clip_track_matte(
+        &self,
+        project_id: &str,
+        clip_id: &str,
+        spec: Option<crate::features::timeline::domain::ClipTrackMatteSpec>,
+        source: &str,
+    ) -> Result<TimelineSequence, CoreError> {
+        self.record_timeline_edit(project_id, source, "Clip track matte updated", || {
+            Ok(self
+                .timeline_flows()
+                .set_clip_track_matte(project_id, clip_id, spec)?)
+        })
+    }
+
     pub fn set_clip_motion_tracking(
         &self,
         project_id: &str,

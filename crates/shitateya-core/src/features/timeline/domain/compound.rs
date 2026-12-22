@@ -1658,6 +1658,7 @@ impl TimelineSequence {
             clip_keyers: self.clip_keyers.clone(),
             clip_motion_tracking: self.clip_motion_tracking.clone(),
             clip_transform_hierarchy: self.clip_transform_hierarchy.clone(),
+            clip_track_mattes: self.clip_track_mattes.clone(),
             clip_scene_settings: self.clip_scene_settings.clone(),
             clip_image_sequences: self.clip_image_sequences.clone(),
             cel_timesheet: self.cel_timesheet.clone(),
