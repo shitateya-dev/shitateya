@@ -62,6 +62,36 @@ pub fn normalize_project_save_path(raw_path: &str) -> Result<String, ProjectErro
             "Project save path must not be empty".to_string(),
         ));
     }
+    if trimmed.contains('\0') {
+        return Err(ProjectError::InvalidSpec(
+            "Project save path must not contain NUL characters".to_string(),
+        ));
+    }
+    if trimmed.ends_with('/') || trimmed.ends_with('\\') {
+        return Err(ProjectError::InvalidSpec(
+            "Project save path must specify a file name, not a directory".to_string(),
+        ));
+    }
+    let file_name = trimmed.rsplit(['/', '\\']).next().unwrap_or(trimmed);
+    let lower_name = file_name.to_ascii_lowercase();
+    let stem = if lower_name.ends_with(".sht") {
+        &file_name[..file_name.len() - 4]
+    } else if lower_name.ends_with(".json") {
+        &file_name[..file_name.len() - 5]
+    } else {
+        file_name
+    };
+    if file_name.is_empty()
+        || file_name == "."
+        || file_name == ".."
+        || lower_name == ".sht"
+        || lower_name == ".json"
+        || stem.trim().is_empty()
+    {
+        return Err(ProjectError::InvalidSpec(
+            "Project save path must include a valid file stem".to_string(),
+        ));
+    }
     let lower = trimmed.to_ascii_lowercase();
     if lower.ends_with(".sht") || lower.ends_with(".json") {
         Ok(trimmed.to_string())

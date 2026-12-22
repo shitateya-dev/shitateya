@@ -71,8 +71,11 @@ impl ProjectRepositoryPort for InMemoryProjectRepository {
 
     fn load_document_from_path(&self, path: &str) -> Result<ProjectDocument, ProjectError> {
         let content = self.load_raw_bundle_from_path(path)?;
-        serde_json::from_str(&content)
-            .map_err(|err| ProjectError::Storage(format!("Deserialize '{path}' failed: {err}")))
+        serde_json::from_str(&content).map_err(|err| {
+            ProjectError::Storage(format!(
+                "プロジェクトファイル '{path}' を読み込めません（破損または途中切れの可能性があります。バックアップからの復元を確認してください）: {err}"
+            ))
+        })
     }
 
     fn save_raw_bundle_to_path(&self, content: &str, path: &str) -> Result<(), ProjectError> {
@@ -94,8 +97,12 @@ impl ProjectRepositoryPort for InMemoryProjectRepository {
             std::process::id()
         ));
 
-        fs::write(&tmp_path, content)
-            .map_err(|err| ProjectError::Storage(format!("Write temp file failed: {err}")))?;
+        if let Err(err) = fs::write(&tmp_path, content) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(ProjectError::Storage(format!(
+                "Write temp file failed: {err}"
+            )));
+        }
         if let Err(err) = fs::rename(&tmp_path, target) {
             let _ = fs::remove_file(&tmp_path);
             return Err(ProjectError::Storage(format!(
@@ -169,6 +176,14 @@ impl PsdImporterPort for PsdFileImporter {
 
         let width = psd.width();
         let height = psd.height();
+        let expected_rgba_len = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|n| n.checked_mul(4))
+            .ok_or_else(|| {
+                ProjectError::PsdImport(format!(
+                    "PSD '{psd_path}' dimensions {width}x{height} exceed supported buffer size"
+                ))
+            })?;
         let raw_visibilities = extract_psd_layer_visibilities(&bytes)
             .filter(|flags| flags.len() == psd.layers().len());
         let mut extracted_layers = Vec::new();
@@ -182,11 +197,13 @@ impl PsdImporterPort for PsdFileImporter {
             let Ok(rgba) = rgba_result else {
                 continue;
             };
-            if rgba.len() != (width as usize) * (height as usize) * 4 {
+            if rgba.len() != expected_rgba_len {
                 continue;
             }
 
-            let raw_name = psd_layer.name().trim();
+            let raw_name = psd_layer
+                .name()
+                .trim_matches(|ch: char| ch.is_whitespace() || ch == '\0');
             let layer_name = if raw_name.is_empty() {
                 format!("{stem} Layer {}", idx + 1)
             } else {
@@ -230,7 +247,7 @@ impl PsdImporterPort for PsdFileImporter {
                 "PSD '{psd_path}' contains unsupported or corrupted image channel data"
             ))
         })?;
-        if flattened.len() != (width as usize) * (height as usize) * 4 {
+        if flattened.len() != expected_rgba_len {
             return Err(ProjectError::PsdImport(format!(
                 "PSD '{psd_path}' flattened image buffer size is invalid"
             )));
@@ -420,6 +437,9 @@ fn extra_data_is_group_divider(extra_bytes: &[u8]) -> bool {
         let Some(block_data) = extra.read_slice(block_len as usize) else {
             break;
         };
+        if block_len % 2 == 1 && extra.remaining() > 0 {
+            let _ = extra.skip(1);
+        }
         if key == b"lsct" && block_data.len() >= 4 {
             let divider =
                 i32::from_be_bytes([block_data[0], block_data[1], block_data[2], block_data[3]]);
@@ -432,10 +452,19 @@ fn extra_data_is_group_divider(extra_bytes: &[u8]) -> bool {
     false
 }
 
+const PSD_MAX_DIMENSION: u32 = 30_000;
+
 fn validate_psd_header(psd: &Psd, psd_path: &str) -> Result<(), ProjectError> {
     if psd.width() == 0 || psd.height() == 0 {
         return Err(ProjectError::PsdImport(format!(
             "PSD '{psd_path}' has invalid zero dimensions"
+        )));
+    }
+    if psd.width() > PSD_MAX_DIMENSION || psd.height() > PSD_MAX_DIMENSION {
+        return Err(ProjectError::PsdImport(format!(
+            "PSD '{psd_path}' dimensions {}x{} exceed maximum supported limit of {PSD_MAX_DIMENSION}px",
+            psd.width(),
+            psd.height()
         )));
     }
     match psd.color_mode() {
@@ -585,5 +614,25 @@ impl IdGeneratorPort for SequentialIdGenerator {
     fn next_id(&self, prefix: &str) -> String {
         let next = self.counter.fetch_add(1, Ordering::Relaxed);
         format!("{prefix}_{next:04}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extra_data_is_group_divider_skips_odd_length_tagged_block_padding() {
+        let mut extra = Vec::new();
+        extra.extend_from_slice(&0u32.to_be_bytes()); // mask len
+        extra.extend_from_slice(&0u32.to_be_bytes()); // blending ranges len
+        extra.extend_from_slice(&[0u8, 0, 0, 0]); // empty Pascal name padded to 4 bytes
+        extra.extend_from_slice(b"8BIMtest");
+        extra.extend_from_slice(&3u32.to_be_bytes()); // odd length = 3
+        extra.extend_from_slice(&[1u8, 2, 3, 0]); // 3 data bytes + 1 even-padding byte
+        extra.extend_from_slice(b"8BIMlsct");
+        extra.extend_from_slice(&4u32.to_be_bytes());
+        extra.extend_from_slice(&1u32.to_be_bytes()); // OpenFolder divider
+        assert!(extra_data_is_group_divider(&extra));
     }
 }

@@ -403,12 +403,13 @@ impl ProjectHubStorePort for FsProjectHubStore {
             std::process::id()
         ));
 
-        fs::write(&tmp_path, json).map_err(|err| {
-            ProjectError::Storage(format!(
+        if let Err(err) = fs::write(&tmp_path, json) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(ProjectError::Storage(format!(
                 "Failed to write temp project hub config '{}': {err}",
                 tmp_path.display()
-            ))
-        })?;
+            )));
+        }
         if let Err(err) = fs::rename(&tmp_path, &target) {
             let _ = fs::remove_file(&tmp_path);
             return Err(ProjectError::Storage(format!(
@@ -491,5 +492,34 @@ impl ProjectHubStorePort for FsProjectHubStore {
             file_name,
             parent_display,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn save_config_cleans_up_temp_file_when_target_is_directory() {
+        let root =
+            std::env::temp_dir().join(format!("shitateya_hub_cleanup_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let dir_target = root.join("project_hub.json");
+        fs::create_dir_all(&dir_target).unwrap();
+
+        let store = FsProjectHubStore::with_overrides(Some(dir_target), None);
+        assert!(store.save_config(&ProjectHubConfig::default()).is_err());
+
+        let leftovers: Vec<_> = fs::read_dir(&root)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains("shitateya-tmp"))
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "orphaned hub tmp files: {leftovers:?}"
+        );
+
+        let _ = fs::remove_dir_all(&root);
     }
 }
