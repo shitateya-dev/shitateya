@@ -857,7 +857,8 @@ impl TimelineSequence {
         track_id: &str,
         clip_id: &str,
     ) -> Result<Vec<CompoundClipSelectionRef>, TimelineError> {
-        let (host_track_idx, host_clip_idx) = self.find_compound_proxy_indices(track_id, clip_id)?;
+        let (host_track_idx, host_clip_idx) =
+            self.find_compound_proxy_indices(track_id, clip_id)?;
         let proxy = self.tracks[host_track_idx].clips[host_clip_idx].clone();
         let compound_id = proxy
             .compound_clip_id()
@@ -1100,8 +1101,7 @@ impl TimelineSequence {
                         }
                         let mut shifted_cue = cue.clone();
                         shifted_cue.id = format!("__cmp__{}__{}", host.id, cue.id);
-                        shifted_cue.start_ms =
-                            host.start_ms.saturating_add(clamped_s - win_start);
+                        shifted_cue.start_ms = host.start_ms.saturating_add(clamped_s - win_start);
                         shifted_cue.end_ms = host.start_ms.saturating_add(clamped_e - win_start);
                         expanded_cues.push(shifted_cue);
                     }
@@ -1128,9 +1128,7 @@ impl TimelineSequence {
                             first_video_handled = true;
 
                             if can_merge_into_base {
-                                flat.tracks[base_track_idx]
-                                    .clips
-                                    .extend(expanded_clips);
+                                flat.tracks[base_track_idx].clips.extend(expanded_clips);
                                 flat.tracks[base_track_idx].sort_clips();
                             } else {
                                 let mut synth = nested_track.clone();
@@ -1331,25 +1329,28 @@ fn build_flattened_leaf_clip(
         child.keyframes.clone()
     };
 
-    let (start_frame, duration_frames, source_in_frame) =
-        if child.has_frame_timing() && head_cut == 0 && clamped_end == child_end && win_start == 0 {
-            let child_sf = child
-                .start_frame
-                .unwrap_or_else(|| TimelineSequence::frame_index_for_time_ms(child.start_ms, fps));
-            let child_df = child
-                .duration_frames
-                .unwrap_or_else(|| {
-                    TimelineSequence::frame_count_for_duration_ms(child.duration_ms, fps)
-                })
-                .max(1);
-            (
-                Some(host_start_frame.saturating_add(child_sf)),
-                Some(child_df),
-                child.source_in_frame,
-            )
-        } else {
-            (None, None, None)
-        };
+    let (start_frame, duration_frames, source_in_frame) = if child.has_frame_timing()
+        && head_cut == 0
+        && clamped_end == child_end
+        && win_start == 0
+    {
+        let child_sf = child
+            .start_frame
+            .unwrap_or_else(|| TimelineSequence::frame_index_for_time_ms(child.start_ms, fps));
+        let child_df = child
+            .duration_frames
+            .unwrap_or_else(|| {
+                TimelineSequence::frame_count_for_duration_ms(child.duration_ms, fps)
+            })
+            .max(1);
+        (
+            Some(host_start_frame.saturating_add(child_sf)),
+            Some(child_df),
+            child.source_in_frame,
+        )
+    } else {
+        (None, None, None)
+    };
 
     let fade_in_ms = if head_cut > 0 {
         0

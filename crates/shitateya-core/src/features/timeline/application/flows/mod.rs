@@ -16,12 +16,12 @@ use crate::features::timeline::domain::{
     CreateCompoundClipSpec, CustomLutEntry, DecodedClipAudio, DetectedBeats, DuckingRule,
     EffectSpec, ExportedVideoVariantResult, FrameRateMode, KaraokeSubtitleSpec, KeyframePatch,
     KeyframeSpec, Model3dClipMotionPatch, Model3dClipSpec, MotionTrackAnalysisOptions,
-    NestedClipPatch, RenderedAudioChunk,
-    RenderedTimelineFrame, SpeedRampSpec, StabilizationAnalysisOptions, StyledTransitionSpec,
-    SubtitleCue, SubtitleStyle, TimelineBlendMode, TimelineClip, TimelineError, TimelineMarker,
-    TimelineMarkerKind, TimelineRenderPlan, TimelineSequence, TimelineTrack, TrackKind,
-    TransitionSpec, VideoEncodingSettings, VideoExportOutcome, VideoExportProgress,
-    VideoExportSpec, VideoVariantTargetSpec, MAX_PREVIEW_CHUNK_FRAMES,
+    NestedClipPatch, RenderedAudioChunk, RenderedTimelineFrame, SpeedRampSpec,
+    StabilizationAnalysisOptions, StyledTransitionSpec, SubtitleCue, SubtitleStyle,
+    TimelineBlendMode, TimelineClip, TimelineError, TimelineMarker, TimelineMarkerKind,
+    TimelineRenderPlan, TimelineSequence, TimelineTrack, TrackKind, TransitionSpec,
+    VideoEncodingSettings, VideoExportOutcome, VideoExportProgress, VideoExportSpec,
+    VideoVariantTargetSpec, MAX_PREVIEW_CHUNK_FRAMES,
 };
 
 #[derive(Debug, Clone)]

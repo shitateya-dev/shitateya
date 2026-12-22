@@ -219,7 +219,11 @@ fn is_blue_logo(rgb: (u8, u8, u8)) -> bool {
 }
 
 fn compute_psnr_and_ssim(a: &RgbaImage, b: &RgbaImage) -> (f64, f64) {
-    assert_eq!(a.dimensions(), b.dimensions(), "image dimensions must match");
+    assert_eq!(
+        a.dimensions(),
+        b.dimensions(),
+        "image dimensions must match"
+    );
     let (w, h) = a.dimensions();
     let total_pixels = f64::from(w) * f64::from(h);
 
@@ -609,7 +613,9 @@ fn scenario_compound_save_reopen_swap_logo_cache_invalidation_export_parity_and_
     let tl_undone = app2.get_timeline(&pid2).expect("get timeline after undo");
     assert_eq!(tl_undone.total_duration_ms(), 7_000);
 
-    let (_, before_u) = tl_undone.find_clip("clip_before").expect("before after undo");
+    let (_, before_u) = tl_undone
+        .find_clip("clip_before")
+        .expect("before after undo");
     let (_, after_u) = tl_undone.find_clip("clip_after").expect("after after undo");
     let (_, bgm_u) = tl_undone.find_clip("clip_bgm").expect("bgm after undo");
     assert_eq!((before_u.start_ms, before_u.duration_ms), (0, 2_000));
@@ -628,7 +634,10 @@ fn scenario_compound_save_reopen_swap_logo_cache_invalidation_export_parity_and_
     let (_, voice_undone) = def_undone
         .find_clip("clip_voice")
         .expect("voice after undo");
-    assert_eq!((voice_undone.start_ms, voice_undone.duration_ms), (0, 3_000));
+    assert_eq!(
+        (voice_undone.start_ms, voice_undone.duration_ms),
+        (0, 3_000)
+    );
 
     // AudioMixPlan 上でもネスト音声の親タイムライン上の開始位置 (2000ms) と尺 (3000ms) が不変
     let mix_plan = AudioMixPlan::from_sequence(&tl_undone, AudioMixPreset::FullMix);
@@ -638,7 +647,10 @@ fn scenario_compound_save_reopen_swap_logo_cache_invalidation_export_parity_and_
         .flat_map(|t| t.clips.iter())
         .find(|c| c.clip_id.ends_with("clip_voice"))
         .expect("nested voice clip present in AudioMixPlan");
-    assert_eq!((voice_plan.start_ms, voice_plan.duration_ms), (2_000, 3_000));
+    assert_eq!(
+        (voice_plan.start_ms, voice_plan.duration_ms),
+        (2_000, 3_000)
+    );
 
     // Undo 後のキャッシュハッシュは元の赤ロゴ状態と完全一致（即時 Ready 復帰）
     let cache_after_undo = app2
@@ -702,7 +714,10 @@ fn scenario_compound_save_reopen_swap_logo_cache_invalidation_export_parity_and_
     let (_, bg_restored) = tl_decomposed
         .find_clip("clip_scene_bg")
         .expect("bg clip restored");
-    assert_eq!((bg_restored.start_ms, bg_restored.duration_ms), (2_000, 3_000));
+    assert_eq!(
+        (bg_restored.start_ms, bg_restored.duration_ms),
+        (2_000, 3_000)
+    );
 }
 
 #[test]
