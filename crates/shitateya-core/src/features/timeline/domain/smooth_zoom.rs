@@ -349,7 +349,7 @@ impl SmoothZoomMapping {
         let ch = f64::from(canvas_h.max(1));
         let sw = f64::from(src_crop_w.max(1));
         let sh = f64::from(src_crop_h.max(1));
-        let zoom = transform.zoom.clamp(0.1, 10.0);
+        let zoom = transform.zoom.clamp(0.01, 20.0);
         let rotation_deg = transform.rotation_deg;
         let is_rotated = rotation_deg.abs() > 1e-4;
         let (cos_r, sin_r) = if is_rotated {

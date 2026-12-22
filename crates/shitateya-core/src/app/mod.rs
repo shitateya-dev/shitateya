@@ -2104,6 +2104,68 @@ impl ShitateyaApp {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_clip_anchor(
+        &self,
+        project_id: &str,
+        clip_id: &str,
+        anchor_x: f64,
+        anchor_y: f64,
+        preserve_visual_position: bool,
+        at_time_ms: Option<u32>,
+        source: &str,
+    ) -> Result<TimelineSequence, CoreError> {
+        self.record_timeline_edit(project_id, source, "Clip anchor point updated", || {
+            Ok(self.timeline_flows().set_clip_anchor(
+                project_id,
+                clip_id,
+                anchor_x,
+                anchor_y,
+                preserve_visual_position,
+                at_time_ms,
+            )?)
+        })
+    }
+
+    pub fn set_clip_parent(
+        &self,
+        project_id: &str,
+        clip_id: &str,
+        parent_clip_id: Option<String>,
+        preserve_visual_pose: bool,
+        at_time_ms: u32,
+        source: &str,
+    ) -> Result<TimelineSequence, CoreError> {
+        let summary = if parent_clip_id.is_some() {
+            "Clip parent updated"
+        } else {
+            "Clip unparented"
+        };
+        self.record_timeline_edit(project_id, source, summary, || {
+            Ok(self.timeline_flows().set_clip_parent(
+                project_id,
+                clip_id,
+                parent_clip_id,
+                preserve_visual_pose,
+                at_time_ms,
+            )?)
+        })
+    }
+
+    pub fn unparent_clip_preserving_pose(
+        &self,
+        project_id: &str,
+        clip_id: &str,
+        at_time_ms: u32,
+        source: &str,
+    ) -> Result<TimelineSequence, CoreError> {
+        self.record_timeline_edit(project_id, source, "Clip unparented", || {
+            Ok(self
+                .timeline_flows()
+                .unparent_clip_preserving_pose(project_id, clip_id, at_time_ms)?)
+        })
+    }
+
     pub fn set_clip_advanced_color(
         &self,
         project_id: &str,

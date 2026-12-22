@@ -18,7 +18,7 @@ use image::{imageops, RgbaImage};
 use crate::features::timeline::application::ports::TimelineModel3dRendererPort;
 use crate::features::timeline::domain::{
     apply_clip_color_pipeline_rgba, apply_clip_keyer_rgba, apply_tracked_mosaic_blur_rgba,
-    evaluate_stabilization_transform, evaluate_track_pin_offset,
+    evaluate_stabilization_transform, evaluate_track_pin_offset, evaluate_world_transform_at_ms,
     resolve_smooth_zoom_transform_with_fps, smooth_zoom_frame_count, ClipAdvancedColorSpec,
     ClipTransform, CustomLutEntry, Model3dClipSpec, ResolvedSequenceFrame, SmoothZoomMapping,
     TimelineError, TimelineRenderPlan, VideoLayerPlan,
@@ -1321,10 +1321,26 @@ fn create_fifo(path: &Path) -> Result<(), String> {
 fn resolve_layer_transform_with_motion(
     layer: &VideoLayerPlan,
     local_ms: f64,
+    canvas_w: u32,
+    canvas_h: u32,
     fps: u32,
 ) -> ClipTransform {
     let mut tr =
         resolve_smooth_zoom_transform_with_fps(&layer.keyframes, &layer.transform, local_ms, fps);
+    if let Some(ref hierarchy) = layer.resolved_hierarchy {
+        if hierarchy.is_active() {
+            let timeline_time_ms = f64::from(layer.start_ms) + local_ms;
+            tr = evaluate_world_transform_at_ms(
+                &tr,
+                hierarchy,
+                timeline_time_ms,
+                canvas_w,
+                canvas_h,
+                fps,
+            )
+            .world_transform;
+        }
+    }
     if let Some(ref stab) = layer.stabilization {
         if stab.is_active() {
             tr = evaluate_stabilization_transform(&tr, stab, local_ms);
@@ -1463,7 +1479,7 @@ fn feed_layer_to_fifo(
             }
 
             let local_ms = f64::from(frame_idx) * 1_000.0 / f64::from(fps.max(1));
-            let tr = resolve_layer_transform_with_motion(layer, local_ms, fps);
+            let tr = resolve_layer_transform_with_motion(layer, local_ms, canvas_w, canvas_h, fps);
             let frame_seed = start_frame_seed.saturating_add(frame_idx as i32);
 
             if let Some(ref seq_spec) = layer.image_sequence {
@@ -1844,10 +1860,17 @@ struct Model3dFramePose {
 
 #[cfg(unix)]
 impl Model3dFramePose {
-    fn evaluate(layer: &VideoLayerPlan, spec: &Model3dClipSpec, local_ms: f64, fps: u32) -> Self {
+    fn evaluate(
+        layer: &VideoLayerPlan,
+        spec: &Model3dClipSpec,
+        local_ms: f64,
+        canvas_w: u32,
+        canvas_h: u32,
+        fps: u32,
+    ) -> Self {
         let tr3d = spec.evaluate_transform_at_ms(local_ms);
         let cam3d = spec.evaluate_camera_at_ms(local_ms);
-        let clip_tr = resolve_layer_transform_with_motion(layer, local_ms, fps);
+        let clip_tr = resolve_layer_transform_with_motion(layer, local_ms, canvas_w, canvas_h, fps);
         let blur_sigma = if layer.has_keyframed_blur() {
             layer
                 .evaluate_blur_radius_at_ms(local_ms, fps)
@@ -1925,13 +1948,13 @@ fn stream_model3d_frames_to_writer(
             return Ok(());
         }
         let local_ms = 0.0_f64;
-        let pose0 = Model3dFramePose::evaluate(layer, spec, local_ms, fps);
+        let pose0 = Model3dFramePose::evaluate(layer, spec, local_ms, canvas_w, canvas_h, fps);
         let clip_tr0 = pose0.clip_tr.clone();
         let mut repeat_count = 1_u32;
         frame_idx = 1;
         while frame_idx < frame_count {
             let next_ms = f64::from(frame_idx) * 1_000.0 / fps_f;
-            if Model3dFramePose::evaluate(layer, spec, next_ms, fps) == pose0 {
+            if Model3dFramePose::evaluate(layer, spec, next_ms, canvas_w, canvas_h, fps) == pose0 {
                 repeat_count += 1;
                 frame_idx += 1;
             } else {
@@ -2023,7 +2046,8 @@ fn stream_model3d_frames_to_writer(
 
                 while cur_idx < frame_count && batch_times.len() < batch_limit {
                     let local_ms = f64::from(cur_idx) * 1_000.0 / fps_f;
-                    let pose = Model3dFramePose::evaluate(layer, spec, local_ms, fps);
+                    let pose =
+                        Model3dFramePose::evaluate(layer, spec, local_ms, canvas_w, canvas_h, fps);
                     let clip_tr = pose.clip_tr.clone();
                     let blur_sigma = f64::from(pose.blur_sigma_key) / 10_000.0;
                     let mut repeat_count = 1_u32;
@@ -2031,7 +2055,9 @@ fn stream_model3d_frames_to_writer(
 
                     while cur_idx < frame_count {
                         let next_ms = f64::from(cur_idx) * 1_000.0 / fps_f;
-                        if Model3dFramePose::evaluate(layer, spec, next_ms, fps) == pose {
+                        if Model3dFramePose::evaluate(layer, spec, next_ms, canvas_w, canvas_h, fps)
+                            == pose
+                        {
                             repeat_count += 1;
                             cur_idx += 1;
                         } else {

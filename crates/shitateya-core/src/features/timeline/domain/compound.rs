@@ -1654,6 +1654,7 @@ impl TimelineSequence {
             clip_advanced_color: self.clip_advanced_color.clone(),
             clip_keyers: self.clip_keyers.clone(),
             clip_motion_tracking: self.clip_motion_tracking.clone(),
+            clip_transform_hierarchy: self.clip_transform_hierarchy.clone(),
             clip_scene_settings: self.clip_scene_settings.clone(),
             clip_image_sequences: self.clip_image_sequences.clone(),
             custom_luts: self.custom_luts.clone(),

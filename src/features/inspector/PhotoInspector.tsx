@@ -105,7 +105,7 @@ import {
   type MagicWandPreviewSample,
   resetMagicWandConfig,
 } from "../photo/magicWandRefineEngine";
-import { OnionSkinPanel } from "../photo/OnionSkinPanel";
+import { OnionSkinPanel, type OnionSkinPanelTab } from "../photo/OnionSkinPanel";
 import { type OnionSkinProjectState, resolveCurrentDrawing } from "../photo/onionSkinEngine";
 import {
   onionSkinActions,
@@ -353,6 +353,7 @@ export interface PhotoInspectorProps {
   initialDetailDehazeOpen?: boolean;
   initialSemanticPaintOpen?: boolean;
   initialOnionSkinOpen?: boolean;
+  initialOnionSkinTab?: OnionSkinPanelTab;
   initialSnsBatchOpen?: boolean;
   initialMagicWandOpen?: boolean;
   initialLiquifyOpen?: boolean;
@@ -447,6 +448,7 @@ export function PhotoInspector({
   initialDetailDehazeOpen,
   initialSemanticPaintOpen,
   initialOnionSkinOpen,
+  initialOnionSkinTab,
   initialSnsBatchOpen,
   initialMagicWandOpen,
   initialLiquifyOpen,
@@ -2013,7 +2015,11 @@ export function PhotoInspector({
               })()}
             </span>
           </summary>
-          <OnionSkinPanel projectId={project?.id ?? null} disabled={!project} />
+          <OnionSkinPanel
+            projectId={project?.id ?? null}
+            disabled={!project}
+            initialTab={initialOnionSkinTab}
+          />
         </details>
 
         {/* SNS マルチサイズ一括展開・書き出し（初期折りたたみ <details>） */}
