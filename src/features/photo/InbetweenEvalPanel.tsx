@@ -91,7 +91,7 @@ export function InbetweenEvalPanel({ projectId, disabled = false }: InbetweenEva
           data-testid="inbetween-open-studio-btn"
           disabled={disabled}
           onClick={() => inbetweenEvalActions.setStudioModalOpen(true)}
-          className="flex w-full items-center justify-center gap-1.5 rounded-[3px] bg-[var(--accent-focus)] px-2 py-1.5 text-[10.5px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110 disabled:cursor-not-allowed disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
+          className="flex w-full items-center justify-center gap-1.5 rounded-[3px] bg-[var(--accent-focus)] px-2 py-1.5 text-[10.5px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
         >
           <Maximize2 className="h-3.5 w-3.5 shrink-0" />
           <span>広画面で同速比較スタジオを開く</span>
@@ -114,7 +114,7 @@ export function InbetweenEvalPanel({ projectId, disabled = false }: InbetweenEva
                 data-testid={`inbetween-motion-btn-${kind}`}
                 disabled={disabled}
                 onClick={() => inbetweenEvalActions.selectMotionKind(kind, projectId)}
-                className={`flex items-center justify-between gap-1 rounded-[3px] border px-2 py-1 text-left text-[10px] font-medium transition-colors ${
+                className={`flex items-center justify-between gap-1 rounded-[3px] border px-2 py-1 text-left text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] ${
                   active
                     ? "border-[var(--accent-focus)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
                     : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -215,7 +215,7 @@ export function InbetweenEvalPanel({ projectId, disabled = false }: InbetweenEva
             type="button"
             disabled={disabled}
             onClick={() => inbetweenEvalActions.stepFrame(-1, projectId)}
-            className="flex items-center justify-center gap-0.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 py-1 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            className="flex items-center justify-center gap-0.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 py-1 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
           >
             <ChevronLeft className="h-3 w-3" />
             <span>前</span>
@@ -224,7 +224,7 @@ export function InbetweenEvalPanel({ projectId, disabled = false }: InbetweenEva
             type="button"
             disabled={disabled}
             onClick={() => inbetweenEvalActions.togglePlaying()}
-            className="flex items-center justify-center gap-0.5 rounded-[3px] border border-[var(--accent-focus)] bg-[var(--tone-blue-bg)] px-1 py-1 text-[10px] font-semibold text-[var(--tone-blue-fg)]"
+            className="flex items-center justify-center gap-0.5 rounded-[3px] border border-[var(--accent-focus)] bg-[var(--tone-blue-bg)] px-1 py-1 text-[10px] font-semibold text-[var(--tone-blue-fg)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
           >
             {storeState.playing ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
             <span>{storeState.playing ? "停止" : "再生"}</span>
@@ -233,7 +233,7 @@ export function InbetweenEvalPanel({ projectId, disabled = false }: InbetweenEva
             type="button"
             disabled={disabled}
             onClick={() => inbetweenEvalActions.stepFrame(1, projectId)}
-            className="flex items-center justify-center gap-0.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 py-1 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            className="flex items-center justify-center gap-0.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 py-1 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
           >
             <span>次</span>
             <ChevronRight className="h-3 w-3" />
@@ -245,7 +245,7 @@ export function InbetweenEvalPanel({ projectId, disabled = false }: InbetweenEva
             コマ {currentFrame.frameNumber}/12 ・ {currentFrame.displayLabelJa}
           </span>
           {comparison.activeAnomalies.length > 0 && (
-            <span className="inline-flex shrink-0 items-center gap-0.5 font-semibold text-[var(--status-danger)]">
+            <span className="inline-flex shrink-0 items-center gap-0.5 font-semibold text-[var(--btn-danger-fg)]">
               <AlertTriangle className="h-3 w-3" />
               <span>不整合 {comparison.activeAnomalies.length}</span>
             </span>
@@ -272,7 +272,7 @@ export function InbetweenEvalPanel({ projectId, disabled = false }: InbetweenEva
                     projectId,
                   )
                 }
-                className={`flex items-center justify-center gap-1 rounded-[3px] border px-1.5 py-1 text-[10px] font-medium ${
+                className={`flex items-center justify-center gap-1 rounded-[3px] border px-1.5 py-1 text-[10px] font-medium disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] ${
                   candidate.decision === "adopted"
                     ? "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
                     : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
@@ -291,7 +291,7 @@ export function InbetweenEvalPanel({ projectId, disabled = false }: InbetweenEva
                     projectId,
                   )
                 }
-                className={`flex items-center justify-center gap-1 rounded-[3px] border px-1.5 py-1 text-[10px] font-medium ${
+                className={`flex items-center justify-center gap-1 rounded-[3px] border px-1.5 py-1 text-[10px] font-medium disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] ${
                   candidate.decision === "rejected"
                     ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
                     : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
@@ -322,7 +322,7 @@ export function InbetweenEvalPanel({ projectId, disabled = false }: InbetweenEva
                 type="button"
                 disabled={disabled}
                 onClick={() => inbetweenEvalActions.switchSceneCostume(variant, projectId)}
-                className={`rounded-[3px] border px-1.5 py-1 text-[10px] font-medium ${
+                className={`disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] rounded-[3px] border px-1.5 py-1 text-[10px] font-medium ${
                   active
                     ? "border-[var(--accent-focus)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
                     : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"

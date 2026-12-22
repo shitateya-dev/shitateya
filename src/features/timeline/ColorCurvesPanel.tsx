@@ -320,7 +320,9 @@ export function ColorCurvesPanel({
     >
       {/* Top Bar: Enable Toggle + Reset Active Curve / Reset All */}
       <div className="flex items-center justify-between gap-1">
-        <label className="flex shrink-0 cursor-pointer items-center gap-1 select-none">
+        <label
+          className={`flex shrink-0 items-center gap-1 select-none ${disabled ? "cursor-not-allowed" : "cursor-pointer"}`}
+        >
           <input
             type="checkbox"
             data-testid="color-curves-enabled-toggle"

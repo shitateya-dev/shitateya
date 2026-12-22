@@ -383,10 +383,11 @@ export function InbetweenEvalStudioModal({
       aria-modal="true"
       aria-label="中割り補間・輪郭/隠れ不整合 評価スタジオ"
       onMouseDown={(e) => {
-        backdropMouseDownRef.current = e.target === e.currentTarget;
+        backdropMouseDownRef.current = e.button === 0 && e.target === e.currentTarget;
       }}
       onMouseUp={(e) => {
-        const shouldClose = backdropMouseDownRef.current && e.target === e.currentTarget;
+        const shouldClose =
+          backdropMouseDownRef.current && e.button === 0 && e.target === e.currentTarget;
         backdropMouseDownRef.current = false;
         if (shouldClose) {
           inbetweenEvalActions.setPlaying(false);

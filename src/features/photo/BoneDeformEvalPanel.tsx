@@ -60,7 +60,7 @@ export function BoneDeformEvalPanel({ projectId, disabled = false }: BoneDeformE
           data-testid="bone-open-studio-btn"
           disabled={disabled}
           onClick={() => boneDeformEvalActions.setStudioModalOpen(true)}
-          className="flex w-full items-center justify-center gap-1.5 rounded-[3px] bg-[var(--accent-focus)] px-2 py-1.5 text-[10.5px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110 disabled:cursor-not-allowed disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
+          className="flex w-full items-center justify-center gap-1.5 rounded-[3px] bg-[var(--accent-focus)] px-2 py-1.5 text-[10.5px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
         >
           <Maximize2 className="h-3.5 w-3.5 shrink-0" />
           <span>広画面で切り絵ボーン比較スタジオを開く</span>
@@ -83,7 +83,7 @@ export function BoneDeformEvalPanel({ projectId, disabled = false }: BoneDeformE
                 data-testid={`bone-panel-method-${method}`}
                 disabled={disabled}
                 onClick={() => boneDeformEvalActions.setActiveMethod(method, projectId)}
-                className={`rounded-[3px] border px-1 py-1 text-center text-[10px] font-semibold transition-colors ${
+                className={`rounded-[3px] border px-1 py-1 text-center text-[10px] font-semibold transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] ${
                   active
                     ? "border-[var(--accent-focus)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
                     : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -108,7 +108,7 @@ export function BoneDeformEvalPanel({ projectId, disabled = false }: BoneDeformE
                 data-testid={`bone-panel-preset-${preset.id}`}
                 disabled={disabled}
                 onClick={() => boneDeformEvalActions.applyMotionPreset(preset.id, projectId)}
-                className={`rounded-[3px] border px-1.5 py-1 text-[10px] font-medium ${
+                className={`rounded-[3px] border px-1.5 py-1 text-[10px] font-medium disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] ${
                   active
                     ? "border-[var(--accent-focus)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
                     : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"

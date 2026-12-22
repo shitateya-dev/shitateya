@@ -1073,7 +1073,7 @@ export function ScriptStoryboardPanel({
                             {impact.isApprovedProtected && (
                               <span
                                 data-testid={`script-impact-protected-badge-${impact.cutCode}`}
-                                className="inline-flex items-center gap-0.5 rounded-[2px] border border-[var(--status-warn)]/50 bg-[var(--status-warn)]/15 px-1.5 py-0.5 text-[10px] font-bold text-[var(--status-warn)]"
+                                className="inline-flex items-center gap-0.5 rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--tone-amber-fg)]"
                               >
                                 <Lock className="h-2.5 w-2.5" />
                                 承認済み保護（初期見送り）

@@ -1941,7 +1941,7 @@ export function CutReviewComparePanel({
               data-testid="annotation-form-submit-btn"
               disabled={!draftInstruction.trim()}
               onClick={handleSubmitAnnotation}
-              className="h-[25px] shrink-0 rounded-[2px] bg-[var(--accent-focus)] px-2.5 text-[10px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110 disabled:cursor-not-allowed disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
+              className="h-[25px] shrink-0 rounded-[2px] bg-[var(--accent-focus)] px-2.5 text-[10px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
             >
               登録
             </button>

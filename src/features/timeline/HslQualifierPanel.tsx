@@ -192,7 +192,9 @@ export function HslQualifierPanel({
     >
       {/* Top Bar: Enable Toggle + Single Reset Button */}
       <div className="flex items-center justify-between gap-1.5">
-        <label className="flex cursor-pointer items-center gap-1.5 select-none">
+        <label
+          className={`flex items-center gap-1.5 select-none ${disabled ? "cursor-not-allowed" : "cursor-pointer"}`}
+        >
           <input
             type="checkbox"
             data-testid="hsl-qualifier-enabled-toggle"

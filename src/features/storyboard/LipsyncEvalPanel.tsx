@@ -686,7 +686,7 @@ export function LipsyncEvalPanel({
               className={`font-timecode text-[13px] font-bold ${
                 metrics.candidateSilenceFalseOpenCount === 0
                   ? "text-[var(--status-ok)]"
-                  : "text-[var(--status-danger)]"
+                  : "text-[var(--btn-danger-fg)]"
               }`}
             >
               {metrics.candidateSilenceFalseOpenCount} コマ
@@ -709,7 +709,7 @@ export function LipsyncEvalPanel({
               className={`font-timecode text-[13px] font-bold ${
                 isolation.foreignCharacterMixCount === 0
                   ? "text-[var(--status-ok)]"
-                  : "text-[var(--status-danger)]"
+                  : "text-[var(--btn-danger-fg)]"
               }`}
             >
               別人物混入 {isolation.foreignCharacterMixCount} 件
@@ -1514,7 +1514,7 @@ export function LipsyncEvalPanel({
                         <td className="font-timecode px-2 py-1.5 text-right font-semibold text-[var(--status-ok)]">
                           {settingsComp.withSettings.foreignCharacterMixCount} コマ
                         </td>
-                        <td className="font-timecode px-2 py-1.5 text-right font-semibold text-[var(--status-danger)]">
+                        <td className="font-timecode px-2 py-1.5 text-right font-semibold text-[var(--btn-danger-fg)]">
                           {settingsComp.withoutSettings.foreignCharacterMixCount} コマ
                         </td>
                       </tr>
@@ -1619,7 +1619,7 @@ export function LipsyncEvalPanel({
                         className={`font-timecode px-2 py-1.5 text-right font-semibold ${
                           metrics.candidateSilenceFalseOpenCount === 0
                             ? "text-[var(--status-ok)]"
-                            : "text-[var(--status-danger)]"
+                            : "text-[var(--btn-danger-fg)]"
                         }`}
                       >
                         {metrics.candidateSilenceFalseOpenCount} コマ

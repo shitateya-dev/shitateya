@@ -629,10 +629,11 @@ export function BoneDeformEvalStudioModal({
       aria-modal="true"
       aria-label="切り絵ボーン・重み付きメッシュ変形 比較評価スタジオ"
       onMouseDown={(e) => {
-        backdropMouseDownRef.current = e.target === e.currentTarget;
+        backdropMouseDownRef.current = e.button === 0 && e.target === e.currentTarget;
       }}
       onMouseUp={(e) => {
-        const shouldClose = backdropMouseDownRef.current && e.target === e.currentTarget;
+        const shouldClose =
+          backdropMouseDownRef.current && e.button === 0 && e.target === e.currentTarget;
         backdropMouseDownRef.current = false;
         if (shouldClose) {
           boneDeformEvalActions.setPlayingMotionLoop(false);

@@ -11,8 +11,13 @@ import { CutReviewComparePanel } from "../features/storyboard/CutReviewComparePa
 import { LipsyncEvalPanel } from "../features/storyboard/LipsyncEvalPanel";
 import { ScriptStoryboardPanel } from "../features/storyboard/ScriptStoryboardPanel";
 import { StoryboardAnimaticMonitor } from "../features/storyboard/StoryboardAnimaticMonitor";
+import { createDefaultScriptDocument } from "../features/storyboard/scriptStoryboardEngine";
+import { createDefaultStoryboardCuts } from "../features/storyboard/storyboardEngine";
 import { ColorCurvesPanel } from "../features/timeline/ColorCurvesPanel";
-import { ColorNodeGraphPanel } from "../features/timeline/ColorNodeGraphPanel";
+import {
+  ColorNodeGraphPanel,
+  type ColorNodeLiveStatus,
+} from "../features/timeline/ColorNodeGraphPanel";
 import { createDefaultColorCurvesSpec } from "../features/timeline/colorCurvesEngine";
 import { createDefaultColorNodeGraph } from "../features/timeline/colorNodeGraphEngine";
 import { FilmLookPanel } from "../features/timeline/FilmLookPanel";
@@ -21,6 +26,7 @@ import { HslQualifierPanel } from "../features/timeline/HslQualifierPanel";
 import { createDefaultHslQualifierConfig } from "../features/timeline/hslQualifierEngine";
 import { PowerWindowPanel } from "../features/timeline/PowerWindowPanel";
 import { createDefaultPowerWindowConfig } from "../features/timeline/powerWindowEngine";
+import { formatSyncSourceLabel } from "../features/topbar/TopBar";
 
 const TARGET_FILES = [
   "src/features/photo/InbetweenEvalStudioModal.tsx",
@@ -84,7 +90,7 @@ describe("Issue #630 UX v21 polish scenarios", () => {
       );
       expect(src, `${rel} must track backdrop mousedown target`).toMatch(/backdropMouseDownRef/);
       expect(src, `${rel} must guard backdrop click with target === currentTarget`).toMatch(
-        /e\.target === e\.currentTarget/,
+        /e\.button === 0 && e\.target === e\.currentTarget/,
       );
     }
 
@@ -114,12 +120,19 @@ describe("Issue #630 UX v21 polish scenarios", () => {
     );
     expect(inbetweenPanelHtml).not.toContain("disabled:opacity-");
     expect(inbetweenPanelHtml).not.toMatch(/text-\[(?:[0-9]|9\.5)px\]/);
+    expect(inbetweenPanelHtml).not.toContain("text-[var(--status-danger)]");
+    expect(inbetweenPanelHtml).toContain("disabled:bg-[var(--select-bg-disabled)]");
+    expect(inbetweenPanelHtml).toContain("disabled:text-[var(--select-fg-disabled)]");
+    expect(inbetweenPanelHtml).toContain("enabled:hover:brightness-110");
 
     const bonePanelHtml = renderToStaticMarkup(
       createElement(BoneDeformEvalPanel, { projectId: "proj-630", disabled: true }),
     );
     expect(bonePanelHtml).not.toContain("disabled:opacity-");
     expect(bonePanelHtml).not.toMatch(/text-\[(?:[0-9]|9\.5)px\]/);
+    expect(bonePanelHtml).toContain("disabled:bg-[var(--select-bg-disabled)]");
+    expect(bonePanelHtml).toContain("disabled:text-[var(--select-fg-disabled)]");
+    expect(bonePanelHtml).toContain("enabled:hover:brightness-110");
   });
 
   it("シナリオ 2: 上部バーから専門略称 (MCP/CLI) を排除し、AI Sync rev. 互換と無効ボタン視認性を保つ", () => {
@@ -131,6 +144,12 @@ describe("Issue #630 UX v21 polish scenarios", () => {
     expect(src).toContain("外部アシスタント連携・ライブ同期");
     // Ensure sync event source goes through friendly label helper rather than raw English jargon
     expect(src).toMatch(/formatSyncSourceLabel\s*\(\s*ev\.source\s*\)/);
+    expect(formatSyncSourceLabel("mcp")).toBe("外部アシスタント連携");
+    expect(formatSyncSourceLabel("cli")).toBe("外部アシスタント連携");
+    expect(formatSyncSourceLabel("agent-bridge")).toBe("外部アシスタント連携");
+    expect(formatSyncSourceLabel("scene-presets")).toBe("構図プリセット");
+    expect(formatSyncSourceLabel("")).toBe("外部アシスタント");
+    expect(formatSyncSourceLabel("MCPツール")).not.toMatch(/\b(?:MCP|CLI)\b/i);
     expect(src).not.toMatch(/disabled:opacity-(?:35|40|45|50)/);
     expect(src).not.toMatch(/text-\[(?:[0-9]|9\.5)px\]/);
   });
@@ -211,66 +230,94 @@ describe("Issue #630 UX v21 polish scenarios", () => {
       expect(src, `${rel} must not have <10px text`).not.toMatch(/text-\[(?:[0-9]|9\.5)px\]/);
     }
 
-    // Also render key panels to ensure zero runtime regressions
-    expect(
-      renderToStaticMarkup(createElement(LipsyncEvalPanel, { activeCutId: null })),
-    ).not.toMatch(/disabled:opacity-\d+/);
-    expect(
-      renderToStaticMarkup(
-        createElement(ScriptStoryboardPanel, {
-          cuts: [],
-          bibleEntries: [],
-          onAssignBeatsToNewCut: () => {},
-          onAssignBeatsToExistingCut: () => {},
-          onAcceptCutImpact: () => {},
-          onRejectCutImpact: () => {},
-          onAcceptAllImpacts: () => {},
-          onJumpToCut: () => {},
-          onNotify: () => {},
-        } as unknown as Parameters<typeof ScriptStoryboardPanel>[0]),
-      ),
-    ).not.toMatch(/text-\[(?:[0-9]|9\.5)px\]/);
-    expect(
-      renderToStaticMarkup(
-        createElement(CutReviewComparePanel, {
-          cuts: [],
-          selectedCutId: null,
-          playheadMs: 0,
-          fps: 30,
-          annotations: [],
-          sharedReferenceMaster: {
-            latestSettingVersionLabel: "設定 v1",
-            latestScriptVersionLabel: "脚本 v1",
-            updatedAtIso: "2026-12-23T00:00:00.000Z",
+    // Render non-empty storyboard panels with real default fixtures
+    const sampleCuts = createDefaultStoryboardCuts();
+    const sampleScript = createDefaultScriptDocument();
+    const lipsyncHtml = renderToStaticMarkup(
+      createElement(LipsyncEvalPanel, { activeCutId: sampleCuts[0]?.cutId ?? null }),
+    );
+    expect(lipsyncHtml).not.toMatch(/disabled:opacity-\d+/);
+    expect(lipsyncHtml).not.toContain("text-[var(--status-danger)]");
+
+    const scriptSrc = readRepoFile("src/features/storyboard/ScriptStoryboardPanel.tsx");
+    expect(scriptSrc).not.toContain("border-[var(--status-warn)]/50 bg-[var(--status-warn)]/15");
+    expect(scriptSrc).not.toContain(
+      "border-[var(--status-danger)]/50 bg-[var(--status-danger)]/15",
+    );
+    const scriptHtml = renderToStaticMarkup(
+      createElement(ScriptStoryboardPanel, {
+        scriptDoc: sampleScript,
+        cuts: sampleCuts,
+        bibleEntries: [],
+        onImportScript: () => ({ ok: true, addedScenes: 0, addedBeats: 0 }),
+        onReviseScript: () => ({ ok: true, impactedCutIds: [], unchangedCutIds: [] }),
+        onAssignBeatsToNewCut: () => {},
+        onAssignBeatsToExistingCut: () => {},
+        onAcceptCutImpact: () => {},
+        onRejectCutImpact: () => {},
+        onAcceptAllImpacts: () => {},
+        onJumpToCut: () => {},
+        onUpdateSceneLink: () => {},
+        onNotify: () => {},
+      } as unknown as Parameters<typeof ScriptStoryboardPanel>[0]),
+    );
+    expect(scriptHtml).not.toMatch(/text-\[(?:[0-9]|9\.5)px\]/);
+    expect(scriptHtml).not.toContain("text-white");
+
+    const reviewHtml = renderToStaticMarkup(
+      createElement(CutReviewComparePanel, {
+        cuts: sampleCuts,
+        selectedCutId: sampleCuts[0]?.cutId ?? null,
+        playheadMs: 0,
+        fps: 30,
+        annotations: [
+          {
+            annotationId: "ann-1",
+            cutId: sampleCuts[0]?.cutId ?? "cut-1",
+            localFrameIndex: 15,
+            targetVersionId: sampleCuts[0]?.activeVersionId ?? "v1",
+            locationPin: { x: 0.4, y: 0.6 },
+            assignee: "作画担当",
+            instruction: "視線を少し右へ修正",
+            status: "open",
+            replies: [],
+            createdAt: "2026-12-23T00:00:00.000Z",
+            updatedAt: "2026-12-23T00:00:00.000Z",
           },
-          onSelectCut: () => {},
-          onSetPlayheadMs: () => {},
-          onRegisterCutVersion: () => null,
-          onAdoptCutVersion: () => {},
-          onRollbackCutVersion: () => {},
-          onSetCutVersionStatus: () => {},
-          onAddAnnotation: () => null,
-          onSetAnnotationStatus: () => {},
-          onRemoveAnnotation: () => {},
-          onJumpToAnnotation: () => null,
-        } as unknown as Parameters<typeof CutReviewComparePanel>[0]),
-      ),
-    ).not.toMatch(/text-\[(?:[0-9]|9\.5)px\]/);
+        ],
+        sharedReferenceMaster: {
+          latestSettingVersionLabel: "設定 v1",
+          latestScriptVersionLabel: "脚本 v1",
+          updatedAtIso: "2026-12-23T00:00:00.000Z",
+        },
+        onSelectCut: () => {},
+        onSetPlayheadMs: () => {},
+        onRegisterCutVersion: () => null,
+        onAdoptCutVersion: () => {},
+        onRollbackCutVersion: () => {},
+        onSetCutVersionStatus: () => {},
+        onAddAnnotation: () => null,
+        onSetAnnotationStatus: () => {},
+        onRemoveAnnotation: () => {},
+        onJumpToAnnotation: () => null,
+      } as unknown as Parameters<typeof CutReviewComparePanel>[0]),
+    );
+    expect(reviewHtml).not.toMatch(/text-\[(?:[0-9]|9\.5)px\]/);
+    expect(reviewHtml).not.toMatch(/disabled:opacity-\d+/);
+    expect(reviewHtml).toContain("enabled:hover:brightness-110");
   });
 
   it("シナリオ 4: 色調整全 5 パネルで親 opacity-55 二重薄化とバイパス警告 amber-200 不可視を解消する", () => {
+    const liveStatus: ColorNodeLiveStatus = {
+      primaryModified: false,
+      hslEnabled: false,
+      powerWindowEnabled: false,
+      lutActive: false,
+    };
     const graphHtml = renderToStaticMarkup(
       createElement(ColorNodeGraphPanel, {
         graph: createDefaultColorNodeGraph(),
-        liveStatus: {
-          hasActiveClip: false,
-          primaryEnabled: false,
-          secondaryEnabled: false,
-          hslEnabled: false,
-          curvesEnabled: false,
-          lookEnabled: false,
-          bypassedCount: 0,
-        } as unknown as Parameters<typeof ColorNodeGraphPanel>[0]["liveStatus"],
+        liveStatus,
         disabled: true,
         onSelectNode: () => {},
         onToggleNodeBypass: () => {},
@@ -346,6 +393,7 @@ describe("Issue #630 UX v21 polish scenarios", () => {
     const src = readRepoFile("src/features/timeline/MediaPool.tsx");
     expect(src).not.toMatch(/text-\[(?:[0-9]|9\.5)px\]/);
     expect(src).not.toContain("text-cyan-200");
+    expect(src).not.toContain("text-cyan-300");
     expect(src).not.toMatch(/disabled:opacity-\d+/);
     expect(src).not.toContain("bg-[var(--status-danger)]/15");
     expect(src).not.toContain("bg-[var(--status-danger)]/20");

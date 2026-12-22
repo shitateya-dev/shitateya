@@ -133,7 +133,7 @@ export interface TopBarProps {
   onOpenAssetLibrary?: () => void;
 }
 
-function formatSyncSourceLabel(source: string): string {
+export function formatSyncSourceLabel(source: string): string {
   const normalized = source.trim().toLowerCase();
   if (!normalized) return "外部アシスタント";
   if (normalized.includes("mcp") || normalized.includes("cli") || normalized.includes("agent")) {

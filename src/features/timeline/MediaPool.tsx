@@ -760,7 +760,7 @@ export function MediaPool({
                         ? "クリップへドラッグ＆ドロップで適用"
                         : "タイムラインのトラックへドラッグ＆ドロップで配置"
                     }
-                    className="flex shrink-0 items-center text-[var(--text-muted)]/55 transition-colors group-hover:text-cyan-300"
+                    className="flex shrink-0 items-center text-[var(--text-muted)]/55 transition-colors group-hover:text-[var(--tone-cyan-fg)]"
                   >
                     <GripVertical className="h-3 w-3" />
                   </span>
