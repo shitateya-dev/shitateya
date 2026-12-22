@@ -1683,21 +1683,6 @@ impl TimelineSequence {
         Self::frame_index_for_time_ms(duration_ms, fps).max(1)
     }
 
-    /// Returns total timeline duration in integer frames, respecting explicit frame-based
-    /// ranges on video clips as well as millisecond-based elements.
-    pub fn total_frames(&self) -> u64 {
-        let fps = self.fps.max(1);
-        let max_video_frame = self
-            .tracks
-            .iter()
-            .filter(|t| t.kind == TrackKind::Video)
-            .map(|t| t.tail_frame(fps))
-            .max()
-            .unwrap_or(0);
-        let from_ms = Self::frame_index_for_time_ms(self.total_duration_ms(), fps);
-        max_video_frame.max(from_ms)
-    }
-
     pub fn total_duration_ms(&self) -> u32 {
         let rate = self.rational_fps();
         let max_clip = self
