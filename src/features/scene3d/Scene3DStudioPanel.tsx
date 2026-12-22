@@ -58,6 +58,7 @@ import {
   getScene3DBackdropPreset,
   normalizeText3DExtrusionStyle,
   SCENE3D_ENVIRONMENT_BACKDROPS,
+  type Scene3DBackdropPresetId,
 } from "./scene3dEnvironment";
 import { computeFitCameraForObjects } from "./scene3dMath";
 import {
@@ -72,7 +73,6 @@ import { renderScene3DToCanvas, type Scene3DRenderStats } from "./scene3dRendere
 import {
   evaluateScene3DAtTime,
   getScene3DState,
-  type Scene3DBackgroundMode,
   type Scene3DCameraPreset,
   type Scene3DObject,
   scene3dActions,
@@ -787,10 +787,21 @@ export function Scene3DStudioPanel({
     { id: "hero", label: "煽り" },
   ];
 
-  const backgroundModes: ReadonlyArray<{ id: Scene3DBackgroundMode; label: string }> = [
-    { id: "studio", label: "スタジオ" },
-    { id: "checker", label: "透過確認" },
-    { id: "transparent", label: "完全透過" },
+  const topbarBackdropValue: Scene3DBackdropPresetId | "image" =
+    scene.backgroundMode === "image"
+      ? "image"
+      : scene.backgroundMode === "transparent" || scene.backgroundMode === "checker"
+        ? "transparent"
+        : scene.environment.backdropId;
+
+  const topbarBackdropOptions: ReadonlyArray<{
+    id: Scene3DBackdropPresetId | "image";
+    label: string;
+  }> = [
+    ...SCENE3D_ENVIRONMENT_BACKDROPS.map((preset) => ({
+      id: preset.id,
+      label: preset.label,
+    })),
     { id: "image", label: "背景合成" },
   ];
 
@@ -988,16 +999,22 @@ export function Scene3DStudioPanel({
 
           <select
             aria-label="背景合成モード"
-            title="背景表示モードを切替"
-            value={scene.backgroundMode}
-            onChange={(e) =>
-              scene3dActions.setBackgroundMode(e.target.value as Scene3DBackgroundMode)
-            }
-            className="shrink-0 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0.5 text-[10px] text-[var(--text-primary)] outline-none"
+            title="環境背景・透過合成モードを切替"
+            data-testid="scene3d-topbar-backdrop-select"
+            value={topbarBackdropValue}
+            onChange={(e) => {
+              const next = e.target.value as Scene3DBackdropPresetId | "image";
+              if (next === "image") {
+                scene3dActions.setBackgroundMode("image");
+              } else {
+                scene3dActions.setEnvironmentBackdrop(next);
+              }
+            }}
+            className="max-w-[122px] shrink-0 truncate rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0.5 text-[10px] text-[var(--text-primary)] outline-none"
           >
-            {backgroundModes.map((mode) => (
-              <option key={mode.id} value={mode.id}>
-                背景: {mode.label}
+            {topbarBackdropOptions.map((option) => (
+              <option key={option.id} value={option.id}>
+                背景: {option.label}
               </option>
             ))}
           </select>
@@ -1603,7 +1620,9 @@ export function Scene3DStudioPanel({
                     className="h-2.5 w-2.5 shrink-0 rounded-[2px] border border-white/25"
                     style={{ background: activeBackdropPreset.swatchStyle }}
                   />
-                  <span className="whitespace-nowrap">{activeBackdropPreset.label}</span>
+                  <span className="whitespace-nowrap">
+                    {scene.backgroundMode === "image" ? "背景合成" : activeBackdropPreset.label}
+                  </span>
                   <ChevronDown className="h-3 w-3 shrink-0 transition-transform group-open:rotate-180" />
                 </span>
               </summary>
@@ -1614,12 +1633,13 @@ export function Scene3DStudioPanel({
                   <div className="flex items-center justify-between text-[10px]">
                     <span className="font-medium text-[var(--text-secondary)]">環境背景</span>
                     <span className="text-[9px] text-[var(--text-muted)]">
-                      {activeBackdropPreset.label}
+                      {scene.backgroundMode === "image" ? "背景合成" : activeBackdropPreset.label}
                     </span>
                   </div>
                   <div data-testid="scene3d-backdrop-presets" className="grid grid-cols-2 gap-1">
                     {SCENE3D_ENVIRONMENT_BACKDROPS.map((preset) => {
-                      const active = scene.environment.backdropId === preset.id;
+                      const active =
+                        scene.backgroundMode !== "image" && topbarBackdropValue === preset.id;
                       return (
                         <button
                           key={preset.id}
@@ -1723,7 +1743,7 @@ export function Scene3DStudioPanel({
                     </span>
                   </div>
                   <CompactRangeField
-                    label="押し出し層数"
+                    label="押し出し厚み"
                     dataTestId="scene3d-text-extrude-depth-slider"
                     value={activeTextExtrusion.extrudeDepth}
                     min={0}
@@ -1735,6 +1755,8 @@ export function Scene3DStudioPanel({
                     onChange={(extrudeDepth) => {
                       if (selectedObject?.kind === "text3d") {
                         scene3dActions.updateText3DExtrusion(selectedObject.id, { extrudeDepth });
+                        const mappedDepth = Number((0.08 + (extrudeDepth / 24) * 1.12).toFixed(2));
+                        scene3dActions.updateText3D(selectedObject.id, { depth: mappedDepth });
                       } else {
                         scene3dActions.updateDefaultText3DExtrusion({ extrudeDepth });
                       }
@@ -1845,17 +1867,6 @@ export function Scene3DStudioPanel({
                       ))}
                     </div>
                     <CompactRangeField
-                      label="押し出し厚み (Z Depth)"
-                      value={selectedObject.textOptions.depth}
-                      min={0.05}
-                      max={1.8}
-                      step={0.02}
-                      disabled={selectedObject.locked}
-                      onChange={(depth) =>
-                        scene3dActions.updateText3D(selectedObject.id, { depth })
-                      }
-                    />
-                    <CompactRangeField
                       label="文字高さ"
                       value={selectedObject.textOptions.height}
                       min={0.35}
@@ -1887,7 +1898,7 @@ export function Scene3DStudioPanel({
                   </div>
 
                   <CompactAxisRow
-                    label="位置 (Position)"
+                    label="位置"
                     x={selectedObject.transform.position.x}
                     y={selectedObject.transform.position.y}
                     z={selectedObject.transform.position.z}
@@ -1902,7 +1913,7 @@ export function Scene3DStudioPanel({
                     }
                   />
                   <CompactAxisRow
-                    label="回転 (Rotation °)"
+                    label="回転"
                     x={selectedObject.transform.rotationDeg.x}
                     y={selectedObject.transform.rotationDeg.y}
                     z={selectedObject.transform.rotationDeg.z}
@@ -1917,7 +1928,7 @@ export function Scene3DStudioPanel({
                     }
                   />
                   <CompactAxisRow
-                    label="拡大縮小 (Scale)"
+                    label="拡大縮小"
                     x={selectedObject.transform.scale.x}
                     y={selectedObject.transform.scale.y}
                     z={selectedObject.transform.scale.z}
@@ -1998,7 +2009,7 @@ export function Scene3DStudioPanel({
                   </div>
 
                   <CompactRangeField
-                    label="粗さ (Roughness)"
+                    label="粗さ"
                     value={selectedObject.material.roughness}
                     min={0.04}
                     max={1}
@@ -2009,7 +2020,7 @@ export function Scene3DStudioPanel({
                     }
                   />
                   <CompactRangeField
-                    label="金属度 (Metallic)"
+                    label="金属感"
                     value={selectedObject.material.metallic}
                     min={0}
                     max={1}
@@ -2020,7 +2031,7 @@ export function Scene3DStudioPanel({
                     }
                   />
                   <CompactRangeField
-                    label="不透明度 (Opacity)"
+                    label="不透明度"
                     value={selectedObject.material.opacity}
                     min={0.05}
                     max={1}
@@ -2150,7 +2161,7 @@ export function Scene3DStudioPanel({
                 <div className="space-y-2 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/60 p-2">
                   <div className="flex items-center justify-between">
                     <span className="text-[10px] font-semibold text-[var(--text-primary)]">
-                      平行光 (Directional Key)
+                      平行光（主照明）
                     </span>
                     <label className="flex items-center gap-1 text-[10px] text-[var(--text-secondary)]">
                       <input
@@ -2164,7 +2175,7 @@ export function Scene3DStudioPanel({
                     </label>
                   </div>
                   <CompactRangeField
-                    label="光量 (Intensity)"
+                    label="光量"
                     value={scene.lighting.directional.intensity}
                     min={0}
                     max={3.5}
@@ -2186,9 +2197,7 @@ export function Scene3DStudioPanel({
                 </div>
 
                 <div className="space-y-2 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/60 p-2">
-                  <div className="text-[10px] font-semibold text-[var(--text-primary)]">
-                    環境光 (Ambient)
-                  </div>
+                  <div className="text-[10px] font-semibold text-[var(--text-primary)]">環境光</div>
                   <CompactRangeField
                     label="環境光強度"
                     value={scene.lighting.ambient.intensity}
@@ -2202,7 +2211,7 @@ export function Scene3DStudioPanel({
                 <div className="space-y-2 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/60 p-2">
                   <div className="flex items-center justify-between">
                     <span className="text-[10px] font-semibold text-[var(--text-primary)]">
-                      ポイントライト (Rim / Accent)
+                      ポイントライト（輪郭光）
                     </span>
                     <label className="flex items-center gap-1 text-[10px] text-[var(--text-secondary)]">
                       <input

@@ -122,6 +122,80 @@ export function extractBackendErrorMessage(err: unknown, fallback = "操作に�
   return extracted.message.length > 0 ? extracted.message : fallback;
 }
 
+/**
+ * Translates raw English backend/client operation errors into natural Japanese
+ * without exposing internal IDs or raw English exception messages to users.
+ */
+export function formatUserFacingOperationError(
+  rawMessage: string,
+  fallback = "操作に失敗しました。対象の状態を確認してから再度お試しください。",
+): string {
+  const trimmed = rawMessage.trim();
+  if (!trimmed) return fallback;
+
+  if (/is not a shape layer/i.test(trimmed)) {
+    return "選択中のレイヤーは図形レイヤーではないため、図形サイズを変更できませんでした。";
+  }
+  if (/is not a text layer/i.test(trimmed)) {
+    return "選択中のレイヤーは文字レイヤーではないため、文字設定を変更できませんでした。";
+  }
+  if (/is locked and cannot be updated/i.test(trimmed)) {
+    return "ロック中のレイヤーは変更できません。ロックを解除してから操作してください。";
+  }
+  if (/^Layer not found:/i.test(trimmed)) {
+    return "対象のレイヤーが見つかりませんでした。レイヤー一覧から選び直してください。";
+  }
+  if (/Shape layer width_px must be within/i.test(trimmed)) {
+    return "図形の幅は 1〜16384px の範囲で指定してください。";
+  }
+  if (/Shape layer height_px must be within/i.test(trimmed)) {
+    return "図形の高さは 1〜16384px の範囲で指定してください。";
+  }
+  if (/Shape layer must specify at least fill_hex or stroke_hex/i.test(trimmed)) {
+    return "図形には「塗り」または「線・縁取り」のいずれかを有効にしてください。";
+  }
+  if (/Text layer content must not be empty/i.test(trimmed)) {
+    return "文字レイヤーの本文を 1 文字以上入力してください。";
+  }
+  if (/Text layer font_family must not be empty/i.test(trimmed)) {
+    return "文字レイヤーの書体を指定してください。";
+  }
+  if (/^Project not found:/i.test(trimmed)) {
+    return "プロジェクトが見つかりませんでした。プロジェクトを開き直してください。";
+  }
+  if (/^Track not found:/i.test(trimmed) || /^Subtitle track not found:/i.test(trimmed)) {
+    return "対象のトラックが見つかりませんでした。";
+  }
+  if (/^Clip not found:/i.test(trimmed)) {
+    return "対象のクリップが見つかりませんでした。クリップを選び直してください。";
+  }
+  if (/^Keyframe not found:/i.test(trimmed)) {
+    return "対象のキーフレームが見つかりませんでした。";
+  }
+  if (/Split timestamp must fall strictly inside clip/i.test(trimmed)) {
+    return "分割位置はクリップの内側に合わせてください。";
+  }
+  if (/Trimmed clip duration must be positive/i.test(trimmed)) {
+    return "クリップの長さは 0 より大きい値を指定してください。";
+  }
+  if (/Cannot place media clip on subtitle track/i.test(trimmed)) {
+    return "字幕トラックには映像・音声クリップを配置できません。";
+  }
+  if (/Incompatible track kind for clip move/i.test(trimmed)) {
+    return "種類の異なるトラックへはクリップを移動できません。";
+  }
+  if (/Blend mode applies to video track clips only/i.test(trimmed)) {
+    return "合成モードは映像トラックのクリップにのみ設定できます。";
+  }
+
+  // If the message already contains Japanese characters, preserve it as-is.
+  if (/[\u3040-\u30ff\u4e00-\u9faf]/.test(trimmed)) {
+    return trimmed;
+  }
+
+  return fallback;
+}
+
 function extractMissingFontName(message: string): string | null {
   const known = FONT_FAMILY_RE.exec(message);
   if (known) return known[0].trim();

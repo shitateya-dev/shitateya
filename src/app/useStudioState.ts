@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   classifyPhotoError,
   extractBackendErrorMessage,
+  formatUserFacingOperationError,
 } from "../features/photo/photoErrorDiagnostics";
 import { executeAddLayerEffect } from "../features/photo/photoLayerCommands";
 import { getPhotoProState, photoProActions } from "../features/photo/photoProStore";
@@ -41,14 +42,17 @@ import type {
   ImageExportFormatDto,
   KeyframePropertyDto,
   KeyframeSpecDto,
+  LayerDto_Serialize,
   LayerEffectEntryDto,
   LayerKindDto,
   MediaAssetDto_Serialize,
   ProjectSnapshotDto_Serialize,
+  ShapeLayerSpecDto_Serialize,
   SubtitleAnimationDto,
   SubtitleCueDto,
   SubtitlePositionDto,
   SubtitleStyleDto,
+  TextLayerSpecDto_Serialize,
   TimelineBlendModeDto,
   TimelineClipDto_Serialize,
   TimelineSnapshotDto_Serialize,
@@ -1069,6 +1073,7 @@ export interface StudioStateController {
   viewportWidth: number;
   statusMessage: string;
   lastError: string | null;
+  clearError?: () => void;
   isDirty: boolean;
   projectFilePath: string | null;
   syncStatus: AgentBridgeStatusDto_Serialize;
@@ -1187,6 +1192,15 @@ export interface StudioStateController {
   ) => Promise<void>;
   addImageViaDialog: () => Promise<void>;
   addLayerOfKind: (kind: LayerKindDto, name: string) => Promise<void>;
+  addTextLayer?: (
+    name: string,
+    spec: TextLayerSpecDto_Serialize,
+  ) => Promise<LayerDto_Serialize | null>;
+  addShapeLayer?: (
+    name: string,
+    spec: ShapeLayerSpecDto_Serialize,
+    options?: { x?: number; y?: number },
+  ) => Promise<LayerDto_Serialize | null>;
   importPsdViaDialog: () => Promise<void>;
   importPsdFromFile: (file: File) => Promise<void>;
   updateLayer: (
@@ -1553,6 +1567,15 @@ export function useStudioState(
     return () => cancelAnimationFrame(frameId);
   }, [isPlaying, timeline, loopPlayback]);
 
+  const clearError = useCallback(() => {
+    setLastError((prev) => {
+      if (prev) {
+        setStatusMessage((current) => (current === prev ? "準備完了" : current));
+      }
+      return null;
+    });
+  }, []);
+
   const runAction = useCallback(
     async <T>(action: () => Promise<T>, okLabel?: string): Promise<T | null> => {
       try {
@@ -1561,7 +1584,8 @@ export function useStudioState(
         if (okLabel) setStatusMessage(okLabel);
         return result;
       } catch (err) {
-        const message = extractBackendErrorMessage(err, "操作に失敗しました");
+        const rawMessage = extractBackendErrorMessage(err, "操作に失敗しました");
+        const message = formatUserFacingOperationError(rawMessage);
         setLastError(message);
         setStatusMessage(message);
         return null;
@@ -2045,6 +2069,79 @@ export function useStudioState(
       }
     },
     [client, project, runAction],
+  );
+
+  const addTextLayer = useCallback(
+    async (name: string, spec: TextLayerSpecDto_Serialize): Promise<LayerDto_Serialize | null> => {
+      if (!project) return null;
+      const extendedClient = client as ExtendedStudioClient;
+      const safeName = name.trim() || spec.text.trim() || "テキストレイヤー";
+      const updated = await runAction(
+        () =>
+          extendedClient.addTextLayer
+            ? extendedClient.addTextLayer({
+                projectId: project.id,
+                name: safeName,
+                spec,
+              })
+            : client.addLayer({
+                projectId: project.id,
+                name: safeName,
+                kind: "text",
+                sourcePath: null,
+                textSpec: spec,
+              }),
+        `文字レイヤー追加: ${safeName}`,
+      );
+      if (updated) {
+        photoProActions.applyTauriSnapshot(updated);
+        setProject(updated);
+        const newest = updated.layers[updated.layers.length - 1] ?? null;
+        setSelectedLayerId(newest?.id ?? null);
+        setIsDirty(true);
+        return newest;
+      }
+      return null;
+    },
+    [client, project, runAction],
+  );
+
+  const addShapeLayer = useCallback(
+    async (
+      name: string,
+      spec: ShapeLayerSpecDto_Serialize,
+      options?: { x?: number; y?: number },
+    ): Promise<LayerDto_Serialize | null> => {
+      if (!project) return null;
+      const extendedClient = client as ExtendedStudioClient;
+      const safeName = name.trim() || "シェイプレイヤー";
+      if (!extendedClient.addShapeLayer) {
+        await addLayerOfKind("solid_fill", safeName);
+        return null;
+      }
+      const fn = extendedClient.addShapeLayer;
+      const updated = await runAction(
+        () =>
+          fn({
+            projectId: project.id,
+            name: safeName,
+            spec,
+            ...(options?.x !== undefined ? { x: options.x } : {}),
+            ...(options?.y !== undefined ? { y: options.y } : {}),
+          }),
+        `図形レイヤー追加: ${safeName}`,
+      );
+      if (updated) {
+        photoProActions.applyTauriSnapshot(updated);
+        setProject(updated);
+        const newest = updated.layers[updated.layers.length - 1] ?? null;
+        setSelectedLayerId(newest?.id ?? null);
+        setIsDirty(true);
+        return newest;
+      }
+      return null;
+    },
+    [addLayerOfKind, client, project, runAction],
   );
 
   const importPsdViaDialog = useCallback(async () => {
@@ -3535,6 +3632,7 @@ export function useStudioState(
     viewportWidth,
     statusMessage,
     lastError,
+    clearError,
     isDirty,
     projectFilePath: project?.filePath ?? null,
     syncStatus,
@@ -3621,6 +3719,8 @@ export function useStudioState(
     addMediaImageToTimelineFromDataUrl,
     addImageViaDialog,
     addLayerOfKind,
+    addTextLayer,
+    addShapeLayer,
     importPsdViaDialog,
     importPsdFromFile,
     updateLayer,

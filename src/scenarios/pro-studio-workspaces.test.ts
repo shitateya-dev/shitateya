@@ -309,13 +309,14 @@ describe("Pro Studio 4 ワークスペース・統合履歴・作品設定・書
     expect(audioHtml).toContain("マスターバス (Master Bus)");
     expect(audioHtml).toContain("48.0 kHz");
 
-    // 4. 3D (Fusion 3D) ワークスペース
+    // 4. 3D ワークスペース
     const scene3dHtml = renderToStaticMarkup(
       createElement(App, { client, initialStudioMode: "scene3d" }),
     );
     expect(scene3dHtml).toContain('data-testid="scene3d-studio-workspace"');
     expect(scene3dHtml).toContain('data-scene3d-studio-panel="true"');
-    expect(scene3dHtml).toContain("3D 空間合成スタジオ (Fusion 3D)");
+    expect(scene3dHtml).toContain("3Dスタジオ");
+    expect(scene3dHtml).not.toContain("Fusion 3D");
     expect(scene3dHtml).toContain("出力解像度: 1920×1080 · 30fps");
 
     // 5. Audio ターゲット解決（選択クリップ・音声トラック・マスターバス）

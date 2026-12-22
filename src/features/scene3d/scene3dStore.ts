@@ -1347,6 +1347,12 @@ export const scene3dActions = {
       ...prev,
       backgroundMode: mode,
       backgroundImageUrl: imageUrl !== undefined ? imageUrl : prev.backgroundImageUrl,
+      environment:
+        mode === "transparent" || mode === "checker"
+          ? { ...prev.environment, backdropId: "transparent" }
+          : mode === "studio" && prev.environment.backdropId === "transparent"
+            ? { ...prev.environment, backdropId: "studio_dark" }
+            : prev.environment,
     }));
   },
 
@@ -1358,7 +1364,7 @@ export const scene3dActions = {
         ...prev.environment,
         backdropId: preset.id,
       },
-      backgroundMode: prev.backgroundMode === "image" ? "image" : "studio",
+      backgroundMode: preset.id === "transparent" ? "checker" : "studio",
       statusMessage: `環境背景を「${preset.label}」へ切り替えました`,
     }));
   },

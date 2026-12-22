@@ -71,6 +71,22 @@ export async function executeAddTextLayer(
     return;
   }
 
+  if (studio.addTextLayer) {
+    const newest = await studio.addTextLayer(safeName, spec);
+    if (newest && (options?.offsetX || options?.offsetY)) {
+      await executeSetLayerTransform(studio, newest, {
+        offsetX: options.offsetX ?? 0,
+        offsetY: options.offsetY ?? 0,
+        scaleX: 1,
+        scaleY: 1,
+        rotationDeg: 0,
+        flipX: false,
+        flipY: false,
+      });
+    }
+    return;
+  }
+
   if (studio.clientMode === "tauri") {
     try {
       const updated = await commands.addTextLayer({
@@ -138,6 +154,30 @@ export async function executeAddShapeLayer(
 
   if (options?.onAddShapeLayer) {
     await options.onAddShapeLayer(safeName, spec);
+    return;
+  }
+
+  if (studio.addShapeLayer) {
+    const newest = await studio.addShapeLayer(safeName, spec, {
+      ...(options?.x !== undefined ? { x: options.x } : {}),
+      ...(options?.y !== undefined ? { y: options.y } : {}),
+    });
+    if (
+      newest &&
+      (options?.offsetX || options?.offsetY) &&
+      options?.x === undefined &&
+      options?.y === undefined
+    ) {
+      await executeSetLayerTransform(studio, newest, {
+        offsetX: options.offsetX ?? 0,
+        offsetY: options.offsetY ?? 0,
+        scaleX: 1,
+        scaleY: 1,
+        rotationDeg: 0,
+        flipX: false,
+        flipY: false,
+      });
+    }
     return;
   }
 
@@ -349,18 +389,43 @@ export async function executeDuplicateLayer(
     ...fx,
     id: `${fx.id}_copy`,
   }));
+  const shiftedTransform: LayerTransformDto = {
+    ...transform,
+    offsetX: (transform.offsetX ?? 0) + 20,
+    offsetY: (transform.offsetY ?? 0) + 20,
+  };
+  const copyName = `${layer.name} のコピー`;
+
+  if (layer.shapeSpec && studio.addShapeLayer) {
+    const newest = await studio.addShapeLayer(copyName, { ...layer.shapeSpec });
+    if (newest) {
+      await executeSetLayerTransform(studio, newest, shiftedTransform);
+      if (effects.length > 0) {
+        photoProActions.setLayerEffectsList(newest.id, effects);
+      }
+    }
+    return;
+  }
+
+  if (layer.textSpec && studio.addTextLayer) {
+    const newest = await studio.addTextLayer(copyName, { ...layer.textSpec });
+    if (newest) {
+      await executeSetLayerTransform(studio, newest, shiftedTransform);
+      if (effects.length > 0) {
+        photoProActions.setLayerEffectsList(newest.id, effects);
+      }
+    }
+    return;
+  }
+
   photoProActions.queuePendingAttachment({
     baselineLayerIds: project.layers.map((l) => l.id),
-    transform: {
-      ...transform,
-      offsetX: (transform.offsetX ?? 0) + 20,
-      offsetY: (transform.offsetY ?? 0) + 20,
-    },
+    transform: shiftedTransform,
     effects,
     ...(layer.textSpec ? { textSpec: { ...layer.textSpec } } : {}),
     ...(layer.shapeSpec ? { shapeSpec: { ...layer.shapeSpec } } : {}),
   });
-  await studio.addLayerOfKind(layer.kind, `${layer.name} のコピー`);
+  await studio.addLayerOfKind(layer.kind, copyName);
 }
 
 export async function executeRemoveLayer(

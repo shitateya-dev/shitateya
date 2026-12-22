@@ -8,6 +8,7 @@ import {
   type AddMediaAssetsInput,
   type AddMediaAssetsResultDto_Serialize,
   type AddShapeLayerInput_Deserialize,
+  type AddTextLayerInput_Deserialize,
   type AddTrackInput,
   type AgentBridgeStatusDto_Serialize,
   type AgentSyncEventDto,
@@ -92,6 +93,7 @@ export interface ExtendedStudioClient extends StudioClient {
   updateProjectSettings?: (
     input: UpdateProjectSettingsInput_Deserialize,
   ) => Promise<UpdateProjectSettingsResultDto_Serialize>;
+  addTextLayer?: (input: AddTextLayerInput_Deserialize) => Promise<ProjectSnapshotDto_Serialize>;
   addShapeLayer?: (input: AddShapeLayerInput_Deserialize) => Promise<ProjectSnapshotDto_Serialize>;
   updateTextLayer?: (
     input: UpdateTextLayerInput_Deserialize,
@@ -907,6 +909,52 @@ export function createBrowserStudioClient(options?: {
       });
     },
 
+    async addTextLayer(
+      input: AddTextLayerInput_Deserialize,
+    ): Promise<ProjectSnapshotDto_Serialize> {
+      const record = requireRecord(input.projectId);
+      const spec = input.spec;
+      if (spec.text.trim().length === 0) {
+        throw new Error("Text layer content must not be empty");
+      }
+      if (spec.fontFamily.trim().length === 0) {
+        throw new Error("Text layer font_family must not be empty");
+      }
+      return commitProjectMutation(record, (next) => {
+        next.layers.push({
+          id: `text_layer_${layerCounter++}`,
+          name: input.name.trim() || spec.text.trim() || "テキストレイヤー",
+          kind: "text",
+          visible: true,
+          opacity: 1,
+          blendMode: "normal",
+          sourcePath: null,
+          adjustment: { ...ZERO_COLOR_ADJUSTMENT },
+          locked: false,
+          transform: {
+            offsetX: 0,
+            offsetY: 0,
+            scaleX: 1,
+            scaleY: 1,
+            rotationDeg: 0,
+            flipX: false,
+            flipY: false,
+          },
+          effects: [],
+          textSpec: {
+            text: spec.text,
+            fontFamily: spec.fontFamily,
+            fontSize: spec.fontSize,
+            colorHex: spec.colorHex,
+            align: spec.align,
+            lineHeight: spec.lineHeight,
+            outlineColorHex: spec.outlineColorHex ?? null,
+            outlineWidth: spec.outlineWidth ?? 0,
+          },
+        });
+      });
+    },
+
     async addShapeLayer(
       input: AddShapeLayerInput_Deserialize,
     ): Promise<ProjectSnapshotDto_Serialize> {
@@ -928,17 +976,30 @@ export function createBrowserStudioClient(options?: {
       }
       return commitProjectMutation(record, (next) => {
         const strokeWidth = spec.strokeWidth ?? 0;
-        const effW = spec.widthPx ?? next.canvas.width * 0.36;
-        const effH =
-          spec.heightPx ??
-          (spec.kind === "line" ? (strokeWidth > 0 ? strokeWidth : 2) : next.canvas.height * 0.36);
+        const resolvedWidthPx =
+          spec.widthPx !== undefined && spec.widthPx !== null
+            ? spec.widthPx
+            : Math.max(1, Math.round(next.canvas.width * 0.36));
+        const resolvedHeightPx =
+          spec.heightPx !== undefined && spec.heightPx !== null
+            ? spec.heightPx
+            : Math.max(
+                1,
+                Math.round(
+                  spec.kind === "line"
+                    ? strokeWidth > 0
+                      ? strokeWidth
+                      : 2
+                    : next.canvas.height * 0.36,
+                ),
+              );
         const offsetX =
           input.x !== undefined && input.x !== null
-            ? Math.round((input.x + effW / 2 - next.canvas.width / 2) * 100) / 100
+            ? Math.round((input.x + resolvedWidthPx / 2 - next.canvas.width / 2) * 100) / 100
             : 0;
         const offsetY =
           input.y !== undefined && input.y !== null
-            ? Math.round((input.y + effH / 2 - next.canvas.height / 2) * 100) / 100
+            ? Math.round((input.y + resolvedHeightPx / 2 - next.canvas.height / 2) * 100) / 100
             : 0;
         next.layers.push({
           id: `shape_layer_${layerCounter++}`,
@@ -966,12 +1027,8 @@ export function createBrowserStudioClient(options?: {
             strokeHex: spec.strokeHex ?? null,
             strokeWidth,
             cornerRadius: spec.cornerRadius ?? 0,
-            ...(spec.widthPx !== undefined && spec.widthPx !== null
-              ? { widthPx: spec.widthPx }
-              : {}),
-            ...(spec.heightPx !== undefined && spec.heightPx !== null
-              ? { heightPx: spec.heightPx }
-              : {}),
+            widthPx: resolvedWidthPx,
+            heightPx: resolvedHeightPx,
           },
         });
       });
@@ -1942,6 +1999,7 @@ export function createTauriStudioClient(
     addMediaAssets: (input) => tauriCommands.addMediaAssets(input),
     removeMediaAsset: (input) => tauriCommands.removeMediaAsset(input),
     addLayer: (input) => tauriCommands.addLayer(input),
+    addTextLayer: (input) => tauriCommands.addTextLayer(input),
     addShapeLayer: (input) => tauriCommands.addShapeLayer(input),
     importPsd: (input) => tauriCommands.importPsd(input),
     updateLayer: (input) => tauriCommands.updateLayer(input),

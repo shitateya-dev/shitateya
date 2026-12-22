@@ -191,16 +191,16 @@ export interface KeyframePropertyMeta {
 }
 
 export const KEYFRAME_PROPERTIES: readonly KeyframePropertyMeta[] = [
-  { id: "zoom", label: "ズーム", min: 0.1, max: 5, step: 0.05, defaultValue: 1, unit: "x" },
-  { id: "pan_x", label: "位置 X (パン)", min: -2, max: 2, step: 0.02, defaultValue: 0, unit: "" },
-  { id: "pan_y", label: "位置 Y (パン)", min: -2, max: 2, step: 0.02, defaultValue: 0, unit: "" },
+  { id: "zoom", label: "拡大率", min: 0.1, max: 5, step: 0.05, defaultValue: 1, unit: "x" },
+  { id: "pan_x", label: "横位置", min: -2, max: 2, step: 0.02, defaultValue: 0, unit: "" },
+  { id: "pan_y", label: "縦位置", min: -2, max: 2, step: 0.02, defaultValue: 0, unit: "" },
   { id: "rotation", label: "回転", min: -360, max: 360, step: 1, defaultValue: 0, unit: "°" },
   { id: "opacity", label: "不透明度", min: 0, max: 1, step: 0.02, defaultValue: 1, unit: "" },
-  { id: "crop_x", label: "クロップ X", min: 0, max: 0.9, step: 0.02, defaultValue: 0, unit: "" },
-  { id: "crop_y", label: "クロップ Y", min: 0, max: 0.9, step: 0.02, defaultValue: 0, unit: "" },
+  { id: "crop_x", label: "切り抜き X", min: 0, max: 0.9, step: 0.02, defaultValue: 0, unit: "" },
+  { id: "crop_y", label: "切り抜き Y", min: 0, max: 0.9, step: 0.02, defaultValue: 0, unit: "" },
   {
     id: "crop_width",
-    label: "クロップ幅",
+    label: "切り抜き幅",
     min: 0.1,
     max: 1,
     step: 0.02,
@@ -209,7 +209,7 @@ export const KEYFRAME_PROPERTIES: readonly KeyframePropertyMeta[] = [
   },
   {
     id: "crop_height",
-    label: "クロップ高",
+    label: "切り抜き高",
     min: 0.1,
     max: 1,
     step: 0.02,
