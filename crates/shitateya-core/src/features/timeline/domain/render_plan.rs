@@ -3,10 +3,10 @@ use serde::{Deserialize, Serialize};
 use super::smooth_zoom::is_smooth_zoom_eligible;
 use super::subtitles::{SubtitleCue, SubtitleMotionPlan};
 use super::transitions::{
-    ffmpeg_angled_wipe_alpha_expr, ffmpeg_slide_in_x_expr, glitch_rgb_shifts,
-    hex_to_colorbalance_deltas, plan_same_track_transitions, resolve_incoming_transition,
-    styled_motion_blur_sigma, styled_transition_fade_duration_sec, whip_zoom_amount,
-    IncomingTransition, TrackClipTransitionInput,
+    ffmpeg_angled_wipe_alpha_expr, ffmpeg_slide_in_x_expr, film_burn_grain_strength,
+    glitch_rgb_shifts, hex_to_colorbalance_deltas, plan_same_track_transitions,
+    resolve_incoming_transition, styled_motion_blur_sigma, styled_transition_fade_duration_sec,
+    whip_zoom_amount, IncomingTransition, TrackClipTransitionInput,
 };
 use super::visibility::{
     collect_renderable_visual_clips, is_subtitle_track_renderable, is_visual_track_renderable,
@@ -1024,7 +1024,7 @@ fn build_filter_graph(
                 || (crop_y_kfs.len() >= 2 && crop_h >= 0.999_9));
 
         let mut chain = if is_smooth_zoom_stream {
-            // サブピクセル Lanczos3 供給器が既に fps・クロップ・ズーム・固定パンをフルキャンバス RGBA へ焼き込み済み
+            // サブピクセル Lanczos3 供給器が既に fps・クロップ・ズーム・パン・回転をフルキャンバス RGBA へ焼き込み済み
             format!("[{input_idx}:v]null")
         } else {
             let mut prefix = if !layer.is_still_image {
@@ -2214,7 +2214,7 @@ fn append_styled_transition_filters(
             let br = (0.28 * intensity).clamp(0.06, 0.55);
             let ct = (1.0 + 0.25 * intensity).clamp(1.0, 1.8);
             let sat = (1.0 + 0.35 * intensity).clamp(1.0, 2.0);
-            let grain = ((8.0 + 22.0 * intensity).round() as u32).clamp(4, 40);
+            let grain = film_burn_grain_strength(intensity);
             let vig = (0.5 + 0.7 * intensity).clamp(0.3, 1.4);
             chain.push_str(&format!(
                 ",eq=brightness={br:.3}:contrast={ct:.3}:saturation={sat:.3}:enable='between(t,0,{tr_sec:.3})',colorbalance=rs={rs:.3}:gs={gs:.3}:bs={bs:.3}:rh={rs:.3}:enable='between(t,0,{tr_sec:.3})',noise=alls={grain}:allf=t:enable='between(t,0,{tr_sec:.3})',vignette=angle={vig:.3}:enable='between(t,0,{tr_sec:.3})',fade=t=in:st=0:d={fade_d:.3}:alpha=1"
@@ -2392,7 +2392,7 @@ fn append_adjustment_clip_filters(
                 fx_chain.push_str(",rgbashift=rh=12:bh=-12:gv=4:edge=smear");
             }
             TransitionStyle::FilmBurn => fx_chain.push_str(
-                ",eq=brightness=0.280:contrast=1.200:saturation=1.300,colorbalance=rs=0.450:gs=0.080:bs=-0.300:rh=0.450,noise=alls=20:allf=t,vignette=angle=1.100",
+                ",eq=brightness=0.280:contrast=1.200:saturation=1.300,colorbalance=rs=0.450:gs=0.080:bs=-0.300:rh=0.450,noise=alls=5:allf=t,vignette=angle=1.100",
             ),
             TransitionStyle::AngledWipe => {
                 fx_chain.push_str(",gblur=sigma=4.00,eq=brightness=0.120");

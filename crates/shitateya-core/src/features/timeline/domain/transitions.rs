@@ -175,6 +175,11 @@ pub fn glitch_rgb_shifts(intensity: f64) -> (i32, i32) {
     (shift, vshift)
 }
 
+/// `FilmBurn` のフィルム粒子強度（FFmpeg `noise=alls=...` とプレビュー決定的粒子の共通基準）。
+pub fn film_burn_grain_strength(intensity: f64) -> u32 {
+    ((2.0 + 4.0 * intensity.clamp(0.0, 1.0)).round() as u32).clamp(2, 6)
+}
+
 /// プレビュー 1 フレーム合成時のトランジション方式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -229,6 +234,8 @@ pub enum StyledPreviewTransitionEffect {
         colorbalance_gs: f64,
         colorbalance_bs: f64,
         colorbalance_rh: f64,
+        #[serde(default)]
+        grain_strength: u32,
         vignette_angle: f64,
         fade_alpha: f64,
     },
@@ -572,6 +579,7 @@ impl IncomingTransition {
                 let brightness = (0.28 * clamped_i).clamp(0.06, 0.55);
                 let contrast = (1.0 + 0.25 * clamped_i).clamp(1.0, 1.8);
                 let saturation = (1.0 + 0.35 * clamped_i).clamp(1.0, 2.0);
+                let grain_strength = film_burn_grain_strength(clamped_i);
                 let vignette_angle = (0.5 + 0.7 * clamped_i).clamp(0.3, 1.4);
                 ActiveLayerTransition {
                     blend_with_previous,
@@ -588,6 +596,7 @@ impl IncomingTransition {
                         colorbalance_gs: gs,
                         colorbalance_bs: bs,
                         colorbalance_rh: rs,
+                        grain_strength,
                         vignette_angle,
                         fade_alpha,
                     }),

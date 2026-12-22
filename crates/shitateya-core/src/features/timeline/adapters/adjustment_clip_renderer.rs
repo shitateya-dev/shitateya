@@ -1,6 +1,7 @@
 use image::imageops::{self, FilterType};
 use image::{Rgba, RgbaImage};
 
+use super::styled_transition_renderer::apply_film_burn_grain;
 use crate::features::timeline::domain::{AdjustmentClip, TransitionStyle};
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -431,6 +432,7 @@ fn apply_adjustment_transition_style(
                     ..ColorBalanceParams::default()
                 },
             );
+            apply_film_burn_grain(&mut img, 5);
             apply_ffmpeg_vignette_yuv(&mut img, 1.100, None);
             img
         }
