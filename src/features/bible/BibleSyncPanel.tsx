@@ -103,7 +103,7 @@ export function BibleSyncPanel({
       baseRevisionHash: activeDraftTarget.revisionHash,
       proposedSummary: nextSummary,
       reason: draftReason.trim() || "外部連携での改訂候補",
-      sourceLabel: "外部連携 / CLI・MCP",
+      sourceLabel: "外部連携ツール",
     });
     setActionFeedback(
       res.deduplicated
@@ -193,7 +193,7 @@ export function BibleSyncPanel({
   return (
     <div
       data-testid="bible-sync-panel"
-      className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto bg-[var(--bg-app)] p-3 text-[12px] text-[var(--text-primary)]"
+      className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto bg-[var(--bg-panel)] p-3 text-[12px] text-[var(--text-primary)]"
     >
       {/* 上部サマリー帯 */}
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 py-2">
@@ -317,7 +317,7 @@ export function BibleSyncPanel({
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-[13px] font-semibold text-[var(--text-primary)]">
-              3. 外部送信の範囲選択（既定オフ・自動送信なし）
+              2. 外部送信の範囲選択（既定オフ・自動送信なし）
             </h2>
             <button
               type="button"
@@ -432,7 +432,7 @@ export function BibleSyncPanel({
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-[13px] font-semibold text-[var(--text-primary)]">
-            2. 変更提案キュー（差分確認・採用・却下・取り消し・競合再確認）
+            3. 変更提案キュー（差分確認・採用・却下・取り消し・競合再確認）
           </h2>
           <span className="text-[11px] text-[var(--text-secondary)]">
             同じ内容の再送は自動で重複を防ぎ、人の先行編集は自動上書きせず停止します

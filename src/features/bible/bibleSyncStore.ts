@@ -255,7 +255,7 @@ export const bibleSyncActions = {
       proposedDetails: params.proposedDetails,
       proposedVersionNumber: params.proposedVersionNumber,
       reason: params.reason?.trim() || "内容確認のための変更提案",
-      sourceLabel: params.sourceLabel?.trim() || "外部連携 / CLI・MCP",
+      sourceLabel: params.sourceLabel?.trim() || "外部連携ツール",
       status: isConflicted ? "conflicted" : "pending",
       diffFields,
       conflictFields: isConflicted ? diffFields.map((d) => d.labelJa) : [],

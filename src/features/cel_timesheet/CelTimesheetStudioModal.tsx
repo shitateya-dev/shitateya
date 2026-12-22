@@ -1,5 +1,6 @@
-import { ArrowLeft, ArrowRight, Film, Layers, RefreshCw, X } from "lucide-react";
-import { useState } from "react";
+import { ArrowLeft, ArrowRight, Film, Layers, RefreshCw, RotateCcw, X } from "lucide-react";
+import { useEffect, useState } from "react";
+import { registerModalEscapeHandler } from "../../app/useStudioShortcuts";
 import {
   celTimesheetActions,
   countCellUsages,
@@ -18,6 +19,11 @@ export function CelTimesheetStudioModal({ open, onClose }: CelTimesheetStudioMod
   const sheet = useCelTimesheetState();
   const [mouthDraft, setMouthDraft] = useState("口A（修正版・笑顔）");
   const [feedback, setFeedback] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    return registerModalEscapeHandler(onClose);
+  }, [open, onClose]);
 
   if (!open) return null;
 
@@ -39,6 +45,12 @@ export function CelTimesheetStudioModal({ open, onClose }: CelTimesheetStudioMod
     setFeedback(res.ok ? null : (res.error ?? "移動できませんでした"));
   };
 
+  const handleReset = () => {
+    celTimesheetActions.resetToDefault();
+    setMouthDraft("口A（修正版・笑顔）");
+    setFeedback(null);
+  };
+
   return (
     <div
       role="dialog"
@@ -46,6 +58,11 @@ export function CelTimesheetStudioModal({ open, onClose }: CelTimesheetStudioMod
       aria-label="セル・タイムシート"
       data-testid="cel-timesheet-modal"
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) {
+          onClose();
+        }
+      }}
     >
       <div className="flex max-h-[88vh] w-full max-w-[920px] flex-col overflow-hidden rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] shadow-2xl">
         {/* Header */}
@@ -79,6 +96,15 @@ export function CelTimesheetStudioModal({ open, onClose }: CelTimesheetStudioMod
                 </button>
               ))}
             </div>
+            <button
+              type="button"
+              data-testid="cel-reset-btn"
+              onClick={handleReset}
+              className="inline-flex items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1 text-[10.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            >
+              <RotateCcw className="h-3 w-3" />
+              <span>初期状態に戻す</span>
+            </button>
             <button
               type="button"
               onClick={onClose}
@@ -143,7 +169,7 @@ export function CelTimesheetStudioModal({ open, onClose }: CelTimesheetStudioMod
                           <span className="font-semibold">
                             {run.startFrame + 1}〜{run.startFrame + run.durationFrames} コマ
                           </span>
-                          <span className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0.2 text-[9.5px] text-[var(--text-secondary)]">
+                          <span className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0.5 text-[10px] text-[var(--text-secondary)]">
                             {run.hold ? "止め" : `${run.durationFrames}コマ打ち`}
                           </span>
                         </div>

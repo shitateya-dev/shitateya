@@ -534,12 +534,12 @@ export function TimelineInspector({
         data-testid="inspector-header-bar"
         className="shrink-0 border-b border-[var(--border-default)] bg-[var(--bg-surface)]"
       >
-        <div className="flex h-[28px] items-center justify-between gap-1.5 px-2">
+        <div className="flex min-h-[28px] flex-wrap items-center justify-between gap-x-2 gap-y-1 px-2 py-1">
           <button
             type="button"
             data-testid="inspector-audio-mix-toggle"
             aria-expanded={audioMixOpen}
-            title="オーディオミックスプリセットを開閉"
+            title={`オーディオミックスプリセットを開閉（現在: ${audioMixPresetLabel(timeline?.activeMixPreset ?? "full_mix")}）`}
             onClick={() => setAudioMixOpen((open) => !open)}
             className="flex min-w-0 items-center gap-1 rounded-[2px] px-1 py-0.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           >
@@ -547,7 +547,7 @@ export function TimelineInspector({
             <span className="shrink-0 text-[var(--text-muted)]">音声:</span>
             <span
               data-testid="inspector-audio-mix-summary"
-              className="truncate font-semibold text-[var(--text-primary)]"
+              className="whitespace-nowrap font-semibold text-[var(--text-primary)]"
             >
               {audioMixPresetLabel(timeline?.activeMixPreset ?? "full_mix")}
             </span>

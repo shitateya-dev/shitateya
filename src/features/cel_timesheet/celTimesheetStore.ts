@@ -255,4 +255,14 @@ export const celTimesheetActions = {
     emit();
     return { ok: true };
   },
+  /** すべてのセル編集・速度倍率・表示位置を初期状態へ戻し永続化する。 */
+  resetToDefault(): void {
+    state = {
+      ...createDefaultCelTimesheetState(),
+      initialized: true,
+      statusMessage: "初期状態に戻しました（24fps・120コマ・補間なし）",
+    };
+    persist();
+    emit();
+  },
 };

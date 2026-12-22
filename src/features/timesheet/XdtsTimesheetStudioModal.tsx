@@ -10,8 +10,10 @@ import {
   X,
 } from "lucide-react";
 import { type ChangeEvent, useEffect, useMemo, useRef, useState } from "react";
+import { registerModalEscapeHandler } from "../../app/useStudioShortcuts";
 import {
   applyXdtsEdit,
+  applyXdtsEdits,
   diffXdts,
   findMissingDrawings,
   parseDrawingNumberSpec,
@@ -115,6 +117,11 @@ export function XdtsTimesheetStudioModal({
     setNotice(null);
     return true;
   };
+
+  useEffect(() => {
+    if (!open) return;
+    return registerModalEscapeHandler(onClose);
+  }, [open, onClose]);
 
   useEffect(() => {
     if (!open || original) return;
@@ -233,10 +240,49 @@ export function XdtsTimesheetStudioModal({
     });
   };
 
+  const handleUndoLastEdit = () => {
+    if (!original || edits.length === 0) return;
+    const nextEdits = edits.slice(0, -1);
+    const replayed = applyXdtsEdits(original, nextEdits);
+    setCurrent(replayed.doc);
+    setEdits(replayed.applied);
+    if (selected) {
+      const nextTrack = replayed.doc.tables[tableIndex]?.cellTracks.find(
+        (t) => t.trackNo === selected.trackNo,
+      );
+      const nextSeg = nextTrack?.segments[selected.segmentIndex];
+      if (nextSeg) {
+        setMoveInput(frameLabel(nextSeg.startFrame));
+      } else {
+        setSelected(null);
+        setMoveInput("");
+      }
+    }
+    setNotice({ tone: "ok", message: "直前の編集を 1 件取り消しました" });
+  };
+
+  const handleMoveInputSubmit = () => {
+    const trimmed = moveInput.trim();
+    if (!/^\d+$/.test(trimmed)) {
+      setNotice({
+        tone: "warn",
+        message: `1〜${table?.duration ?? 1} の範囲の半角整数でコマ番号を入力してください`,
+      });
+      return;
+    }
+    applyMove(Number(trimmed));
+  };
+
   const handleResetEdits = () => {
     if (!original) return;
     setCurrent(original);
     setEdits([]);
+    if (selected) {
+      const origSeg = original.tables[tableIndex]?.cellTracks.find(
+        (t) => t.trackNo === selected.trackNo,
+      )?.segments[selected.segmentIndex];
+      if (origSeg) setMoveInput(frameLabel(origSeg.startFrame));
+    }
     setNotice({ tone: "ok", message: "編集をすべて取り消し、原本の状態へ戻しました" });
   };
 
@@ -248,6 +294,9 @@ export function XdtsTimesheetStudioModal({
     setAvailableByLabel({});
     setSelected(null);
     setNotice(null);
+    setLoadError(null);
+    setPasteText("");
+    setMoveInput("");
     clearXdtsSession(storage);
   };
 
@@ -435,10 +484,18 @@ export function XdtsTimesheetStudioModal({
                           className="min-w-[76px] border-b border-r border-[var(--border-default)] px-1 py-1 text-center text-[11px] font-semibold"
                         >
                           <div>{track.label}</div>
-                          <div className="text-[9px] font-normal text-[var(--text-muted)]">
-                            {trackRoleLabel(track.role)}
-                            {track.edited ? "・編集済み" : ""}
-                          </div>
+                          {(() => {
+                            const roleText = trackRoleLabel(track.role);
+                            const showRole = roleText !== track.label;
+                            if (!showRole && !track.edited) return null;
+                            return (
+                              <div className="text-[10px] font-normal text-[var(--text-muted)]">
+                                {showRole ? roleText : ""}
+                                {showRole && track.edited ? "・" : ""}
+                                {track.edited ? "編集済み" : ""}
+                              </div>
+                            );
+                          })()}
                         </th>
                       ))}
                     </tr>
@@ -548,7 +605,7 @@ export function XdtsTimesheetStudioModal({
                       <button
                         type="button"
                         data-testid="xdts-move-apply"
-                        onClick={() => applyMove(Number.parseInt(moveInput, 10))}
+                        onClick={handleMoveInputSubmit}
                         className="h-[26px] flex-1 rounded-[3px] bg-[var(--accent-focus)] px-2 text-[10.5px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110"
                       >
                         この位置へ移動
@@ -581,7 +638,9 @@ export function XdtsTimesheetStudioModal({
                 {table.cellTracks.map((track) => (
                   <div key={track.trackNo} className="text-[10.5px]">
                     <div className="font-medium text-[var(--text-secondary)]">
-                      {track.label}（{trackRoleLabel(track.role)}）
+                      {trackRoleLabel(track.role) !== track.label
+                        ? `${track.label}（${trackRoleLabel(track.role)}）`
+                        : track.label}
                     </div>
                     <div className="flex flex-wrap gap-x-2 gap-y-0.5 tabular-nums text-[var(--text-primary)]">
                       {track.segments.map((seg) => (
@@ -623,7 +682,7 @@ export function XdtsTimesheetStudioModal({
                         className="h-[24px] min-w-0 flex-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10.5px] outline-none placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)]"
                       />
                       {!spec && (
-                        <span className="shrink-0 text-[9.5px] text-[var(--text-muted)]">
+                        <span className="shrink-0 text-[10px] text-[var(--text-muted)]">
                           未確認
                         </span>
                       )}
@@ -748,16 +807,28 @@ export function XdtsTimesheetStudioModal({
                   <Download className="h-3.5 w-3.5" />
                   <span>XDTS として書き戻し（別ファイルで保存）</span>
                 </button>
-                <button
-                  type="button"
-                  data-testid="xdts-reset-edits-btn"
-                  disabled={edits.length === 0}
-                  onClick={handleResetEdits}
-                  className="inline-flex h-[28px] items-center justify-center gap-1.5 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 text-[11px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-45"
-                >
-                  <RotateCcw className="h-3 w-3" />
-                  <span>編集をすべて取り消す</span>
-                </button>
+                <div className="flex gap-1.5">
+                  <button
+                    type="button"
+                    data-testid="xdts-undo-last-btn"
+                    disabled={edits.length === 0}
+                    onClick={handleUndoLastEdit}
+                    className="inline-flex h-[28px] flex-1 items-center justify-center gap-1 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[11px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:bg-[var(--bg-active)] disabled:text-[var(--text-muted)] disabled:opacity-100"
+                  >
+                    <RotateCcw className="h-3 w-3" />
+                    <span>直前を戻す</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="xdts-reset-edits-btn"
+                    disabled={edits.length === 0}
+                    onClick={handleResetEdits}
+                    className="inline-flex h-[28px] flex-1 items-center justify-center gap-1 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[11px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:bg-[var(--bg-active)] disabled:text-[var(--text-muted)] disabled:opacity-100"
+                  >
+                    <RotateCcw className="h-3 w-3" />
+                    <span>すべて取り消す</span>
+                  </button>
+                </div>
               </div>
             </aside>
           </div>

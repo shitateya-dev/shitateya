@@ -39,6 +39,7 @@ export interface ShortcutKeyboardEventLike {
   shiftKey: boolean;
   altKey: boolean;
   repeat?: boolean;
+  isComposing?: boolean;
   defaultPrevented?: boolean;
   target: EventTarget | null;
   preventDefault(): void;
@@ -100,13 +101,17 @@ export function handleStudioPriorityShortcutKeyDown(
   studio: StudioStateController,
   options?: StudioShortcutOptions,
 ): boolean {
-  if (isEditableTarget(event.target)) return false;
+  if (event.isComposing) return false;
+  if (event.key !== "Escape" && isEditableTarget(event.target)) return false;
 
   const mod = event.metaKey || event.ctrlKey;
   const key = event.key.toLowerCase();
   const recovery = getRecoveryState();
 
   if (event.key === "Escape") {
+    if (isEditableTarget(event.target) && !hasActiveModalEscapeHandler()) {
+      return false;
+    }
     if (recovery.pendingGuard) {
       event.preventDefault();
       event.stopImmediatePropagation?.();

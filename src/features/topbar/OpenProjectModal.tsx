@@ -711,7 +711,7 @@ export function OpenProjectModal({
               <span className="shrink-0 text-[11px] font-semibold text-[var(--text-primary)]">
                 既定の保存先
               </span>
-              <span className="shrink-0 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[9px] text-[var(--text-muted)]">
+              <span className="shrink-0 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]">
                 {hub.defaultProjectsDirIsCustom ? "カスタム" : "標準"}
               </span>
               <span
@@ -969,7 +969,7 @@ export function OpenProjectModal({
                 data-testid="project-hub-new-series-btn"
                 disabled={busy}
                 onClick={() => setAddingSeries((prev) => !prev)}
-                className="flex items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[9px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)]"
+                className="flex items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)]"
               >
                 <Plus className="h-2.5 w-2.5" />
                 <span>新規</span>
@@ -1178,7 +1178,7 @@ export function OpenProjectModal({
                   >
                     <Plus className="h-2.5 w-2.5 text-[var(--accent-focus)]" />
                     <span className="font-medium">{tpl.label}</span>
-                    <span className="hidden text-[9px] text-[var(--text-muted)] xl:inline">
+                    <span className="hidden text-[10px] text-[var(--text-muted)] xl:inline">
                       {tpl.specLabel}
                     </span>
                   </button>
@@ -1221,7 +1221,7 @@ export function OpenProjectModal({
                         {lastOpenedEntry.title}
                       </span>
                       {lastOpenedEntry.productionContext?.seriesId && (
-                        <span className="rounded-[2px] border border-[var(--accent-focus)]/40 bg-[var(--bg-surface)] px-1.5 py-0.5 text-[9px] font-semibold text-[var(--text-primary)]">
+                        <span className="rounded-[2px] border border-[var(--accent-focus)]/40 bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--text-primary)]">
                           {lastOpenedEntry.productionContext.seriesTitle}
                           {lastOpenedEntry.productionContext.episodeNumber != null
                             ? ` · 第${lastOpenedEntry.productionContext.episodeNumber}話`
@@ -1349,20 +1349,20 @@ export function OpenProjectModal({
                             {item.isLastOpened && (
                               <span
                                 data-testid="project-hub-last-opened-badge"
-                                className="rounded-[2px] bg-[var(--accent-focus)] px-1.5 py-0.5 text-[9px] font-semibold text-[var(--accent-on-solid)]"
+                                className="rounded-[2px] bg-[var(--accent-focus)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--accent-on-solid)]"
                               >
                                 前回の作品
                               </span>
                             )}
                             {item.isRecent && !item.isLastOpened && (
-                              <span className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[9px] text-[var(--text-secondary)]">
+                              <span className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]">
                                 最近
                               </span>
                             )}
                             {hasSameFileName && (
                               <span
                                 data-testid="project-hub-same-name-badge"
-                                className="rounded-[2px] border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[9px] font-medium text-[var(--badge-warn-fg)]"
+                                className="rounded-[2px] border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-[var(--badge-warn-fg)]"
                               >
                                 同名ファイル区別中
                               </span>
@@ -1370,7 +1370,7 @@ export function OpenProjectModal({
                             {!hasSameFileName && hasSameTitle && (
                               <span
                                 data-testid="project-hub-same-title-badge"
-                                className="rounded-[2px] border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[9px] font-medium text-[var(--badge-warn-fg)]"
+                                className="rounded-[2px] border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-[var(--badge-warn-fg)]"
                               >
                                 同名作品区別中
                               </span>
@@ -1408,7 +1408,7 @@ export function OpenProjectModal({
                             {ctx?.sharedScopeId && ctx.seriesTitle && (
                               <span
                                 data-testid="project-hub-scope-badge"
-                                className="inline-flex shrink-0 items-center gap-0.5 rounded-[2px] border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 text-[9px] text-[var(--badge-main-fg)]"
+                                className="inline-flex shrink-0 items-center gap-0.5 rounded-[2px] border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] text-[var(--badge-main-fg)]"
                               >
                                 <ShieldCheck className="h-2.5 w-2.5" />
                                 共有範囲: {ctx.seriesTitle}
@@ -1437,7 +1437,7 @@ export function OpenProjectModal({
                               <span
                                 key={tag}
                                 data-testid="project-hub-card-tag"
-                                className="inline-flex items-center gap-1 rounded-full border border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] px-1.5 py-0 text-[9.5px] font-medium text-[var(--tone-blue-fg)]"
+                                className="inline-flex items-center gap-1 rounded-full border border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] px-1.5 py-0 text-[10px] font-medium text-[var(--tone-blue-fg)]"
                               >
                                 <span>#{tag}</span>
                                 <button
@@ -1458,7 +1458,7 @@ export function OpenProjectModal({
                                 setNewTagDraft("");
                                 setTagEditorPath(isEditingTags ? null : item.canonicalPath);
                               }}
-                              className="inline-flex items-center gap-0.5 rounded-[2px] border border-dashed border-[var(--border-default)] px-1.5 py-0 text-[9.5px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)]"
+                              className="inline-flex items-center gap-0.5 rounded-[2px] border border-dashed border-[var(--border-default)] px-1.5 py-0 text-[10px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)]"
                             >
                               <Tag className="h-2.5 w-2.5" />
                               <span>タグ</span>

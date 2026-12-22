@@ -363,20 +363,20 @@ export function SharedAssetReplacePanel({
                         <span className="truncate text-[11px] font-medium text-[var(--text-primary)]">
                           {u.displayLabel}
                         </span>
-                        <span className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 py-0.5 text-[9.5px] font-semibold tabular-nums text-[var(--text-primary)]">
+                        <span className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 py-0.5 text-[10px] font-semibold tabular-nums text-[var(--text-primary)]">
                           {u.adoptedVersionLabel}
                         </span>
                         {u.pinned && (
                           <span
                             data-testid="asset-replace-pinned-badge"
-                            className="inline-flex items-center gap-0.5 rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1 py-0.5 text-[9.5px] font-semibold text-[var(--tone-amber-fg)]"
+                            className="inline-flex items-center gap-0.5 rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1 py-0.5 text-[10px] font-semibold text-[var(--tone-amber-fg)]"
                           >
                             <Lock className="h-2.5 w-2.5" />
                             <span>固定</span>
                           </span>
                         )}
                       </div>
-                      <div className="truncate text-[9.5px] text-[var(--text-muted)]">
+                      <div className="truncate text-[10px] text-[var(--text-muted)]">
                         {u.scope === "compound" ? "まとめた場面の中" : "タイムライン直下"}・
                         {u.updatedReason}
                       </div>
@@ -471,7 +471,7 @@ export function SharedAssetReplacePanel({
             data-testid="asset-replace-open-confirm-btn"
             disabled={selectedUpdatable.length === 0 || !targetVersion}
             onClick={() => setConfirmOpen(true)}
-            className="inline-flex h-[26px] items-center gap-1 rounded-[3px] bg-[var(--accent-focus)] px-3 text-[10.5px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-40"
+            className="inline-flex h-[26px] items-center gap-1 rounded-[3px] border border-transparent bg-[var(--accent-focus)] px-3 text-[10.5px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--border-default)] disabled:bg-[var(--bg-active)] disabled:text-[var(--text-secondary)] disabled:hover:brightness-100"
           >
             <RefreshCw className="h-3 w-3" />
             <span>
@@ -595,12 +595,12 @@ export function SharedAssetReplacePanel({
                       <div className="truncate font-medium text-[var(--text-primary)]">
                         {h.targetVersionLabel} へ更新（{h.affectedUsageLabels.length} か所）
                         {h.reverted && (
-                          <span className="ml-1 text-[9.5px] text-[var(--text-muted)]">
+                          <span className="ml-1 text-[10px] text-[var(--text-muted)]">
                             （戻し済み）
                           </span>
                         )}
                       </div>
-                      <div className="truncate text-[9.5px] text-[var(--text-muted)]">
+                      <div className="truncate text-[10px] text-[var(--text-muted)]">
                         {h.reason}
                       </div>
                     </div>
@@ -609,7 +609,7 @@ export function SharedAssetReplacePanel({
                       data-testid="asset-replace-revert-btn"
                       disabled={h.reverted || !isLatestActive}
                       onClick={() => void handleRevertHistory(h.id)}
-                      className="inline-flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[9.5px] text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-40"
+                      className="inline-flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:bg-[var(--bg-active)] disabled:text-[var(--text-muted)] disabled:opacity-100"
                     >
                       <RotateCcw className="h-2.5 w-2.5" />
                       <span>元に戻す</span>
@@ -649,7 +649,7 @@ export function SharedAssetReplacePanel({
                   <span className="font-semibold text-[var(--text-primary)]">
                     {imp.entryTitle}（{imp.currentVersionLabel}・{imp.sampleRoleLabel}）
                   </span>
-                  <span className="text-[9.5px] text-[var(--text-muted)]">
+                  <span className="text-[10px] text-[var(--text-muted)]">
                     見本を更新しても承認済みの設定や公開版は変わりません
                   </span>
                 </div>
@@ -658,7 +658,7 @@ export function SharedAssetReplacePanel({
                     {imp.adoptions.map((a) => (
                       <span
                         key={a.recordId}
-                        className={`inline-flex items-center gap-1 rounded-[2px] border px-1.5 py-0.5 text-[9.5px] ${
+                        className={`inline-flex items-center gap-1 rounded-[2px] border px-1.5 py-0.5 text-[10px] ${
                           a.approved || a.pinned
                             ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
                             : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)]"
