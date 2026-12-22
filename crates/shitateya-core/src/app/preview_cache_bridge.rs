@@ -3,8 +3,13 @@
 use std::path::PathBuf;
 
 use super::{CoreError, ShitateyaApp};
-use crate::features::timeline::adapters::PreviewCachePruneOutcome;
-use crate::features::timeline::domain::{PreviewCachePlan, PreviewCacheScale};
+use crate::features::timeline::adapters::{
+    measure_current_process_rss_mb, PreviewCachePruneOutcome,
+};
+use crate::features::timeline::domain::{
+    CacheInvalidationReport, PreviewCachePlan, PreviewCachePlanner, PreviewCacheScale,
+    SegmentSourceDependency, PREVIEW_CACHE_SEGMENT_DURATION_MS,
+};
 
 impl ShitateyaApp {
     /// Inspects the current Smart Render Cache plan for `project_id` without spawning renders.
@@ -88,5 +93,46 @@ impl ShitateyaApp {
             Some(bg_hex.as_str()),
             max_bytes,
         )?)
+    }
+
+    /// Collects per-segment visual source dependencies (including expanded compound clips)
+    /// for cache diagnostics and selective invalidation tracking.
+    pub fn inspect_preview_cache_dependencies(
+        &self,
+        project_id: &str,
+    ) -> Result<Vec<SegmentSourceDependency>, CoreError> {
+        let sequence = self.timeline_flows().get_timeline(project_id)?;
+        Ok(PreviewCachePlanner::collect_segment_dependencies(
+            &sequence,
+            PREVIEW_CACHE_SEGMENT_DURATION_MS,
+        ))
+    }
+
+    /// Compares a previous cache plan against the current timeline and source file fingerprints,
+    /// returning which segments were selectively invalidated vs reused.
+    pub fn analyze_preview_cache_invalidation(
+        &self,
+        project_id: &str,
+        before_plan: &PreviewCachePlan,
+        preview_scale: Option<&str>,
+        changed_source_paths: &[String],
+    ) -> Result<CacheInvalidationReport, CoreError> {
+        let sequence = self.timeline_flows().get_timeline(project_id)?;
+        let bg_hex = self.project_background_hex(project_id);
+        let scale = PreviewCacheScale::parse_key(preview_scale);
+        let after_plan = self
+            .preview_cache
+            .inspect_plan(&sequence, scale, Some(bg_hex.as_str()));
+        Ok(PreviewCachePlanner::analyze_invalidation(
+            before_plan,
+            &after_plan,
+            &sequence,
+            changed_source_paths,
+        ))
+    }
+
+    /// Measures the current OS process resident memory (RSS) in MiB for cache benchmarking.
+    pub fn measure_process_rss_mb(&self) -> f64 {
+        measure_current_process_rss_mb()
     }
 }

@@ -1,0 +1,1250 @@
+import {
+  Camera,
+  Check,
+  Diamond,
+  Eye,
+  Focus,
+  Layers,
+  Pause,
+  Play,
+  Plus,
+  RotateCcw,
+  Sparkles,
+  Trash2,
+  X,
+} from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { formatRulerLabel } from "../../app/timecode";
+import type { StudioStateController } from "../../app/useStudioState";
+import type { TimelineClipDto_Serialize } from "../../generated/bindings";
+import {
+  type ClipDepthPlaneConfig,
+  computePlaneDepthsAtPose,
+  createDefaultDepthCameraConfig,
+  DEPTH_PLANE_ROLE_PRESETS,
+  type DepthFocusMode,
+  evaluateDepthCameraAtMs,
+  evaluateDepthCameraPoseAtMs,
+  formatDepthRoleLabel,
+  projectDepthPlaneToScreen,
+} from "./depthCameraMath";
+import { depthCameraStoreActions, useDepthCameraState } from "./depthCameraStore";
+
+export interface DepthCameraStudioModalProps {
+  studio: StudioStateController;
+  open: boolean;
+  onClose: () => void;
+}
+
+interface TimelineVideoClipEntry {
+  clip: TimelineClipDto_Serialize;
+  trackOrder: number;
+  trackLabel: string;
+  displayName: string;
+}
+
+function collectTimelineVideoClips(studio: StudioStateController): TimelineVideoClipEntry[] {
+  const timeline = studio.timeline;
+  if (!timeline) return [];
+  const entries: TimelineVideoClipEntry[] = [];
+  let videoTrackIdx = 0;
+  for (const track of timeline.tracks) {
+    if (track.kind !== "video") continue;
+    for (const clip of track.clips) {
+      const trimmed = clip.name.trim();
+      entries.push({
+        clip,
+        trackOrder: videoTrackIdx,
+        trackLabel: `映像 ${videoTrackIdx + 1}`,
+        displayName: trimmed || `映像クリップ ${entries.length + 1}`,
+      });
+    }
+    videoTrackIdx += 1;
+  }
+  return entries;
+}
+
+function drawPreviewDemoLayer(
+  ctx: CanvasRenderingContext2D,
+  roleIndex: number,
+  displayName: string,
+  w: number,
+  h: number,
+): void {
+  if (roleIndex === 0) {
+    // 奥の背景（建物と空）
+    const grad = ctx.createLinearGradient(0, 0, 0, h);
+    grad.addColorStop(0, "#1d3557");
+    grad.addColorStop(0.65, "#457b9d");
+    grad.addColorStop(1, "#264653");
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, w, h);
+
+    // 建物のシルエットと窓格子
+    ctx.fillStyle = "#1b263b";
+    ctx.fillRect(w * 0.08, h * 0.24, w * 0.24, h * 0.76);
+    ctx.fillRect(w * 0.66, h * 0.18, w * 0.26, h * 0.82);
+    ctx.fillStyle = "#e0fbfc";
+    for (let row = 0; row < 5; row += 1) {
+      for (let col = 0; col < 3; col += 1) {
+        ctx.fillRect(w * (0.11 + col * 0.065), h * (0.3 + row * 0.11), w * 0.04, h * 0.06);
+        ctx.fillRect(w * (0.7 + col * 0.065), h * (0.24 + row * 0.11), w * 0.04, h * 0.06);
+      }
+    }
+  } else if (roleIndex === 1) {
+    // 中景の人物シルエット（透過）
+    ctx.fillStyle = "#0ea5e9";
+    ctx.beginPath();
+    ctx.arc(w * 0.5, h * 0.36, Math.min(w, h) * 0.13, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "#38bdf8";
+    ctx.beginPath();
+    ctx.roundRect(w * 0.38, h * 0.5, w * 0.24, h * 0.42, 18);
+    ctx.fill();
+    ctx.strokeStyle = "#f8fafc";
+    ctx.lineWidth = 2;
+    ctx.strokeRect(w * 0.41, h * 0.54, w * 0.18, h * 0.14);
+  } else {
+    // 前景の花・葉（透過）
+    ctx.fillStyle = "#f43f5e";
+    const petals: Array<[number, number, number]> = [
+      [w * 0.22, h * 0.64, Math.min(w, h) * 0.11],
+      [w * 0.31, h * 0.72, Math.min(w, h) * 0.09],
+      [w * 0.18, h * 0.78, Math.min(w, h) * 0.08],
+    ];
+    for (const [cx, cy, r] of petals) {
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.fillStyle = "#fbbf24";
+    ctx.beginPath();
+    ctx.arc(w * 0.24, h * 0.69, Math.min(w, h) * 0.045, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // レイヤー名バッジ（控えめ表示）
+  ctx.fillStyle = "rgba(15, 23, 42, 0.72)";
+  const badgeW = Math.min(w * 0.36, 130);
+  const badgeX = roleIndex === 0 ? w - badgeW - 10 : roleIndex === 1 ? (w - badgeW) / 2 : 10;
+  const badgeY = roleIndex === 0 ? 10 : roleIndex === 1 ? h * 0.14 : h - 30;
+  ctx.fillRect(badgeX, badgeY, badgeW, 20);
+  ctx.fillStyle = "#f8fafc";
+  ctx.font = "600 11px system-ui, sans-serif";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(displayName.slice(0, 12), badgeX + badgeW / 2, badgeY + 10);
+}
+
+/**
+ * 広画面「多層カメラ＆ピントスタジオ」モーダル（Issue #496）。
+ * 狭いサイドバーに詰め込まず、2.5D 透視プレビュー・上面奥行き図・レイヤー奥行き一覧・
+ * カメラ＆ピント変化点を一望しながら編集できる。
+ */
+export function DepthCameraStudioModal({ studio, open, onClose }: DepthCameraStudioModalProps) {
+  const depthState = useDepthCameraState();
+  const [activeControlTab, setActiveControlTab] = useState<"layers" | "camera" | "focus">("layers");
+  const [playing, setPlaying] = useState(false);
+  const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  const timeline = studio.timeline;
+  const durationMs = Math.max(3000, timeline?.totalDurationMs ?? 3000);
+  const videoEntries = useMemo(() => collectTimelineVideoClips(studio), [studio]);
+
+  const demoFallbackLayers = useMemo(() => {
+    if (videoEntries.length > 0) return null;
+    return [
+      { id: "__demo_bg__", displayName: "背景・建物（見本）", trackOrder: 0, depthZ: -3.0 },
+      { id: "__demo_subject__", displayName: "人物・主役（見本）", trackOrder: 1, depthZ: 0.0 },
+      { id: "__demo_fg__", displayName: "前景・手前の花（見本）", trackOrder: 2, depthZ: 1.6 },
+    ];
+  }, [videoEntries.length]);
+
+  const effectiveClipPlanes = useMemo<Record<string, ClipDepthPlaneConfig>>(() => {
+    if (videoEntries.length > 0) return depthState.clipPlanes;
+    const merged: Record<string, ClipDepthPlaneConfig> = { ...depthState.clipPlanes };
+    for (const demo of demoFallbackLayers ?? []) {
+      if (!merged[demo.id]) {
+        merged[demo.id] = {
+          enabled: true,
+          depthZ: demo.depthZ,
+          offsetX: 0,
+          offsetY: 0,
+          scale: 1,
+          rotationXDeg: 0,
+          rotationYDeg: 0,
+          rotationZDeg: 0,
+          autoScaleForDepth: true,
+        };
+      }
+    }
+    return merged;
+  }, [demoFallbackLayers, depthState.clipPlanes, videoEntries.length]);
+
+  const evaluatedCamera = useMemo(
+    () =>
+      evaluateDepthCameraAtMs(
+        depthState.camera,
+        studio.playheadMs,
+        effectiveClipPlanes,
+        timeline?.width ?? 1280,
+        timeline?.height ?? 720,
+      ),
+    [depthState.camera, effectiveClipPlanes, studio.playheadMs, timeline?.height, timeline?.width],
+  );
+
+  const planeDepths = useMemo(() => {
+    const pose = evaluateDepthCameraPoseAtMs(depthState.camera, studio.playheadMs);
+    return computePlaneDepthsAtPose(
+      pose,
+      effectiveClipPlanes,
+      timeline?.width ?? 1280,
+      timeline?.height ?? 720,
+    );
+  }, [
+    depthState.camera,
+    effectiveClipPlanes,
+    studio.playheadMs,
+    timeline?.height,
+    timeline?.width,
+  ]);
+
+  const selectedEntry = useMemo(() => {
+    const targetId = depthState.selectedClipId ?? studio.selectedClipId;
+    return (
+      videoEntries.find((e) => e.clip.id === targetId) ??
+      videoEntries[Math.min(1, Math.max(0, videoEntries.length - 1))] ??
+      null
+    );
+  }, [depthState.selectedClipId, studio.selectedClipId, videoEntries]);
+
+  // 簡易再生タイマー（モーダル内で視差とピント移動を即確認できる）
+  useEffect(() => {
+    if (!open || !playing) return;
+    const stepMs = 50;
+    const timer = window.setInterval(() => {
+      const next = studio.playheadMs + stepMs;
+      studio.setPlayheadMs(next > durationMs ? 0 : next);
+    }, stepMs);
+    return () => window.clearInterval(timer);
+  }, [durationMs, open, playing, studio]);
+
+  // 2.5D ステージプレビュー描画（Rust 同一数式の透視投影＋錯乱円ボケ）
+  useEffect(() => {
+    if (!open) return;
+    const canvas = previewCanvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+
+    const w = canvas.width;
+    const h = canvas.height;
+    ctx.clearRect(0, 0, w, h);
+    ctx.fillStyle = "#0f172a";
+    ctx.fillRect(0, 0, w, h);
+
+    const renderList =
+      videoEntries.length > 0
+        ? videoEntries.map((entry, idx) => ({
+            id: entry.clip.id,
+            displayName: entry.displayName,
+            trackOrder: entry.trackOrder,
+            roleHint: idx % 3,
+            plane: effectiveClipPlanes[entry.clip.id] ?? null,
+          }))
+        : (demoFallbackLayers ?? []).map((d, idx) => ({
+            id: d.id,
+            displayName: d.displayName,
+            trackOrder: d.trackOrder,
+            roleHint: idx,
+            plane: effectiveClipPlanes[d.id] ?? null,
+          }));
+
+    const projected = renderList
+      .map((item) => {
+        if (!depthState.camera.enabled || !item.plane?.enabled) {
+          return {
+            item,
+            rect: {
+              clipId: item.id,
+              centerX: w * 0.5,
+              centerY: h * 0.5,
+              widthPx: w,
+              heightPx: h,
+              linearDepth: 5.0 - item.trackOrder * 0.01,
+              cocPx: 0,
+              blurSigmaPx: 0,
+              visible: true,
+            },
+          };
+        }
+        return {
+          item,
+          rect: projectDepthPlaneToScreen(
+            item.id,
+            item.plane,
+            evaluatedCamera,
+            w,
+            h,
+            w / Math.max(1, timeline?.width ?? 1280),
+          ),
+        };
+      })
+      .filter((entry) => entry.rect.visible);
+
+    // 奥→手前へソート（カメラ有効時は線形奥行き降順、無効時はトラック順）
+    projected.sort((a, b) => {
+      if (!depthState.camera.enabled) {
+        return a.item.trackOrder - b.item.trackOrder;
+      }
+      if (Math.abs(b.rect.linearDepth - a.rect.linearDepth) > 1e-4) {
+        return b.rect.linearDepth - a.rect.linearDepth;
+      }
+      return a.item.trackOrder - b.item.trackOrder;
+    });
+
+    for (const { item, rect } of projected) {
+      ctx.save();
+      if (rect.blurSigmaPx > 0.25 && "filter" in ctx) {
+        ctx.filter = `blur(${Math.min(18, rect.blurSigmaPx).toFixed(2)}px)`;
+      }
+      const x = rect.centerX - rect.widthPx * 0.5;
+      const y = rect.centerY - rect.heightPx * 0.5;
+      ctx.translate(x, y);
+      ctx.scale(rect.widthPx / w, rect.heightPx / h);
+      drawPreviewDemoLayer(ctx, item.roleHint, item.displayName, w, h);
+      ctx.restore();
+    }
+
+    // ガイド枠
+    ctx.strokeStyle = "rgba(148, 163, 184, 0.35)";
+    ctx.lineWidth = 1;
+    ctx.strokeRect(0.5, 0.5, w - 1, h - 1);
+  }, [
+    demoFallbackLayers,
+    depthState.camera.enabled,
+    effectiveClipPlanes,
+    evaluatedCamera,
+    open,
+    timeline?.width,
+    videoEntries,
+  ]);
+
+  if (!open) return null;
+
+  const activePlaneCount = Object.values(depthState.clipPlanes).filter((p) => p.enabled).length;
+  const subjectClipId =
+    videoEntries.find((e) => Math.abs((depthState.clipPlanes[e.clip.id]?.depthZ ?? 99) - 0) < 0.5)
+      ?.clip.id ??
+    videoEntries[Math.min(1, Math.max(0, videoEntries.length - 1))]?.clip.id ??
+    "__demo_subject__";
+  const backgroundClipId =
+    videoEntries.find((e) => (depthState.clipPlanes[e.clip.id]?.depthZ ?? 0) < -0.5)?.clip.id ??
+    videoEntries[0]?.clip.id ??
+    "__demo_bg__";
+
+  // 上面奥行き図用の座標マッピング (Z: -5.0..+6.5 -> X: 24..496)
+  const mapZToDiagramX = (z: number) => {
+    const norm = (z - -5.0) / (6.5 - -5.0);
+    return 24 + Math.max(0, Math.min(1, norm)) * 472;
+  };
+  const camDiagramX = mapZToDiagramX(evaluatedCamera.position[2]);
+  const camDiagramY = 74 - Math.max(-42, Math.min(42, evaluatedCamera.position[0] * 18));
+  const focusZWorld = evaluatedCamera.position[2] - evaluatedCamera.focusDistance;
+  const focusDiagramX = mapZToDiagramX(focusZWorld);
+  const focusBandHalfPx = Math.max(4, (evaluatedCamera.focusRange * 0.5 * 472) / (6.5 - -5.0));
+
+  const diagramPlanes = (
+    videoEntries.length > 0
+      ? videoEntries
+          .filter((e) => depthState.clipPlanes[e.clip.id]?.enabled)
+          .map((e) => ({
+            key: e.clip.id,
+            label: e.displayName,
+            depthZ: depthState.clipPlanes[e.clip.id].depthZ,
+          }))
+      : (demoFallbackLayers ?? []).map((d) => ({
+          key: d.id,
+          label: d.displayName,
+          depthZ: effectiveClipPlanes[d.id]?.depthZ ?? d.depthZ,
+        }))
+  ).sort((a, b) => a.depthZ - b.depthZ);
+
+  return (
+    <div
+      data-testid="depth-camera-studio-modal"
+      role="dialog"
+      aria-modal="true"
+      aria-label="多層カメラ・ピントスタジオ"
+      className="fixed inset-0 z-[120] flex items-center justify-center bg-black/60 p-4 backdrop-blur-[2px]"
+    >
+      <div className="flex max-h-[90vh] w-full max-w-[1160px] flex-col overflow-hidden rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] shadow-2xl">
+        {/* ヘッダー */}
+        <header className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-4 py-2.5">
+          <div className="flex min-w-0 items-center gap-2">
+            <Camera className="h-4 w-4 shrink-0 text-[var(--accent-focus)]" />
+            <h2 className="truncate text-[13px] font-semibold text-[var(--text-primary)]">
+              多層カメラ・ピントスタジオ（2.5D 視差と被写界深度）
+            </h2>
+            <span
+              data-testid="depth-modal-status-badge"
+              className={`shrink-0 rounded-[3px] border px-2 py-0.5 text-[10px] font-semibold ${
+                depthState.camera.enabled
+                  ? "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
+                  : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)]"
+              }`}
+            >
+              {depthState.camera.enabled
+                ? `多層カメラ有効（${activePlaneCount || diagramPlanes.length} 層）`
+                : "平面合成モード"}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              data-testid="depth-modal-toggle-enabled"
+              aria-pressed={depthState.camera.enabled}
+              onClick={() => depthCameraStoreActions.setEnabled(!depthState.camera.enabled)}
+              className={`flex items-center gap-1.5 rounded-[3px] border px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                depthState.camera.enabled
+                  ? "border-[var(--accent-focus)] bg-[var(--accent-focus)] text-[var(--accent-on-solid)]"
+                  : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              }`}
+            >
+              <Check className="h-3.5 w-3.5" />
+              <span>{depthState.camera.enabled ? "多層カメラ ON" : "多層カメラを有効化"}</span>
+            </button>
+            <button
+              type="button"
+              data-testid="depth-modal-close-btn"
+              aria-label="多層カメラスタジオを閉じる"
+              onClick={onClose}
+              className="flex h-7 w-7 items-center justify-center rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        </header>
+
+        {/* 本体 2 カラム（左: プレビュー＋上面図＋タイムライン操作 / 右: 設定タブ） */}
+        <div className="grid min-h-0 flex-1 grid-cols-1 overflow-y-auto lg:grid-cols-[minmax(0,1.25fr)_minmax(340px,0.95fr)]">
+          {/* 左側ステージ */}
+          <div className="flex min-w-0 flex-col gap-3 border-b border-[var(--border-default)] bg-[var(--bg-canvas)] p-4 lg:border-b-0 lg:border-r">
+            {/* クイック撮影プリセットバー */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                data-testid="depth-preset-auto-3layer"
+                onClick={() =>
+                  depthCameraStoreActions.applyThreeLayerAutoSetup(
+                    videoEntries.length > 0
+                      ? videoEntries.map((e) => e.clip.id)
+                      : ["__demo_bg__", "__demo_subject__", "__demo_fg__"],
+                  )
+                }
+                className="flex items-center gap-1 rounded-[3px] border border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] px-2.5 py-1 text-[10.5px] font-semibold text-[var(--tone-blue-fg)] hover:brightness-110"
+              >
+                <Layers className="h-3.5 w-3.5" />
+                <span>前景・人物・背景を自動配置</span>
+              </button>
+              <button
+                type="button"
+                data-testid="depth-preset-lateral-parallax"
+                onClick={() =>
+                  depthCameraStoreActions.applyLateralParallaxPreset(durationMs, subjectClipId)
+                }
+                className="flex items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1 text-[10.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              >
+                <Sparkles className="h-3.5 w-3.5 text-[var(--accent-focus)]" />
+                <span>横移動で視差をつける</span>
+              </button>
+              <button
+                type="button"
+                data-testid="depth-preset-dolly-rack"
+                onClick={() =>
+                  depthCameraStoreActions.applyDollyRackFocusPreset(
+                    durationMs,
+                    subjectClipId,
+                    backgroundClipId,
+                  )
+                }
+                className="flex items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1 text-[10.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              >
+                <Focus className="h-3.5 w-3.5 text-[var(--status-ok)]" />
+                <span>人物寄り→遠景へピント移動</span>
+              </button>
+              <button
+                type="button"
+                data-testid="depth-preset-reset-camera"
+                onClick={() =>
+                  depthCameraStoreActions.updateCamera({
+                    ...createDefaultDepthCameraConfig(),
+                    enabled: depthState.camera.enabled,
+                  })
+                }
+                className="ml-auto flex items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              >
+                <RotateCcw className="h-3 w-3" />
+                <span>初期視点へ</span>
+              </button>
+            </div>
+
+            {/* 2.5D ライブプレビューキャンバス */}
+            <div className="relative overflow-hidden rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-panel)]">
+              <canvas
+                ref={previewCanvasRef}
+                width={560}
+                height={315}
+                data-testid="depth-camera-preview-canvas"
+                className="block aspect-video w-full"
+              />
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-[10px] text-[var(--text-secondary)] tabular-nums">
+                <span>
+                  カメラ位置 X:{evaluatedCamera.position[0].toFixed(2)} / Y:
+                  {evaluatedCamera.position[1].toFixed(2)} / Z:
+                  {evaluatedCamera.position[2].toFixed(2)}（画角{" "}
+                  {evaluatedCamera.fovYDeg.toFixed(0)}°）
+                </span>
+                <span>
+                  ピント距離:{" "}
+                  <strong className="text-[var(--text-primary)]">
+                    {evaluatedCamera.focusDistance.toFixed(2)}
+                  </strong>{" "}
+                  / 幅 {evaluatedCamera.focusRange.toFixed(2)} / ボケ{" "}
+                  {evaluatedCamera.dofEnabled
+                    ? `${evaluatedCamera.blurRadius.toFixed(1)}px`
+                    : "OFF"}
+                </span>
+              </div>
+            </div>
+
+            {/* 再生＆タイムラインスクラブバー */}
+            <div className="flex flex-col gap-2 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2.5">
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  data-testid="depth-modal-play-btn"
+                  onClick={() => setPlaying((p) => !p)}
+                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                  aria-label={playing ? "一時停止" : "再生"}
+                >
+                  {playing ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+                </button>
+                <input
+                  type="range"
+                  aria-label="多層カメラ確認時刻"
+                  data-testid="depth-modal-playhead-slider"
+                  min={0}
+                  max={durationMs}
+                  step={50}
+                  value={Math.min(durationMs, Math.max(0, studio.playheadMs))}
+                  onChange={(e) => studio.setPlayheadMs(Number(e.target.value))}
+                  className="h-1.5 min-w-0 flex-1 accent-[var(--accent-focus)]"
+                />
+                <span className="shrink-0 text-[10.5px] font-medium text-[var(--text-primary)] tabular-nums">
+                  {formatRulerLabel(studio.playheadMs)} / {formatRulerLabel(durationMs)}
+                </span>
+              </div>
+
+              {/* 上面奥行き図（カメラ・合焦帯・各面の Z 位置） */}
+              <div className="rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-2">
+                <div className="mb-1 flex items-center justify-between text-[10px] text-[var(--text-secondary)]">
+                  <span className="font-semibold text-[var(--text-primary)]">
+                    上面奥行きマップ（左: 奥の背景 → 右: 手前の前景・カメラ）
+                  </span>
+                  <span>緑帯＝ピントが合う範囲</span>
+                </div>
+                <svg
+                  viewBox="0 0 520 132"
+                  role="img"
+                  aria-label="多層カメラ奥行き配置の上面図"
+                  className="h-[116px] w-full rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)]"
+                >
+                  {/* 目盛り線 */}
+                  {[-4, -2, 0, 2, 4].map((zTick) => {
+                    const x = mapZToDiagramX(zTick);
+                    return (
+                      <g key={zTick}>
+                        <line
+                          x1={x}
+                          y1={12}
+                          x2={x}
+                          y2={112}
+                          stroke="var(--border-subtle)"
+                          strokeDasharray="3 3"
+                          strokeWidth="1"
+                        />
+                        <text
+                          x={x}
+                          y={124}
+                          textAnchor="middle"
+                          fontSize="9"
+                          fill="var(--text-secondary)"
+                        >
+                          Z={zTick}
+                        </text>
+                      </g>
+                    );
+                  })}
+
+                  {/* 合焦範囲バンド */}
+                  {evaluatedCamera.dofEnabled && (
+                    <rect
+                      x={focusDiagramX - focusBandHalfPx}
+                      y={14}
+                      width={focusBandHalfPx * 2}
+                      height={96}
+                      fill="var(--status-ok)"
+                      fillOpacity="0.18"
+                      stroke="var(--status-ok)"
+                      strokeWidth="1"
+                    />
+                  )}
+
+                  {/* カメラ視錐台とアイコン */}
+                  <polygon
+                    points={`${camDiagramX},${camDiagramY} 24,18 24,108`}
+                    fill="var(--accent-focus)"
+                    fillOpacity="0.1"
+                  />
+                  <circle cx={camDiagramX} cy={camDiagramY} r="6" fill="var(--accent-focus)" />
+                  <text
+                    x={Math.min(488, camDiagramX)}
+                    y={Math.max(14, camDiagramY - 10)}
+                    textAnchor="middle"
+                    fontSize="9.5"
+                    fontWeight="600"
+                    fill="var(--text-primary)"
+                  >
+                    カメラ
+                  </text>
+
+                  {/* 各奥行き面 */}
+                  {diagramPlanes.map((plane, idx) => {
+                    const x = mapZToDiagramX(plane.depthZ);
+                    const yLabel = 22 + (idx % 3) * 16;
+                    const shortLabel = plane.label.replace(/（.*$/, "").slice(0, 6);
+                    return (
+                      <g key={plane.key}>
+                        <line
+                          x1={x}
+                          y1={24}
+                          x2={x}
+                          y2={104}
+                          stroke={
+                            plane.depthZ > 0.4
+                              ? "var(--status-warn)"
+                              : plane.depthZ < -0.4
+                                ? "var(--tone-cyan-fg)"
+                                : "var(--status-ok)"
+                          }
+                          strokeWidth="3"
+                        />
+                        <text
+                          x={x}
+                          y={yLabel}
+                          textAnchor="middle"
+                          fontSize="9"
+                          fontWeight="600"
+                          fill="var(--text-primary)"
+                        >
+                          {shortLabel}
+                        </text>
+                      </g>
+                    );
+                  })}
+                </svg>
+              </div>
+            </div>
+          </div>
+
+          {/* 右側コントロールパネル */}
+          <div className="flex min-w-0 flex-col bg-[var(--bg-panel)]">
+            {/* タブ切り替え */}
+            <div
+              role="tablist"
+              aria-label="多層カメラ設定タブ"
+              className="grid grid-cols-3 border-b border-[var(--border-default)] bg-[var(--bg-surface)] text-[11px] font-semibold"
+            >
+              {(
+                [
+                  { id: "layers", label: "奥行き配置", icon: Layers },
+                  { id: "camera", label: "視点カメラ", icon: Camera },
+                  { id: "focus", label: "ピント移動", icon: Focus },
+                ] as const
+              ).map(({ id, label, icon: Icon }) => {
+                const active = activeControlTab === id;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    role="tab"
+                    data-testid={`depth-modal-tab-${id}`}
+                    aria-selected={active}
+                    onClick={() => setActiveControlTab(id)}
+                    className={`flex items-center justify-center gap-1.5 border-b-2 px-2 py-2.5 transition-colors ${
+                      active
+                        ? "border-[var(--accent-focus)] bg-[var(--bg-panel)] text-[var(--text-primary)]"
+                        : "border-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    }`}
+                  >
+                    <Icon className="h-3.5 w-3.5" />
+                    <span>{label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex-1 space-y-3 overflow-y-auto p-3.5 text-[11px]">
+              {/* タブ 1: 奥行き配置 */}
+              {activeControlTab === "layers" && (
+                <>
+                  <p className="rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-2 text-[10.5px] leading-relaxed text-[var(--text-secondary)]">
+                    前景・人物・背景に異なる奥行き距離を割り当てると、1
+                    台のカメラを動かすだけで手前ほど大きく動く視差と自然な遮蔽・ボケが得られます。
+                  </p>
+
+                  {videoEntries.length === 0 ? (
+                    <div className="rounded-[4px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 text-center text-[11px] text-[var(--text-secondary)]">
+                      タイムラインに映像・画像クリップを追加すると、ここに各素材の奥行き設定が表示されます（現在は見本
+                      3 層でカメラ動作を確認できます）。
+                    </div>
+                  ) : (
+                    <div className="space-y-1.5">
+                      {videoEntries.map((entry) => {
+                        const plane = depthState.clipPlanes[entry.clip.id] ?? null;
+                        const isSelected = selectedEntry?.clip.id === entry.clip.id;
+                        const depthVal = plane?.enabled ? plane.depthZ : null;
+                        return (
+                          <button
+                            key={entry.clip.id}
+                            type="button"
+                            data-testid={`depth-layer-row-${entry.trackOrder}`}
+                            onClick={() => depthCameraStoreActions.selectClip(entry.clip.id)}
+                            className={`flex w-full items-center justify-between gap-2 rounded-[4px] border px-2.5 py-2 text-left transition-colors ${
+                              isSelected
+                                ? "border-[var(--accent-focus)] bg-[var(--tone-blue-bg)]"
+                                : "border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)]"
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <div className="truncate font-semibold text-[var(--text-primary)]">
+                                {entry.displayName}
+                              </div>
+                              <div className="text-[10px] text-[var(--text-secondary)]">
+                                {entry.trackLabel}
+                              </div>
+                            </div>
+                            <span className="shrink-0 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-0.5 text-[10px] font-medium text-[var(--text-primary)] tabular-nums">
+                              {depthVal != null
+                                ? `${formatDepthRoleLabel(depthVal)} (Z=${depthVal.toFixed(1)})`
+                                : "平面のまま"}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {selectedEntry && (
+                    <div className="space-y-2.5 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="truncate font-semibold text-[var(--text-primary)]">
+                          選択素材: {selectedEntry.displayName}
+                        </span>
+                        <label className="flex items-center gap-1.5 text-[10.5px] text-[var(--text-secondary)]">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(depthState.clipPlanes[selectedEntry.clip.id]?.enabled)}
+                            onChange={(e) => {
+                              if (e.target.checked) {
+                                depthCameraStoreActions.setClipPlane(selectedEntry.clip.id, {
+                                  enabled: true,
+                                });
+                              } else {
+                                depthCameraStoreActions.setClipPlane(selectedEntry.clip.id, {
+                                  enabled: false,
+                                });
+                              }
+                            }}
+                          />
+                          <span>多層カメラ対象</span>
+                        </label>
+                      </div>
+
+                      {/* 役割プリセット */}
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {DEPTH_PLANE_ROLE_PRESETS.map((preset) => (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            data-testid={`depth-role-preset-${preset.id}`}
+                            onClick={() =>
+                              depthCameraStoreActions.setClipPlane(selectedEntry.clip.id, {
+                                enabled: true,
+                                depthZ: preset.depthZ,
+                              })
+                            }
+                            className="rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)]"
+                          >
+                            {preset.label}
+                          </button>
+                        ))}
+                      </div>
+
+                      {depthState.clipPlanes[selectedEntry.clip.id]?.enabled && (
+                        <div className="space-y-2 pt-1">
+                          <label className="block space-y-1">
+                            <div className="flex justify-between text-[10px] text-[var(--text-secondary)] tabular-nums">
+                              <span>奥行き距離（Z：奥 ← 0 → 手前）</span>
+                              <span className="font-semibold text-[var(--text-primary)]">
+                                {depthState.clipPlanes[selectedEntry.clip.id].depthZ.toFixed(2)}
+                              </span>
+                            </div>
+                            <input
+                              type="range"
+                              min={-8}
+                              max={3.2}
+                              step={0.1}
+                              value={depthState.clipPlanes[selectedEntry.clip.id].depthZ}
+                              onChange={(e) =>
+                                depthCameraStoreActions.setClipPlane(selectedEntry.clip.id, {
+                                  depthZ: Number(e.target.value),
+                                })
+                              }
+                              className="w-full accent-[var(--accent-focus)]"
+                            />
+                          </label>
+
+                          <div className="grid grid-cols-2 gap-2">
+                            <label className="block space-y-1">
+                              <div className="flex justify-between text-[10px] text-[var(--text-secondary)] tabular-nums">
+                                <span>拡大倍率</span>
+                                <span className="font-semibold text-[var(--text-primary)]">
+                                  {depthState.clipPlanes[selectedEntry.clip.id].scale.toFixed(2)}x
+                                </span>
+                              </div>
+                              <input
+                                type="range"
+                                min={0.25}
+                                max={3.0}
+                                step={0.05}
+                                value={depthState.clipPlanes[selectedEntry.clip.id].scale}
+                                onChange={(e) =>
+                                  depthCameraStoreActions.setClipPlane(selectedEntry.clip.id, {
+                                    scale: Number(e.target.value),
+                                  })
+                                }
+                                className="w-full accent-[var(--accent-focus)]"
+                              />
+                            </label>
+                            <label className="block space-y-1">
+                              <div className="flex justify-between text-[10px] text-[var(--text-secondary)] tabular-nums">
+                                <span>左右オフセット</span>
+                                <span className="font-semibold text-[var(--text-primary)]">
+                                  {depthState.clipPlanes[selectedEntry.clip.id].offsetX.toFixed(2)}
+                                </span>
+                              </div>
+                              <input
+                                type="range"
+                                min={-2}
+                                max={2}
+                                step={0.05}
+                                value={depthState.clipPlanes[selectedEntry.clip.id].offsetX}
+                                onChange={(e) =>
+                                  depthCameraStoreActions.setClipPlane(selectedEntry.clip.id, {
+                                    offsetX: Number(e.target.value),
+                                  })
+                                }
+                                className="w-full accent-[var(--accent-focus)]"
+                              />
+                            </label>
+                          </div>
+
+                          <label className="flex items-center gap-2 text-[10.5px] text-[var(--text-secondary)]">
+                            <input
+                              type="checkbox"
+                              checked={
+                                depthState.clipPlanes[selectedEntry.clip.id].autoScaleForDepth
+                              }
+                              onChange={(e) =>
+                                depthCameraStoreActions.setClipPlane(selectedEntry.clip.id, {
+                                  autoScaleForDepth: e.target.checked,
+                                })
+                              }
+                            />
+                            <span>奥行きに応じて基準サイズを自動補正する</span>
+                          </label>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </>
+              )}
+
+              {/* タブ 2: 視点カメラ */}
+              {activeControlTab === "camera" && (
+                <div className="space-y-3">
+                  <div className="space-y-2 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-3">
+                    <div className="font-semibold text-[var(--text-primary)]">基準カメラ姿勢</div>
+
+                    {(
+                      [
+                        { label: "横移動（X）", axis: 0, min: -3, max: 3, step: 0.05 },
+                        { label: "上下移動（Y）", axis: 1, min: -2, max: 2, step: 0.05 },
+                        { label: "寄り・引き（Z）", axis: 2, min: 1.5, max: 12, step: 0.1 },
+                      ] as const
+                    ).map(({ label, axis, min, max, step }) => (
+                      <label key={label} className="block space-y-1">
+                        <div className="flex justify-between text-[10px] text-[var(--text-secondary)] tabular-nums">
+                          <span>{label}</span>
+                          <span className="font-semibold text-[var(--text-primary)]">
+                            {depthState.camera.cameraPosition[axis].toFixed(2)}
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={min}
+                          max={max}
+                          step={step}
+                          value={depthState.camera.cameraPosition[axis]}
+                          onChange={(e) => {
+                            const nextPos: [number, number, number] = [
+                              ...depthState.camera.cameraPosition,
+                            ];
+                            const nextTarget: [number, number, number] = [
+                              ...depthState.camera.cameraTarget,
+                            ];
+                            const val = Number(e.target.value);
+                            nextPos[axis] = val;
+                            if (axis === 0 || axis === 1) {
+                              nextTarget[axis] = val;
+                            }
+                            depthCameraStoreActions.updateCamera({
+                              enabled: true,
+                              cameraPosition: nextPos,
+                              cameraTarget: nextTarget,
+                            });
+                          }}
+                          className="w-full accent-[var(--accent-focus)]"
+                        />
+                      </label>
+                    ))}
+
+                    <label className="block space-y-1">
+                      <div className="flex justify-between text-[10px] text-[var(--text-secondary)] tabular-nums">
+                        <span>レンズ画角（FOV）</span>
+                        <span className="font-semibold text-[var(--text-primary)]">
+                          {depthState.camera.cameraFovYDeg.toFixed(0)}°
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={20}
+                        max={85}
+                        step={1}
+                        value={depthState.camera.cameraFovYDeg}
+                        onChange={(e) =>
+                          depthCameraStoreActions.updateCamera({
+                            cameraFovYDeg: Number(e.target.value),
+                          })
+                        }
+                        className="w-full accent-[var(--accent-focus)]"
+                      />
+                    </label>
+                  </div>
+
+                  {/* カメラ変化点リスト */}
+                  <div className="space-y-2 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-[var(--text-primary)]">
+                        カメラ変化点（{depthState.camera.cameraKeyframes.length} 件）
+                      </span>
+                      <button
+                        type="button"
+                        data-testid="depth-add-camera-kf-btn"
+                        onClick={() =>
+                          depthCameraStoreActions.upsertCameraKeyframe({
+                            timeMs: studio.playheadMs,
+                            position: [...depthState.camera.cameraPosition],
+                            target: [...depthState.camera.cameraTarget],
+                            fovYDeg: depthState.camera.cameraFovYDeg,
+                            rollDeg: depthState.camera.cameraRollDeg,
+                            easing: "ease_in_out",
+                          })
+                        }
+                        className="flex items-center gap-1 rounded-[3px] border border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] px-2 py-1 text-[10px] font-semibold text-[var(--tone-blue-fg)]"
+                      >
+                        <Plus className="h-3 w-3" />
+                        <span>現在時刻へ記録</span>
+                      </button>
+                    </div>
+
+                    {depthState.camera.cameraKeyframes.length === 0 ? (
+                      <p className="text-[10px] text-[var(--text-secondary)]">
+                        変化点はありません。上のプリセットまたは「現在時刻へ記録」でカメラ移動を追加できます。
+                      </p>
+                    ) : (
+                      <div className="space-y-1">
+                        {depthState.camera.cameraKeyframes.map((kf) => (
+                          <div
+                            key={kf.timeMs}
+                            className="flex items-center justify-between gap-2 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1.5 text-[10px] tabular-nums"
+                          >
+                            <button
+                              type="button"
+                              onClick={() => studio.setPlayheadMs(kf.timeMs)}
+                              className="flex min-w-0 flex-1 items-center gap-1.5 text-left text-[var(--text-primary)] hover:text-[var(--accent-focus)]"
+                            >
+                              <Diamond className="h-3 w-3 shrink-0 text-[var(--accent-focus)]" />
+                              <span className="font-semibold">{formatRulerLabel(kf.timeMs)}</span>
+                              <span className="truncate text-[var(--text-secondary)]">
+                                X:{kf.position[0].toFixed(2)} Z:{kf.position[2].toFixed(2)}
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={`${formatRulerLabel(kf.timeMs)}のカメラ変化点を削除`}
+                              onClick={() =>
+                                depthCameraStoreActions.removeCameraKeyframe(kf.timeMs)
+                              }
+                              className="text-[var(--text-muted)] hover:text-[var(--status-danger)]"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* タブ 3: ピント移動（被写界深度） */}
+              {activeControlTab === "focus" && (
+                <div className="space-y-3">
+                  <div className="space-y-2.5 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-3">
+                    <div className="flex items-center justify-between">
+                      <span className="font-semibold text-[var(--text-primary)]">
+                        被写界深度（ピントとボケ）
+                      </span>
+                      <label className="flex items-center gap-1.5 text-[10.5px] text-[var(--text-primary)]">
+                        <input
+                          type="checkbox"
+                          data-testid="depth-dof-enabled-checkbox"
+                          checked={depthState.camera.dofEnabled}
+                          onChange={(e) =>
+                            depthCameraStoreActions.updateCamera({ dofEnabled: e.target.checked })
+                          }
+                        />
+                        <span>有効</span>
+                      </label>
+                    </div>
+
+                    <label className="block space-y-1">
+                      <span className="text-[10px] text-[var(--text-secondary)]">
+                        ピント合わせ方式
+                      </span>
+                      <select
+                        value={depthState.camera.dofFocusMode}
+                        onChange={(e) =>
+                          depthCameraStoreActions.updateCamera({
+                            dofFocusMode: e.target.value as DepthFocusMode,
+                          })
+                        }
+                        className="w-full rounded-[3px] border border-[var(--select-border)] bg-[var(--select-bg)] px-2 py-1.5 text-[11px] text-[var(--select-fg)]"
+                      >
+                        <option value="follow_clip">選択素材へ自動追従</option>
+                        <option value="follow_target">カメラ注視点へ自動追従</option>
+                        <option value="manual">ピント距離を手動指定</option>
+                      </select>
+                    </label>
+
+                    {depthState.camera.dofFocusMode === "follow_clip" && (
+                      <label className="block space-y-1">
+                        <span className="text-[10px] text-[var(--text-secondary)]">
+                          ピントを合わせる素材
+                        </span>
+                        <select
+                          value={depthState.camera.dofFocusTargetClipId ?? ""}
+                          onChange={(e) =>
+                            depthCameraStoreActions.updateCamera({
+                              dofFocusTargetClipId: e.target.value || null,
+                            })
+                          }
+                          className="w-full rounded-[3px] border border-[var(--select-border)] bg-[var(--select-bg)] px-2 py-1.5 text-[11px] text-[var(--select-fg)]"
+                        >
+                          <option value="">自動選択</option>
+                          {(videoEntries.length > 0
+                            ? videoEntries.map((entry) => ({
+                                id: entry.clip.id,
+                                label: entry.displayName,
+                              }))
+                            : (demoFallbackLayers ?? []).map((demo) => ({
+                                id: demo.id,
+                                label: demo.displayName,
+                              }))
+                          ).map((item) => (
+                            <option key={item.id} value={item.id}>
+                              {item.label}（距離 {(planeDepths[item.id] ?? 5.0).toFixed(1)}）
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    )}
+
+                    <label className="block space-y-1">
+                      <div className="flex justify-between text-[10px] text-[var(--text-secondary)] tabular-nums">
+                        <span>ピント距離</span>
+                        <span className="font-semibold text-[var(--text-primary)]">
+                          {depthState.camera.dofFocusDistance.toFixed(2)}
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={1.0}
+                        max={14.0}
+                        step={0.1}
+                        value={depthState.camera.dofFocusDistance}
+                        onChange={(e) =>
+                          depthCameraStoreActions.updateCamera({
+                            dofFocusMode: "manual",
+                            dofFocusDistance: Number(e.target.value),
+                          })
+                        }
+                        className="w-full accent-[var(--accent-focus)]"
+                      />
+                    </label>
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <label className="block space-y-1">
+                        <div className="flex justify-between text-[10px] text-[var(--text-secondary)] tabular-nums">
+                          <span>ピント幅</span>
+                          <span className="font-semibold text-[var(--text-primary)]">
+                            {depthState.camera.dofFocusRange.toFixed(2)}
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0.2}
+                          max={4.0}
+                          step={0.05}
+                          value={depthState.camera.dofFocusRange}
+                          onChange={(e) =>
+                            depthCameraStoreActions.updateCamera({
+                              dofFocusRange: Number(e.target.value),
+                            })
+                          }
+                          className="w-full accent-[var(--accent-focus)]"
+                        />
+                      </label>
+
+                      <label className="block space-y-1">
+                        <div className="flex justify-between text-[10px] text-[var(--text-secondary)] tabular-nums">
+                          <span>ボケの強さ</span>
+                          <span className="font-semibold text-[var(--text-primary)]">
+                            {depthState.camera.dofBlurRadius.toFixed(1)}px
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0}
+                          max={20}
+                          step={0.5}
+                          value={depthState.camera.dofBlurRadius}
+                          onChange={(e) =>
+                            depthCameraStoreActions.updateCamera({
+                              dofBlurRadius: Number(e.target.value),
+                            })
+                          }
+                          className="w-full accent-[var(--accent-focus)]"
+                        />
+                      </label>
+                    </div>
+                  </div>
+
+                  {/* ピント変化点（ラックフォーカス） */}
+                  <div className="space-y-2 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-[var(--text-primary)]">
+                        ピント移動の変化点（{depthState.camera.focusKeyframes.length} 件）
+                      </span>
+                      <button
+                        type="button"
+                        data-testid="depth-add-focus-kf-btn"
+                        onClick={() =>
+                          depthCameraStoreActions.upsertFocusKeyframe({
+                            timeMs: studio.playheadMs,
+                            focusDistance: evaluatedCamera.focusDistance,
+                            focusRange: depthState.camera.dofFocusRange,
+                            blurRadius: depthState.camera.dofBlurRadius,
+                            focusTargetClipId:
+                              depthState.camera.dofFocusMode === "follow_clip"
+                                ? depthState.camera.dofFocusTargetClipId
+                                : null,
+                            easing: "ease_in_out",
+                          })
+                        }
+                        className="flex items-center gap-1 rounded-[3px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-2 py-1 text-[10px] font-semibold text-[var(--tone-emerald-fg)]"
+                      >
+                        <Plus className="h-3 w-3" />
+                        <span>現在時刻へ記録</span>
+                      </button>
+                    </div>
+
+                    {depthState.camera.focusKeyframes.length === 0 ? (
+                      <p className="text-[10px] text-[var(--text-secondary)]">
+                        時刻ごとにピント距離や対象素材を記録すると、位置関係を保ったまま人物から遠景へ滑らかにピントが移ります。
+                      </p>
+                    ) : (
+                      <div className="space-y-1">
+                        {depthState.camera.focusKeyframes.map((kf) => {
+                          const targetName = kf.focusTargetClipId
+                            ? (videoEntries.find((e) => e.clip.id === kf.focusTargetClipId)
+                                ?.displayName ??
+                              demoFallbackLayers?.find((d) => d.id === kf.focusTargetClipId)
+                                ?.displayName ??
+                              "指定素材")
+                            : `距離 ${kf.focusDistance.toFixed(1)}`;
+                          return (
+                            <div
+                              key={kf.timeMs}
+                              className="flex items-center justify-between gap-2 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1.5 text-[10px] tabular-nums"
+                            >
+                              <button
+                                type="button"
+                                onClick={() => studio.setPlayheadMs(kf.timeMs)}
+                                className="flex min-w-0 flex-1 items-center gap-1.5 text-left text-[var(--text-primary)] hover:text-[var(--accent-focus)]"
+                              >
+                                <Eye className="h-3 w-3 shrink-0 text-[var(--status-ok)]" />
+                                <span className="font-semibold">{formatRulerLabel(kf.timeMs)}</span>
+                                <span className="truncate text-[var(--text-secondary)]">
+                                  {targetName} / ボケ {kf.blurRadius.toFixed(1)}px
+                                </span>
+                              </button>
+                              <button
+                                type="button"
+                                aria-label={`${formatRulerLabel(kf.timeMs)}のピント変化点を削除`}
+                                onClick={() =>
+                                  depthCameraStoreActions.removeFocusKeyframe(kf.timeMs)
+                                }
+                                className="text-[var(--text-muted)] hover:text-[var(--status-danger)]"
+                              >
+                                <Trash2 className="h-3 w-3" />
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

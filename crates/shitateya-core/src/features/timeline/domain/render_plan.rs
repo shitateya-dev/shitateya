@@ -3,9 +3,11 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use super::advanced_color::{ClipAdvancedColorSpec, CustomLutEntry};
+use super::depth_camera::{ClipDepthPlaneSpec, DepthCameraSpec};
 use super::image_sequence::ImageSequenceClipSpec;
 use super::keying::ClipKeyerSpec;
 use super::motion_tracking::{ClipMotionTrackSpec, ClipStabilizationSpec, ResolvedTrackPin};
+use super::particle::{particles_active_frame_span, ParticleLayer, ParticleLayerDepth};
 use super::smooth_zoom::{evaluate_blur_radius_at_ms_with_fps, is_smooth_zoom_eligible};
 use super::subtitles::{SubtitleCue, SubtitleMotionPlan};
 use super::transform_hierarchy::ResolvedClipHierarchy;
@@ -90,6 +92,8 @@ pub struct VideoLayerPlan {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub blur_effect_disabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depth_plane: Option<ClipDepthPlaneSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_sequence: Option<ImageSequenceClipSpec>,
 }
 
@@ -117,6 +121,11 @@ impl VideoLayerPlan {
     /// このレイヤーが 3D モデル（`.glb`/`.obj`）のソフトウェアレンダリング対象かを返す。
     pub fn is_model3d(&self) -> bool {
         self.model3d.is_some() || is_model3d_path(&self.source_path)
+    }
+
+    /// このレイヤーが基本色調補正（露出・コントラスト・明部・暗部・彩度・色温度・色かぶり）の対象かを返す。
+    pub fn has_primary_color_adjustment(&self) -> bool {
+        !self.adjustment.is_neutral()
     }
 
     /// このレイヤーが高度な色補正パイプライン（Film Look / Node Graph / HSL Qualifier /
@@ -175,6 +184,11 @@ impl VideoLayerPlan {
             local_time_ms,
             Some(fps),
         )
+    }
+
+    /// このレイヤーが 2.5D 多層カメラの奥行き面として有効かを返す。
+    pub fn has_active_depth_plane(&self) -> bool {
+        self.depth_plane.as_ref().is_some_and(|plane| plane.enabled)
     }
 
     /// このレイヤーが単一パス・サブピクセル Lanczos3 ズームの対象かを返す。
@@ -357,6 +371,14 @@ pub struct TimelineRenderPlan {
     pub trim_paths: Vec<TrimPathOverlay>,
     #[serde(default = "default_trim_path_scale")]
     pub trim_path_scale: f64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub particle_layers: Vec<ParticleLayer>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depth_camera: Option<DepthCameraSpec>,
+    #[serde(default = "default_trim_path_scale")]
+    pub depth_camera_scale: f64,
+    #[serde(default)]
+    pub video_input_count: usize,
     pub subtitle_cues: Vec<SubtitleCue>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub custom_luts: BTreeMap<String, CustomLutEntry>,
@@ -461,11 +483,27 @@ impl TimelineRenderPlan {
             .filter(|tp| tp.enabled && tp.anchors.len() >= 2 && tp.duration_ms > 0)
             .cloned()
             .collect();
+        let particle_layers: Vec<ParticleLayer> = sequence
+            .particle_layers
+            .iter()
+            .filter(|p| p.enabled && p.duration_ms > 0)
+            .cloned()
+            .collect();
         let trim_path_scale = {
             let sx = f64::from(spec.width.max(2)) / f64::from(sequence.width.max(2));
             let sy = f64::from(spec.height.max(2)) / f64::from(sequence.height.max(2));
             ((sx + sy) * 0.5).clamp(1e-3, 16.0)
         };
+        let depth_camera = sequence
+            .depth_camera
+            .as_ref()
+            .filter(|cam| cam.enabled)
+            .cloned();
+        let depth_camera_active = depth_camera.is_some()
+            && video_layers
+                .iter()
+                .any(VideoLayerPlan::has_active_depth_plane);
+        let depth_camera_scale = trim_path_scale;
         let subtitle_cues = if spec.include_subtitles {
             collect_subtitle_cues(sequence)
         } else {
@@ -495,6 +533,9 @@ impl TimelineRenderPlan {
             &audio_tracks,
             master_voice_cleanup.as_ref(),
             &[],
+            None,
+            depth_camera_active,
+            None,
         );
 
         let audio_clip_count: usize = audio_tracks.iter().map(|t| t.clips.len()).sum();
@@ -564,6 +605,10 @@ impl TimelineRenderPlan {
             adjustment_clips,
             trim_paths,
             trim_path_scale,
+            particle_layers,
+            depth_camera,
+            depth_camera_scale,
+            video_input_count: built.video_input_count,
             subtitle_cues,
             custom_luts: sequence.custom_luts.clone(),
             inputs: built.inputs,
@@ -610,17 +655,64 @@ impl TimelineRenderPlan {
             .collect()
     }
 
+    /// 多層カメラ（2.5D）が有効かつ 1 枚以上の有効奥行き面を持つかを返す。
+    pub fn has_active_depth_camera(&self) -> bool {
+        self.depth_camera.as_ref().is_some_and(|cam| cam.enabled)
+            && self
+                .video_layers
+                .iter()
+                .any(VideoLayerPlan::has_active_depth_plane)
+    }
+
+    /// 多層カメラの合成ステージを挿入するトラック順（最上位の奥行き面トラック）。
+    pub fn depth_stage_track_order(&self) -> Option<usize> {
+        if !self.has_active_depth_camera() {
+            return None;
+        }
+        self.video_layers
+            .iter()
+            .filter(|layer| layer.has_active_depth_plane())
+            .map(|layer| layer.track_order)
+            .max()
+    }
+
+    /// `video_layers[layer_idx]` に対応する FFmpeg 映像入力インデックスを返す。
+    /// 多層カメラに参加する奥行き面レイヤーは共有ステージ FIFO 側で描画するため `None`。
+    pub fn video_input_index_for_layer(&self, layer_idx: usize) -> Option<usize> {
+        let depth_active = self.has_active_depth_camera();
+        let mut input_idx = 0usize;
+        for (idx, layer) in self.video_layers.iter().enumerate() {
+            if depth_active && layer.has_active_depth_plane() {
+                if idx == layer_idx {
+                    return None;
+                }
+                continue;
+            }
+            if idx == layer_idx {
+                return Some(input_idx);
+            }
+            input_idx += 1;
+        }
+        None
+    }
+
     /// raw RGBA FIFO ストリームで FFmpeg へ供給する `video_layers` のインデックス一覧
-    /// （スムーズズーム対象、3D モデル描画対象、高度色補正パイプライン対象、キーヤー透過対象、
-    /// モーショントラッキング／手ブレ補正対象、キーフレームぼかし対象の和集合）。
+    /// （スムーズズーム対象、3D モデル描画対象、連番 PNG 対象、基本色調補正対象、
+    /// 高度色補正パイプライン対象、キーヤー透過対象、モーショントラッキング／手ブレ補正対象、
+    /// 親子階層合成対象、キーフレームぼかし対象の和集合）。
     pub fn raw_rgba_stream_layer_indices(&self) -> Vec<usize> {
+        let depth_active = self.has_active_depth_camera();
         self.video_layers
             .iter()
             .enumerate()
             .filter_map(|(idx, layer)| {
+                if depth_active && layer.has_active_depth_plane() {
+                    return None;
+                }
                 (layer.uses_smooth_zoom()
                     || layer.is_model3d()
                     || layer.is_image_sequence()
+                    || layer.has_primary_color_adjustment()
                     || layer.has_advanced_color_grade()
                     || layer.has_active_keyer()
                     || layer.has_motion_tracking_or_stabilization()
@@ -705,10 +797,10 @@ impl TimelineRenderPlan {
         self.build_filter_complex_with_overrides(&[], cue_input_indices)
     }
 
-    /// Video-only portion of `inputs` (the first `video_layers.len()` entries).
+    /// Video-only portion of `inputs` (the first `video_input_count` entries).
     /// Used when audio is mixed in Rust and supplied as a single unified PCM input.
     pub fn video_inputs(&self) -> &[FfmpegInputSpec] {
-        let count = self.video_layers.len().min(self.inputs.len());
+        let count = self.video_input_count.min(self.inputs.len());
         &self.inputs[..count]
     }
 
@@ -736,10 +828,34 @@ impl TimelineRenderPlan {
         cue_input_indices: &[usize],
         trim_path_input_idx: Option<usize>,
     ) -> String {
+        self.build_video_filter_complex_with_overlays(
+            smooth_zoom_layers,
+            cue_input_indices,
+            trim_path_input_idx,
+            None,
+            None,
+            None,
+        )
+    }
+
+    /// スムーズズーム・決定論的パーティクル（奥／手前）・多層カメラステージ・パスのトリミング・字幕焼き込みを反映した
+    /// 映像のみの `filter_complex`（`[vout]` まで）。
+    pub fn build_video_filter_complex_with_overlays(
+        &self,
+        smooth_zoom_layers: &[usize],
+        cue_input_indices: &[usize],
+        trim_path_input_idx: Option<usize>,
+        particle_behind_input_idx: Option<usize>,
+        particle_front_input_idx: Option<usize>,
+        depth_camera_input_idx: Option<usize>,
+    ) -> String {
         let (graph, _) = self.build_video_filter_parts_with_overrides(
             smooth_zoom_layers,
             cue_input_indices,
             trim_path_input_idx,
+            particle_behind_input_idx,
+            particle_front_input_idx,
+            depth_camera_input_idx,
         );
         graph.join(";")
     }
@@ -760,6 +876,9 @@ impl TimelineRenderPlan {
             smooth_zoom_layers,
             cue_input_indices,
             None,
+            None,
+            None,
+            None,
         );
         graph.extend(audio_filters);
         graph.join(";")
@@ -770,8 +889,26 @@ impl TimelineRenderPlan {
         smooth_zoom_layers: &[usize],
         cue_input_indices: &[usize],
         trim_path_input_idx: Option<usize>,
+        particle_behind_input_idx: Option<usize>,
+        particle_front_input_idx: Option<usize>,
+        depth_camera_input_idx: Option<usize>,
     ) -> (Vec<String>, Vec<String>) {
-        let (mut graph, mut current_label, audio_filters) = if smooth_zoom_layers.is_empty() {
+        let behind_particle_stream = match (
+            particle_behind_input_idx,
+            particles_active_frame_span(
+                &self.particle_layers,
+                ParticleLayerDepth::Behind,
+                self.fps,
+            ),
+        ) {
+            (Some(idx), Some((sf, ef))) => Some((idx, sf, ef)),
+            _ => None,
+        };
+        let depth_camera_active = self.has_active_depth_camera();
+        let (mut graph, mut current_label, audio_filters) = if smooth_zoom_layers.is_empty()
+            && behind_particle_stream.is_none()
+            && depth_camera_input_idx.is_none()
+        {
             (
                 self.base_video_filters.clone(),
                 self.final_video_label.clone(),
@@ -792,6 +929,9 @@ impl TimelineRenderPlan {
                 &self.audio_tracks,
                 self.master_voice_cleanup.as_ref(),
                 smooth_zoom_layers,
+                behind_particle_stream,
+                depth_camera_active,
+                depth_camera_input_idx,
             );
             (
                 built.base_video_filters,
@@ -800,23 +940,34 @@ impl TimelineRenderPlan {
             )
         };
 
+        if let (Some(front_idx), Some((min_start_frame, max_end_frame))) = (
+            particle_front_input_idx,
+            particles_active_frame_span(&self.particle_layers, ParticleLayerDepth::Front, self.fps),
+        ) {
+            append_rgba_fifo_overlay_filter(
+                &mut graph,
+                &mut current_label,
+                front_idx,
+                min_start_frame,
+                max_end_frame,
+                self.fps,
+                "particles_front",
+            );
+        }
+
         if let (Some(trim_idx), Some((min_start_frame, max_end_frame))) = (
             trim_path_input_idx,
             trim_paths_active_frame_span(&self.trim_paths, self.fps),
         ) {
-            let fps_f = f64::from(self.fps.max(1));
-            let start_sec = (min_start_frame as f64) / fps_f;
-            let end_sec = (max_end_frame as f64) / fps_f;
-            let half_frame = 0.5 / fps_f;
-            let enable_start = (start_sec - half_frame).max(0.0);
-            let enable_end = (end_sec - half_frame).max(enable_start);
-            graph.push(format!(
-                "[{trim_idx}:v]format=rgba,setpts=PTS+{start_sec:.6}/TB[trim_path_ov]"
-            ));
-            graph.push(format!(
-                "[{current_label}][trim_path_ov]overlay=x=0:y=0:enable='gte(t,{enable_start:.6})*lt(t,{enable_end:.6})':eof_action=pass:shortest=0[v_trim_path]"
-            ));
-            current_label = "v_trim_path".to_string();
+            append_rgba_fifo_overlay_filter(
+                &mut graph,
+                &mut current_label,
+                trim_idx,
+                min_start_frame,
+                max_end_frame,
+                self.fps,
+                "trim_path",
+            );
         }
 
         if !self.subtitle_cues.is_empty() && !cue_input_indices.is_empty() {
@@ -1064,6 +1215,7 @@ pub(crate) fn collect_video_layers(
                 None
             },
             blur_effect_disabled: clip.is_blur_effect_explicitly_disabled(),
+            depth_plane: sequence.clip_depth_plane(&clip.id).cloned(),
             image_sequence,
         });
     }
@@ -1370,6 +1522,7 @@ fn resolve_export_window(
 
 struct BuiltFilterGraph {
     inputs: Vec<FfmpegInputSpec>,
+    video_input_count: usize,
     filter_complex: String,
     base_video_filters: Vec<String>,
     final_video_label: String,
@@ -1394,6 +1547,32 @@ fn clip_output_frame_span(start_ms: u32, visible_end_ms: u32, fps: u32) -> (u64,
     (start_frame, end_frame)
 }
 
+fn append_rgba_fifo_overlay_filter(
+    graph: &mut Vec<String>,
+    current_label: &mut String,
+    input_idx: usize,
+    min_start_frame: u64,
+    max_end_frame: u64,
+    fps: u32,
+    tag: &str,
+) {
+    let fps_f = f64::from(fps.max(1));
+    let start_sec = (min_start_frame as f64) / fps_f;
+    let end_sec = (max_end_frame as f64) / fps_f;
+    let half_frame = 0.5 / fps_f;
+    let enable_start = (start_sec - half_frame).max(0.0);
+    let enable_end = (end_sec - half_frame).max(enable_start);
+    let ov_label = format!("{tag}_ov");
+    let next_label = format!("v_{tag}");
+    graph.push(format!(
+        "[{input_idx}:v]format=rgba,setpts=PTS+{start_sec:.6}/TB[{ov_label}]"
+    ));
+    graph.push(format!(
+        "[{current_label}][{ov_label}]overlay=x=0:y=0:enable='gte(t,{enable_start:.6})*lt(t,{enable_end:.6})':eof_action=pass:shortest=0[{next_label}]"
+    ));
+    *current_label = next_label;
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_filter_graph(
     width: u32,
@@ -1409,6 +1588,9 @@ fn build_filter_graph(
     audio_tracks: &[AudioTrackPlan],
     master_voice_cleanup: Option<&VoiceCleanupSpec>,
     smooth_zoom_layers: &[usize],
+    behind_particle_stream: Option<(usize, u64, u64)>,
+    depth_camera_active: bool,
+    depth_camera_input_idx: Option<usize>,
 ) -> BuiltFilterGraph {
     let max_layer_end_frame = video_layers
         .iter()
@@ -1483,7 +1665,30 @@ fn build_filter_graph(
         }
     }
 
+    let depth_stage_track_order: Option<usize> = if depth_camera_active {
+        video_layers
+            .iter()
+            .filter(|layer| layer.has_active_depth_plane())
+            .map(|layer| layer.track_order)
+            .max()
+    } else {
+        None
+    };
+
     let mut layer_cursor = 0usize;
+    if track_count <= 1 {
+        if let Some((behind_idx, sf, ef)) = behind_particle_stream {
+            append_rgba_fifo_overlay_filter(
+                &mut video_filters,
+                &mut current_video_label,
+                behind_idx,
+                sf,
+                ef,
+                fps,
+                "particles_behind",
+            );
+        }
+    }
     for track_order in 0..track_count {
         let isolated_for_track: Vec<(usize, &AdjustmentClip)> = isolated_adjs
             .iter()
@@ -1507,6 +1712,10 @@ fn build_filter_graph(
             let idx = layer_cursor;
             let layer = &video_layers[idx];
             layer_cursor += 1;
+
+            if depth_camera_active && layer.has_active_depth_plane() {
+                continue;
+            }
 
             let input_idx = inputs.len();
             let outgoing_pair = same_track_pairs.iter().find(|pair| {
@@ -1804,7 +2013,8 @@ fn build_filter_graph(
             // already baked primary + advanced color grading (`apply_clip_color_pipeline_rgba`)
             // so primary color adjustments are never double-applied and keyed alpha is preserved.
             let skip_ffmpeg_primary_color = is_smooth_zoom_stream
-                && (layer.has_advanced_color_grade()
+                && (layer.has_primary_color_adjustment()
+                    || layer.has_advanced_color_grade()
                     || layer.has_active_keyer()
                     || layer.has_active_mosaic_blur()
                     || layer.has_keyframed_blur());
@@ -2192,6 +2402,18 @@ fn build_filter_graph(
             current_video_label = target_canvas_label;
         }
 
+        if depth_stage_track_order == Some(track_order) {
+            if let Some(dc_idx) = depth_camera_input_idx {
+                let stage_in = format!("depth_cam_in_{track_order}");
+                let stage_out = format!("v_depth_stage_{track_order}");
+                video_filters.push(format!("[{dc_idx}:v]format=rgba[{stage_in}]"));
+                video_filters.push(format!(
+                    "[{current_video_label}][{stage_in}]overlay=x=0:y=0:format=rgb:eof_action=pass:shortest=0[{stage_out}]"
+                ));
+                current_video_label = stage_out;
+            }
+        }
+
         if let Some(adjs) = after_track_adjs.get(track_order) {
             for &(adj_idx, adj) in adjs {
                 append_adjustment_clip_filters(
@@ -2203,6 +2425,20 @@ fn build_filter_graph(
                     false,
                     &mut current_video_label,
                     &mut video_filters,
+                );
+            }
+        }
+
+        if track_count >= 2 && track_order == 0 {
+            if let Some((behind_idx, sf, ef)) = behind_particle_stream {
+                append_rgba_fifo_overlay_filter(
+                    &mut video_filters,
+                    &mut current_video_label,
+                    behind_idx,
+                    sf,
+                    ef,
+                    fps,
+                    "particles_behind",
                 );
             }
         }
@@ -2223,6 +2459,7 @@ fn build_filter_graph(
     }
 
     // Audio filter graph (clip gain/fades/speed -> per-track bus gain/pan/ducking -> master amix)
+    let video_input_count = inputs.len();
     let mut audio_filters = Vec::new();
     let mut track_bus_labels = Vec::new();
     let mut clip_counter = 0usize;
@@ -2386,6 +2623,7 @@ fn build_filter_graph(
 
     BuiltFilterGraph {
         inputs,
+        video_input_count,
         filter_complex: plain_graph.join(";"),
         base_video_filters: video_filters,
         final_video_label: current_video_label,

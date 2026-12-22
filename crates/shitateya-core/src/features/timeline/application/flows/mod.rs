@@ -10,14 +10,15 @@ use crate::features::timeline::domain::{
     build_reframed_sequence_for_variant, build_variant_output_filename, export_cues_to_srt,
     import_cues_from_srt, is_subtitle_track_renderable, mix_audio_window, AdjustmentClip,
     AudioMixPlan, AudioMixPreset, AudioSplitEdit, BeatDetectionOptions, ClipAdvancedColorSpec,
-    ClipAudioDspSpec, ClipColorAdjustment, ClipFitMode, ClipKeyerSpec, ClipMotionTrackSpec,
-    ClipMotionTrackingSpec, ClipPlacementMode, ClipPresetPatch, ClipSceneSettingRefs,
-    ClipStabilizationSpec, ClipTransform, CompoundClipDefinition, CompoundClipImpactSummary,
-    CompoundClipSelectionRef, CompoundInstanceMeta, CreateCompoundClipSpec, CustomLutEntry,
-    DecodedClipAudio, DetectedBeats, DuckingRule, DuplicateCompoundIndependentSpec, EffectSpec,
-    ExportedVideoVariantResult, FrameRateMode, GapPolicy, ImageSequenceClipSpec,
-    KaraokeSubtitleSpec, KeyframePatch, KeyframeSpec, Model3dClipMotionPatch, Model3dClipSpec,
-    MotionTrackAnalysisOptions, NestedClipPatch, PlaceCompoundReferenceSpec, RenderedAudioChunk,
+    ClipAudioDspSpec, ClipColorAdjustment, ClipDepthPlaneSpec, ClipFitMode, ClipKeyerSpec,
+    ClipMotionTrackSpec, ClipMotionTrackingSpec, ClipPlacementMode, ClipPresetPatch,
+    ClipSceneSettingRefs, ClipStabilizationSpec, ClipTransform, CompoundClipDefinition,
+    CompoundClipImpactSummary, CompoundClipSelectionRef, CompoundInstanceMeta,
+    CreateCompoundClipSpec, CustomLutEntry, DecodedClipAudio, DepthCameraSpec, DetectedBeats,
+    DuckingRule, DuplicateCompoundIndependentSpec, EffectSpec, ExportedVideoVariantResult,
+    FrameRateMode, GapPolicy, ImageSequenceClipSpec, KaraokeSubtitleSpec, KeyframePatch,
+    KeyframeSpec, Model3dClipMotionPatch, Model3dClipSpec, MotionTrackAnalysisOptions,
+    NestedClipPatch, ParticleLayer, PlaceCompoundReferenceSpec, RenderedAudioChunk,
     RenderedTimelineFrame, SpeedRampSpec, StabilizationAnalysisOptions, StyledTransitionSpec,
     SubtitleCue, SubtitleStyle, TimelineBlendMode, TimelineClip, TimelineError, TimelineMarker,
     TimelineMarkerKind, TimelineRenderPlan, TimelineSequence, TimelineTrack, TrackKind,
@@ -129,6 +130,15 @@ impl<'a> TimelineFlows<'a> {
         }
         for trim_path in &sequence.trim_paths {
             trim_path.validate()?;
+        }
+        for particle in &sequence.particle_layers {
+            particle.validate()?;
+        }
+        if let Some(ref depth_camera) = sequence.depth_camera {
+            depth_camera.validate()?;
+        }
+        for plane in sequence.clip_depth_planes.values() {
+            plane.validate()?;
         }
         for split_edit in &sequence.audio_split_edits {
             split_edit.validate()?;
@@ -1326,6 +1336,43 @@ impl<'a> TimelineFlows<'a> {
     ) -> Result<TimelineSequence, TimelineError> {
         self.mutate_timeline(project_id, |sequence| {
             sequence.remove_trim_path(trim_path_id)
+        })
+    }
+
+    pub fn upsert_particle_layer(
+        &self,
+        project_id: &str,
+        layer: ParticleLayer,
+    ) -> Result<TimelineSequence, TimelineError> {
+        self.mutate_timeline(project_id, |sequence| sequence.upsert_particle_layer(layer))
+    }
+
+    pub fn remove_particle_layer(
+        &self,
+        project_id: &str,
+        particle_layer_id: &str,
+    ) -> Result<TimelineSequence, TimelineError> {
+        self.mutate_timeline(project_id, |sequence| {
+            sequence.remove_particle_layer(particle_layer_id)
+        })
+    }
+
+    pub fn set_depth_camera(
+        &self,
+        project_id: &str,
+        spec: Option<DepthCameraSpec>,
+    ) -> Result<TimelineSequence, TimelineError> {
+        self.mutate_timeline(project_id, |sequence| sequence.set_depth_camera(spec))
+    }
+
+    pub fn set_clip_depth_plane(
+        &self,
+        project_id: &str,
+        clip_id: &str,
+        spec: Option<ClipDepthPlaneSpec>,
+    ) -> Result<TimelineSequence, TimelineError> {
+        self.mutate_timeline(project_id, |sequence| {
+            sequence.set_clip_depth_plane(clip_id, spec)
         })
     }
 

@@ -1,5 +1,14 @@
-import { ChevronDown, ChevronRight, ClipboardPaste, Copy, RotateCcw } from "lucide-react";
-import { type PointerEvent, useMemo, useRef, useState } from "react";
+import {
+  ChevronDown,
+  ChevronRight,
+  ClipboardPaste,
+  Copy,
+  Power,
+  Redo2,
+  RotateCcw,
+  Undo2,
+} from "lucide-react";
+import { type PointerEvent, useEffect, useMemo, useRef, useState } from "react";
 import { PrecisionSlider } from "../../app/PrecisionSlider";
 import { ZERO_CLIP_ADJUSTMENT } from "../../app/studioTypes";
 import type { StudioStateController } from "../../app/useStudioState";
@@ -37,12 +46,14 @@ import {
 } from "./colorCurvesEngine";
 import {
   colorCurvesActions,
+  getClipColorCurvesHistoryCounts,
   resolveClipColorCurves,
   useColorCurvesStore,
 } from "./colorCurvesStore";
 import {
   type ColorNodeTemplateId,
   type ColorNodeTopology,
+  cloneColorNodeGraph,
   evaluateEffectiveGradeWithNodeGraph,
   getColorNodeTemplateById,
   isColorNodeGraphDefault,
@@ -51,6 +62,7 @@ import {
 } from "./colorNodeGraphEngine";
 import {
   colorNodeGraphActions,
+  getClipColorNodeGraphHistoryCounts,
   resolveClipColorNodeGraph,
   useColorNodeGraphStore,
 } from "./colorNodeGraphStore";
@@ -172,12 +184,18 @@ const UNIFIED_PASTE_MASK_PILLS: readonly {
     title: "色温度・ティント・自動ホワイトバランスを適用・貼り付け",
   },
   { key: "lut", label: "LUT", title: "3D LUT (.cube) と適用強度を適用・貼り付け" },
+  {
+    key: "nodes",
+    label: "ノード",
+    title: "カラーノード構成（直列・並列・個別バイパス）を貼り付け",
+  },
+  { key: "curves", label: "カーブ", title: "トーン・色相カーブ調整を貼り付け" },
 ] as const;
 
 function formatUnifiedMaskSummary(mask: GradePasteMask): string {
-  const active = UNIFIED_PASTE_MASK_PILLS.filter((pill) => mask[pill.key]).map(
-    (pill) => pill.label,
-  );
+  const active = UNIFIED_PASTE_MASK_PILLS.filter((pill) =>
+    pill.key === "nodes" || pill.key === "curves" ? (mask[pill.key] ?? true) : mask[pill.key],
+  ).map((pill) => pill.label);
   if (active.length === UNIFIED_PASTE_MASK_PILLS.length) return "全項目";
   if (active.length === 0) return "未選択";
   return active.join("+");
@@ -951,6 +969,93 @@ export function ColorWheelsPanel({
     setStatusNote({ clipId: selectedClip.id, text: "色調をリセットしました" });
   };
 
+  const nodeHistoryCounts = useMemo(
+    () => getClipColorNodeGraphHistoryCounts(colorNodeGraphStore, projectScopeId, selectedClip?.id),
+    [colorNodeGraphStore, projectScopeId, selectedClip?.id],
+  );
+  const curvesHistoryCounts = useMemo(
+    () => getClipColorCurvesHistoryCounts(colorCurvesStore, projectScopeId, selectedClip?.id),
+    [colorCurvesStore, projectScopeId, selectedClip?.id],
+  );
+  const canColorUndo = Boolean(
+    selectedClip && (nodeHistoryCounts.undoCount > 0 || curvesHistoryCounts.undoCount > 0),
+  );
+  const canColorRedo = Boolean(
+    selectedClip && (nodeHistoryCounts.redoCount > 0 || curvesHistoryCounts.redoCount > 0),
+  );
+  const handleToggleAllBypass = () => {
+    if (!selectedClip) return;
+    const next = colorNodeGraphActions.toggleAllBypassed(projectScopeId, selectedClip.id);
+    syncAdvancedColor(selectedClip.id);
+    setStatusNote({
+      clipId: selectedClip.id,
+      text: next.allBypassed ? "一括バイパス中（Shift+D で復帰）" : "一括バイパスを解除しました",
+    });
+  };
+  const handleNodeUndo = () => {
+    if (!selectedClip) return;
+    if (colorNodeGraphActions.undo(projectScopeId, selectedClip.id)) {
+      syncAdvancedColor(selectedClip.id);
+      setStatusNote({ clipId: selectedClip.id, text: "カラーノード操作を元に戻しました" });
+    }
+  };
+  const handleNodeRedo = () => {
+    if (!selectedClip) return;
+    if (colorNodeGraphActions.redo(projectScopeId, selectedClip.id)) {
+      syncAdvancedColor(selectedClip.id);
+      setStatusNote({ clipId: selectedClip.id, text: "カラーノード操作をやり直しました" });
+    }
+  };
+  const handleColorPanelUndo = () => {
+    if (!selectedClip) return;
+    if (nodeHistoryCounts.undoCount > 0) {
+      handleNodeUndo();
+      return;
+    }
+    if (colorCurvesActions.undo(projectScopeId, selectedClip.id)) {
+      syncAdvancedColor(selectedClip.id);
+      setStatusNote({ clipId: selectedClip.id, text: "トーンカーブ操作を元に戻しました" });
+    }
+  };
+  const handleColorPanelRedo = () => {
+    if (!selectedClip) return;
+    if (nodeHistoryCounts.redoCount > 0) {
+      handleNodeRedo();
+      return;
+    }
+    if (colorCurvesActions.redo(projectScopeId, selectedClip.id)) {
+      syncAdvancedColor(selectedClip.id);
+      setStatusNote({ clipId: selectedClip.id, text: "トーンカーブ操作をやり直しました" });
+    }
+  };
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || studio.exportModalOpen) return;
+      const mode = studio.activeStudioMode ?? studio.workspace;
+      if (mode !== "timeline" || !selectedClip) return;
+      if (event.metaKey || event.ctrlKey || event.altKey || !event.shiftKey) return;
+      const target = event.target as HTMLElement | null;
+      const tag = target?.tagName?.toUpperCase() ?? "";
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target?.isContentEditable) {
+        return;
+      }
+      if (event.key.toLowerCase() === "d" || event.code === "KeyD") {
+        event.preventDefault();
+        const next = colorNodeGraphActions.toggleAllBypassed(projectScopeId, selectedClip.id);
+        syncAdvancedColor(selectedClip.id);
+        setStatusNote({
+          clipId: selectedClip.id,
+          text: next.allBypassed
+            ? "一括バイパス中（Shift+D で復帰）"
+            : "一括バイパスを解除しました",
+        });
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  });
+
   const handleCopyGrade = () => {
     if (!selectedClip) return;
     const entry = createColorGradeClipboard(
@@ -960,6 +1065,8 @@ export function ColorWheelsPanel({
       activeWheels,
       activeClipLutGrading,
       activeClipColorMatch,
+      activeClipNodeGraph,
+      activeClipColorCurves,
     );
     if (onCopyClipboard) {
       onCopyClipboard(entry);
@@ -1054,6 +1161,7 @@ export function ColorWheelsPanel({
 
   const handleSelectivePasteGrade = () => {
     if (!selectedClip || !activeClipboard) return;
+    if (activeClipboard.sourceClipId === selectedClip.id) return;
     const recipe = extractGradeRecipeFromClipboard(activeClipboard);
     const applied = applyGradeRecipeToClip(
       selectedClip,
@@ -1061,19 +1169,41 @@ export function ColorWheelsPanel({
       powerGradesStore.pasteMask,
       buildProEditsContext(),
     );
-    if (!applied.changed) return;
-    setWheelsByClip((prev) => ({
-      ...prev,
-      [selectedClip.id]: applied.wheels,
-    }));
-    if (applied.lutPatch) {
-      handleClipLutChange(applied.lutPatch);
+    const wantNodes = Boolean(
+      (powerGradesStore.pasteMask.nodes ?? true) && activeClipboard.nodeGraph,
+    );
+    const wantCurves = Boolean(
+      (powerGradesStore.pasteMask.curves ?? true) && activeClipboard.colorCurves,
+    );
+    if (!applied.changed && !wantNodes && !wantCurves) return;
+    if (applied.changed) {
+      setWheelsByClip((prev) => ({
+        ...prev,
+        [selectedClip.id]: applied.wheels,
+      }));
+      if (applied.lutPatch) {
+        handleClipLutChange(applied.lutPatch);
+      }
+      if (applied.colorMatchPatch) {
+        handleClipColorMatchChange(applied.colorMatchPatch);
+      }
+      void studio.updateSelectedClipAdjustment(applied.adjustment);
     }
-    if (applied.colorMatchPatch) {
-      handleClipColorMatchChange(applied.colorMatchPatch);
+    if (wantNodes && activeClipboard.nodeGraph) {
+      colorNodeGraphActions.setClipGraph(projectScopeId, selectedClip.id, {
+        ...cloneColorNodeGraph(activeClipboard.nodeGraph),
+        allBypassed: false,
+      });
     }
-    void studio.updateSelectedClipAdjustment(applied.adjustment);
-    const msg = `「${activeClipboard.sourceClipName}」を選択項目のみ貼り付けました`;
+    if (wantCurves && activeClipboard.colorCurves) {
+      colorCurvesActions.setClipColorCurves(
+        projectScopeId,
+        selectedClip.id,
+        activeClipboard.colorCurves,
+      );
+    }
+    syncAdvancedColor(selectedClip.id);
+    const msg = `「${activeClipboard.sourceClipName}」を選択項目 (${pasteMaskSummary}) のみ貼り付けました`;
     setStatusNote({ clipId: selectedClip.id, text: msg });
     setPowerGradesFeedback(msg);
   };
@@ -1196,34 +1326,74 @@ export function ColorWheelsPanel({
     >
       {/* Active Clip Header + Unified Attribute-Aware Copy / Paste Controls */}
       <div className="space-y-1.5 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5">
-        <div className="flex items-center justify-between gap-2">
-          <div className="min-w-0">
-            <div className="text-[9px] tracking-[0.05em] text-[var(--text-muted)]">
+        <div className="flex flex-wrap items-center justify-between gap-1.5">
+          <div className="min-w-[120px] flex-1">
+            <div className="whitespace-nowrap text-[9px] tracking-[0.05em] text-[var(--text-muted)]">
               プライマリ・カラーホイール
             </div>
             <div className="truncate text-[11px] font-medium text-[var(--text-primary)]">
               {selectedClip ? selectedClip.name : "クリップ未選択"}
             </div>
           </div>
-          <button
-            type="button"
-            disabled={
-              !selectedClip ||
-              (!isModified &&
-                !clipLutModified &&
-                !clipColorMatchModified &&
-                !clipPowerWindowModified &&
-                !clipHslQualifierModified &&
-                !clipFilmLookModified &&
-                !clipNodeGraphModified)
-            }
-            onClick={handleResetAll}
-            title="全ホイールと色調をリセット"
-            className="flex h-[20px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
-          >
-            <RotateCcw className="h-2.5 w-2.5 shrink-0" />
-            <span>全リセット</span>
-          </button>
+          <div className="flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              data-testid="color-grade-all-bypass-btn"
+              aria-pressed={activeClipNodeSummary.allBypassed}
+              disabled={!selectedClip}
+              onClick={handleToggleAllBypass}
+              title="全ノード・全色調を一括バイパスして元映像と前後比較 (Shift+D)"
+              className={`flex h-[20px] shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[2px] border px-1.5 text-[9.5px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+                activeClipNodeSummary.allBypassed
+                  ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                  : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <Power className="h-2.5 w-2.5 shrink-0" />
+              <span>{activeClipNodeSummary.allBypassed ? "比較中" : "比較"}</span>
+            </button>
+            <button
+              type="button"
+              data-testid="color-grade-undo-btn"
+              aria-label="色調操作を元に戻す"
+              disabled={!canColorUndo}
+              onClick={handleColorPanelUndo}
+              title="カラーノード・カーブ操作を元に戻す"
+              className="flex h-[20px] w-[20px] shrink-0 items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <Undo2 className="h-2.5 w-2.5" />
+            </button>
+            <button
+              type="button"
+              data-testid="color-grade-redo-btn"
+              aria-label="色調操作をやり直す"
+              disabled={!canColorRedo}
+              onClick={handleColorPanelRedo}
+              title="カラーノード・カーブ操作をやり直す"
+              className="flex h-[20px] w-[20px] shrink-0 items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <Redo2 className="h-2.5 w-2.5" />
+            </button>
+            <button
+              type="button"
+              disabled={
+                !selectedClip ||
+                (!isModified &&
+                  !clipLutModified &&
+                  !clipColorMatchModified &&
+                  !clipPowerWindowModified &&
+                  !clipHslQualifierModified &&
+                  !clipFilmLookModified &&
+                  !clipNodeGraphModified)
+              }
+              onClick={handleResetAll}
+              title="全ホイールと色調をリセット"
+              className="flex h-[20px] shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[9.5px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <RotateCcw className="h-2.5 w-2.5 shrink-0" />
+              <span>全戻し</span>
+            </button>
+          </div>
         </div>
 
         {/* Unified Copy / Paste Cut Matching Controls (Single Source of Truth) */}
@@ -1233,7 +1403,7 @@ export function ColorWheelsPanel({
             data-testid="color-grade-copy-btn"
             disabled={!selectedClip}
             onClick={handleCopyGrade}
-            title="選択クリップの色調レシピ（ホイール・トーン・WB・LUT）をコピー"
+            title="選択クリップの色調レシピ（ホイール・トーン・WB・LUT・ノード・カーブ）をコピー"
             className="flex h-[24px] items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-40"
           >
             <Copy className="h-3 w-3 shrink-0 text-[var(--accent-focus)]" />
@@ -1242,12 +1412,19 @@ export function ColorWheelsPanel({
           <button
             type="button"
             data-testid="color-grade-paste-btn"
-            disabled={!selectedClip || !activeClipboard || !pasteMaskHasAny}
+            disabled={
+              !selectedClip ||
+              !activeClipboard ||
+              activeClipboard.sourceClipId === selectedClip.id ||
+              !pasteMaskHasAny
+            }
             onClick={handleSelectivePasteGrade}
             title={
-              activeClipboard
-                ? `${activeClipboard.sourceClipName} の色調を選択項目 (${pasteMaskSummary}) へ貼り付け`
-                : "先に別のクリップから色調をコピーしてください"
+              !activeClipboard
+                ? "先に別のクリップから色調をコピーしてください"
+                : selectedClip && activeClipboard.sourceClipId === selectedClip.id
+                  ? "コピー元とは別のクリップを選択して貼り付けてください"
+                  : `${activeClipboard.sourceClipName} の色調を選択項目 (${pasteMaskSummary}) へ貼り付け`
             }
             className="flex h-[24px] items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--accent-focus)]/25 disabled:cursor-not-allowed disabled:border-[var(--border-default)] disabled:bg-[var(--bg-panel)] disabled:text-[var(--text-muted)] disabled:opacity-45"
           >
@@ -1270,9 +1447,12 @@ export function ColorWheelsPanel({
               {pasteMaskSummary}
             </span>
           </div>
-          <div className="grid grid-cols-4 gap-1">
+          <div className="grid grid-cols-3 gap-1">
             {UNIFIED_PASTE_MASK_PILLS.map((pill) => {
-              const active = powerGradesStore.pasteMask[pill.key];
+              const active =
+                pill.key === "nodes" || pill.key === "curves"
+                  ? (powerGradesStore.pasteMask[pill.key] ?? true)
+                  : powerGradesStore.pasteMask[pill.key];
               return (
                 <button
                   key={pill.key}
@@ -1442,6 +1622,11 @@ export function ColorWheelsPanel({
             onSetTopology={handleSetColorNodeTopology}
             onApplyTemplate={handleApplyColorNodeTemplate}
             onUpdateSerialGrade={handleUpdateSerialNodeGrade}
+            onToggleAllBypass={handleToggleAllBypass}
+            canUndo={nodeHistoryCounts.undoCount > 0}
+            canRedo={nodeHistoryCounts.redoCount > 0}
+            onUndo={handleNodeUndo}
+            onRedo={handleNodeRedo}
           />
         </div>
       </details>
@@ -1653,6 +1838,28 @@ export function ColorWheelsPanel({
             onApplyPreset={handleApplyColorCurvesPreset}
             onResetCurve={handleResetColorCurveKind}
             onResetAll={handleResetAllColorCurves}
+            canUndo={curvesHistoryCounts.undoCount > 0}
+            canRedo={curvesHistoryCounts.redoCount > 0}
+            onUndo={() => {
+              if (!selectedClip) return;
+              if (colorCurvesActions.undo(projectScopeId, selectedClip.id)) {
+                syncAdvancedColor(selectedClip.id);
+                setStatusNote({
+                  clipId: selectedClip.id,
+                  text: "トーンカーブ操作を元に戻しました",
+                });
+              }
+            }}
+            onRedo={() => {
+              if (!selectedClip) return;
+              if (colorCurvesActions.redo(projectScopeId, selectedClip.id)) {
+                syncAdvancedColor(selectedClip.id);
+                setStatusNote({
+                  clipId: selectedClip.id,
+                  text: "トーンカーブ操作をやり直しました",
+                });
+              }
+            }}
           />
         </div>
       </details>

@@ -1,4 +1,4 @@
-import { RotateCcw, Sparkles } from "lucide-react";
+import { Redo2, RotateCcw, Sparkles, Undo2 } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   buildColorCurvesPresetSpec,
@@ -32,6 +32,10 @@ export interface ColorCurvesPanelProps {
   readonly onApplyPreset?: (presetId: ColorCurvesPresetId) => void;
   readonly onResetCurve?: (kind: ColorCurveKind) => void;
   readonly onResetAll: () => void;
+  readonly canUndo?: boolean;
+  readonly canRedo?: boolean;
+  readonly onUndo?: () => void;
+  readonly onRedo?: () => void;
 }
 
 const SVG_WIDTH = 240;
@@ -138,6 +142,10 @@ export function ColorCurvesPanel({
   onApplyPreset,
   onResetCurve,
   onResetAll,
+  canUndo = false,
+  canRedo = false,
+  onUndo,
+  onRedo,
 }: ColorCurvesPanelProps) {
   const uid = useId().replace(/:/g, "");
   const [activeKind, setActiveKind] = useState<ColorCurveKind>(initialCurveKind);
@@ -327,6 +335,32 @@ export function ColorCurvesPanel({
         </label>
 
         <div className="flex shrink-0 items-center gap-1">
+          {onUndo && (
+            <button
+              type="button"
+              data-testid="color-curves-undo-btn"
+              aria-label="トーンカーブ操作を元に戻す"
+              disabled={disabled || !canUndo}
+              onClick={onUndo}
+              title="トーンカーブ操作を元に戻す"
+              className="flex h-[20px] w-[20px] shrink-0 items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <Undo2 className="h-2.5 w-2.5" />
+            </button>
+          )}
+          {onRedo && (
+            <button
+              type="button"
+              data-testid="color-curves-redo-btn"
+              aria-label="トーンカーブ操作をやり直す"
+              disabled={disabled || !canRedo}
+              onClick={onRedo}
+              title="トーンカーブ操作をやり直す"
+              className="flex h-[20px] w-[20px] shrink-0 items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <Redo2 className="h-2.5 w-2.5" />
+            </button>
+          )}
           <button
             type="button"
             data-testid="color-curves-reset-curve-btn"
@@ -404,7 +438,7 @@ export function ColorCurvesPanel({
       </div>
 
       {/* Interactive SVG Spline Editor */}
-      <div className="space-y-1 rounded-[2px] border border-[var(--border-subtle)] bg-[#0f1115] p-1">
+      <div className="space-y-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-1">
         <svg
           ref={svgRef}
           viewBox={`0 0 ${SVG_WIDTH} ${SVG_HEIGHT}`}

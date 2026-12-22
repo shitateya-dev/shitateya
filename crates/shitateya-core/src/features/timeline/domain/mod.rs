@@ -5,6 +5,7 @@ pub mod audio_mix;
 pub mod color_pipeline;
 pub mod compound;
 pub mod cube_lut;
+pub mod depth_camera;
 pub mod export_encoding;
 pub mod image_sequence;
 pub mod karaoke;
@@ -13,6 +14,7 @@ pub mod markers;
 pub mod media_sources;
 pub mod model3d;
 pub mod motion_tracking;
+pub mod particle;
 pub mod preview_cache;
 pub mod pro_edits;
 pub mod render_plan;
@@ -53,6 +55,16 @@ pub use compound::{
 pub use cube_lut::{
     apply_cube_lut_rgba, builtin_studio_lut_by_id, builtin_studio_luts, parse_cube_lut,
     resolve_cube_lut, CubeLutKind, ParsedCubeLut,
+};
+pub use depth_camera::{
+    compute_depth_coc_px, compute_plane_depths_at_pose, depth_camera_eval_time_ms,
+    ClipDepthPlaneSpec, DepthCameraBasis, DepthCameraKeyframe, DepthCameraSpec, DepthFocusKeyframe,
+    DepthFocusMode, DepthPlaneGeometry, EvaluatedDepthCamera, EvaluatedDepthCameraPose,
+    DEFAULT_DEPTH_CAMERA_FOV_Y_DEG, DEFAULT_DEPTH_CAMERA_Z, DEPTH_CAMERA_FAR, DEPTH_CAMERA_NEAR,
+    MAX_BLUR_RADIUS, MAX_DEPTH_Z, MAX_FOCUS_DISTANCE, MAX_FOCUS_RANGE, MAX_FOV_Y_DEG,
+    MAX_PLANE_OFFSET, MAX_PLANE_ROLL_DEG, MAX_PLANE_SCALE, MAX_PLANE_TILT_DEG, MIN_BLUR_RADIUS,
+    MIN_DEPTH_Z, MIN_FOCUS_DISTANCE, MIN_FOCUS_RANGE, MIN_FOV_Y_DEG, MIN_PLANE_OFFSET,
+    MIN_PLANE_ROLL_DEG, MIN_PLANE_SCALE, MIN_PLANE_TILT_DEG,
 };
 pub use karaoke::{
     build_karaoke_subtitle_svg_with_font, build_karaoke_sweep_render_plan,
@@ -124,12 +136,23 @@ pub use motion_tracking::{
     StabilizationFrameOffset, StabilizationMode, StabilizationOffsetPlan,
     StabilizationSmoothingKernel, TrackPointSpec, TrackingFollowTargetKind, TrackingRegionSpec,
 };
+pub use particle::{
+    evaluate_particle_layer_at_frame, parse_particle_hex_rgba, particles_active_frame_span,
+    EvaluatedParticle, ParticleDensityOverride, ParticleKind, ParticleLayer, ParticleLayerDepth,
+    MAX_PARTICLE_ANGLE_DEG, MAX_PARTICLE_DENSITY, MAX_PARTICLE_SIZE_PX, MAX_PARTICLE_SPEED,
+    MAX_PARTICLE_WIND_SPEED, MIN_PARTICLE_ANGLE_DEG, MIN_PARTICLE_SIZE_PX, MIN_PARTICLE_SPEED,
+    MIN_PARTICLE_WIND_SPEED,
+};
 pub use preview_cache::{
-    build_preview_cache_media_url, collect_visual_source_paths, is_safe_cache_identifier,
+    build_preview_cache_media_url, collect_visual_source_paths, compute_content_fingerprint_hex,
+    is_safe_cache_identifier, is_valid_mp4_header_bytes, parse_mp4_box_header,
     partition_preview_segments, resolve_preview_cache_dimensions,
-    slice_sequence_for_preview_segment, PreviewCachePlan, PreviewCachePlanner, PreviewCacheScale,
-    PreviewCacheSegmentState, PreviewCacheSegmentStatus, SlicedPreviewSegment,
-    SourceFileFingerprint, DEFAULT_PREVIEW_CACHE_MAX_BYTES, PREVIEW_CACHE_SEGMENT_DURATION_MS,
+    slice_sequence_for_preview_segment, CacheBenchmarkReport, CacheBudgetThresholds,
+    CacheInvalidationReport, CacheMetricVerdict, CacheMetricsSample, CacheStalenessCheck,
+    ContentFingerprintHasher, PreviewCachePlan, PreviewCachePlanner, PreviewCacheScale,
+    PreviewCacheSegmentState, PreviewCacheSegmentStatus, SegmentSourceDependency,
+    SlicedPreviewSegment, SourceFileFingerprint, DEFAULT_PREVIEW_CACHE_MAX_BYTES,
+    PREVIEW_CACHE_SEGMENT_DURATION_MS,
 };
 pub use pro_edits::{
     map_clip_output_to_source_ms, map_clip_output_to_source_sec, required_source_duration_ms,
@@ -894,6 +917,17 @@ impl ClipColorAdjustment {
         }
         Ok(())
     }
+
+    /// 基本色調補正 7 項目のいずれかが非ゼロ（しきい値 `1e-4` 以上）か判定する。
+    pub fn is_neutral(&self) -> bool {
+        self.exposure.abs() < 1e-4
+            && self.contrast.abs() < 1e-4
+            && self.highlights.abs() < 1e-4
+            && self.shadows.abs() < 1e-4
+            && self.saturation.abs() < 1e-4
+            && self.temperature.abs() < 1e-4
+            && self.tint.abs() < 1e-4
+    }
 }
 
 pub const PRESET_KEYFRAME_ID_PREFIX: &str = "preset_kf:";
@@ -1412,6 +1446,15 @@ pub struct TimelineSequence {
     /// Non-destructive animated Trim Paths (progressive line drawing + tip-following marker) persisted in `.sht`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub trim_paths: Vec<TrimPathOverlay>,
+    /// Non-destructive deterministic Rain/Confetti particle layers persisted in `.sht`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub particle_layers: Vec<ParticleLayer>,
+    /// Shared 2.5D multi-plane depth camera & rack-focus Depth-of-Field specification persisted in `.sht`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depth_camera: Option<DepthCameraSpec>,
+    /// Per-clip 2.5D depth plane placement (foreground / subject / background Z distance, offset, scale, tilt).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub clip_depth_planes: BTreeMap<String, ClipDepthPlaneSpec>,
     #[serde(default)]
     pub audio_split_edits: Vec<AudioSplitEdit>,
     #[serde(default)]
@@ -1487,6 +1530,9 @@ impl TimelineSequence {
             ducking_rules: Vec::new(),
             adjustment_clips: Vec::new(),
             trim_paths: Vec::new(),
+            particle_layers: Vec::new(),
+            depth_camera: None,
+            clip_depth_planes: BTreeMap::new(),
             audio_split_edits: Vec::new(),
             speed_ramps: Vec::new(),
             styled_transitions: Vec::new(),
@@ -1576,6 +1622,13 @@ impl TimelineSequence {
             .map(TrimPathOverlay::end_ms)
             .max()
             .unwrap_or(0);
+        let max_particle = self
+            .particle_layers
+            .iter()
+            .filter(|p| p.enabled)
+            .map(ParticleLayer::end_ms)
+            .max()
+            .unwrap_or(0);
         let max_split_audio = self
             .audio_split_edits
             .iter()
@@ -1590,6 +1643,7 @@ impl TimelineSequence {
             .max(max_subtitle)
             .max(max_adjustment)
             .max(max_trim_path)
+            .max(max_particle)
             .max(max_split_audio)
     }
 
@@ -1661,6 +1715,84 @@ impl TimelineSequence {
         Ok(())
     }
 
+    pub fn upsert_particle_layer(&mut self, layer: ParticleLayer) -> Result<(), TimelineError> {
+        layer.validate()?;
+        if let Some(existing) = self
+            .particle_layers
+            .iter_mut()
+            .find(|item| item.id == layer.id)
+        {
+            *existing = layer;
+        } else {
+            self.particle_layers.push(layer);
+        }
+        self.particle_layers
+            .sort_by_key(|item| (item.start_ms, item.id.clone()));
+        Ok(())
+    }
+
+    pub fn remove_particle_layer(&mut self, particle_layer_id: &str) -> Result<(), TimelineError> {
+        let before = self.particle_layers.len();
+        self.particle_layers
+            .retain(|item| item.id != particle_layer_id);
+        if self.particle_layers.len() == before {
+            return Err(TimelineError::NotFound(format!(
+                "ParticleLayer not found: {particle_layer_id}"
+            )));
+        }
+        Ok(())
+    }
+
+    pub fn depth_camera(&self) -> Option<&DepthCameraSpec> {
+        self.depth_camera.as_ref()
+    }
+
+    pub fn set_depth_camera(&mut self, spec: Option<DepthCameraSpec>) -> Result<(), TimelineError> {
+        match spec {
+            Some(s) => {
+                s.validate()?;
+                self.depth_camera = Some(s);
+            }
+            None => {
+                self.depth_camera = None;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn clip_depth_plane(&self, clip_id: &str) -> Option<&ClipDepthPlaneSpec> {
+        self.clip_depth_planes.get(clip_id)
+    }
+
+    pub fn set_clip_depth_plane(
+        &mut self,
+        clip_id: &str,
+        spec: Option<ClipDepthPlaneSpec>,
+    ) -> Result<(), TimelineError> {
+        let (track, _) = self
+            .find_clip(clip_id)
+            .ok_or_else(|| TimelineError::ClipNotFound(clip_id.to_string()))?;
+        if track.kind != TrackKind::Video {
+            return Err(TimelineError::InvalidSpec(format!(
+                "Depth plane applies to video track clips only (clip '{clip_id}' is on a non-video track)"
+            )));
+        }
+        match spec {
+            Some(s) => {
+                s.validate()?;
+                self.clip_depth_planes.insert(clip_id.to_string(), s);
+            }
+            None => {
+                self.clip_depth_planes.remove(clip_id);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn has_active_depth_camera(&self) -> bool {
+        self.depth_camera.as_ref().is_some_and(|cam| cam.enabled)
+            && self.clip_depth_planes.values().any(|plane| plane.enabled)
+    }
     pub fn active_adjustment_clips_at(&self, time_ms: u32) -> Vec<&AdjustmentClip> {
         self.adjustment_clips
             .iter()
@@ -3512,6 +3644,10 @@ impl TimelineSequence {
         if let Some(keyer) = self.clip_keyers.get(clip_id).cloned() {
             self.clip_keyers.insert(candidate_right_id.clone(), keyer);
         }
+        if let Some(plane) = self.clip_depth_planes.get(clip_id).cloned() {
+            self.clip_depth_planes
+                .insert(candidate_right_id.clone(), plane);
+        }
         if let Some(mt) = self.clip_motion_tracking.get(clip_id).cloned() {
             self.clip_motion_tracking
                 .insert(candidate_right_id.clone(), mt);
@@ -3558,6 +3694,7 @@ impl TimelineSequence {
         self.clip_scene_overlays.remove(clip_id);
         self.clip_advanced_color.remove(clip_id);
         self.clip_keyers.remove(clip_id);
+        self.clip_depth_planes.remove(clip_id);
         self.clip_motion_tracking.remove(clip_id);
         self.clip_transform_hierarchy.remove(clip_id);
         let orphaned_children: Vec<String> = self
@@ -3670,6 +3807,17 @@ impl TimelineSequence {
             .cloned()
             .collect();
 
+        let active_particle_layers: Vec<ParticleLayer> = seq
+            .particle_layers
+            .iter()
+            .filter(|p| {
+                p.enabled
+                    && frame_index >= p.start_frame_index(seq.fps)
+                    && frame_index < p.end_frame_index(seq.fps)
+            })
+            .cloned()
+            .collect();
+
         let mut active_subtitles: Vec<SubtitleCue> = seq
             .tracks
             .iter()
@@ -3715,6 +3863,8 @@ impl TimelineSequence {
             layers: active_layers,
             adjustment_clips: active_adjustment_clips,
             trim_paths: active_trim_paths,
+            particle_layers: active_particle_layers,
+            depth_camera: seq.depth_camera.as_ref().filter(|cam| cam.enabled).cloned(),
             subtitles: active_subtitles,
             custom_luts: seq.custom_luts.clone(),
         }
@@ -3948,6 +4098,7 @@ impl TimelineSequence {
             advanced_color,
             keyer,
             motion_track: active_mosaic_track,
+            depth_plane: self.clip_depth_plane(&clip.id).cloned(),
         }
     }
 
@@ -4231,6 +4382,8 @@ pub struct ActiveFrameLayer {
     pub keyer: Option<ClipKeyerSpec>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub motion_track: Option<ClipMotionTrackSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depth_plane: Option<ClipDepthPlaneSpec>,
 }
 
 fn default_preview_scale() -> f64 {
@@ -4265,6 +4418,10 @@ pub struct TimelineFrameSpec {
     pub adjustment_clips: Vec<AdjustmentClip>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub trim_paths: Vec<TrimPathOverlay>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub particle_layers: Vec<ParticleLayer>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depth_camera: Option<DepthCameraSpec>,
     pub subtitles: Vec<SubtitleCue>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub custom_luts: BTreeMap<String, CustomLutEntry>,

@@ -173,14 +173,7 @@ fn hsl_deg_to_rgb(h: f64, s: f64, l: f64) -> (f64, f64, f64) {
 /// Applies primary `ClipColorAdjustment` in-place to an RGBA buffer.
 /// Matches `frame_renderer::apply_color_adjustment` identically.
 pub fn apply_base_color_adjustment_rgba(rgba: &mut [u8], adj: &ClipColorAdjustment) {
-    let neutral = adj.exposure.abs() < 1e-4
-        && adj.contrast.abs() < 1e-4
-        && adj.highlights.abs() < 1e-4
-        && adj.shadows.abs() < 1e-4
-        && adj.saturation.abs() < 1e-4
-        && adj.temperature.abs() < 1e-4
-        && adj.tint.abs() < 1e-4;
-    if neutral {
+    if adj.is_neutral() {
         return;
     }
 

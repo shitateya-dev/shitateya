@@ -101,17 +101,17 @@ function ComparisonSideColumn({
           <span
             className={`inline-flex shrink-0 items-center gap-0.5 rounded-[3px] border px-1.5 py-0.5 text-[10px] font-semibold tabular-nums ${
               isHigherRated
-                ? "border-[#b5872b] bg-[#362911] text-[#fbbf24]"
-                : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[#fbbf24]"
+                ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--status-warn)]"
             }`}
           >
-            <Star className="h-2.5 w-2.5 fill-[#fbbf24] text-[#fbbf24]" />
+            <Star className="h-2.5 w-2.5 fill-current" />
             <span>{summary.rating}/5</span>
           </span>
         </div>
 
         {/* Thumbnail */}
-        <div className="relative h-[112px] w-full overflow-hidden rounded-[4px] border border-[var(--border-subtle)] bg-[#111318] xl:h-[136px]">
+        <div className="relative h-[112px] w-full overflow-hidden rounded-[4px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] xl:h-[136px]">
           <img
             src={thumbSrc}
             alt={summary.title}
@@ -119,7 +119,7 @@ function ComparisonSideColumn({
             className="h-full w-full object-cover"
           />
           {summary.geometryBadge && (
-            <span className="absolute bottom-1 right-1 rounded-[3px] border border-white/15 bg-black/80 px-1.5 py-0.5 font-mono text-[9.5px] tabular-nums text-[#e5e7eb]">
+            <span className="absolute bottom-1 right-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)]/95 px-1.5 py-0.5 font-mono text-[9.5px] tabular-nums text-[var(--text-primary)]">
               {summary.geometryBadge}
             </span>
           )}
@@ -212,7 +212,7 @@ function ComparisonSideColumn({
           data-testid={`asset-library-compare-import-${sideKey}`}
           disabled={mutating}
           onClick={() => onImportEntry(entry)}
-          className="flex h-[28px] w-full items-center justify-center gap-1.5 whitespace-nowrap rounded-[4px] bg-[var(--accent-focus)] px-2 text-[11px] font-semibold text-white transition-colors hover:bg-[#5c99ff] disabled:cursor-not-allowed disabled:opacity-45"
+          className="flex h-[28px] w-full items-center justify-center gap-1.5 whitespace-nowrap rounded-[4px] bg-[var(--accent-focus)] px-2 text-[11px] font-semibold text-[var(--accent-on-solid)] transition-colors hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-45"
         >
           <Download className="h-3.5 w-3.5 shrink-0" strokeWidth={2} />
           <span>こちらをタイムライン／写真へ配置</span>
@@ -295,7 +295,7 @@ export function AssetComparisonPanel({
           </span>
           <span
             data-testid="asset-library-compare-rating-verdict"
-            className="rounded-[3px] border border-[#785c24] bg-[#2e2412] px-1.5 py-0.5 text-[10px] font-semibold text-[#fbbf24]"
+            className="rounded-[3px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--tone-amber-fg)]"
           >
             {report.ratingVerdictJa}
           </span>
@@ -371,7 +371,7 @@ export function AssetComparisonPanel({
                 <span
                   key={tag}
                   data-testid={`asset-library-compare-common-tag-${tag}`}
-                  className="rounded-full border border-[#2a5c42] bg-[#162d22] px-2 py-0.5 text-[10px] font-medium text-[#8ce6b5]"
+                  className="rounded-full border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-2 py-0.5 text-[10px] font-medium text-[var(--tone-emerald-fg)]"
                 >
                   #{tag}
                 </span>

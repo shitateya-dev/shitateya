@@ -7,18 +7,20 @@ use shitateya_core::features::timeline::domain::{
     AdjustmentClip, AudioCompressorSpec, AudioEchoSpec, AudioEqSpec, AudioMixPreset,
     AudioNoiseReductionSpec, AudioPanKeyframe, AudioReverbSpec, AudioSplitEdit,
     AudioVolumeInterpolation, AudioVolumeKeyframe, BeatDetectionOptions, CameraMotionSampleSpec,
-    ClipAdvancedColorSpec, ClipAudioDspSpec, ClipColorAdjustment, ClipKeyerSpec, ClipLutSpec,
-    ClipMotionTrackSpec, ClipMotionTrackingSpec, ClipPlacementMode, ClipSceneSettingRefs,
-    ClipStabilizationSpec, ClipTransform, ClipTransformHierarchySpec, ColorCurvePoint,
-    ColorCurvesSpec, ColorNodeGraphSpec, ColorNodeKind, ColorNodeTopology, ColorPipelineNode,
-    CompoundClipDefinition, CompoundClipSelectionRef, CompoundInstanceMeta, CreateCompoundClipSpec,
-    CustomLutEntry, DuckingRule, DuplicateCompoundIndependentSpec, EasingKind, EffectKind,
-    EffectSpec, ExportQuality, FilmGrainSize, FilmLookSpec, GapPolicy, HslQualifierGrade,
-    HslQualifierSpec, HumRemovalMode, ImageSequenceClipSpec, KaraokeMode, KaraokeSubtitleSpec,
-    KeyerMode, KeyframePatch, KeyframeProperty, KeyframeSpec, LoudnessPreset, LumaKeyMode,
-    Model3dClipSpec, Model3dEnvironmentPreset, MotionTrackAnalysisOptions,
+    ClipAdvancedColorSpec, ClipAudioDspSpec, ClipColorAdjustment, ClipDepthPlaneSpec,
+    ClipKeyerSpec, ClipLutSpec, ClipMotionTrackSpec, ClipMotionTrackingSpec, ClipPlacementMode,
+    ClipSceneSettingRefs, ClipStabilizationSpec, ClipTransform, ClipTransformHierarchySpec,
+    ColorCurvePoint, ColorCurvesSpec, ColorNodeGraphSpec, ColorNodeKind, ColorNodeTopology,
+    ColorPipelineNode, CompoundClipDefinition, CompoundClipSelectionRef, CompoundInstanceMeta,
+    CreateCompoundClipSpec, CustomLutEntry, DepthCameraKeyframe, DepthCameraSpec,
+    DepthFocusKeyframe, DepthFocusMode, DuckingRule, DuplicateCompoundIndependentSpec, EasingKind,
+    EffectKind, EffectSpec, ExportQuality, FilmGrainSize, FilmLookSpec, GapPolicy,
+    HslQualifierGrade, HslQualifierSpec, HumRemovalMode, ImageSequenceClipSpec, KaraokeMode,
+    KaraokeSubtitleSpec, KeyerMode, KeyframePatch, KeyframeProperty, KeyframeSpec, LoudnessPreset,
+    LumaKeyMode, Model3dClipSpec, Model3dEnvironmentPreset, MotionTrackAnalysisOptions,
     MotionTrackAttachmentSpec, MotionTrackManualOverrideSpec, MotionTrackOverrideKeyframeSpec,
-    MotionTrackOverrideMode, MotionTrackPinSpec, NestedClipPatch, PlaceCompoundReferenceSpec,
+    MotionTrackOverrideMode, MotionTrackPinSpec, NestedClipPatch, ParticleDensityOverride,
+    ParticleKind, ParticleLayer, ParticleLayerDepth, PlaceCompoundReferenceSpec,
     PngSequenceExportSpec, PowerWindowGrade, PowerWindowShape, PowerWindowSpec, PreviewCachePlan,
     PreviewCacheSegmentState, PreviewCacheSegmentStatus, SerialCustomGradeDelta, SpeedRampSegment,
     SpeedRampSpec, StabilizationAnalysisOptions, StabilizationMode, StabilizationSmoothingKernel,
@@ -41,37 +43,40 @@ use crate::contracts::{
     AudioNoiseReductionSpecDto, AudioPanKeyframeDto, AudioReverbSpecDto, AudioSplitEditDto,
     AudioVolumeInterpolationDto, AudioVolumeKeyframeDto, CameraMotionSampleSpecDto,
     CancelPreviewCacheInput, ClipAdvancedColorSpecDto, ClipAudioDspSpecDto, ClipColorAdjustmentDto,
-    ClipKeyerSpecDto, ClipLutSpecDto, ClipMotionTrackSpecDto, ClipMotionTrackingSpecDto,
-    ClipPlacementModeDto, ClipSceneSettingRefsDto, ClipStabilizationSpecDto, ClipTransformDto,
-    ColorCurvePointDto, ColorCurvesSpecDto, ColorNodeGraphSpecDto, ColorNodeKindDto,
-    ColorNodeTopologyDto, ColorPipelineNodeDto, CompoundClipDefinitionDto,
-    CompoundClipSelectionRefDto, CompoundInstanceMetaDto, CreateCompoundClipInput,
-    CreateCompoundClipResultDto, CustomLutEntryDto, DecomposeCompoundClipInput,
-    DecomposeCompoundClipResultDto, DeleteCustomLutInput, DetectAudioBeatsInput,
-    DetectAudioBeatsResultDto, DuckingRuleDto, DuplicateCompoundClipIndependentInput,
-    DuplicateCompoundClipIndependentResultDto, EasingKindDto, EffectKindDto, EffectSpecDto,
-    ExportProgressEventDto, ExportSubtitlesSrtInput, ExportTimelinePngSequenceInput,
-    ExportTimelineVideoVariantsInput, ExportVideoInput, ExportVideoResultDto,
-    ExportedVideoVariantResultDto, FilmGrainSizeDto, FilmLookSpecDto, HslQualifierGradeDto,
-    HslQualifierSpecDto, HumRemovalModeDto, ImageSequenceClipSpecDto, ImageSequenceFrameEntryDto,
-    ImageSequenceGapPolicyDto, ImportImageSequenceClipInput, ImportSubtitlesSrtInput,
-    InspectPreviewCacheInput, KaraokeModeDto, KaraokeSubtitleSpecDto, KeyerModeDto,
-    KeyframePropertyDto, KeyframeSpecDto, LumaKeyModeDto, Model3dCameraKeyframeDto,
+    ClipDepthPlaneSpecDto, ClipKeyerSpecDto, ClipLutSpecDto, ClipMotionTrackSpecDto,
+    ClipMotionTrackingSpecDto, ClipPlacementModeDto, ClipSceneSettingRefsDto,
+    ClipStabilizationSpecDto, ClipTransformDto, ColorCurvePointDto, ColorCurvesSpecDto,
+    ColorNodeGraphSpecDto, ColorNodeKindDto, ColorNodeTopologyDto, ColorPipelineNodeDto,
+    CompoundClipDefinitionDto, CompoundClipSelectionRefDto, CompoundInstanceMetaDto,
+    CreateCompoundClipInput, CreateCompoundClipResultDto, CustomLutEntryDto,
+    DecomposeCompoundClipInput, DecomposeCompoundClipResultDto, DeleteCustomLutInput,
+    DepthCameraKeyframeDto, DepthCameraSpecDto, DepthFocusKeyframeDto, DepthFocusModeDto,
+    DetectAudioBeatsInput, DetectAudioBeatsResultDto, DuckingRuleDto,
+    DuplicateCompoundClipIndependentInput, DuplicateCompoundClipIndependentResultDto,
+    EasingKindDto, EffectKindDto, EffectSpecDto, ExportProgressEventDto, ExportSubtitlesSrtInput,
+    ExportTimelinePngSequenceInput, ExportTimelineVideoVariantsInput, ExportVideoInput,
+    ExportVideoResultDto, ExportedVideoVariantResultDto, FilmGrainSizeDto, FilmLookSpecDto,
+    HslQualifierGradeDto, HslQualifierSpecDto, HumRemovalModeDto, ImageSequenceClipSpecDto,
+    ImageSequenceFrameEntryDto, ImageSequenceGapPolicyDto, ImportImageSequenceClipInput,
+    ImportSubtitlesSrtInput, InspectPreviewCacheInput, KaraokeModeDto, KaraokeSubtitleSpecDto,
+    KeyerModeDto, KeyframePropertyDto, KeyframeSpecDto, LumaKeyModeDto, Model3dCameraKeyframeDto,
     Model3dClipSpecDto, Model3dEnvironmentPresetDto, Model3dTransformKeyframeDto,
     MotionTrackAttachmentSpecDto, MotionTrackManualOverrideSpecDto,
     MotionTrackOverrideKeyframeSpecDto, MotionTrackOverrideModeDto, MotionTrackPinSpecDto,
-    MoveTimelineClipInput, PlaceCompoundClipReferenceInput, PlaceCompoundClipReferenceResultDto,
+    MoveTimelineClipInput, ParticleDensityOverrideDto, ParticleKindDto, ParticleLayerDepthDto,
+    ParticleLayerDto, PlaceCompoundClipReferenceInput, PlaceCompoundClipReferenceResultDto,
     PngSequenceExportOutcomeDto, PowerWindowGradeDto, PowerWindowShapeDto, PowerWindowSpecDto,
     PreparePreviewCacheInput, PreviewCachePlanDto, PreviewCacheSegmentStateDto,
     PreviewCacheSegmentStatusDto, RemoveAdjustmentClipInput, RemoveAudioSplitEditInput,
     RemoveClipEffectInput, RemoveClipKeyframeInput, RemoveClipSpeedRampInput,
-    RemoveStyledTransitionInput, RemoveSubtitleCueInput, RemoveTimelineClipInput,
-    RemoveTimelineMarkerInput, RemoveTrimPathInput, RenderTimelineFrameInput,
-    ReplaceClipImageSequenceFrameInput, SerialCustomGradeDeltaDto, SetAudioMixPresetInput,
-    SetAudioSplitEditInput, SetClipAdvancedColorInput, SetClipAnchorInput, SetClipAudioMixInput,
-    SetClipBlendModeInput, SetClipImageSequenceGapPolicyInput, SetClipKeyerInput,
-    SetClipMotionTrackingInput, SetClipParentInput, SetClipSceneSettingsInput,
-    SetClipSpeedRampInput, SetCompoundInstanceMetadataInput, SetDefaultKaraokeSubtitleInput,
+    RemoveParticleLayerInput, RemoveStyledTransitionInput, RemoveSubtitleCueInput,
+    RemoveTimelineClipInput, RemoveTimelineMarkerInput, RemoveTrimPathInput,
+    RenderTimelineFrameInput, ReplaceClipImageSequenceFrameInput, SerialCustomGradeDeltaDto,
+    SetAudioMixPresetInput, SetAudioSplitEditInput, SetClipAdvancedColorInput, SetClipAnchorInput,
+    SetClipAudioMixInput, SetClipBlendModeInput, SetClipDepthPlaneInput,
+    SetClipImageSequenceGapPolicyInput, SetClipKeyerInput, SetClipMotionTrackingInput,
+    SetClipParentInput, SetClipSceneSettingsInput, SetClipSpeedRampInput,
+    SetCompoundInstanceMetadataInput, SetDefaultKaraokeSubtitleInput, SetDepthCameraInput,
     SetStyledTransitionInput, SetSubtitleKaraokeInput, SetTrackAudioMixInput, SetTrackStateInput,
     SetTrackVoiceCleanupInput, SetTransitionInput, SnapToNearestMarkerInput,
     SnapToNearestMarkerResultDto, SpeedRampSegmentDto, SpeedRampSpecDto, SplitTimelineClipInput,
@@ -86,8 +91,8 @@ use crate::contracts::{
     UpdateClipAdjustmentInput, UpdateClipKeyframeInput, UpdateClipTransformInput,
     UpdateCompoundNestedClipInput, UpsertAdjustmentClipInput, UpsertClipKeyframeInput,
     UpsertCompoundNestedSubtitleCueInput, UpsertCustomLutInput, UpsertDuckingRuleInput,
-    UpsertSubtitleCueInput, UpsertTrimPathInput, VideoAspectReframeModeDto,
-    VideoVariantTargetSpecDto, VoiceCleanupSpecDto,
+    UpsertParticleLayerInput, UpsertSubtitleCueInput, UpsertTrimPathInput,
+    VideoAspectReframeModeDto, VideoVariantTargetSpecDto, VoiceCleanupSpecDto,
 };
 
 #[tauri::command]
@@ -1139,6 +1144,62 @@ pub fn remove_trim_path(
     let seq = state
         .core
         .remove_trim_path(&input.project_id, &input.trim_path_id, "gui")?;
+    Ok(to_timeline_snapshot_dto(seq))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn upsert_particle_layer(
+    state: State<'_, AppState>,
+    input: UpsertParticleLayerInput,
+) -> Result<TimelineSnapshotDto, AppError> {
+    let seq = state.core.upsert_particle_layer(
+        &input.project_id,
+        from_particle_layer_dto(input.particle_layer),
+        "gui",
+    )?;
+    Ok(to_timeline_snapshot_dto(seq))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn remove_particle_layer(
+    state: State<'_, AppState>,
+    input: RemoveParticleLayerInput,
+) -> Result<TimelineSnapshotDto, AppError> {
+    let seq =
+        state
+            .core
+            .remove_particle_layer(&input.project_id, &input.particle_layer_id, "gui")?;
+    Ok(to_timeline_snapshot_dto(seq))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn set_depth_camera(
+    state: State<'_, AppState>,
+    input: SetDepthCameraInput,
+) -> Result<TimelineSnapshotDto, AppError> {
+    let seq = state.core.set_depth_camera(
+        &input.project_id,
+        input.depth_camera.map(from_depth_camera_spec_dto),
+        "gui",
+    )?;
+    Ok(to_timeline_snapshot_dto(seq))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn set_clip_depth_plane(
+    state: State<'_, AppState>,
+    input: SetClipDepthPlaneInput,
+) -> Result<TimelineSnapshotDto, AppError> {
+    let seq = state.core.set_clip_depth_plane(
+        &input.project_id,
+        &input.clip_id,
+        input.depth_plane.map(from_clip_depth_plane_spec_dto),
+        "gui",
+    )?;
     Ok(to_timeline_snapshot_dto(seq))
 }
 
@@ -3057,6 +3118,130 @@ fn to_adjustment_clip_dto(adj: AdjustmentClip) -> AdjustmentClipDto {
     }
 }
 
+fn from_depth_focus_mode_dto(dto: DepthFocusModeDto) -> DepthFocusMode {
+    match dto {
+        DepthFocusModeDto::Manual => DepthFocusMode::Manual,
+        DepthFocusModeDto::FollowTarget => DepthFocusMode::FollowTarget,
+        DepthFocusModeDto::FollowClip => DepthFocusMode::FollowClip,
+    }
+}
+
+fn to_depth_focus_mode_dto(mode: DepthFocusMode) -> DepthFocusModeDto {
+    match mode {
+        DepthFocusMode::Manual => DepthFocusModeDto::Manual,
+        DepthFocusMode::FollowTarget => DepthFocusModeDto::FollowTarget,
+        DepthFocusMode::FollowClip => DepthFocusModeDto::FollowClip,
+    }
+}
+
+fn from_depth_camera_spec_dto(dto: DepthCameraSpecDto) -> DepthCameraSpec {
+    DepthCameraSpec {
+        enabled: dto.enabled,
+        camera_position: dto.camera_position,
+        camera_target: dto.camera_target,
+        camera_fov_y_deg: dto.camera_fov_y_deg,
+        camera_roll_deg: dto.camera_roll_deg,
+        dof_enabled: dto.dof_enabled,
+        dof_focus_distance: dto.dof_focus_distance,
+        dof_focus_range: dto.dof_focus_range,
+        dof_blur_radius: dto.dof_blur_radius,
+        dof_focus_mode: from_depth_focus_mode_dto(dto.dof_focus_mode),
+        dof_focus_target_clip_id: dto.dof_focus_target_clip_id,
+        camera_keyframes: dto
+            .camera_keyframes
+            .into_iter()
+            .map(|kf| DepthCameraKeyframe {
+                time_ms: kf.time_ms,
+                position: kf.position,
+                target: kf.target,
+                fov_y_deg: kf.fov_y_deg,
+                roll_deg: kf.roll_deg,
+                easing: from_easing_dto(kf.easing),
+            })
+            .collect(),
+        focus_keyframes: dto
+            .focus_keyframes
+            .into_iter()
+            .map(|kf| DepthFocusKeyframe {
+                time_ms: kf.time_ms,
+                focus_distance: kf.focus_distance,
+                focus_range: kf.focus_range,
+                blur_radius: kf.blur_radius,
+                focus_target_clip_id: kf.focus_target_clip_id,
+                easing: from_easing_dto(kf.easing),
+            })
+            .collect(),
+    }
+}
+
+fn to_depth_camera_spec_dto(spec: DepthCameraSpec) -> DepthCameraSpecDto {
+    DepthCameraSpecDto {
+        enabled: spec.enabled,
+        camera_position: spec.camera_position,
+        camera_target: spec.camera_target,
+        camera_fov_y_deg: spec.camera_fov_y_deg,
+        camera_roll_deg: spec.camera_roll_deg,
+        dof_enabled: spec.dof_enabled,
+        dof_focus_distance: spec.dof_focus_distance,
+        dof_focus_range: spec.dof_focus_range,
+        dof_blur_radius: spec.dof_blur_radius,
+        dof_focus_mode: to_depth_focus_mode_dto(spec.dof_focus_mode),
+        dof_focus_target_clip_id: spec.dof_focus_target_clip_id,
+        camera_keyframes: spec
+            .camera_keyframes
+            .into_iter()
+            .map(|kf| DepthCameraKeyframeDto {
+                time_ms: kf.time_ms,
+                position: kf.position,
+                target: kf.target,
+                fov_y_deg: kf.fov_y_deg,
+                roll_deg: kf.roll_deg,
+                easing: to_easing_dto(kf.easing),
+            })
+            .collect(),
+        focus_keyframes: spec
+            .focus_keyframes
+            .into_iter()
+            .map(|kf| DepthFocusKeyframeDto {
+                time_ms: kf.time_ms,
+                focus_distance: kf.focus_distance,
+                focus_range: kf.focus_range,
+                blur_radius: kf.blur_radius,
+                focus_target_clip_id: kf.focus_target_clip_id,
+                easing: to_easing_dto(kf.easing),
+            })
+            .collect(),
+    }
+}
+
+fn from_clip_depth_plane_spec_dto(dto: ClipDepthPlaneSpecDto) -> ClipDepthPlaneSpec {
+    ClipDepthPlaneSpec {
+        enabled: dto.enabled,
+        depth_z: dto.depth_z,
+        offset_x: dto.offset_x,
+        offset_y: dto.offset_y,
+        scale: dto.scale,
+        rotation_x_deg: dto.rotation_x_deg,
+        rotation_y_deg: dto.rotation_y_deg,
+        rotation_z_deg: dto.rotation_z_deg,
+        auto_scale_for_depth: dto.auto_scale_for_depth,
+    }
+}
+
+fn to_clip_depth_plane_spec_dto(spec: ClipDepthPlaneSpec) -> ClipDepthPlaneSpecDto {
+    ClipDepthPlaneSpecDto {
+        enabled: spec.enabled,
+        depth_z: spec.depth_z,
+        offset_x: spec.offset_x,
+        offset_y: spec.offset_y,
+        scale: spec.scale,
+        rotation_x_deg: spec.rotation_x_deg,
+        rotation_y_deg: spec.rotation_y_deg,
+        rotation_z_deg: spec.rotation_z_deg,
+        auto_scale_for_depth: spec.auto_scale_for_depth,
+    }
+}
+
 fn from_trim_path_line_cap_dto(dto: TrimPathLineCapDto) -> TrimPathLineCap {
     match dto {
         TrimPathLineCapDto::Round => TrimPathLineCap::Round,
@@ -3106,6 +3291,78 @@ fn to_trim_path_marker_kind_dto(kind: TrimPathMarkerKind) -> TrimPathMarkerKindD
         TrimPathMarkerKind::Pin => TrimPathMarkerKindDto::Pin,
         TrimPathMarkerKind::Circle => TrimPathMarkerKindDto::Circle,
         TrimPathMarkerKind::Image => TrimPathMarkerKindDto::Image,
+    }
+}
+
+fn from_particle_layer_dto(dto: ParticleLayerDto) -> ParticleLayer {
+    ParticleLayer {
+        id: dto.id,
+        name: dto.name,
+        enabled: dto.enabled,
+        kind: match dto.kind {
+            ParticleKindDto::Rain => ParticleKind::Rain,
+            ParticleKindDto::Confetti => ParticleKind::Confetti,
+        },
+        depth: match dto.depth {
+            ParticleLayerDepthDto::Behind => ParticleLayerDepth::Behind,
+            ParticleLayerDepthDto::Front => ParticleLayerDepth::Front,
+        },
+        start_ms: dto.start_ms,
+        duration_ms: dto.duration_ms,
+        seed: dto.seed,
+        density: dto.density,
+        angle_deg: dto.angle_deg,
+        wind_speed: dto.wind_speed,
+        size_px: dto.size_px,
+        speed: dto.speed,
+        opacity: dto.opacity,
+        color_hex: dto.color_hex,
+        density_overrides: dto
+            .density_overrides
+            .into_iter()
+            .map(|ov| ParticleDensityOverride {
+                id: ov.id,
+                start_ms: ov.start_ms,
+                end_ms: ov.end_ms,
+                density: ov.density,
+            })
+            .collect(),
+    }
+}
+
+fn to_particle_layer_dto(layer: ParticleLayer) -> ParticleLayerDto {
+    ParticleLayerDto {
+        id: layer.id,
+        name: layer.name,
+        enabled: layer.enabled,
+        kind: match layer.kind {
+            ParticleKind::Rain => ParticleKindDto::Rain,
+            ParticleKind::Confetti => ParticleKindDto::Confetti,
+        },
+        depth: match layer.depth {
+            ParticleLayerDepth::Behind => ParticleLayerDepthDto::Behind,
+            ParticleLayerDepth::Front => ParticleLayerDepthDto::Front,
+        },
+        start_ms: layer.start_ms,
+        duration_ms: layer.duration_ms,
+        seed: layer.seed,
+        density: layer.density,
+        angle_deg: layer.angle_deg,
+        wind_speed: layer.wind_speed,
+        size_px: layer.size_px,
+        speed: layer.speed,
+        opacity: layer.opacity,
+        color_hex: layer.color_hex,
+        density_overrides: layer
+            .density_overrides
+            .into_iter()
+            .map(|ov| ParticleDensityOverrideDto {
+                id: ov.id,
+                start_ms: ov.start_ms,
+                end_ms: ov.end_ms,
+                density: ov.density,
+            })
+            .collect(),
     }
 }
 
@@ -3416,6 +3673,19 @@ pub(crate) fn to_timeline_snapshot_dto(seq: TimelineSequence) -> TimelineSnapsho
             seq.trim_paths
                 .into_iter()
                 .map(to_trim_path_overlay_dto)
+                .collect(),
+        ),
+        particle_layers: Some(
+            seq.particle_layers
+                .into_iter()
+                .map(to_particle_layer_dto)
+                .collect(),
+        ),
+        depth_camera: seq.depth_camera.map(to_depth_camera_spec_dto),
+        clip_depth_planes: Some(
+            seq.clip_depth_planes
+                .into_iter()
+                .map(|(k, v)| (k, to_clip_depth_plane_spec_dto(v)))
                 .collect(),
         ),
         audio_split_edits: Some(

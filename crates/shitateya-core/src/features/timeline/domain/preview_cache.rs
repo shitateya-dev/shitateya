@@ -21,8 +21,8 @@ use super::visibility::{
 };
 use super::{
     is_still_image_path, resolve_segment_easing, AdjustmentClip, EasingKind, KeyframeProperty,
-    KeyframeSpec, SubtitleCue, TimelineClip, TimelineSequence, TimelineTrack, TrackKind,
-    TrimPathMarkerKind, TrimPathOverlay,
+    KeyframeSpec, ParticleDensityOverride, ParticleLayer, SubtitleCue, TimelineClip,
+    TimelineSequence, TimelineTrack, TrackKind, TrimPathMarkerKind, TrimPathOverlay,
 };
 
 /// Default fixed segment window duration in milliseconds (2.0 seconds).
@@ -42,12 +42,224 @@ const MAX_NATIVE_LEAD_IN_MS: u32 = 2_000;
 /// Sampling step (ms) when baking long keyframed clips cleanly at a segment boundary.
 const KEYFRAME_RESAMPLE_STEP_MS: u32 = 100;
 
-/// Pure metadata fingerprint of a source media file on disk, collected by the adapter layer.
+/// Pure metadata + content fingerprint of a source media file on disk, collected by the adapter layer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SourceFileFingerprint {
     pub path: String,
     pub byte_len: u64,
     pub modified_unix_ms: u64,
+    #[serde(default)]
+    pub content_hash: String,
+}
+
+/// Pure-domain streaming 128-bit content fingerprint hasher (zero external crates / zero I/O).
+/// Adapters feed file chunks into this hasher so even same-name, same-size, same-mtime overwrites
+/// invalidate cached segments, still frames, and audio decodes immediately.
+pub struct ContentFingerprintHasher {
+    inner: StableSegmentHasher,
+}
+
+impl Default for ContentFingerprintHasher {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ContentFingerprintHasher {
+    pub fn new() -> Self {
+        Self {
+            inner: StableSegmentHasher::new(),
+        }
+    }
+
+    pub fn update(&mut self, bytes: &[u8]) {
+        self.inner.mix_raw(bytes);
+    }
+
+    pub fn update_u64(&mut self, value: u64) {
+        self.inner.update_u64(value);
+    }
+
+    pub fn finish_hex(self) -> String {
+        self.inner.finish_hex()
+    }
+}
+
+/// Computes a deterministic 128-bit hex content fingerprint from raw bytes.
+pub fn compute_content_fingerprint_hex(bytes: &[u8]) -> String {
+    let mut hasher = ContentFingerprintHasher::new();
+    hasher.update_u64(bytes.len() as u64);
+    hasher.update(bytes);
+    hasher.finish_hex()
+}
+
+/// Validates that the leading header bytes of a cached `.mp4` segment begin with a valid
+/// ISO BMFF `ftyp` box (rejecting 0-byte files, text garbage, and truncated non-zero corruption).
+pub fn is_valid_mp4_header_bytes(header: &[u8]) -> bool {
+    if header.len() < 16 {
+        return false;
+    }
+    let box_size = u32::from_be_bytes([header[0], header[1], header[2], header[3]]);
+    let box_type = &header[4..8];
+    box_type == b"ftyp" && (box_size == 1 || box_size >= 16)
+}
+
+/// Parses a single top-level ISO BMFF box header (`8` bytes, or `16` bytes when `size == 1`)
+/// against `remaining_bytes` in the file, returning `(fourcc, total_box_size)`.
+/// Rejects invalid sizes, truncated boxes exceeding `remaining_bytes`, and non-ASCII FourCCs.
+pub fn parse_mp4_box_header(header: &[u8], remaining_bytes: u64) -> Option<([u8; 4], u64)> {
+    if header.len() < 8 || remaining_bytes < 8 {
+        return None;
+    }
+    let size32 = u32::from_be_bytes([header[0], header[1], header[2], header[3]]);
+    let fourcc = [header[4], header[5], header[6], header[7]];
+    if !fourcc.iter().all(|b| b.is_ascii_graphic() || *b == b' ') {
+        return None;
+    }
+    let total_size = match size32 {
+        0 => remaining_bytes,
+        1 => {
+            if header.len() < 16 || remaining_bytes < 16 {
+                return None;
+            }
+            let size64 = u64::from_be_bytes([
+                header[8], header[9], header[10], header[11], header[12], header[13], header[14],
+                header[15],
+            ]);
+            if size64 < 16 {
+                return None;
+            }
+            size64
+        }
+        n if n >= 8 => u64::from(n),
+        _ => return None,
+    };
+    if total_size > remaining_bytes {
+        return None;
+    }
+    Some((fourcc, total_size))
+}
+
+/// Dependency summary listing which visual source media files overlap a single cache segment.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SegmentSourceDependency {
+    pub segment_index: u32,
+    pub start_ms: u32,
+    pub end_ms: u32,
+    pub source_paths: Vec<String>,
+    pub includes_compound_clip: bool,
+}
+
+/// Diff report summarizing selective cache invalidation between a plan before and after an edit
+/// or source file overwrite.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CacheInvalidationReport {
+    pub total_segments: u32,
+    pub invalidated_indices: Vec<u32>,
+    pub reused_indices: Vec<u32>,
+    pub stale_hash_count: u32,
+    pub cache_hit_ratio: f64,
+    pub impacted_by_source: BTreeMap<String, Vec<u32>>,
+}
+
+/// Result of verifying that no active preview segment serves a stale hash or stale frame.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CacheStalenessCheck {
+    pub checked_segments: u32,
+    pub stale_segment_indices: Vec<u32>,
+    pub stale_frame_count: u32,
+    pub is_clean: bool,
+}
+
+/// Measured playback/export performance metrics for a single pass (baseline before edit vs after).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CacheMetricsSample {
+    pub label: String,
+    pub display_wait_ms: f64,
+    pub dropped_frames: u32,
+    pub peak_memory_mb: f64,
+    pub export_duration_ms: f64,
+    pub cached_segment_hits: u32,
+    pub rendered_segment_count: u32,
+    pub total_segment_count: u32,
+}
+
+impl CacheMetricsSample {
+    pub fn cache_hit_ratio(&self) -> f64 {
+        if self.total_segment_count == 0 {
+            0.0
+        } else {
+            f64::from(self.cached_segment_hits) / f64::from(self.total_segment_count)
+        }
+    }
+}
+
+/// Pre-defined performance budget thresholds evaluated against before/after cache measurements.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CacheBudgetThresholds {
+    pub max_display_wait_ms: f64,
+    pub max_dropped_frames: u32,
+    pub max_peak_memory_mb: f64,
+    pub max_export_duration_ms: f64,
+    pub min_cache_hit_ratio_after_edit: f64,
+    pub require_wait_improvement: bool,
+}
+
+impl CacheBudgetThresholds {
+    /// Pre-defined acceptance budget for short-form timelines (~10s).
+    pub fn default_short_form() -> Self {
+        Self {
+            max_display_wait_ms: 4_000.0,
+            max_dropped_frames: 0,
+            max_peak_memory_mb: 1_024.0,
+            max_export_duration_ms: 10_000.0,
+            min_cache_hit_ratio_after_edit: 0.50,
+            require_wait_improvement: true,
+        }
+    }
+
+    /// Pre-defined acceptance budget for long-form timelines (>= 60s).
+    pub fn default_long_form() -> Self {
+        Self {
+            max_display_wait_ms: 6_000.0,
+            max_dropped_frames: 1,
+            max_peak_memory_mb: 1_536.0,
+            max_export_duration_ms: 25_000.0,
+            min_cache_hit_ratio_after_edit: 0.75,
+            require_wait_improvement: true,
+        }
+    }
+}
+
+/// Per-metric before/after comparison verdict against the pre-defined budget.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CacheMetricVerdict {
+    pub metric_key: String,
+    pub label_ja: String,
+    pub unit: String,
+    pub before_value: f64,
+    pub after_value: f64,
+    pub budget_limit: f64,
+    pub delta_value: f64,
+    pub improvement_ratio: f64,
+    pub within_budget: bool,
+}
+
+/// Structured performance benchmark comparison report (short-form / long-form).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CacheBenchmarkReport {
+    pub profile: String,
+    pub timeline_duration_ms: u32,
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    pub before: CacheMetricsSample,
+    pub after: CacheMetricsSample,
+    pub budgets: CacheBudgetThresholds,
+    pub verdicts: Vec<CacheMetricVerdict>,
+    pub stale_frame_count: u32,
+    pub passed: bool,
+    pub summary_ja: String,
 }
 
 /// Preview cache resolution scale preset.
@@ -326,6 +538,318 @@ impl PreviewCachePlanner {
         }
         order
     }
+
+    /// Collects per-segment visual media dependencies (after compound-clip expansion) so callers
+    /// and diagnostics UI can inspect exactly which segments reference each shared source file.
+    pub fn collect_segment_dependencies(
+        sequence: &TimelineSequence,
+        segment_duration_ms: u32,
+    ) -> Vec<SegmentSourceDependency> {
+        let compound_ranges: Vec<(u32, u32)> = collect_renderable_visual_clips(sequence)
+            .into_iter()
+            .filter(|entry| super::is_compound_source_path(&entry.clip.source_path))
+            .map(|entry| (entry.clip.start_ms, entry.clip.end_ms()))
+            .collect();
+
+        let expanded = sequence.expanded_for_evaluation();
+        let expanded_seq = expanded.as_ref();
+        let total_duration_ms = expanded_seq.total_duration_ms();
+        let windows = partition_preview_segments(total_duration_ms, segment_duration_ms);
+        let renderable_visuals = collect_renderable_visual_clips(expanded_seq);
+
+        windows
+            .into_iter()
+            .map(|(segment_index, start_ms, end_ms)| {
+                let mut paths = BTreeSet::new();
+                for entry in &renderable_visuals {
+                    let clip = entry.clip;
+                    if ranges_overlap(clip.start_ms, clip.end_ms(), start_ms, end_ms) {
+                        if !clip.source_path.trim().is_empty() {
+                            paths.insert(clip.source_path.clone());
+                        }
+                        if let Some(seq_spec) = expanded_seq.clip_image_sequence(&clip.id) {
+                            for seq_path in seq_spec.all_referenced_paths() {
+                                if !seq_path.trim().is_empty() {
+                                    paths.insert(seq_path.to_string());
+                                }
+                            }
+                        }
+                    }
+                }
+                for tp in &expanded_seq.trim_paths {
+                    if tp.enabled
+                        && tp.marker.kind == TrimPathMarkerKind::Image
+                        && ranges_overlap(tp.start_ms, tp.end_ms(), start_ms, end_ms)
+                    {
+                        if let Some(ref image_path) = tp.marker.image_path {
+                            if !image_path.trim().is_empty() {
+                                paths.insert(image_path.clone());
+                            }
+                        }
+                    }
+                }
+                let includes_compound_clip = compound_ranges
+                    .iter()
+                    .any(|&(c_start, c_end)| ranges_overlap(c_start, c_end, start_ms, end_ms));
+
+                SegmentSourceDependency {
+                    segment_index,
+                    start_ms,
+                    end_ms,
+                    source_paths: paths.into_iter().collect(),
+                    includes_compound_clip,
+                }
+            })
+            .collect()
+    }
+
+    /// Analyzes selective invalidation between `before` and `after` plans for `sequence_after`.
+    /// Identifies invalidated vs reused segments and maps each changed source path to affected
+    /// segment indices.
+    pub fn analyze_invalidation(
+        before: &PreviewCachePlan,
+        after: &PreviewCachePlan,
+        sequence_after: &TimelineSequence,
+        changed_source_paths: &[String],
+    ) -> CacheInvalidationReport {
+        let before_hashes: BTreeMap<u32, &str> = before
+            .segments
+            .iter()
+            .map(|seg| (seg.index, seg.hash.as_str()))
+            .collect();
+
+        let mut invalidated_indices = Vec::new();
+        let mut reused_indices = Vec::new();
+        for seg in &after.segments {
+            match before_hashes.get(&seg.index) {
+                Some(&prev_hash) if prev_hash == seg.hash.as_str() => {
+                    reused_indices.push(seg.index);
+                }
+                _ => {
+                    invalidated_indices.push(seg.index);
+                }
+            }
+        }
+
+        let dependencies =
+            Self::collect_segment_dependencies(sequence_after, after.segment_duration_ms);
+        let changed_set: BTreeSet<&str> = changed_source_paths.iter().map(String::as_str).collect();
+        let mut impacted_by_source: BTreeMap<String, Vec<u32>> = BTreeMap::new();
+        let mut stale_hash_count = 0_u32;
+
+        for dep in &dependencies {
+            let mut touches_changed = false;
+            for src in &dep.source_paths {
+                if changed_set.contains(src.as_str()) {
+                    touches_changed = true;
+                    impacted_by_source
+                        .entry(src.clone())
+                        .or_default()
+                        .push(dep.segment_index);
+                }
+            }
+            if touches_changed && reused_indices.contains(&dep.segment_index) {
+                stale_hash_count = stale_hash_count.saturating_add(1);
+            }
+        }
+
+        let total_segments = after.segments.len() as u32;
+        let cache_hit_ratio = if total_segments == 0 {
+            1.0
+        } else {
+            (reused_indices.len() as f64) / f64::from(total_segments)
+        };
+
+        CacheInvalidationReport {
+            total_segments,
+            invalidated_indices,
+            reused_indices,
+            stale_hash_count,
+            cache_hit_ratio,
+            impacted_by_source,
+        }
+    }
+
+    /// Verifies that every observed segment hash matches the authoritative `expected_plan`,
+    /// reporting zero stale segments and zero stale frames when clean.
+    pub fn verify_no_stale_segments(
+        expected_plan: &PreviewCachePlan,
+        observed_segment_hashes: &BTreeMap<u32, String>,
+        frames_per_segment: u32,
+    ) -> CacheStalenessCheck {
+        let mut stale_segment_indices = Vec::new();
+        let mut checked_segments = 0_u32;
+        for seg in &expected_plan.segments {
+            if let Some(observed) = observed_segment_hashes.get(&seg.index) {
+                checked_segments = checked_segments.saturating_add(1);
+                if observed != &seg.hash {
+                    stale_segment_indices.push(seg.index);
+                }
+            }
+        }
+        let stale_frame_count =
+            (stale_segment_indices.len() as u32).saturating_mul(frames_per_segment.max(1));
+        CacheStalenessCheck {
+            checked_segments,
+            stale_frame_count,
+            is_clean: stale_segment_indices.is_empty() && stale_frame_count == 0,
+            stale_segment_indices,
+        }
+    }
+
+    /// Evaluates before/after performance metrics against pre-defined [`CacheBudgetThresholds`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn evaluate_benchmark_report(
+        profile: impl Into<String>,
+        timeline_duration_ms: u32,
+        width: u32,
+        height: u32,
+        fps: u32,
+        before: CacheMetricsSample,
+        after: CacheMetricsSample,
+        budgets: CacheBudgetThresholds,
+        stale_frame_count: u32,
+    ) -> CacheBenchmarkReport {
+        let profile = profile.into();
+        let wait_improvement = if before.display_wait_ms > 0.0 {
+            (before.display_wait_ms - after.display_wait_ms) / before.display_wait_ms
+        } else {
+            0.0
+        };
+        let wait_within_budget = after.display_wait_ms <= budgets.max_display_wait_ms
+            && (!budgets.require_wait_improvement
+                || before.display_wait_ms <= 0.0
+                || after.display_wait_ms < before.display_wait_ms);
+
+        let before_drops = f64::from(before.dropped_frames);
+        let after_drops = f64::from(after.dropped_frames);
+        let drops_within_budget = after.dropped_frames <= budgets.max_dropped_frames;
+
+        let mem_within_budget =
+            after.peak_memory_mb > 0.0 && after.peak_memory_mb <= budgets.max_peak_memory_mb;
+
+        let export_within_budget = after.export_duration_ms > 0.0
+            && after.export_duration_ms <= budgets.max_export_duration_ms;
+
+        let before_hit_ratio = before.cache_hit_ratio();
+        let after_hit_ratio = after.cache_hit_ratio();
+        let hit_ratio_within_budget = after_hit_ratio >= budgets.min_cache_hit_ratio_after_edit;
+
+        let verdicts = vec![
+            CacheMetricVerdict {
+                metric_key: "display_wait_ms".to_string(),
+                label_ja: "表示待ち時間".to_string(),
+                unit: "ms".to_string(),
+                before_value: before.display_wait_ms,
+                after_value: after.display_wait_ms,
+                budget_limit: budgets.max_display_wait_ms,
+                delta_value: after.display_wait_ms - before.display_wait_ms,
+                improvement_ratio: wait_improvement,
+                within_budget: wait_within_budget,
+            },
+            CacheMetricVerdict {
+                metric_key: "dropped_frames".to_string(),
+                label_ja: "飛んだコマ数".to_string(),
+                unit: "コマ".to_string(),
+                before_value: before_drops,
+                after_value: after_drops,
+                budget_limit: f64::from(budgets.max_dropped_frames),
+                delta_value: after_drops - before_drops,
+                improvement_ratio: if before_drops > 0.0 {
+                    (before_drops - after_drops) / before_drops
+                } else {
+                    0.0
+                },
+                within_budget: drops_within_budget,
+            },
+            CacheMetricVerdict {
+                metric_key: "peak_memory_mb".to_string(),
+                label_ja: "最大使用メモリ".to_string(),
+                unit: "MB".to_string(),
+                before_value: before.peak_memory_mb,
+                after_value: after.peak_memory_mb,
+                budget_limit: budgets.max_peak_memory_mb,
+                delta_value: after.peak_memory_mb - before.peak_memory_mb,
+                improvement_ratio: if before.peak_memory_mb > 0.0 {
+                    (before.peak_memory_mb - after.peak_memory_mb) / before.peak_memory_mb
+                } else {
+                    0.0
+                },
+                within_budget: mem_within_budget,
+            },
+            CacheMetricVerdict {
+                metric_key: "export_duration_ms".to_string(),
+                label_ja: "納品映像書き出し時間".to_string(),
+                unit: "ms".to_string(),
+                before_value: before.export_duration_ms,
+                after_value: after.export_duration_ms,
+                budget_limit: budgets.max_export_duration_ms,
+                delta_value: after.export_duration_ms - before.export_duration_ms,
+                improvement_ratio: if before.export_duration_ms > 0.0 {
+                    (before.export_duration_ms - after.export_duration_ms)
+                        / before.export_duration_ms
+                } else {
+                    0.0
+                },
+                within_budget: export_within_budget,
+            },
+            CacheMetricVerdict {
+                metric_key: "cache_hit_ratio".to_string(),
+                label_ja: "キャッシュ再利用率".to_string(),
+                unit: "%".to_string(),
+                before_value: before_hit_ratio * 100.0,
+                after_value: after_hit_ratio * 100.0,
+                budget_limit: budgets.min_cache_hit_ratio_after_edit * 100.0,
+                delta_value: (after_hit_ratio - before_hit_ratio) * 100.0,
+                improvement_ratio: after_hit_ratio - before_hit_ratio,
+                within_budget: hit_ratio_within_budget,
+            },
+        ];
+
+        let passed = verdicts.iter().all(|v| v.within_budget) && stale_frame_count == 0;
+        let summary_ja = if passed {
+            format!(
+                "許容範囲内（古い絵 0 コマ・待ち時間 {:.1}ms → {:.1}ms・ヒット率 {:.1}%）",
+                before.display_wait_ms,
+                after.display_wait_ms,
+                after_hit_ratio * 100.0
+            )
+        } else {
+            let failed_labels: Vec<&str> = verdicts
+                .iter()
+                .filter(|v| !v.within_budget)
+                .map(|v| v.label_ja.as_str())
+                .collect();
+            if stale_frame_count > 0 {
+                format!(
+                    "要確認（古い絵 {} コマ検出 / 超過項目: {}）",
+                    stale_frame_count,
+                    if failed_labels.is_empty() {
+                        "なし".to_string()
+                    } else {
+                        failed_labels.join("・")
+                    }
+                )
+            } else {
+                format!("許容範囲超過（対象: {}）", failed_labels.join("・"))
+            }
+        };
+
+        CacheBenchmarkReport {
+            profile,
+            timeline_duration_ms,
+            width,
+            height,
+            fps,
+            before,
+            after,
+            budgets,
+            verdicts,
+            stale_frame_count,
+            passed,
+            summary_ja,
+        }
+    }
 }
 
 /// Collects all unique media source paths referenced by visual clips in `sequence`.
@@ -558,6 +1082,15 @@ pub fn slice_sequence_for_preview_segment(
         }
     }
 
+    // Preserve exact deterministic particle phase & override timing across cached 2s segments.
+    for layer in &sequence.particle_layers {
+        if layer.enabled
+            && ranges_overlap(layer.start_ms, layer.end_ms(), seg_start_ms, clamped_end)
+        {
+            earliest_start_ms = earliest_start_ms.min(layer.start_ms);
+        }
+    }
+
     // 3. Determine shifted local origin so `local_range_start_ms` is close to 0.
     let origin_ms = earliest_start_ms.min(seg_start_ms);
     let local_range_start_ms = seg_start_ms.saturating_sub(origin_ms);
@@ -639,6 +1172,36 @@ pub fn slice_sequence_for_preview_segment(
         })
         .collect();
 
+    let sliced_particle_layers: Vec<ParticleLayer> = sequence
+        .particle_layers
+        .iter()
+        .filter(|layer| {
+            layer.enabled
+                && ranges_overlap(layer.start_ms, layer.end_ms(), seg_start_ms, clamped_end)
+        })
+        .map(|layer| ParticleLayer {
+            start_ms: layer.start_ms.saturating_sub(origin_ms),
+            density_overrides: layer
+                .density_overrides
+                .iter()
+                .filter_map(|ov| {
+                    if ov.end_ms <= origin_ms {
+                        return None;
+                    }
+                    let start_ms = ov.start_ms.saturating_sub(origin_ms);
+                    let end_ms = ov.end_ms.saturating_sub(origin_ms);
+                    (end_ms > start_ms).then(|| ParticleDensityOverride {
+                        id: ov.id.clone(),
+                        start_ms,
+                        end_ms,
+                        density: ov.density,
+                    })
+                })
+                .collect(),
+            ..layer.clone()
+        })
+        .collect();
+
     let sliced_speed_ramps = sequence
         .speed_ramps
         .iter()
@@ -677,6 +1240,13 @@ pub fn slice_sequence_for_preview_segment(
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
 
+    let sliced_depth_planes = sequence
+        .clip_depth_planes
+        .iter()
+        .filter(|(clip_id, _)| prepared_clips.contains_key(*clip_id))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+
     let sliced_image_sequences = sequence
         .clip_image_sequences
         .iter()
@@ -684,6 +1254,11 @@ pub fn slice_sequence_for_preview_segment(
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
 
+    let sliced_depth_camera = sequence
+        .depth_camera
+        .as_ref()
+        .filter(|cam| cam.enabled)
+        .map(|cam| cam.slice_for_window(origin_ms, clamped_end));
     let mut motion_tracking_clip_ids: BTreeSet<String> = prepared_clips.keys().cloned().collect();
     for clip_id in prepared_clips.keys() {
         if let Some(resolved) = sequence.resolve_track_pin_for_clip(clip_id) {
@@ -722,6 +1297,9 @@ pub fn slice_sequence_for_preview_segment(
         ducking_rules: Vec::new(),
         adjustment_clips: sliced_adjustments,
         trim_paths: sliced_trim_paths,
+        particle_layers: sliced_particle_layers,
+        depth_camera: sliced_depth_camera,
+        clip_depth_planes: sliced_depth_planes,
         audio_split_edits: Vec::new(),
         speed_ramps: sliced_speed_ramps,
         styled_transitions: sliced_styled_transitions,
@@ -1109,7 +1687,6 @@ fn compute_segment_content_hash(
         // Hash visual fields of the clip (intentionally ignoring audio-only gain/mute/fade fields
         // so tweaking audio volume never invalidates the video cache!).
         hasher.update_str(&clip.id);
-        hasher.update_str(&clip.source_path);
         hasher.update_u32(clip.start_ms);
         hasher.update_u32(clip.duration_ms);
         hasher.update_u32(clip.source_in_ms);
@@ -1135,9 +1712,16 @@ fn compute_segment_content_hash(
             hasher.update_json(seq_spec);
             for seq_path in seq_spec.all_referenced_paths() {
                 if let Some(fp) = fingerprints.get(seq_path) {
-                    hasher.update_str(&fp.path);
-                    hasher.update_u64(fp.byte_len);
-                    hasher.update_u64(fp.modified_unix_ms);
+                    if !fp.content_hash.is_empty() {
+                        hasher.update_str("SEQ_FP_CONTENT");
+                        hasher.update_u64(fp.byte_len);
+                        hasher.update_str(&fp.content_hash);
+                    } else {
+                        hasher.update_str("SEQ_FP_META");
+                        hasher.update_str(&fp.path);
+                        hasher.update_u64(fp.byte_len);
+                        hasher.update_u64(fp.modified_unix_ms);
+                    }
                 } else {
                     hasher.update_str(seq_path);
                     hasher.update_str("NO_SEQ_FP");
@@ -1154,11 +1738,22 @@ fn compute_segment_content_hash(
             hasher.update_json(&sequence.custom_luts.get(lut_id));
         }
         if let Some(fp) = fingerprints.get(&clip.source_path) {
-            hasher.update_str(&fp.path);
-            hasher.update_u64(fp.byte_len);
-            hasher.update_u64(fp.modified_unix_ms);
+            if !fp.content_hash.is_empty() {
+                // Content-addressed identity: immune to symlink/portable-path remapping on `.sht` reopen,
+                // yet immediately invalidates on same-name/same-size/same-mtime overwrites.
+                hasher.update_str("FP_CONTENT");
+                hasher.update_u64(fp.byte_len);
+                hasher.update_str(&fp.content_hash);
+            } else {
+                hasher.update_str("FP_META");
+                hasher.update_str(&clip.source_path);
+                hasher.update_str(&fp.path);
+                hasher.update_u64(fp.byte_len);
+                hasher.update_u64(fp.modified_unix_ms);
+            }
         } else {
             hasher.update_str("NO_FP");
+            hasher.update_str(&clip.source_path);
         }
     }
 
@@ -1189,11 +1784,56 @@ fn compute_segment_content_hash(
         if tp.marker.kind == TrimPathMarkerKind::Image {
             if let Some(ref path) = tp.marker.image_path {
                 if let Some(fp) = fingerprints.get(path) {
-                    hasher.update_str(&fp.path);
-                    hasher.update_u64(fp.byte_len);
-                    hasher.update_u64(fp.modified_unix_ms);
+                    if !fp.content_hash.is_empty() {
+                        hasher.update_str("MARKER_FP_CONTENT");
+                        hasher.update_u64(fp.byte_len);
+                        hasher.update_str(&fp.content_hash);
+                    } else {
+                        hasher.update_str("MARKER_FP_META");
+                        hasher.update_str(&fp.path);
+                        hasher.update_u64(fp.byte_len);
+                        hasher.update_u64(fp.modified_unix_ms);
+                    }
                 } else {
                     hasher.update_str("NO_MARKER_FP");
+                }
+            }
+        }
+    }
+
+    // Enabled particle layers overlapping [seg_start_ms, seg_end_ms).
+    hasher.update_str("PARTICLE_LAYERS");
+    let mut particle_layers: Vec<&ParticleLayer> = sequence
+        .particle_layers
+        .iter()
+        .filter(|layer| {
+            layer.enabled
+                && ranges_overlap(layer.start_ms, layer.end_ms(), seg_start_ms, seg_end_ms)
+        })
+        .collect();
+    particle_layers.sort_by_key(|layer| (layer.start_ms, layer.id.as_str()));
+    for layer in particle_layers {
+        let relevant_overrides: Vec<&ParticleDensityOverride> = layer
+            .density_overrides
+            .iter()
+            .filter(|ov| ranges_overlap(ov.start_ms, ov.end_ms, seg_start_ms, seg_end_ms))
+            .collect();
+        let scoped = ParticleLayer {
+            density_overrides: relevant_overrides.into_iter().cloned().collect(),
+            ..layer.clone()
+        };
+        hasher.update_json(&scoped);
+    }
+
+    // Shared 2.5D depth camera & per-clip depth planes (invalidate cache whenever camera/focus/Z changes).
+    hasher.update_str("DEPTH_CAMERA");
+    if let Some(ref cam) = sequence.depth_camera {
+        if cam.enabled {
+            hasher.update_json(cam);
+            for (clip_id, plane) in &sequence.clip_depth_planes {
+                if plane.enabled {
+                    hasher.update_str(clip_id);
+                    hasher.update_json(plane);
                 }
             }
         }

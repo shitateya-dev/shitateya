@@ -15,6 +15,7 @@ import {
   Plus,
   RefreshCw,
   Repeat,
+  ShieldCheck,
   SkipBack,
   SkipForward,
   Trash2,
@@ -62,6 +63,7 @@ import {
 } from "./colorNodeGraphEngine";
 import { resolveClipColorNodeGraph, useColorNodeGraphStore } from "./colorNodeGraphStore";
 import { isClipColorAdjustmentModified } from "./colorWheelsModel";
+import { useDepthCameraState } from "./depthCameraStore";
 import {
   applyFilmLookToImageData,
   type FilmLookSpec,
@@ -112,6 +114,9 @@ import {
   resolveMulticamWaveformMsPerBin,
   useMulticamStoreState,
 } from "./multicamStore";
+import { ParticleMonitorOverlay } from "./ParticleMonitorOverlay";
+import { PreviewCacheDiagnosticsPanel } from "./PreviewCacheDiagnosticsPanel";
+import { useParticleLayerState } from "./particleStore";
 import {
   advancePlayheadMs,
   applyShuttleKey,
@@ -142,11 +147,13 @@ import {
 } from "./playbackEngine";
 import { applyPowerWindowGradeToRgba, type PowerWindowConfig } from "./powerWindowEngine";
 import {
+  analyzeCacheInvalidation,
   computeVideoSyncCorrection,
   type DualBufferSlot,
   formatPreviewCacheStatusLabel,
   planDualBufferSegmentPlayback,
   previewCacheStoreActions,
+  usePreviewCacheDiagnostics,
   usePreviewCachePlan,
 } from "./previewCacheStore";
 import { useProEditsState } from "./proEditsStore";
@@ -760,12 +767,29 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
   const colorCurvesState = useColorCurvesStore();
   const karaokeSnapshot = useKaraokeSubtitleStore();
   const trimPathState = useTrimPathState();
+  const particleLayerState = useParticleLayerState();
+  const depthCameraState = useDepthCameraState();
   const clipKeyerState = useClipKeyerStore();
   const clipMotionTrackingState = useClipMotionTrackingStore();
   const project = studio.project;
   const timeline = studio.timeline;
   const projectId = project?.id ?? null;
   const previewCachePlan = usePreviewCachePlan(projectId);
+  const previewCacheDiagnostics = usePreviewCacheDiagnostics(projectId);
+  const [cacheDiagnosticsOpen, setCacheDiagnosticsOpen] = useState(false);
+  const [cacheReinspectNonce, setCacheReinspectNonce] = useState(0);
+  const [liveCacheWaitTiming, setLiveCacheWaitTiming] = useState<{
+    baselineWaitMs: number | null;
+    latestWaitMs: number | null;
+  }>({ baselineWaitMs: null, latestWaitMs: null });
+  const [observedSegmentHashes, setObservedSegmentHashes] = useState<
+    Readonly<Record<number, string>>
+  >({});
+  const prevCachePlanRef = useRef<typeof previewCachePlan>(null);
+  const prevSourceFingerprintsRef = useRef<Readonly<Record<string, string>>>({});
+  const baselineWaitMsRef = useRef<number | null>(null);
+  const timelineRef = useRef(timeline);
+  timelineRef.current = timeline;
 
   const multicamSourceAssets = useMemo(
     () => collectMulticamSourceAssets(studio.mediaAssets, timeline),
@@ -940,6 +964,16 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
     },
     [studio],
   );
+
+  const handleReinspectPreviewCache = useCallback(() => {
+    frameCacheRef.current.clear();
+    setFrameCacheBadge({
+      size: 0,
+      capacity: frameCacheRef.current.capacity,
+      dropped: droppedFramesRef.current,
+    });
+    setCacheReinspectNonce((n) => n + 1);
+  }, []);
 
   const handleClearPreviewCache = useCallback(() => {
     const targetFps = Math.max(1, Math.round(timeline?.fps ?? 30));
@@ -1274,13 +1308,59 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
   const timelineRevision = timeline?.revision ?? 0;
   const timelineTotalDurationMs = timeline?.totalDurationMs ?? 0;
 
-  // Auto-prepare & poll DaVinci-style Smart Render Cache whenever project, revision, or scale changes
+  // Auto-prepare & poll DaVinci-style Smart Render Cache whenever project, revision, scale,
+  // or manual re-inspect trigger changes, measuring real build wait times and selective invalidation.
   useEffect(() => {
-    if (!projectId || timelineTotalDurationMs <= 0 || timelineRevision < 0) return;
+    if (
+      !projectId ||
+      timelineTotalDurationMs <= 0 ||
+      timelineRevision < 0 ||
+      cacheReinspectNonce < 0
+    ) {
+      return;
+    }
     if (!studio.preparePreviewCache || !studio.inspectPreviewCache) return;
 
     let cancelled = false;
     let pollTimer: number | null = null;
+    const runStartMs = typeof performance !== "undefined" ? performance.now() : Date.now();
+
+    const recordCompletedPlan = (completedPlan: NonNullable<typeof previewCachePlan>) => {
+      const nowMs = typeof performance !== "undefined" ? performance.now() : Date.now();
+      const elapsedMs = Math.max(1, Math.round((nowMs - runStartMs) * 10) / 10);
+      if (baselineWaitMsRef.current === null) {
+        baselineWaitMsRef.current = elapsedMs;
+        setLiveCacheWaitTiming({ baselineWaitMs: elapsedMs, latestWaitMs: null });
+      } else {
+        setLiveCacheWaitTiming({
+          baselineWaitMs: baselineWaitMsRef.current,
+          latestWaitMs: elapsedMs,
+        });
+      }
+      prevCachePlanRef.current = completedPlan;
+    };
+
+    const recordInvalidationDiff = (nextPlan: NonNullable<typeof previewCachePlan>) => {
+      const prevPlan = prevCachePlanRef.current;
+      const activeTimeline = timelineRef.current;
+      const currentFps = previewCacheStoreActions.getDiagnostics(projectId).sourceFingerprints;
+      const prevFps = prevSourceFingerprintsRef.current;
+      const changedPaths: string[] = [];
+      for (const [srcPath, fp] of Object.entries(currentFps)) {
+        if (prevFps[srcPath] !== fp) {
+          changedPaths.push(srcPath);
+        }
+      }
+      prevSourceFingerprintsRef.current = currentFps;
+      if (!prevPlan || !activeTimeline || prevPlan.projectId !== nextPlan.projectId) return;
+      const report = analyzeCacheInvalidation({
+        before: prevPlan,
+        after: nextPlan,
+        timelineAfter: activeTimeline,
+        changedSourcePaths: changedPaths,
+      });
+      previewCacheStoreActions.setDiagnostics(projectId, { lastInvalidation: report });
+    };
 
     const schedulePoll = () => {
       if (cancelled || typeof window === "undefined") return;
@@ -1290,14 +1370,19 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
         if (cancelled || !latest) return;
         if (latest.readyCount < latest.totalCount) {
           schedulePoll();
+        } else {
+          recordCompletedPlan(latest);
         }
       }, 350);
     };
 
     void studio.preparePreviewCache(proxyMode, playheadRef.current).then((plan) => {
       if (cancelled || !plan) return;
+      recordInvalidationDiff(plan);
       if (plan.readyCount < plan.totalCount) {
         schedulePoll();
+      } else {
+        recordCompletedPlan(plan);
       }
     });
 
@@ -1308,6 +1393,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
       }
     };
   }, [
+    cacheReinspectNonce,
     projectId,
     proxyMode,
     studio.inspectPreviewCache,
@@ -1315,6 +1401,31 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
     timelineRevision,
     timelineTotalDurationMs,
   ]);
+
+  // Record genuinely observed segment hashes from the active playback slot (never self-comparing whole plans)
+  const activePlaybackSegment = useMemo(() => {
+    if (!previewCachePlan || previewCachePlan.segments.length === 0) return null;
+    const playhead = studio.playheadMs;
+    return (
+      previewCachePlan.segments.find((s) => playhead >= s.startMs && playhead < s.endMs) ??
+      previewCachePlan.segments[previewCachePlan.segments.length - 1] ??
+      null
+    );
+  }, [previewCachePlan, studio.playheadMs]);
+
+  useEffect(() => {
+    if (activePlaybackSegment?.state !== "ready") return;
+    const boundSlotHash =
+      studio.clientMode === "tauri"
+        ? videoSlotHashesRef.current[activeVideoSlotRef.current]
+        : activePlaybackSegment.hash;
+    if (!boundSlotHash) return;
+    setObservedSegmentHashes((prev) =>
+      prev[activePlaybackSegment.index] === boundSlotHash
+        ? prev
+        : { ...prev, [activePlaybackSegment.index]: boundSlotHash },
+    );
+  }, [activePlaybackSegment, studio.clientMode]);
 
   // Dual-buffered A/B <video> segment playback + continuous A-V sync (drift <= 0.06s < 0.1s)
   const dualBufferPlan = useMemo(
@@ -2017,6 +2128,10 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
         studio.selectedClipId,
         effectiveAdjustmentClips,
         resolveKeyerForClip,
+        {
+          camera: depthCameraState.camera,
+          clipPlanes: depthCameraState.clipPlanes,
+        },
       );
       applyPowerWindowPostProcessToCanvas(canvas, activePowerWindow);
       applyHslQualifierPostProcessToCanvas(canvas, activeHslQualifier);
@@ -2307,6 +2422,8 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
     clipKeyerState,
     clipMotionTrackingState,
     colorNodeGraphState,
+    depthCameraState.camera,
+    depthCameraState.clipPlanes,
     effectiveAdjustmentClips,
     filmLookFrameSeed,
     isMulticamMode,
@@ -2539,12 +2656,15 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
 
         {/* Non-Blocking Smart Render Cache Status Pill */}
         {smartCacheStatusLabel && (
-          <div
+          <button
+            type="button"
             data-testid="monitor-smart-cache-pill"
             data-cache-ready={isSmartCacheReady ? "true" : "false"}
             data-cache-ready-count={String(previewCachePlan?.readyCount ?? 0)}
             data-cache-total-count={String(previewCachePlan?.totalCount ?? 0)}
-            className={`pointer-events-none absolute right-2 top-2 z-10 inline-flex items-center gap-1.5 rounded-[2px] border px-2 py-0.5 font-timecode text-[10px] shadow-sm backdrop-blur-sm ${
+            onClick={() => setCacheDiagnosticsOpen(true)}
+            title="クリックしてキャッシュ整合・性能比較パネルを開く"
+            className={`absolute right-2 top-2 z-10 inline-flex cursor-pointer items-center gap-1.5 rounded-[2px] border px-2 py-0.5 font-timecode text-[10px] shadow-sm backdrop-blur-sm transition-opacity hover:opacity-95 ${
               isSmartCacheReady
                 ? "border-[#38bdf8]/45 bg-[#0c1a24]/85 text-[#7dd3fc]"
                 : "border-[#f59e0b]/55 bg-[#1f1608]/90 text-[#fcd34d]"
@@ -2557,7 +2677,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
               }`}
             />
             <span className="whitespace-nowrap">{smartCacheStatusLabel}</span>
-          </div>
+          </button>
         )}
 
         {/* Initial Tauri Frame Loading Overlay */}
@@ -2611,6 +2731,17 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
                 : "メディアを追加してタイムラインへ配置するとここに表示されます"}
             </span>
           </div>
+        )}
+
+        {/* Browser-only Particle live SVG preview (single overlay plane); desktop app renders exact behind/front depth ordering via Rust */}
+        {studio.clientMode !== "tauri" && (
+          <ParticleMonitorOverlay
+            particleLayers={particleLayerState.particleLayers}
+            playheadMs={studio.playheadMs}
+            fps={timeline.fps}
+            width={activePreset.width}
+            height={activePreset.height}
+          />
         )}
 
         {/* Browser-only Trim Path live SVG preview; desktop app bakes identical Rust output */}
@@ -2968,6 +3099,19 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
             {fpsTelemetry.label}
           </span>
 
+          {/* Compact Preview Cache Integrity & Performance Diagnostics Trigger */}
+          <button
+            type="button"
+            data-testid="monitor-cache-diagnostics-button"
+            onClick={() => setCacheDiagnosticsOpen(true)}
+            aria-label="キャッシュ診断"
+            title="プレビューキャッシュの整合性（古い絵チェック・影響区間）と修正前後の性能比較を表示"
+            className="inline-flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          >
+            <ShieldCheck className="h-2.5 w-2.5 shrink-0 text-[var(--tone-cyan-fg)]" />
+            <span className="hidden whitespace-nowrap 2xl:inline">キャッシュ診断</span>
+          </button>
+
           {/* Compact Preview Frame Cache Clear Action */}
           <button
             type="button"
@@ -3261,6 +3405,19 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
           {programTransportBarElement}
         </>
       )}
+      <PreviewCacheDiagnosticsPanel
+        open={cacheDiagnosticsOpen}
+        onClose={() => setCacheDiagnosticsOpen(false)}
+        timeline={timeline}
+        plan={previewCachePlan}
+        lastInvalidation={previewCacheDiagnostics.lastInvalidation}
+        benchmarkReport={previewCacheDiagnostics.benchmarkReport}
+        observedSegmentHashes={observedSegmentHashes}
+        liveBaselineWaitMs={liveCacheWaitTiming.baselineWaitMs}
+        liveLatestWaitMs={liveCacheWaitTiming.latestWaitMs}
+        liveDroppedFrames={fpsTelemetry.droppedFrames}
+        onReinspectCache={handleReinspectPreviewCache}
+      />
     </section>
   );
 }

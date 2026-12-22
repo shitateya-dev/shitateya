@@ -23,6 +23,7 @@ export const MIXER_METER_CEILING_DB = 0;
 export const MIXER_CLIP_THRESHOLD_DB = -0.1;
 export const MIXER_CREST_FACTOR_DB = 3.0;
 export const MIXER_LINEAR_EPSILON = 1e-6;
+export const MASTER_DIM_ATTENUATION_DB = 20;
 
 export type MixerSubBusId = "dialogue" | "bgm" | "sfx";
 export type MixerBusId = "master" | MixerSubBusId;
@@ -106,6 +107,8 @@ export interface MixerBusStripState {
   muted: boolean;
   solo: boolean;
   dspBypassed: boolean;
+  /** Master-only temporary monitor attenuation (-20 dB), strictly independent of `muted` and `gainDb`. */
+  dimmed?: boolean;
 }
 
 export interface SidechainDuckingConfig {
@@ -176,6 +179,8 @@ export interface EvaluatedTrackStrip {
 export interface EvaluatedBusStrip {
   id: MixerBusId;
   effectiveMuted: boolean;
+  /** True when Master monitor DIM (-20 dB) is active. */
+  dimmed?: boolean;
   routedTrackIds: string[];
   preDuckingLevelDb: number;
   duckingGainReductionDb: number;
@@ -789,16 +794,18 @@ export function evaluateFairlightMixer(
   // Master bus final stage
   const masterBus = state.buses.master;
   const masterGainLinear = faderDbToLinearGain(masterBus.gainDb);
+  const masterDimmed = Boolean(masterBus.dimmed);
+  const masterDimLinear = masterDimmed ? dbToLinearAmplitude(-MASTER_DIM_ATTENUATION_DB) : 1;
   const masterMuted = masterBus.muted || masterGainLinear <= 0;
   const masterBalance = computeStereoBusBalanceGains(masterBus.pan);
   const masterL =
     !isPlaying || masterMuted
       ? 0
-      : Math.sqrt(busPowerL.master) * masterGainLinear * masterBalance.left;
+      : Math.sqrt(busPowerL.master) * masterGainLinear * masterDimLinear * masterBalance.left;
   const masterR =
     !isPlaying || masterMuted
       ? 0
-      : Math.sqrt(busPowerR.master) * masterGainLinear * masterBalance.right;
+      : Math.sqrt(busPowerR.master) * masterGainLinear * masterDimLinear * masterBalance.right;
   const masterTelemetry = isPlaying
     ? buildStereoTelemetry(masterL, masterR)
     : buildSilentTelemetry();
@@ -806,6 +813,7 @@ export function evaluateFairlightMixer(
   evaluatedBuses.master = {
     id: "master",
     effectiveMuted: masterMuted,
+    dimmed: masterDimmed,
     routedTrackIds: routedTracksByBus.master,
     preDuckingLevelDb: masterTelemetry.combinedLevelDb,
     duckingGainReductionDb: 0,
@@ -901,7 +909,9 @@ export function updateTrackStrip(
 export function updateBusStrip(
   state: FairlightMixerState,
   busId: MixerBusId,
-  patch: Partial<Pick<MixerBusStripState, "gainDb" | "pan" | "muted" | "solo" | "dspBypassed">>,
+  patch: Partial<
+    Pick<MixerBusStripState, "gainDb" | "pan" | "muted" | "solo" | "dspBypassed" | "dimmed">
+  >,
 ): FairlightMixerState {
   const current = state.buses[busId];
   return {
@@ -921,9 +931,16 @@ export function updateBusStrip(
         ...(patch.muted !== undefined ? { muted: patch.muted } : {}),
         ...(patch.solo !== undefined ? { solo: busId === "master" ? false : patch.solo } : {}),
         ...(patch.dspBypassed !== undefined ? { dspBypassed: patch.dspBypassed } : {}),
+        ...(patch.dimmed !== undefined
+          ? { dimmed: busId === "master" ? Boolean(patch.dimmed) : false }
+          : {}),
       },
     },
   };
+}
+
+export function toggleMasterDim(state: FairlightMixerState): FairlightMixerState {
+  return updateBusStrip(state, "master", { dimmed: !state.buses.master.dimmed });
 }
 
 export function toggleTrackMute(state: FairlightMixerState, trackId: string): FairlightMixerState {

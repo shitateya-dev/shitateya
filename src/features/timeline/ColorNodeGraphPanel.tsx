@@ -1,4 +1,14 @@
-import { GitBranch, Layers, Plus, Power, RotateCcw, Sparkles, Trash2 } from "lucide-react";
+import {
+  GitBranch,
+  Layers,
+  Plus,
+  Power,
+  Redo2,
+  RotateCcw,
+  Sparkles,
+  Trash2,
+  Undo2,
+} from "lucide-react";
 import { useMemo } from "react";
 import { PrecisionSlider } from "../../app/PrecisionSlider";
 import {
@@ -36,6 +46,11 @@ export interface ColorNodeGraphPanelProps {
   readonly onSetTopology: (topology: ColorNodeTopology) => void;
   readonly onApplyTemplate: (templateId: ColorNodeTemplateId) => void;
   readonly onUpdateSerialGrade: (nodeId: string, patch: Partial<SerialCustomGradeDelta>) => void;
+  readonly onToggleAllBypass?: () => void;
+  readonly canUndo?: boolean;
+  readonly canRedo?: boolean;
+  readonly onUndo?: () => void;
+  readonly onRedo?: () => void;
 }
 
 function resolveNodeAccentColor(kind: ColorNodeKind): string {
@@ -107,6 +122,11 @@ export function ColorNodeGraphPanel({
   onSetTopology,
   onApplyTemplate,
   onUpdateSerialGrade,
+  onToggleAllBypass,
+  canUndo = false,
+  canRedo = false,
+  onUndo,
+  onRedo,
 }: ColorNodeGraphPanelProps) {
   const layout = useMemo(() => computeColorNodeGraphLayout(graph), [graph]);
   const summary = useMemo(() => summarizeColorNodePipeline(graph), [graph]);
@@ -124,8 +144,8 @@ export function ColorNodeGraphPanel({
       data-testid="color-node-graph-panel"
       className={`space-y-2 text-[10px] text-[var(--text-primary)] ${disabled ? "opacity-55" : ""}`}
     >
-      {/* Top Status Bar + Serial/Parallel Topology Switcher */}
-      <div className="flex items-center justify-between gap-1">
+      {/* Top Status Bar + All-Bypass / Undo / Redo + Serial/Parallel Topology Switcher */}
+      <div className="flex flex-wrap items-center justify-between gap-1">
         <div className="flex min-w-0 items-center gap-1">
           <span
             data-testid="color-node-active-summary"
@@ -133,13 +153,69 @@ export function ColorNodeGraphPanel({
           >
             有効 {summary.activeCount}/{summary.totalCount}
           </span>
-          {summary.bypassedCount > 0 && (
+          {summary.allBypassed ? (
             <span
-              data-testid="color-node-bypass-count"
-              className="whitespace-nowrap rounded-[2px] border border-amber-500/40 bg-amber-500/15 px-1 py-0.5 text-[9px] text-amber-300 tabular-nums"
+              data-testid="color-node-all-bypass-badge"
+              className="whitespace-nowrap rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1 py-0.5 text-[9px] font-semibold text-[var(--tone-amber-fg)]"
             >
-              バイパス {summary.bypassedCount}
+              一括バイパス中
             </span>
+          ) : (
+            summary.bypassedCount > 0 && (
+              <span
+                data-testid="color-node-bypass-count"
+                className="whitespace-nowrap rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1 py-0.5 text-[9px] text-[var(--tone-amber-fg)] tabular-nums"
+              >
+                バイパス {summary.bypassedCount}
+              </span>
+            )
+          )}
+        </div>
+
+        <div className="flex shrink-0 items-center gap-1">
+          {onToggleAllBypass && (
+            <button
+              type="button"
+              data-testid="color-node-all-bypass-btn"
+              aria-pressed={summary.allBypassed}
+              disabled={disabled}
+              onClick={onToggleAllBypass}
+              title="全ノード・全色調を一括バイパスして元映像と前後比較 (Shift+D)"
+              className={`flex h-[20px] items-center gap-0.5 whitespace-nowrap rounded-[2px] border px-1.5 text-[9px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
+                summary.allBypassed
+                  ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                  : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <Power className="h-2.5 w-2.5 shrink-0" />
+              <span>{summary.allBypassed ? "比較解除" : "一括比較"}</span>
+            </button>
+          )}
+          {onUndo && (
+            <button
+              type="button"
+              data-testid="color-node-undo-btn"
+              aria-label="ノード操作を元に戻す"
+              disabled={disabled || !canUndo}
+              onClick={onUndo}
+              title="カラーノード操作を元に戻す"
+              className="flex h-[20px] w-[20px] items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <Undo2 className="h-2.5 w-2.5" />
+            </button>
+          )}
+          {onRedo && (
+            <button
+              type="button"
+              data-testid="color-node-redo-btn"
+              aria-label="ノード操作をやり直す"
+              disabled={disabled || !canRedo}
+              onClick={onRedo}
+              title="カラーノード操作をやり直す"
+              className="flex h-[20px] w-[20px] items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <Redo2 className="h-2.5 w-2.5" />
+            </button>
           )}
         </div>
 

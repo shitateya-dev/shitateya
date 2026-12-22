@@ -74,6 +74,27 @@ export interface Scene3DBackgroundSpec {
   imageSource?: CanvasImageSource | null;
 }
 
+export type Scene3DGizmoMode = "translate" | "rotate" | "scale";
+export type Scene3DGizmoAxis = "x" | "y" | "z";
+
+export interface TransformGizmoHandle2D {
+  axis: Scene3DGizmoAxis;
+  label: "X" | "Y" | "Z";
+  endX: number;
+  endY: number;
+  screenDirX: number;
+  screenDirY: number;
+  color: string;
+}
+
+export interface TransformGizmo2D {
+  objectId: string;
+  mode: Scene3DGizmoMode;
+  originX: number;
+  originY: number;
+  handles: TransformGizmoHandle2D[];
+}
+
 export interface Scene3DRenderOptions {
   width: number;
   height: number;
@@ -87,6 +108,8 @@ export interface Scene3DRenderOptions {
   renderTarget?: Scene3DRenderTarget;
   showGrid?: boolean;
   showGizmo?: boolean;
+  gizmoMode?: Scene3DGizmoMode;
+  activeGizmoAxis?: Scene3DGizmoAxis | null;
   showWireframeOverlay?: boolean;
   shadingMode?: LookDevShadingMode;
 }
@@ -163,7 +186,212 @@ export interface Scene3DRenderPlan {
   textExtrusions: Scene3DTextExtrusionPlanItem[];
   gizmoCenter: readonly [number, number];
   gizmoAxes: GizmoAxis2D[];
+  transformGizmo?: TransformGizmo2D | null;
   stats: Scene3DRenderStats;
+}
+
+function pointInTriangle2D(
+  px: number,
+  py: number,
+  p0: readonly [number, number],
+  p1: readonly [number, number],
+  p2: readonly [number, number],
+): boolean {
+  const d1 = (px - p1[0]) * (p0[1] - p1[1]) - (p0[0] - p1[0]) * (py - p1[1]);
+  const d2 = (px - p2[0]) * (p1[1] - p2[1]) - (p1[0] - p2[0]) * (py - p2[1]);
+  const d3 = (px - p0[0]) * (p2[1] - p0[1]) - (p2[0] - p0[0]) * (py - p0[1]);
+  const hasNeg = d1 < 0 || d2 < 0 || d3 < 0;
+  const hasPos = d1 > 0 || d2 > 0 || d3 > 0;
+  return !(hasNeg && hasPos);
+}
+
+function distanceToSegment2D(
+  px: number,
+  py: number,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+): number {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq <= 1e-6) return Math.hypot(px - x1, py - y1);
+  const t = Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / lenSq));
+  return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+}
+
+/**
+ * 投影済み三角形群から手前優先で画面上の立体物をピック選択する。
+ * 非表示オブジェクトは描画計画に含まれないため自然に除外される。
+ */
+export function pickScene3DObjectAtPoint(
+  plan: Scene3DRenderPlan | null | undefined,
+  x: number,
+  y: number,
+): string | null {
+  if (!plan || !Number.isFinite(x) || !Number.isFinite(y)) return null;
+  // plan.triangles は奥 → 手前順にソート済みのため、末尾から走査すれば最前面が当たる
+  for (let i = plan.triangles.length - 1; i >= 0; i -= 1) {
+    const tri = plan.triangles[i];
+    if (pointInTriangle2D(x, y, tri.points[0], tri.points[1], tri.points[2])) {
+      return tri.objectId;
+    }
+  }
+  return null;
+}
+
+/**
+ * 選択中オブジェクトの原点に表示された X/Y/Z 操作ギズモハンドルをヒットテストする。
+ */
+export function hitTestScene3DGizmo(
+  plan: Scene3DRenderPlan | null | undefined,
+  x: number,
+  y: number,
+  radiusPx = 14,
+): Scene3DGizmoAxis | null {
+  const gizmo = plan?.transformGizmo;
+  if (!gizmo || !Number.isFinite(x) || !Number.isFinite(y)) return null;
+
+  let bestAxis: Scene3DGizmoAxis | null = null;
+  let bestDist = radiusPx;
+
+  for (const handle of gizmo.handles) {
+    const tipDist = Math.hypot(x - handle.endX, y - handle.endY);
+    const shaftDist = distanceToSegment2D(
+      x,
+      y,
+      gizmo.originX,
+      gizmo.originY,
+      handle.endX,
+      handle.endY,
+    );
+    const dist = Math.min(tipDist, shaftDist + 2);
+    if (dist <= bestDist) {
+      bestDist = dist;
+      bestAxis = handle.axis;
+    }
+  }
+  return bestAxis;
+}
+
+/**
+ * ギズモドラッグ量（開始点からの差分）を対象軸の画面投影方向へ射影し、
+ * 移動・回転・拡縮の安全な Transform パッチを返す（スケールは正の最小値へクランプ）。
+ */
+export function computeGizmoDragTransformPatch(params: {
+  startTransform: Transform3D;
+  mode: Scene3DGizmoMode;
+  axis: Scene3DGizmoAxis;
+  handle: TransformGizmoHandle2D;
+  deltaX: number;
+  deltaY: number;
+  worldUnitsPerPx?: number;
+}): {
+  position?: Partial<Vec3>;
+  rotationDeg?: Partial<Vec3>;
+  scale?: Partial<Vec3>;
+} {
+  const { startTransform, mode, axis, handle, deltaX, deltaY } = params;
+  const projectedPx = deltaX * handle.screenDirX + deltaY * handle.screenDirY;
+
+  if (mode === "translate") {
+    const scale = params.worldUnitsPerPx ?? 0.018;
+    const nextValue = startTransform.position[axis] + projectedPx * scale;
+    return {
+      position: {
+        [axis]: Number(clampNumber(nextValue, -200, 200).toFixed(3)),
+      },
+    };
+  }
+
+  if (mode === "rotate") {
+    // 回転操作は軸に直交するスクリーン移動（または軸方向ドラッグ）でも直感的に回せるよう両方を反映
+    const tangentPx = -deltaX * handle.screenDirY + deltaY * handle.screenDirX;
+    const rotPx = Math.abs(tangentPx) >= Math.abs(projectedPx) * 0.5 ? tangentPx : projectedPx;
+    const nextDeg = startTransform.rotationDeg[axis] + rotPx * 0.75;
+    return {
+      rotationDeg: {
+        [axis]: Number(nextDeg.toFixed(1)),
+      },
+    };
+  }
+
+  // scale: 正の最小値 0.05〜20 へ安全クランプ
+  const nextScale = clampNumber(startTransform.scale[axis] + projectedPx * 0.012, 0.05, 20);
+  return {
+    scale: {
+      [axis]: Number(nextScale.toFixed(3)),
+    },
+  };
+}
+
+function buildTransformGizmo2D(params: {
+  viewProj: ReturnType<typeof mat4Multiply>;
+  cameraEye: Vec3;
+  object: Scene3DRenderObject;
+  mode: Scene3DGizmoMode;
+  width: number;
+  height: number;
+}): TransformGizmo2D | null {
+  const { viewProj, cameraEye, object, mode, width, height } = params;
+  const origin = object.transform.position;
+  const originScreen = projectToScreen(viewProj, origin, width, height);
+  if (!originScreen.visible) return null;
+
+  const camDist = Math.max(
+    1.2,
+    Math.hypot(origin.x - cameraEye.x, origin.y - cameraEye.y, origin.z - cameraEye.z),
+  );
+  const axisWorldLen = clampNumber(camDist * 0.16, 0.55, 2.4);
+
+  const axisDefs: ReadonlyArray<{
+    axis: Scene3DGizmoAxis;
+    label: "X" | "Y" | "Z";
+    dir: Vec3;
+    color: string;
+  }> = [
+    { axis: "x", label: "X", dir: { x: 1, y: 0, z: 0 }, color: "#f07171" },
+    { axis: "y", label: "Y", dir: { x: 0, y: 1, z: 0 }, color: "#4fd18b" },
+    { axis: "z", label: "Z", dir: { x: 0, y: 0, z: 1 }, color: "#6ba5ff" },
+  ];
+
+  const handles: TransformGizmoHandle2D[] = [];
+  for (const def of axisDefs) {
+    const tipWorld: Vec3 = {
+      x: origin.x + def.dir.x * axisWorldLen,
+      y: origin.y + def.dir.y * axisWorldLen,
+      z: origin.z + def.dir.z * axisWorldLen,
+    };
+    const tipScreen = projectToScreen(viewProj, tipWorld, width, height);
+    if (!tipScreen.visible) continue;
+    const rawDx = tipScreen.x - originScreen.x;
+    const rawDy = tipScreen.y - originScreen.y;
+    const rawLen = Math.hypot(rawDx, rawDy);
+    if (rawLen < 2) continue;
+    // ハンドルが短すぎたり長すぎたりしても常に掴みやすい 52〜82px に収める
+    const targetLen = clampNumber(rawLen, 52, 82);
+    const screenDirX = rawDx / rawLen;
+    const screenDirY = rawDy / rawLen;
+    handles.push({
+      axis: def.axis,
+      label: def.label,
+      endX: originScreen.x + screenDirX * targetLen,
+      endY: originScreen.y + screenDirY * targetLen,
+      screenDirX,
+      screenDirY,
+      color: def.color,
+    });
+  }
+
+  if (handles.length === 0) return null;
+  return {
+    objectId: object.id,
+    mode,
+    originX: originScreen.x,
+    originY: originScreen.y,
+    handles,
+  };
 }
 
 function projectToScreen(
@@ -611,6 +839,19 @@ export function buildScene3DRenderPlan(options: Scene3DRenderOptions): Scene3DRe
   projectedTriangles.sort((a, b) => (b.sortDepth ?? b.depth) - (a.sortDepth ?? a.depth));
   textExtrusions.sort((a, b) => b.averageDepth - a.averageDepth);
 
+  const selectedObj = options.objects.find((obj) => obj.visible && obj.selected) ?? null;
+  const transformGizmo =
+    options.renderTarget !== "export" && options.showGizmo !== false && selectedObj
+      ? buildTransformGizmo2D({
+          viewProj,
+          cameraEye,
+          object: selectedObj,
+          mode: options.gizmoMode ?? "translate",
+          width,
+          height,
+        })
+      : null;
+
   const drawnTriangles = projectedTriangles.length;
   return {
     gridSegments,
@@ -618,6 +859,7 @@ export function buildScene3DRenderPlan(options: Scene3DRenderOptions): Scene3DRe
     textExtrusions,
     gizmoCenter: gizmo.center,
     gizmoAxes: options.showGizmo === false ? [] : gizmo.axes,
+    transformGizmo,
     stats: {
       totalTriangles,
       drawnTriangles,
@@ -784,6 +1026,86 @@ export function renderScene3DToCanvas(
         phase: "rim_glow",
       });
     }
+  }
+
+  // 6.5 選択中オブジェクトの対話 X/Y/Z 変形ギズモ（プレビュー表示時のみ描画）
+  if (renderTarget !== "export" && plan.transformGizmo) {
+    const tg = plan.transformGizmo;
+    const activeAxis = options.activeGizmoAxis ?? null;
+
+    if (tg.mode === "rotate") {
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(tg.originX, tg.originY, 44, 0, Math.PI * 2);
+      ctx.strokeStyle = "rgba(226, 232, 240, 0.35)";
+      ctx.lineWidth = 1.25;
+      ctx.setLineDash([4, 4]);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    for (const handle of tg.handles) {
+      const isActive = activeAxis === handle.axis;
+      const strokeColor = isActive ? "#ffffff" : handle.color;
+      ctx.beginPath();
+      ctx.moveTo(tg.originX, tg.originY);
+      ctx.lineTo(handle.endX, handle.endY);
+      ctx.strokeStyle = strokeColor;
+      ctx.lineWidth = isActive ? 3.5 : 2.5;
+      ctx.stroke();
+
+      if (tg.mode === "translate") {
+        const angle = Math.atan2(handle.screenDirY, handle.screenDirX);
+        const arrowLen = 10;
+        ctx.beginPath();
+        ctx.moveTo(handle.endX, handle.endY);
+        ctx.lineTo(
+          handle.endX - arrowLen * Math.cos(angle - 0.45),
+          handle.endY - arrowLen * Math.sin(angle - 0.45),
+        );
+        ctx.lineTo(
+          handle.endX - arrowLen * Math.cos(angle + 0.45),
+          handle.endY - arrowLen * Math.sin(angle + 0.45),
+        );
+        ctx.closePath();
+        ctx.fillStyle = strokeColor;
+        ctx.fill();
+      } else if (tg.mode === "scale") {
+        ctx.fillStyle = strokeColor;
+        ctx.fillRect(handle.endX - 5.5, handle.endY - 5.5, 11, 11);
+      } else {
+        ctx.beginPath();
+        ctx.arc(handle.endX, handle.endY, isActive ? 8.5 : 7, 0, Math.PI * 2);
+        ctx.strokeStyle = strokeColor;
+        ctx.lineWidth = 2;
+        ctx.fillStyle = "rgba(17, 19, 23, 0.85)";
+        ctx.fill();
+        ctx.stroke();
+      }
+
+      const labelX = handle.endX + handle.screenDirX * 14;
+      const labelY = handle.endY + handle.screenDirY * 14;
+      ctx.beginPath();
+      ctx.arc(labelX, labelY, 7.5, 0, Math.PI * 2);
+      ctx.fillStyle = isActive ? handle.color : "rgba(17, 19, 23, 0.85)";
+      ctx.fill();
+      ctx.strokeStyle = handle.color;
+      ctx.lineWidth = 1.25;
+      ctx.stroke();
+      ctx.font = "700 9px Inter, system-ui, sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillStyle = isActive ? "#111317" : handle.color;
+      ctx.fillText(handle.label, labelX, labelY + 0.5);
+    }
+
+    ctx.beginPath();
+    ctx.arc(tg.originX, tg.originY, 4.5, 0, Math.PI * 2);
+    ctx.fillStyle = "#f8fafc";
+    ctx.fill();
+    ctx.strokeStyle = "#111317";
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
   }
 
   // 7. 右上 XYZ ギズモ軸

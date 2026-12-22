@@ -1,18 +1,31 @@
 import {
   AlertTriangle,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   Download,
   FolderOpen,
   Images,
+  Pause,
+  Play,
   RefreshCw,
+  Repeat,
+  SkipBack,
+  SkipForward,
+  Trash2,
 } from "lucide-react";
-import { type ChangeEvent, useMemo, useRef, useState } from "react";
+import { type ChangeEvent, useEffect, useMemo, useRef, useState } from "react";
 import type { StudioStateController } from "../../app/useStudioState";
 import type { TimelineClipDto_Serialize } from "../../generated/bindings";
 import {
+  buildImageSequencePlaybackFrames,
+  computeImageSequenceTimingSummary,
   createSampleGapSequencePaths,
   extractBaseName,
+  findAdjacentMissingSlotPlaybackIndex,
+  IMAGE_SEQUENCE_HOLD_OPTIONS,
+  IMAGE_SEQUENCE_LOOP_MAX,
+  IMAGE_SEQUENCE_LOOP_MIN,
   type ImageSequenceGapPolicy,
   listAllResolvedSequenceSlots,
 } from "./imageSequenceEngine";
@@ -47,6 +60,8 @@ export function ImageSequencePanel({
   const [exportPadWidth, setExportPadWidth] = useState(4);
   const [transparentBg, setTransparentBg] = useState(true);
   const [replacingFrameNumber, setReplacingFrameNumber] = useState<number | null>(null);
+  const [previewPlaying, setPreviewPlaying] = useState(false);
+  const [previewIndex, setPreviewIndex] = useState(0);
   const importFileRef = useRef<HTMLInputElement | null>(null);
   const replaceFileRef = useRef<HTMLInputElement | null>(null);
   const substituteFileRef = useRef<HTMLInputElement | null>(null);
@@ -65,6 +80,62 @@ export function ImageSequencePanel({
   );
 
   const fps = Math.max(1, studio.timeline?.fps ?? 24);
+  const timingSummary = useMemo(
+    () => (activeSequence ? computeImageSequenceTimingSummary(activeSequence, fps) : null),
+    [activeSequence, fps],
+  );
+  const playbackFrames = useMemo(
+    () => (activeSequence ? buildImageSequencePlaybackFrames(activeSequence) : []),
+    [activeSequence],
+  );
+  const safePreviewIndex =
+    playbackFrames.length > 0 ? Math.max(0, Math.min(playbackFrames.length - 1, previewIndex)) : 0;
+  const activePlaybackFrame = playbackFrames[safePreviewIndex] ?? null;
+  const prevMissingIdx = useMemo(
+    () => findAdjacentMissingSlotPlaybackIndex(playbackFrames, safePreviewIndex, "prev"),
+    [playbackFrames, safePreviewIndex],
+  );
+  const nextMissingIdx = useMemo(
+    () => findAdjacentMissingSlotPlaybackIndex(playbackFrames, safePreviewIndex, "next"),
+    [playbackFrames, safePreviewIndex],
+  );
+
+  useEffect(() => {
+    if (!previewPlaying || playbackFrames.length === 0) return;
+    const intervalMs = Math.max(16, Math.round(1000 / fps));
+    const timer = window.setInterval(() => {
+      setPreviewIndex((prev) => (prev + 1) % playbackFrames.length);
+    }, intervalMs);
+    return () => window.clearInterval(timer);
+  }, [previewPlaying, playbackFrames.length, fps]);
+
+  const activeSequenceKey = activeSequence?.clipId ?? null;
+  useEffect(() => {
+    if (activeSequenceKey === null) {
+      setPreviewPlaying(false);
+      setPreviewIndex(0);
+    }
+  }, [activeSequenceKey]);
+
+  const handleStepPreview = (delta: number) => {
+    if (playbackFrames.length === 0) return;
+    setPreviewPlaying(false);
+    setPreviewIndex((prev) => (prev + delta + playbackFrames.length) % playbackFrames.length);
+  };
+
+  const handleJumpMissing = (direction: "prev" | "next") => {
+    const targetIdx = direction === "prev" ? prevMissingIdx : nextMissingIdx;
+    if (targetIdx === null) return;
+    setPreviewPlaying(false);
+    setPreviewIndex(targetIdx);
+  };
+
+  const handleClearSequence = () => {
+    if (!activeSequence) return;
+    setPreviewPlaying(false);
+    setPreviewIndex(0);
+    imageSequenceStoreActions.removeSequence(activeSequence.clipId);
+  };
   const activeTrackId = useMemo(() => {
     const tracks = studio.timeline?.tracks ?? [];
     const overlayTrack = tracks.find((t) => t.kind === "video" && t.id !== "v1");
@@ -231,24 +302,233 @@ export function ImageSequencePanel({
             </p>
           ) : (
             <div className="space-y-2">
-              {/* Summary Header */}
+              {/* Summary Header + Clear Action */}
               <div className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5">
                 <div className="flex items-center justify-between gap-2">
                   <span className="truncate font-semibold text-[var(--text-primary)]">
                     {activeSequence.name}
                   </span>
-                  <span
-                    data-testid="image-sequence-span-summary"
-                    className="shrink-0 text-[9.5px] text-[var(--text-secondary)] tabular-nums"
+                  <button
+                    type="button"
+                    data-testid="image-sequence-clear-btn"
+                    title="読み込み済みの連番を解除してやり直す"
+                    onClick={handleClearSequence}
+                    className="flex shrink-0 items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[9px] text-[var(--text-secondary)] hover:border-[var(--status-danger)] hover:text-[var(--status-danger)]"
                   >
-                    #{activeSequence.startNumber}〜#{activeSequence.endNumber}（全
-                    {activeSequence.totalSlots}コマ / {fps}fps）
-                  </span>
+                    <Trash2 className="h-2.5 w-2.5" />
+                    <span>連番解除</span>
+                  </button>
+                </div>
+                <div
+                  data-testid="image-sequence-span-summary"
+                  className="mt-0.5 text-[9.5px] text-[var(--text-secondary)] tabular-nums"
+                >
+                  #{activeSequence.startNumber}〜#{activeSequence.endNumber}（全
+                  {activeSequence.totalSlots}コマ / {fps}fps）
+                  {timingSummary && (
+                    <span
+                      data-testid="image-sequence-timing-summary"
+                      className="ml-1 font-medium text-[var(--text-primary)]"
+                    >
+                      → 再生 {timingSummary.totalPlaybackFrames}コマ（
+                      {timingSummary.durationSec.toFixed(2)}s）
+                    </span>
+                  )}
                 </div>
                 <div className="mt-0.5 text-[9px] text-[var(--text-muted)] tabular-nums">
                   実在 {activeSequence.frames.length} 枚 · 透過・位置保持モード
                 </div>
               </div>
+
+              {/* Timing Controls (1/2/3 Hold Frames, Reverse, Loop Count) */}
+              {timingSummary && (
+                <div
+                  data-testid="image-sequence-timing-controls"
+                  className="space-y-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[9.5px] font-medium text-[var(--text-secondary)]">
+                      コマ打ち
+                    </span>
+                    <div className="flex items-center gap-1">
+                      {IMAGE_SEQUENCE_HOLD_OPTIONS.map((hold) => {
+                        const active = timingSummary.holdFrames === hold;
+                        return (
+                          <button
+                            key={hold}
+                            type="button"
+                            data-testid={`image-sequence-hold-${hold}`}
+                            aria-pressed={active}
+                            onClick={() => {
+                              setPreviewIndex(0);
+                              imageSequenceStoreActions.setTiming(activeSequence.clipId, {
+                                holdFrames: hold,
+                              });
+                            }}
+                            className={`rounded-[2px] border px-1.5 py-0.5 text-[9px] font-medium tabular-nums transition-colors ${
+                              active
+                                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                                : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)]"
+                            }`}
+                          >
+                            {hold}コマ打ち
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      data-testid="image-sequence-reverse-toggle"
+                      aria-pressed={timingSummary.reverse}
+                      onClick={() => {
+                        setPreviewIndex(0);
+                        imageSequenceStoreActions.setTiming(activeSequence.clipId, {
+                          reverse: !timingSummary.reverse,
+                        });
+                      }}
+                      className={`flex items-center gap-1 rounded-[2px] border px-1.5 py-0.5 text-[9px] font-medium transition-colors ${
+                        timingSummary.reverse
+                          ? "border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] text-[var(--tone-cyan-fg)]"
+                          : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)]"
+                      }`}
+                    >
+                      <Repeat className="h-2.5 w-2.5" />
+                      <span>逆再生 {timingSummary.reverse ? "オン" : "オフ"}</span>
+                    </button>
+                    <label className="flex items-center gap-1 text-[9px] text-[var(--text-secondary)]">
+                      <span>ループ</span>
+                      <input
+                        type="number"
+                        data-testid="image-sequence-loop-input"
+                        min={IMAGE_SEQUENCE_LOOP_MIN}
+                        max={IMAGE_SEQUENCE_LOOP_MAX}
+                        value={timingSummary.loopCount}
+                        onChange={(e) => {
+                          setPreviewIndex(0);
+                          imageSequenceStoreActions.setTiming(activeSequence.clipId, {
+                            loopCount: Number.parseInt(e.target.value, 10) || 1,
+                          });
+                        }}
+                        className="h-[22px] w-12 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 text-right font-timecode text-[9.5px] text-[var(--text-primary)] tabular-nums outline-none focus:border-[var(--accent-focus)]"
+                      />
+                      <span>回</span>
+                    </label>
+                  </div>
+                </div>
+              )}
+
+              {/* Mini Preview Player & Missing-Frame Jump */}
+              {activePlaybackFrame && (
+                <div
+                  data-testid="image-sequence-preview-card"
+                  className="space-y-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2"
+                >
+                  <div className="flex items-center justify-between gap-2 text-[9px]">
+                    <span className="font-medium text-[var(--text-secondary)]">連番プレビュー</span>
+                    <span
+                      data-testid="image-sequence-preview-counter"
+                      className="font-timecode text-[var(--text-primary)] tabular-nums"
+                    >
+                      再生 {safePreviewIndex + 1}/{playbackFrames.length} · #
+                      {activePlaybackFrame.slot.number}
+                    </span>
+                  </div>
+                  <div
+                    data-testid="image-sequence-preview-stage"
+                    data-preview-kind={activePlaybackFrame.slot.kind}
+                    data-preview-number={String(activePlaybackFrame.slot.number)}
+                    style={{
+                      backgroundImage:
+                        "linear-gradient(45deg, var(--bg-canvas) 25%, transparent 25%), linear-gradient(-45deg, var(--bg-canvas) 25%, transparent 25%), linear-gradient(45deg, transparent 75%, var(--bg-canvas) 75%), linear-gradient(-45deg, transparent 75%, var(--bg-canvas) 75%)",
+                      backgroundSize: "12px 12px",
+                      backgroundPosition: "0 0, 0 6px, 6px -6px, -6px 0",
+                    }}
+                    className="flex h-[56px] flex-col items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-center"
+                  >
+                    <span
+                      data-testid="image-sequence-preview-status"
+                      className={`rounded-[2px] px-1.5 py-0.5 text-[9.5px] font-semibold ${
+                        activePlaybackFrame.slot.isMissingSlot
+                          ? "border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                          : "border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
+                      }`}
+                    >
+                      {activePlaybackFrame.slot.kind === "image"
+                        ? `実絵 #${activePlaybackFrame.slot.number}`
+                        : activePlaybackFrame.slot.kind === "blank"
+                          ? `欠番 #${activePlaybackFrame.slot.number}（透明）`
+                          : activePlaybackFrame.slot.kind === "hold_previous"
+                            ? `欠番 #${activePlaybackFrame.slot.number}（直前 #${activePlaybackFrame.slot.heldFromNumber} で補完）`
+                            : `欠番 #${activePlaybackFrame.slot.number}（指定画像で補完）`}
+                    </span>
+                    <span className="mt-0.5 max-w-full truncate text-[9px] text-[var(--text-secondary)]">
+                      {activePlaybackFrame.slot.kind === "blank"
+                        ? "透明のまま表示"
+                        : extractBaseName(activePlaybackFrame.slot.path)}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-5 gap-1">
+                    <button
+                      type="button"
+                      data-testid="image-sequence-jump-prev-missing-btn"
+                      disabled={prevMissingIdx === null}
+                      title="前の欠番コマへジャンプ"
+                      onClick={() => handleJumpMissing("prev")}
+                      className="flex h-[22px] items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[9px] text-[var(--text-secondary)] hover:border-[var(--tone-amber-border)] hover:text-[var(--tone-amber-fg)] disabled:cursor-not-allowed disabled:opacity-40"
+                    >
+                      <SkipBack className="h-3 w-3" />
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="image-sequence-step-prev-btn"
+                      title="1コマ戻す"
+                      onClick={() => handleStepPreview(-1)}
+                      className="flex h-[22px] items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[9px] text-[var(--text-primary)] hover:border-[var(--accent-focus)]"
+                    >
+                      <ChevronLeft className="h-3 w-3" />
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="image-sequence-preview-play-btn"
+                      aria-pressed={previewPlaying}
+                      title={previewPlaying ? "プレビューを停止" : "連番をプレビュー再生"}
+                      onClick={() => setPreviewPlaying((v) => !v)}
+                      className={`flex h-[22px] items-center justify-center gap-0.5 rounded-[2px] border text-[9px] font-medium ${
+                        previewPlaying
+                          ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                          : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:border-[var(--accent-focus)]"
+                      }`}
+                    >
+                      {previewPlaying ? (
+                        <Pause className="h-3 w-3" />
+                      ) : (
+                        <Play className="h-3 w-3" />
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="image-sequence-step-next-btn"
+                      title="1コマ進める"
+                      onClick={() => handleStepPreview(1)}
+                      className="flex h-[22px] items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[9px] text-[var(--text-primary)] hover:border-[var(--accent-focus)]"
+                    >
+                      <ChevronRight className="h-3 w-3" />
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="image-sequence-jump-next-missing-btn"
+                      disabled={nextMissingIdx === null}
+                      title="次の欠番コマへジャンプ"
+                      onClick={() => handleJumpMissing("next")}
+                      className="flex h-[22px] items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[9px] text-[var(--text-secondary)] hover:border-[var(--tone-amber-border)] hover:text-[var(--tone-amber-fg)] disabled:cursor-not-allowed disabled:opacity-40"
+                    >
+                      <SkipForward className="h-3 w-3" />
+                    </button>
+                  </div>
+                </div>
+              )}
 
               {/* Missing Frame Alert */}
               {activeSequence.missingIndices.length > 0 && (

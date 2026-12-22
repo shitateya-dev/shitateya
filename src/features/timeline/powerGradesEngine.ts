@@ -91,6 +91,8 @@ export interface GradePasteMask {
   readonly tone: boolean;
   readonly whiteBalance: boolean;
   readonly lut: boolean;
+  readonly nodes?: boolean;
+  readonly curves?: boolean;
 }
 
 export const DEFAULT_GRADE_PASTE_MASK: GradePasteMask = {
@@ -98,6 +100,8 @@ export const DEFAULT_GRADE_PASTE_MASK: GradePasteMask = {
   tone: true,
   whiteBalance: true,
   lut: true,
+  nodes: true,
+  curves: true,
 };
 
 export interface PowerGradeStill {
@@ -604,7 +608,9 @@ export function getPowerGradeCategoryLabel(category: PowerGradeCategory): string
 }
 
 export function hasAnyGradePasteMaskSelected(mask: GradePasteMask): boolean {
-  return mask.wheels || mask.tone || mask.whiteBalance || mask.lut;
+  return Boolean(
+    mask.wheels || mask.tone || mask.whiteBalance || mask.lut || mask.nodes || mask.curves,
+  );
 }
 
 function resolveClipContext(
@@ -1305,9 +1311,13 @@ export const powerGradesStoreActions = {
   },
 
   togglePasteMaskKey(key: keyof GradePasteMask): GradePasteMask {
+    const currentValue =
+      key === "nodes" || key === "curves"
+        ? (powerGradesState.pasteMask[key] ?? true)
+        : powerGradesState.pasteMask[key];
     const nextMask: GradePasteMask = {
       ...powerGradesState.pasteMask,
-      [key]: !powerGradesState.pasteMask[key],
+      [key]: !currentValue,
     };
     powerGradesState = { ...powerGradesState, pasteMask: nextMask };
     emitPowerGradesState();

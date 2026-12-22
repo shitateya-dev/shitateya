@@ -2853,6 +2853,57 @@ impl ShitateyaApp {
         })
     }
 
+    pub fn upsert_particle_layer(
+        &self,
+        project_id: &str,
+        layer: crate::features::timeline::domain::ParticleLayer,
+        source: &str,
+    ) -> Result<TimelineSequence, CoreError> {
+        self.record_timeline_edit(project_id, source, "Particle layer updated", || {
+            Ok(self
+                .timeline_flows()
+                .upsert_particle_layer(project_id, layer)?)
+        })
+    }
+
+    pub fn remove_particle_layer(
+        &self,
+        project_id: &str,
+        particle_layer_id: &str,
+        source: &str,
+    ) -> Result<TimelineSequence, CoreError> {
+        self.record_timeline_edit(project_id, source, "Particle layer removed", || {
+            Ok(self
+                .timeline_flows()
+                .remove_particle_layer(project_id, particle_layer_id)?)
+        })
+    }
+
+    pub fn set_depth_camera(
+        &self,
+        project_id: &str,
+        spec: Option<crate::features::timeline::domain::DepthCameraSpec>,
+        source: &str,
+    ) -> Result<TimelineSequence, CoreError> {
+        self.record_timeline_edit(project_id, source, "Depth camera updated", || {
+            Ok(self.timeline_flows().set_depth_camera(project_id, spec)?)
+        })
+    }
+
+    pub fn set_clip_depth_plane(
+        &self,
+        project_id: &str,
+        clip_id: &str,
+        spec: Option<crate::features::timeline::domain::ClipDepthPlaneSpec>,
+        source: &str,
+    ) -> Result<TimelineSequence, CoreError> {
+        self.record_timeline_edit(project_id, source, "Clip depth plane updated", || {
+            Ok(self
+                .timeline_flows()
+                .set_clip_depth_plane(project_id, clip_id, spec)?)
+        })
+    }
+
     /// Parses and imports a list of numbered transparent PNG files as a single frame-accurate
     /// timeline image sequence clip.
     #[allow(clippy::too_many_arguments)]
@@ -2991,7 +3042,6 @@ impl ShitateyaApp {
         let outcome = export_timeline_png_sequence_adapter(&sequence, spec, &self.frame_renderer)?;
         Ok(outcome)
     }
-
     pub fn set_audio_split_edit(
         &self,
         project_id: &str,

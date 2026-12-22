@@ -134,10 +134,12 @@ function LumaWaveformSvg({ waveform, gain, showSafeGuides, expanded }: WaveformS
   return (
     <div
       data-testid="scope-card-waveform"
-      className="flex flex-col rounded-[3px] border border-[var(--border-subtle)] bg-[#111317] p-1.5"
+      className="flex flex-col rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5"
     >
-      <div className="mb-1 flex items-center justify-between gap-2 px-0.5 text-[10px]">
-        <span className="font-semibold tracking-[0.04em] text-[#8be3c1]">LUMA WAVEFORM</span>
+      <div className="mb-1 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 px-0.5 text-[10px]">
+        <span className="font-semibold tracking-[0.04em] text-[var(--tone-emerald-fg)]">
+          LUMA WAVEFORM
+        </span>
         <span className="font-timecode text-[9px] text-[var(--text-muted)]">
           Avg {waveform.avgIre.toFixed(1)} / Peak {waveform.maxIre.toFixed(0)} IRE
         </span>
@@ -361,16 +363,25 @@ function RgbParadeSvg({ parade, gain, showSafeGuides, expanded }: ParadeSvgProps
   return (
     <div
       data-testid="scope-card-parade"
-      className="flex flex-col rounded-[3px] border border-[var(--border-subtle)] bg-[#111317] p-1.5"
+      className="flex flex-col rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5"
     >
-      <div className="mb-1 flex items-center justify-between gap-2 px-0.5 text-[10px]">
+      <div className="mb-1 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 px-0.5 text-[10px]">
         <span className="font-semibold tracking-[0.04em] text-[var(--text-primary)]">
           RGB PARADE
         </span>
-        <span className="font-timecode flex items-center gap-1.5 text-[9px]">
-          <span className="text-[#ef5a5a]">R {parade.r.avgIre.toFixed(1)}</span>
-          <span className="text-[#4cd680]">G {parade.g.avgIre.toFixed(1)}</span>
-          <span className="text-[#5794ff]">B {parade.b.avgIre.toFixed(1)}</span>
+        <span className="font-timecode flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[9px] text-[var(--text-primary)]">
+          <span className="inline-flex items-center gap-0.5">
+            <span className="inline-block h-1.5 w-1.5 rounded-full bg-[var(--status-danger)]" />R{" "}
+            {parade.r.avgIre.toFixed(1)}
+          </span>
+          <span className="inline-flex items-center gap-0.5">
+            <span className="inline-block h-1.5 w-1.5 rounded-full bg-[var(--status-ok)]" />G{" "}
+            {parade.g.avgIre.toFixed(1)}
+          </span>
+          <span className="inline-flex items-center gap-0.5">
+            <span className="inline-block h-1.5 w-1.5 rounded-full bg-[var(--accent-focus)]" />B{" "}
+            {parade.b.avgIre.toFixed(1)}
+          </span>
           <span className="text-[var(--text-muted)]">({CAST_LABELS[parade.dominantCast]})</span>
         </span>
       </div>
@@ -521,10 +532,10 @@ function VectorscopeSvg({ vectorscope, gain, showSkinToneLine, expanded }: Vecto
   return (
     <div
       data-testid="scope-card-vectorscope"
-      className="flex flex-col rounded-[3px] border border-[var(--border-subtle)] bg-[#111317] p-1.5"
+      className="flex flex-col rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5"
     >
-      <div className="mb-1 flex items-center justify-between gap-2 px-0.5 text-[10px]">
-        <span className="font-semibold tracking-[0.04em] text-[#f0c080]">
+      <div className="mb-1 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 px-0.5 text-[10px]">
+        <span className="font-semibold tracking-[0.04em] text-[var(--tone-amber-fg)]">
           VECTORSCOPE (Rec.709)
         </span>
         <span className="font-timecode text-[9px] text-[var(--text-muted)]">
@@ -707,9 +718,9 @@ function ScopeHistogramQuadCard({ histogram, waveform, parade }: HistogramQuadSv
   return (
     <div
       data-testid="scope-card-histogram"
-      className="flex flex-col rounded-[3px] border border-[var(--border-subtle)] bg-[#111317] p-1.5"
+      className="flex flex-col rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5"
     >
-      <div className="mb-1 flex items-center justify-between gap-2 px-0.5 text-[10px]">
+      <div className="mb-1 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 px-0.5 text-[10px]">
         <span className="font-semibold tracking-[0.04em] text-[var(--text-secondary)]">
           HISTOGRAM &amp; BALANCE
         </span>
@@ -879,9 +890,9 @@ export function VideoScopesPanel({
     vectorscope.chromaticPixelRatio < 0.01
       ? "text-[var(--text-muted)]"
       : vectorscope.skinToneAlignment >= 75
-        ? "text-[#3fb97a]"
+        ? "text-[var(--status-ok)]"
         : vectorscope.skinToneAlignment >= 45
-          ? "text-[#d9a441]"
+          ? "text-[var(--status-warn)]"
           : "text-[var(--text-secondary)]";
 
   return (
@@ -891,18 +902,18 @@ export function VideoScopesPanel({
       data-scope-active-mode={activeMode}
       data-highlight-clipped={waveform.highlightClipped ? "true" : "false"}
       data-shadow-clipped={waveform.shadowClipped ? "true" : "false"}
-      className={`flex flex-col gap-2 rounded-[4px] border border-[var(--border-default)] bg-[#16181d] text-[var(--text-primary)] ${
+      className={`flex flex-col gap-2 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] ${
         compact ? "p-2" : "p-2.5"
       }`}
     >
       {/* ヘッダー：タイトル + 4 モード切替 + ガイドトグル + ゲインスライダー */}
       <header className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] pb-2">
         <div className="flex items-center gap-2">
-          <span className="inline-flex h-2 w-2 rounded-full bg-[#3fb97a]" />
+          <span className="inline-flex h-2 w-2 rounded-full bg-[var(--status-ok)]" />
           <h2 className="m-0 text-[11px] font-semibold tracking-[0.04em] text-[var(--text-primary)]">
             VIDEO SCOPES
           </h2>
-          <span className="rounded-[2px] border border-[var(--border-subtle)] bg-[#1e2128] px-1.5 py-0.5 text-[9px] text-[var(--text-secondary)]">
+          <span className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[9px] text-[var(--text-secondary)]">
             {targetLabel}
           </span>
         </div>
@@ -911,7 +922,7 @@ export function VideoScopesPanel({
         <div
           role="tablist"
           aria-label="映像計器表示モード"
-          className="flex items-center rounded-[3px] border border-[var(--border-subtle)] bg-[#101216] p-0.5"
+          className="flex flex-wrap items-center rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-0.5"
         >
           {VIDEO_SCOPE_MODE_OPTIONS.map((opt) => {
             const active = activeMode === opt.id;
@@ -925,8 +936,8 @@ export function VideoScopesPanel({
                 onClick={() => selectMode(opt.id)}
                 className={`flex items-center gap-1 rounded-[2px] px-2 py-0.5 text-[10px] font-medium transition-colors ${
                   active
-                    ? "bg-[#2a3140] text-[var(--text-primary)] shadow-xs"
-                    : "text-[var(--text-secondary)] hover:bg-[#1c2029] hover:text-[var(--text-primary)]"
+                    ? "bg-[var(--accent-tint)] text-[var(--text-primary)] shadow-xs"
+                    : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                 }`}
               >
                 {renderModeIcon(opt.id)}
@@ -945,8 +956,8 @@ export function VideoScopesPanel({
             onClick={() => setShowSafeGuides((v) => !v)}
             className={`rounded-[2px] border px-1.5 py-0.5 text-[9px] ${
               showSafeGuides
-                ? "border-[#54462a] bg-[#2a2417] text-[#e6ba62]"
-                : "border-[var(--border-subtle)] bg-[#1b1e24] text-[var(--text-muted)]"
+                ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)]"
             }`}
           >
             安全域
@@ -958,14 +969,14 @@ export function VideoScopesPanel({
             onClick={() => setShowSkinToneLine((v) => !v)}
             className={`rounded-[2px] border px-1.5 py-0.5 text-[9px] ${
               showSkinToneLine
-                ? "border-[#5c402c] bg-[#2c1f16] text-[#f2a973]"
-                : "border-[var(--border-subtle)] bg-[#1b1e24] text-[var(--text-muted)]"
+                ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)]"
             }`}
           >
             I-Line
           </button>
 
-          <label className="flex items-center gap-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[#111317] px-2 py-0.5">
+          <label className="flex items-center gap-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5">
             <SlidersHorizontal className="h-3 w-3 text-[var(--text-muted)]" strokeWidth={1.75} />
             <span className="text-[9px] text-[var(--text-secondary)]">ゲイン</span>
             <input
@@ -991,7 +1002,10 @@ export function VideoScopesPanel({
 
       {/* 計器ビューポート */}
       {activeMode === "quad" && (
-        <div data-testid="scope-quad-grid" className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+        <div
+          data-testid="scope-quad-grid"
+          className={`grid gap-2 ${compact ? "grid-cols-1" : "grid-cols-1 sm:grid-cols-2"}`}
+        >
           <LumaWaveformSvg
             waveform={waveform}
             gain={gain}
@@ -1039,7 +1053,9 @@ export function VideoScopesPanel({
       {/* 数値テレメトリバー（Avg IRE / Peak / Shadow / Clipping 警告 / Skin-Tone Alignment） */}
       <footer
         data-testid="scope-telemetry-bar"
-        className="grid grid-cols-2 gap-1.5 rounded-[3px] border border-[var(--border-subtle)] bg-[#111317] px-2.5 py-1.5 text-[10px] sm:grid-cols-5"
+        className={`grid gap-1.5 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[10px] ${
+          compact ? "grid-cols-2" : "grid-cols-2 sm:grid-cols-5"
+        }`}
       >
         <div data-testid="telemetry-avg-ire" className="flex flex-col">
           <span className="text-[9px] uppercase tracking-[0.04em] text-[var(--text-muted)]">
@@ -1056,7 +1072,9 @@ export function VideoScopesPanel({
           </span>
           <span
             className={`font-timecode text-[11px] font-semibold ${
-              waveform.highlightClipped ? "text-[#e05a5a]" : "text-[var(--text-primary)]"
+              waveform.highlightClipped
+                ? "text-[var(--status-danger)]"
+                : "text-[var(--text-primary)]"
             }`}
           >
             {waveform.maxIre.toFixed(1)} IRE
@@ -1069,7 +1087,7 @@ export function VideoScopesPanel({
           </span>
           <span
             className={`font-timecode text-[11px] font-semibold ${
-              waveform.shadowClipped ? "text-[#5794ff]" : "text-[var(--text-primary)]"
+              waveform.shadowClipped ? "text-[var(--accent-focus)]" : "text-[var(--text-primary)]"
             }`}
           >
             {waveform.minIre.toFixed(1)} IRE
@@ -1082,7 +1100,7 @@ export function VideoScopesPanel({
           </span>
           <span
             className={`font-timecode flex items-center gap-1 text-[10px] font-semibold ${
-              hasClipping ? "text-[#e05a5a]" : "text-[#3fb97a]"
+              hasClipping ? "text-[var(--status-danger)]" : "text-[var(--status-ok)]"
             }`}
           >
             {hasClipping ? (
