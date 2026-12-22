@@ -1626,7 +1626,7 @@ fn tool(name: &str, description: &str, input_schema: Value) -> McpToolDescriptor
 }
 
 /// Intentional backwards-compatible wrapper or alias parameter keys accepted by
-/// `headless.rs` in addition to each tool's primary `inputSchema.properties`.
+/// `src-tauri/src/headless/` in addition to each tool's primary `inputSchema.properties`.
 pub fn extra_accepted_tool_keys(tool_name: &str) -> &'static [&'static str] {
     match tool_name {
         "add_layer" => &["font_size_px"],

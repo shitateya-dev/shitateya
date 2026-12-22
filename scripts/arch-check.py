@@ -15,8 +15,8 @@ Validates:
    Cross-feature orchestration belongs exclusively in `crates/shitateya-core/src/app/`.
 6. No trash filenames/directories (`helpers`, `utils`, `common`, `misc`, etc.)
    exist in Rust or TypeScript source trees.
-7. MCP tool definitions (`default_mcp_tools()`), headless dispatcher
-   (`src-tauri/src/headless.rs`), `docs/agent-guide.md`, and `README.md`
+7. MCP tool definitions (`default_mcp_tools()`), headless dispatchers
+   (`src-tauri/src/headless/`), `docs/agent-guide.md`, and `README.md`
    stay 100% in sync.
 """
 
@@ -372,16 +372,99 @@ def find_duplicates(items: list[str]) -> list[str]:
     return sorted(dups)
 
 
+def extract_headless_dispatched_tools(
+    headless_dir: pathlib.Path, violations: list[str]
+) -> list[str] | None:
+    """Extract all MCP tool names dispatched from `src-tauri/src/headless/mod.rs`
+    and its wired domain submodule dispatchers (`try_execute` / `try_execute_stateless`)."""
+    mod_file = headless_dir / "mod.rs"
+    if not mod_file.is_file():
+        violations.append(f"[mcp-docs-sync] Missing required file: {rel(mod_file)}")
+        return None
+
+    mod_src = strip_rust_comments_only(mod_file.read_text(encoding="utf-8"))
+    exec_sig = re.search(
+        r"fn execute_tool\(&self,\s*tool_name:\s*&str,\s*arguments:\s*&Value\)\s*->\s*Result<Value,\s*AgentBridgeError>\s*\{",
+        mod_src,
+    )
+    if not exec_sig:
+        violations.append(
+            f"[mcp-docs-sync] Could not find execute_tool() in {rel(mod_file)}"
+        )
+        return None
+    exec_body = extract_brace_block(mod_src, exec_sig.end() - 1)
+    if exec_body is None:
+        violations.append(
+            f"[mcp-docs-sync] Failed to parse execute_tool() body in {rel(mod_file)}"
+        )
+        return None
+
+    tools = re.findall(r'"([a-z0-9_]+)"\s*=>', exec_body)
+    delegated_calls = re.findall(
+        r"\b([a-z0-9_]+)::(try_execute(?:_stateless)?)\s*\(", exec_body
+    )
+    seen_targets: set[tuple[str, str]] = set()
+    for module_name, fn_name in delegated_calls:
+        target_key = (module_name, fn_name)
+        if target_key in seen_targets:
+            continue
+        seen_targets.add(target_key)
+        sub_file = headless_dir / f"{module_name}.rs"
+        if not sub_file.is_file():
+            violations.append(
+                f"[mcp-docs-sync] execute_tool() delegates to missing module: {rel(sub_file)}"
+            )
+            continue
+        sub_src = strip_rust_comments_only(sub_file.read_text(encoding="utf-8"))
+        sub_sig = re.search(
+            rf"fn\s+{re.escape(fn_name)}\s*\([^)]*\)\s*->\s*Option<Result<Value,\s*AgentBridgeError>>\s*\{{",
+            sub_src,
+        )
+        if not sub_sig:
+            violations.append(
+                f"[mcp-docs-sync] Could not find {fn_name}() in {rel(sub_file)}"
+            )
+            continue
+        sub_body = extract_brace_block(sub_src, sub_sig.end() - 1)
+        if sub_body is None:
+            violations.append(
+                f"[mcp-docs-sync] Failed to parse {fn_name}() body in {rel(sub_file)}"
+            )
+            continue
+        tools.extend(re.findall(r'"([a-z0-9_]+)"\s*=>', sub_body))
+
+    # Guard against orphaned try_execute* dispatchers in headless/ that mod.rs forgot to wire
+    for sub_file in sorted(headless_dir.glob("*.rs")):
+        if sub_file.name in ("mod.rs", "tests.rs"):
+            continue
+        sub_src = strip_rust_comments_only(sub_file.read_text(encoding="utf-8"))
+        for match in re.finditer(
+            r"fn\s+(try_execute(?:_stateless)?)\s*\([^)]*\)\s*->\s*Option<Result<Value,\s*AgentBridgeError>>\s*\{",
+            sub_src,
+        ):
+            fn_name = match.group(1)
+            if (sub_file.stem, fn_name) not in seen_targets:
+                violations.append(
+                    f"[mcp-docs-sync] Unwired headless dispatcher {sub_file.stem}::{fn_name}() "
+                    f"in {rel(sub_file)} is not called from {rel(mod_file)} execute_tool()"
+                )
+
+    return tools
+
+
 def check_mcp_docs_sync(violations: list[str]) -> int:
     domain_file = CORE_SRC / "features" / "agent_bridge" / "domain" / "mod.rs"
-    headless_file = REPO_ROOT / "src-tauri" / "src" / "headless.rs"
+    headless_dir = REPO_ROOT / "src-tauri" / "src" / "headless"
     guide_file = REPO_ROOT / "docs" / "agent-guide.md"
     readme_file = REPO_ROOT / "README.md"
 
-    for required in (domain_file, headless_file, guide_file, readme_file):
+    for required in (domain_file, guide_file, readme_file):
         if not required.is_file():
             violations.append(f"[mcp-docs-sync] Missing required file: {rel(required)}")
             return 0
+    if not headless_dir.is_dir():
+        violations.append(f"[mcp-docs-sync] Missing required directory: {rel(headless_dir)}")
+        return 0
 
     domain_src = strip_rust_comments_only(domain_file.read_text(encoding="utf-8"))
     domain_sig = re.search(r"pub fn default_mcp_tools\(\)\s*->\s*Vec<McpToolDescriptor>\s*\{", domain_src)
@@ -398,23 +481,9 @@ def check_mcp_docs_sync(violations: list[str]) -> int:
         return 0
     domain_tools = re.findall(r'\btool\(\s*"([a-z0-9_]+)"', domain_body)
 
-    headless_src = strip_rust_comments_only(headless_file.read_text(encoding="utf-8"))
-    exec_sig = re.search(
-        r"fn execute_tool\(&self,\s*tool_name:\s*&str,\s*arguments:\s*&Value\)\s*->\s*Result<Value,\s*AgentBridgeError>\s*\{",
-        headless_src,
-    )
-    if not exec_sig:
-        violations.append(
-            f"[mcp-docs-sync] Could not find execute_tool() in {rel(headless_file)}"
-        )
+    headless_tools = extract_headless_dispatched_tools(headless_dir, violations)
+    if headless_tools is None:
         return 0
-    exec_body = extract_brace_block(headless_src, exec_sig.end() - 1)
-    if exec_body is None:
-        violations.append(
-            f"[mcp-docs-sync] Failed to parse execute_tool() body in {rel(headless_file)}"
-        )
-        return 0
-    headless_tools = re.findall(r'"([a-z0-9_]+)"\s*=>', exec_body)
 
     if not domain_tools:
         violations.append(f"[mcp-docs-sync] Extracted 0 MCP tools from {rel(domain_file)}")
@@ -422,7 +491,7 @@ def check_mcp_docs_sync(violations: list[str]) -> int:
 
     for label, path_ref, tool_list in (
         ("default_mcp_tools()", domain_file, domain_tools),
-        ("execute_tool()", headless_file, headless_tools),
+        ("execute_tool()", headless_dir, headless_tools),
     ):
         dups = find_duplicates(tool_list)
         if dups:
@@ -436,12 +505,12 @@ def check_mcp_docs_sync(violations: list[str]) -> int:
     extra_in_headless = sorted(headless_set - domain_set)
     if missing_in_headless:
         violations.append(
-            f"[mcp-docs-sync] Tools in default_mcp_tools() missing from {rel(headless_file)} execute_tool(): "
+            f"[mcp-docs-sync] Tools in default_mcp_tools() missing from {rel(headless_dir)} execute_tool(): "
             f"{', '.join(missing_in_headless)}"
         )
     if extra_in_headless:
         violations.append(
-            f"[mcp-docs-sync] Tools in {rel(headless_file)} execute_tool() missing from default_mcp_tools(): "
+            f"[mcp-docs-sync] Tools in {rel(headless_dir)} execute_tool() missing from default_mcp_tools(): "
             f"{', '.join(extra_in_headless)}"
         )
 
