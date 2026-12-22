@@ -14,7 +14,8 @@ import {
 } from "./assetLibraryClient";
 import type { StyleBibleFormat } from "./assetLibraryStyleBible";
 
-export type AssetLibraryInspectorMode = "detail" | "compare" | "style_bible" | "style_consistency";
+export type AssetLibraryInspectorMode =
+  "detail" | "compare" | "style_bible" | "style_consistency" | "replace";
 
 export const MAX_STYLE_BIBLE_REFERENCES = 5;
 

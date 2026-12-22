@@ -100,6 +100,7 @@ export const commands = {
 	setClipParent: (input: SetClipParentInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("set_clip_parent", { input }, options),
 	setClipAdvancedColor: (input: SetClipAdvancedColorInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("set_clip_advanced_color", { input }, options),
 	setClipKeyer: (input: SetClipKeyerInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("set_clip_keyer", { input }, options),
+	setClipTrackMatte: (input: SetClipTrackMatteInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("set_clip_track_matte", { input }, options),
 	setClipMotionTracking: (input: SetClipMotionTrackingInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("set_clip_motion_tracking", { input }, options),
 	analyzeClipStabilization: (input: AnalyzeClipStabilizationInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("analyze_clip_stabilization", { input }, options),
 	analyzeClipMotionTrack: (input: AnalyzeClipMotionTrackInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("analyze_clip_motion_track", { input }, options),
@@ -1179,6 +1180,14 @@ export type ClipStabilizationSpecDto_Serialize = {
 	appliedZoom: number | null,
 	requiredZoom: number | null,
 	bypassed: boolean,
+};
+
+export type ClipTrackMatteSpecDto = {
+	matteClipId: string,
+	mode: TrackMatteModeDto,
+	hideMatteSource: boolean,
+	featherPx: number | null,
+	enabled: boolean,
 };
 
 export type ClipTransformDto = {
@@ -3734,6 +3743,20 @@ export type SetClipSpeedRampInput = {
 	ramp: SpeedRampSpecDto,
 };
 
+export type SetClipTrackMatteInput = SetClipTrackMatteInput_Serialize | SetClipTrackMatteInput_Deserialize;
+
+export type SetClipTrackMatteInput_Deserialize = {
+	projectId: string,
+	clipId: string,
+	trackMatte?: ClipTrackMatteSpecDto | null,
+};
+
+export type SetClipTrackMatteInput_Serialize = {
+	projectId: string,
+	clipId: string,
+	trackMatte?: ClipTrackMatteSpecDto,
+};
+
 export type SetColorWheelsInput = {
 	projectId: string,
 	colorWheels: ColorWheelsSpecDto,
@@ -4258,6 +4281,7 @@ export type TimelineSnapshotDto_Deserialize = {
 	trackVoiceCleanup?: { [key in string]: VoiceCleanupSpecDto_Deserialize } | null,
 	compoundDefinitions?: { [key in string]: CompoundClipDefinitionDto_Deserialize } | null,
 	compoundInstanceMetadata?: { [key in string]: CompoundInstanceMetaDto_Deserialize } | null,
+	clipTrackMattes?: { [key in string]: ClipTrackMatteSpecDto } | null,
 	revision: number,
 };
 
@@ -4288,6 +4312,7 @@ export type TimelineSnapshotDto_Serialize = {
 	trackVoiceCleanup?: { [key in string]: VoiceCleanupSpecDto_Serialize },
 	compoundDefinitions?: { [key in string]: CompoundClipDefinitionDto_Serialize },
 	compoundInstanceMetadata?: { [key in string]: CompoundInstanceMetaDto_Serialize },
+	clipTrackMattes?: { [key in string]: ClipTrackMatteSpecDto },
 	revision: number,
 };
 
@@ -4324,6 +4349,8 @@ export type TimelineTrackDto_Serialize = {
 };
 
 export type TrackKindDto = "video" | "audio_bgm" | "audio_ambient" | "audio_sfx" | "subtitle";
+
+export type TrackMatteModeDto = "alpha" | "alpha_inverted" | "luma" | "luma_inverted";
 
 export type TrackPointSpecDto = TrackPointSpecDto_Serialize | TrackPointSpecDto_Deserialize;
 

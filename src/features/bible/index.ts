@@ -1,4 +1,35 @@
+export { BibleSyncPanel, type BibleSyncPanelProps } from "./BibleSyncPanel";
 export { BibleVersionPanel, type BibleVersionPanelProps } from "./BibleVersionPanel";
+export {
+  BIBLE_PROPOSAL_OP_LABEL_JA,
+  BIBLE_PROPOSAL_STATUS_LABEL_JA,
+  BIBLE_VISIBILITY_LABEL_JA,
+  type BibleExternalSendExcluded,
+  type BibleExternalSendPreview,
+  type BibleFieldDiff,
+  type BibleProposalDecision,
+  type BibleProposalOperation,
+  type BibleProposalStatus,
+  type BibleSyncEffectiveContext,
+  type BibleSyncEntrySnapshot,
+  type BibleSyncProposal,
+  type BibleSyncUndoSnapshot,
+  type BibleVisibility,
+  buildBibleSyncContext,
+  buildExternalSendPreview,
+  computeEntryRevisionHash,
+  computeProposalDiffFields,
+  isEntryInActiveScope,
+  resolveVisibilityForEntry,
+} from "./bibleSyncEngine";
+export {
+  BIBLE_SYNC_STORAGE_KEY,
+  type BibleSyncStoreState,
+  bibleSyncActions,
+  getBibleSyncState,
+  subscribeBibleSync,
+  useBibleSyncState,
+} from "./bibleSyncStore";
 export {
   ADOPTION_SCOPE_KIND_LABELS,
   type AdoptionHistoryAction,

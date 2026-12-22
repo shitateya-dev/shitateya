@@ -14,8 +14,10 @@ import { KeyframeGraphEditor } from "./KeyframeGraphEditor";
 import {
   areEasingKindsEqual,
   bezierHandlesToEasingKind,
+  type CustomEasingPreset,
   clampKeyframePropertyValue,
   clampKeyframeTimeMs,
+  customEasingPresetActions,
   detectKeyframePresetId,
   evaluateClipBlurRadiusAtPlayhead,
   getKeyframePropertyColor,
@@ -23,10 +25,18 @@ import {
   getSplinePresetById,
   isHoldEasing,
   type KeyframeBezierHandles,
+  type KeyframeSeriesTransformResult,
   keyframeCurveStoreActions,
+  keyframeSeriesClipboardActions,
+  pasteKeyframeSeriesToProperty,
+  reverseKeyframeSeries,
   SPLINE_CURVE_PRESETS,
   type SplinePresetId,
+  scaleKeyframeSeriesTime,
+  shiftKeyframeSeriesTime,
   useClipKeyframeHandles,
+  useCustomEasingPresets,
+  useKeyframeSeriesClipboard,
 } from "./keyframeCurveMath";
 
 export interface KeyframeInspectorTabProps {
@@ -83,6 +93,7 @@ export function KeyframeInspectorTab({
   );
   const [selectedKeyframeId, setSelectedKeyframeId] = useState<string | null>(null);
   const [filterByProperty, setFilterByProperty] = useState<boolean>(false);
+  const [opsStatusMessage, setOpsStatusMessage] = useState<string | null>(null);
 
   useEffect(() => {
     if (!requestedProperty) return;
@@ -101,6 +112,8 @@ export function KeyframeInspectorTab({
   }, [requestedProperty, selectedClip, studio.playheadMs, onRequestedPropertyHandled]);
 
   const customHandlesById = useClipKeyframeHandles(selectedClip?.id ?? null);
+  const seriesClipboard = useKeyframeSeriesClipboard();
+  const customPresets = useCustomEasingPresets();
   const propMeta = getKeyframePropertyMeta(property);
 
   if (!selectedClip) {
@@ -194,6 +207,91 @@ export function KeyframeInspectorTab({
     handleDirectKeyframeUpdate({ ...target, easing: bezierHandlesToEasingKind(preset.handles) });
   };
 
+  const applyBatchTransform = async (result: KeyframeSeriesTransformResult) => {
+    setOpsStatusMessage(result.message);
+    if (!result.ok) return;
+    keyframeCurveStoreActions.batchUpdateKeyframeHandles(selectedClip.id, result.handlesById);
+    for (const oldId of result.removedIds) {
+      await studio.removeClipKeyframe(oldId);
+    }
+    for (const nextKf of result.keyframes) {
+      await studio.upsertClipKeyframe(nextKf);
+    }
+    if (result.keyframes.length > 0 && result.removedIds.length > 0) {
+      setSelectedKeyframeId(result.keyframes[0].id);
+    }
+  };
+
+  const handleCopySeries = () => {
+    const res = keyframeSeriesClipboardActions.copy(
+      selectedClip.keyframes,
+      property,
+      selectedClip.id,
+      customHandlesById,
+    );
+    setOpsStatusMessage(res.message);
+  };
+
+  const handlePasteSeries = () => {
+    const res = pasteKeyframeSeriesToProperty(
+      seriesClipboard,
+      selectedClip.keyframes,
+      property,
+      selectedClip.durationMs,
+    );
+    void applyBatchTransform(res);
+  };
+
+  const handleReverseSeries = () => {
+    const res = reverseKeyframeSeries(
+      selectedClip.keyframes,
+      property,
+      selectedClip.durationMs,
+      customHandlesById,
+    );
+    void applyBatchTransform(res);
+  };
+
+  const handleScaleSeriesTime = (scaleFactor: number) => {
+    const res = scaleKeyframeSeriesTime(
+      selectedClip.keyframes,
+      property,
+      scaleFactor,
+      selectedClip.durationMs,
+      customHandlesById,
+    );
+    void applyBatchTransform(res);
+  };
+
+  const handleShiftSeriesTime = (deltaMs: number) => {
+    const res = shiftKeyframeSeriesTime(
+      selectedClip.keyframes,
+      property,
+      deltaMs,
+      selectedClip.durationMs,
+      customHandlesById,
+    );
+    void applyBatchTransform(res);
+  };
+
+  const handleSaveCustomPreset = (name: string, handles: KeyframeBezierHandles) =>
+    customEasingPresetActions.savePreset(name, handles);
+
+  const handleApplyCustomPreset = (keyframeId: string, preset: CustomEasingPreset) => {
+    const target = selectedClip.keyframes.find((kf) => kf.id === keyframeId);
+    if (!target) return;
+    const clamped = keyframeCurveStoreActions.setKeyframeHandles(
+      selectedClip.id,
+      keyframeId,
+      preset.handles,
+    );
+    handleDirectKeyframeUpdate({ ...target, easing: bezierHandlesToEasingKind(clamped) });
+  };
+
+  const handleDeleteCustomPreset = (presetId: string) => {
+    customEasingPresetActions.deletePreset(presetId);
+  };
+
   const handleRemoveKeyframe = (keyframeId: string) => {
     keyframeCurveStoreActions.clearKeyframeHandles(selectedClip.id, keyframeId);
     if (selectedKeyframeId === keyframeId) {
@@ -220,6 +318,12 @@ export function KeyframeInspectorTab({
         fallbackValue={fallbackValue}
         selectedKeyframeId={selectedKeyframeId}
         customHandlesById={customHandlesById}
+        hasClipboard={seriesClipboard !== null && seriesClipboard.items.length > 0}
+        copiedSourceLabel={
+          seriesClipboard ? getKeyframePropertyMeta(seriesClipboard.sourceProperty).label : null
+        }
+        customPresets={customPresets}
+        opsStatusMessage={opsStatusMessage}
         onSelectProperty={handlePropertyChange}
         onSelectKeyframe={setSelectedKeyframeId}
         onSeekLocalMs={(localMs) => studio.setPlayheadMs(selectedClip.startMs + localMs)}
@@ -227,13 +331,21 @@ export function KeyframeInspectorTab({
         onUpdateSegmentHandles={handleUpdateSegmentHandles}
         onApplySplinePreset={handleApplySplinePreset}
         onQuickAddAtPlayhead={handleAddKeyframe}
+        onCopySeries={handleCopySeries}
+        onPasteSeries={handlePasteSeries}
+        onReverseSeries={handleReverseSeries}
+        onScaleSeriesTime={handleScaleSeriesTime}
+        onShiftSeriesTime={handleShiftSeriesTime}
+        onSaveCustomPreset={handleSaveCustomPreset}
+        onApplyCustomPreset={handleApplyCustomPreset}
+        onDeleteCustomPreset={handleDeleteCustomPreset}
       />
 
       {/* Quick Add Keyframe Box */}
       <div className="space-y-2 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2">
         <div className="flex items-center justify-between text-[10px]">
           <span className="flex items-center gap-1 font-semibold text-[var(--text-secondary)]">
-            <Diamond className="h-3 w-3 text-[#f0c05a]" />
+            <Diamond className="h-3 w-3 text-[var(--tone-amber-fg)]" />
             キーフレーム追加
           </span>
           <span className="text-[var(--text-muted)] tabular-nums">

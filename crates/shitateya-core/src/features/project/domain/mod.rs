@@ -1,4 +1,5 @@
 pub mod asset_links;
+pub mod bible_sync;
 pub mod color_adjust;
 pub mod hub;
 pub mod layer_specs;
@@ -480,6 +481,8 @@ pub struct ProjectDocument {
     pub active_workspace: WorkspaceMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub production_context: Option<ProjectProductionContext>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bible: Option<bible_sync::ProjectBibleDocument>,
 }
 
 impl ProjectDocument {
@@ -511,6 +514,7 @@ impl ProjectDocument {
             media_pool: Vec::new(),
             active_workspace: WorkspaceMode::Photo,
             production_context: None,
+            bible: None,
         })
     }
 
@@ -533,6 +537,17 @@ impl ProjectDocument {
             ctx.validate()?;
         }
         self.production_context = context;
+        Ok(())
+    }
+
+    pub fn set_bible_document(
+        &mut self,
+        bible: Option<bible_sync::ProjectBibleDocument>,
+    ) -> Result<(), ProjectError> {
+        if let Some(ref doc) = bible {
+            doc.validate()?;
+        }
+        self.bible = bible;
         Ok(())
     }
 
@@ -564,6 +579,9 @@ impl ProjectDocument {
         }
         if let Some(ref production_context) = self.production_context {
             production_context.validate()?;
+        }
+        if let Some(ref bible) = self.bible {
+            bible.validate()?;
         }
         let mut seen_layer_ids = std::collections::HashSet::with_capacity(self.layers.len());
         for layer in &self.layers {

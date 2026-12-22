@@ -175,6 +175,7 @@ import type { SourceMonitorDisplayMode } from "./sourceMonitorEngine";
 import { sourceMonitorStoreActions, useSourceMonitorStore } from "./sourceMonitorStore";
 import { computeSubtitleOverlayLayout } from "./subtitleLayoutParity";
 import { TrimPathMonitorOverlay } from "./TrimPathMonitorOverlay";
+import { useTrackMatteState } from "./trackMatteStore";
 import { useTrimPathState } from "./trimPathStore";
 
 interface PreloadedFrameEntry {
@@ -767,6 +768,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
   const colorCurvesState = useColorCurvesStore();
   const karaokeSnapshot = useKaraokeSubtitleStore();
   const trimPathState = useTrimPathState();
+  const trackMatteState = useTrackMatteState();
   const particleLayerState = useParticleLayerState();
   const depthCameraState = useDepthCameraState();
   const clipKeyerState = useClipKeyerStore();
@@ -2128,6 +2130,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
         studio.selectedClipId,
         effectiveAdjustmentClips,
         resolveKeyerForClip,
+        trackMatteState.clipMattes,
         {
           camera: depthCameraState.camera,
           clipPlanes: depthCameraState.clipPlanes,
@@ -2435,6 +2438,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
     studio.playheadMs,
     studio.selectedClipId,
     timeline,
+    trackMatteState.clipMattes,
     useTauriFrameImage,
     visibleVisualClips,
   ]);

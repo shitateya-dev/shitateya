@@ -4,6 +4,7 @@ import {
   CalendarClock,
   Clapperboard,
   GitBranch,
+  GitPullRequest,
   Library,
   Map as MapIcon,
   Network,
@@ -19,6 +20,7 @@ import type {
 } from "../../generated/bindings";
 import { buildAssetThumbnailDataUri } from "../library/assetLibraryClient";
 import { assetLibraryActions, useAssetLibraryState } from "../library/assetLibraryStore";
+import { BibleSyncPanel } from "./BibleSyncPanel";
 import { BibleVersionPanel } from "./BibleVersionPanel";
 import { getAdoptionsForEntry, getEntryRevisions } from "./bibleVersionEngine";
 import { bibleVersionActions, useBibleVersionState } from "./bibleVersionStore";
@@ -642,6 +644,21 @@ export function WorldBibleWorkspace({
                 </span>
               )}
             </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "sync"}
+              data-testid="world-bible-tab-sync"
+              onClick={() => handleSwitchTab("sync")}
+              className={`inline-flex items-center gap-1 whitespace-nowrap rounded-[2px] px-2 py-0.5 font-semibold transition-colors ${
+                activeTab === "sync"
+                  ? "bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <GitPullRequest className="h-3 w-3" />
+              <span>外部連携</span>
+            </button>
           </div>
 
           <span
@@ -800,6 +817,25 @@ export function WorldBibleWorkspace({
           onJumpToCastingCut={handleJumpToCastingCut}
           onJumpToVersion={handleJumpToVersionEntry}
           onJumpToTimelineEvent={handleJumpToTimelineEvent}
+        />
+      ) : activeTab === "sync" ? (
+        <BibleSyncPanel
+          context={effectiveContext}
+          allEntries={bibleState.entries}
+          versionDocument={versionState.document}
+          onApplyEntryUpdate={(entryId, patch) => {
+            worldBibleActions.updateEntry(
+              entryId,
+              {
+                ...(patch.title !== undefined ? { title: patch.title } : {}),
+                ...(patch.summary !== undefined ? { summary: patch.summary } : {}),
+                ...(patch.details !== undefined ? { details: patch.details } : {}),
+                ...(patch.rules !== undefined ? { rules: [...patch.rules] } : {}),
+              },
+              "外部連携提案の反映",
+            );
+          }}
+          onJumpToArticle={handleJumpToArticle}
         />
       ) : activeTab === "versions" ? (
         <BibleVersionPanel

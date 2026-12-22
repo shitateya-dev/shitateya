@@ -51,7 +51,7 @@ function MiniCurvePreview({ curve }: { curve: CubicBezierCurve }) {
     <svg
       viewBox={`0 0 ${layout.width} ${layout.height}`}
       aria-hidden="true"
-      className="h-[22px] w-[36px] shrink-0 rounded-[2px] border border-[var(--border-subtle)] bg-[#141518]"
+      className="h-[22px] w-[36px] shrink-0 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--meter-well-bg)]"
     >
       <path d={path} fill="none" stroke="#9aa0ad" strokeWidth="1.5" />
     </svg>
@@ -322,11 +322,11 @@ export function PresetsBrowserPanel({
                       onDragEnd={handlePresetDragEnd}
                       className={`cursor-grab rounded-[2px] border p-2 transition-colors active:cursor-grabbing ${
                         isDraggingThis
-                          ? "border-cyan-400 bg-cyan-500/15 opacity-75"
+                          ? "border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] opacity-75"
                           : selected
                             ? "border-[var(--accent-focus)] bg-[var(--accent-tint)]"
                             : compat.applicable
-                              ? "border-[var(--border-default)] bg-[var(--bg-surface)] hover:border-[#464c59] hover:bg-[var(--bg-hover)]"
+                              ? "border-[var(--border-default)] bg-[var(--bg-surface)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)]"
                               : "border-[var(--border-subtle)] bg-[var(--bg-surface)]/65 opacity-85 hover:border-[var(--border-default)]"
                       }`}
                     >
@@ -351,7 +351,7 @@ export function PresetsBrowserPanel({
                               className={`rounded-[2px] border px-1 py-0 text-[9px] font-semibold ${
                                 preset.is_builtin
                                   ? "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)]"
-                                  : "border-[#3fb97a]/50 bg-[#3fb97a]/15 text-[#3fb97a]"
+                                  : "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
                               }`}
                             >
                               {preset.is_builtin ? "標準" : "独自"}

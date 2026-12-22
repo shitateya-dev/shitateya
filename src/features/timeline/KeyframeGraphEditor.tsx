@@ -1,4 +1,14 @@
-import { Activity, Diamond, Plus, RotateCcw } from "lucide-react";
+import {
+  Activity,
+  ArrowLeftRight,
+  ClipboardPaste,
+  Copy,
+  Diamond,
+  Plus,
+  RotateCcw,
+  Save,
+  Trash2,
+} from "lucide-react";
 import {
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
@@ -15,6 +25,8 @@ import {
   buildKeyframeCurveGeometry,
   buildMiniPresetCurvePath,
   CROP_SUB_PROPERTIES,
+  type CustomEasingPreset,
+  type CustomEasingPresetMutationResult,
   clampBezierHandles,
   clampKeyframePropertyValue,
   clampKeyframeTimeMs,
@@ -29,6 +41,7 @@ import {
   isHoldEasing,
   isSegmentHold,
   KEYFRAME_GRAPH_CHANNELS,
+  KEYFRAME_TIME_SCALE_PRESETS,
   type KeyframeBezierHandles,
   type KeyframeCurveNode,
   MAX_HANDLE_X,
@@ -52,6 +65,10 @@ export interface KeyframeGraphEditorProps {
   fallbackValue: number;
   selectedKeyframeId: string | null;
   customHandlesById: Readonly<Record<string, KeyframeBezierHandles>>;
+  hasClipboard?: boolean;
+  copiedSourceLabel?: string | null;
+  customPresets?: readonly CustomEasingPreset[];
+  opsStatusMessage?: string | null;
   onSelectProperty: (property: KeyframePropertyDto) => void;
   onSelectKeyframe: (keyframeId: string | null) => void;
   onSeekLocalMs: (localMs: number) => void;
@@ -59,6 +76,17 @@ export interface KeyframeGraphEditorProps {
   onUpdateSegmentHandles: (keyframeId: string, handles: KeyframeBezierHandles) => void;
   onApplySplinePreset: (keyframeId: string, presetId: SplinePresetId) => void;
   onQuickAddAtPlayhead: () => void;
+  onCopySeries?: () => void;
+  onPasteSeries?: () => void;
+  onReverseSeries?: () => void;
+  onScaleSeriesTime?: (scaleFactor: number) => void;
+  onShiftSeriesTime?: (deltaMs: number) => void;
+  onSaveCustomPreset?: (
+    name: string,
+    handles: KeyframeBezierHandles,
+  ) => CustomEasingPresetMutationResult;
+  onApplyCustomPreset?: (keyframeId: string, preset: CustomEasingPreset) => void;
+  onDeleteCustomPreset?: (presetId: string) => void;
 }
 
 type DragTarget =
@@ -95,6 +123,10 @@ export function KeyframeGraphEditor({
   fallbackValue,
   selectedKeyframeId,
   customHandlesById,
+  hasClipboard = false,
+  copiedSourceLabel = null,
+  customPresets = [],
+  opsStatusMessage = null,
   onSelectProperty,
   onSelectKeyframe,
   onSeekLocalMs,
@@ -102,6 +134,14 @@ export function KeyframeGraphEditor({
   onUpdateSegmentHandles,
   onApplySplinePreset,
   onQuickAddAtPlayhead,
+  onCopySeries,
+  onPasteSeries,
+  onReverseSeries,
+  onScaleSeriesTime,
+  onShiftSeriesTime,
+  onSaveCustomPreset,
+  onApplyCustomPreset,
+  onDeleteCustomPreset,
 }: KeyframeGraphEditorProps) {
   const svgRef = useRef<SVGSVGElement>(null);
   const dragRef = useRef<DragTarget | null>(null);
@@ -110,6 +150,12 @@ export function KeyframeGraphEditor({
     id: string;
     timeMs: number;
     value: number;
+  } | null>(null);
+  const [shiftDeltaDraft, setShiftDeltaDraft] = useState<number>(250);
+  const [customPresetName, setCustomPresetName] = useState<string>("");
+  const [customPresetStatus, setCustomPresetStatus] = useState<{
+    ok: boolean;
+    message: string;
   } | null>(null);
 
   const propMeta = getKeyframePropertyMeta(property);
@@ -433,7 +479,7 @@ export function KeyframeGraphEditor({
                 onClick={() => onSelectProperty(sub.id)}
                 className={`h-[18px] whitespace-nowrap rounded-[2px] text-[9px] font-medium ${
                   active
-                    ? "bg-[#ef6c8e]/25 text-[var(--text-primary)]"
+                    ? "border border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                     : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                 }`}
               >
@@ -445,7 +491,7 @@ export function KeyframeGraphEditor({
       )}
 
       {/* Interactive SVG Spline Curve Canvas */}
-      <div className="relative overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[#121418]">
+      <div className="relative overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[var(--meter-well-bg)]">
         <svg
           ref={svgRef}
           viewBox={`0 0 ${viewport.width} ${viewport.height}`}
@@ -916,6 +962,281 @@ export function KeyframeGraphEditor({
             </div>
           ))}
       </div>
+      {/* Series Operations Bar: Copy/Paste, Reverse, Time-Scale, Batch Shift */}
+      {(onCopySeries ||
+        onPasteSeries ||
+        onReverseSeries ||
+        onScaleSeriesTime ||
+        onShiftSeriesTime) && (
+        <div
+          data-testid="keyframe-series-ops-bar"
+          className="space-y-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-1.5"
+        >
+          <div className="flex flex-wrap items-center gap-1">
+            {onCopySeries && (
+              <button
+                type="button"
+                disabled={nodes.length === 0}
+                data-testid="keyframe-copy-series-btn"
+                title="選択中プロパティのキーフレーム列をコピー"
+                onClick={onCopySeries}
+                className="flex h-[22px] items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+              >
+                <Copy className="h-2.5 w-2.5 shrink-0" />
+                コピー
+              </button>
+            )}
+            {onPasteSeries && (
+              <button
+                type="button"
+                disabled={!hasClipboard}
+                data-testid="keyframe-paste-series-btn"
+                title={
+                  copiedSourceLabel
+                    ? `「${copiedSourceLabel}」からコピーした動きを貼り付け`
+                    : "コピーしたキーフレーム列を貼り付け"
+                }
+                onClick={onPasteSeries}
+                className="flex h-[22px] items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+              >
+                <ClipboardPaste className="h-2.5 w-2.5 shrink-0" />
+                貼付
+              </button>
+            )}
+            {onReverseSeries && (
+              <button
+                type="button"
+                disabled={nodes.length < 2}
+                data-testid="keyframe-reverse-series-btn"
+                title="キーフレームの値と緩急を時間方向に反転（2点以上）"
+                onClick={onReverseSeries}
+                className="flex h-[22px] items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+              >
+                <ArrowLeftRight className="h-2.5 w-2.5 shrink-0" />
+                時間反転
+              </button>
+            )}
+          </div>
+
+          {onScaleSeriesTime && (
+            <div className="flex flex-wrap items-center gap-1">
+              <span className="shrink-0 whitespace-nowrap text-[9px] text-[var(--text-muted)]">
+                時間伸縮
+              </span>
+              {KEYFRAME_TIME_SCALE_PRESETS.map((scale) => (
+                <button
+                  key={scale}
+                  type="button"
+                  disabled={nodes.length < 2}
+                  data-keyframe-scale={scale}
+                  title={`先頭キーフレーム基準で間隔を ${scale} 倍に伸縮`}
+                  onClick={() => onScaleSeriesTime(scale)}
+                  className="h-[20px] whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 font-mono text-[9px] tabular-nums text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                >
+                  {scale}x
+                </button>
+              ))}
+            </div>
+          )}
+
+          {onShiftSeriesTime && (
+            <div className="flex flex-wrap items-center gap-1">
+              <span className="shrink-0 whitespace-nowrap text-[9px] text-[var(--text-muted)]">
+                一括移動
+              </span>
+              <button
+                type="button"
+                disabled={nodes.length === 0}
+                data-testid="keyframe-shift-minus-btn"
+                onClick={() => onShiftSeriesTime(-250)}
+                className="h-[20px] whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 font-mono text-[9px] tabular-nums text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+              >
+                -250ms
+              </button>
+              <button
+                type="button"
+                disabled={nodes.length === 0}
+                data-testid="keyframe-shift-plus-btn"
+                onClick={() => onShiftSeriesTime(250)}
+                className="h-[20px] whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 font-mono text-[9px] tabular-nums text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+              >
+                +250ms
+              </button>
+              <input
+                type="number"
+                data-testid="keyframe-shift-input"
+                aria-label="一括シフト時間 (ms)"
+                step={50}
+                value={shiftDeltaDraft}
+                onChange={(e) => {
+                  const parsed = Number.parseInt(e.target.value, 10);
+                  if (Number.isFinite(parsed)) setShiftDeltaDraft(parsed);
+                }}
+                className="h-[20px] w-14 min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 text-right font-mono text-[9px] tabular-nums text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
+              />
+              <button
+                type="button"
+                disabled={nodes.length === 0}
+                data-testid="keyframe-shift-apply-btn"
+                onClick={() => onShiftSeriesTime(shiftDeltaDraft)}
+                className="h-[20px] whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-1.5 text-[9px] font-medium text-[var(--text-primary)] hover:brightness-110 disabled:opacity-40"
+              >
+                移動
+              </button>
+            </div>
+          )}
+
+          {opsStatusMessage && (
+            <p
+              data-testid="keyframe-ops-status"
+              aria-live="polite"
+              className="text-[9px] leading-snug text-[var(--text-secondary)]"
+            >
+              {opsStatusMessage}
+            </p>
+          )}
+        </div>
+      )}
+
+      {/* Custom Saved Bezier Easing Presets */}
+      {(onSaveCustomPreset || onApplyCustomPreset || customPresets.length > 0) && (
+        <div
+          data-testid="keyframe-custom-presets"
+          className="space-y-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-1.5"
+        >
+          <div className="flex items-center justify-between gap-1 text-[9px]">
+            <span className="font-medium text-[var(--text-secondary)]">カスタム緩急プリセット</span>
+            <span className="tabular-nums text-[var(--text-muted)]">{customPresets.length} 件</span>
+          </div>
+
+          {onSaveCustomPreset && (
+            <div className="flex items-center gap-1">
+              <input
+                type="text"
+                data-testid="keyframe-custom-preset-name"
+                aria-label="カスタム緩急プリセット名"
+                placeholder="例: 弾む登場"
+                value={customPresetName}
+                onChange={(e) => {
+                  setCustomPresetName(e.target.value);
+                  if (customPresetStatus) setCustomPresetStatus(null);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && activeSegment && !activeSegment.isHold) {
+                    e.preventDefault();
+                    const res = onSaveCustomPreset(customPresetName, activeSegment.handles);
+                    setCustomPresetStatus({ ok: res.ok, message: res.message });
+                    if (res.ok) setCustomPresetName("");
+                  }
+                }}
+                className="h-[22px] min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--accent-focus)]"
+              />
+              <button
+                type="button"
+                disabled={!activeSegment || activeSegment.isHold}
+                data-testid="keyframe-custom-preset-save"
+                title={
+                  !activeSegment
+                    ? "2点以上のキーフレームが必要です"
+                    : activeSegment.isHold
+                      ? "停止区間では保存できません"
+                      : "現在のベジェ緩急カーブを保存"
+                }
+                onClick={() => {
+                  if (!activeSegment || activeSegment.isHold) return;
+                  const res = onSaveCustomPreset(customPresetName, activeSegment.handles);
+                  setCustomPresetStatus({ ok: res.ok, message: res.message });
+                  if (res.ok) setCustomPresetName("");
+                }}
+                className="flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:brightness-110 disabled:opacity-40"
+              >
+                <Save className="h-2.5 w-2.5" />
+                保存
+              </button>
+            </div>
+          )}
+
+          {customPresetStatus && (
+            <p
+              data-testid="keyframe-custom-preset-status"
+              aria-live="polite"
+              className={`text-[9px] leading-snug ${
+                customPresetStatus.ok ? "text-[var(--status-ok)]" : "text-[var(--status-danger)]"
+              }`}
+            >
+              {customPresetStatus.message}
+            </p>
+          )}
+
+          {customPresets.length === 0 ? (
+            <p className="text-[9px] text-[var(--text-muted)]">
+              調整したベジェ制御点に名前を付けて保存すると、ここに並びます。
+            </p>
+          ) : (
+            <div className="flex flex-wrap gap-1">
+              {customPresets.map((preset) => {
+                const miniPath = buildMiniPresetCurvePath(preset.handles, 18, false);
+                return (
+                  <div
+                    key={preset.id}
+                    data-custom-preset-item={preset.name}
+                    className="flex max-w-full items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 py-0.5"
+                  >
+                    <button
+                      type="button"
+                      disabled={!activeSegment}
+                      data-custom-preset-apply={preset.name}
+                      title={`${preset.name} (${formatBezierHandlesCss(preset.handles)})`}
+                      onClick={() => {
+                        if (activeSegment && onApplyCustomPreset) {
+                          onApplyCustomPreset(activeSegment.k0.id, preset);
+                          setCustomPresetStatus({
+                            ok: true,
+                            message: `「${preset.name}」を適用しました。`,
+                          });
+                        }
+                      }}
+                      className="flex min-w-0 items-center gap-1 whitespace-nowrap text-[10px] text-[var(--text-primary)] hover:text-[var(--accent-focus)] disabled:opacity-40"
+                    >
+                      <svg
+                        viewBox="0 0 18 18"
+                        aria-hidden="true"
+                        className="h-3 w-3 shrink-0 overflow-visible"
+                      >
+                        <path
+                          d={miniPath}
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="1.5"
+                          strokeLinecap="round"
+                        />
+                      </svg>
+                      <span className="truncate">{preset.name}</span>
+                    </button>
+                    {onDeleteCustomPreset && (
+                      <button
+                        type="button"
+                        data-custom-preset-delete={preset.name}
+                        aria-label={`カスタム緩急「${preset.name}」を削除`}
+                        onClick={() => {
+                          onDeleteCustomPreset(preset.id);
+                          setCustomPresetStatus({
+                            ok: true,
+                            message: `「${preset.name}」を削除しました。`,
+                          });
+                        }}
+                        className="flex h-4 w-4 shrink-0 items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--status-danger)]"
+                      >
+                        <Trash2 className="h-2.5 w-2.5" />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
     </section>
   );
 }

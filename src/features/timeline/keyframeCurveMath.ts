@@ -1042,6 +1042,35 @@ export const keyframeCurveStoreActions = {
     emitCurveStoreChange();
   },
 
+  batchUpdateKeyframeHandles(
+    clipId: string,
+    updates: Readonly<Record<string, KeyframeBezierHandles | null>>,
+  ): void {
+    const prevClipMap = storeSnapshot.byClip[clipId] ?? {};
+    const nextClipMap: Record<string, KeyframeBezierHandles> = { ...prevClipMap };
+    let changed = false;
+    for (const [keyframeId, handles] of Object.entries(updates)) {
+      if (handles === null) {
+        if (keyframeId in nextClipMap) {
+          delete nextClipMap[keyframeId];
+          changed = true;
+        }
+      } else {
+        const clamped = clampBezierHandles(handles, 3);
+        nextClipMap[keyframeId] = clamped;
+        changed = true;
+      }
+    }
+    if (!changed) return;
+    storeSnapshot = {
+      byClip: {
+        ...storeSnapshot.byClip,
+        [clipId]: nextClipMap,
+      },
+    };
+    emitCurveStoreChange();
+  },
+
   getClipKeyframeHandles(clipId: string): Readonly<Record<string, KeyframeBezierHandles>> {
     return storeSnapshot.byClip[clipId] ?? EMPTY_HANDLE_MAP;
   },
@@ -1069,4 +1098,575 @@ export function useClipKeyframeHandles(
   );
   if (!clipId) return EMPTY_HANDLE_MAP;
   return snapshot.byClip[clipId] ?? EMPTY_HANDLE_MAP;
+}
+
+// ---------------------------------------------------------------------------
+// Keyframe series operations: Copy/Paste, Reverse, Time-Scale, Batch Shift
+// ---------------------------------------------------------------------------
+
+export const KEYFRAME_TIME_SCALE_PRESETS = [0.5, 0.75, 1.5, 2.0] as const;
+
+export interface CopiedKeyframeItem {
+  readonly timeMs: number;
+  readonly value: number;
+  readonly easing: EasingKindDto;
+  readonly handles: KeyframeBezierHandles | null;
+}
+
+export interface KeyframeSeriesClipboard {
+  readonly sourceClipId: string;
+  readonly sourceProperty: KeyframePropertyDto;
+  readonly items: readonly CopiedKeyframeItem[];
+}
+
+export type KeyframeSeriesTransformResult =
+  | {
+      readonly ok: true;
+      readonly keyframes: KeyframeSpecDto[];
+      readonly handlesById: Record<string, KeyframeBezierHandles | null>;
+      readonly removedIds: string[];
+      readonly message: string;
+    }
+  | {
+      readonly ok: false;
+      readonly reason:
+        | "empty"
+        | "empty_clipboard"
+        | "insufficient_points"
+        | "invalid_scale"
+        | "invalid_shift";
+      readonly message: string;
+    };
+
+function cloneHandles(handles: KeyframeBezierHandles | null): KeyframeBezierHandles | null {
+  if (!handles) return null;
+  return [handles[0], handles[1], handles[2], handles[3]];
+}
+
+function cloneEasing(easing: EasingKindDto): EasingKindDto {
+  if (isCubicBezierEasing(easing)) {
+    return {
+      cubic_bezier: {
+        x1: easing.cubic_bezier.x1,
+        y1: easing.cubic_bezier.y1,
+        x2: easing.cubic_bezier.x2,
+        y2: easing.cubic_bezier.y2,
+      },
+    };
+  }
+  return easing;
+}
+
+/**
+ * Reverses a cubic-bezier segment's control handles symmetrically across time:
+ * [x1, y1, x2, y2] -> [1 - x2, 1 - y2, 1 - x1, 1 - y1].
+ * Applying twice restores the original control points identically.
+ */
+export function reverseBezierHandles(handles: KeyframeBezierHandles): KeyframeBezierHandles {
+  const [x1, y1, x2, y2] = clampBezierHandles(handles, 3);
+  return clampBezierHandles([1 - x2, 1 - y2, 1 - x1, 1 - y1], 3);
+}
+
+/**
+ * Creates a deep-copied clipboard snapshot of a property's keyframe series.
+ * Returns null if the selected property has no keyframes.
+ */
+export function copyKeyframeSeries(
+  keyframes: readonly KeyframeSpecDto[],
+  property: KeyframePropertyDto,
+  sourceClipId: string,
+  customHandlesById?: Readonly<Record<string, KeyframeBezierHandles>>,
+): KeyframeSeriesClipboard | null {
+  const nodes = normalizeKeyframesForProperty(keyframes, property, customHandlesById);
+  if (nodes.length === 0) return null;
+  return {
+    sourceClipId,
+    sourceProperty: property,
+    items: nodes.map((node) => ({
+      timeMs: node.timeMs,
+      value: node.value,
+      easing: cloneEasing(node.easing),
+      handles: isHoldEasing(node.easing)
+        ? null
+        : cloneHandles(
+            node.handles ??
+              (isCubicBezierEasing(node.easing) ? easingKindToBezierHandles(node.easing) : null),
+          ),
+    })),
+  };
+}
+
+let pastedKeyframeSeq = 0;
+
+/**
+ * Pastes a deep-copied keyframe series onto `targetProperty` of `targetClipDurationMs`,
+ * issuing brand-new IDs and safely clamping timestamps and values to target bounds.
+ */
+export function pasteKeyframeSeriesToProperty(
+  clipboard: KeyframeSeriesClipboard | null,
+  targetKeyframes: readonly KeyframeSpecDto[],
+  targetProperty: KeyframePropertyDto,
+  targetClipDurationMs: number,
+): KeyframeSeriesTransformResult {
+  if (!clipboard || clipboard.items.length === 0) {
+    return {
+      ok: false,
+      reason: "empty_clipboard",
+      message: "先にキーフレームをコピーしてください。",
+    };
+  }
+  const existingTargetIds = targetKeyframes
+    .filter((kf) => kf.property === targetProperty)
+    .map((kf) => kf.id);
+  const handlesById: Record<string, KeyframeBezierHandles | null> = {};
+  for (const oldId of existingTargetIds) {
+    handlesById[oldId] = null;
+  }
+
+  let clampedValueCount = 0;
+  const meta = getKeyframePropertyMeta(targetProperty);
+  const pasted: KeyframeSpecDto[] = clipboard.items.map((item) => {
+    pastedKeyframeSeq += 1;
+    const clampedTime = clampKeyframeTimeMs(item.timeMs, targetClipDurationMs);
+    const clampedValue = clampKeyframePropertyValue(targetProperty, item.value);
+    if (Math.abs(clampedValue - item.value) > 1e-6) {
+      clampedValueCount += 1;
+    }
+    const id = `kf_${targetProperty}_p_${clampedTime}_${pastedKeyframeSeq}`;
+    handlesById[id] = isHoldEasing(item.easing) ? null : cloneHandles(item.handles);
+    return {
+      id,
+      property: targetProperty,
+      timeMs: clampedTime,
+      value: clampedValue,
+      easing: cloneEasing(item.easing),
+    };
+  });
+
+  const clampNote = clampedValueCount > 0 ? `（${clampedValueCount}点を値域へ丸め調整）` : "";
+  return {
+    ok: true,
+    keyframes: pasted,
+    handlesById,
+    removedIds: existingTargetIds,
+    message: `${meta.label}へキーフレーム ${pasted.length} 点を貼り付けました${clampNote}。`,
+  };
+}
+
+/**
+ * Reverses a property's keyframe series symmetrically in time (values, uneven intervals,
+ * and per-segment cubic-bezier handles). Applying twice restores the original series exactly.
+ */
+export function reverseKeyframeSeries(
+  keyframes: readonly KeyframeSpecDto[],
+  property: KeyframePropertyDto,
+  durationMs: number,
+  customHandlesById?: Readonly<Record<string, KeyframeBezierHandles>>,
+): KeyframeSeriesTransformResult {
+  const sorted = normalizeKeyframesForProperty(keyframes, property, customHandlesById);
+  if (sorted.length < 2) {
+    return {
+      ok: false,
+      reason: "insufficient_points",
+      message: "時間反転には 2 点以上のキーフレームが必要です。",
+    };
+  }
+
+  const n = sorted.length;
+  const tStart = sorted[0].timeMs;
+  const tEnd = sorted[n - 1].timeMs;
+  const handlesById: Record<string, KeyframeBezierHandles | null> = {};
+  const nextKeyframes: KeyframeSpecDto[] = [];
+
+  for (let i = 0; i < n; i += 1) {
+    const targetNode = sorted[i];
+    const sourceNode = sorted[n - 1 - i];
+    const mirroredTime = clampKeyframeTimeMs(tStart + (tEnd - sourceNode.timeMs), durationMs);
+
+    let nextEasing: EasingKindDto;
+    let nextHandles: KeyframeBezierHandles | null;
+
+    if (i < n - 1) {
+      const oldSegIdx = n - 2 - i;
+      const oldSegStart = sorted[oldSegIdx];
+      const oldSegEnd = sorted[oldSegIdx + 1];
+      if (isHoldEasing(oldSegStart.easing)) {
+        nextEasing = "hold";
+        nextHandles = null;
+      } else {
+        const revHandles = reverseBezierHandles(resolveSegmentHandles(oldSegStart, oldSegEnd));
+        nextHandles = revHandles;
+        nextEasing = bezierHandlesToEasingKind(revHandles);
+      }
+    } else {
+      nextEasing = cloneEasing(targetNode.easing);
+      nextHandles = isHoldEasing(targetNode.easing)
+        ? null
+        : cloneHandles(targetNode.handles ?? null);
+    }
+
+    handlesById[targetNode.id] = nextHandles;
+    nextKeyframes.push({
+      id: targetNode.id,
+      property,
+      timeMs: mirroredTime,
+      value: sourceNode.value,
+      easing: nextEasing,
+    });
+  }
+
+  const meta = getKeyframePropertyMeta(property);
+  return {
+    ok: true,
+    keyframes: nextKeyframes,
+    handlesById,
+    removedIds: [],
+    message: `${meta.label}のキーフレーム ${nextKeyframes.length} 点を時間反転しました。`,
+  };
+}
+
+/**
+ * Scales the time intervals of a property's keyframes relative to the first keyframe,
+ * clamping all resulting timestamps inside `[0, durationMs]`.
+ */
+export function scaleKeyframeSeriesTime(
+  keyframes: readonly KeyframeSpecDto[],
+  property: KeyframePropertyDto,
+  scaleFactor: number,
+  durationMs: number,
+  customHandlesById?: Readonly<Record<string, KeyframeBezierHandles>>,
+): KeyframeSeriesTransformResult {
+  const sorted = normalizeKeyframesForProperty(keyframes, property, customHandlesById);
+  if (sorted.length < 2) {
+    return {
+      ok: false,
+      reason: "insufficient_points",
+      message: "時間伸縮には 2 点以上のキーフレームが必要です。",
+    };
+  }
+  if (!Number.isFinite(scaleFactor) || scaleFactor <= 0) {
+    return {
+      ok: false,
+      reason: "invalid_scale",
+      message: "伸縮倍率は 0 より大きい数値で指定してください。",
+    };
+  }
+
+  const anchorMs = sorted[0].timeMs;
+  const handlesById: Record<string, KeyframeBezierHandles | null> = {};
+  const nextKeyframes: KeyframeSpecDto[] = sorted.map((node) => {
+    const scaled = anchorMs + (node.timeMs - anchorMs) * scaleFactor;
+    const clampedTime = clampKeyframeTimeMs(scaled, durationMs);
+    handlesById[node.id] = isHoldEasing(node.easing) ? null : cloneHandles(node.handles ?? null);
+    return {
+      id: node.id,
+      property,
+      timeMs: clampedTime,
+      value: node.value,
+      easing: cloneEasing(node.easing),
+    };
+  });
+
+  const meta = getKeyframePropertyMeta(property);
+  return {
+    ok: true,
+    keyframes: nextKeyframes,
+    handlesById,
+    removedIds: [],
+    message: `${meta.label}のキーフレーム間隔を ${scaleFactor}x に伸縮しました。`,
+  };
+}
+
+/**
+ * Shifts all keyframes of a property by `deltaMs`, clamping timestamps inside `[0, durationMs]`.
+ */
+export function shiftKeyframeSeriesTime(
+  keyframes: readonly KeyframeSpecDto[],
+  property: KeyframePropertyDto,
+  deltaMs: number,
+  durationMs: number,
+  customHandlesById?: Readonly<Record<string, KeyframeBezierHandles>>,
+): KeyframeSeriesTransformResult {
+  const sorted = normalizeKeyframesForProperty(keyframes, property, customHandlesById);
+  if (sorted.length === 0) {
+    return {
+      ok: false,
+      reason: "empty",
+      message: "移動するキーフレームがありません。",
+    };
+  }
+  if (!Number.isFinite(deltaMs)) {
+    return {
+      ok: false,
+      reason: "invalid_shift",
+      message: "シフト時間は有効なミリ秒数値で指定してください。",
+    };
+  }
+
+  const roundedDelta = Math.round(deltaMs);
+  const handlesById: Record<string, KeyframeBezierHandles | null> = {};
+  const nextKeyframes: KeyframeSpecDto[] = sorted.map((node) => {
+    const clampedTime = clampKeyframeTimeMs(node.timeMs + roundedDelta, durationMs);
+    handlesById[node.id] = isHoldEasing(node.easing) ? null : cloneHandles(node.handles ?? null);
+    return {
+      id: node.id,
+      property,
+      timeMs: clampedTime,
+      value: node.value,
+      easing: cloneEasing(node.easing),
+    };
+  });
+
+  const sign = roundedDelta >= 0 ? "+" : "";
+  const meta = getKeyframePropertyMeta(property);
+  return {
+    ok: true,
+    keyframes: nextKeyframes,
+    handlesById,
+    removedIds: [],
+    message: `${meta.label}のキーフレームを ${sign}${roundedDelta}ms シフトしました。`,
+  };
+}
+
+// Reactive keyframe series clipboard store
+let seriesClipboard: KeyframeSeriesClipboard | null = null;
+const clipboardListeners = new Set<() => void>();
+
+function emitClipboardChange(): void {
+  for (const listener of clipboardListeners) {
+    listener();
+  }
+}
+
+export const keyframeSeriesClipboardActions = {
+  copy(
+    keyframes: readonly KeyframeSpecDto[],
+    property: KeyframePropertyDto,
+    sourceClipId: string,
+    customHandlesById?: Readonly<Record<string, KeyframeBezierHandles>>,
+  ): { ok: true; count: number; message: string } | { ok: false; message: string } {
+    const copied = copyKeyframeSeries(keyframes, property, sourceClipId, customHandlesById);
+    if (!copied) {
+      return { ok: false, message: "コピーするキーフレームがありません。" };
+    }
+    seriesClipboard = copied;
+    emitClipboardChange();
+    const meta = getKeyframePropertyMeta(property);
+    return {
+      ok: true,
+      count: copied.items.length,
+      message: `${meta.label}のキーフレーム ${copied.items.length} 点をコピーしました。`,
+    };
+  },
+
+  get(): KeyframeSeriesClipboard | null {
+    return seriesClipboard;
+  },
+
+  clear(): void {
+    seriesClipboard = null;
+    emitClipboardChange();
+  },
+
+  reset(): void {
+    seriesClipboard = null;
+    emitClipboardChange();
+  },
+};
+
+export function useKeyframeSeriesClipboard(): KeyframeSeriesClipboard | null {
+  return useSyncExternalStore(
+    (listener) => {
+      clipboardListeners.add(listener);
+      return () => {
+        clipboardListeners.delete(listener);
+      };
+    },
+    () => seriesClipboard,
+    () => seriesClipboard,
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Persisted custom cubic-bezier easing presets store
+// ---------------------------------------------------------------------------
+
+export const CUSTOM_EASING_PRESETS_STORAGE_KEY = "shitateya.custom-easing-presets.v1";
+
+export interface CustomEasingPreset {
+  readonly id: string;
+  readonly name: string;
+  readonly handles: KeyframeBezierHandles;
+  readonly createdAt: number;
+}
+
+export type CustomEasingPresetMutationResult =
+  | { readonly ok: true; readonly preset: CustomEasingPreset; readonly message: string }
+  | {
+      readonly ok: false;
+      readonly reason: "empty_name" | "duplicate_name" | "builtin_protected" | "not_found";
+      readonly message: string;
+    };
+
+function normalizePresetName(name: string): string {
+  return name.trim().toLowerCase();
+}
+
+function isBuiltinPresetNameOrId(raw: string): boolean {
+  const normalized = normalizePresetName(raw);
+  return SPLINE_CURVE_PRESETS.some(
+    (preset) =>
+      normalizePresetName(preset.id) === normalized ||
+      normalizePresetName(preset.label) === normalized ||
+      normalizePresetName(preset.jpLabel) === normalized,
+  );
+}
+
+function isValidStoredPreset(value: unknown): value is CustomEasingPreset {
+  if (typeof value !== "object" || value === null) return false;
+  const candidate = value as Record<string, unknown>;
+  if (typeof candidate.id !== "string" || candidate.id.trim().length === 0) return false;
+  if (typeof candidate.name !== "string" || candidate.name.trim().length === 0) return false;
+  if (!Array.isArray(candidate.handles) || candidate.handles.length !== 4) return false;
+  if (!candidate.handles.every((n) => typeof n === "number" && Number.isFinite(n))) return false;
+  if (typeof candidate.createdAt !== "number" || !Number.isFinite(candidate.createdAt))
+    return false;
+  return true;
+}
+
+function loadCustomEasingPresetsFromStorage(): CustomEasingPreset[] {
+  if (typeof localStorage === "undefined") return [];
+  try {
+    const raw = localStorage.getItem(CUSTOM_EASING_PRESETS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(isValidStoredPreset).map((preset) => ({
+      id: preset.id,
+      name: preset.name.trim(),
+      handles: clampBezierHandles(preset.handles, 3),
+      createdAt: preset.createdAt,
+    }));
+  } catch {
+    return [];
+  }
+}
+
+function persistCustomEasingPresets(presets: readonly CustomEasingPreset[]): void {
+  if (typeof localStorage === "undefined") return;
+  try {
+    localStorage.setItem(CUSTOM_EASING_PRESETS_STORAGE_KEY, JSON.stringify(presets));
+  } catch {
+    // Ignore storage quota/security errors in restricted environments
+  }
+}
+
+let customEasingPresets: CustomEasingPreset[] = loadCustomEasingPresetsFromStorage();
+let customPresetSeq = 0;
+const customPresetListeners = new Set<() => void>();
+
+function emitCustomPresetChange(): void {
+  for (const listener of customPresetListeners) {
+    listener();
+  }
+}
+
+export const customEasingPresetActions = {
+  getPresets(): readonly CustomEasingPreset[] {
+    return customEasingPresets;
+  },
+
+  savePreset(name: string, handles: KeyframeBezierHandles): CustomEasingPresetMutationResult {
+    const trimmed = name.trim();
+    if (trimmed.length === 0) {
+      return {
+        ok: false,
+        reason: "empty_name",
+        message: "プリセット名を入力してください。",
+      };
+    }
+    const normalized = normalizePresetName(trimmed);
+    if (
+      isBuiltinPresetNameOrId(trimmed) ||
+      customEasingPresets.some((item) => normalizePresetName(item.name) === normalized)
+    ) {
+      return {
+        ok: false,
+        reason: "duplicate_name",
+        message: `「${trimmed}」は既に登録されています。別の名前を指定してください。`,
+      };
+    }
+
+    customPresetSeq += 1;
+    const preset: CustomEasingPreset = {
+      id: `custom_ease_${Date.now().toString(36)}_${customPresetSeq}`,
+      name: trimmed,
+      handles: clampBezierHandles(handles, 3),
+      createdAt: Date.now(),
+    };
+    customEasingPresets = [...customEasingPresets, preset];
+    persistCustomEasingPresets(customEasingPresets);
+    emitCustomPresetChange();
+    return {
+      ok: true,
+      preset,
+      message: `緩急プリセット「${preset.name}」を保存しました。`,
+    };
+  },
+
+  deletePreset(presetId: string): CustomEasingPresetMutationResult {
+    if (SPLINE_CURVE_PRESETS.some((preset) => preset.id === presetId)) {
+      return {
+        ok: false,
+        reason: "builtin_protected",
+        message: "標準プリセットは削除できません。",
+      };
+    }
+    const target = customEasingPresets.find((item) => item.id === presetId);
+    if (!target) {
+      return {
+        ok: false,
+        reason: "not_found",
+        message: "指定されたプリセットが見つかりません。",
+      };
+    }
+    customEasingPresets = customEasingPresets.filter((item) => item.id !== presetId);
+    persistCustomEasingPresets(customEasingPresets);
+    emitCustomPresetChange();
+    return {
+      ok: true,
+      preset: target,
+      message: `緩急プリセット「${target.name}」を削除しました。`,
+    };
+  },
+
+  reloadFromStorageForTesting(): void {
+    customEasingPresets = loadCustomEasingPresetsFromStorage();
+    emitCustomPresetChange();
+  },
+
+  resetForTesting(): void {
+    customEasingPresets = [];
+    if (typeof localStorage !== "undefined") {
+      try {
+        localStorage.removeItem(CUSTOM_EASING_PRESETS_STORAGE_KEY);
+      } catch {
+        // Ignore storage errors
+      }
+    }
+    emitCustomPresetChange();
+  },
+};
+
+export function useCustomEasingPresets(): readonly CustomEasingPreset[] {
+  return useSyncExternalStore(
+    (listener) => {
+      customPresetListeners.add(listener);
+      return () => {
+        customPresetListeners.delete(listener);
+      };
+    },
+    () => customEasingPresets,
+    () => customEasingPresets,
+  );
 }

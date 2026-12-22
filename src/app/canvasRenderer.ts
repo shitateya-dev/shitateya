@@ -18,6 +18,12 @@ import {
   resolveVisibleVisualClipsAt,
 } from "../features/timeline/playbackEngine";
 import type { AdjustmentClipSpec } from "../features/timeline/proEditsStore";
+import {
+  applyTrackMatteToRgbaBuffer,
+  type ClipTrackMatteSpec,
+  collectHiddenTrackMatteSourceIds,
+  isTrackMatteActive,
+} from "../features/timeline/trackMatteMath";
 import type {
   BlendModeDto,
   ClipColorAdjustmentDto,
@@ -506,6 +512,7 @@ export function renderTimelineFrameToCanvas(
   selectedClipId: string | null,
   adjustmentClipsOverride?: readonly AdjustmentClipSpec[] | null,
   resolveClipKeyer?: (clip: TimelineClipDto_Serialize) => KeyerConfig | null,
+  clipTrackMattes?: Record<string, ClipTrackMatteSpec> | null,
   depthCameraOverride?: TimelineDepthCameraPreviewOverride | null,
 ): void {
   const ctx = canvas.getContext("2d", { willReadFrequently: true });
@@ -518,13 +525,31 @@ export function renderTimelineFrameToCanvas(
 
   const timeSec = playheadMs / 1000;
   // Render strictly back-to-front using the single visual clip visibility SSOT.
-  const visibleClips = resolveVisibleVisualClipsAt(timeline, playheadMs);
+  const effectiveMattes: Record<string, ClipTrackMatteSpec> = clipTrackMattes ?? {};
+  const hiddenMatteSourceIds = collectHiddenTrackMatteSourceIds(effectiveMattes);
+  const allVisibleClips = resolveVisibleVisualClipsAt(timeline, playheadMs);
+  const visibleClips = allVisibleClips.filter((entry) => !hiddenMatteSourceIds.has(entry.clip.id));
   const effectiveAdjustmentClips = mergeEffectiveAdjustmentClips(
     timeline.adjustmentClips,
     adjustmentClipsOverride,
   );
   const allVideoTrackIds = listAllVideoTrackIds(timeline);
   const previewScale = w / Math.max(1, timeline.width || w);
+
+  const findActiveMatteClip = (matteClipId: string): TimelineClipDto_Serialize | null => {
+    for (const track of timeline.tracks) {
+      if (track.kind !== "video") continue;
+      for (const clip of track.clips) {
+        if (clip.id === matteClipId) {
+          if (playheadMs >= clip.startMs && playheadMs < clip.startMs + clip.durationMs) {
+            return clip;
+          }
+          return null;
+        }
+      }
+    }
+    return null;
+  };
 
   let drewAnyClip = false;
   let activeClipAdjustment: ClipColorAdjustmentDto | null = null;
@@ -621,36 +646,113 @@ export function renderTimelineFrameToCanvas(
       }
 
       const activeKeyer = resolveClipKeyer?.(activeClip) ?? null;
+      const activeMatte = effectiveMattes[activeClip.id] ?? null;
       const clipBlurPx = evaluateClipBlurRadiusAtPlayhead(activeClip, playheadMs) * previewScale;
 
-      drawClipWithOptionalKeyer(targetCtx, w, h, activeKeyer, (clipCtx) => {
-        clipCtx.save();
-        clipCtx.globalAlpha = Math.max(0, Math.min(1, baseOpacity * transAlpha));
-        if (clipBlurPx > 0.05 && "filter" in clipCtx) {
-          clipCtx.filter = `blur(${clipBlurPx.toFixed(2)}px)`;
-        }
+      const drawSingleClip = (
+        clipCtx: CanvasRenderingContext2D,
+        clipToDraw: TimelineClipDto_Serialize,
+        opacityMult: number,
+      ) => {
+        const clipEval = evaluateClipWorldTransformAtMs(timeline, clipToDraw, playheadMs, w, h);
+        const ctr = clipEval.worldTransform;
+        const czoom = ctr.zoom ?? 1;
+        const cpanX = ctr.panX ?? 0;
+        const cpanY = ctr.panY ?? 0;
+        const crot = ctr.rotationDeg ?? 0;
+        const copacity = ctr.opacity ?? 1;
+        const cblur = evaluateClipBlurRadiusAtPlayhead(clipToDraw, playheadMs) * previewScale;
 
-        const centerX = w * 0.5 + panX * w;
-        const centerY = h * 0.5 + panY * h;
-        clipCtx.translate(centerX, centerY);
-        if (Math.abs(rotationDeg) > 1e-4) {
-          clipCtx.rotate((rotationDeg * Math.PI) / 180);
+        clipCtx.save();
+        clipCtx.globalAlpha = Math.max(0, Math.min(1, copacity * opacityMult));
+        if (cblur > 0.05 && "filter" in clipCtx) {
+          clipCtx.filter = `blur(${cblur.toFixed(2)}px)`;
         }
-        clipCtx.scale(zoom, zoom);
+        const centerX = w * 0.5 + cpanX * w;
+        const centerY = h * 0.5 + cpanY * h;
+        clipCtx.translate(centerX, centerY);
+        if (Math.abs(crot) > 1e-4) {
+          clipCtx.rotate((crot * Math.PI) / 180);
+        }
+        clipCtx.scale(czoom, czoom);
         clipCtx.translate(-w * 0.5, -h * 0.5);
 
-        // Clip crop mask in clip local space
-        const cx = (tr.cropX ?? 0) * w;
-        const cy = (tr.cropY ?? 0) * h;
-        const cw = (tr.cropWidth ?? 1) * w;
-        const ch = (tr.cropHeight ?? 1) * h;
+        const cx = (ctr.cropX ?? 0) * w;
+        const cy = (ctr.cropY ?? 0) * h;
+        const cw = (ctr.cropWidth ?? 1) * w;
+        const ch = (ctr.cropHeight ?? 1) * h;
         clipCtx.beginPath();
         clipCtx.rect(cx, cy, cw, ch);
         clipCtx.clip();
 
-        drawTimelineClipVisual(clipCtx, activeClip, w, h, timeSec, project, loadedImages);
+        drawTimelineClipVisual(clipCtx, clipToDraw, w, h, timeSec, project, loadedImages);
         clipCtx.restore();
-      });
+      };
+
+      if (activeMatte && isTrackMatteActive(activeMatte) && typeof document !== "undefined") {
+        const fillOff = document.createElement("canvas");
+        fillOff.width = w;
+        fillOff.height = h;
+        const fillOffCtx = fillOff.getContext("2d", { willReadFrequently: true });
+        if (fillOffCtx) {
+          drawClipWithOptionalKeyer(fillOffCtx, w, h, activeKeyer, (clipCtx) => {
+            drawSingleClip(clipCtx, activeClip, transAlpha);
+          });
+          let matteBytes: Uint8ClampedArray | null = null;
+          const matteClip = findActiveMatteClip(activeMatte.matteClipId);
+          if (matteClip) {
+            const matteOff = document.createElement("canvas");
+            matteOff.width = w;
+            matteOff.height = h;
+            const matteOffCtx = matteOff.getContext("2d", { willReadFrequently: true });
+            if (matteOffCtx) {
+              drawSingleClip(matteOffCtx, matteClip, 1);
+              try {
+                matteBytes = matteOffCtx.getImageData(0, 0, w, h).data;
+              } catch {
+                matteBytes = null;
+              }
+            }
+          }
+          try {
+            const fillData = fillOffCtx.getImageData(0, 0, w, h);
+            applyTrackMatteToRgbaBuffer(fillData.data, matteBytes, w, h, activeMatte, previewScale);
+            fillOffCtx.putImageData(fillData, 0, 0);
+          } catch {
+            // Cross-origin tainted fallback
+          }
+          targetCtx.drawImage(fillOff, 0, 0);
+        }
+      } else {
+        drawClipWithOptionalKeyer(targetCtx, w, h, activeKeyer, (clipCtx) => {
+          clipCtx.save();
+          clipCtx.globalAlpha = Math.max(0, Math.min(1, baseOpacity * transAlpha));
+          if (clipBlurPx > 0.05 && "filter" in clipCtx) {
+            clipCtx.filter = `blur(${clipBlurPx.toFixed(2)}px)`;
+          }
+
+          const centerX = w * 0.5 + panX * w;
+          const centerY = h * 0.5 + panY * h;
+          clipCtx.translate(centerX, centerY);
+          if (Math.abs(rotationDeg) > 1e-4) {
+            clipCtx.rotate((rotationDeg * Math.PI) / 180);
+          }
+          clipCtx.scale(zoom, zoom);
+          clipCtx.translate(-w * 0.5, -h * 0.5);
+
+          // Clip crop mask in clip local space
+          const cx = (tr.cropX ?? 0) * w;
+          const cy = (tr.cropY ?? 0) * h;
+          const cw = (tr.cropWidth ?? 1) * w;
+          const ch = (tr.cropHeight ?? 1) * h;
+          clipCtx.beginPath();
+          clipCtx.rect(cx, cy, cw, ch);
+          clipCtx.clip();
+
+          drawTimelineClipVisual(clipCtx, activeClip, w, h, timeSec, project, loadedImages);
+          clipCtx.restore();
+        });
+      }
 
       if (activeClip.id === selectedClipId) {
         const centerX = w * 0.5 + panX * w;

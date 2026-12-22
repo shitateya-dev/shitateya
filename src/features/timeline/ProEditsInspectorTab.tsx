@@ -40,6 +40,7 @@ import {
   type TransitionStyleId,
   useProEditsState,
 } from "./proEditsStore";
+import { TrackMattePanel } from "./TrackMattePanel";
 import { TrimPathPanel } from "./TrimPathPanel";
 import { clearActiveTimelineDragSession, writePresetDragPayload } from "./timelineDirectDnd";
 
@@ -292,6 +293,9 @@ export function ProEditsInspectorTab({ studio, selectedClip }: ProEditsInspector
 
       {/* 0. Trim Paths & Tip-Following Marker (Issue #485) */}
       <TrimPathPanel studio={studio} />
+
+      {/* 0.5. Track Matte & Alpha Invert (Issue #497) */}
+      <TrackMattePanel studio={studio} selectedClip={selectedClip} />
 
       {/* 0b. Deterministic Rain / Confetti Particle Layers (Issue #499) */}
       <ParticleLayerPanel studio={studio} />

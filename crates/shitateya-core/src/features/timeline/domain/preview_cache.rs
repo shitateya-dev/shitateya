@@ -1287,6 +1287,13 @@ pub fn slice_sequence_for_preview_segment(
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
 
+    let sliced_track_mattes = sequence
+        .clip_track_mattes
+        .iter()
+        .filter(|(clip_id, _)| prepared_clips.contains_key(*clip_id))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+
     let sliced_seq = TimelineSequence {
         project_id: sequence.project_id.clone(),
         width: sequence.width,
@@ -1312,8 +1319,10 @@ pub fn slice_sequence_for_preview_segment(
         clip_keyers: sliced_keyers,
         clip_motion_tracking: sliced_motion_tracking,
         clip_transform_hierarchy: sliced_transform_hierarchy,
+        clip_track_mattes: sliced_track_mattes,
         clip_scene_settings: BTreeMap::new(),
         clip_image_sequences: sliced_image_sequences,
+        cel_timesheet: sequence.cel_timesheet.clone(),
         custom_luts: sequence.custom_luts.clone(),
         default_karaoke_subtitle: sequence.default_karaoke_subtitle.clone(),
         track_voice_cleanup: BTreeMap::new(),
@@ -1734,6 +1743,17 @@ fn compute_segment_content_hash(
         }
         hasher.update_json(&sequence.clip_transform_hierarchy(&clip.id));
         hasher.update_json(&sequence.resolve_clip_hierarchy(&clip.id));
+        hasher.update_json(&sequence.clip_track_matte(&clip.id));
+        if let Some(matte) = sequence.clip_track_matte(&clip.id) {
+            if matte.is_active() {
+                if let Some((_, matte_clip)) = sequence.find_clip(matte.matte_clip_id.trim()) {
+                    hasher.update_json(matte_clip);
+                    hasher.update_json(&sequence.clip_keyer(&matte_clip.id));
+                    hasher.update_json(&sequence.clip_advanced_color(&matte_clip.id));
+                    hasher.update_json(&sequence.resolve_clip_hierarchy(&matte_clip.id));
+                }
+            }
+        }
         if let Some(lut_id) = sequence
             .clip_advanced_color(&clip.id)
             .and_then(|adv| adv.lut.as_ref())

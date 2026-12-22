@@ -12,18 +12,19 @@ use crate::features::timeline::domain::{
     AudioMixPlan, AudioMixPreset, AudioSplitEdit, BeatDetectionOptions, ClipAdvancedColorSpec,
     ClipAudioDspSpec, ClipColorAdjustment, ClipDepthPlaneSpec, ClipFitMode, ClipKeyerSpec,
     ClipMotionTrackSpec, ClipMotionTrackingSpec, ClipPlacementMode, ClipPresetPatch,
-    ClipSceneSettingRefs, ClipStabilizationSpec, ClipTransform, CompoundClipDefinition,
-    CompoundClipImpactSummary, CompoundClipSelectionRef, CompoundInstanceMeta,
-    CreateCompoundClipSpec, CustomLutEntry, DecodedClipAudio, DepthCameraSpec, DetectedBeats,
-    DuckingRule, DuplicateCompoundIndependentSpec, EffectSpec, ExportedVideoVariantResult,
-    FrameRateMode, GapPolicy, ImageSequenceClipSpec, KaraokeSubtitleSpec, KeyframePatch,
-    KeyframeSpec, Model3dClipMotionPatch, Model3dClipSpec, MotionTrackAnalysisOptions,
-    NestedClipPatch, ParticleLayer, PlaceCompoundReferenceSpec, RenderedAudioChunk,
-    RenderedTimelineFrame, SpeedRampSpec, StabilizationAnalysisOptions, StyledTransitionSpec,
-    SubtitleCue, SubtitleStyle, TimelineBlendMode, TimelineClip, TimelineError, TimelineMarker,
-    TimelineMarkerKind, TimelineRenderPlan, TimelineSequence, TimelineTrack, TrackKind,
-    TransitionSpec, TrimPathOverlay, VideoEncodingSettings, VideoExportOutcome,
-    VideoExportProgress, VideoExportSpec, VideoVariantTargetSpec, MAX_PREVIEW_CHUNK_FRAMES,
+    ClipSceneSettingRefs, ClipStabilizationSpec, ClipTrackMatteSpec, ClipTransform,
+    CompoundClipDefinition, CompoundClipImpactSummary, CompoundClipSelectionRef,
+    CompoundInstanceMeta, CreateCompoundClipSpec, CustomLutEntry, DecodedClipAudio,
+    DepthCameraSpec, DetectedBeats, DuckingRule, DuplicateCompoundIndependentSpec, EffectSpec,
+    ExportedVideoVariantResult, FrameRateMode, GapPolicy, ImageSequenceClipSpec,
+    KaraokeSubtitleSpec, KeyframePatch, KeyframeSpec, Model3dClipMotionPatch, Model3dClipSpec,
+    MotionTrackAnalysisOptions, NestedClipPatch, ParticleLayer, PlaceCompoundReferenceSpec,
+    RenderedAudioChunk, RenderedTimelineFrame, SpeedRampSpec, StabilizationAnalysisOptions,
+    StyledTransitionSpec, SubtitleCue, SubtitleStyle, TimelineBlendMode, TimelineClip,
+    TimelineError, TimelineMarker, TimelineMarkerKind, TimelineRenderPlan, TimelineSequence,
+    TimelineTrack, TrackKind, TransitionSpec, TrimPathOverlay, VideoEncodingSettings,
+    VideoExportOutcome, VideoExportProgress, VideoExportSpec, VideoVariantTargetSpec,
+    MAX_PREVIEW_CHUNK_FRAMES,
 };
 
 #[derive(Debug, Clone)]
@@ -1558,6 +1559,17 @@ impl<'a> TimelineFlows<'a> {
     ) -> Result<TimelineSequence, TimelineError> {
         self.mutate_timeline(project_id, |sequence| {
             sequence.set_clip_keyer(clip_id, spec)
+        })
+    }
+
+    pub fn set_clip_track_matte(
+        &self,
+        project_id: &str,
+        clip_id: &str,
+        spec: Option<ClipTrackMatteSpec>,
+    ) -> Result<TimelineSequence, TimelineError> {
+        self.mutate_timeline(project_id, |sequence| {
+            sequence.set_clip_track_matte(clip_id, spec)
         })
     }
 

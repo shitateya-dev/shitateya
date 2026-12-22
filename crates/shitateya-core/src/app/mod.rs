@@ -2259,6 +2259,20 @@ impl ShitateyaApp {
         })
     }
 
+    pub fn set_clip_track_matte(
+        &self,
+        project_id: &str,
+        clip_id: &str,
+        spec: Option<crate::features::timeline::domain::ClipTrackMatteSpec>,
+        source: &str,
+    ) -> Result<TimelineSequence, CoreError> {
+        self.record_timeline_edit(project_id, source, "Clip track matte updated", || {
+            Ok(self
+                .timeline_flows()
+                .set_clip_track_matte(project_id, clip_id, spec)?)
+        })
+    }
+
     pub fn set_clip_motion_tracking(
         &self,
         project_id: &str,
@@ -3780,5 +3794,127 @@ fn blend_mode_key(mode: BlendMode) -> &'static str {
         BlendMode::Saturation => "saturation",
         BlendMode::Color => "color",
         BlendMode::Luminosity => "luminosity",
+    }
+}
+
+impl ShitateyaApp {
+    pub fn set_bible_document(
+        &self,
+        project_id: &str,
+        bible: Option<crate::features::project::domain::bible_sync::ProjectBibleDocument>,
+    ) -> Result<ProjectSnapshot, CoreError> {
+        Ok(self.project_flows().set_bible_document(project_id, bible)?)
+    }
+
+    pub fn get_bible_context(
+        &self,
+        project_id: &str,
+        query: &crate::features::project::domain::bible_sync::BibleContextQuery,
+    ) -> Result<crate::features::project::domain::bible_sync::ResolvedBibleContext, CoreError> {
+        let snap = self.project_flows().get_project(project_id)?;
+        let bible = snap.document.bible.unwrap_or_else(|| {
+            crate::features::project::domain::bible_sync::ProjectBibleDocument::new(
+                snap.document.id.clone(),
+                snap.document.name.clone(),
+            )
+        });
+        Ok(
+            crate::features::project::domain::bible_sync::resolve_effective_bible_context(
+                &bible, query,
+            ),
+        )
+    }
+
+    pub fn list_bible_proposals(
+        &self,
+        project_id: &str,
+        status_filter: Option<crate::features::project::domain::bible_sync::BibleProposalStatus>,
+    ) -> Result<Vec<crate::features::project::domain::bible_sync::BibleChangeProposal>, CoreError>
+    {
+        let snap = self.project_flows().get_project(project_id)?;
+        let proposals = snap.document.bible.map(|b| b.proposals).unwrap_or_default();
+        Ok(match status_filter {
+            Some(status) => proposals
+                .into_iter()
+                .filter(|p| p.status == status)
+                .collect(),
+            None => proposals,
+        })
+    }
+
+    pub fn propose_bible_change(
+        &self,
+        project_id: &str,
+        request: crate::features::project::domain::bible_sync::ProposeBibleChangeRequest,
+    ) -> Result<
+        (
+            ProjectSnapshot,
+            crate::features::project::domain::bible_sync::ProposeBibleChangeOutcome,
+        ),
+        CoreError,
+    > {
+        let snap = self.project_flows().get_project(project_id)?;
+        let mut bible = snap.document.bible.clone().unwrap_or_else(|| {
+            crate::features::project::domain::bible_sync::ProjectBibleDocument::new(
+                snap.document.id.clone(),
+                snap.document.name.clone(),
+            )
+        });
+        let outcome = crate::features::project::domain::bible_sync::propose_bible_change(
+            &mut bible, request,
+        )?;
+        let updated = if outcome.deduplicated {
+            snap
+        } else {
+            self.project_flows()
+                .set_bible_document(project_id, Some(bible))?
+        };
+        Ok((updated, outcome))
+    }
+
+    pub fn decide_bible_proposal(
+        &self,
+        project_id: &str,
+        request: crate::features::project::domain::bible_sync::DecideBibleProposalRequest,
+    ) -> Result<
+        (
+            ProjectSnapshot,
+            crate::features::project::domain::bible_sync::BibleChangeProposal,
+        ),
+        CoreError,
+    > {
+        let snap = self.project_flows().get_project(project_id)?;
+        let mut bible = snap.document.bible.ok_or_else(|| {
+            CoreError::Project(ProjectError::InvalidSpec(
+                "このプロジェクトには設定資料データがありません".to_string(),
+            ))
+        })?;
+        let decided = crate::features::project::domain::bible_sync::decide_bible_proposal(
+            &mut bible, request,
+        )?;
+        let updated = self
+            .project_flows()
+            .set_bible_document(project_id, Some(bible))?;
+        Ok((updated, decided))
+    }
+
+    pub fn preview_bible_external_send(
+        &self,
+        project_id: &str,
+        request: &crate::features::project::domain::bible_sync::ExternalSendPreviewRequest,
+    ) -> Result<crate::features::project::domain::bible_sync::ExternalSendPreviewResult, CoreError>
+    {
+        let snap = self.project_flows().get_project(project_id)?;
+        let bible = snap.document.bible.unwrap_or_else(|| {
+            crate::features::project::domain::bible_sync::ProjectBibleDocument::new(
+                snap.document.id.clone(),
+                snap.document.name.clone(),
+            )
+        });
+        Ok(
+            crate::features::project::domain::bible_sync::preview_bible_external_send(
+                &bible, request,
+            )?,
+        )
     }
 }

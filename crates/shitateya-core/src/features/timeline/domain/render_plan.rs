@@ -11,6 +11,9 @@ use super::particle::{particles_active_frame_span, ParticleLayer, ParticleLayerD
 use super::rational_time::RationalFps;
 use super::smooth_zoom::{evaluate_blur_radius_at_ms_with_fps, is_smooth_zoom_eligible};
 use super::subtitles::{SubtitleCue, SubtitleMotionPlan};
+use super::track_matte::{
+    hidden_track_matte_source_ids, referenced_track_matte_source_ids, ClipTrackMatteSpec,
+};
 use super::transform_hierarchy::ResolvedClipHierarchy;
 use super::transitions::{
     ffmpeg_angled_wipe_alpha_expr, ffmpeg_slide_in_x_expr, film_burn_grain_strength,
@@ -84,6 +87,8 @@ pub struct VideoLayerPlan {
     pub resolved_track_pin: Option<ResolvedTrackPin>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolved_hierarchy: Option<ResolvedClipHierarchy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub track_matte: Option<ClipTrackMatteSpec>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_frame: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -169,6 +174,13 @@ impl VideoLayerPlan {
         self.resolved_hierarchy
             .as_ref()
             .is_some_and(ResolvedClipHierarchy::is_active)
+    }
+
+    /// このレイヤーがトラックマット（アルファ／ルミナンスマットおよび反転）の対象かを返す。
+    pub fn has_active_track_matte(&self) -> bool {
+        self.track_matte
+            .as_ref()
+            .is_some_and(ClipTrackMatteSpec::is_active)
     }
 
     /// このレイヤーがキーフレームによる動的ガウスぼかしの対象かを返す。
@@ -378,6 +390,8 @@ pub struct TimelineRenderPlan {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub video_track_ids: Vec<String>,
     pub video_layers: Vec<VideoLayerPlan>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub track_matte_source_layers: BTreeMap<String, VideoLayerPlan>,
     pub audio_tracks: Vec<AudioTrackPlan>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub master_voice_cleanup: Option<VoiceCleanupSpec>,
@@ -516,7 +530,20 @@ impl TimelineRenderPlan {
             .filter(|t| is_visual_track_renderable(t))
             .map(|t| t.id.clone())
             .collect();
-        let video_layers = collect_video_layers(sequence, spec.width, spec.height, export_rate);
+        let hidden_matte_ids = hidden_track_matte_source_ids(&sequence.clip_track_mattes);
+        let referenced_matte_ids = referenced_track_matte_source_ids(&sequence.clip_track_mattes);
+        let track_matte_source_layers = collect_track_matte_source_layers(
+            sequence,
+            &referenced_matte_ids,
+            spec.width,
+            spec.height,
+            spec.fps,
+        );
+        let video_layers: Vec<VideoLayerPlan> =
+            collect_video_layers(sequence, spec.width, spec.height, export_rate)
+                .into_iter()
+                .filter(|layer| !hidden_matte_ids.contains(&layer.clip_id))
+                .collect();
         let audio_tracks =
             collect_audio_tracks(sequence, &audible_track_ids, &active_rules, spec.mix_preset);
         let master_voice_cleanup = sequence.track_voice_cleanup("master").cloned();
@@ -651,6 +678,7 @@ impl TimelineRenderPlan {
             all_video_track_ids,
             video_track_ids,
             video_layers,
+            track_matte_source_layers,
             audio_tracks,
             master_voice_cleanup,
             adjustment_clips,
@@ -768,7 +796,8 @@ impl TimelineRenderPlan {
                     || layer.has_active_keyer()
                     || layer.has_motion_tracking_or_stabilization()
                     || layer.has_transform_hierarchy()
-                    || layer.has_keyframed_blur())
+                    || layer.has_keyframed_blur()
+                    || layer.has_active_track_matte())
                 .then_some(idx)
             })
             .collect()
@@ -1096,6 +1125,9 @@ impl TimelineRenderPlan {
                 }
             }
         }
+        for layer in self.track_matte_source_layers.values() {
+            push_unique(&layer.clip_id, &layer.clip_name, &layer.source_path);
+        }
         for track in &self.audio_tracks {
             for clip in &track.clips {
                 push_unique(&clip.clip_id, &clip.clip_name, &clip.source_path);
@@ -1250,6 +1282,10 @@ pub(crate) fn collect_video_layers(
                 .cloned(),
             resolved_track_pin: sequence.resolve_track_pin_for_clip(&clip.id),
             resolved_hierarchy: sequence.resolve_clip_hierarchy(&clip.id),
+            track_matte: sequence
+                .clip_track_matte(&clip.id)
+                .filter(|m| m.is_active())
+                .cloned(),
             start_frame: if export_rate == sequence.rational_fps() {
                 clip.start_frame
             } else {
@@ -1273,6 +1309,130 @@ pub(crate) fn collect_video_layers(
     }
 
     layers
+}
+
+fn collect_track_matte_source_layers(
+    sequence: &TimelineSequence,
+    referenced_matte_ids: &std::collections::BTreeSet<String>,
+    out_width: u32,
+    out_height: u32,
+    export_fps: u32,
+) -> BTreeMap<String, VideoLayerPlan> {
+    let mut result = BTreeMap::new();
+    if referenced_matte_ids.is_empty() {
+        return result;
+    }
+
+    let mut video_track_order = 0usize;
+    for track in &sequence.tracks {
+        if track.kind != TrackKind::Video {
+            continue;
+        }
+        for clip in &track.clips {
+            if !referenced_matte_ids.contains(&clip.id) {
+                continue;
+            }
+            let base_zoom = clip
+                .evaluate_property(KeyframeProperty::Zoom, 0)
+                .unwrap_or(clip.transform.zoom)
+                .clamp(0.1, 10.0);
+            let rot_kfs = sorted_keyframes(&clip.keyframes, KeyframeProperty::Rotation);
+            let active_effects: Vec<EffectSpec> = clip
+                .effects
+                .iter()
+                .filter(|eff| eff.enabled)
+                .cloned()
+                .collect();
+            let fit_mode = resolve_clip_fit_mode(
+                clip.fit_mode,
+                track.default_fit_mode,
+                video_track_order,
+                out_width,
+                out_height,
+                &clip.transform,
+                &active_effects,
+            );
+            let (box_w, box_h, _) = cover_rotation_target_box(
+                fit_mode,
+                out_width,
+                out_height,
+                base_zoom,
+                &rot_kfs,
+                clip.transform.rotation_deg,
+            );
+            let scaled_width =
+                round_even_px(box_w.clamp(16.0, f64::from(out_width.saturating_mul(4))));
+            let scaled_height =
+                round_even_px(box_h.clamp(16.0, f64::from(out_height.saturating_mul(4))));
+            let model3d = sequence
+                .clip_model3d(&clip.id)
+                .cloned()
+                .or_else(|| is_model3d_path(&clip.source_path).then(Model3dClipSpec::default));
+            result.insert(
+                clip.id.clone(),
+                VideoLayerPlan {
+                    track_id: track.id.clone(),
+                    track_order: video_track_order,
+                    clip_id: clip.id.clone(),
+                    clip_name: clip.name.clone(),
+                    source_path: clip.source_path.clone(),
+                    is_still_image: is_still_image_path(&clip.source_path),
+                    start_ms: clip.start_ms,
+                    duration_ms: clip.duration_ms,
+                    source_in_ms: clip.source_in_ms,
+                    speed: clip.effective_speed(),
+                    transform: clip.transform.clone(),
+                    adjustment: clip.adjustment.clone(),
+                    transition_in: None,
+                    styled_transition_in: None,
+                    speed_ramp: sequence.speed_ramp_for_clip(&clip.id).cloned(),
+                    keyframes: clip.keyframes.clone(),
+                    effects: active_effects,
+                    scaled_width,
+                    scaled_height,
+                    fit_mode,
+                    blend_mode: TimelineBlendMode::Normal,
+                    model3d,
+                    advanced_color: sequence.clip_advanced_color(&clip.id).cloned(),
+                    keyer: sequence.clip_keyer(&clip.id).cloned(),
+                    stabilization: sequence
+                        .clip_motion_tracking(&clip.id)
+                        .and_then(|mt| mt.stabilization.as_ref())
+                        .filter(|stab| stab.is_active())
+                        .cloned(),
+                    motion_track: sequence
+                        .clip_motion_tracking(&clip.id)
+                        .and_then(|mt| mt.motion_track.as_ref())
+                        .filter(|tr| tr.is_mosaic_blur_active())
+                        .cloned(),
+                    resolved_track_pin: sequence.resolve_track_pin_for_clip(&clip.id),
+                    resolved_hierarchy: sequence.resolve_clip_hierarchy(&clip.id),
+                    image_sequence: sequence.clip_image_sequence(&clip.id).cloned(),
+                    track_matte: None,
+                    depth_plane: None,
+                    start_frame: if export_fps == sequence.fps {
+                        clip.start_frame
+                    } else {
+                        None
+                    },
+                    duration_frames: if export_fps == sequence.fps {
+                        clip.duration_frames
+                    } else {
+                        None
+                    },
+                    source_in_frame: if export_fps == sequence.fps {
+                        clip.source_in_frame
+                    } else {
+                        None
+                    },
+                    blur_effect_disabled: clip.is_blur_effect_explicitly_disabled(),
+                },
+            );
+        }
+        video_track_order += 1;
+    }
+
+    result
 }
 
 pub(crate) fn collect_audio_tracks(

@@ -9,28 +9,29 @@ use shitateya_core::features::timeline::domain::{
     AudioVolumeInterpolation, AudioVolumeKeyframe, BeatDetectionOptions, CameraMotionSampleSpec,
     ClipAdvancedColorSpec, ClipAudioDspSpec, ClipColorAdjustment, ClipDepthPlaneSpec,
     ClipKeyerSpec, ClipLutSpec, ClipMotionTrackSpec, ClipMotionTrackingSpec, ClipPlacementMode,
-    ClipSceneSettingRefs, ClipStabilizationSpec, ClipTransform, ClipTransformHierarchySpec,
-    ColorCurvePoint, ColorCurvesSpec, ColorNodeGraphSpec, ColorNodeKind, ColorNodeTopology,
-    ColorPipelineNode, CompoundClipDefinition, CompoundClipSelectionRef, CompoundInstanceMeta,
-    CreateCompoundClipSpec, CustomLutEntry, DepthCameraKeyframe, DepthCameraSpec,
-    DepthFocusKeyframe, DepthFocusMode, DuckingRule, DuplicateCompoundIndependentSpec, EasingKind,
-    EffectKind, EffectSpec, ExportQuality, FilmGrainSize, FilmLookSpec, GapPolicy,
-    HslQualifierGrade, HslQualifierSpec, HumRemovalMode, ImageSequenceClipSpec, KaraokeMode,
-    KaraokeSubtitleSpec, KeyerMode, KeyframePatch, KeyframeProperty, KeyframeSpec, LoudnessPreset,
-    LumaKeyMode, Model3dClipSpec, Model3dEnvironmentPreset, MotionTrackAnalysisOptions,
-    MotionTrackAttachmentSpec, MotionTrackManualOverrideSpec, MotionTrackOverrideKeyframeSpec,
-    MotionTrackOverrideMode, MotionTrackPinSpec, NestedClipPatch, ParticleDensityOverride,
-    ParticleKind, ParticleLayer, ParticleLayerDepth, PlaceCompoundReferenceSpec,
-    PngSequenceExportSpec, PowerWindowGrade, PowerWindowShape, PowerWindowSpec, PreviewCachePlan,
-    PreviewCacheSegmentState, PreviewCacheSegmentStatus, RationalFps, SerialCustomGradeDelta,
-    SpeedRampSegment, SpeedRampSpec, StabilizationAnalysisOptions, StabilizationMode,
-    StabilizationSmoothingKernel, StyledTransitionSpec, SubtitleAnimation, SubtitleCue,
-    SubtitlePosition, SubtitleStyle, TimelineBlendMode, TimelineClip, TimelineMarker,
-    TimelineMarkerKind, TimelineSequence, TimelineTrack, TrackKind, TrackPointSpec,
-    TrackingFollowTargetKind, TrackingRegionSpec, TransitionKind, TransitionSpec, TransitionStyle,
-    TrimPathAnchor, TrimPathLineCap, TrimPathLineJoin, TrimPathMarkerKind, TrimPathMarkerSpec,
-    TrimPathOverlay, VideoAspectReframeMode, VideoEncodingSettings, VideoExportSpec,
-    VideoVariantTargetSpec, VoiceCleanupSpec,
+    ClipSceneSettingRefs, ClipStabilizationSpec, ClipTrackMatteSpec, ClipTransform,
+    ClipTransformHierarchySpec, ColorCurvePoint, ColorCurvesSpec, ColorNodeGraphSpec,
+    ColorNodeKind, ColorNodeTopology, ColorPipelineNode, CompoundClipDefinition,
+    CompoundClipSelectionRef, CompoundInstanceMeta, CreateCompoundClipSpec, CustomLutEntry,
+    DepthCameraKeyframe, DepthCameraSpec, DepthFocusKeyframe, DepthFocusMode, DuckingRule,
+    DuplicateCompoundIndependentSpec, EasingKind, EffectKind, EffectSpec, ExportQuality,
+    FilmGrainSize, FilmLookSpec, GapPolicy, HslQualifierGrade, HslQualifierSpec, HumRemovalMode,
+    ImageSequenceClipSpec, KaraokeMode, KaraokeSubtitleSpec, KeyerMode, KeyframePatch,
+    KeyframeProperty, KeyframeSpec, LoudnessPreset, LumaKeyMode, Model3dClipSpec,
+    Model3dEnvironmentPreset, MotionTrackAnalysisOptions, MotionTrackAttachmentSpec,
+    MotionTrackManualOverrideSpec, MotionTrackOverrideKeyframeSpec, MotionTrackOverrideMode,
+    MotionTrackPinSpec, NestedClipPatch, ParticleDensityOverride, ParticleKind, ParticleLayer,
+    ParticleLayerDepth, PlaceCompoundReferenceSpec, PngSequenceExportSpec, PowerWindowGrade,
+    PowerWindowShape, PowerWindowSpec, PreviewCachePlan, PreviewCacheSegmentState,
+    PreviewCacheSegmentStatus, RationalFps, SerialCustomGradeDelta, SpeedRampSegment,
+    SpeedRampSpec, StabilizationAnalysisOptions, StabilizationMode, StabilizationSmoothingKernel,
+    StyledTransitionSpec, SubtitleAnimation, SubtitleCue, SubtitlePosition, SubtitleStyle,
+    TimelineBlendMode, TimelineClip, TimelineMarker, TimelineMarkerKind, TimelineSequence,
+    TimelineTrack, TrackKind, TrackMatteMode, TrackPointSpec, TrackingFollowTargetKind,
+    TrackingRegionSpec, TransitionKind, TransitionSpec, TransitionStyle, TrimPathAnchor,
+    TrimPathLineCap, TrimPathLineJoin, TrimPathMarkerKind, TrimPathMarkerSpec, TrimPathOverlay,
+    VideoAspectReframeMode, VideoEncodingSettings, VideoExportSpec, VideoVariantTargetSpec,
+    VoiceCleanupSpec,
 };
 use tauri::{AppHandle, Emitter, State};
 
@@ -45,13 +46,13 @@ use crate::contracts::{
     CancelPreviewCacheInput, ClipAdvancedColorSpecDto, ClipAudioDspSpecDto, ClipColorAdjustmentDto,
     ClipDepthPlaneSpecDto, ClipKeyerSpecDto, ClipLutSpecDto, ClipMotionTrackSpecDto,
     ClipMotionTrackingSpecDto, ClipPlacementModeDto, ClipSceneSettingRefsDto,
-    ClipStabilizationSpecDto, ClipTransformDto, ColorCurvePointDto, ColorCurvesSpecDto,
-    ColorNodeGraphSpecDto, ColorNodeKindDto, ColorNodeTopologyDto, ColorPipelineNodeDto,
-    CompoundClipDefinitionDto, CompoundClipSelectionRefDto, CompoundInstanceMetaDto,
-    CreateCompoundClipInput, CreateCompoundClipResultDto, CustomLutEntryDto,
-    DecomposeCompoundClipInput, DecomposeCompoundClipResultDto, DeleteCustomLutInput,
-    DepthCameraKeyframeDto, DepthCameraSpecDto, DepthFocusKeyframeDto, DepthFocusModeDto,
-    DetectAudioBeatsInput, DetectAudioBeatsResultDto, DuckingRuleDto,
+    ClipStabilizationSpecDto, ClipTrackMatteSpecDto, ClipTransformDto, ColorCurvePointDto,
+    ColorCurvesSpecDto, ColorNodeGraphSpecDto, ColorNodeKindDto, ColorNodeTopologyDto,
+    ColorPipelineNodeDto, CompoundClipDefinitionDto, CompoundClipSelectionRefDto,
+    CompoundInstanceMetaDto, CreateCompoundClipInput, CreateCompoundClipResultDto,
+    CustomLutEntryDto, DecomposeCompoundClipInput, DecomposeCompoundClipResultDto,
+    DeleteCustomLutInput, DepthCameraKeyframeDto, DepthCameraSpecDto, DepthFocusKeyframeDto,
+    DepthFocusModeDto, DetectAudioBeatsInput, DetectAudioBeatsResultDto, DuckingRuleDto,
     DuplicateCompoundClipIndependentInput, DuplicateCompoundClipIndependentResultDto,
     EasingKindDto, EffectKindDto, EffectSpecDto, ExportProgressEventDto, ExportSubtitlesSrtInput,
     ExportTimelinePngSequenceInput, ExportTimelineVideoVariantsInput, ExportVideoInput,
@@ -75,7 +76,7 @@ use crate::contracts::{
     SetAudioMixPresetInput, SetAudioSplitEditInput, SetClipAdvancedColorInput, SetClipAnchorInput,
     SetClipAudioMixInput, SetClipBlendModeInput, SetClipDepthPlaneInput,
     SetClipImageSequenceGapPolicyInput, SetClipKeyerInput, SetClipMotionTrackingInput,
-    SetClipParentInput, SetClipSceneSettingsInput, SetClipSpeedRampInput,
+    SetClipParentInput, SetClipSceneSettingsInput, SetClipSpeedRampInput, SetClipTrackMatteInput,
     SetCompoundInstanceMetadataInput, SetDefaultKaraokeSubtitleInput, SetDepthCameraInput,
     SetStyledTransitionInput, SetSubtitleKaraokeInput, SetTrackAudioMixInput, SetTrackStateInput,
     SetTrackVoiceCleanupInput, SetTransitionInput, SnapToNearestMarkerInput,
@@ -84,14 +85,14 @@ use crate::contracts::{
     StyledTransitionSpecDto, SubtitleAnimationDto, SubtitleCueDto, SubtitlePositionDto,
     SubtitleStyleDto, TimelineBlendModeDto, TimelineClipDto, TimelineFrameMetaDto,
     TimelineMarkerDto, TimelineMarkerKindDto, TimelineSnapshotDto, TimelineTrackDto, TrackKindDto,
-    TrackPointSpecDto, TrackingFollowTargetKindDto, TrackingRegionSpecDto, TransitionKindDto,
-    TransitionSpecDto, TransitionStyleDto, TrimPathAnchorDto, TrimPathLineCapDto,
-    TrimPathLineJoinDto, TrimPathMarkerKindDto, TrimPathMarkerSpecDto, TrimPathOverlayDto,
-    TrimTimelineClipInput, UnlinkCompoundClipInstanceInput, UnlinkCompoundClipInstanceResultDto,
-    UpdateClipAdjustmentInput, UpdateClipKeyframeInput, UpdateClipTransformInput,
-    UpdateCompoundNestedClipInput, UpsertAdjustmentClipInput, UpsertClipKeyframeInput,
-    UpsertCompoundNestedSubtitleCueInput, UpsertCustomLutInput, UpsertDuckingRuleInput,
-    UpsertParticleLayerInput, UpsertSubtitleCueInput, UpsertTrimPathInput,
+    TrackMatteModeDto, TrackPointSpecDto, TrackingFollowTargetKindDto, TrackingRegionSpecDto,
+    TransitionKindDto, TransitionSpecDto, TransitionStyleDto, TrimPathAnchorDto,
+    TrimPathLineCapDto, TrimPathLineJoinDto, TrimPathMarkerKindDto, TrimPathMarkerSpecDto,
+    TrimPathOverlayDto, TrimTimelineClipInput, UnlinkCompoundClipInstanceInput,
+    UnlinkCompoundClipInstanceResultDto, UpdateClipAdjustmentInput, UpdateClipKeyframeInput,
+    UpdateClipTransformInput, UpdateCompoundNestedClipInput, UpsertAdjustmentClipInput,
+    UpsertClipKeyframeInput, UpsertCompoundNestedSubtitleCueInput, UpsertCustomLutInput,
+    UpsertDuckingRuleInput, UpsertParticleLayerInput, UpsertSubtitleCueInput, UpsertTrimPathInput,
     VideoAspectReframeModeDto, VideoVariantTargetSpecDto, VoiceCleanupSpecDto,
 };
 
@@ -538,6 +539,59 @@ pub fn set_clip_keyer(
         "gui",
     )?;
     Ok(to_timeline_snapshot_dto(seq))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn set_clip_track_matte(
+    state: State<'_, AppState>,
+    input: SetClipTrackMatteInput,
+) -> Result<TimelineSnapshotDto, AppError> {
+    let seq = state.core.set_clip_track_matte(
+        &input.project_id,
+        &input.clip_id,
+        input.track_matte.map(from_clip_track_matte_dto),
+        "gui",
+    )?;
+    Ok(to_timeline_snapshot_dto(seq))
+}
+
+fn from_track_matte_mode_dto(mode: TrackMatteModeDto) -> TrackMatteMode {
+    match mode {
+        TrackMatteModeDto::Alpha => TrackMatteMode::Alpha,
+        TrackMatteModeDto::AlphaInverted => TrackMatteMode::AlphaInverted,
+        TrackMatteModeDto::Luma => TrackMatteMode::Luma,
+        TrackMatteModeDto::LumaInverted => TrackMatteMode::LumaInverted,
+    }
+}
+
+fn to_track_matte_mode_dto(mode: TrackMatteMode) -> TrackMatteModeDto {
+    match mode {
+        TrackMatteMode::Alpha => TrackMatteModeDto::Alpha,
+        TrackMatteMode::AlphaInverted => TrackMatteModeDto::AlphaInverted,
+        TrackMatteMode::Luma => TrackMatteModeDto::Luma,
+        TrackMatteMode::LumaInverted => TrackMatteModeDto::LumaInverted,
+    }
+}
+
+fn from_clip_track_matte_dto(dto: ClipTrackMatteSpecDto) -> ClipTrackMatteSpec {
+    ClipTrackMatteSpec {
+        matte_clip_id: dto.matte_clip_id,
+        mode: from_track_matte_mode_dto(dto.mode),
+        hide_matte_source: dto.hide_matte_source,
+        feather_px: dto.feather_px,
+        enabled: dto.enabled,
+    }
+}
+
+fn to_clip_track_matte_dto(spec: ClipTrackMatteSpec) -> ClipTrackMatteSpecDto {
+    ClipTrackMatteSpecDto {
+        matte_clip_id: spec.matte_clip_id,
+        mode: to_track_matte_mode_dto(spec.mode),
+        hide_matte_source: spec.hide_matte_source,
+        feather_px: spec.feather_px,
+        enabled: spec.enabled,
+    }
 }
 
 #[tauri::command]
@@ -3648,6 +3702,11 @@ pub(crate) fn to_timeline_snapshot_dto(seq: TimelineSequence) -> TimelineSnapsho
         .into_iter()
         .map(|(k, v)| (k, to_voice_cleanup_dto(v)))
         .collect();
+    let clip_track_mattes: BTreeMap<String, ClipTrackMatteSpecDto> = seq
+        .clip_track_mattes
+        .into_iter()
+        .map(|(k, v)| (k, to_clip_track_matte_dto(v)))
+        .collect();
     TimelineSnapshotDto {
         project_id: seq.project_id,
         width: seq.width,
@@ -3729,6 +3788,7 @@ pub(crate) fn to_timeline_snapshot_dto(seq: TimelineSequence) -> TimelineSnapsho
         compound_definitions: (!compound_definitions.is_empty()).then_some(compound_definitions),
         compound_instance_metadata: (!compound_instance_metadata.is_empty())
             .then_some(compound_instance_metadata),
+        clip_track_mattes: (!clip_track_mattes.is_empty()).then_some(clip_track_mattes),
         revision: seq.revision,
     }
 }
