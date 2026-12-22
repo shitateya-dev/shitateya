@@ -1,5 +1,10 @@
 import { useSyncExternalStore } from "react";
 import {
+  getLookDevShadingModeSpec,
+  isLookDevShadingMode,
+  type LookDevShadingMode,
+} from "./lookDevShading";
+import {
   cloneScene3DEnvironment,
   createDefaultScene3DEnvironment,
   createDefaultText3DExtrusionStyle,
@@ -117,6 +122,7 @@ export interface Scene3DState {
   showGrid: boolean;
   showGizmo: boolean;
   showWireframe: boolean;
+  shadingMode: LookDevShadingMode;
   backgroundMode: Scene3DBackgroundMode;
   backgroundImageUrl: string | null;
   lastError: string | null;
@@ -148,6 +154,7 @@ export interface PersistedScene3DSnapshot {
   showGrid: boolean;
   showGizmo: boolean;
   showWireframe: boolean;
+  shadingMode?: LookDevShadingMode;
   backgroundMode: Scene3DBackgroundMode;
   backgroundImageUrl: string | null;
   selectedObjectId: string | null;
@@ -320,6 +327,7 @@ function createInitialScene3DState(): Scene3DState {
     showGrid: true,
     showGizmo: true,
     showWireframe: false,
+    shadingMode: "pbr",
     backgroundMode: "studio",
     backgroundImageUrl: null,
     lastError: null,
@@ -440,6 +448,7 @@ export function exportScene3DStateSnapshot(
     showGrid: sceneState.showGrid,
     showGizmo: sceneState.showGizmo,
     showWireframe: sceneState.showWireframe,
+    shadingMode: sceneState.shadingMode,
     backgroundMode: sceneState.backgroundMode,
     backgroundImageUrl: sceneState.backgroundImageUrl,
     selectedObjectId: sceneState.selectedObjectId,
@@ -605,6 +614,11 @@ export function hydrateScene3DStateSnapshot(
     showGrid: raw.showGrid ?? base.showGrid,
     showGizmo: raw.showGizmo ?? base.showGizmo,
     showWireframe: raw.showWireframe ?? base.showWireframe,
+    shadingMode: isLookDevShadingMode(raw.shadingMode)
+      ? raw.shadingMode
+      : raw.showWireframe
+        ? "wireframe"
+        : base.shadingMode,
     backgroundMode: raw.backgroundMode ?? base.backgroundMode,
     backgroundImageUrl:
       raw.backgroundImageUrl !== undefined ? raw.backgroundImageUrl : base.backgroundImageUrl,
@@ -1421,11 +1435,33 @@ export const scene3dActions = {
     showGizmo?: boolean;
     showWireframe?: boolean;
   }): void {
+    setState((prev) => {
+      const nextShowWireframe = patch.showWireframe ?? prev.showWireframe;
+      const nextShadingMode: LookDevShadingMode =
+        patch.showWireframe === undefined
+          ? prev.shadingMode
+          : patch.showWireframe
+            ? "wireframe"
+            : prev.shadingMode === "wireframe"
+              ? "pbr"
+              : prev.shadingMode;
+      return {
+        ...prev,
+        showGrid: patch.showGrid ?? prev.showGrid,
+        showGizmo: patch.showGizmo ?? prev.showGizmo,
+        showWireframe: nextShowWireframe,
+        shadingMode: nextShadingMode,
+      };
+    });
+  },
+
+  setShadingMode(mode: LookDevShadingMode): void {
+    const spec = getLookDevShadingModeSpec(mode);
     setState((prev) => ({
       ...prev,
-      showGrid: patch.showGrid ?? prev.showGrid,
-      showGizmo: patch.showGizmo ?? prev.showGizmo,
-      showWireframe: patch.showWireframe ?? prev.showWireframe,
+      shadingMode: mode,
+      showWireframe: mode === "wireframe",
+      statusMessage: `表示モードを「${spec.label}」へ切り替えました`,
     }));
   },
 

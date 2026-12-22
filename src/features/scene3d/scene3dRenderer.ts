@@ -1,4 +1,10 @@
 import {
+  type LookDevShadingMode,
+  shadeClaySurface,
+  shadeNormalDirectionSurface,
+  shadeWireframeBaseSurface,
+} from "./lookDevShading";
+import {
   getScene3DBackdropPreset,
   normalizeScene3DEnvironment,
   normalizeText3DExtrusionStyle,
@@ -76,6 +82,7 @@ export interface Scene3DRenderOptions {
   showGrid?: boolean;
   showGizmo?: boolean;
   showWireframeOverlay?: boolean;
+  shadingMode?: LookDevShadingMode;
 }
 
 export interface ProjectedTriangle2D {
@@ -87,10 +94,13 @@ export interface ProjectedTriangle2D {
     readonly [number, number],
   ];
   depth: number;
+  sortDepth?: number;
   fillStyle: string;
   strokeStyle: string | null;
   opacity: number;
   wireframe: boolean;
+  wireframeOverlay?: boolean;
+  isBackface?: boolean;
   luminance: number;
   shadedRgb?: { r: number; g: number; b: number };
 }
@@ -289,6 +299,9 @@ export function buildScene3DRenderPlan(options: Scene3DRenderOptions): Scene3DRe
       : buildGroundGridSegments(viewProj, width, height, isLightBackdrop);
   const gizmo = buildGizmoAxes(viewMatrix, width, height);
 
+  const effectiveShadingMode: LookDevShadingMode =
+    options.shadingMode ?? (options.showWireframeOverlay ? "wireframe" : "pbr");
+
   const projectedTriangles: ProjectedTriangle2D[] = [];
   const textExtrusions: Scene3DTextExtrusionPlanItem[] = [];
   const studioRig = options.lightingRigId ? getStudioLightingRig(options.lightingRigId) : null;
@@ -323,6 +336,9 @@ export function buildScene3DRenderPlan(options: Scene3DRenderOptions): Scene3DRe
       : null;
     const textExtrusionTriangles: Text3DExtrusionTriangleInput[] = [];
     let textDepthSum = 0;
+    const objectTriStartIdx = projectedTriangles.length;
+    let objectMinDepth = Number.POSITIVE_INFINITY;
+    let objectMaxDepth = Number.NEGATIVE_INFINITY;
 
     for (const [i0, i1, i2] of obj.mesh.triangles) {
       totalTriangles += 1;
@@ -342,11 +358,14 @@ export function buildScene3DRenderPlan(options: Scene3DRenderOptions): Scene3DRe
       let faceNormal = computeFaceNormal(w0, w1, w2);
       const toCamera = subVec3(cameraEye, center);
       const facing = dotVec3(faceNormal, toCamera);
+      const isBackface = facing <= 0;
 
-      if (facing <= 0) {
+      if (isBackface) {
         if (
+          effectiveShadingMode !== "normals" &&
           !obj.material.doubleSided &&
           !obj.material.wireframe &&
+          effectiveShadingMode !== "wireframe" &&
           !options.showWireframeOverlay &&
           materialPreset?.id !== "glass_clear"
         ) {
@@ -365,23 +384,42 @@ export function buildScene3DRenderPlan(options: Scene3DRenderOptions): Scene3DRe
       }
 
       const rawShaded =
-        studioRig || materialPreset
-          ? shadeSurfaceWithStudioRig({
+        effectiveShadingMode === "clay"
+          ? shadeClaySurface({
               normal: faceNormal,
               worldPos: center,
               cameraPos: cameraEye,
-              material: obj.material,
-              materialPreset,
-              studioRig,
-              fallbackLighting: options.lighting,
             })
-          : shadeSurfacePoint({
-              normal: faceNormal,
-              worldPos: center,
-              cameraPos: cameraEye,
-              material: obj.material,
-              lighting: options.lighting,
-            });
+          : effectiveShadingMode === "wireframe"
+            ? shadeWireframeBaseSurface({
+                normal: faceNormal,
+                worldPos: center,
+                cameraPos: cameraEye,
+              })
+            : effectiveShadingMode === "normals"
+              ? shadeNormalDirectionSurface({
+                  normal: faceNormal,
+                  worldPos: center,
+                  cameraPos: cameraEye,
+                  isBackface,
+                })
+              : studioRig || materialPreset
+                ? shadeSurfaceWithStudioRig({
+                    normal: faceNormal,
+                    worldPos: center,
+                    cameraPos: cameraEye,
+                    material: obj.material,
+                    materialPreset,
+                    studioRig,
+                    fallbackLighting: options.lighting,
+                  })
+                : shadeSurfacePoint({
+                    normal: faceNormal,
+                    worldPos: center,
+                    cameraPos: cameraEye,
+                    material: obj.material,
+                    lighting: options.lighting,
+                  });
 
       const lv0 = obj.mesh.vertices[i0];
       const lv1 = obj.mesh.vertices[i1];
@@ -398,7 +436,7 @@ export function buildScene3DRenderPlan(options: Scene3DRenderOptions): Scene3DRe
         Math.max(lv0.z, lv1.z, lv2.z) - Math.min(lv0.z, lv1.z, lv2.z) > 1e-4;
 
       const sideShadeFactor =
-        isSideWall && textExtrusionStyle
+        effectiveShadingMode === "pbr" && isSideWall && textExtrusionStyle
           ? clampNumber(1 - textExtrusionStyle.sideShade * 0.48, 0.22, 1)
           : 1;
       const shaded =
@@ -412,18 +450,28 @@ export function buildScene3DRenderPlan(options: Scene3DRenderOptions): Scene3DRe
           : rawShaded;
 
       const depth = (p0.depth + p1.depth + p2.depth) / 3;
-      const isWireframe = obj.material.wireframe || Boolean(options.showWireframeOverlay);
+      if (depth < objectMinDepth) objectMinDepth = depth;
+      if (depth > objectMaxDepth) objectMaxDepth = depth;
+      const isPureWireframe = obj.material.wireframe && effectiveShadingMode === "pbr";
+      const isWireframeOverlay = effectiveShadingMode === "wireframe";
+      const triOpacity = effectiveShadingMode === "pbr" ? effectiveOpacity : 1;
       luminanceSum += shaded.luminance;
       redSum += shaded.r;
       greenSum += shaded.g;
       blueSum += shaded.b;
 
       const defaultStrokeStyle =
-        materialPreset?.id === "glass_clear"
-          ? "rgba(218, 240, 255, 0.52)"
-          : materialPreset?.id === "neon_emissive"
-            ? "rgba(72, 244, 255, 0.48)"
-            : rgbToCss(shaded, Math.min(1, effectiveOpacity));
+        effectiveShadingMode === "normals"
+          ? isBackface
+            ? "rgba(255, 224, 96, 0.85)"
+            : rgbToCss(shaded, 0.92)
+          : effectiveShadingMode === "clay"
+            ? rgbToCss(shaded, 0.95)
+            : materialPreset?.id === "glass_clear"
+              ? "rgba(218, 240, 255, 0.52)"
+              : materialPreset?.id === "neon_emissive"
+                ? "rgba(72, 244, 255, 0.48)"
+                : rgbToCss(shaded, Math.min(1, triOpacity));
 
       const triPoints: readonly [
         readonly [number, number],
@@ -440,29 +488,51 @@ export function buildScene3DRenderPlan(options: Scene3DRenderOptions): Scene3DRe
         selected: obj.selected,
         points: triPoints,
         depth,
-        fillStyle: rgbToCss(shaded, effectiveOpacity),
-        strokeStyle: isWireframe
+        sortDepth: depth,
+        fillStyle: rgbToCss(shaded, triOpacity),
+        strokeStyle: isWireframeOverlay
           ? obj.selected
-            ? "rgba(75, 141, 248, 0.9)"
-            : "rgba(218, 226, 240, 0.55)"
-          : obj.selected
-            ? "rgba(75, 141, 248, 0.28)"
-            : defaultStrokeStyle,
-        opacity: effectiveOpacity,
-        wireframe: isWireframe,
+            ? "rgba(92, 225, 255, 0.92)"
+            : "rgba(180, 218, 255, 0.72)"
+          : isPureWireframe
+            ? obj.selected
+              ? "rgba(75, 141, 248, 0.9)"
+              : "rgba(218, 226, 240, 0.55)"
+            : effectiveShadingMode === "pbr" && obj.selected
+              ? "rgba(75, 141, 248, 0.28)"
+              : defaultStrokeStyle,
+        opacity: triOpacity,
+        wireframe: isPureWireframe,
+        wireframeOverlay: isWireframeOverlay,
+        isBackface,
         luminance: shaded.luminance,
         shadedRgb: { r: shaded.r, g: shaded.g, b: shaded.b },
       });
 
-      if (isText3D && !isWireframe) {
+      if (effectiveShadingMode === "pbr" && isText3D && !isPureWireframe) {
         textDepthSum += depth;
         textExtrusionTriangles.push({
           points: triPoints,
           depth,
-          opacity: effectiveOpacity,
+          opacity: triOpacity,
           shadedRgb: { r: shaded.r, g: shaded.g, b: shaded.b },
           isFrontCap,
         });
+      }
+    }
+
+    if (
+      effectiveShadingMode === "normals" &&
+      projectedTriangles.length > objectTriStartIdx &&
+      Number.isFinite(objectMinDepth) &&
+      Number.isFinite(objectMaxDepth)
+    ) {
+      const objectDepthSpan = Math.max(0.25, objectMaxDepth - objectMinDepth) + 0.08;
+      for (let tIdx = objectTriStartIdx; tIdx < projectedTriangles.length; tIdx += 1) {
+        const tri = projectedTriangles[tIdx];
+        if (tri.isBackface) {
+          tri.sortDepth = tri.depth + objectDepthSpan;
+        }
       }
     }
 
@@ -505,8 +575,8 @@ export function buildScene3DRenderPlan(options: Scene3DRenderOptions): Scene3DRe
     }
   }
 
-  // Painter's algorithm: 奥（depth が大きい）から手前（depth が小さい）へソート
-  projectedTriangles.sort((a, b) => b.depth - a.depth);
+  // Painter's algorithm: 奥（sortDepth が大きい）から手前（sortDepth が小さい）へソート
+  projectedTriangles.sort((a, b) => (b.sortDepth ?? b.depth) - (a.sortDepth ?? a.depth));
   textExtrusions.sort((a, b) => b.averageDepth - a.averageDepth);
 
   const drawnTriangles = projectedTriangles.length;
@@ -637,7 +707,13 @@ export function renderScene3DToCanvas(
     }
     if (tri.strokeStyle) {
       ctx.strokeStyle = tri.strokeStyle;
-      ctx.lineWidth = tri.wireframe ? 1 : 0.65;
+      ctx.lineWidth = tri.wireframeOverlay
+        ? 1.05
+        : tri.wireframe
+          ? 1
+          : tri.isBackface
+            ? 1.15
+            : 0.65;
       ctx.stroke();
     }
   }

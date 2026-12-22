@@ -76,6 +76,8 @@ export interface Mesh3D {
   name: string;
   vertices: Vec3[];
   triangles: MeshTriangle[];
+  hasNormals?: boolean;
+  hasUvs?: boolean;
 }
 
 export type PrimitiveKind = "cube" | "sphere" | "plane" | "cylinder" | "text3d";
@@ -1914,6 +1916,8 @@ export function normalizeMeshToBounds(mesh: Mesh3D, targetMaxExtent = 2.0): Mesh
       z: (v.z - center.z) * scale,
     })),
     triangles: mesh.triangles.map((tri) => [tri[0], tri[1], tri[2]] as const),
+    ...(mesh.hasNormals !== undefined ? { hasNormals: mesh.hasNormals } : {}),
+    ...(mesh.hasUvs !== undefined ? { hasUvs: mesh.hasUvs } : {}),
   };
 }
 
@@ -1925,6 +1929,8 @@ export function parseObjMesh(source: string, fallbackName = "OBJ モデル"): Me
   const vertices: Vec3[] = [];
   const triangles: MeshTriangle[] = [];
   let objectName = fallbackName;
+  let hasNormals = false;
+  let hasUvs = false;
 
   const lines = source.split(/\r?\n/);
   for (const rawLine of lines) {
@@ -1934,6 +1940,15 @@ export function parseObjMesh(source: string, fallbackName = "OBJ モデル"): Me
     }
     const tokens = line.split(/\s+/);
     const keyword = tokens[0];
+
+    if (keyword === "vn" && tokens.length >= 4) {
+      hasNormals = true;
+      continue;
+    }
+    if (keyword === "vt" && tokens.length >= 3) {
+      hasUvs = true;
+      continue;
+    }
 
     if ((keyword === "o" || keyword === "g") && tokens.length >= 2 && objectName === fallbackName) {
       objectName = tokens.slice(1).join(" ");
@@ -1977,6 +1992,8 @@ export function parseObjMesh(source: string, fallbackName = "OBJ モデル"): Me
     name: objectName,
     vertices,
     triangles,
+    hasNormals,
+    hasUvs,
   };
 }
 
@@ -2205,6 +2222,8 @@ function extractGltfDocumentMesh(
   const vertices: Vec3[] = [];
   const triangles: MeshTriangle[] = [];
   let resolvedName = fallbackName;
+  let hasNormals = false;
+  let hasUvs = false;
 
   const appendMeshWithMatrix = (meshIndex: number, worldMatrix: Mat4, nodeName?: string): void => {
     const mesh = meshes[meshIndex];
@@ -2220,6 +2239,12 @@ function extractGltfDocumentMesh(
       const mode = primitive.mode ?? 4;
       if (mode !== 4 && mode !== 5 && mode !== 6) {
         continue;
+      }
+      if (primitive.attributes?.NORMAL !== undefined) {
+        hasNormals = true;
+      }
+      if (primitive.attributes?.TEXCOORD_0 !== undefined) {
+        hasUvs = true;
       }
       const posAccessorIndex = primitive.attributes?.POSITION;
       if (posAccessorIndex === undefined) {
@@ -2370,6 +2395,8 @@ function extractGltfDocumentMesh(
     name: resolvedName,
     vertices,
     triangles,
+    hasNormals,
+    hasUvs,
   };
 }
 
@@ -2615,6 +2642,8 @@ function parseAsciiStlMesh(source: string, fallbackName: string): Mesh3D {
     name: objectName,
     vertices,
     triangles,
+    hasNormals: true,
+    hasUvs: false,
   };
 }
 
@@ -2665,6 +2694,8 @@ function parseBinaryStlMesh(bytes: Uint8Array, fallbackName: string): Mesh3D {
     name: fallbackName,
     vertices,
     triangles,
+    hasNormals: true,
+    hasUvs: false,
   };
 }
 
