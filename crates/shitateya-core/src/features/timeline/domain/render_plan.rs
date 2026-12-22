@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use super::advanced_color::{ClipAdvancedColorSpec, CustomLutEntry};
+use super::keying::ClipKeyerSpec;
 use super::smooth_zoom::is_smooth_zoom_eligible;
 use super::subtitles::{SubtitleCue, SubtitleMotionPlan};
 use super::transitions::{
@@ -61,6 +62,8 @@ pub struct VideoLayerPlan {
     pub model3d: Option<Model3dClipSpec>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub advanced_color: Option<ClipAdvancedColorSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keyer: Option<ClipKeyerSpec>,
 }
 
 impl VideoLayerPlan {
@@ -75,6 +78,11 @@ impl VideoLayerPlan {
         self.advanced_color
             .as_ref()
             .is_some_and(ClipAdvancedColorSpec::is_active)
+    }
+
+    /// このレイヤーがクロマキー／ルマキー透過処理の対象かを返す。
+    pub fn has_active_keyer(&self) -> bool {
+        self.keyer.as_ref().is_some_and(ClipKeyerSpec::is_active)
     }
 
     /// このレイヤーが単一パス・サブピクセル Lanczos3 ズームの対象かを返す。
@@ -492,14 +500,17 @@ impl TimelineRenderPlan {
     }
 
     /// raw RGBA FIFO ストリームで FFmpeg へ供給する `video_layers` のインデックス一覧
-    /// （スムーズズーム対象、3D モデル描画対象、高度色補正パイプライン対象の和集合）。
+    /// （スムーズズーム対象、3D モデル描画対象、高度色補正パイプライン対象、キーヤー透過対象の和集合）。
     pub fn raw_rgba_stream_layer_indices(&self) -> Vec<usize> {
         self.video_layers
             .iter()
             .enumerate()
             .filter_map(|(idx, layer)| {
-                (layer.uses_smooth_zoom() || layer.is_model3d() || layer.has_advanced_color_grade())
-                    .then_some(idx)
+                (layer.uses_smooth_zoom()
+                    || layer.is_model3d()
+                    || layer.has_advanced_color_grade()
+                    || layer.has_active_keyer())
+                .then_some(idx)
             })
             .collect()
     }
@@ -835,6 +846,7 @@ pub(crate) fn collect_video_layers(
             blend_mode: sequence.clip_blend_mode(&clip.id),
             model3d,
             advanced_color: sequence.clip_advanced_color(&clip.id).cloned(),
+            keyer: sequence.clip_keyer(&clip.id).cloned(),
         });
     }
 
@@ -1494,9 +1506,9 @@ fn build_filter_graph(
 
             // Skip FFmpeg `eq=` / `colorbalance=` when the Rust rawvideo RGBA FIFO stream
             // already baked primary + advanced color grading (`apply_clip_color_pipeline_rgba`)
-            // so primary color adjustments are never double-applied.
-            let skip_ffmpeg_primary_color =
-                is_smooth_zoom_stream && layer.has_advanced_color_grade();
+            // so primary color adjustments are never double-applied and keyed alpha is preserved.
+            let skip_ffmpeg_primary_color = is_smooth_zoom_stream
+                && (layer.has_advanced_color_grade() || layer.has_active_keyer());
             if !skip_ffmpeg_primary_color {
                 if let Some(eq_filter) = build_eq_filter(&layer.adjustment) {
                     chain.push(',');
@@ -1598,7 +1610,9 @@ fn build_filter_graph(
                         current_clip_stream = merged_lbl.clone();
                         chain = format!("[{merged_lbl}]null");
                     }
-                    EffectKind::ChromaKey => {
+                    EffectKind::ChromaKey
+                        if !(is_smooth_zoom_stream && layer.has_active_keyer()) =>
+                    {
                         let hex = normalize_hex_arg(effect.color_hex.as_deref(), "#00ff00");
                         let blend = effect.secondary.unwrap_or(0.08).clamp(0.0, 1.0);
                         chain.push_str(&format!(
@@ -1628,6 +1642,7 @@ fn build_filter_graph(
                     | EffectKind::Border
                     | EffectKind::DropShadow
                     | EffectKind::Vignette
+                    | EffectKind::ChromaKey
                     | EffectKind::Glow => {}
                 }
             }
@@ -2061,7 +2076,7 @@ fn build_filter_graph(
 }
 
 fn is_guaranteed_full_canvas_opaque(layer: &VideoLayerPlan, canvas_w: u32, canvas_h: u32) -> bool {
-    if layer.is_model3d() {
+    if layer.is_model3d() || layer.has_active_keyer() {
         return false;
     }
     if layer.blend_mode != TimelineBlendMode::Normal {

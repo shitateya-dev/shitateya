@@ -18,12 +18,12 @@ use crate::features::timeline::application::ports::{
     TimelineFrameRendererPort, TimelineModel3dRendererPort,
 };
 use crate::features::timeline::domain::{
-    angled_wipe_mask_alpha, apply_clip_color_pipeline_rgba, dip_to_color_channel,
-    film_grain_frame_seed, fit_target_box, is_model3d_path, slide_in_x_px,
+    angled_wipe_mask_alpha, apply_clip_color_pipeline_rgba, apply_clip_keyer_rgba_scaled,
+    dip_to_color_channel, film_grain_frame_seed, fit_target_box, is_model3d_path, slide_in_x_px,
     vignette_angle_for_intensity, ActiveFrameLayer, AdjustmentClip, AdjustmentPlacement,
-    ClipFitMode, ClipTransform, CustomLutEntry, EffectKind, EffectSpec, Model3dClipSpec,
-    PreviewTransitionMode, RenderedTimelineFrame, SmoothZoomMapping, SubtitleMotionPlan,
-    TimelineBlendMode, TimelineError, TimelineFrameSpec,
+    ClipFitMode, ClipKeyerSpec, ClipTransform, CustomLutEntry, EffectKind, EffectSpec,
+    Model3dClipSpec, PreviewTransitionMode, RenderedTimelineFrame, SmoothZoomMapping,
+    SubtitleMotionPlan, TimelineBlendMode, TimelineError, TimelineFrameSpec,
 };
 use crate::media_binaries::{resolve_media_binary, MediaBinary};
 
@@ -472,6 +472,7 @@ fn render_standalone_layer_onto_canvas(
             );
             render_smooth_zoom_frame(&raw_img, &mapping)
         };
+        apply_layer_keyer(&mut processed, layer, scale);
         apply_layer_color_pipeline(&mut processed, layer, custom_luts, frame_seed);
         processed = apply_visual_effects(processed, layer, scale);
         if let Some(effect) = styled_effect {
@@ -525,9 +526,15 @@ fn render_standalone_layer_onto_canvas(
                 render_smooth_zoom_frame(&raw_img, &mapping)
             }
         };
+        apply_layer_keyer(&mut processed, layer, scale);
         apply_layer_color_pipeline(&mut processed, layer, custom_luts, frame_seed);
-        processed =
-            apply_visual_effects_with_filter(processed, &layer.effects, scale, !has_frame_effects);
+        processed = apply_visual_effects_with_filter(
+            processed,
+            &layer.effects,
+            scale,
+            !has_frame_effects,
+            !layer_has_active_keyer(layer),
+        );
         if let Some(effect) = styled_effect {
             processed = apply_styled_transition(processed, effect, canvas_w, canvas_h, scale);
         }
@@ -551,6 +558,7 @@ fn render_standalone_layer_onto_canvas(
             return false;
         };
         let mut processed = apply_crop_and_scale(raw_img, layer, canvas_w, canvas_h);
+        apply_layer_keyer(&mut processed, layer, scale);
         apply_layer_color_pipeline(&mut processed, layer, custom_luts, frame_seed);
         processed = apply_visual_effects(processed, layer, scale);
         if let Some(effect) = styled_effect {
@@ -608,6 +616,7 @@ fn render_layer_onto_transparent_canvas(
             );
             render_smooth_zoom_frame(&raw_img, &mapping)
         };
+        apply_layer_keyer(&mut processed, layer, scale);
         apply_layer_color_pipeline(&mut processed, layer, custom_luts, frame_seed);
         processed = apply_visual_effects(processed, layer, scale);
         if scaled_extra_blur > 0.05 {
@@ -652,9 +661,15 @@ fn render_layer_onto_transparent_canvas(
                 render_smooth_zoom_frame(&raw_img, &mapping)
             }
         };
+        apply_layer_keyer(&mut processed, layer, scale);
         apply_layer_color_pipeline(&mut processed, layer, custom_luts, frame_seed);
-        processed =
-            apply_visual_effects_with_filter(processed, &layer.effects, scale, !has_frame_effects);
+        processed = apply_visual_effects_with_filter(
+            processed,
+            &layer.effects,
+            scale,
+            !has_frame_effects,
+            !layer_has_active_keyer(layer),
+        );
         if scaled_extra_blur > 0.05 {
             processed = imageops::blur(&processed, (scaled_extra_blur as f32).clamp(0.1, 30.0));
         }
@@ -670,6 +685,7 @@ fn render_layer_onto_transparent_canvas(
     } else {
         let raw_img = load_layer_frame(layer)?;
         let mut processed = apply_crop_and_scale(raw_img, layer, canvas_w, canvas_h);
+        apply_layer_keyer(&mut processed, layer, scale);
         apply_layer_color_pipeline(&mut processed, layer, custom_luts, frame_seed);
         processed = apply_visual_effects(processed, layer, scale);
         if scaled_extra_blur > 0.05 {
@@ -1105,6 +1121,19 @@ fn apply_crop_and_scale_for_transform(
     }
 }
 
+fn layer_has_active_keyer(layer: &ActiveFrameLayer) -> bool {
+    layer.keyer.as_ref().is_some_and(ClipKeyerSpec::is_active)
+}
+
+fn apply_layer_keyer(img: &mut RgbaImage, layer: &ActiveFrameLayer, preview_scale: f64) {
+    if let Some(ref keyer) = layer.keyer {
+        if keyer.is_active() {
+            let (w, h) = img.dimensions();
+            apply_clip_keyer_rgba_scaled(img.as_mut(), w, h, keyer, preview_scale);
+        }
+    }
+}
+
 fn apply_layer_color_pipeline(
     img: &mut RgbaImage,
     layer: &ActiveFrameLayer,
@@ -1125,7 +1154,13 @@ fn apply_layer_color_pipeline(
 }
 
 fn apply_visual_effects(img: RgbaImage, layer: &ActiveFrameLayer, preview_scale: f64) -> RgbaImage {
-    apply_visual_effects_with_filter(img, &layer.effects, preview_scale, true)
+    apply_visual_effects_with_filter(
+        img,
+        &layer.effects,
+        preview_scale,
+        true,
+        !layer_has_active_keyer(layer),
+    )
 }
 
 fn apply_box_frame_effects_only(
@@ -1196,6 +1231,7 @@ fn apply_visual_effects_with_filter(
     effects: &[EffectSpec],
     preview_scale: f64,
     include_box_frame_effects: bool,
+    include_legacy_chroma_key: bool,
 ) -> RgbaImage {
     for effect in effects {
         match effect.kind {
@@ -1241,7 +1277,7 @@ fn apply_visual_effects_with_filter(
                     }
                 }
             }
-            EffectKind::ChromaKey => {
+            EffectKind::ChromaKey if include_legacy_chroma_key => {
                 let key = effect
                     .color_hex
                     .as_deref()
@@ -1314,6 +1350,7 @@ fn apply_visual_effects_with_filter(
             | EffectKind::GaussianBlur
             | EffectKind::Border
             | EffectKind::Vignette
+            | EffectKind::ChromaKey
             | EffectKind::Glow
             | EffectKind::DropShadow => {}
         }
