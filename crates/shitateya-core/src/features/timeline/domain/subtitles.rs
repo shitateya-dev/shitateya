@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 
+use super::karaoke::KaraokeSubtitleSpec;
 use super::subtitle_wrap::{estimate_line_width_px, wrap_subtitle_lines};
 use super::TimelineError;
 
@@ -127,9 +128,17 @@ pub struct SubtitleCue {
     pub text: String,
     #[serde(default)]
     pub style: SubtitleStyle,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub karaoke: Option<KaraokeSubtitleSpec>,
 }
 
 impl SubtitleCue {
+    pub fn has_animated_karaoke(&self) -> bool {
+        self.karaoke
+            .as_ref()
+            .is_some_and(KaraokeSubtitleSpec::is_animated)
+    }
+
     pub fn validate(&self) -> Result<(), TimelineError> {
         if self.id.trim().is_empty() {
             return Err(TimelineError::InvalidSpec(
@@ -219,6 +228,7 @@ pub fn import_cues_from_srt(raw_srt: &str) -> Result<Vec<SubtitleCue>, TimelineE
             end_ms,
             text,
             style: SubtitleStyle::default(),
+            karaoke: None,
         };
         cue.validate()?;
         cues.push(cue);

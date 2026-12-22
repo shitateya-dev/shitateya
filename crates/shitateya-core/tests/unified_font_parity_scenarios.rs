@@ -168,6 +168,7 @@ fn render_timeline_preview(
                 letter_spacing: 0.0,
                 animation: SubtitleAnimation::None,
             },
+            karaoke: None,
         },
         "gui",
     )

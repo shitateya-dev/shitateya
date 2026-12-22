@@ -14,7 +14,11 @@ use super::export_finishing::{
 };
 #[cfg(unix)]
 use super::smooth_zoom_renderer::SmoothZoomExportSession;
+#[cfg(not(unix))]
 use super::subtitle_renderer::render_subtitle_cues_to_pngs;
+#[cfg(unix)]
+use super::subtitle_renderer::KaraokeSubtitleFifoSession;
+use super::subtitle_renderer::SubtitleOverlayMedia;
 use crate::features::timeline::application::ports::{
     TimelineModel3dRendererPort, VideoExporterPort,
 };
@@ -166,19 +170,15 @@ impl FfmpegVideoExporter {
         let partial = PartialOutput::reserve(&output_path)?;
         let mut scratch = SubtitleScratch::default();
 
-        let subtitle_pngs = if plan.include_subtitles && !plan.subtitle_cues.is_empty() {
-            progress.emit(5, "字幕オーバーレイを生成中...", 0, None);
-            let overlay_dir = create_temp_overlay_dir(&plan.project_id);
-            scratch.overlay_dir = Some(overlay_dir.clone());
-            render_subtitle_cues_to_pngs(
-                &plan.subtitle_cues,
-                plan.width,
-                plan.height,
-                &overlay_dir,
-            )?
-        } else {
-            Vec::new()
-        };
+        let (subtitle_overlays, karaoke_session) =
+            if plan.include_subtitles && !plan.subtitle_cues.is_empty() {
+                progress.emit(5, "字幕オーバーレイを生成中...", 0, None);
+                let overlay_dir = create_temp_overlay_dir(&plan.project_id);
+                scratch.overlay_dir = Some(overlay_dir.clone());
+                prepare_subtitle_overlays(plan, &overlay_dir)?
+            } else {
+                (Vec::new(), None)
+            };
 
         let mut mixed_audio_scratch = MixedAudioScratch::default();
         let loudness_step = if plan.has_audio_output {
@@ -189,7 +189,7 @@ impl FfmpegVideoExporter {
                     slice_pcm_for_range(&rendered_audio.samples, plan.active_range_ms());
                 let pcm_path = write_mixed_pcm_temp(&plan.project_id, pcm_slice)?;
                 mixed_audio_scratch.pcm_path = Some(pcm_path.clone());
-                let audio_input_idx = plan.video_inputs().len() + subtitle_pngs.len();
+                let audio_input_idx = plan.video_inputs().len() + subtitle_overlays.len();
                 let audio_input_label = format!("[{audio_input_idx}:a]");
                 prepare_loudness_from_pcm(&ffmpeg.path, &pcm_path, &audio_input_label, encoding)?
             } else {
@@ -200,7 +200,7 @@ impl FfmpegVideoExporter {
         };
 
         progress.emit(15, "映像と音声をエンコード中...", 0, None);
-        let subtitles_burned_in = !subtitle_pngs.is_empty();
+        let subtitles_burned_in = !subtitle_overlays.is_empty();
         let partial_str = partial.path().to_string_lossy().to_string();
         let finish = OutputFinish {
             encoding,
@@ -211,7 +211,8 @@ impl FfmpegVideoExporter {
         let (args, command_result) = run_export_ffmpeg(
             &ffmpeg.path,
             plan,
-            &subtitle_pngs,
+            &subtitle_overlays,
+            karaoke_session,
             mixed_audio_scratch.pcm_path.as_deref(),
             &finish,
             model3d_renderer,
@@ -293,18 +294,14 @@ impl FfmpegVideoExporter {
 
         let partial = PartialOutput::reserve(output_path)?;
         let mut scratch = SubtitleScratch::default();
-        let subtitle_pngs = if plan.include_subtitles && !plan.subtitle_cues.is_empty() {
-            let overlay_dir = create_temp_overlay_dir(&plan.project_id);
-            scratch.overlay_dir = Some(overlay_dir.clone());
-            render_subtitle_cues_to_pngs(
-                &plan.subtitle_cues,
-                plan.width,
-                plan.height,
-                &overlay_dir,
-            )?
-        } else {
-            Vec::new()
-        };
+        let (subtitle_overlays, karaoke_session) =
+            if plan.include_subtitles && !plan.subtitle_cues.is_empty() {
+                let overlay_dir = create_temp_overlay_dir(&plan.project_id);
+                scratch.overlay_dir = Some(overlay_dir.clone());
+                prepare_subtitle_overlays(plan, &overlay_dir)?
+            } else {
+                (Vec::new(), None)
+            };
 
         let preview_settings = crate::features::timeline::domain::VideoEncodingSettings {
             quality: crate::features::timeline::domain::ExportQuality::Draft,
@@ -325,7 +322,8 @@ impl FfmpegVideoExporter {
         let (_args, command_result) = run_export_ffmpeg(
             &ffmpeg.path,
             plan,
-            &subtitle_pngs,
+            &subtitle_overlays,
+            karaoke_session,
             None,
             &finish,
             model3d_renderer,
@@ -416,7 +414,7 @@ impl FfmpegVideoExporter {
     /// `f32le` PCM（`mixed_audio_pcm`）を 1 本の入力としてそのまま受け取る。
     fn build_unified_export_args_with_overrides(
         plan: &TimelineRenderPlan,
-        subtitle_pngs: &[PathBuf],
+        subtitle_overlays: &[SubtitleOverlayMedia],
         smooth_zoom_fifos: &[(usize, PathBuf)],
         mixed_audio_pcm: Option<&Path>,
         finish: &OutputFinish<'_>,
@@ -438,17 +436,35 @@ impl FfmpegVideoExporter {
         ));
 
         let mut overlay_input_indices = Vec::new();
-        for (input_idx, (cue, png_path)) in
-            (video_inputs.len()..).zip(plan.subtitle_cues.iter().zip(subtitle_pngs))
+        for (input_idx, (cue, media)) in
+            (video_inputs.len()..).zip(plan.subtitle_cues.iter().zip(subtitle_overlays))
         {
-            args.push("-loop".to_string());
-            args.push("1".to_string());
-            args.push("-framerate".to_string());
-            args.push(plan.fps.to_string());
-            args.push("-t".to_string());
-            args.push(format!("{:.3}", subtitle_overlay_duration_sec(cue)));
-            args.push("-i".to_string());
-            args.push(png_path.to_string_lossy().to_string());
+            match media {
+                SubtitleOverlayMedia::StaticPng(png_path) => {
+                    args.push("-loop".to_string());
+                    args.push("1".to_string());
+                    args.push("-framerate".to_string());
+                    args.push(plan.fps.to_string());
+                    args.push("-t".to_string());
+                    args.push(format!("{:.3}", subtitle_overlay_duration_sec(cue)));
+                    args.push("-i".to_string());
+                    args.push(png_path.to_string_lossy().to_string());
+                }
+                SubtitleOverlayMedia::AnimatedRawFifo(fifo_path) => {
+                    args.extend([
+                        "-f".to_string(),
+                        "rawvideo".to_string(),
+                        "-pixel_format".to_string(),
+                        "rgba".to_string(),
+                        "-video_size".to_string(),
+                        format!("{}x{}", plan.width, plan.height),
+                        "-framerate".to_string(),
+                        plan.fps.to_string(),
+                        "-i".to_string(),
+                        fifo_path.to_string_lossy().to_string(),
+                    ]);
+                }
+            }
             overlay_input_indices.push(input_idx);
         }
 
@@ -778,10 +794,45 @@ fn wait_ffmpeg_with_progress(
     })
 }
 
+#[cfg(unix)]
+type KaraokeSessionOpt = Option<KaraokeSubtitleFifoSession>;
+
+#[cfg(not(unix))]
+type KaraokeSessionOpt = Option<()>;
+
+fn prepare_subtitle_overlays(
+    plan: &TimelineRenderPlan,
+    out_dir: &Path,
+) -> Result<(Vec<SubtitleOverlayMedia>, KaraokeSessionOpt), TimelineError> {
+    #[cfg(unix)]
+    {
+        KaraokeSubtitleFifoSession::prepare(
+            &plan.subtitle_cues,
+            plan.width,
+            plan.height,
+            plan.fps,
+            out_dir,
+        )
+    }
+    #[cfg(not(unix))]
+    {
+        let pngs =
+            render_subtitle_cues_to_pngs(&plan.subtitle_cues, plan.width, plan.height, out_dir)?;
+        Ok((
+            pngs.into_iter()
+                .map(SubtitleOverlayMedia::StaticPng)
+                .collect(),
+            None,
+        ))
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn run_export_ffmpeg(
     ffmpeg_path: &Path,
     plan: &TimelineRenderPlan,
-    subtitle_pngs: &[PathBuf],
+    subtitle_overlays: &[SubtitleOverlayMedia],
+    #[allow(unused_mut)] mut karaoke_session: KaraokeSessionOpt,
     mixed_audio_pcm: Option<&Path>,
     finish: &OutputFinish<'_>,
     model3d_renderer: Option<Arc<dyn TimelineModel3dRendererPort>>,
@@ -790,24 +841,33 @@ fn run_export_ffmpeg(
     #[cfg(unix)]
     {
         let raw_stream_layers = plan.raw_rgba_stream_layer_indices();
-        if !raw_stream_layers.is_empty() {
-            let mut session = SmoothZoomExportSession::prepare(
+        let mut video_session = if !raw_stream_layers.is_empty() {
+            Some(SmoothZoomExportSession::prepare(
                 ffmpeg_path,
                 plan,
                 &raw_stream_layers,
                 model3d_renderer,
-            )?;
-            let fifos: Vec<(usize, PathBuf)> = raw_stream_layers
-                .iter()
-                .filter_map(|&idx| {
-                    session
-                        .fifo_path_for_layer(idx)
-                        .map(|path| (idx, path.to_path_buf()))
+            )?)
+        } else {
+            None
+        };
+        if video_session.is_some() || karaoke_session.is_some() {
+            let fifos: Vec<(usize, PathBuf)> = video_session
+                .as_ref()
+                .map(|session| {
+                    raw_stream_layers
+                        .iter()
+                        .filter_map(|&idx| {
+                            session
+                                .fifo_path_for_layer(idx)
+                                .map(|path| (idx, path.to_path_buf()))
+                        })
+                        .collect()
                 })
-                .collect();
+                .unwrap_or_default();
             let args = FfmpegVideoExporter::build_unified_export_args_with_overrides(
                 plan,
-                subtitle_pngs,
+                subtitle_overlays,
                 &fifos,
                 mixed_audio_pcm,
                 finish,
@@ -823,10 +883,20 @@ fn run_export_ffmpeg(
                 Ok(child) => child,
                 Err(err) => return Ok((args, Err(err))),
             };
-            session.start_feeders();
+            if let Some(ref mut session) = video_session {
+                session.start_feeders();
+            }
+            if let Some(ref mut k_session) = karaoke_session {
+                k_session.start_feeders();
+            }
             let output_res = wait_ffmpeg_with_progress(child, progress);
             let ffmpeg_ok = output_res.as_ref().is_ok_and(|out| out.status.success());
-            session.finish(ffmpeg_ok)?;
+            if let Some(session) = video_session {
+                session.finish(ffmpeg_ok)?;
+            }
+            if let Some(k_session) = karaoke_session {
+                k_session.finish(ffmpeg_ok)?;
+            }
             return Ok((args, output_res));
         }
     }
@@ -834,6 +904,7 @@ fn run_export_ffmpeg(
     #[cfg(not(unix))]
     {
         let _ = model3d_renderer;
+        let _ = karaoke_session;
         if !plan.model3d_layer_indices().is_empty() {
             return Err(TimelineError::Export(
                 "3D モデルクリップのストリーミング書き出しはこのプラットフォームでは未対応です"
@@ -844,7 +915,7 @@ fn run_export_ffmpeg(
 
     let args = FfmpegVideoExporter::build_unified_export_args_with_overrides(
         plan,
-        subtitle_pngs,
+        subtitle_overlays,
         &[],
         mixed_audio_pcm,
         finish,
