@@ -30,10 +30,10 @@ use crate::features::timeline::application::ports::{
 };
 use crate::features::timeline::domain::{
     format_missing_media_error, format_unreadable_media_error, ms_to_frames,
-    particles_active_frame_span, subtitle_overlay_duration_sec, AppliedVideoEncoding, AudioMixPlan,
-    FfmpegInputSpec, ParticleLayerDepth, ReferencedMediaAsset, ResolvedVideoEncoding,
-    TimelineError, TimelineRenderPlan, VideoExportOutcome, VideoExportProgress, AUDIO_CHANNELS,
-    AUDIO_SAMPLE_RATE,
+    particles_active_frame_span, subtitle_overlay_duration_sec, trim_paths_active_frame_span,
+    AppliedVideoEncoding, AudioMixPlan, FfmpegInputSpec, ParticleLayerDepth, ReferencedMediaAsset,
+    ResolvedVideoEncoding, TimelineError, TimelineRenderPlan, VideoExportOutcome,
+    VideoExportProgress, AUDIO_CHANNELS, AUDIO_SAMPLE_RATE,
 };
 use crate::media_binaries::{is_media_binary_available, resolve_media_binary, MediaBinary};
 
@@ -204,8 +204,10 @@ impl FfmpegVideoExporter {
                     slice_pcm_for_range(&rendered_audio.samples, plan.active_range_ms());
                 let pcm_path = write_mixed_pcm_temp(&plan.project_id, pcm_slice)?;
                 mixed_audio_scratch.pcm_path = Some(pcm_path.clone());
-                let has_trim_path_stream = cfg!(unix) && !plan.trim_paths.is_empty();
+                let has_trim_path_stream = cfg!(unix)
+                    && trim_paths_active_frame_span(&plan.trim_paths, plan.fps).is_some();
                 let has_particles_behind = cfg!(unix)
+                    && !plan.composites_behind_particles_in_depth_stage()
                     && particles_active_frame_span(
                         &plan.particle_layers,
                         ParticleLayerDepth::Behind,
@@ -394,7 +396,7 @@ impl FfmpegVideoExporter {
         inputs: &[FfmpegInputSpec],
         width: u32,
         height: u32,
-        fps: u32,
+        fps_rate: &str,
         smooth_zoom_fifos: &[(usize, PathBuf)],
     ) -> Vec<String> {
         let mut args = Vec::new();
@@ -411,7 +413,7 @@ impl FfmpegVideoExporter {
                     "-video_size".to_string(),
                     format!("{width}x{height}"),
                     "-framerate".to_string(),
-                    fps.to_string(),
+                    fps_rate.to_string(),
                     "-i".to_string(),
                     fifo_path.to_string_lossy().to_string(),
                 ]);
@@ -421,6 +423,8 @@ impl FfmpegVideoExporter {
             if input.is_still_image {
                 args.push("-loop".to_string());
                 args.push("1".to_string());
+                args.push("-framerate".to_string());
+                args.push(fps_rate.to_string());
             } else if input.source_in_ms > 0 {
                 args.push("-ss".to_string());
                 args.push(format!("{:.3}", f64::from(input.source_in_ms) / 1_000.0));
@@ -437,11 +441,12 @@ impl FfmpegVideoExporter {
         plan: &TimelineRenderPlan,
         smooth_zoom_fifos: &[(usize, PathBuf)],
     ) -> Vec<String> {
+        let fps_rate = plan.rational_fps().ffmpeg_rate_string();
         Self::format_media_inputs_with_overrides(
             &plan.inputs,
             plan.width,
             plan.height,
-            plan.fps,
+            &fps_rate,
             smooth_zoom_fifos,
         )
     }
@@ -464,6 +469,7 @@ impl FfmpegVideoExporter {
             "error".to_string(),
         ];
 
+        let fps_rate = plan.rational_fps().ffmpeg_rate_string();
         let video_inputs = plan.video_inputs();
         let input_fifos: Vec<(usize, PathBuf)> = smooth_zoom_fifos
             .iter()
@@ -473,7 +479,7 @@ impl FfmpegVideoExporter {
             video_inputs,
             plan.width,
             plan.height,
-            plan.fps,
+            &fps_rate,
             &input_fifos,
         ));
 
@@ -486,7 +492,7 @@ impl FfmpegVideoExporter {
                     args.push("-loop".to_string());
                     args.push("1".to_string());
                     args.push("-framerate".to_string());
-                    args.push(plan.fps.to_string());
+                    args.push(fps_rate.clone());
                     args.push("-t".to_string());
                     args.push(format!("{:.3}", subtitle_overlay_duration_sec(cue)));
                     args.push("-i".to_string());
@@ -501,7 +507,7 @@ impl FfmpegVideoExporter {
                         "-video_size".to_string(),
                         format!("{}x{}", plan.width, plan.height),
                         "-framerate".to_string(),
-                        plan.fps.to_string(),
+                        fps_rate.clone(),
                         "-i".to_string(),
                         fifo_path.to_string_lossy().to_string(),
                     ]);
@@ -520,7 +526,7 @@ impl FfmpegVideoExporter {
                 "-video_size".to_string(),
                 format!("{}x{}", plan.width, plan.height),
                 "-framerate".to_string(),
-                plan.fps.to_string(),
+                fps_rate.clone(),
                 "-i".to_string(),
                 fifo_path.to_string_lossy().to_string(),
             ]);
@@ -691,6 +697,7 @@ impl FfmpegVideoExporter {
             smooth_zoom_fifos,
         ));
 
+        let fps_rate = plan.rational_fps().ffmpeg_rate_string();
         let mut overlay_input_indices = Vec::new();
         for (input_idx, (cue, png_path)) in
             (plan.inputs.len()..).zip(plan.subtitle_cues.iter().zip(subtitle_pngs))
@@ -698,7 +705,7 @@ impl FfmpegVideoExporter {
             args.push("-loop".to_string());
             args.push("1".to_string());
             args.push("-framerate".to_string());
-            args.push(plan.fps.to_string());
+            args.push(fps_rate.clone());
             args.push("-t".to_string());
             args.push(format!("{:.3}", subtitle_overlay_duration_sec(cue)));
             args.push("-i".to_string());
@@ -990,7 +997,9 @@ fn run_export_ffmpeg(
         } else {
             None
         };
-        let mut particle_behind_session = if !plan.particle_layers.is_empty() {
+        let mut particle_behind_session = if !plan.particle_layers.is_empty()
+            && !plan.composites_behind_particles_in_depth_stage()
+        {
             ParticleFifoSession::prepare(
                 &plan.particle_layers,
                 ParticleLayerDepth::Behind,

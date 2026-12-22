@@ -218,7 +218,7 @@ export function SeriesBoardView({
               data-testid="series-work-open-btn"
               disabled={busy}
               onClick={() => void onOpenProject(item.path)}
-              className="h-[26px] rounded-[3px] bg-[var(--accent-focus)] px-2.5 text-[11px] font-semibold text-white hover:brightness-110 disabled:opacity-45"
+              className="h-[26px] rounded-[3px] bg-[var(--accent-focus)] px-2.5 text-[11px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110 disabled:opacity-45"
             >
               この話を開く
             </button>
@@ -252,7 +252,7 @@ export function SeriesBoardView({
                 data-testid="series-work-assignment-save-btn"
                 disabled={busy}
                 onClick={() => void applyInlineAssignment(item.path)}
-                className="h-[24px] rounded-[3px] bg-[var(--accent-focus)] px-2.5 text-[10px] font-semibold text-white hover:brightness-110"
+                className="h-[24px] rounded-[3px] bg-[var(--accent-focus)] px-2.5 text-[10px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110"
               >
                 所属を反映
               </button>
@@ -290,7 +290,7 @@ export function SeriesBoardView({
                   data-testid="series-rename-confirm-btn"
                   disabled={busy || !seriesTitleDraft.trim()}
                   onClick={() => void handleConfirmSeriesRename()}
-                  className="flex h-[26px] items-center gap-1 rounded-[3px] bg-[var(--accent-focus)] px-2 text-[10px] font-semibold text-white"
+                  className="flex h-[26px] items-center gap-1 rounded-[3px] bg-[var(--accent-focus)] px-2 text-[10px] font-semibold text-[var(--accent-on-solid)]"
                 >
                   <Check className="h-3 w-3" />
                   保存
@@ -334,7 +334,7 @@ export function SeriesBoardView({
             data-testid="series-add-episode-btn"
             disabled={busy}
             onClick={() => setAddingEpisode((prev) => !prev)}
-            className="flex h-[26px] shrink-0 items-center gap-1 rounded-[3px] bg-[var(--accent-focus)] px-2.5 text-[11px] font-semibold text-white hover:brightness-110 disabled:opacity-45"
+            className="flex h-[26px] shrink-0 items-center gap-1 rounded-[3px] bg-[var(--accent-focus)] px-2.5 text-[11px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110 disabled:opacity-45"
           >
             <Plus className="h-3.5 w-3.5" />
             <span>話を追加</span>
@@ -375,7 +375,7 @@ export function SeriesBoardView({
               data-testid="series-new-episode-confirm-btn"
               disabled={busy || !newEpisodeTitle.trim()}
               onClick={() => void handleConfirmAddEpisode()}
-              className="h-[26px] rounded-[3px] bg-[var(--accent-focus)] px-2.5 text-[11px] font-semibold text-white disabled:opacity-45"
+              className="h-[26px] rounded-[3px] bg-[var(--accent-focus)] px-2.5 text-[11px] font-semibold text-[var(--accent-on-solid)] disabled:opacity-45"
             >
               追加
             </button>
@@ -411,7 +411,7 @@ export function SeriesBoardView({
                   <div className="flex min-w-0 flex-1 items-center gap-2">
                     <span
                       data-testid="series-episode-number-badge"
-                      className="shrink-0 rounded-[3px] bg-[var(--accent-focus)] px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-white"
+                      className="shrink-0 rounded-[3px] bg-[var(--accent-focus)] px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-[var(--accent-on-solid)]"
                     >
                       第{ep.episodeNumber}話
                     </span>
@@ -436,7 +436,7 @@ export function SeriesBoardView({
                           data-testid={`series-episode-rename-confirm-${ep.id}`}
                           disabled={busy || !episodeTitleDraft.trim()}
                           onClick={() => void handleConfirmEpisodeRename(ep.id)}
-                          className="h-[24px] rounded-[3px] bg-[var(--accent-focus)] px-2 text-[10px] font-semibold text-white"
+                          className="h-[24px] rounded-[3px] bg-[var(--accent-focus)] px-2 text-[10px] font-semibold text-[var(--accent-on-solid)]"
                         >
                           保存
                         </button>

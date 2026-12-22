@@ -8,8 +8,12 @@ use super::image_sequence::ImageSequenceClipSpec;
 use super::keying::ClipKeyerSpec;
 use super::motion_tracking::{ClipMotionTrackSpec, ClipStabilizationSpec, ResolvedTrackPin};
 use super::particle::{particles_active_frame_span, ParticleLayer, ParticleLayerDepth};
+use super::rational_time::RationalFps;
 use super::smooth_zoom::{evaluate_blur_radius_at_ms_with_fps, is_smooth_zoom_eligible};
 use super::subtitles::{SubtitleCue, SubtitleMotionPlan};
+use super::track_matte::{
+    hidden_track_matte_source_ids, referenced_track_matte_source_ids, ClipTrackMatteSpec,
+};
 use super::transform_hierarchy::ResolvedClipHierarchy;
 use super::transitions::{
     ffmpeg_angled_wipe_alpha_expr, ffmpeg_slide_in_x_expr, film_burn_grain_strength,
@@ -84,11 +88,15 @@ pub struct VideoLayerPlan {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolved_hierarchy: Option<ResolvedClipHierarchy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub track_matte: Option<ClipTrackMatteSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_frame: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_frames: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_in_frame: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_fps: Option<RationalFps>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub blur_effect_disabled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -101,15 +109,19 @@ impl VideoLayerPlan {
     /// Returns the half-open integer frame range `[start_frame, end_frame)` when this layer
     /// carries frame-accurate timing, or `None` for legacy millisecond-based layers.
     pub fn effective_frame_range(&self, fps: u32) -> Option<(u64, u64)> {
+        self.effective_frame_range_rational(RationalFps::from_integer(fps))
+    }
+
+    pub fn effective_frame_range_rational(&self, rate: RationalFps) -> Option<(u64, u64)> {
         if self.start_frame.is_none() && self.duration_frames.is_none() {
             return None;
         }
         let sf = self
             .start_frame
-            .unwrap_or_else(|| TimelineSequence::frame_index_for_time_ms(self.start_ms, fps));
+            .unwrap_or_else(|| rate.time_ms_to_frame(self.start_ms));
         let df = self
             .duration_frames
-            .unwrap_or_else(|| TimelineSequence::frame_count_for_duration_ms(self.duration_ms, fps))
+            .unwrap_or_else(|| rate.duration_ms_to_frame_count(self.duration_ms))
             .max(1);
         Some((sf, sf.saturating_add(df)))
     }
@@ -162,6 +174,13 @@ impl VideoLayerPlan {
         self.resolved_hierarchy
             .as_ref()
             .is_some_and(ResolvedClipHierarchy::is_active)
+    }
+
+    /// このレイヤーがトラックマット（アルファ／ルミナンスマットおよび反転）の対象かを返す。
+    pub fn has_active_track_matte(&self) -> bool {
+        self.track_matte
+            .as_ref()
+            .is_some_and(ClipTrackMatteSpec::is_active)
     }
 
     /// このレイヤーがキーフレームによる動的ガウスぼかしの対象かを返す。
@@ -233,6 +252,11 @@ pub struct AudioClipPlan {
     /// (e.g. silent screen recordings) without an audio stream.
     #[serde(default)]
     pub optional_audio_stream: bool,
+    /// Optional exact 48 kHz timeline start sample computed from rational video frame index
+    /// (`round(start_frame * den * 48000 / num)`) so embedded audio of frame-timed video clips
+    /// aligns to sub-millisecond accuracy on fractional timebases (23.976 / 29.97 / 59.94).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_sample_override: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -347,6 +371,10 @@ pub struct TimelineRenderPlan {
     pub height: u32,
     pub fps: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fps_num: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fps_den: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background_hex: Option<String>,
     pub total_duration_ms: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -362,6 +390,8 @@ pub struct TimelineRenderPlan {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub video_track_ids: Vec<String>,
     pub video_layers: Vec<VideoLayerPlan>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub track_matte_source_layers: BTreeMap<String, VideoLayerPlan>,
     pub audio_tracks: Vec<AudioTrackPlan>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub master_voice_cleanup: Option<VoiceCleanupSpec>,
@@ -402,6 +432,10 @@ impl TimelineRenderPlan {
         Self::from_sequence_in_range(sequence, spec, None, None, None)
     }
 
+    pub fn rational_fps(&self) -> RationalFps {
+        RationalFps::from_optional_pair(self.fps_num, self.fps_den, self.fps)
+    }
+
     pub fn from_sequence_in_range(
         sequence: &TimelineSequence,
         spec: &VideoExportSpec,
@@ -412,6 +446,26 @@ impl TimelineRenderPlan {
         Self::from_sequence_in_range_with_min_duration(
             sequence,
             spec,
+            None,
+            range_start_ms,
+            range_end_ms,
+            background_hex,
+            0,
+        )
+    }
+
+    pub fn from_sequence_in_range_rational(
+        sequence: &TimelineSequence,
+        spec: &VideoExportSpec,
+        rational_fps_override: Option<RationalFps>,
+        range_start_ms: Option<u32>,
+        range_end_ms: Option<u32>,
+        background_hex: Option<&str>,
+    ) -> Result<Self, TimelineError> {
+        Self::from_sequence_in_range_with_min_duration(
+            sequence,
+            spec,
+            rational_fps_override,
             range_start_ms,
             range_end_ms,
             background_hex,
@@ -431,6 +485,7 @@ impl TimelineRenderPlan {
         Self::from_sequence_in_range_with_min_duration(
             sequence,
             spec,
+            None,
             Some(range_start_ms),
             Some(range_end_ms),
             background_hex,
@@ -441,6 +496,7 @@ impl TimelineRenderPlan {
     fn from_sequence_in_range_with_min_duration(
         sequence: &TimelineSequence,
         spec: &VideoExportSpec,
+        rational_fps_override: Option<RationalFps>,
         range_start_ms: Option<u32>,
         range_end_ms: Option<u32>,
         background_hex: Option<&str>,
@@ -449,6 +505,13 @@ impl TimelineRenderPlan {
         spec.validate()?;
         let expanded = sequence.expanded_for_evaluation();
         let sequence = expanded.as_ref();
+        let seq_rate = sequence.rational_fps();
+        let export_rate = match rational_fps_override {
+            Some(explicit) => RationalFps::new(explicit.num, explicit.den)?,
+            None if spec.fps == sequence.fps => seq_rate,
+            None => RationalFps::from_integer(spec.fps),
+        };
+        let export_int_fps = export_rate.nominal_int_fps();
 
         let audible_track_ids = sequence.audible_track_ids(spec.mix_preset);
         let active_rules = sequence.active_ducking_rules(spec.mix_preset);
@@ -467,7 +530,20 @@ impl TimelineRenderPlan {
             .filter(|t| is_visual_track_renderable(t))
             .map(|t| t.id.clone())
             .collect();
-        let video_layers = collect_video_layers(sequence, spec.width, spec.height, spec.fps);
+        let hidden_matte_ids = hidden_track_matte_source_ids(&sequence.clip_track_mattes);
+        let referenced_matte_ids = referenced_track_matte_source_ids(&sequence.clip_track_mattes);
+        let track_matte_source_layers = collect_track_matte_source_layers(
+            sequence,
+            &referenced_matte_ids,
+            spec.width,
+            spec.height,
+            spec.fps,
+        );
+        let video_layers: Vec<VideoLayerPlan> =
+            collect_video_layers(sequence, spec.width, spec.height, export_rate)
+                .into_iter()
+                .filter(|layer| !hidden_matte_ids.contains(&layer.clip_id))
+                .collect();
         let audio_tracks =
             collect_audio_tracks(sequence, &audible_track_ids, &active_rules, spec.mix_preset);
         let master_voice_cleanup = sequence.track_voice_cleanup("master").cloned();
@@ -522,7 +598,7 @@ impl TimelineRenderPlan {
         let built = build_filter_graph(
             spec.width,
             spec.height,
-            spec.fps,
+            export_rate,
             background_hex,
             total_duration_ms,
             resolved_range,
@@ -567,7 +643,7 @@ impl TimelineRenderPlan {
             "scale={}x{},fps={},preset={},audible_tracks={},ducking_rules={},subtitles={},video_clips={},audio_clips={},subtitle_cues={},keyframes={},effects={},adjustment_clips={},styled_transitions={},speed_ramps={}{}",
             spec.width,
             spec.height,
-            spec.fps,
+            export_rate.ffmpeg_rate_string(),
             preset_key(spec.mix_preset),
             audible_track_ids.len(),
             active_ducking_rule_ids.len(),
@@ -588,7 +664,9 @@ impl TimelineRenderPlan {
             output_path: spec.output_path.clone(),
             width: spec.width,
             height: spec.height,
-            fps: spec.fps,
+            fps: export_int_fps,
+            fps_num: export_rate.is_fractional().then_some(export_rate.num),
+            fps_den: export_rate.is_fractional().then_some(export_rate.den),
             background_hex: background_hex.map(str::to_string),
             total_duration_ms,
             range_start_ms: norm_start,
@@ -600,6 +678,7 @@ impl TimelineRenderPlan {
             all_video_track_ids,
             video_track_ids,
             video_layers,
+            track_matte_source_layers,
             audio_tracks,
             master_voice_cleanup,
             adjustment_clips,
@@ -676,6 +755,25 @@ impl TimelineRenderPlan {
             .max()
     }
 
+    /// 背面パーティクルを独立 FIFO ではなく多層カメラステージ内（背景直後・上位奥行き面の奥）へ
+    /// 統合合成すべきかを返す。確認画面・書き出し・FIFO 起動・音声入力番号計算のすべてがこの単一判定を共有する。
+    pub fn composites_behind_particles_in_depth_stage(&self) -> bool {
+        let has_behind = particles_active_frame_span(
+            &self.particle_layers,
+            ParticleLayerDepth::Behind,
+            self.fps,
+        )
+        .is_some();
+        should_composite_behind_particles_in_depth_stage(
+            self.has_active_depth_camera(),
+            has_behind,
+            self.video_layers
+                .iter()
+                .filter(|layer| layer.has_active_depth_plane())
+                .map(|layer| layer.track_order),
+        )
+    }
+
     /// `video_layers[layer_idx]` に対応する FFmpeg 映像入力インデックスを返す。
     /// 多層カメラに参加する奥行き面レイヤーは共有ステージ FIFO 側で描画するため `None`。
     pub fn video_input_index_for_layer(&self, layer_idx: usize) -> Option<usize> {
@@ -717,7 +815,8 @@ impl TimelineRenderPlan {
                     || layer.has_active_keyer()
                     || layer.has_motion_tracking_or_stabilization()
                     || layer.has_transform_hierarchy()
-                    || layer.has_keyframed_blur())
+                    || layer.has_keyframed_blur()
+                    || layer.has_active_track_matte())
                 .then_some(idx)
             })
             .collect()
@@ -734,17 +833,18 @@ impl TimelineRenderPlan {
 
     /// 書き出し計画において、時刻 `time_ms` に映像合成へ参加するクリップ ID を奥→手前順で返す。
     pub fn visible_video_clip_ids_at(&self, time_ms: u32) -> Vec<&str> {
-        let frame_index = TimelineSequence::frame_index_for_time_ms(time_ms, self.fps);
+        let frame_index = self.rational_fps().time_ms_to_frame(time_ms);
         self.visible_video_clip_ids_at_frame_and_ms(frame_index, time_ms)
     }
 
     /// 書き出し計画において、整数コマ番号 `frame_index` に映像合成へ参加するクリップ ID を奥→手前順で返す。
     pub fn visible_video_clip_ids_at_frame(&self, frame_index: u64) -> Vec<&str> {
-        let time_ms = TimelineSequence::time_ms_for_frame_index(frame_index, self.fps);
+        let time_ms = self.rational_fps().frame_to_time_ms(frame_index);
         self.visible_video_clip_ids_at_frame_and_ms(frame_index, time_ms)
     }
 
     fn visible_video_clip_ids_at_frame_and_ms(&self, frame_index: u64, time_ms: u32) -> Vec<&str> {
+        let rate = self.rational_fps();
         let transition_inputs: Vec<TrackClipTransitionInput<'_>> = self
             .video_layers
             .iter()
@@ -767,10 +867,9 @@ impl TimelineRenderPlan {
                 });
                 let visible_end_ms =
                     visual_clip_visible_end_ms(layer.start_ms, layer.duration_ms, outgoing_pair);
-                if let Some((sf, base_ef)) = layer.effective_frame_range(self.fps) {
+                if let Some((sf, base_ef)) = layer.effective_frame_range_rational(rate) {
                     let visible_ef = if outgoing_pair.is_some() {
-                        base_ef
-                            .max(clip_output_frame_span(layer.start_ms, visible_end_ms, self.fps).1)
+                        base_ef.max(clip_output_frame_span(layer.start_ms, visible_end_ms, rate).1)
                     } else {
                         base_ef
                     };
@@ -893,16 +992,20 @@ impl TimelineRenderPlan {
         particle_front_input_idx: Option<usize>,
         depth_camera_input_idx: Option<usize>,
     ) -> (Vec<String>, Vec<String>) {
-        let behind_particle_stream = match (
-            particle_behind_input_idx,
-            particles_active_frame_span(
-                &self.particle_layers,
-                ParticleLayerDepth::Behind,
-                self.fps,
-            ),
-        ) {
-            (Some(idx), Some((sf, ef))) => Some((idx, sf, ef)),
-            _ => None,
+        let behind_particle_stream = if self.composites_behind_particles_in_depth_stage() {
+            None
+        } else {
+            match (
+                particle_behind_input_idx,
+                particles_active_frame_span(
+                    &self.particle_layers,
+                    ParticleLayerDepth::Behind,
+                    self.fps,
+                ),
+            ) {
+                (Some(idx), Some((sf, ef))) => Some((idx, sf, ef)),
+                _ => None,
+            }
         };
         let depth_camera_active = self.has_active_depth_camera();
         let (mut graph, mut current_label, audio_filters) = if smooth_zoom_layers.is_empty()
@@ -918,7 +1021,7 @@ impl TimelineRenderPlan {
             let built = build_filter_graph(
                 self.width,
                 self.height,
-                self.fps,
+                self.rational_fps(),
                 self.background_hex.as_deref(),
                 self.total_duration_ms,
                 self.active_range_ms(),
@@ -1045,6 +1148,9 @@ impl TimelineRenderPlan {
                 }
             }
         }
+        for layer in self.track_matte_source_layers.values() {
+            push_unique(&layer.clip_id, &layer.clip_name, &layer.source_path);
+        }
         for track in &self.audio_tracks {
             for clip in &track.clips {
                 push_unique(&clip.clip_id, &clip.clip_name, &clip.source_path);
@@ -1070,7 +1176,7 @@ pub(crate) fn collect_video_layers(
     sequence: &TimelineSequence,
     out_width: u32,
     out_height: u32,
-    export_fps: u32,
+    export_rate: RationalFps,
 ) -> Vec<VideoLayerPlan> {
     let mut layers = Vec::new();
 
@@ -1199,21 +1305,26 @@ pub(crate) fn collect_video_layers(
                 .cloned(),
             resolved_track_pin: sequence.resolve_track_pin_for_clip(&clip.id),
             resolved_hierarchy: sequence.resolve_clip_hierarchy(&clip.id),
-            start_frame: if export_fps == sequence.fps {
+            track_matte: sequence
+                .clip_track_matte(&clip.id)
+                .filter(|m| m.is_active())
+                .cloned(),
+            start_frame: if export_rate == sequence.rational_fps() {
                 clip.start_frame
             } else {
                 None
             },
-            duration_frames: if export_fps == sequence.fps {
+            duration_frames: if export_rate == sequence.rational_fps() {
                 clip.duration_frames
             } else {
                 None
             },
-            source_in_frame: if export_fps == sequence.fps {
+            source_in_frame: if export_rate == sequence.rational_fps() {
                 clip.source_in_frame
             } else {
                 None
             },
+            source_fps: sequence.clip_source_fps(&clip.id),
             blur_effect_disabled: clip.is_blur_effect_explicitly_disabled(),
             depth_plane: sequence.clip_depth_plane(&clip.id).cloned(),
             image_sequence,
@@ -1221,6 +1332,131 @@ pub(crate) fn collect_video_layers(
     }
 
     layers
+}
+
+fn collect_track_matte_source_layers(
+    sequence: &TimelineSequence,
+    referenced_matte_ids: &std::collections::BTreeSet<String>,
+    out_width: u32,
+    out_height: u32,
+    export_fps: u32,
+) -> BTreeMap<String, VideoLayerPlan> {
+    let mut result = BTreeMap::new();
+    if referenced_matte_ids.is_empty() {
+        return result;
+    }
+
+    let mut video_track_order = 0usize;
+    for track in &sequence.tracks {
+        if track.kind != TrackKind::Video {
+            continue;
+        }
+        for clip in &track.clips {
+            if !referenced_matte_ids.contains(&clip.id) {
+                continue;
+            }
+            let base_zoom = clip
+                .evaluate_property(KeyframeProperty::Zoom, 0)
+                .unwrap_or(clip.transform.zoom)
+                .clamp(0.1, 10.0);
+            let rot_kfs = sorted_keyframes(&clip.keyframes, KeyframeProperty::Rotation);
+            let active_effects: Vec<EffectSpec> = clip
+                .effects
+                .iter()
+                .filter(|eff| eff.enabled)
+                .cloned()
+                .collect();
+            let fit_mode = resolve_clip_fit_mode(
+                clip.fit_mode,
+                track.default_fit_mode,
+                video_track_order,
+                out_width,
+                out_height,
+                &clip.transform,
+                &active_effects,
+            );
+            let (box_w, box_h, _) = cover_rotation_target_box(
+                fit_mode,
+                out_width,
+                out_height,
+                base_zoom,
+                &rot_kfs,
+                clip.transform.rotation_deg,
+            );
+            let scaled_width =
+                round_even_px(box_w.clamp(16.0, f64::from(out_width.saturating_mul(4))));
+            let scaled_height =
+                round_even_px(box_h.clamp(16.0, f64::from(out_height.saturating_mul(4))));
+            let model3d = sequence
+                .clip_model3d(&clip.id)
+                .cloned()
+                .or_else(|| is_model3d_path(&clip.source_path).then(Model3dClipSpec::default));
+            result.insert(
+                clip.id.clone(),
+                VideoLayerPlan {
+                    track_id: track.id.clone(),
+                    track_order: video_track_order,
+                    clip_id: clip.id.clone(),
+                    clip_name: clip.name.clone(),
+                    source_path: clip.source_path.clone(),
+                    is_still_image: is_still_image_path(&clip.source_path),
+                    start_ms: clip.start_ms,
+                    duration_ms: clip.duration_ms,
+                    source_in_ms: clip.source_in_ms,
+                    speed: clip.effective_speed(),
+                    transform: clip.transform.clone(),
+                    adjustment: clip.adjustment.clone(),
+                    transition_in: None,
+                    styled_transition_in: None,
+                    speed_ramp: sequence.speed_ramp_for_clip(&clip.id).cloned(),
+                    keyframes: clip.keyframes.clone(),
+                    effects: active_effects,
+                    scaled_width,
+                    scaled_height,
+                    fit_mode,
+                    blend_mode: TimelineBlendMode::Normal,
+                    model3d,
+                    advanced_color: sequence.clip_advanced_color(&clip.id).cloned(),
+                    keyer: sequence.clip_keyer(&clip.id).cloned(),
+                    stabilization: sequence
+                        .clip_motion_tracking(&clip.id)
+                        .and_then(|mt| mt.stabilization.as_ref())
+                        .filter(|stab| stab.is_active())
+                        .cloned(),
+                    motion_track: sequence
+                        .clip_motion_tracking(&clip.id)
+                        .and_then(|mt| mt.motion_track.as_ref())
+                        .filter(|tr| tr.is_mosaic_blur_active())
+                        .cloned(),
+                    resolved_track_pin: sequence.resolve_track_pin_for_clip(&clip.id),
+                    resolved_hierarchy: sequence.resolve_clip_hierarchy(&clip.id),
+                    image_sequence: sequence.clip_image_sequence(&clip.id).cloned(),
+                    track_matte: None,
+                    depth_plane: None,
+                    start_frame: if export_fps == sequence.fps {
+                        clip.start_frame
+                    } else {
+                        None
+                    },
+                    duration_frames: if export_fps == sequence.fps {
+                        clip.duration_frames
+                    } else {
+                        None
+                    },
+                    source_in_frame: if export_fps == sequence.fps {
+                        clip.source_in_frame
+                    } else {
+                        None
+                    },
+                    source_fps: sequence.clip_source_fps(&clip.id),
+                    blur_effect_disabled: clip.is_blur_effect_explicitly_disabled(),
+                },
+            );
+        }
+        video_track_order += 1;
+    }
+
+    result
 }
 
 pub(crate) fn collect_audio_tracks(
@@ -1258,6 +1494,7 @@ pub(crate) fn collect_audio_tracks(
                     fade_out_ms: clip.fade_out_ms,
                     audio_dsp: sequence.clip_audio_dsp(&clip.id),
                     optional_audio_stream: false,
+                    start_sample_override: None,
                 }
             })
             .collect();
@@ -1303,6 +1540,12 @@ pub(crate) fn collect_audio_tracks(
                 })
                 .map(|clip| {
                     let clip_gain_db = clip.effective_audio_gain_db();
+                    let seq_rate = sequence.rational_fps();
+                    let start_sample_override =
+                        clip.effective_frame_range_rational(seq_rate)
+                            .map(|(sf, _)| {
+                                seq_rate.frame_to_audio_sample(sf, super::AUDIO_SAMPLE_RATE)
+                            });
                     AudioClipPlan {
                         clip_id: clip.id.clone(),
                         clip_name: clip.name.clone(),
@@ -1318,6 +1561,7 @@ pub(crate) fn collect_audio_tracks(
                         fade_out_ms: clip.fade_out_ms,
                         audio_dsp: sequence.clip_audio_dsp(&clip.id),
                         optional_audio_stream: true,
+                        start_sample_override,
                     }
                 })
                 .collect();
@@ -1391,6 +1635,7 @@ pub(crate) fn collect_audio_tracks(
                 },
                 audio_dsp: sequence.clip_audio_dsp(&clip.id),
                 optional_audio_stream: false,
+                start_sample_override: None,
             });
         }
         if !split_clips.is_empty() {
@@ -1443,34 +1688,82 @@ fn collect_ducking_windows_for_track(
 /// Uses `fps={fps}:start_time=0:round=up:eof_action=pass` so both CFR and smartphone
 /// VFR streams (`29.964 fps` / `30000/1001`) pick the exact same source frame (last
 /// decoded frame with `PTS <= t`) as `RealTimelineFrameRenderer` preview stills.
+pub(crate) fn build_video_cfr_retime_filter_frames_rational(
+    rate: RationalFps,
+    speed: f64,
+    frame_count: u64,
+) -> String {
+    let end_frame = frame_count.max(1);
+    let fps_str = rate.ffmpeg_rate_string();
+    if (speed - 1.0).abs() > 1e-3 {
+        format!(
+            "settb=1/1000000,setpts=PTS/{speed:.4},fps={fps_str}:start_time=0:round=up:eof_action=pass,setpts=(PTS-STARTPTS),trim=start_frame=0:end_frame={end_frame}"
+        )
+    } else {
+        format!(
+            "fps={fps_str}:start_time=0:round=up:eof_action=pass,setpts=(PTS-STARTPTS),trim=start_frame=0:end_frame={end_frame}"
+        )
+    }
+}
+
 pub(crate) fn build_video_cfr_retime_filter_frames(
     fps: u32,
     speed: f64,
     frame_count: u64,
 ) -> String {
-    let end_frame = frame_count.max(1);
+    build_video_cfr_retime_filter_frames_rational(
+        RationalFps::from_integer(fps),
+        speed,
+        frame_count,
+    )
+}
+
+pub(crate) fn build_video_cfr_retime_filter_rational(
+    rate: RationalFps,
+    speed: f64,
+    duration_ms: u32,
+) -> String {
+    let dur_sec = f64::from(duration_ms) / 1_000.0;
+    let fps_str = rate.ffmpeg_rate_string();
     if (speed - 1.0).abs() > 1e-3 {
         format!(
-            "settb=1/1000000,setpts=PTS/{speed:.4},fps={fps}:start_time=0:round=up:eof_action=pass,setpts=(PTS-STARTPTS),trim=start_frame=0:end_frame={end_frame}"
+            "settb=1/1000000,setpts=PTS/{speed:.4},fps={fps_str}:start_time=0:round=up:eof_action=pass,setpts=(PTS-STARTPTS),trim=duration={dur_sec:.3}"
         )
     } else {
         format!(
-            "fps={fps}:start_time=0:round=up:eof_action=pass,setpts=(PTS-STARTPTS),trim=start_frame=0:end_frame={end_frame}"
+            "fps={fps_str}:start_time=0:round=up:eof_action=pass,setpts=(PTS-STARTPTS),trim=duration={dur_sec:.3}"
         )
     }
 }
 
 pub(crate) fn build_video_cfr_retime_filter(fps: u32, speed: f64, duration_ms: u32) -> String {
-    let dur_sec = f64::from(duration_ms) / 1_000.0;
-    if (speed - 1.0).abs() > 1e-3 {
-        format!(
-            "settb=1/1000000,setpts=PTS/{speed:.4},fps={fps}:start_time=0:round=up:eof_action=pass,setpts=(PTS-STARTPTS),trim=duration={dur_sec:.3}"
-        )
-    } else {
-        format!(
-            "fps={fps}:start_time=0:round=up:eof_action=pass,setpts=(PTS-STARTPTS),trim=duration={dur_sec:.3}"
-        )
+    build_video_cfr_retime_filter_rational(RationalFps::from_integer(fps), speed, duration_ms)
+}
+
+/// 最下層トラック（`track_order == 0`）と上位トラック（`track_order >= 1`）の両方に有効な奥行き面があり、
+/// かつ有効な背面パーティクルが存在するときに、背面パーティクルを多層カメラステージ内（`track_order == 0` 面直後）
+/// へ統合合成すべきかを返す単一ドメイン判定。
+pub fn should_composite_behind_particles_in_depth_stage(
+    depth_camera_active: bool,
+    has_behind_particles: bool,
+    depth_plane_track_orders: impl IntoIterator<Item = usize>,
+) -> bool {
+    if !depth_camera_active || !has_behind_particles {
+        return false;
     }
+    let mut has_track_zero = false;
+    let mut has_upper_track = false;
+    for order in depth_plane_track_orders {
+        if order == 0 {
+            has_track_zero = true;
+        } else {
+            has_upper_track = true;
+        }
+        if has_track_zero && has_upper_track {
+            return true;
+        }
+    }
+    false
 }
 
 /// Length of the looped still picture that carries one cue's subtitle into
@@ -1536,8 +1829,8 @@ struct BuiltFilterGraph {
 /// Subtracting `1e-4` frames before `ceil` guarantees exact grid hits (e.g. `100ms @ 30fps = 3.0`)
 /// never overshoot by `+1` frame under IEEE-754 rounding, while fractional beat-cut timestamps
 /// (e.g. `513ms @ 30fps = 15.39`) align frame 0 directly onto the first enabled output frame (`16`).
-fn clip_output_frame_span(start_ms: u32, visible_end_ms: u32, fps: u32) -> (u64, u64) {
-    let fps_f = f64::from(fps.max(1));
+fn clip_output_frame_span(start_ms: u32, visible_end_ms: u32, rate: RationalFps) -> (u64, u64) {
+    let fps_f = rate.as_f64();
     let start_frame = ((f64::from(start_ms) * fps_f) / 1_000.0 - 1e-4)
         .ceil()
         .max(0.0) as u64;
@@ -1577,7 +1870,7 @@ fn append_rgba_fifo_overlay_filter(
 fn build_filter_graph(
     width: u32,
     height: u32,
-    fps: u32,
+    rate: RationalFps,
     background_hex: Option<&str>,
     total_duration_ms: u32,
     export_range_ms: Option<(u32, u32)>,
@@ -1592,13 +1885,15 @@ fn build_filter_graph(
     depth_camera_active: bool,
     depth_camera_input_idx: Option<usize>,
 ) -> BuiltFilterGraph {
+    let fps = rate.nominal_int_fps();
+    let fps_str = rate.ffmpeg_rate_string();
     let max_layer_end_frame = video_layers
         .iter()
-        .filter_map(|layer| layer.effective_frame_range(fps).map(|(_, ef)| ef))
+        .filter_map(|layer| layer.effective_frame_range_rational(rate).map(|(_, ef)| ef))
         .max()
         .unwrap_or(0);
     let min_sec_for_frames = if max_layer_end_frame > 0 {
-        (max_layer_end_frame as f64 + 0.5) / f64::from(fps.max(1))
+        rate.frame_to_seconds_f64(max_layer_end_frame) + 0.5 * rate.frame_duration_sec()
     } else {
         0.0
     };
@@ -1608,7 +1903,7 @@ fn build_filter_graph(
     let mut video_filters = Vec::new();
 
     video_filters.push(format!(
-        "color=c={bg_color}:s={width}x{height}:r={fps}:d={total_sec:.3},format=rgba[v_base]"
+        "color=c={bg_color}:s={width}x{height}:r={fps_str}:d={total_sec:.3},format=rgba[v_base]"
     ));
 
     let mut current_video_label = "v_base".to_string();
@@ -1701,7 +1996,7 @@ fn build_filter_graph(
         } else {
             let iso_base = format!("v_iso_base_{track_order}");
             video_filters.push(format!(
-                "color=c=black@0:s={width}x{height}:r={fps}:d={total_sec:.3},format=rgba[{iso_base}]"
+                "color=c=black@0:s={width}x{height}:r={fps_str}:d={total_sec:.3},format=rgba[{iso_base}]"
             ));
             (iso_base, Some(current_video_label.clone()))
         };
@@ -1724,7 +2019,7 @@ fn build_filter_graph(
             let outgoing_hold_ms = outgoing_pair.map_or(0, |pair| pair.outgoing_hold_ms);
             let visible_end_ms =
                 visual_clip_visible_end_ms(layer.start_ms, layer.duration_ms, outgoing_pair);
-            let exact_frame_range = layer.effective_frame_range(fps);
+            let exact_frame_range = layer.effective_frame_range_rational(rate);
             let (
                 start_sec,
                 start_frame,
@@ -1734,14 +2029,13 @@ fn build_filter_graph(
                 overlay_enable_expr,
             ) = if let Some((sf, base_ef)) = exact_frame_range {
                 let visible_ef = if outgoing_hold_ms > 0 {
-                    base_ef.max(clip_output_frame_span(layer.start_ms, visible_end_ms, fps).1)
+                    base_ef.max(clip_output_frame_span(layer.start_ms, visible_end_ms, rate).1)
                 } else {
                     base_ef
                 };
                 let needed_frames = base_ef.saturating_sub(sf).max(1);
-                let fps_f = f64::from(fps.max(1));
-                let exact_start_sec = (sf as f64) / fps_f;
-                let exact_dur_sec = (needed_frames as f64) / fps_f;
+                let exact_start_sec = rate.frame_to_seconds_f64(sf);
+                let exact_dur_sec = rate.frame_to_seconds_f64(needed_frames);
                 let eff_dur_ms = layer
                     .duration_ms
                     .max((exact_dur_sec * 1_000.0).ceil() as u32);
@@ -1756,17 +2050,17 @@ fn build_filter_graph(
             } else {
                 let s_sec = f64::from(layer.start_ms) / 1_000.0;
                 let v_end_sec = f64::from(visible_end_ms) / 1_000.0;
-                let (sf, _) = clip_output_frame_span(layer.start_ms, visible_end_ms, fps);
+                let (sf, _) = clip_output_frame_span(layer.start_ms, visible_end_ms, rate);
                 let base_ef = clip_output_frame_span(
                     layer.start_ms,
                     layer.start_ms.saturating_add(layer.duration_ms),
-                    fps,
+                    rate,
                 )
                 .1;
                 let needed_frames = base_ef.saturating_sub(sf).max(1);
                 let eff_dur_ms = layer
                     .duration_ms
-                    .max(((needed_frames as f64 / f64::from(fps.max(1))) * 1_000.0).ceil() as u32);
+                    .max((rate.frame_to_seconds_f64(needed_frames) * 1_000.0).ceil() as u32);
                 let d_sec = f64::from(eff_dur_ms) / 1_000.0;
                 (
                     s_sec,
@@ -1864,8 +2158,8 @@ fn build_filter_graph(
                     } else if exact_frame_range.is_some() {
                         format!(
                             "[{input_idx}:v]{}",
-                            build_video_cfr_retime_filter_frames(
-                                fps,
+                            build_video_cfr_retime_filter_frames_rational(
+                                rate,
                                 layer.speed,
                                 needed_clip_frames
                             )
@@ -1873,16 +2167,20 @@ fn build_filter_graph(
                     } else {
                         format!(
                             "[{input_idx}:v]{}",
-                            build_video_cfr_retime_filter(fps, layer.speed, effective_clip_dur_ms)
+                            build_video_cfr_retime_filter_rational(
+                                rate,
+                                layer.speed,
+                                effective_clip_dur_ms
+                            )
                         )
                     }
                 } else if exact_frame_range.is_some() {
                     format!(
-                        "[{input_idx}:v]fps={fps},setpts=(PTS-STARTPTS),trim=start_frame=0:end_frame={needed_clip_frames}"
+                        "[{input_idx}:v]fps={fps_str},setpts=(PTS-STARTPTS),trim=start_frame=0:end_frame={needed_clip_frames}"
                     )
                 } else {
                     format!(
-                        "[{input_idx}:v]fps={fps},setpts=(PTS-STARTPTS),trim=duration={dur_sec:.3}"
+                        "[{input_idx}:v]fps={fps_str},setpts=(PTS-STARTPTS),trim=duration={dur_sec:.3}"
                     )
                 };
 
@@ -2258,7 +2556,7 @@ fn build_filter_graph(
                 chain.push_str(&format!("[{raw_lbl}]"));
                 video_filters.push(chain);
                 video_filters.push(format!(
-                    "color=c={bg_color}:s={width}x{height}:r={fps}:d={backdrop_dur_sec:.3},format=rgba[{bg_lbl}]"
+                    "color=c={bg_color}:s={width}x{height}:r={fps_str}:d={backdrop_dur_sec:.3},format=rgba[{bg_lbl}]"
                 ));
                 video_filters.push(format!(
                     "[{bg_lbl}][{raw_lbl}]overlay=x='{local_x_expr}':y='{local_y_expr}':format=rgb:eof_action=repeat:shortest=0,format=rgba[{canvas_lbl}]"
@@ -2316,9 +2614,16 @@ fn build_filter_graph(
             }
 
             let clip_label = format!("vc{idx}");
-            chain.push_str(&format!(
-                ",setpts=PTS+round({start_frame}/({fps}*TB))[{clip_label}]"
-            ));
+            if rate.is_fractional() {
+                chain.push_str(&format!(
+                    ",setpts=PTS+round(({start_frame}*{})/({}*TB))[{clip_label}]",
+                    rate.den, rate.num
+                ));
+            } else {
+                chain.push_str(&format!(
+                    ",setpts=PTS+round({start_frame}/({fps}*TB))[{clip_label}]"
+                ));
+            }
             video_filters.push(chain);
 
             // Pan X / Pan Y (keyframed or static)
@@ -2350,7 +2655,7 @@ fn build_filter_graph(
                     "[{base_for_blend_lbl}]format=rgb24[{base_rgb_lbl}]"
                 ));
                 video_filters.push(format!(
-                    "color=c=black@0:s={width}x{height}:r={fps}:d={total_sec:.3},format=rgba[{canvas_zero_lbl}]"
+                    "color=c=black@0:s={width}x{height}:r={fps_str}:d={total_sec:.3},format=rgba[{canvas_zero_lbl}]"
                 ));
                 video_filters.push(format!(
                     "[{canvas_zero_lbl}][{clip_label}]overlay=x='{x_expr}':y='{y_expr}':format=rgb:enable='{overlay_enable_expr}':eof_action=repeat:shortest=0,format=rgba[{top_full_lbl}]"

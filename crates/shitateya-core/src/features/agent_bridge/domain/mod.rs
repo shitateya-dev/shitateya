@@ -1964,6 +1964,84 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
                 }
             }),
         ),
+        tool(
+            "get_bible_context",
+            "Resolve effective World Bible settings, adopted revisions, 5-layer casting overrides, intentional exclusions, and provenance for a project/episode/scene/cut. Strictly isolates cross-project entries and excludes restricted/internal notes by default.",
+            json!({
+                "type": "object",
+                "required": ["project_path"],
+                "properties": {
+                    "project_path": { "type": "string", "description": "Target .sht project path" },
+                    "episode_id": { "type": "string", "description": "Optional episode identifier" },
+                    "scene_id": { "type": "string", "description": "Optional scene identifier" },
+                    "cut_id": { "type": "string", "description": "Optional cut identifier" },
+                    "include_internal": { "type": "boolean", "default": false, "description": "When true, includes internal notes (restricted entries remain excluded)" }
+                }
+            }),
+        ),
+        tool(
+            "propose_bible_change",
+            "Queue a World Bible create/update/adoption/casting-override change proposal with field-level diff preview, idempotent deduplication, and human-edit conflict detection. Never auto-applies changes.",
+            json!({
+                "type": "object",
+                "required": ["project_path", "operation", "payload"],
+                "properties": {
+                    "project_path": { "type": "string", "description": "Target .sht project path" },
+                    "operation": { "type": "string", "enum": ["create_entry", "update_entry", "set_adoption", "add_casting_override"], "description": "Proposed change kind" },
+                    "target_entry_id": { "type": "string", "description": "Target bible entry ID (required for update_entry / set_adoption)" },
+                    "target_scope_kind": { "type": "string", "enum": ["series", "project", "episode", "scene", "cut"], "description": "Optional scope level for adoption or casting override" },
+                    "target_scope_id": { "type": "string", "description": "Optional scope ID for adoption or casting override" },
+                    "base_revision_hash": { "type": "string", "description": "Optional revision hash read by caller for human-edit conflict detection" },
+                    "idempotency_key": { "type": "string", "description": "Optional caller idempotency key to prevent duplicate proposals" },
+                    "payload": { "type": "object", "description": "Proposed field changes" },
+                    "reason": { "type": "string", "default": "", "description": "Human-readable change reason" },
+                    "source_label": { "type": "string", "default": "CLI / MCP", "description": "Proposer label" }
+                }
+            }),
+        ),
+        tool(
+            "list_bible_proposals",
+            "List queued World Bible change proposals (pending, conflicted, applied, rejected, undone) including field diffs and conflict details.",
+            json!({
+                "type": "object",
+                "required": ["project_path"],
+                "properties": {
+                    "project_path": { "type": "string", "description": "Target .sht project path" },
+                    "status": { "type": "string", "enum": ["pending", "conflicted", "applied", "rejected", "undone"], "description": "Optional status filter" }
+                }
+            }),
+        ),
+        tool(
+            "decide_bible_proposal",
+            "Explicitly apply, reject, undo, or rebase_accept a queued World Bible change proposal with strict state-transition and pinned-episode protection guards.",
+            json!({
+                "type": "object",
+                "required": ["project_path", "proposal_id", "decision"],
+                "properties": {
+                    "project_path": { "type": "string", "description": "Target .sht project path" },
+                    "proposal_id": { "type": "string", "description": "Target proposal ID" },
+                    "decision": { "type": "string", "enum": ["apply", "reject", "undo", "rebase_accept"], "description": "Decision action" },
+                    "note": { "type": "string", "default": "", "description": "Optional reviewer decision note" },
+                    "allow_unpin": { "type": "boolean", "default": false, "description": "Must be true to modify a pinned approved episode adoption" }
+                }
+            }),
+        ),
+        tool(
+            "preview_bible_external_send",
+            "Build a strictly scoped, explicit-allowlist external send preview package for World Bible entries. Defaults to off, never sends automatically, and hard-blocks cross-project and restricted entries.",
+            json!({
+                "type": "object",
+                "required": ["project_path", "selected_entry_ids"],
+                "properties": {
+                    "project_path": { "type": "string", "description": "Target .sht project path" },
+                    "selected_entry_ids": { "type": "array", "items": { "type": "string" }, "description": "Explicitly approved entry IDs to include in preview" },
+                    "include_internal_notes": { "type": "boolean", "default": false, "description": "When true, permits selected internal notes (restricted entries remain blocked)" },
+                    "episode_id": { "type": "string", "description": "Optional episode identifier" },
+                    "scene_id": { "type": "string", "description": "Optional scene identifier" },
+                    "cut_id": { "type": "string", "description": "Optional cut identifier" }
+                }
+            }),
+        ),
     ]
 }
 

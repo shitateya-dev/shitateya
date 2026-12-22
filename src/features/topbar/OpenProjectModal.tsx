@@ -1,6 +1,7 @@
 import {
   Clapperboard,
   Clock,
+  Copy,
   FileVideo,
   Film,
   FolderGit2,
@@ -9,6 +10,7 @@ import {
   HardDrive,
   History,
   Layers,
+  Pin,
   Plus,
   RefreshCw,
   Search,
@@ -16,6 +18,7 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
+  Tag,
   Trash2,
   X,
 } from "lucide-react";
@@ -41,12 +44,25 @@ import {
   isStandaloneProject,
 } from "../project/seriesProductionModel";
 import {
+  addProjectHubTag,
+  buildDuplicatedProjectEntry,
   computeDuplicateFileNames,
   countProjectsForFilter,
   DEFAULT_BROWSER_PROJECTS_DIR,
   filterProjectHubEntries,
   formatProjectModifiedLabel,
+  getProjectQuickStartTemplate,
+  loadProjectHubMeta,
+  PROJECT_HUB_SORT_OPTIONS,
+  PROJECT_QUICK_START_TEMPLATES,
   type ProjectHubFilter,
+  type ProjectHubSortOrder,
+  type ProjectHubUserMeta,
+  type ProjectQuickStartTemplate,
+  removeProjectHubTag,
+  saveProjectHubMeta,
+  sortProjectHubEntries,
+  togglePinnedProjectPath,
 } from "./projectHubModel";
 
 export interface OpenProjectModalProps {
@@ -81,6 +97,11 @@ export interface OpenProjectModalProps {
     defaultPath?: string;
   }) => Promise<string | null>;
   onRefresh?: () => void | Promise<void>;
+  onDuplicateProject?: (
+    source: DiscoveredProjectFileDto_Serialize,
+    duplicate: DiscoveredProjectFileDto_Serialize,
+  ) => void | Promise<void>;
+  onCreateFromTemplate?: (template: ProjectQuickStartTemplate) => void | Promise<void>;
 }
 
 const EMPTY_SNAPSHOT: ProjectHubSnapshotDto_Serialize = {
@@ -118,12 +139,22 @@ export function OpenProjectModal({
   onAssignFileProduction,
   onPickDirectoryPath,
   onRefresh,
+  onDuplicateProject,
+  onCreateFromTemplate,
 }: OpenProjectModalProps) {
   const hub = snapshot ?? studio.projectHub ?? EMPTY_SNAPSHOT;
   const seriesList = hub.series ?? [];
 
   const [filter, setFilter] = useState<ProjectHubFilter>(initialFilter ?? { kind: "all" });
   const [searchQuery, setSearchQuery] = useState("");
+  const [hubMeta, setHubMeta] = useState<ProjectHubUserMeta>(() => loadProjectHubMeta());
+  const [duplicatedEntries, setDuplicatedEntries] = useState<DiscoveredProjectFileDto_Serialize[]>(
+    [],
+  );
+  const [tagEditorPath, setTagEditorPath] = useState<string | null>(null);
+  const [newTagDraft, setNewTagDraft] = useState("");
+  const [tagError, setTagError] = useState<string | null>(null);
+  const [hubNotice, setHubNotice] = useState<string | null>(null);
   const [editingDefaultDir, setEditingDefaultDir] = useState(false);
   const [defaultDirDraft, setDefaultDirDraft] = useState(hub.defaultProjectsDir);
   const [addingFolder, setAddingFolder] = useState(false);
@@ -163,38 +194,45 @@ export function OpenProjectModal({
     }
   }, [open, onRefresh, studio.refreshProjectHub]);
 
-  const filteredProjects = useMemo(
-    () => filterProjectHubEntries(hub.projects, filter, searchQuery),
-    [hub.projects, filter, searchQuery],
-  );
+  const allProjects = useMemo(() => {
+    const existingSet = new Set(hub.projects.map((p) => p.canonicalPath));
+    const extras = duplicatedEntries.filter((d) => !existingSet.has(d.canonicalPath));
+    return extras.length > 0 ? [...extras, ...hub.projects] : hub.projects;
+  }, [hub.projects, duplicatedEntries]);
 
-  const duplicateFileNames = useMemo(() => computeDuplicateFileNames(hub.projects), [hub.projects]);
-  const duplicateTitles = useMemo(
-    () => computeDuplicateProjectTitles(hub.projects),
-    [hub.projects],
-  );
+  const filteredProjects = useMemo(() => {
+    const filtered = filterProjectHubEntries(allProjects, filter, searchQuery, hubMeta);
+    return sortProjectHubEntries(filtered, hubMeta.sortOrder, hubMeta.pinnedPaths);
+  }, [allProjects, filter, searchQuery, hubMeta]);
+
+  const duplicateFileNames = useMemo(() => computeDuplicateFileNames(allProjects), [allProjects]);
+  const duplicateTitles = useMemo(() => computeDuplicateProjectTitles(allProjects), [allProjects]);
 
   const lastOpenedEntry = useMemo<DiscoveredProjectFileDto_Serialize | null>(() => {
-    const byFlag = hub.projects.find((item) => item.isLastOpened);
+    const byFlag = allProjects.find((item) => item.isLastOpened);
     if (byFlag) return byFlag;
     if (hub.lastOpenedProjectPath) {
-      return hub.projects.find((item) => item.path === hub.lastOpenedProjectPath) ?? null;
+      return allProjects.find((item) => item.path === hub.lastOpenedProjectPath) ?? null;
     }
     return null;
-  }, [hub.projects, hub.lastOpenedProjectPath]);
+  }, [allProjects, hub.lastOpenedProjectPath]);
 
-  const allCount = hub.projects.length;
+  const allCount = allProjects.length;
+  const pinnedCount = useMemo(
+    () => countProjectsForFilter(allProjects, { kind: "pinned" }, hubMeta),
+    [allProjects, hubMeta],
+  );
   const standaloneCount = useMemo(
-    () => countProjectsForFilter(hub.projects, { kind: "standalone" }),
-    [hub.projects],
+    () => countProjectsForFilter(allProjects, { kind: "standalone" }, hubMeta),
+    [allProjects, hubMeta],
   );
   const recentCount = useMemo(
-    () => countProjectsForFilter(hub.projects, { kind: "recent" }),
-    [hub.projects],
+    () => countProjectsForFilter(allProjects, { kind: "recent" }, hubMeta),
+    [allProjects, hubMeta],
   );
   const defaultCount = useMemo(
-    () => countProjectsForFilter(hub.projects, { kind: "default" }),
-    [hub.projects],
+    () => countProjectsForFilter(allProjects, { kind: "default" }, hubMeta),
+    [allProjects, hubMeta],
   );
 
   const activeSeries: SeriesRecordDto | null =
@@ -204,12 +242,118 @@ export function OpenProjectModal({
 
   if (!open) return null;
 
+  const updateHubMeta = (next: ProjectHubUserMeta) => {
+    setHubMeta(next);
+    saveProjectHubMeta(next);
+  };
+
+  const handleTogglePin = (item: DiscoveredProjectFileDto_Serialize) => {
+    const next = togglePinnedProjectPath(hubMeta, item.canonicalPath);
+    updateHubMeta(next);
+    const nowPinned = next.pinnedPaths.includes(item.canonicalPath);
+    setHubNotice(
+      nowPinned
+        ? `「${item.title}」をピン留めしました`
+        : `「${item.title}」のピン留めを解除しました`,
+    );
+  };
+
+  const handleAddTag = (item: DiscoveredProjectFileDto_Serialize, rawTag: string) => {
+    const res = addProjectHubTag(hubMeta, item.canonicalPath, rawTag);
+    if (!res.added) {
+      setTagError(
+        res.rejectedReason === "empty"
+          ? "タグ名を入力してください"
+          : "同じタグはすでに登録されています",
+      );
+      return;
+    }
+    updateHubMeta(res.meta);
+    setNewTagDraft("");
+    setTagError(null);
+  };
+
+  const handleRemoveTag = (item: DiscoveredProjectFileDto_Serialize, tag: string) => {
+    updateHubMeta(removeProjectHubTag(hubMeta, item.canonicalPath, tag));
+  };
+
+  const handleDuplicateProject = async (item: DiscoveredProjectFileDto_Serialize) => {
+    setBusy(true);
+    setActionError(null);
+    try {
+      const dup = buildDuplicatedProjectEntry(item, allProjects);
+      setDuplicatedEntries((prev) => [dup, ...prev]);
+      if (onDuplicateProject) {
+        await onDuplicateProject(item, dup);
+      }
+      setHubNotice(`「${dup.title}」を複製しました`);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCreateFromTemplate = async (templateId: string) => {
+    const template = getProjectQuickStartTemplate(templateId);
+    if (!template) return;
+    setBusy(true);
+    setActionError(null);
+    try {
+      if (onCreateFromTemplate) {
+        await onCreateFromTemplate(template);
+      } else {
+        await studio.createNewProject(
+          {
+            id: template.aspectPresetId,
+            label: template.label,
+            shortLabel: template.label,
+            width: template.width,
+            height: template.height,
+            fps: template.fps,
+          },
+          template.defaultTitle,
+        );
+        await studio.switchWorkspace?.(template.workspace);
+        if (template.targetView === "audio" && typeof document !== "undefined") {
+          const audioTab = document.querySelector('[data-testid="workspace-tab-audio"]');
+          if (audioTab instanceof HTMLButtonElement) {
+            audioTab.click();
+          }
+        }
+      }
+      onClose();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleOpenProjectPath = async (path: string) => {
     setBusy(true);
     setActionError(null);
     try {
+      const localDup = duplicatedEntries.find((item) => item.canonicalPath === path);
       if (onOpenPath) {
         await onOpenPath(path);
+      } else if (localDup) {
+        await studio.createNewProject(
+          {
+            id:
+              localDup.height > localDup.width
+                ? "vertical_9_16"
+                : localDup.width === localDup.height
+                  ? "square_1_1"
+                  : "landscape_16_9",
+            label: localDup.title,
+            shortLabel: localDup.title,
+            width: localDup.width,
+            height: localDup.height,
+            fps: localDup.fps,
+          },
+          localDup.title,
+        );
       } else if (studio.openProjectFromHub) {
         await studio.openProjectFromHub(path);
       } else {
@@ -477,16 +621,18 @@ export function OpenProjectModal({
   const activeFilterLabel =
     filter.kind === "all"
       ? "すべての作品"
-      : filter.kind === "standalone"
-        ? "単発のみ"
-        : filter.kind === "recent"
-          ? "最近開いた作品"
-          : filter.kind === "default"
-            ? "既定の保存先"
-            : filter.kind === "series"
-              ? `シリーズ: ${activeSeries?.title ?? "未選択"}`
-              : (hub.registeredFolders.find((f) => f.id === filter.folderId)?.label ??
-                "案件フォルダ");
+      : filter.kind === "pinned"
+        ? "ピン留め中の作品"
+        : filter.kind === "standalone"
+          ? "単発のみ"
+          : filter.kind === "recent"
+            ? "最近開いた作品"
+            : filter.kind === "default"
+              ? "既定の保存先"
+              : filter.kind === "series"
+                ? `シリーズ: ${activeSeries?.title ?? "未選択"}`
+                : (hub.registeredFolders.find((f) => f.id === filter.folderId)?.label ??
+                  "案件フォルダ");
 
   return (
     <div
@@ -643,7 +789,7 @@ export function OpenProjectModal({
                 data-testid="project-hub-default-dir-save-btn"
                 disabled={busy}
                 onClick={() => void applyDefaultDir(defaultDirDraft)}
-                className="h-[26px] rounded-[3px] bg-[var(--accent-focus)] px-2.5 text-[11px] font-semibold text-white hover:brightness-110 disabled:opacity-45"
+                className="h-[26px] rounded-[3px] bg-[var(--accent-focus)] px-2.5 text-[11px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110 disabled:opacity-45"
               >
                 適用
               </button>
@@ -689,7 +835,7 @@ export function OpenProjectModal({
                 data-testid="project-hub-new-folder-confirm-btn"
                 disabled={busy}
                 onClick={() => void applyAddFolder(newFolderPath, newFolderLabel)}
-                className="h-[26px] rounded-[3px] bg-[var(--accent-focus)] px-2.5 text-[11px] font-semibold text-white hover:brightness-110 disabled:opacity-45"
+                className="h-[26px] rounded-[3px] bg-[var(--accent-focus)] px-2.5 text-[11px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110 disabled:opacity-45"
               >
                 登録
               </button>
@@ -735,6 +881,25 @@ export function OpenProjectModal({
                 <span className="truncate">すべて</span>
               </span>
               <span className="text-[10px] tabular-nums text-[var(--text-muted)]">{allCount}</span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="project-hub-tab-pinned"
+              onClick={() => setFilter({ kind: "pinned" })}
+              className={`flex w-full items-center justify-between rounded-[3px] px-2.5 py-1.5 text-left text-[11px] font-medium transition-colors ${
+                filter.kind === "pinned"
+                  ? "bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
+                  : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <span className="flex items-center gap-1.5 truncate">
+                <Pin className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">ピン留め</span>
+              </span>
+              <span className="text-[10px] tabular-nums text-[var(--text-muted)]">
+                {pinnedCount}
+              </span>
             </button>
 
             <button
@@ -840,7 +1005,7 @@ export function OpenProjectModal({
                     data-testid="project-hub-new-series-confirm-btn"
                     disabled={busy || !newSeriesTitle.trim()}
                     onClick={() => void handleCreateSeries(newSeriesTitle)}
-                    className="h-[22px] rounded-[2px] bg-[var(--accent-focus)] px-2 text-[10px] font-semibold text-white disabled:opacity-45"
+                    className="h-[22px] rounded-[2px] bg-[var(--accent-focus)] px-2 text-[10px] font-semibold text-[var(--accent-on-solid)] disabled:opacity-45"
                   >
                     作成
                   </button>
@@ -938,7 +1103,7 @@ export function OpenProjectModal({
                         aria-label={`${folder.label} の登録を解除`}
                         title="登録を解除（フォルダ内のファイルは削除されません）"
                         onClick={() => void handleRemoveFolder(folder.id)}
-                        className="flex h-[20px] w-[20px] shrink-0 items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:bg-black/20 hover:text-[var(--status-danger)]"
+                        className="flex h-[20px] w-[20px] shrink-0 items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:bg-[var(--btn-danger-bg)] hover:text-[var(--status-danger)]"
                       >
                         <Trash2 className="h-3 w-3" />
                       </button>
@@ -952,24 +1117,92 @@ export function OpenProjectModal({
           {/* Right Discovery & Series Board Pane */}
           <section className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--bg-surface)]">
             {/* Search & Sort Bar */}
-            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3.5 py-2">
-              <div className="relative flex-1">
+            <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3.5 py-2">
+              <div className="relative min-w-[200px] flex-1">
                 <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
                 <input
                   data-testid="project-hub-search-input"
                   type="search"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="作品名・シリーズ名・話数・本編/予告・フォルダ名で検索..."
+                  placeholder="作品名・タグ・シリーズ名・話数・フォルダ名で検索..."
                   className="h-[28px] w-full rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-panel)] pl-8 pr-2.5 text-[11px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
                 />
               </div>
               <div className="flex shrink-0 items-center gap-2 text-[10px] text-[var(--text-muted)]">
-                <span>{activeFilterLabel}</span>
-                <span>·</span>
-                <span>{filter.kind === "series" ? "話順（第1話〜）" : "更新日時の新しい順"}</span>
+                <span className="hidden sm:inline">{activeFilterLabel}</span>
+                {filter.kind === "series" ? (
+                  <span>話順（第1話〜）</span>
+                ) : (
+                  <select
+                    data-testid="project-hub-sort-select"
+                    aria-label="作品一覧の並び順"
+                    value={hubMeta.sortOrder}
+                    onChange={(e) =>
+                      updateHubMeta({
+                        ...hubMeta,
+                        sortOrder: e.target.value as ProjectHubSortOrder,
+                      })
+                    }
+                    className="h-[26px] rounded-[3px] border border-[var(--select-border)] bg-[var(--select-bg)] px-2 text-[10.5px] text-[var(--select-fg)] outline-none focus:border-[var(--accent-focus)]"
+                  >
+                    {PROJECT_HUB_SORT_OPTIONS.map((opt) => (
+                      <option key={opt.id} value={opt.id}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                )}
               </div>
             </div>
+
+            {/* Quick-Start Production Templates Strip */}
+            {filter.kind !== "series" && (
+              <div
+                data-testid="project-hub-templates-strip"
+                className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-panel)]/60 px-3.5 py-2"
+              >
+                <span className="mr-1 inline-flex shrink-0 items-center gap-1 text-[10px] font-semibold text-[var(--text-secondary)]">
+                  <Sparkles className="h-3 w-3 text-[var(--accent-focus)]" />
+                  <span>新規テンプレート</span>
+                </span>
+                {PROJECT_QUICK_START_TEMPLATES.map((tpl) => (
+                  <button
+                    key={tpl.id}
+                    type="button"
+                    data-testid={`project-hub-template-${tpl.id}`}
+                    disabled={busy}
+                    onClick={() => void handleCreateFromTemplate(tpl.id)}
+                    title={`${tpl.label}（${tpl.specLabel}）で新規作成`}
+                    className="inline-flex h-[24px] shrink-0 items-center gap-1.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-primary)] transition-colors hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:opacity-45"
+                  >
+                    <Plus className="h-2.5 w-2.5 text-[var(--accent-focus)]" />
+                    <span className="font-medium">{tpl.label}</span>
+                    <span className="hidden text-[9px] text-[var(--text-muted)] xl:inline">
+                      {tpl.specLabel}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {hubNotice && (
+              <div
+                role="status"
+                data-testid="project-hub-notice"
+                className="mx-3.5 mt-2 flex shrink-0 items-center justify-between gap-2 rounded-[3px] border border-[var(--accent-focus)]/40 bg-[var(--accent-tint)] px-2.5 py-1 text-[10.5px] text-[var(--text-primary)]"
+              >
+                <span>{hubNotice}</span>
+                <button
+                  type="button"
+                  aria-label="通知を閉じる"
+                  onClick={() => setHubNotice(null)}
+                  className="text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </div>
+            )}
 
             {/* 1-Click Last-Opened Resume Strip (hidden inside series board to maximize episode space) */}
             {lastOpenedEntry && !searchQuery.trim() && filter.kind !== "series" && (
@@ -978,7 +1211,7 @@ export function OpenProjectModal({
                 className="mx-3.5 mt-2.5 flex shrink-0 items-center justify-between gap-3 rounded-[4px] border border-[var(--accent-focus)]/50 bg-[var(--accent-tint)] px-3 py-2"
               >
                 <div className="flex min-w-0 items-center gap-2.5">
-                  <span className="flex shrink-0 items-center gap-1 rounded-[3px] bg-[var(--accent-focus)] px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                  <span className="flex shrink-0 items-center gap-1 rounded-[3px] bg-[var(--accent-focus)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--accent-on-solid)]">
                     <Sparkles className="h-3 w-3" />
                     前回の作品
                   </span>
@@ -1013,7 +1246,7 @@ export function OpenProjectModal({
                   data-testid="project-hub-resume-last-btn"
                   disabled={busy}
                   onClick={() => void handleOpenProjectPath(lastOpenedEntry.path)}
-                  className="h-[26px] shrink-0 rounded-[3px] bg-[var(--accent-focus)] px-3 text-[11px] font-semibold text-white hover:brightness-110 disabled:opacity-45"
+                  className="h-[26px] shrink-0 rounded-[3px] bg-[var(--accent-focus)] px-3 text-[11px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110 disabled:opacity-45"
                 >
                   続きから開く
                 </button>
@@ -1046,11 +1279,14 @@ export function OpenProjectModal({
                 >
                   <FolderOpen className="mb-2 h-7 w-7 text-[var(--text-muted)]" strokeWidth={1.4} />
                   <p className="text-[12px] font-medium text-[var(--text-primary)]">
-                    該当する作品が見つかりませんでした
+                    {filter.kind === "pinned"
+                      ? "ピン留め中の作品はまだありません"
+                      : "該当する作品が見つかりませんでした"}
                   </p>
                   <p className="mt-1 max-w-[380px] text-[11px] text-[var(--text-muted)]">
-                    既定の保存先へ作品を保存するか、「+
-                    案件フォルダを追加」でチームや案件の保管フォルダを登録してください。
+                    {filter.kind === "pinned"
+                      ? "よく開く作品カードのピン留めボタンを押すと、ここに固定表示されます。"
+                      : "上の新規テンプレートからすぐ制作を始めるか、「+ 案件フォルダを追加」で保管フォルダを登録してください。"}
                   </p>
                 </div>
               ) : (
@@ -1062,6 +1298,9 @@ export function OpenProjectModal({
                   const episodeBadge = formatEpisodeBadgeLabel(ctx);
                   const deliverableKind = standalone ? "standalone" : ctx?.deliverableKind;
                   const isEditingThisCard = editingCardPath === item.path;
+                  const isPinned = hubMeta.pinnedPaths.includes(item.canonicalPath);
+                  const itemTags = hubMeta.tagsByPath[item.canonicalPath] ?? [];
+                  const isEditingTags = tagEditorPath === item.canonicalPath;
 
                   return (
                     <div
@@ -1110,7 +1349,7 @@ export function OpenProjectModal({
                             {item.isLastOpened && (
                               <span
                                 data-testid="project-hub-last-opened-badge"
-                                className="rounded-[2px] bg-[var(--accent-focus)] px-1.5 py-0.5 text-[9px] font-semibold text-white"
+                                className="rounded-[2px] bg-[var(--accent-focus)] px-1.5 py-0.5 text-[9px] font-semibold text-[var(--accent-on-solid)]"
                               >
                                 前回の作品
                               </span>
@@ -1177,8 +1416,8 @@ export function OpenProjectModal({
                             )}
                           </div>
 
-                          {/* Metadata Chips */}
-                          <div className="mt-1.5 flex flex-wrap items-center gap-3 text-[10px] tabular-nums text-[var(--text-muted)]">
+                          {/* Metadata Chips + User Tags */}
+                          <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[10px] tabular-nums text-[var(--text-muted)]">
                             <span>
                               {item.width}×{item.height} · {item.fps}fps
                             </span>
@@ -1194,10 +1433,68 @@ export function OpenProjectModal({
                               <Clock className="h-3 w-3" />
                               {formatProjectModifiedLabel(item.modifiedAt)}
                             </span>
+                            {itemTags.map((tag) => (
+                              <span
+                                key={tag}
+                                data-testid="project-hub-card-tag"
+                                className="inline-flex items-center gap-1 rounded-full border border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] px-1.5 py-0 text-[9.5px] font-medium text-[var(--tone-blue-fg)]"
+                              >
+                                <span>#{tag}</span>
+                                <button
+                                  type="button"
+                                  aria-label={`タグ「${tag}」を削除`}
+                                  onClick={() => handleRemoveTag(item, tag)}
+                                  className="hover:opacity-75"
+                                >
+                                  <X className="h-2.5 w-2.5" />
+                                </button>
+                              </span>
+                            ))}
+                            <button
+                              type="button"
+                              data-testid="project-hub-tag-toggle-btn"
+                              onClick={() => {
+                                setTagError(null);
+                                setNewTagDraft("");
+                                setTagEditorPath(isEditingTags ? null : item.canonicalPath);
+                              }}
+                              className="inline-flex items-center gap-0.5 rounded-[2px] border border-dashed border-[var(--border-default)] px-1.5 py-0 text-[9.5px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)]"
+                            >
+                              <Tag className="h-2.5 w-2.5" />
+                              <span>タグ</span>
+                            </button>
                           </div>
                         </div>
 
-                        <div className="flex shrink-0 items-center gap-1.5">
+                        <div className="flex shrink-0 items-center gap-1">
+                          <button
+                            type="button"
+                            data-testid="project-hub-pin-btn"
+                            aria-pressed={isPinned}
+                            aria-label={
+                              isPinned ? `${item.title}のピン留めを解除` : `${item.title}をピン留め`
+                            }
+                            title={isPinned ? "ピン留め解除" : "先頭へピン留め"}
+                            onClick={() => handleTogglePin(item)}
+                            className={`flex h-[28px] w-[28px] items-center justify-center rounded-[3px] border transition-colors ${
+                              isPinned
+                                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--accent-focus)]"
+                                : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)]"
+                            }`}
+                          >
+                            <Pin className={`h-3.5 w-3.5 ${isPinned ? "fill-current" : ""}`} />
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="project-hub-duplicate-btn"
+                            disabled={busy}
+                            title="元作品を変えずに複製"
+                            onClick={() => void handleDuplicateProject(item)}
+                            className="flex h-[28px] items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:opacity-45"
+                          >
+                            <Copy className="h-3 w-3" />
+                            <span>複製</span>
+                          </button>
                           <button
                             type="button"
                             data-testid="project-hub-assign-card-btn"
@@ -1214,12 +1511,47 @@ export function OpenProjectModal({
                             data-testid="project-hub-open-card-btn"
                             disabled={busy}
                             onClick={() => void handleOpenProjectPath(item.path)}
-                            className="h-[28px] rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 text-[11px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent-focus)] hover:bg-[var(--accent-focus)] hover:text-white disabled:opacity-45"
+                            className="h-[28px] rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 text-[11px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent-focus)] hover:bg-[var(--accent-focus)] hover:text-[var(--accent-on-solid)] disabled:opacity-45"
                           >
                             開く
                           </button>
                         </div>
                       </div>
+
+                      {isEditingTags && (
+                        <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-[var(--border-subtle)] pt-2">
+                          <input
+                            type="text"
+                            data-testid="project-hub-tag-input"
+                            value={newTagDraft}
+                            onChange={(e) => {
+                              setTagError(null);
+                              setNewTagDraft(e.target.value);
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") {
+                                e.preventDefault();
+                                handleAddTag(item, newTagDraft);
+                              }
+                            }}
+                            placeholder="用途タグを入力（例: 縦型 / 進行中）"
+                            className="h-[24px] min-w-[160px] flex-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10.5px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
+                          />
+                          <button
+                            type="button"
+                            data-testid="project-hub-tag-add-btn"
+                            onClick={() => handleAddTag(item, newTagDraft)}
+                            className="h-[24px] rounded-[3px] bg-[var(--accent-focus)] px-2.5 text-[10px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110"
+                          >
+                            追加
+                          </button>
+                          {tagError && (
+                            <span className="text-[10px] text-[var(--status-warn)]">
+                              {tagError}
+                            </span>
+                          )}
+                        </div>
+                      )}
 
                       {isEditingThisCard && cardAssignmentDraft && (
                         <div className="mt-2.5 space-y-2 border-t border-[var(--border-subtle)] pt-2.5">
@@ -1268,7 +1600,7 @@ export function OpenProjectModal({
                                       : false,
                                 })
                               }
-                              className="h-[24px] rounded-[3px] bg-[var(--accent-focus)] px-2.5 text-[10px] font-semibold text-white hover:brightness-110"
+                              className="h-[24px] rounded-[3px] bg-[var(--accent-focus)] px-2.5 text-[10px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110"
                             >
                               所属を保存
                             </button>

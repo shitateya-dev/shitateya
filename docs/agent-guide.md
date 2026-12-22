@@ -398,9 +398,9 @@ shitateya cli apply ./reel.sht update_clip_transform '{
 
 ---
 
-## 5. MCP ツール一覧（全 101 ツール）
+## 5. MCP ツール一覧（全 106 ツール）
 
-`shitateya mcp` の `tools/list`（および `shitateya cli tools`）が返す全 101 ツールの一覧です。この一覧と実装の同期は CI（`scripts/arch-check.py` および `src/scenarios/mcp-docs-sync.test.ts`）で自動検証されます。
+`shitateya mcp` の `tools/list`（および `shitateya cli tools`）が返す全 106 ツールの一覧です。この一覧と実装の同期は CI（`scripts/arch-check.py` および `src/scenarios/mcp-docs-sync.test.ts`）で自動検証されます。
 
 | カテゴリ | ツール名 | 主な用途 |
 | :--- | :--- | :--- |
@@ -418,6 +418,7 @@ shitateya cli apply ./reel.sht update_clip_transform '{
 | **汎用シーン構成プリセット・既定字幕** | `list_scene_composition_presets`, `save_scene_composition_preset`, `capture_timeline_range_as_scene_preset`, `apply_scene_composition_preset`, `apply_subtitle_default_preset` | 任意 N スロット（画像・動画・3D 混在）の配置・重なり順・時間差ベジェ軌道・映画フィルム枠／シネマ黒帯／分割線オーバーレイ・全体色調・字幕既定をまとめたシーン構成プリセットの一覧／自由作成／既存タイムライン区間からの逆変換保存／素材差し替え一発展開、および字幕トラック既定スタイルの設定と既存キュー一括反映 |
 | **3D モデル合成・モーション** | `add_3d_layer`, `add_3d_timeline_clip`, `update_3d_clip_motion` | `.glb`/`.obj` 3D モデルを Photo の非破壊レイヤーとして配置（回転・拡大縮小・位置・カメラ・照明・質感指定、PNG/JPEG/WebP/PSD 書き出し対応）、タイムライン上への透過 3D オーバーレイ配置とキーフレーム回転・カメラワーク設定、既存 3D クリップの回転・正面停止・照明のその場更新（確認再生・MP4 書き出し一致） |
 | **共有素材ライブラリー** | `save_to_asset_library`, `search_asset_library`, `get_asset_library_recipe`, `import_from_asset_library` | 作品を横断して再利用できる共有素材ライブラリーへ 3D モデル（`.glb`/`.gltf`/`.obj`/`.stl`・付随 `.mtl`/テクスチャ同梱）・画像・動画・音声を自動サムネイル・造形スペック・制作レシピ（生成スクリプト／AI プロンプト／品質メモ／タグ）付きで保管、横断検索、完全なレシピカード取得、別作品への 1 ステップ取り込みと使用プロジェクト記録 |
+| **設定資料・外部連携** | `get_bible_context`, `propose_bible_change`, `list_bible_proposals`, `decide_bible_proposal`, `preview_bible_external_send` | 作品・話・場面・カットで有効な設定・採用版・例外・意図的除外の同一取得（別作品・未公開情報の自動除外）、差分プレビュー・重複防止・競合検出付きの変更提案キュー、明示的な採用・却下・取り消し・競合再確認、既定オフ・対象選択式の外部送信プレビュー |
 | **プレビュー・書き出し** | `render_timeline_frame`, `export_image`, `export_psd`, `export_video` | 任意時刻のタイムライン PNG プレビュー、PNG/JPEG/WebP 静止画書き出し、Photoshop 互換マルチレイヤー `.psd` 書き出し、FFmpeg MP4 動画書き出し |
 
 ---

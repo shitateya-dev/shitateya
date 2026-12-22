@@ -5,6 +5,7 @@ import {
   CheckSquare,
   Eye,
   Film,
+  FolderArchive,
   GripVertical,
   Image as ImageIcon,
   Layers,
@@ -53,6 +54,8 @@ import {
   toMissingAssetIdSet,
 } from "./mediaPoolSmartBins";
 import { multicamStoreActions } from "./multicamStore";
+import { PortableAssetsModal } from "./PortableAssetsModal";
+import { usePortableAssetsState } from "./portableAssetsStore";
 import { mapLegacyKindToTransitionStyle } from "./proEditsStore";
 import { isPlayableSourceMediaItem } from "./SourceMonitorPanel";
 import { sourceMonitorStoreActions, useSourceMonitorStore } from "./sourceMonitorStore";
@@ -248,8 +251,13 @@ export function MediaPool({
   );
   const [dragOver, setDragOver] = useState(false);
   const [draggingAssetId, setDraggingAssetId] = useState<string | null>(null);
+  const [collectModalOpen, setCollectModalOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  const portableAssetsState = usePortableAssetsState();
+  const activePortableMissingCount = portableAssetsState.missingItems.filter(
+    (item) => item.relinkedTo === null,
+  ).length;
   const metadataMap = useMediaAssetMetaMap();
   const sourceMonitorSnapshot = useSourceMonitorStore();
   const isTransitionTab = activeBin === "transition";
@@ -465,16 +473,36 @@ export function MediaPool({
             {studio.mediaPool.length} 件
           </span>
         </div>
-        <button
-          type="button"
-          onClick={triggerAddMedia}
-          title="写真・動画・音声・PSD・3D を追加"
-          aria-label="メディアを追加"
-          className="flex h-[20px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)]"
-        >
-          <Plus className="h-3 w-3 text-[var(--accent-focus)]" />
-          <span>追加</span>
-        </button>
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => setCollectModalOpen(true)}
+            title="素材収集・不足確認"
+            aria-label="素材収集・不足確認"
+            data-testid="media-pool-collect-btn"
+            className={`flex h-[20px] items-center gap-1 rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors ${
+              activePortableMissingCount > 0
+                ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
+                : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)]"
+            }`}
+          >
+            <FolderArchive className="h-3 w-3 shrink-0" />
+            <span>収集</span>
+            {activePortableMissingCount > 0 && (
+              <span className="tabular-nums font-semibold">{activePortableMissingCount}</span>
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={triggerAddMedia}
+            title="写真・動画・音声・PSD・3D を追加"
+            aria-label="メディアを追加"
+            className="flex h-[20px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)]"
+          >
+            <Plus className="h-3 w-3 text-[var(--accent-focus)]" />
+            <span>追加</span>
+          </button>
+        </div>
       </div>
 
       {/* DaVinci Resolve Smart Bins Bar + Transitions Tab (flex-wrap pills: zero ellipsis clipping) */}
@@ -1050,6 +1078,7 @@ export function MediaPool({
           </div>
         </div>
       )}
+      <PortableAssetsModal open={collectModalOpen} onClose={() => setCollectModalOpen(false)} />
     </aside>
   );
 }

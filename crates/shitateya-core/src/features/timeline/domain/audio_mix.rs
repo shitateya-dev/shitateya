@@ -90,7 +90,9 @@ impl AudioMixPlan {
         let mut overlapping = Vec::new();
         for track in &self.tracks {
             for clip in &track.clips {
-                let clip_start = ms_to_frames(clip.start_ms);
+                let clip_start = clip
+                    .start_sample_override
+                    .unwrap_or_else(|| ms_to_frames(clip.start_ms));
                 let clip_body_end = clip_start.saturating_add(ms_to_frames(clip.duration_ms));
                 let tail_frames = ms_to_frames(clip.audio_dsp.spatial_tail_extension_ms());
                 let clip_active_end = if tail_frames > 0 {
@@ -326,7 +328,9 @@ pub fn mix_audio_window(
         let track_crossfades = resolve_track_crossfade_frames(&track.clips);
 
         for (clip_idx, clip) in track.clips.iter().enumerate() {
-            let clip_start = ms_to_frames(clip.start_ms);
+            let clip_start = clip
+                .start_sample_override
+                .unwrap_or_else(|| ms_to_frames(clip.start_ms));
             let clip_dur_frames = ms_to_frames(clip.duration_ms);
             let clip_end = clip_start.saturating_add(clip_dur_frames);
             let tail_frames = ms_to_frames(clip.audio_dsp.spatial_tail_extension_ms());

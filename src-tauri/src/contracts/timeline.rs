@@ -1003,6 +1003,12 @@ pub struct TimelineClipDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub source_in_frame: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub source_fps_num: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub source_fps_den: Option<u32>,
     pub transform: ClipTransformDto,
     pub adjustment: ClipColorAdjustmentDto,
     pub transition_in: Option<TransitionSpecDto>,
@@ -1208,6 +1214,15 @@ pub struct TimelineSnapshotDto {
     pub width: u32,
     pub height: u32,
     pub fps: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub fps_num: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub fps_den: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub drop_frame_timecode: Option<bool>,
     pub total_duration_ms: u32,
     pub active_mix_preset: AudioMixPresetDto,
     pub audible_track_ids: Vec<String>,
@@ -1255,6 +1270,9 @@ pub struct TimelineSnapshotDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub compound_instance_metadata: Option<BTreeMap<String, CompoundInstanceMetaDto>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub clip_track_mattes: Option<BTreeMap<String, ClipTrackMatteSpecDto>>,
     pub revision: u32,
 }
 
@@ -1973,6 +1991,35 @@ pub struct SetClipAdvancedColorInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub advanced_color: Option<ClipAdvancedColorSpecDto>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum TrackMatteModeDto {
+    Alpha,
+    AlphaInverted,
+    Luma,
+    LumaInverted,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipTrackMatteSpecDto {
+    pub matte_clip_id: String,
+    pub mode: TrackMatteModeDto,
+    pub hide_matte_source: bool,
+    pub feather_px: f64,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SetClipTrackMatteInput {
+    pub project_id: String,
+    pub clip_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub track_matte: Option<ClipTrackMatteSpecDto>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]

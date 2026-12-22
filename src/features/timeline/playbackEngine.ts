@@ -2,9 +2,13 @@ import { useSyncExternalStore } from "react";
 import {
   buildDeterministicWaveform,
   frameCountForDurationMs,
+  frameCountForDurationMsRational,
   frameIndexForTimeMs,
+  frameIndexForTimeMsRational,
   isTrackExcludedByMixPreset,
-  timeMsForFrameIndex,
+  type RationalFpsSpec,
+  resolveRationalFps,
+  timeMsForFrameIndexRational,
 } from "../../app/timecode";
 import type {
   AudioMixPresetDto,
@@ -2415,6 +2419,7 @@ function transitionPairProgressAt(
 export function clipEffectiveFrameRange(
   clip: TimelineClipDto_Serialize,
   fps: number,
+  rationalFps?: RationalFpsSpec | null,
 ): [number, number] | null {
   const hasStart = clip.startFrame !== undefined && clip.startFrame !== null;
   const hasDur = clip.durationFrames !== undefined && clip.durationFrames !== null;
@@ -2423,10 +2428,14 @@ export function clipEffectiveFrameRange(
   }
   const sf = hasStart
     ? Math.max(0, Math.floor(clip.startFrame as number))
-    : frameIndexForTimeMs(clip.startMs, fps);
+    : rationalFps
+      ? frameIndexForTimeMsRational(clip.startMs, rationalFps)
+      : frameIndexForTimeMs(clip.startMs, fps);
   const df = hasDur
     ? Math.max(1, Math.floor(clip.durationFrames as number))
-    : frameCountForDurationMs(clip.durationMs, fps);
+    : rationalFps
+      ? frameCountForDurationMsRational(clip.durationMs, rationalFps)
+      : frameCountForDurationMs(clip.durationMs, fps);
   return [sf, sf + df];
 }
 
@@ -2440,8 +2449,9 @@ export function clipIsActiveAtFrame(
   frameIndex: number,
   timeMs: number,
   fps: number,
+  rationalFps?: RationalFpsSpec | null,
 ): boolean {
-  const range = clipEffectiveFrameRange(clip, fps);
+  const range = clipEffectiveFrameRange(clip, fps, rationalFps);
   if (range) {
     return frameIndex >= range[0] && frameIndex < range[1];
   }
@@ -2464,7 +2474,8 @@ export function resolveVisibleVisualClipsAt(
   timeline: TimelineSnapshotDto_Serialize,
   timeMs: number,
 ): VisibleVisualClipRef[] {
-  const frameIndex = frameIndexForTimeMs(timeMs, timeline.fps);
+  const rate = resolveRationalFps(timeline.fps, timeline.fpsNum, timeline.fpsDen);
+  const frameIndex = frameIndexForTimeMsRational(timeMs, rate);
   return resolveVisibleVisualClipsAtFrame(timeline, frameIndex, timeMs);
 }
 
@@ -2473,7 +2484,8 @@ export function resolveVisibleVisualClipsAtFrame(
   frameIndex: number,
   timeMs?: number,
 ): VisibleVisualClipRef[] {
-  const resolvedTimeMs = timeMs ?? timeMsForFrameIndex(frameIndex, timeline.fps);
+  const rate = resolveRationalFps(timeline.fps, timeline.fpsNum, timeline.fpsDen);
+  const resolvedTimeMs = timeMs ?? timeMsForFrameIndexRational(frameIndex, rate);
   const renderable = collectRenderableVisualClips(timeline);
   const sameTrackPairs = planSameTrackBlendTransitions(renderable, timeline.styledTransitions);
   const visible: VisibleVisualClipRef[] = [];
@@ -2490,7 +2502,7 @@ export function resolveVisibleVisualClipsAtFrame(
       continue;
     }
 
-    if (!clipIsActiveAtFrame(clip, frameIndex, resolvedTimeMs, timeline.fps)) {
+    if (!clipIsActiveAtFrame(clip, frameIndex, resolvedTimeMs, timeline.fps, rate)) {
       continue;
     }
 

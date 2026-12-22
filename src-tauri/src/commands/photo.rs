@@ -12,6 +12,7 @@ use shitateya_core::features::project::domain::{
 use shitateya_core::features::render::domain::{
     ImageExportFormat, ImageExportOptions, RgbHistogram,
 };
+use shitateya_core::features::timeline::domain::RationalFps;
 use tauri::State;
 
 use crate::commands::timeline::to_timeline_snapshot_dto;
@@ -113,14 +114,29 @@ pub fn update_project_settings(
     state: State<'_, AppState>,
     input: UpdateProjectSettingsInput,
 ) -> Result<UpdateProjectSettingsResultDto, AppError> {
-    let (snapshot, timeline) = state.core.update_project_settings(
-        &input.project_id,
-        input.width,
-        input.height,
-        input.fps,
-        input.background_hex,
-        "gui",
-    )?;
+    let (snapshot, timeline) = match (input.fps_num, input.fps_den) {
+        (Some(num), Some(den)) => {
+            let rate =
+                RationalFps::new(num, den).map_err(shitateya_core::app::CoreError::Timeline)?;
+            state.core.update_project_settings_rational(
+                &input.project_id,
+                input.width,
+                input.height,
+                rate,
+                input.drop_frame_timecode.unwrap_or(false),
+                input.background_hex,
+                "gui",
+            )?
+        }
+        _ => state.core.update_project_settings(
+            &input.project_id,
+            input.width,
+            input.height,
+            input.fps,
+            input.background_hex,
+            "gui",
+        )?,
+    };
     Ok(UpdateProjectSettingsResultDto {
         project: to_project_snapshot_dto(snapshot),
         timeline: to_timeline_snapshot_dto(timeline),

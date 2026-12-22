@@ -46,7 +46,13 @@ static PARTIAL_COUNTER: AtomicU64 = AtomicU64::new(1);
 pub(super) fn finishing_video_chain(encoding: &ResolvedVideoEncoding) -> String {
     let color = AppliedColor::bt709_limited();
     let blend = if encoding.frame_rate.blend_frames {
-        format!("framerate=fps={},", encoding.frame_rate.output_fps)
+        format!(
+            "framerate=fps={},",
+            encoding
+                .frame_rate
+                .effective_output_fps()
+                .ffmpeg_rate_string()
+        )
     } else {
         String::new()
     };
@@ -135,7 +141,10 @@ pub(super) fn video_encoding_args(encoding: &ResolvedVideoEncoding) -> Vec<Strin
         "-color_range".into(),
         color.range,
         "-r".into(),
-        encoding.frame_rate.output_fps.to_string(),
+        encoding
+            .frame_rate
+            .effective_output_fps()
+            .ffmpeg_rate_string(),
     ]);
     args
 }

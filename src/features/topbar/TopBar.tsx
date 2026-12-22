@@ -18,6 +18,7 @@ import {
   Save,
   Settings2,
   SlidersHorizontal,
+  Table2,
   Undo2,
 } from "lucide-react";
 import { type ChangeEvent, useEffect, useRef, useState } from "react";
@@ -34,6 +35,7 @@ import {
   getDeliverableBadgeClass,
 } from "../project/seriesProductionModel";
 import { recoveryStoreActions, runWithUnsavedGuard } from "../recovery/recoveryStore";
+import { XdtsTimesheetStudioModal } from "../timesheet/XdtsTimesheetStudioModal";
 import type { AudioSampleRateHz } from "./exportEstimator";
 import type { ProjectColorSpace } from "./ProjectSettingsModal";
 import { ShitateyaMark } from "./ShitateyaMark";
@@ -153,6 +155,7 @@ export function TopBar({
   const [newMenuOpen, setNewMenuOpen] = useState(false);
   const [fileMenuOpen, setFileMenuOpen] = useState(false);
   const [syncMenuOpen, setSyncMenuOpen] = useState(false);
+  const [timesheetOpen, setTimesheetOpen] = useState(false);
   const headerRef = useRef<HTMLElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const psdInputRef = useRef<HTMLInputElement>(null);
@@ -722,6 +725,25 @@ export function TopBar({
 
         <button
           type="button"
+          data-testid="topbar-timesheet-btn"
+          data-tauri-drag-region="false"
+          aria-pressed={timesheetOpen}
+          aria-label="タイムシート"
+          onClick={() => {
+            setNewMenuOpen(false);
+            setFileMenuOpen(false);
+            setSyncMenuOpen(false);
+            setTimesheetOpen(true);
+          }}
+          title="タイムシートスタジオ（外部の作画環境 XDTS との往復）"
+          className="flex h-[28px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[11px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] xl:px-2"
+        >
+          <Table2 className="h-3.5 w-3.5 shrink-0 text-[var(--accent-focus)]" strokeWidth={1.6} />
+          <span className="hidden xl:inline">タイムシート</span>
+        </button>
+
+        <button
+          type="button"
           data-testid="topbar-presets-toggle"
           data-tauri-drag-region="false"
           aria-pressed={Boolean(studio.presetsPanelOpen)}
@@ -897,6 +919,11 @@ export function TopBar({
           />
         )}
       </div>
+      <XdtsTimesheetStudioModal
+        open={timesheetOpen}
+        onClose={() => setTimesheetOpen(false)}
+        fileBaseName={studio.project?.name?.trim() || "timesheet"}
+      />
     </header>
   );
 }

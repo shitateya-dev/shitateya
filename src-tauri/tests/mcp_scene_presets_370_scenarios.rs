@@ -107,13 +107,13 @@ fn scenario_mcp_five_scene_preset_tools_end_to_end() {
     let app = ShitateyaApp::with_preset_dir(&presets_dir);
     let mcp = McpClient::new(&app);
 
-    // 1. Verify tools/list exposes exact 101 synced MCP tools (including #481 idempotent tx) including the 5 new Issue #370 tools
+    // 1. Verify tools/list exposes exact 106 synced MCP tools (including #510 bible sync & #481 idempotent tx) including the 5 new Issue #370 tools
     let listed = mcp.raw("tools/list", json!({}));
     let tools = listed["result"]["tools"].as_array().expect("tools array");
     assert_eq!(
         tools.len(),
-        101,
-        "expected exact 101 synced MCP tools (including #481 idempotent tx)"
+        106,
+        "expected exact 106 synced MCP tools (including #510 bible sync & #481 idempotent tx)"
     );
     for expected in [
         "list_scene_composition_presets",

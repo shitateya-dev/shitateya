@@ -176,6 +176,9 @@ pub struct DepthCameraSpec {
     pub camera_keyframes: Vec<DepthCameraKeyframe>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub focus_keyframes: Vec<DepthFocusKeyframe>,
+    /// プレビューキャッシュ等の区間切り出し時に元タイムライン時刻を復元するための実行時オフセット（`.sht` 非永続化）。
+    #[serde(skip)]
+    pub eval_time_offset_ms: u32,
 }
 
 impl Default for DepthCameraSpec {
@@ -194,6 +197,7 @@ impl Default for DepthCameraSpec {
             dof_focus_target_clip_id: None,
             camera_keyframes: Vec::new(),
             focus_keyframes: Vec::new(),
+            eval_time_offset_ms: 0,
         }
     }
 }
@@ -245,7 +249,7 @@ impl DepthCameraSpec {
         let mut sorted: Vec<&DepthCameraKeyframe> = self.camera_keyframes.iter().collect();
         sorted.sort_by_key(|kf| kf.time_ms);
 
-        let t = time_ms.max(0.0);
+        let t = (time_ms + f64::from(self.eval_time_offset_ms)).max(0.0);
         if t <= f64::from(sorted[0].time_ms) {
             let first = sorted[0];
             return EvaluatedDepthCameraPose {
@@ -341,7 +345,7 @@ impl DepthCameraSpec {
             let mut sorted: Vec<&DepthFocusKeyframe> = self.focus_keyframes.iter().collect();
             sorted.sort_by_key(|kf| kf.time_ms);
 
-            let t = time_ms.max(0.0);
+            let t = (time_ms + f64::from(self.eval_time_offset_ms)).max(0.0);
             if t <= f64::from(sorted[0].time_ms) {
                 let first = sorted[0];
                 (
@@ -443,84 +447,11 @@ impl DepthCameraSpec {
         }
     }
 
-    /// プレビューキャッシュ等の区間切り出し `[window_start_ms, window_end_ms]` 用にキーフレームを局所化する。
-    pub fn slice_for_window(&self, window_start_ms: u32, window_end_ms: u32) -> Self {
+    /// プレビューキャッシュ等の区間切り出し `[window_start_ms, window_end_ms]` 用に、
+    /// 元キーフレームと緩急・保持・動的クリップ追従を失わず評価時刻オフセットだけを保持する。
+    pub fn slice_for_window(&self, window_start_ms: u32, _window_end_ms: u32) -> Self {
         let mut sliced = self.clone();
-        let seg_len = window_end_ms.saturating_sub(window_start_ms).max(1);
-
-        if !self.camera_keyframes.is_empty() {
-            let mut next_kfs = Vec::new();
-            let start_pose = self.evaluate_camera_pose_at_ms(f64::from(window_start_ms));
-            next_kfs.push(DepthCameraKeyframe {
-                time_ms: 0,
-                position: start_pose.position,
-                target: start_pose.target,
-                fov_y_deg: start_pose.fov_y_deg,
-                roll_deg: start_pose.roll_deg,
-                easing: EasingKind::Linear,
-            });
-            for kf in &self.camera_keyframes {
-                if kf.time_ms > window_start_ms && kf.time_ms < window_end_ms {
-                    let mut shifted = kf.clone();
-                    shifted.time_ms = kf.time_ms.saturating_sub(window_start_ms);
-                    next_kfs.push(shifted);
-                }
-            }
-            let end_pose = self.evaluate_camera_pose_at_ms(f64::from(window_end_ms));
-            next_kfs.push(DepthCameraKeyframe {
-                time_ms: seg_len,
-                position: end_pose.position,
-                target: end_pose.target,
-                fov_y_deg: end_pose.fov_y_deg,
-                roll_deg: end_pose.roll_deg,
-                easing: EasingKind::Linear,
-            });
-            sliced.camera_keyframes = next_kfs;
-        }
-
-        if !self.focus_keyframes.is_empty() {
-            let empty_depths = BTreeMap::new();
-            let mut next_focus = Vec::new();
-            let start_eval = self.evaluate_at_ms(f64::from(window_start_ms), &empty_depths);
-            let start_clip = self
-                .focus_keyframes
-                .iter()
-                .filter(|kf| kf.time_ms <= window_start_ms)
-                .max_by_key(|kf| kf.time_ms)
-                .and_then(|kf| kf.focus_target_clip_id.clone());
-            next_focus.push(DepthFocusKeyframe {
-                time_ms: 0,
-                focus_distance: start_eval.focus_distance,
-                focus_range: start_eval.focus_range,
-                blur_radius: start_eval.blur_radius,
-                focus_target_clip_id: start_clip,
-                easing: EasingKind::Linear,
-            });
-            for kf in &self.focus_keyframes {
-                if kf.time_ms > window_start_ms && kf.time_ms < window_end_ms {
-                    let mut shifted = kf.clone();
-                    shifted.time_ms = kf.time_ms.saturating_sub(window_start_ms);
-                    next_focus.push(shifted);
-                }
-            }
-            let end_eval = self.evaluate_at_ms(f64::from(window_end_ms), &empty_depths);
-            let end_clip = self
-                .focus_keyframes
-                .iter()
-                .filter(|kf| kf.time_ms <= window_end_ms)
-                .max_by_key(|kf| kf.time_ms)
-                .and_then(|kf| kf.focus_target_clip_id.clone());
-            next_focus.push(DepthFocusKeyframe {
-                time_ms: seg_len,
-                focus_distance: end_eval.focus_distance,
-                focus_range: end_eval.focus_range,
-                blur_radius: end_eval.blur_radius,
-                focus_target_clip_id: end_clip,
-                easing: EasingKind::Linear,
-            });
-            sliced.focus_keyframes = next_focus;
-        }
-
+        sliced.eval_time_offset_ms = self.eval_time_offset_ms.saturating_add(window_start_ms);
         sliced
     }
 }

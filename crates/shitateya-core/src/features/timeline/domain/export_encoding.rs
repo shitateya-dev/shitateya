@@ -9,7 +9,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::TimelineError;
+use super::{RationalFps, TimelineError};
 
 /// 目標ビットレートとして受け付ける範囲（kbps）。
 pub const MIN_VIDEO_BITRATE_KBPS: u32 = 100;
@@ -302,6 +302,15 @@ impl VideoEncodingSettings {
     /// `requested_fps` は作品（または明示の `fps`）のフレームレート、`source_fps` は動画素材の
     /// 平均フレームレートの最大値（動画素材がなければ `None`）。
     pub fn resolve(&self, requested_fps: u32, source_fps: Option<f64>) -> ResolvedVideoEncoding {
+        self.resolve_rational(RationalFps::from_integer(requested_fps), source_fps)
+    }
+
+    /// 有理数フレームレート基準（23.976 = `24000/1001`, 29.97 = `30000/1001` 等）で書き出し設定を解決する。
+    pub fn resolve_rational(
+        &self,
+        requested_fps: RationalFps,
+        source_fps: Option<f64>,
+    ) -> ResolvedVideoEncoding {
         let frame_rate = resolve_frame_rates(self.frame_rate_mode, requested_fps, source_fps);
         let speed = self
             .encoder_preset
@@ -378,6 +387,12 @@ pub struct FrameRatePlan {
     pub render_fps: u32,
     /// 書き出すファイルのフレームレート。
     pub output_fps: u32,
+    /// 分数フレームレート時の正確な合成フレームレート（整数時は `None`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub render_fps_rational: Option<RationalFps>,
+    /// 分数フレームレート時の正確な書き出しフレームレート（整数時は `None`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_fps_rational: Option<RationalFps>,
     /// 合成と書き出しのフレームレートが違うとき、前後のコマを混ぜる。
     pub blend_frames: bool,
     pub source_fps: Option<f64>,
@@ -385,46 +400,74 @@ pub struct FrameRatePlan {
     pub note: Option<String>,
 }
 
+impl FrameRatePlan {
+    pub fn effective_render_fps(&self) -> RationalFps {
+        self.render_fps_rational
+            .unwrap_or_else(|| RationalFps::from_integer(self.render_fps))
+    }
+
+    pub fn effective_output_fps(&self) -> RationalFps {
+        self.output_fps_rational
+            .unwrap_or_else(|| RationalFps::from_integer(self.output_fps))
+    }
+}
+
 fn resolve_frame_rates(
     mode: FrameRateMode,
-    requested_fps: u32,
+    requested_fps: RationalFps,
     source_fps: Option<f64>,
 ) -> FrameRatePlan {
-    let rounded_source = source_fps
-        .filter(|fps| fps.is_finite() && *fps > 0.0)
-        .map(|fps| (fps.round() as u32).max(1));
+    let req_int = requested_fps.nominal_int_fps();
+    let req_opt = requested_fps.is_fractional().then_some(requested_fps);
+    let resolved_source = source_fps.and_then(RationalFps::from_approx_f64);
+    let rounded_source = resolved_source.map(RationalFps::nominal_int_fps);
     let unchanged = |note: Option<String>| FrameRatePlan {
         mode,
-        render_fps: requested_fps,
-        output_fps: requested_fps,
+        render_fps: req_int,
+        output_fps: req_int,
+        render_fps_rational: req_opt,
+        output_fps_rational: req_opt,
         blend_frames: false,
         source_fps,
         note,
     };
-    match (mode, rounded_source) {
-        (FrameRateMode::Project, _) => unchanged(None),
-        (_, None) => unchanged(Some(format!(
-            "動画素材がない、または素材のフレームレートを調べられなかったため、作品のフレームレート {requested_fps}fps のまま書き出しました"
+    match (mode, resolved_source, rounded_source) {
+        (FrameRateMode::Project, _, _) => unchanged(None),
+        (_, None, _) | (_, _, None) => unchanged(Some(format!(
+            "動画素材がない、または素材のフレームレートを調べられなかったため、作品のフレームレート {} のまま書き出しました",
+            requested_fps.display_label()
         ))),
-        (FrameRateMode::MatchSource, Some(src)) => FrameRatePlan {
+        (FrameRateMode::MatchSource, Some(src_rat), Some(src)) => FrameRatePlan {
             mode,
             render_fps: src,
             output_fps: src,
+            render_fps_rational: src_rat.is_fractional().then_some(src_rat),
+            output_fps_rational: src_rat.is_fractional().then_some(src_rat),
             blend_frames: false,
             source_fps,
-            note: (src != requested_fps).then(|| {
+            note: (src_rat != requested_fps).then(|| {
                 format!(
-                    "素材に合わせ、指定の {requested_fps}fps ではなく素材の {src}fps で書き出しました"
+                    "素材に合わせ、指定の {} ではなく素材の {} で書き出しました",
+                    requested_fps.display_label(),
+                    src_rat.display_label()
                 )
             }),
         },
-        (FrameRateMode::Blend, Some(src)) if src >= requested_fps => unchanged(Some(format!(
-            "素材（{src}fps）が書き出しの {requested_fps}fps 以上のため、コマを混ぜずに書き出しました"
-        ))),
-        (FrameRateMode::Blend, Some(src)) => FrameRatePlan {
+        (FrameRateMode::Blend, Some(src_rat), Some(_))
+            if src_rat.as_f64() >= requested_fps.as_f64() - 1e-3 =>
+        {
+            unchanged(Some(format!(
+                "素材（{}）が書き出しの {} 以上のため、コマを混ぜずに書き出しました",
+                src_rat.display_label(),
+                requested_fps.display_label()
+            )))
+        }
+        (FrameRateMode::Blend, Some(src_rat), Some(src)) => FrameRatePlan {
             mode,
             render_fps: src,
-            output_fps: requested_fps,
+            output_fps: req_int,
+            render_fps_rational: src_rat.is_fractional().then_some(src_rat),
+            output_fps_rational: req_opt,
             blend_frames: true,
             source_fps,
             note: None,

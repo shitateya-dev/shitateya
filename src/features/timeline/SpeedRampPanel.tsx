@@ -1,12 +1,16 @@
 import {
   ArrowLeftRight,
   Check,
+  ClipboardPaste,
+  Copy,
   Gauge,
   Music,
   Plus,
+  Redo2,
   RotateCcw,
   Snowflake,
   Trash2,
+  Undo2,
 } from "lucide-react";
 import {
   type KeyboardEvent as ReactKeyboardEvent,
@@ -59,6 +63,15 @@ export interface SpeedRampPanelProps {
   readonly onChange: (next: SpeedRampConfig) => void;
   readonly onApply?: (clipId: string, config: SpeedRampConfig, retimedDurationMs: number) => void;
   readonly onSeekOffsetMs?: (sourceTimeMs: number) => void;
+  readonly canUndo?: boolean;
+  readonly canRedo?: boolean;
+  readonly hasClipboard?: boolean;
+  readonly isSameClipboardSource?: boolean;
+  readonly opsStatusMessage?: string | null;
+  readonly onUndo?: () => void;
+  readonly onRedo?: () => void;
+  readonly onCopyConfig?: () => void;
+  readonly onPasteConfig?: () => void;
   readonly disabled?: boolean;
 }
 
@@ -192,6 +205,15 @@ export function SpeedRampPanel({
   onChange,
   onApply,
   onSeekOffsetMs,
+  canUndo = false,
+  canRedo = false,
+  hasClipboard = false,
+  isSameClipboardSource = false,
+  opsStatusMessage = null,
+  onUndo,
+  onRedo,
+  onCopyConfig,
+  onPasteConfig,
   disabled = false,
 }: SpeedRampPanelProps) {
   const svgRef = useRef<SVGSVGElement>(null);
@@ -287,6 +309,7 @@ export function SpeedRampPanel({
 
   const accentStroke = liveConfig.reverse ? "#a78bfa" : "#f59e0b";
   const accentFill = liveConfig.reverse ? "rgba(167, 139, 250, 0.14)" : "rgba(245, 158, 11, 0.14)";
+  const accentTextToken = liveConfig.reverse ? "var(--tone-purple-fg)" : "var(--tone-amber-fg)";
 
   const pointerToSvgCoords = (clientX: number, clientY: number) => {
     const svg = svgRef.current;
@@ -394,7 +417,7 @@ export function SpeedRampPanel({
         className="flex flex-wrap items-center justify-between gap-x-1.5 gap-y-1 text-[10px]"
       >
         <div className="flex shrink-0 items-center gap-1 whitespace-nowrap">
-          <Gauge className="h-3.5 w-3.5 shrink-0" style={{ color: accentStroke }} />
+          <Gauge className="h-3.5 w-3.5 shrink-0" style={{ color: accentTextToken }} />
           <span
             data-testid="speed-ramp-title"
             className="whitespace-nowrap font-semibold text-[var(--text-primary)]"
@@ -416,7 +439,7 @@ export function SpeedRampPanel({
           >
             →
           </span>
-          <span className="whitespace-nowrap font-semibold" style={{ color: accentStroke }}>
+          <span className="whitespace-nowrap font-semibold" style={{ color: accentTextToken }}>
             {formatDurationSeconds(retimedDurationMs)}
           </span>
           <span className="shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1 text-[9px] text-[var(--text-secondary)]">
@@ -445,6 +468,84 @@ export function SpeedRampPanel({
           {formatSpeedMultiplier(playheadSpeed)}
         </span>
       </div>
+
+      {/* Undo/Redo & Copy/Paste Operations Bar */}
+      {(onUndo || onRedo || onCopyConfig || onPasteConfig) && (
+        <div
+          data-testid="speed-ramp-ops-bar"
+          className="space-y-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-1.5"
+        >
+          <div className="flex flex-wrap items-center gap-1">
+            {onUndo && (
+              <button
+                type="button"
+                disabled={disabled || !canUndo}
+                data-testid="speed-ramp-undo-btn"
+                title="直前の速度変更を元に戻す"
+                onClick={onUndo}
+                className="flex h-[22px] items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+              >
+                <Undo2 className="h-2.5 w-2.5 shrink-0" />
+                戻す
+              </button>
+            )}
+            {onRedo && (
+              <button
+                type="button"
+                disabled={disabled || !canRedo}
+                data-testid="speed-ramp-redo-btn"
+                title="取り消した速度変更をやり直す"
+                onClick={onRedo}
+                className="flex h-[22px] items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+              >
+                <Redo2 className="h-2.5 w-2.5 shrink-0" />
+                やり直す
+              </button>
+            )}
+            {onCopyConfig && (
+              <button
+                type="button"
+                disabled={disabled}
+                data-testid="speed-ramp-copy-btn"
+                title="このクリップの速度カーブをコピー"
+                onClick={onCopyConfig}
+                className="flex h-[22px] items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+              >
+                <Copy className="h-2.5 w-2.5 shrink-0" />
+                コピー
+              </button>
+            )}
+            {onPasteConfig && (
+              <button
+                type="button"
+                disabled={disabled || !hasClipboard || isSameClipboardSource}
+                data-testid="speed-ramp-paste-btn"
+                title={
+                  !hasClipboard
+                    ? "先に別クリップの速度カーブをコピーしてください"
+                    : isSameClipboardSource
+                      ? "コピー元と同じクリップには貼り付けできません"
+                      : "コピーした速度カーブをこのクリップの尺へ合わせて貼り付け"
+                }
+                onClick={onPasteConfig}
+                className="flex h-[22px] items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+              >
+                <ClipboardPaste className="h-2.5 w-2.5 shrink-0" />
+                貼付
+              </button>
+            )}
+          </div>
+          {opsStatusMessage && (
+            <p
+              data-testid="speed-ramp-ops-status"
+              aria-live="polite"
+              className="text-[9px] leading-snug text-[var(--text-secondary)]"
+            >
+              {opsStatusMessage}
+            </p>
+          )}
+        </div>
+      )}
 
       {/* Quick Presets Bar */}
       <div data-testid="speed-ramp-presets" className="grid grid-cols-2 gap-1 2xl:grid-cols-3">
@@ -480,7 +581,7 @@ export function SpeedRampPanel({
       </div>
 
       {/* Interactive SVG Speed Curve Graph */}
-      <div className="relative overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[#121418]">
+      <div className="relative overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[var(--meter-well-bg)]">
         <svg
           ref={svgRef}
           data-testid="speed-ramp-curve-svg"
@@ -709,7 +810,7 @@ export function SpeedRampPanel({
           onClick={() => actions.toggleReverse()}
           className={`flex h-[24px] items-center justify-center gap-1 rounded-[2px] border px-2 text-[10px] font-medium transition-colors ${
             liveConfig.reverse
-              ? "border-[#a78bfa] bg-[#a78bfa]/15 text-[var(--text-primary)]"
+              ? "border-[var(--tone-purple-border)] bg-[var(--tone-purple-bg)] text-[var(--tone-purple-fg)]"
               : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           }`}
         >
@@ -736,7 +837,7 @@ export function SpeedRampPanel({
 
       {/* Insert Freeze Frame Row */}
       <div className="flex items-center gap-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1.5">
-        <Snowflake className="h-3.5 w-3.5 shrink-0 text-[#38bdf8]" />
+        <Snowflake className="h-3.5 w-3.5 shrink-0 text-[var(--tone-cyan-fg)]" />
         <label
           htmlFor={`freeze-hold-input-${clipId}`}
           className="shrink-0 text-[10px] text-[var(--text-secondary)]"
@@ -758,7 +859,7 @@ export function SpeedRampPanel({
               setFreezeHoldMs(clampFreezeHoldMs(parsed));
             }
           }}
-          className="h-[22px] w-16 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-right font-mono text-[10px] tabular-nums text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
+          className="h-[22px] w-20 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-right font-mono text-[10px] tabular-nums text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
         />
         <span className="text-[9px] text-[var(--text-muted)]">ms</span>
         <button
@@ -766,7 +867,7 @@ export function SpeedRampPanel({
           disabled={disabled}
           data-testid="speed-ramp-insert-freeze"
           onClick={() => actions.insertFreezeAtPlayhead(freezeHoldMs)}
-          className="ml-auto flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border border-[#38bdf8]/50 bg-[#38bdf8]/15 px-2 text-[10px] font-medium text-[#bae6fd] hover:bg-[#38bdf8]/25"
+          className="ml-auto flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] px-2 text-[10px] font-medium text-[var(--tone-cyan-fg)] hover:bg-[var(--tone-cyan-bg-hover)]"
         >
           <Snowflake className="h-2.5 w-2.5" />
           フリーズ挿入
@@ -889,7 +990,7 @@ export function SpeedRampPanel({
                       type="button"
                       aria-label={`速度点 ${formatDurationSeconds(pt.sourceTimeMs)} を削除`}
                       onClick={() => actions.removePoint(pt.id)}
-                      className="ml-0.5 flex h-[19px] w-[19px] items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[#f87171]"
+                      className="ml-0.5 flex h-[19px] w-[19px] items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--status-danger)]"
                     >
                       <Trash2 className="h-2.5 w-2.5" />
                     </button>
@@ -905,9 +1006,9 @@ export function SpeedRampPanel({
       {liveConfig.freezes.length > 0 && (
         <div
           data-testid="speed-ramp-freezes-list"
-          className="space-y-1 rounded-[2px] border border-[#38bdf8]/30 bg-[#38bdf8]/5 p-1.5"
+          className="space-y-1 rounded-[2px] border border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] p-1.5"
         >
-          <div className="text-[9px] font-medium text-[#7dd3fc]">
+          <div className="text-[9px] font-medium text-[var(--tone-cyan-fg)]">
             フリーズフレーム ({liveConfig.freezes.length})
           </div>
           {liveConfig.freezes.map((fz) => (
@@ -916,7 +1017,7 @@ export function SpeedRampPanel({
               data-freeze-row={fz.id}
               className="flex items-center gap-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/80 px-1.5 py-1 text-[10px]"
             >
-              <Snowflake className="h-2.5 w-2.5 shrink-0 text-[#38bdf8]" />
+              <Snowflake className="h-2.5 w-2.5 shrink-0 text-[var(--tone-cyan-fg)]" />
               <span className="font-mono tabular-nums text-[var(--text-secondary)]">
                 @{formatDurationSeconds(fz.sourceTimeMs)}
               </span>
@@ -933,14 +1034,14 @@ export function SpeedRampPanel({
                     actions.updateFreeze(fz.id, { holdDurationMs: clampFreezeHoldMs(parsed) });
                   }
                 }}
-                className="ml-auto h-[20px] w-16 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 text-right font-mono text-[10px] tabular-nums text-[var(--text-primary)] outline-none focus:border-[#38bdf8]"
+                className="ml-auto h-[20px] w-20 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 text-right font-mono text-[10px] tabular-nums text-[var(--text-primary)] outline-none focus:border-[var(--tone-cyan-border)]"
               />
               <span className="text-[9px] text-[var(--text-muted)]">ms</span>
               <button
                 type="button"
                 aria-label={`フリーズ ${formatDurationSeconds(fz.sourceTimeMs)} を削除`}
                 onClick={() => actions.removeFreeze(fz.id)}
-                className="flex h-[19px] w-[19px] items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[#f87171]"
+                className="flex h-[19px] w-[19px] items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--status-danger)]"
               >
                 <Trash2 className="h-2.5 w-2.5" />
               </button>

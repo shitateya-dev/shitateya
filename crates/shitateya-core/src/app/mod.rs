@@ -101,7 +101,7 @@ use crate::features::timeline::domain::{
     CompoundInstanceMeta, CreateCompoundClipSpec, DetectedBeats, DuckingRule,
     DuplicateCompoundIndependentSpec, EffectSpec, ExportedVideoVariantResult, GapPolicy,
     ImageSequenceClipSpec, KeyframeSpec, Model3dClipMotionPatch, Model3dClipSpec, NestedClipPatch,
-    PlaceCompoundReferenceSpec, PngSequenceExportOutcome, PngSequenceExportSpec,
+    PlaceCompoundReferenceSpec, PngSequenceExportOutcome, PngSequenceExportSpec, RationalFps,
     RenderedAudioChunk, RenderedTimelineFrame, SpeedRampSpec, StyledTransitionSpec, SubtitleCue,
     TimelineClip, TimelineError, TimelineMarker, TimelineSequence, TrackKind, TransitionSpec,
     VideoEncodingSettings, VideoExportOutcome, VideoExportProgress, VideoExportSpec,
@@ -773,16 +773,56 @@ impl ShitateyaApp {
         source: &str,
     ) -> Result<(ProjectSnapshot, TimelineSequence), CoreError> {
         let before_timeline = self.timeline_flows().get_timeline(project_id)?;
+        let rate = if fps == 0 {
+            return Err(CoreError::Timeline(
+                crate::features::timeline::domain::TimelineError::InvalidSpec(
+                    "Frame rate must be at least 1 fps (got 0)".to_string(),
+                ),
+            ));
+        } else if before_timeline.rational_fps().nominal_int_fps() == fps
+            && before_timeline.fps_num.is_some()
+        {
+            before_timeline.rational_fps()
+        } else {
+            RationalFps::from_integer(fps)
+        };
+        self.update_project_settings_rational(
+            project_id,
+            width,
+            height,
+            rate,
+            before_timeline.drop_frame_timecode,
+            background_hex,
+            source,
+        )
+    }
+
+    /// Updates project canvas & timeline resolution, exact rational delivery FPS
+    /// (e.g. `24000/1001`, `30000/1001`, `24/1`), Drop-Frame mode, and optional background color mid-edit.
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_project_settings_rational(
+        &self,
+        project_id: &str,
+        width: u32,
+        height: u32,
+        rate: RationalFps,
+        drop_frame: bool,
+        background_hex: Option<String>,
+        source: &str,
+    ) -> Result<(ProjectSnapshot, TimelineSequence), CoreError> {
+        let normalized = RationalFps::new(rate.num, rate.den).map_err(CoreError::Timeline)?;
+        let nominal_fps = normalized.nominal_int_fps();
+        let before_timeline = self.timeline_flows().get_timeline(project_id)?;
         let snapshot = self.project_flows().update_project_settings(
             project_id,
             width,
             height,
-            fps,
+            nominal_fps,
             background_hex,
         )?;
         let after_timeline = match self
             .timeline_flows()
-            .update_timeline_settings(project_id, width, height, fps)
+            .update_timeline_settings_rational(project_id, width, height, normalized, drop_frame)
         {
             Ok(seq) => seq,
             Err(err) => {
@@ -800,9 +840,34 @@ impl ShitateyaApp {
             project_id,
             snapshot.document.revision,
             source,
-            &format!("Project settings updated ({width}x{height} @ {fps}fps)"),
+            &format!(
+                "Project settings updated ({width}x{height} @ {})",
+                normalized.display_label()
+            ),
         )?;
         Ok((snapshot, after_timeline))
+    }
+
+    /// Records or clears the original capture frame rate for a clip on the timeline.
+    pub fn set_clip_source_fps(
+        &self,
+        project_id: &str,
+        clip_id: &str,
+        rate: Option<RationalFps>,
+        source: &str,
+    ) -> Result<TimelineSequence, CoreError> {
+        let before = self.timeline_flows().get_timeline(project_id)?;
+        let after = self
+            .timeline_flows()
+            .set_clip_source_fps(project_id, clip_id, rate)?;
+        self.edit_history
+            .record_timeline_edit(project_id, before, after.clone());
+        let label = match rate {
+            Some(r) => format!("Clip source FPS updated ({clip_id}: {})", r.display_label()),
+            None => format!("Clip source FPS cleared ({clip_id})"),
+        };
+        self.record_sync(project_id, after.revision, source, &label)?;
+        Ok(after)
     }
 
     pub fn add_media_assets(
@@ -2191,6 +2256,20 @@ impl ShitateyaApp {
             Ok(self
                 .timeline_flows()
                 .set_clip_keyer(project_id, clip_id, spec)?)
+        })
+    }
+
+    pub fn set_clip_track_matte(
+        &self,
+        project_id: &str,
+        clip_id: &str,
+        spec: Option<crate::features::timeline::domain::ClipTrackMatteSpec>,
+        source: &str,
+    ) -> Result<TimelineSequence, CoreError> {
+        self.record_timeline_edit(project_id, source, "Clip track matte updated", || {
+            Ok(self
+                .timeline_flows()
+                .set_clip_track_matte(project_id, clip_id, spec)?)
         })
     }
 
@@ -3779,5 +3858,125 @@ impl ShitateyaApp {
             },
         )?;
         Ok(record_slot.expect("undo record populated"))
+    }
+
+    pub fn set_bible_document(
+        &self,
+        project_id: &str,
+        bible: Option<crate::features::project::domain::bible_sync::ProjectBibleDocument>,
+    ) -> Result<ProjectSnapshot, CoreError> {
+        Ok(self.project_flows().set_bible_document(project_id, bible)?)
+    }
+
+    pub fn get_bible_context(
+        &self,
+        project_id: &str,
+        query: &crate::features::project::domain::bible_sync::BibleContextQuery,
+    ) -> Result<crate::features::project::domain::bible_sync::ResolvedBibleContext, CoreError> {
+        let snap = self.project_flows().get_project(project_id)?;
+        let bible = snap.document.bible.unwrap_or_else(|| {
+            crate::features::project::domain::bible_sync::ProjectBibleDocument::new(
+                snap.document.id.clone(),
+                snap.document.name.clone(),
+            )
+        });
+        Ok(
+            crate::features::project::domain::bible_sync::resolve_effective_bible_context(
+                &bible, query,
+            ),
+        )
+    }
+
+    pub fn list_bible_proposals(
+        &self,
+        project_id: &str,
+        status_filter: Option<crate::features::project::domain::bible_sync::BibleProposalStatus>,
+    ) -> Result<Vec<crate::features::project::domain::bible_sync::BibleChangeProposal>, CoreError>
+    {
+        let snap = self.project_flows().get_project(project_id)?;
+        let proposals = snap.document.bible.map(|b| b.proposals).unwrap_or_default();
+        Ok(match status_filter {
+            Some(status) => proposals
+                .into_iter()
+                .filter(|p| p.status == status)
+                .collect(),
+            None => proposals,
+        })
+    }
+
+    pub fn propose_bible_change(
+        &self,
+        project_id: &str,
+        request: crate::features::project::domain::bible_sync::ProposeBibleChangeRequest,
+    ) -> Result<
+        (
+            ProjectSnapshot,
+            crate::features::project::domain::bible_sync::ProposeBibleChangeOutcome,
+        ),
+        CoreError,
+    > {
+        let snap = self.project_flows().get_project(project_id)?;
+        let mut bible = snap.document.bible.clone().unwrap_or_else(|| {
+            crate::features::project::domain::bible_sync::ProjectBibleDocument::new(
+                snap.document.id.clone(),
+                snap.document.name.clone(),
+            )
+        });
+        let outcome = crate::features::project::domain::bible_sync::propose_bible_change(
+            &mut bible, request,
+        )?;
+        let updated = if outcome.deduplicated {
+            snap
+        } else {
+            self.project_flows()
+                .set_bible_document(project_id, Some(bible))?
+        };
+        Ok((updated, outcome))
+    }
+
+    pub fn decide_bible_proposal(
+        &self,
+        project_id: &str,
+        request: crate::features::project::domain::bible_sync::DecideBibleProposalRequest,
+    ) -> Result<
+        (
+            ProjectSnapshot,
+            crate::features::project::domain::bible_sync::BibleChangeProposal,
+        ),
+        CoreError,
+    > {
+        let snap = self.project_flows().get_project(project_id)?;
+        let mut bible = snap.document.bible.ok_or_else(|| {
+            CoreError::Project(ProjectError::InvalidSpec(
+                "このプロジェクトには設定資料データがありません".to_string(),
+            ))
+        })?;
+        let decided = crate::features::project::domain::bible_sync::decide_bible_proposal(
+            &mut bible, request,
+        )?;
+        let updated = self
+            .project_flows()
+            .set_bible_document(project_id, Some(bible))?;
+        Ok((updated, decided))
+    }
+
+    pub fn preview_bible_external_send(
+        &self,
+        project_id: &str,
+        request: &crate::features::project::domain::bible_sync::ExternalSendPreviewRequest,
+    ) -> Result<crate::features::project::domain::bible_sync::ExternalSendPreviewResult, CoreError>
+    {
+        let snap = self.project_flows().get_project(project_id)?;
+        let bible = snap.document.bible.unwrap_or_else(|| {
+            crate::features::project::domain::bible_sync::ProjectBibleDocument::new(
+                snap.document.id.clone(),
+                snap.document.name.clone(),
+            )
+        });
+        Ok(
+            crate::features::project::domain::bible_sync::preview_bible_external_send(
+                &bible, request,
+            )?,
+        )
     }
 }

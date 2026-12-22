@@ -15,13 +15,14 @@ use std::thread::{self, JoinHandle};
 
 use image::RgbaImage;
 
+use super::particle_renderer::render_particle_layers_frame_rgba;
 use crate::features::timeline::domain::{
     apply_clip_color_pipeline_rgba, apply_clip_keyer_rgba_scaled, compute_depth_coc_px,
     compute_plane_depths_at_pose, film_grain_frame_seed, is_model3d_path,
     map_clip_output_to_source_sec, ClipAdvancedColorSpec, ClipColorAdjustment, ClipDepthPlaneSpec,
     ClipFitMode, ClipKeyerSpec, ClipTransform, CustomLutEntry, DepthCameraBasis, DepthCameraSpec,
-    DepthPlaneGeometry, KeyframeProperty, TimelineError, TimelineFrameSpec, TimelineRenderPlan,
-    TimelineSequence, VideoLayerPlan, DEPTH_CAMERA_NEAR,
+    DepthPlaneGeometry, KeyframeProperty, ParticleLayer, ParticleLayerDepth, TimelineError,
+    TimelineFrameSpec, TimelineRenderPlan, TimelineSequence, VideoLayerPlan, DEPTH_CAMERA_NEAR,
 };
 use crate::media_binaries::{resolve_media_binary, MediaBinary};
 
@@ -42,11 +43,20 @@ pub struct DepthStagePlaneInput<'a> {
     pub depth_plane: &'a ClipDepthPlaneSpec,
 }
 
+/// 多層カメラステージ内（`track_order == 0` 面描画直後）へ統合合成する背面パーティクル指定。
+pub struct DepthBehindParticles<'a> {
+    pub layers: &'a [ParticleLayer],
+    pub frame_index: u64,
+    pub fps: u32,
+    pub scale: f64,
+}
+
 /// 確認再生用キャンバスへ、指定フレームの 2.5D 多層カメラステージを直接合成する。
 pub fn composite_depth_camera_stage_onto_canvas(
     canvas: &mut RgbaImage,
     spec: &TimelineFrameSpec,
     depth_camera: &DepthCameraSpec,
+    behind_particles: Option<DepthBehindParticles<'_>>,
     active_clip_ids: &mut Vec<String>,
 ) -> Result<(), TimelineError> {
     let mut planes = Vec::new();
@@ -83,6 +93,7 @@ pub fn composite_depth_camera_stage_onto_canvas(
     if let Some(rendered) = render_depth_camera_stage_rgba(
         depth_camera,
         &planes,
+        behind_particles,
         f64::from(spec.time_ms),
         spec.width,
         spec.height,
@@ -99,11 +110,31 @@ pub fn composite_depth_camera_stage_onto_canvas(
     Ok(())
 }
 
+fn render_behind_particles_only(
+    behind_particles: Option<DepthBehindParticles<'_>>,
+    width: u32,
+    height: u32,
+) -> Result<Option<RgbaImage>, TimelineError> {
+    let Some(bp) = behind_particles else {
+        return Ok(None);
+    };
+    render_particle_layers_frame_rgba(
+        bp.layers,
+        ParticleLayerDepth::Behind,
+        bp.frame_index,
+        bp.fps,
+        width,
+        height,
+        bp.scale,
+    )
+}
+
 /// 共有 2.5D カメラで全有効奥行き面（前景・人物・背景等）を透視投影・奥行き順遮蔽・被写界深度ボケ付きで合成する。
 #[allow(clippy::too_many_arguments)]
 pub fn render_depth_camera_stage_rgba(
     camera: &DepthCameraSpec,
     planes: &[DepthStagePlaneInput<'_>],
+    behind_particles: Option<DepthBehindParticles<'_>>,
     time_ms: f64,
     width: u32,
     height: u32,
@@ -112,8 +143,11 @@ pub fn render_depth_camera_stage_rgba(
     frame_seed: i32,
     image_cache: &mut HashMap<String, Arc<RgbaImage>>,
 ) -> Result<Option<RgbaImage>, TimelineError> {
-    if !camera.enabled || planes.is_empty() || width == 0 || height == 0 {
+    if !camera.enabled || width == 0 || height == 0 {
         return Ok(None);
+    }
+    if planes.is_empty() {
+        return render_behind_particles_only(behind_particles, width, height);
     }
 
     let safe_scale = if preview_scale.is_finite() && preview_scale > 0.0 {
@@ -159,7 +193,7 @@ pub fn render_depth_camera_stage_rgba(
     }
 
     if prepared.is_empty() {
-        return Ok(None);
+        return render_behind_particles_only(behind_particles, width, height);
     }
 
     // 奥→手前（center_depth 降順）。同一奥行き時はトラック順・クリップ ID 昇順で安定化。
@@ -180,7 +214,44 @@ pub fn render_depth_camera_stage_rgba(
         0.0
     };
 
-    for item in &prepared {
+    let last_track_zero_idx = if behind_particles.is_some() {
+        prepared
+            .iter()
+            .rposition(|item| item.input.track_order == 0)
+    } else {
+        None
+    };
+    let mut behind_composited = false;
+    let composite_behind_now = |stage: &mut [[f32; 4]],
+                                behind: &Option<DepthBehindParticles<'_>>|
+     -> Result<(), TimelineError> {
+        let Some(bp) = behind else {
+            return Ok(());
+        };
+        if let Some(img) = render_particle_layers_frame_rgba(
+            bp.layers,
+            ParticleLayerDepth::Behind,
+            bp.frame_index,
+            bp.fps,
+            width,
+            height,
+            bp.scale,
+        )? {
+            composite_straight_rgba_over_premul(stage, &img);
+        }
+        Ok(())
+    };
+
+    for (item_idx, item) in prepared.iter().enumerate() {
+        // track_order == 0 の面が非表示（opacity=0 や画面外）でスキップされても、
+        // 上位奥行き面を描く前に必ず背面パーティクルを合成する。
+        if behind_particles.is_some()
+            && !behind_composited
+            && last_track_zero_idx.is_none_or(|last_idx| item_idx > last_idx)
+        {
+            composite_behind_now(&mut stage_premul, &behind_particles)?;
+            behind_composited = true;
+        }
         let opacity = item.input.transform.opacity.clamp(0.0, 1.0) as f32;
         if opacity <= 1e-4 {
             continue;
@@ -347,6 +418,15 @@ pub fn render_depth_camera_stage_rgba(
                 d[3] = (s[3] + d[3] * inv_a).clamp(0.0, 1.0);
             }
         }
+
+        if Some(item_idx) == last_track_zero_idx && !behind_composited {
+            composite_behind_now(&mut stage_premul, &behind_particles)?;
+            behind_composited = true;
+        }
+    }
+
+    if behind_particles.is_some() && !behind_composited {
+        composite_behind_now(&mut stage_premul, &behind_particles)?;
     }
 
     let mut out_raw = vec![0u8; w_usize * h_usize * 4];
@@ -672,6 +752,24 @@ fn extract_video_frame_rgba_for_depth(
         .map(|img| img.to_rgba8())
 }
 
+fn composite_straight_rgba_over_premul(dst_premul: &mut [[f32; 4]], src: &RgbaImage) {
+    const INV_255: f32 = 1.0 / 255.0;
+    for (d, s) in dst_premul
+        .iter_mut()
+        .zip(src.as_raw().as_chunks::<4>().0.iter())
+    {
+        let sa = f32::from(s[3]) * INV_255;
+        if sa <= 1e-5 {
+            continue;
+        }
+        let inv_a = 1.0 - sa.clamp(0.0, 1.0);
+        d[0] = f32::from(s[0]) * INV_255 * sa + d[0] * inv_a;
+        d[1] = f32::from(s[1]) * INV_255 * sa + d[1] * inv_a;
+        d[2] = f32::from(s[2]) * INV_255 * sa + d[2] * inv_a;
+        d[3] = (sa + d[3] * inv_a).clamp(0.0, 1.0);
+    }
+}
+
 fn composite_straight_rgba_over(dst: &mut RgbaImage, src: &RgbaImage) {
     let dst_raw = dst.as_mut();
     let src_raw = src.as_raw();
@@ -714,6 +812,7 @@ pub(crate) struct DepthCameraFifoSession {
     fifo_path: PathBuf,
     depth_camera: DepthCameraSpec,
     depth_layers: Vec<VideoLayerPlan>,
+    behind_particle_layers: Vec<ParticleLayer>,
     custom_luts: BTreeMap<String, CustomLutEntry>,
     total_frames: u64,
     width: u32,
@@ -752,7 +851,20 @@ impl DepthCameraFifoSession {
             .unwrap_or(0);
         let dur_frames =
             TimelineSequence::frame_count_for_duration_ms(plan.total_duration_ms.max(1_000), fps);
-        let total_frames = dur_frames.max(max_layer_end_frame).max(1);
+        let behind_end_frame = if plan.composites_behind_particles_in_depth_stage() {
+            crate::features::timeline::domain::particles_active_frame_span(
+                &plan.particle_layers,
+                ParticleLayerDepth::Behind,
+                fps,
+            )
+            .map_or(0, |(_, ef)| ef)
+        } else {
+            0
+        };
+        let total_frames = dur_frames
+            .max(max_layer_end_frame)
+            .max(behind_end_frame)
+            .max(1);
 
         let seq = DEPTH_CAMERA_FIFO_COUNTER.fetch_add(1, Ordering::Relaxed);
         let fifo_dir = std::env::temp_dir().join(format!(
@@ -768,11 +880,18 @@ impl DepthCameraFifoSession {
         let fifo_path = fifo_dir.join("depth_camera.rgba");
         create_depth_camera_fifo(&fifo_path).map_err(TimelineError::Export)?;
 
+        let behind_particle_layers = if plan.composites_behind_particles_in_depth_stage() {
+            plan.particle_layers.clone()
+        } else {
+            Vec::new()
+        };
+
         Ok(Some(Self {
             fifo_dir,
             fifo_path,
             depth_camera: depth_camera.clone(),
             depth_layers,
+            behind_particle_layers,
             custom_luts: plan.custom_luts.clone(),
             total_frames,
             width: plan.width,
@@ -792,6 +911,7 @@ impl DepthCameraFifoSession {
         let fifo_path = self.fifo_path.clone();
         let depth_camera = self.depth_camera.clone();
         let depth_layers = self.depth_layers.clone();
+        let behind_particle_layers = self.behind_particle_layers.clone();
         let custom_luts = self.custom_luts.clone();
         let total_frames = self.total_frames;
         let width = self.width;
@@ -804,6 +924,7 @@ impl DepthCameraFifoSession {
                 &fifo_path,
                 &depth_camera,
                 &depth_layers,
+                &behind_particle_layers,
                 &custom_luts,
                 total_frames,
                 width,
@@ -882,6 +1003,7 @@ fn feed_depth_camera_to_fifo(
     fifo_path: &Path,
     depth_camera: &DepthCameraSpec,
     depth_layers: &[VideoLayerPlan],
+    behind_particle_layers: &[ParticleLayer],
     custom_luts: &BTreeMap<String, CustomLutEntry>,
     total_frames: u64,
     width: u32,
@@ -980,24 +1102,28 @@ fn feed_depth_camera_to_fifo(
             })
             .collect();
 
-        let write_result = if planes.is_empty() {
-            writer.write_all(&transparent_frame)
-        } else {
-            match render_depth_camera_stage_rgba(
-                depth_camera,
-                &planes,
-                f64::from(time_ms),
-                width,
-                height,
+        let behind_particles =
+            (!behind_particle_layers.is_empty()).then_some(DepthBehindParticles {
+                layers: behind_particle_layers,
+                frame_index: frame_idx,
+                fps,
                 scale,
-                custom_luts,
-                frame_seed,
-                &mut image_cache,
-            ) {
-                Ok(Some(img)) => writer.write_all(img.as_raw()),
-                Ok(None) => writer.write_all(&transparent_frame),
-                Err(err) => return Err(err.to_string()),
-            }
+            });
+        let write_result = match render_depth_camera_stage_rgba(
+            depth_camera,
+            &planes,
+            behind_particles,
+            f64::from(time_ms),
+            width,
+            height,
+            scale,
+            custom_luts,
+            frame_seed,
+            &mut image_cache,
+        ) {
+            Ok(Some(img)) => writer.write_all(img.as_raw()),
+            Ok(None) => writer.write_all(&transparent_frame),
+            Err(err) => return Err(err.to_string()),
         };
 
         if let Err(err) = write_result {
