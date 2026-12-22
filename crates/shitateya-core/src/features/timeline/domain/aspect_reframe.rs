@@ -460,6 +460,9 @@ mod tests {
             fade_out_ms: 0,
             muted: false,
             fit_mode: None,
+            start_frame: None,
+            duration_frames: None,
+            source_in_frame: None,
         });
         seq.tracks[2].subtitle_cues.push(SubtitleCue {
             id: "sub_long".to_string(),

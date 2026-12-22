@@ -171,6 +171,9 @@ fn make_clip(id: &str, name: &str, source: &Path, start_ms: u32, duration_ms: u3
         fade_out_ms: 0,
         muted: false,
         fit_mode: None,
+        start_frame: None,
+        duration_frames: None,
+        source_in_frame: None,
     }
 }
 

@@ -23,8 +23,8 @@ use shitateya_core::features::timeline::domain::{
 
 use super::args::{
     json_type_name, opt_array, opt_bool, opt_f64, opt_object, opt_str, opt_string_vec, opt_u32,
-    project_bundle_response, required_f64, required_str, required_u32, validate_f64_range,
-    validate_object_keys,
+    project_bundle_response, required_f64, required_str, required_u32, strict_unsigned,
+    validate_f64_range, validate_object_keys,
 };
 use super::ShitateyaMcpExecutor;
 
@@ -144,6 +144,7 @@ impl ShitateyaMcpExecutor<'_> {
                 &[
                     "adjustment",
                     "audio_gain_db",
+                    "duration_frames",
                     "duration_ms",
                     "fade_in_ms",
                     "fade_out_ms",
@@ -151,8 +152,10 @@ impl ShitateyaMcpExecutor<'_> {
                     "id",
                     "muted",
                     "name",
+                    "source_in_frame",
                     "source_in_ms",
                     "source_path",
+                    "start_frame",
                     "start_ms",
                     "transform",
                     "transition_in",
@@ -193,16 +196,32 @@ impl ShitateyaMcpExecutor<'_> {
             MAX_AUDIO_GAIN_DB,
             Some("dB"),
         )?;
-        let duration_ms = required_u32(clip_map, "duration_ms")?;
-        if duration_ms == 0 {
+        let start_frame = strict_unsigned(clip_map, "start_frame")?;
+        let duration_frames = strict_unsigned(clip_map, "duration_frames")?;
+        let source_in_frame = strict_unsigned(clip_map, "source_in_frame")?;
+        if duration_frames == Some(0) {
             return Err(AgentBridgeError::InvalidRequest(format_out_of_range_hint(
-                "duration_ms",
+                "duration_frames",
                 0.0,
                 1.0,
                 f64::from(u32::MAX),
-                Some("ms"),
+                Some("frames"),
             )));
         }
+        let duration_ms = match opt_u32(clip_map, "duration_ms")? {
+            Some(0) => {
+                return Err(AgentBridgeError::InvalidRequest(format_out_of_range_hint(
+                    "duration_ms",
+                    0.0,
+                    1.0,
+                    f64::from(u32::MAX),
+                    Some("ms"),
+                )));
+            }
+            Some(ms) => ms,
+            None if duration_frames.is_some() => 1,
+            None => required_u32(clip_map, "duration_ms")?,
+        };
 
         let clip = TimelineClip {
             id: required_str(clip_map, "id")?.to_string(),
@@ -222,6 +241,9 @@ impl ShitateyaMcpExecutor<'_> {
             fade_out_ms: opt_u32(clip_map, "fade_out_ms")?.unwrap_or(0),
             muted: opt_bool(clip_map, "muted")?.unwrap_or(false),
             fit_mode: optional_fit_choice(clip_map, "fit_mode")?.flatten(),
+            start_frame,
+            duration_frames,
+            source_in_frame,
         };
 
         let project_id = self.ensure_loaded(project_path)?;
@@ -310,16 +332,22 @@ impl ShitateyaMcpExecutor<'_> {
         let from_track_id = required_str(args, "from_track_id")?;
         let clip_id = required_str(args, "clip_id")?;
         let to_track_id = opt_str(args, "to_track_id")?.unwrap_or(from_track_id);
-        let target_start_ms = required_u32(args, "target_start_ms")?;
+        let target_start_frame = strict_unsigned(args, "target_start_frame")?;
+        let target_start_ms = match opt_u32(args, "target_start_ms")? {
+            Some(ms) => ms,
+            None if target_start_frame.is_some() => 0,
+            None => required_u32(args, "target_start_ms")?,
+        };
         let project_id = self.ensure_loaded(project_path)?;
 
         self.app
-            .move_timeline_clip(
+            .move_timeline_clip_with_frame(
                 &project_id,
                 from_track_id,
                 clip_id,
                 to_track_id,
                 target_start_ms,
+                target_start_frame,
                 &self.source,
             )
             .map_err(|err| self.map_core_error(&project_id, err))?;
@@ -344,10 +372,23 @@ impl ShitateyaMcpExecutor<'_> {
                 Some("ms"),
             )));
         }
+        let duration_frames = strict_unsigned(args, "duration_frames")?;
+        if duration_frames == Some(0) {
+            return Err(AgentBridgeError::InvalidRequest(format_out_of_range_hint(
+                "duration_frames",
+                0.0,
+                1.0,
+                f64::from(u32::MAX),
+                Some("frames"),
+            )));
+        }
         let patch = ClipTrimPatch {
             start_ms: opt_u32(args, "start_ms")?,
             duration_ms,
             source_in_ms: opt_u32(args, "source_in_ms")?,
+            start_frame: strict_unsigned(args, "start_frame")?,
+            duration_frames,
+            source_in_frame: strict_unsigned(args, "source_in_frame")?,
         };
         let project_id = self.ensure_loaded(project_path)?;
 
@@ -818,15 +859,26 @@ impl ShitateyaMcpExecutor<'_> {
         project_path: &str,
         args: &Map<String, Value>,
     ) -> Result<Value, AgentBridgeError> {
-        let time_ms = required_u32(args, "time_ms")?;
+        let frame_index = strict_unsigned(args, "frame_index")?;
+        let time_ms = match opt_u32(args, "time_ms")? {
+            Some(ms) => Some(ms),
+            None if frame_index.is_some() => None,
+            None => Some(required_u32(args, "time_ms")?),
+        };
         let output_path = required_str(args, "output_path")?;
         let max_width = opt_u32(args, "max_width")?;
         let project_id = self.ensure_loaded(project_path)?;
 
-        let frame = self
-            .app
-            .render_timeline_frame(&project_id, time_ms, max_width)
-            .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        let frame = match frame_index {
+            Some(idx) => self
+                .app
+                .render_timeline_frame_at_index(&project_id, idx, max_width)
+                .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?,
+            None => self
+                .app
+                .render_timeline_frame(&project_id, time_ms.unwrap_or(0), max_width)
+                .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?,
+        };
 
         let target = Path::new(output_path);
         if let Some(parent) = target.parent() {
@@ -847,6 +899,7 @@ impl ShitateyaMcpExecutor<'_> {
             "project_id": frame.project_id,
             "revision": frame.revision,
             "time_ms": frame.time_ms,
+            "frame_index": frame.frame_index,
             "width": frame.width,
             "height": frame.height,
             "byte_size": frame.bytes.len(),

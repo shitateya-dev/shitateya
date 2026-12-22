@@ -117,6 +117,7 @@ import {
   resolveLayerPerspectiveWarp,
   resolveProjectCanvasExtensionFill,
   resolveProjectMagicWandPreviewSample,
+  resolveProjectSmartFilters,
   type SpotHealingPatchRecord,
   useEffectivePhotoProject,
   useEffectivePhotoTool,
@@ -841,6 +842,10 @@ export function PhotoViewport({
     () => resolveProjectCanvasExtensionFill(proState, projectId),
     [proState, projectId],
   );
+  const activeSmartFilters = useMemo(
+    () => resolveProjectSmartFilters(proState, projectId),
+    [proState, projectId],
+  );
 
   const applyViewportZoom = useCallback(
     (nextZoom: number, nextPan?: Point2D) => {
@@ -1386,6 +1391,7 @@ export function PhotoViewport({
       toneCurve: proState.toneCurve,
       levels: activeLevels,
       hslMixer: activeHslMixer,
+      smartFilters: activeSmartFilters,
       magicWand: activeMagicWand,
       layerStyles: proState.layerStyles,
       layerLiquify: activeLayerLiquify,
@@ -1429,6 +1435,7 @@ export function PhotoViewport({
         toneCurve: proState.toneCurve,
         levels: null,
         hslMixer: null,
+        smartFilters: null,
         magicWand: null,
         layerStyles: null,
         layerLiquify: null,
@@ -1462,6 +1469,7 @@ export function PhotoViewport({
     proState.toneCurve,
     activeLevels,
     activeHslMixer,
+    activeSmartFilters,
     activeMagicWand,
     proState.layerStyles,
     activeLayerLiquify,

@@ -14,7 +14,6 @@ import { PrecisionSlider } from "../../app/PrecisionSlider";
 import {
   applyKeyerPreset,
   applyKeyerToImageData,
-  buildFfmpegKeyerFilter,
   buildSampleStudioPlate,
   createDefaultKeyerConfig,
   KEY_COLOR_SWATCHES,
@@ -93,6 +92,19 @@ function detectActivePreset(config: KeyerConfig): KeyerPresetId | null {
   if (config.lumaMode === "black") return "black_luma";
   if (config.lumaMode === "white") return "white_luma";
   return null;
+}
+
+function formatKeyerStatusSummary(config: KeyerConfig): string {
+  if (!config.enabled) {
+    return "バイパス中（透過オフ・元の映像を表示）";
+  }
+  if (config.mode === "chroma") {
+    const spillPct = Math.round(config.spillSuppression * 100);
+    return `クロマキー有効 · キー色 ${config.keyColorHex.toUpperCase()} · スピル抑制 ${spillPct}%`;
+  }
+  const lumaLabel =
+    LUMA_MODE_OPTIONS.find((opt) => opt.id === config.lumaMode)?.label ?? "黒背景抜き";
+  return `ルマキー有効 · ${lumaLabel}`;
 }
 
 export function ChromaKeyPanel({
@@ -174,7 +186,7 @@ export function ChromaKeyPanel({
     [activeSource, config, activeBackground],
   );
 
-  const ffmpegFilter = useMemo(() => buildFfmpegKeyerFilter(config), [config]);
+  const statusSummary = useMemo(() => formatKeyerStatusSummary(config), [config]);
 
   // Paint interactive Before / After split preview onto the HTML5 canvas in browser sessions
   useEffect(() => {
@@ -253,17 +265,17 @@ export function ChromaKeyPanel({
     >
       {/* Header */}
       <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] pb-2">
-        <div className="flex items-center gap-1.5">
-          <Sparkles className="h-3.5 w-3.5 text-[var(--accent-focus)]" strokeWidth={1.75} />
-          <h3 className="m-0 text-[11px] font-semibold tracking-wide text-[var(--text-primary)]">
+        <div className="flex min-w-0 items-center gap-1.5">
+          <Sparkles
+            className="h-3.5 w-3.5 shrink-0 text-[var(--accent-focus)]"
+            strokeWidth={1.75}
+          />
+          <h3 className="m-0 whitespace-nowrap text-[11px] font-semibold tracking-wide text-[var(--text-primary)]">
             クロマキー / ルマキー
           </h3>
-          <span className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0.5 text-[9px] font-medium uppercase tracking-wider text-[var(--text-secondary)]">
-            Fusion Studio
-          </span>
         </div>
 
-        <div className="flex items-center gap-1">
+        <div className="flex shrink-0 items-center gap-1">
           <button
             type="button"
             disabled={disabled}
@@ -271,13 +283,13 @@ export function ChromaKeyPanel({
             aria-pressed={config.enabled}
             onClick={() => updateConfig({ enabled: !config.enabled }, true)}
             title={config.enabled ? "キーイング有効（クリックでバイパス）" : "バイパス中"}
-            className={`flex items-center gap-1 rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
+            className={`flex shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
               config.enabled
                 ? "border-[var(--status-ok)] bg-[rgba(63,185,122,0.14)] text-[var(--status-ok)]"
                 : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-muted)]"
             }`}
           >
-            <Power className="h-2.5 w-2.5" strokeWidth={2} />
+            <Power className="h-2.5 w-2.5 shrink-0" strokeWidth={2} />
             {config.enabled ? "ON" : "OFF"}
           </button>
 
@@ -288,7 +300,7 @@ export function ChromaKeyPanel({
             onClick={handleReset}
             title="キー設定を初期値へ戻す"
             aria-label="キー設定をリセット"
-            className="flex h-5 w-5 items-center justify-center rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            className="flex h-5 w-5 shrink-0 items-center justify-center rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           >
             <RotateCcw className="h-3 w-3" strokeWidth={1.75} />
           </button>
@@ -298,7 +310,7 @@ export function ChromaKeyPanel({
       {/* Mode Switcher */}
       <div
         role="tablist"
-        aria-label="キーイング方式"
+        aria-label="背景透過の方式"
         className="grid grid-cols-2 gap-1 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-0.5"
       >
         <button
@@ -306,39 +318,41 @@ export function ChromaKeyPanel({
           role="tab"
           aria-selected={config.mode === "chroma"}
           data-keyer-mode="chroma"
+          title="クロマキー（色抜き）"
           disabled={disabled}
           onClick={() => handleModeChange("chroma")}
-          className={`flex items-center justify-center gap-1.5 rounded-[2px] px-2 py-1 text-[11px] font-medium transition-colors ${
+          className={`flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] px-1.5 py-1 text-[11px] font-medium transition-colors ${
             config.mode === "chroma"
               ? "bg-[var(--bg-active)] text-[var(--text-primary)] shadow-[inset_0_-1px_0_var(--accent-focus)]"
               : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           }`}
         >
-          <Pipette className="h-3 w-3" strokeWidth={1.75} />
-          Chroma Key
+          <Pipette className="h-3 w-3 shrink-0" strokeWidth={1.75} />
+          クロマキー
         </button>
         <button
           type="button"
           role="tab"
           aria-selected={config.mode === "luma"}
           data-keyer-mode="luma"
+          title="ルマキー（輝度抜き）"
           disabled={disabled}
           onClick={() => handleModeChange("luma")}
-          className={`flex items-center justify-center gap-1.5 rounded-[2px] px-2 py-1 text-[11px] font-medium transition-colors ${
+          className={`flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] px-1.5 py-1 text-[11px] font-medium transition-colors ${
             config.mode === "luma"
               ? "bg-[var(--bg-active)] text-[var(--text-primary)] shadow-[inset_0_-1px_0_var(--accent-focus)]"
               : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           }`}
         >
-          <Contrast className="h-3 w-3" strokeWidth={1.75} />
-          Luma Key
+          <Contrast className="h-3 w-3 shrink-0" strokeWidth={1.75} />
+          ルマキー
         </button>
       </div>
 
       {/* One-Click Presets */}
       <div className="flex flex-col gap-1">
-        <span className="text-[10px] font-medium text-[var(--text-secondary)]">
-          ワンクリックプリセット
+        <span className="whitespace-nowrap text-[10px] font-medium text-[var(--text-secondary)]">
+          定番プリセット
         </span>
         <div className="grid grid-cols-2 gap-1">
           {KEYER_PRESETS.map((preset) => {
@@ -351,7 +365,7 @@ export function ChromaKeyPanel({
                 data-keyer-preset={preset.id}
                 title={preset.description}
                 onClick={() => handleSelectPreset(preset.id)}
-                className={`flex items-center gap-1.5 rounded-[2px] border px-2 py-1 text-left text-[10px] font-medium transition-colors ${
+                className={`flex items-center gap-1.5 whitespace-nowrap rounded-[2px] border px-1.5 py-1 text-left text-[10px] font-medium transition-colors ${
                   isActive
                     ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                     : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -361,7 +375,7 @@ export function ChromaKeyPanel({
                   className="h-2.5 w-2.5 shrink-0 rounded-[2px] border border-white/20"
                   style={{ backgroundColor: preset.swatchHex }}
                 />
-                <span className="truncate">{preset.label}</span>
+                <span>{preset.label}</span>
               </button>
             );
           })}
@@ -373,12 +387,12 @@ export function ChromaKeyPanel({
         data-testid="keyer-preview-stage"
         className="flex flex-col gap-1.5 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2"
       >
-        <div className="flex items-center justify-between gap-1">
-          <div className="flex items-center gap-1 text-[10px] text-[var(--text-secondary)]">
-            <ScanEye className="h-3 w-3" strokeWidth={1.75} />
-            <span>ライブ合成プレビュー</span>
+        <div className="flex flex-wrap items-center justify-between gap-1">
+          <div className="flex items-center gap-1 whitespace-nowrap text-[10px] text-[var(--text-secondary)]">
+            <ScanEye className="h-3 w-3 shrink-0" strokeWidth={1.75} />
+            <span>透過プレビュー</span>
           </div>
-          <div className="flex items-center gap-0.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-0.5">
+          <div className="flex shrink-0 items-center gap-0.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-0.5">
             {VIEW_MODE_OPTIONS.map((opt) => {
               const selected = config.viewMode === opt.id;
               return (
@@ -390,7 +404,7 @@ export function ChromaKeyPanel({
                   aria-pressed={selected}
                   title={opt.description}
                   onClick={() => updateConfig({ viewMode: opt.id }, true)}
-                  className={`rounded-[2px] px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
+                  className={`whitespace-nowrap rounded-[2px] px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
                     selected
                       ? "bg-[var(--accent-focus)] text-white"
                       : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -424,15 +438,15 @@ export function ChromaKeyPanel({
           />
           <span
             data-testid="keyer-preview-before-badge"
-            className="pointer-events-none absolute top-1 left-1 rounded-[2px] bg-black/65 px-1 py-0.5 text-[9px] font-medium text-white/90"
+            className="pointer-events-none absolute top-1 left-1 whitespace-nowrap rounded-[2px] bg-black/65 px-1 py-0.5 text-[9px] font-medium text-white/90"
           >
-            Before
+            適用前
           </span>
           <span
             data-testid="keyer-preview-after-badge"
-            className="pointer-events-none absolute top-1 right-1 rounded-[2px] bg-black/65 px-1 py-0.5 text-[9px] font-medium text-white/90"
+            className="pointer-events-none absolute top-1 right-1 whitespace-nowrap rounded-[2px] bg-black/65 px-1 py-0.5 text-[9px] font-medium text-white/90"
           >
-            After ({VIEW_MODE_OPTIONS.find((v) => v.id === config.viewMode)?.label})
+            適用後（{VIEW_MODE_OPTIONS.find((v) => v.id === config.viewMode)?.label}）
           </span>
         </div>
 
@@ -492,7 +506,9 @@ export function ChromaKeyPanel({
           {/* Key Color Picker & Swatches */}
           <div className="flex flex-col gap-1.5">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] text-[var(--text-secondary)]">キー色 (Key Color)</span>
+              <span className="whitespace-nowrap text-[11px] text-[var(--text-secondary)]">
+                キー色
+              </span>
               <div className="flex items-center gap-1">
                 <input
                   type="color"
@@ -569,7 +585,7 @@ export function ChromaKeyPanel({
           </div>
 
           <PrecisionSlider
-            label="許容幅 (Similarity)"
+            label="色の許容幅"
             value={config.similarity}
             min={0}
             max={0.8}
@@ -582,7 +598,7 @@ export function ChromaKeyPanel({
           />
 
           <PrecisionSlider
-            label="エッジフェザー (Smoothness)"
+            label="エッジフェザー"
             value={config.smoothness}
             min={0}
             max={0.5}
@@ -595,7 +611,7 @@ export function ChromaKeyPanel({
           />
 
           <PrecisionSlider
-            label="スピル抑制 (Spill Suppression)"
+            label="スピル抑制"
             value={Math.round(config.spillSuppression * 100)}
             min={0}
             max={100}
@@ -624,7 +640,7 @@ export function ChromaKeyPanel({
                   data-luma-mode={opt.id}
                   aria-pressed={selected}
                   onClick={() => updateConfig({ lumaMode: opt.id }, true)}
-                  className={`rounded-[2px] border px-1.5 py-1 text-[10px] font-medium transition-colors ${
+                  className={`whitespace-nowrap rounded-[2px] border px-1 py-1 text-[10px] font-medium transition-colors ${
                     selected
                       ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                       : "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
@@ -638,7 +654,7 @@ export function ChromaKeyPanel({
 
           {(config.lumaMode === "black" || config.lumaMode === "band") && (
             <PrecisionSlider
-              label="暗部しきい値 (Low Threshold)"
+              label="暗部しきい値"
               value={config.lumaLowThreshold}
               min={0}
               max={1}
@@ -653,7 +669,7 @@ export function ChromaKeyPanel({
 
           {(config.lumaMode === "white" || config.lumaMode === "band") && (
             <PrecisionSlider
-              label="明部しきい値 (High Threshold)"
+              label="明部しきい値"
               value={config.lumaHighThreshold}
               min={0}
               max={1}
@@ -667,7 +683,7 @@ export function ChromaKeyPanel({
           )}
 
           <PrecisionSlider
-            label="エッジフェザー (Softness)"
+            label="エッジフェザー"
             value={config.lumaSoftness}
             min={0}
             max={0.5}
@@ -683,13 +699,13 @@ export function ChromaKeyPanel({
 
       {/* Shared Matte Refinement Controls */}
       <div className="flex flex-col gap-2 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2">
-        <div className="flex items-center gap-1 text-[10px] font-medium text-[var(--text-secondary)]">
-          <Layers className="h-3 w-3" strokeWidth={1.75} />
-          <span>マット補正 (Matte Finesse)</span>
+        <div className="flex items-center gap-1 whitespace-nowrap text-[10px] font-medium text-[var(--text-secondary)]">
+          <Layers className="h-3 w-3 shrink-0" strokeWidth={1.75} />
+          <span>マット補正</span>
         </div>
 
         <PrecisionSlider
-          label="マット収縮/拡張 (Matte Choke)"
+          label="マット収縮・拡張"
           value={config.matteChoke}
           min={-1}
           max={1}
@@ -703,7 +719,7 @@ export function ChromaKeyPanel({
         />
 
         <PrecisionSlider
-          label="境界ぼかし (Edge Feather)"
+          label="境界ぼかし"
           value={config.edgeFeather ?? 0}
           min={0}
           max={1}
@@ -715,10 +731,10 @@ export function ChromaKeyPanel({
           onCommit={(next) => updateConfig({ edgeFeather: next }, true)}
         />
 
-        <div className="flex items-center justify-between border-t border-[var(--border-subtle)] pt-1.5">
-          <span className="flex items-center gap-1 text-[11px] text-[var(--text-secondary)]">
-            <FlipHorizontal2 className="h-3 w-3" strokeWidth={1.75} />
-            マット反転 (Invert Matte)
+        <div className="flex items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-1.5">
+          <span className="flex items-center gap-1 whitespace-nowrap text-[11px] text-[var(--text-secondary)]">
+            <FlipHorizontal2 className="h-3 w-3 shrink-0" strokeWidth={1.75} />
+            マット反転
           </span>
           <button
             type="button"
@@ -726,32 +742,51 @@ export function ChromaKeyPanel({
             data-testid="keyer-invert-toggle"
             aria-pressed={config.invertMatte}
             onClick={() => updateConfig({ invertMatte: !config.invertMatte }, true)}
-            className={`rounded-[2px] border px-2 py-0.5 text-[10px] font-medium transition-colors ${
+            className={`shrink-0 whitespace-nowrap rounded-[2px] border px-2 py-0.5 text-[10px] font-medium transition-colors ${
               config.invertMatte
                 ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--accent-focus)]"
                 : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
             }`}
           >
-            {config.invertMatte ? "反転 ON" : "通常 OFF"}
+            {config.invertMatte ? "反転中" : "通常"}
           </button>
         </div>
       </div>
 
-      {/* Matte Telemetry & FFmpeg Export Parity Preview */}
+      {/* Matte Telemetry & User-Facing Status Summary */}
       <div
         data-testid="keyer-matte-stats"
         className="flex flex-col gap-1.5 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1.5 text-[10px]"
       >
-        <div className="flex items-center justify-between text-[var(--text-secondary)]">
-          <span className="flex items-center gap-1">
-            <Eye className="h-3 w-3" strokeWidth={1.75} />
+        <div className="flex items-center justify-between gap-2 text-[var(--text-secondary)]">
+          <span className="flex shrink-0 items-center gap-1 whitespace-nowrap font-medium">
+            <Eye className="h-3 w-3 shrink-0" strokeWidth={1.75} />
             マット診断
           </span>
-          <span className="tabular-nums text-[var(--text-primary)]">
-            透過 {formatPercent(previewResult.stats.transparentRatio)} / 境界{" "}
-            {formatPercent(previewResult.stats.partialRatio)} / 不透明{" "}
-            {formatPercent(previewResult.stats.opaqueRatio)}
+          <span className="whitespace-nowrap text-[9px] text-[var(--text-muted)]">
+            {!config.enabled ? "バイパス中" : config.mode === "chroma" ? "クロマキー" : "ルマキー"}
           </span>
+        </div>
+
+        <div className="grid grid-cols-3 gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-1 text-center tabular-nums">
+          <div className="flex flex-col">
+            <span className="whitespace-nowrap text-[9px] text-[var(--text-muted)]">透過</span>
+            <span className="text-[10px] font-medium text-[var(--text-primary)]">
+              {formatPercent(previewResult.stats.transparentRatio)}
+            </span>
+          </div>
+          <div className="flex flex-col">
+            <span className="whitespace-nowrap text-[9px] text-[var(--text-muted)]">境界</span>
+            <span className="text-[10px] font-medium text-[var(--text-primary)]">
+              {formatPercent(previewResult.stats.partialRatio)}
+            </span>
+          </div>
+          <div className="flex flex-col">
+            <span className="whitespace-nowrap text-[9px] text-[var(--text-muted)]">不透明</span>
+            <span className="text-[10px] font-medium text-[var(--text-primary)]">
+              {formatPercent(previewResult.stats.opaqueRatio)}
+            </span>
+          </div>
         </div>
 
         <div className="flex h-1.5 w-full overflow-hidden rounded-[1px] bg-[var(--bg-surface)]">
@@ -769,16 +804,12 @@ export function ChromaKeyPanel({
           />
         </div>
 
-        <div className="flex flex-col gap-0.5 border-t border-[var(--border-subtle)] pt-1">
-          <span className="text-[9px] text-[var(--text-muted)]">FFmpeg 書き出しフィルタ式</span>
-          <code
-            data-testid="keyer-ffmpeg-filter"
-            className="font-timecode block truncate rounded-[2px] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[9px] text-[var(--text-secondary)]"
-            title={ffmpegFilter}
-          >
-            {ffmpegFilter || "(バイパス)"}
-          </code>
-        </div>
+        <p
+          data-testid="keyer-status-summary"
+          className="m-0 border-t border-[var(--border-subtle)] pt-1 text-[9px] leading-snug text-[var(--text-secondary)]"
+        >
+          {statusSummary}
+        </p>
       </div>
     </section>
   );

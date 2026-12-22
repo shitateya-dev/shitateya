@@ -72,7 +72,7 @@ export const commands = {
 	setClipAudioMix: (input: SetClipAudioMixInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("set_clip_audio_mix", { input }, options),
 	addTimelineClip: (input: AddClipInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("add_timeline_clip", { input }, options),
 	appendMediaClips: (input: AppendMediaClipsInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("append_media_clips", { input }, options),
-	moveTimelineClip: (input: MoveTimelineClipInput, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("move_timeline_clip", { input }, options),
+	moveTimelineClip: (input: MoveTimelineClipInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("move_timeline_clip", { input }, options),
 	trimTimelineClip: (input: TrimTimelineClipInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("trim_timeline_clip", { input }, options),
 	splitTimelineClip: (input: SplitTimelineClipInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<SplitTimelineClipResultDto_Serialize>("split_timeline_clip", { input }, options),
 	removeTimelineClip: (input: RemoveTimelineClipInput, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("remove_timeline_clip", { input }, options),
@@ -101,7 +101,7 @@ export const commands = {
 	removeSubtitleCue: (input: RemoveSubtitleCueInput, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("remove_subtitle_cue", { input }, options),
 	importSubtitlesSrt: (input: ImportSubtitlesSrtInput, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("import_subtitles_srt", { input }, options),
 	exportSubtitlesSrt: (input: ExportSubtitlesSrtInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<string>("export_subtitles_srt", { input }, options),
-	renderTimelineFrame: (input: RenderTimelineFrameInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineFrameMetaDto>("render_timeline_frame", { input }, options),
+	renderTimelineFrame: (input: RenderTimelineFrameInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineFrameMetaDto_Serialize>("render_timeline_frame", { input }, options),
 	inspectPreviewCache: (input: InspectPreviewCacheInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<PreviewCachePlanDto_Serialize>("inspect_preview_cache", { input }, options),
 	preparePreviewCache: (input: PreparePreviewCacheInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<PreviewCachePlanDto_Serialize>("prepare_preview_cache", { input }, options),
 	cancelPreviewCache: (input: CancelPreviewCacheInput, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("cancel_preview_cache", { input }, options),
@@ -2060,6 +2060,7 @@ export type Model3dCameraKeyframeDto = {
 	fovYDeg: number | null,
 	rollDeg: number | null,
 	easing: EasingKindDto,
+	hold: boolean,
 };
 
 export type Model3dClipSpecDto = {
@@ -2084,6 +2085,11 @@ export type Model3dClipSpecDto = {
 	groundShadowEnabled: boolean,
 	groundShadowOpacity: number | null,
 	groundShadowSoftness: number | null,
+	dofEnabled: boolean,
+	dofFocusDistance: number | null,
+	dofFocusRange: number | null,
+	dofBlurRadius: number | null,
+	dofAutoFocusSubject: boolean,
 	transformKeyframes: Model3dTransformKeyframeDto[],
 	cameraKeyframes: Model3dCameraKeyframeDto[],
 };
@@ -2156,12 +2162,24 @@ export type MotionTrackPinSpecDto = {
 	lockY: boolean,
 };
 
-export type MoveTimelineClipInput = {
+export type MoveTimelineClipInput = MoveTimelineClipInput_Serialize | MoveTimelineClipInput_Deserialize;
+
+export type MoveTimelineClipInput_Deserialize = {
 	projectId: string,
 	fromTrackId: string,
 	clipId: string,
 	toTrackId: string,
 	targetStartMs: number,
+	targetStartFrame?: number | null,
+};
+
+export type MoveTimelineClipInput_Serialize = {
+	projectId: string,
+	fromTrackId: string,
+	clipId: string,
+	toTrackId: string,
+	targetStartMs: number,
+	targetStartFrame?: number,
 };
 
 export type OpenProjectInput = {
@@ -2650,12 +2668,14 @@ export type RenderTimelineFrameInput_Deserialize = {
 	projectId: string,
 	timeMs: number,
 	maxWidth?: number | null,
+	frameIndex?: number | null,
 };
 
 export type RenderTimelineFrameInput_Serialize = {
 	projectId: string,
 	timeMs: number,
 	maxWidth: number | null,
+	frameIndex?: number,
 };
 
 export type ReorderLayersInput = {
@@ -3321,6 +3341,9 @@ export type TimelineClipDto_Deserialize = {
 	startMs: number,
 	durationMs: number,
 	sourceInMs: number,
+	startFrame?: number | null,
+	durationFrames?: number | null,
+	sourceInFrame?: number | null,
 	transform: ClipTransformDto,
 	adjustment: ClipColorAdjustmentDto,
 	transitionIn?: TransitionSpecDto | null,
@@ -3346,6 +3369,9 @@ export type TimelineClipDto_Serialize = {
 	startMs: number,
 	durationMs: number,
 	sourceInMs: number,
+	startFrame?: number,
+	durationFrames?: number,
+	sourceInFrame?: number,
 	transform: ClipTransformDto,
 	adjustment: ClipColorAdjustmentDto,
 	transitionIn: TransitionSpecDto | null,
@@ -3364,10 +3390,26 @@ export type TimelineClipDto_Serialize = {
 	motionTracking?: ClipMotionTrackingSpecDto_Serialize,
 };
 
-export type TimelineFrameMetaDto = {
+export type TimelineFrameMetaDto = TimelineFrameMetaDto_Serialize | TimelineFrameMetaDto_Deserialize;
+
+export type TimelineFrameMetaDto_Deserialize = {
 	projectId: string,
 	revision: number,
 	timeMs: number,
+	frameIndex?: number | null,
+	width: number,
+	height: number,
+	mimeType: string,
+	mediaUri: string,
+	byteSize: number,
+	activeClipIds: string[],
+};
+
+export type TimelineFrameMetaDto_Serialize = {
+	projectId: string,
+	revision: number,
+	timeMs: number,
+	frameIndex?: number,
 	width: number,
 	height: number,
 	mimeType: string,
@@ -3533,6 +3575,9 @@ export type TrimTimelineClipInput_Deserialize = {
 	startMs?: number | null,
 	durationMs?: number | null,
 	sourceInMs?: number | null,
+	startFrame?: number | null,
+	durationFrames?: number | null,
+	sourceInFrame?: number | null,
 };
 
 export type TrimTimelineClipInput_Serialize = {
@@ -3542,6 +3587,9 @@ export type TrimTimelineClipInput_Serialize = {
 	startMs: number | null,
 	durationMs: number | null,
 	sourceInMs: number | null,
+	startFrame?: number,
+	durationFrames?: number,
+	sourceInFrame?: number,
 };
 
 export type TunePresetInput = TunePresetInput_Serialize | TunePresetInput_Deserialize;

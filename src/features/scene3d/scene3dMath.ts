@@ -68,6 +68,8 @@ export interface CameraKeyframe3D {
   pitchDeg: number;
   fovDeg: number;
   easing: EasingKind;
+  /** true の場合、次のキーフレーム到達時刻の直前までこのカメラ姿勢を保持し瞬時カット切替を行う */
+  hold?: boolean;
 }
 
 export type MeshTriangle = readonly [number, number, number];
@@ -538,6 +540,7 @@ export function upsertCameraKeyframe(
       pitchDeg: clampNumber(entry.pitchDeg, -85, 85),
       fovDeg: clampNumber(entry.fovDeg, 15, 110),
       easing: entry.easing,
+      hold: Boolean(entry.hold),
     },
   ].sort((a, b) => a.timeMs - b.timeMs);
 }
@@ -617,7 +620,17 @@ export function evaluateCameraAtTime(
   for (let i = 0; i < sorted.length - 1; i += 1) {
     const start = sorted[i];
     const end = sorted[i + 1];
-    if (timeMs >= start.timeMs && timeMs <= end.timeMs) {
+    if (timeMs >= start.timeMs && timeMs < end.timeMs) {
+      if (start.hold) {
+        return {
+          ...baseCamera,
+          target: cloneVec3(start.target),
+          distance: start.distance,
+          yawDeg: start.yawDeg,
+          pitchDeg: start.pitchDeg,
+          fovDeg: start.fovDeg,
+        };
+      }
       const span = Math.max(1, end.timeMs - start.timeMs);
       const t = applyEasing((timeMs - start.timeMs) / span, start.easing);
       return {

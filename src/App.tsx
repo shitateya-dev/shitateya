@@ -2335,7 +2335,13 @@ export function App({
                 ? "film_grain"
                 : rawFilter === "vignette"
                   ? "vignette"
-                  : "unsharp_mask";
+                  : rawFilter === "tilt_shift"
+                    ? "tilt_shift"
+                    : rawFilter === "halftone"
+                      ? "halftone"
+                      : rawFilter === "chromatic_aberration"
+                        ? "chromatic_aberration"
+                        : "unsharp_mask";
           const stack = photoProActions.addSmartFilter(filterKind, projectId);
           const added = stack.filters[stack.filters.length - 1];
           if (added) {

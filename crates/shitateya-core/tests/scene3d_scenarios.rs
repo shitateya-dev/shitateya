@@ -464,6 +464,7 @@ fn scenario_4_camera_and_object_keyframes_shift_rendered_centroid_over_time() {
             fov_y_deg: 46.0,
             roll_deg: 0.0,
             easing: EasingKind::Linear,
+            hold: false,
         },
         CameraKeyframe {
             time_sec: 1.0,
@@ -472,6 +473,7 @@ fn scenario_4_camera_and_object_keyframes_shift_rendered_centroid_over_time() {
             fov_y_deg: 42.0,
             roll_deg: 6.0,
             easing: EasingKind::EaseInOut,
+            hold: false,
         },
     ];
 

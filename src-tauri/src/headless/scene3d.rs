@@ -291,6 +291,9 @@ impl ShitateyaMcpExecutor<'_> {
             fade_out_ms: 0,
             muted: true,
             fit_mode: None,
+            start_frame: None,
+            duration_frames: None,
+            source_in_frame: None,
         };
 
         self.app
@@ -387,6 +390,29 @@ fn parse_model3d_motion_patch(
             Some(ss) => Some(parse_supersample(ss)?),
             None => None,
         },
+        dof_enabled: opt_bool(args, "dof_enabled")?,
+        dof_focus_distance: match opt_f64(args, "dof_focus_distance")? {
+            Some(v) => {
+                validate_f64_range("dof_focus_distance", v, 0.1, 500.0, None)?;
+                Some(v)
+            }
+            None => None,
+        },
+        dof_focus_range: match opt_f64(args, "dof_focus_range")? {
+            Some(v) => {
+                validate_f64_range("dof_focus_range", v, 0.05, 200.0, None)?;
+                Some(v)
+            }
+            None => None,
+        },
+        dof_blur_radius: match opt_f64(args, "dof_blur_radius")? {
+            Some(v) => {
+                validate_f64_range("dof_blur_radius", v, 0.0, 24.0, Some("px"))?;
+                Some(v)
+            }
+            None => None,
+        },
+        dof_auto_focus_subject: opt_bool(args, "dof_auto_focus_subject")?,
         ..Model3dClipMotionPatch::default()
     };
 
@@ -422,6 +448,38 @@ fn parse_model3d_motion_patch(
             patch.camera_end_fov_y_deg = Some(end_fov);
         }
         patch.camera_roll_deg = opt_f64(cam, "roll_deg")?;
+    }
+
+    if let Some(dof) = opt_object(args, "dof")? {
+        validate_object_keys(
+            "parameter 'dof'",
+            dof,
+            &[
+                "auto_focus_subject",
+                "blur_radius",
+                "enabled",
+                "focus_distance",
+                "focus_range",
+            ],
+        )?;
+        if let Some(enabled) = opt_bool(dof, "enabled")? {
+            patch.dof_enabled = Some(enabled);
+        }
+        if let Some(focus_dist) = opt_f64(dof, "focus_distance")? {
+            validate_f64_range("dof.focus_distance", focus_dist, 0.1, 500.0, None)?;
+            patch.dof_focus_distance = Some(focus_dist);
+        }
+        if let Some(focus_range) = opt_f64(dof, "focus_range")? {
+            validate_f64_range("dof.focus_range", focus_range, 0.05, 200.0, None)?;
+            patch.dof_focus_range = Some(focus_range);
+        }
+        if let Some(blur_radius) = opt_f64(dof, "blur_radius")? {
+            validate_f64_range("dof.blur_radius", blur_radius, 0.0, 24.0, Some("px"))?;
+            patch.dof_blur_radius = Some(blur_radius);
+        }
+        if let Some(auto_focus) = opt_bool(dof, "auto_focus_subject")? {
+            patch.dof_auto_focus_subject = Some(auto_focus);
+        }
     }
 
     if let Some(lighting) = opt_object(args, "lighting")? {
@@ -556,6 +614,7 @@ fn parse_model3d_motion_patch(
                 &[
                     "easing",
                     "fov_y_deg",
+                    "hold",
                     "position",
                     "roll_deg",
                     "target",
@@ -578,6 +637,7 @@ fn parse_model3d_motion_patch(
                 Some(key) => parse_easing(key)?,
                 None => EasingKind::Linear,
             };
+            let hold = opt_bool(obj, "hold")?.unwrap_or(false);
             parsed.push(Model3dCameraKeyframeSpec {
                 time_ms,
                 position,
@@ -585,6 +645,7 @@ fn parse_model3d_motion_patch(
                 fov_y_deg,
                 roll_deg,
                 easing,
+                hold,
             });
         }
         patch.camera_keyframes = Some(parsed);

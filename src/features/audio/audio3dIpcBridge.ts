@@ -190,6 +190,16 @@ export interface RustCameraKeyframeDto {
   fov_y_deg: number;
   roll_deg: number;
   easing: RustEasingKindDto;
+  hold: boolean;
+}
+
+/** Rust `scene3d::domain::DepthOfFieldConfig` */
+export interface RustDepthOfFieldConfigDto {
+  enabled: boolean;
+  focus_distance: number;
+  focus_range: number;
+  blur_radius: number;
+  auto_focus_subject: boolean;
 }
 
 /** Rust `scene3d::domain::LightingRig` */
@@ -225,6 +235,7 @@ export interface RustScene3DDto {
   camera: RustCamera3DDto;
   camera_keyframes: RustCameraKeyframeDto[];
   lighting: RustLightingRigDto;
+  dof: RustDepthOfFieldConfigDto;
   duration_sec: number;
 }
 
@@ -594,6 +605,7 @@ export function toRustScene3DDto(scene: Scene3DState): RustScene3DDto {
         fov_y_deg: clampFinite(kf.fovDeg, 1, 175, 45),
         roll_deg: 0,
         easing: toRustEasingKind(kf.easing),
+        hold: Boolean(kf.hold),
       };
     })
     .sort((a, b) => a.time_sec - b.time_sec);
@@ -661,6 +673,13 @@ export function toRustScene3DDto(scene: Scene3DState): RustScene3DDto {
       ground_shadow_enabled: Boolean(scene.environment.contactShadowEnabled),
       ground_shadow_opacity: clampFinite(scene.environment.shadowOpacity, 0, 1, 0.52),
       ground_shadow_softness: clampFinite(scene.environment.shadowBlur, 0, 1, 0.45),
+    },
+    dof: {
+      enabled: Boolean(scene.dof?.enabled),
+      focus_distance: clampFinite(scene.dof?.focusDistance ?? 5.0, 0.1, 500, 5.0),
+      focus_range: clampFinite(scene.dof?.focusRange ?? 1.2, 0.05, 200, 1.2),
+      blur_radius: clampFinite(scene.dof?.blurRadius ?? 4.0, 0, 24, 4.0),
+      auto_focus_subject: scene.dof?.autoFocusSubject ?? true,
     },
     duration_sec: Math.max(0.1, clampFinite(scene.timelineDurationMs / 1000, 0.1, 3600, 6.0)),
   };

@@ -1,5 +1,11 @@
 import { useSyncExternalStore } from "react";
-import { buildDeterministicWaveform, isTrackExcludedByMixPreset } from "../../app/timecode";
+import {
+  buildDeterministicWaveform,
+  frameCountForDurationMs,
+  frameIndexForTimeMs,
+  isTrackExcludedByMixPreset,
+  timeMsForFrameIndex,
+} from "../../app/timecode";
 import type {
   AudioMixPresetDto,
   DuckingRuleDto,
@@ -298,6 +304,7 @@ export interface TimelineFrameCacheKeyParams {
   revision: number;
   timeMs: number;
   maxWidth: number;
+  frameIndex?: number;
 }
 
 export function buildTimelineFrameCacheKey({
@@ -305,8 +312,13 @@ export function buildTimelineFrameCacheKey({
   revision,
   timeMs,
   maxWidth,
+  frameIndex,
 }: TimelineFrameCacheKeyParams): string {
-  return `${projectId}:r${revision}:t${Math.max(0, Math.round(timeMs))}:w${Math.max(1, Math.round(maxWidth))}`;
+  const framePart =
+    frameIndex !== undefined && Number.isFinite(frameIndex)
+      ? `:f${Math.max(0, Math.floor(frameIndex))}`
+      : "";
+  return `${projectId}:r${revision}:t${Math.max(0, Math.round(timeMs))}${framePart}:w${Math.max(1, Math.round(maxWidth))}`;
 }
 
 export const UNIFIED_AUDIO_SAMPLE_RATE = 48_000;
@@ -415,10 +427,15 @@ export function buildTimelineFrameUri({
   revision,
   timeMs,
   maxWidth,
+  frameIndex,
 }: TimelineFrameCacheKeyParams): string {
   const safeTime = Math.max(0, Math.round(timeMs));
   const safeWidth = Math.max(1, Math.round(maxWidth));
-  return `shitateya-media://localhost/timeline-frame/${projectId}?timeMs=${safeTime}&rev=${revision}&maxWidth=${safeWidth}`;
+  const frameParam =
+    frameIndex !== undefined && Number.isFinite(frameIndex)
+      ? `&frameIndex=${Math.max(0, Math.floor(frameIndex))}`
+      : "";
+  return `shitateya-media://localhost/timeline-frame/${projectId}?timeMs=${safeTime}${frameParam}&rev=${revision}&maxWidth=${safeWidth}`;
 }
 
 export interface LookaheadPlanParams {
@@ -2392,20 +2409,71 @@ function transitionPairProgressAt(
 }
 
 /**
+ * Returns the half-open integer frame range `[startFrame, endFrame)` for frame-based
+ * video clips, or `null` for legacy millisecond-based clips (mirrors `TimelineClip::effective_frame_range`).
+ */
+export function clipEffectiveFrameRange(
+  clip: TimelineClipDto_Serialize,
+  fps: number,
+): [number, number] | null {
+  const hasStart = clip.startFrame !== undefined && clip.startFrame !== null;
+  const hasDur = clip.durationFrames !== undefined && clip.durationFrames !== null;
+  if (!hasStart && !hasDur) {
+    return null;
+  }
+  const sf = hasStart
+    ? Math.max(0, Math.floor(clip.startFrame as number))
+    : frameIndexForTimeMs(clip.startMs, fps);
+  const df = hasDur
+    ? Math.max(1, Math.floor(clip.durationFrames as number))
+    : frameCountForDurationMs(clip.durationMs, fps);
+  return [sf, sf + df];
+}
+
+/**
+ * Mirrors Rust `clip_is_active_at_frame` in `visibility.rs`:
+ * - Frame-based video clips use integer half-open `[startFrame, startFrame + durationFrames)`.
+ * - Legacy millisecond-based clips use `[startMs, startMs + durationMs)`.
+ */
+export function clipIsActiveAtFrame(
+  clip: TimelineClipDto_Serialize,
+  frameIndex: number,
+  timeMs: number,
+  fps: number,
+): boolean {
+  const range = clipEffectiveFrameRange(clip, fps);
+  if (range) {
+    return frameIndex >= range[0] && frameIndex < range[1];
+  }
+  return timeMs >= clip.startMs && timeMs < clip.startMs + clip.durationMs;
+}
+
+/**
  * Single TypeScript source of truth for "which visual clips are visible at `timeMs`",
  * mirroring `resolve_visible_visual_clips_at` in `crates/shitateya-core/src/features/timeline/domain/visibility.rs`.
  *
  * Rules:
  * - Only renderable video tracks (`kind === "video" && visible && !muted`).
  * - Only renderable clips (`durationMs > 0 && sourcePath.trim().length > 0`); `clip.muted` NEVER hides video.
- * - Half-open range `[startMs, startMs + durationMs)`, plus held outgoing clips during active
- *   same-track overlap transitions (`[outgoing, incoming]`).
+ * - Frame-based clips use integer half-open `[startFrame, startFrame + durationFrames)`;
+ *   legacy ms-based clips use half-open `[startMs, startMs + durationMs)`, plus held outgoing clips
+ *   during active same-track overlap transitions (`[outgoing, incoming]`).
  * - Ordered strictly back-to-front (`v1` -> `v2` -> ..., then `(startMs, id)`).
  */
 export function resolveVisibleVisualClipsAt(
   timeline: TimelineSnapshotDto_Serialize,
   timeMs: number,
 ): VisibleVisualClipRef[] {
+  const frameIndex = frameIndexForTimeMs(timeMs, timeline.fps);
+  return resolveVisibleVisualClipsAtFrame(timeline, frameIndex, timeMs);
+}
+
+export function resolveVisibleVisualClipsAtFrame(
+  timeline: TimelineSnapshotDto_Serialize,
+  frameIndex: number,
+  timeMs?: number,
+): VisibleVisualClipRef[] {
+  const resolvedTimeMs = timeMs ?? timeMsForFrameIndex(frameIndex, timeline.fps);
   const renderable = collectRenderableVisualClips(timeline);
   const sameTrackPairs = planSameTrackBlendTransitions(renderable, timeline.styledTransitions);
   const visible: VisibleVisualClipRef[] = [];
@@ -2416,14 +2484,13 @@ export function resolveVisibleVisualClipsAt(
       (pair) =>
         pair.trackId === entry.track.id &&
         pair.outgoingClipId === clip.id &&
-        transitionPairProgressAt(pair, timeMs) !== null,
+        transitionPairProgressAt(pair, resolvedTimeMs) !== null,
     );
     if (pairedAsOutgoingNow) {
       continue;
     }
 
-    const clipEndMs = clip.startMs + clip.durationMs;
-    if (timeMs < clip.startMs || timeMs >= clipEndMs) {
+    if (!clipIsActiveAtFrame(clip, frameIndex, resolvedTimeMs, timeline.fps)) {
       continue;
     }
 
@@ -2431,7 +2498,7 @@ export function resolveVisibleVisualClipsAt(
     let activeProgress: number | null = null;
     for (const pair of sameTrackPairs) {
       if (pair.trackId === entry.track.id && pair.incomingClipId === clip.id) {
-        const progress = transitionPairProgressAt(pair, timeMs);
+        const progress = transitionPairProgressAt(pair, resolvedTimeMs);
         if (progress !== null) {
           activePair = pair;
           activeProgress = progress;

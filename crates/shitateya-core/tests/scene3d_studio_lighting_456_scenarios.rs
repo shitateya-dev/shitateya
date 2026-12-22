@@ -153,6 +153,7 @@ fn make_metallic_and_glass_scene(
             ground_shadow_softness: shadow_softness,
         },
         duration_sec: 2.0,
+        ..Scene3D::default()
     }
 }
 
@@ -722,6 +723,9 @@ fn scenario_3_sht_roundtrip_and_timeline_preview_vs_mp4_export_parity_with_studi
             fade_out_ms: 0,
             muted: true,
             fit_mode: None,
+            start_frame: None,
+            duration_frames: None,
+            source_in_frame: None,
         },
         ClipPlacementMode::Exact,
         "test",
@@ -782,6 +786,9 @@ fn scenario_3_sht_roundtrip_and_timeline_preview_vs_mp4_export_parity_with_studi
             fade_out_ms: 0,
             muted: true,
             fit_mode: None,
+            start_frame: None,
+            duration_frames: None,
+            source_in_frame: None,
         },
         ClipPlacementMode::Overlay,
         tl_spec.clone(),

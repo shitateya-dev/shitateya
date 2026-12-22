@@ -375,7 +375,7 @@ describe("Issue #151: Photoshop 級非破壊スマートフィルタースタッ
     expect(bypassedPixels).toEqual(gradientSource);
   });
 
-  it("シナリオ 4: SmartFiltersPanel の SSR 描画で追加メニュー 6 種・全フィルターカード操作・プリセットスウォッチ・全体バイパスが表示される", () => {
+  it("シナリオ 4: SmartFiltersPanel の SSR 描画で追加メニュー 9 種・全フィルターカード操作・プリセットスウォッチ・全体バイパスが表示される", () => {
     const noop = () => {};
 
     // 1. 空状態 + 追加メニュー展開時の SSR
@@ -418,7 +418,7 @@ describe("Issue #151: Photoshop 級非破壊スマートフィルタースタッ
     expect(fullMarkup).toContain('data-testid="smart-filters-bypass-toggle"');
     expect(fullMarkup).toContain("バイパス中");
     expect(fullMarkup).toContain('data-testid="smart-filters-bypass-banner"');
-    expect(fullMarkup).toContain("5/6");
+    expect(fullMarkup).toContain("8/9");
 
     // 各フィルターカード（目玉・上下移動・複製・削除）が全て描画される
     for (const meta of SMART_FILTER_CATALOG) {

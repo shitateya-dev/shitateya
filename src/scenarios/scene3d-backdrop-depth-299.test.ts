@@ -442,52 +442,65 @@ describe("Issue #299 利用者シナリオ: 3Dスタジオ環境背景プリセ�
     );
   });
 
-  it("シナリオ 4: 右側インスペクタの折りたたみセクション「環境背景・接地影・立体厚み」と 6 種プリセット・上部 1 行ツールバーが日本語表記で整合する", () => {
-    const html = renderToStaticMarkup(
+  it("シナリオ 4: 右側インスペクタの役割別タブ（照明タブの環境背景・接地影とオブジェクトタブの立体厚み）と 6 種プリセット・上部 1 行ツールバーが日本語表記で整合する", () => {
+    const objectHtml = renderToStaticMarkup(
       createElement(Scene3DStudioPanel, {
+        initialInspectorTab: "object",
+        onCaptureCompositeFrame: () => {},
+        onSendToTimeline: () => {},
+      }),
+    );
+    const lightingHtml = renderToStaticMarkup(
+      createElement(Scene3DStudioPanel, {
+        initialInspectorTab: "lighting",
         onCaptureCompositeFrame: () => {},
         onSendToTimeline: () => {},
       }),
     );
 
-    // 1. 既定折りたたみ <details>（「open」属性なしでコンパクトさを維持）
-    const detailsMatch = html.match(/<details[^>]*data-testid="scene3d-environment-details"[^>]*>/);
+    // 1. 照明タブ内の環境背景は既定折りたたみ <details>（「open」属性なしでコンパクトさを維持）
+    const detailsMatch = lightingHtml.match(
+      /<details[^>]*data-testid="scene3d-environment-details"[^>]*>/,
+    );
     expect(detailsMatch).not.toBeNull();
     expect(detailsMatch?.[0]).not.toContain("open");
-    expect(html).toContain("環境背景・接地影・立体厚み");
+    expect(lightingHtml).toContain("環境背景");
 
     // 2. 6 種の環境背景プリセット（自然な日本語ラベル＋色スウォッチ＋折り返し防止）
-    expect(html).toContain('data-testid="scene3d-backdrop-presets"');
+    expect(lightingHtml).toContain('data-testid="scene3d-backdrop-presets"');
     for (const preset of SCENE3D_ENVIRONMENT_BACKDROPS) {
-      expect(html).toContain(`data-scene3d-backdrop-preset="${preset.id}"`);
-      expect(html).toContain(preset.label);
+      expect(lightingHtml).toContain(`data-scene3d-backdrop-preset="${preset.id}"`);
+      expect(lightingHtml).toContain(preset.label);
     }
 
-    // 3. 接地影・床映り込み・3D文字立体厚みの各操作 UI が揃い、不要な英語専門語が混入しない
-    expect(html).toContain('data-testid="scene3d-contact-shadow-toggle"');
-    expect(html).toContain('data-testid="scene3d-shadow-opacity-slider"');
-    expect(html).toContain('data-testid="scene3d-shadow-blur-slider"');
-    expect(html).toContain('data-testid="scene3d-floor-reflection-slider"');
-    expect(html).toContain('data-testid="scene3d-text-extrude-depth-slider"');
-    expect(html).toContain('data-testid="scene3d-text-side-shade-slider"');
-    expect(html).toContain('data-testid="scene3d-text-rim-glow-slider"');
-    expect(html).toContain("影の濃さ");
-    expect(html).toContain("影の広がり");
-    expect(html).toContain("床の映り込み");
-    expect(html).toContain("押し出し厚み");
-    expect(html).toContain("側面の陰影");
-    expect(html).toContain("輪郭の光彩");
-    expect(html).toContain("位置");
-    expect(html).toContain("回転");
-    expect(html).toContain("拡大縮小");
-    expect(html).toContain("粗さ");
-    expect(html).toContain("金属感");
-    expect(html).toContain("不透明度");
-    const visibleText = html.replace(/<[^>]+>/g, " ");
-    expect(html).not.toMatch(/Rust|FFmpeg/i);
-    expect(visibleText).not.toMatch(
-      /Contact Shadow|Backdrop|Extrude Depth|Rim Glow|Z Depth|Position|Rotation|Scale|Roughness|Metallic|Opacity|Fusion 3D/i,
-    );
+    // 3. 照明タブの接地影・床映り込み、オブジェクトタブの 3D 文字立体厚み・変形・質感の各操作 UI が揃い、不要な英語専門語が混入しない
+    expect(lightingHtml).toContain('data-testid="scene3d-contact-shadow-toggle"');
+    expect(lightingHtml).toContain('data-testid="scene3d-shadow-opacity-slider"');
+    expect(lightingHtml).toContain('data-testid="scene3d-shadow-blur-slider"');
+    expect(lightingHtml).toContain('data-testid="scene3d-floor-reflection-slider"');
+    expect(lightingHtml).toContain("影の濃さ");
+    expect(lightingHtml).toContain("影の広がり");
+    expect(lightingHtml).toContain("床の映り込み");
+
+    expect(objectHtml).toContain('data-testid="scene3d-text-extrude-depth-slider"');
+    expect(objectHtml).toContain('data-testid="scene3d-text-side-shade-slider"');
+    expect(objectHtml).toContain('data-testid="scene3d-text-rim-glow-slider"');
+    expect(objectHtml).toContain("押し出し厚み");
+    expect(objectHtml).toContain("側面の陰影");
+    expect(objectHtml).toContain("輪郭の光彩");
+    expect(objectHtml).toContain("位置");
+    expect(objectHtml).toContain("回転");
+    expect(objectHtml).toContain("拡大縮小");
+    expect(objectHtml).toContain("粗さ");
+    expect(objectHtml).toContain("金属感");
+    expect(objectHtml).toContain("不透明度");
+    for (const tabHtml of [objectHtml, lightingHtml]) {
+      const visibleText = tabHtml.replace(/<[^>]+>/g, " ");
+      expect(tabHtml).not.toMatch(/Rust|FFmpeg/i);
+      expect(visibleText).not.toMatch(
+        /Contact Shadow|Backdrop|Extrude Depth|Rim Glow|Z Depth|Position|Rotation|Scale|Roughness|Metallic|Opacity|Fusion 3D/i,
+      );
+    }
 
     // 4. (Issue #319) 全 6 種の環境背景切替が上部バーの背景プルダウンと双方向同期する
     for (const preset of SCENE3D_ENVIRONMENT_BACKDROPS) {
@@ -504,7 +517,7 @@ describe("Issue #299 利用者シナリオ: 3Dスタジオ環境背景プリセ�
     }
 
     // 5. 上部ツールバーは厳密に 1 行構成（flex-nowrap）を維持
-    const headerMatch = html.match(/<header[^>]*data-testid="scene3d-top-toolbar"[^>]*>/);
+    const headerMatch = objectHtml.match(/<header[^>]*data-testid="scene3d-top-toolbar"[^>]*>/);
     expect(headerMatch).not.toBeNull();
     expect(headerMatch?.[0]).toContain("flex-nowrap");
     expect(headerMatch?.[0]).not.toContain("flex-wrap");

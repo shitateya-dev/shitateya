@@ -650,6 +650,9 @@ fn scenario_2_external_gltf_portable_collect_move_and_delete_originals_bit_ident
                 fade_out_ms: 0,
                 muted: true,
                 fit_mode: None,
+                start_frame: None,
+                duration_frames: None,
+                source_in_frame: None,
             },
             ClipPlacementMode::Exact,
             Model3dClipSpec {
@@ -1001,6 +1004,7 @@ fn scenario_3_gltf_parent_child_hierarchy_transforms_and_smooth_vertex_normal_sh
                 ..LightingRig::default()
             },
             duration_sec: 1.0,
+            ..Scene3D::default()
         };
         let buf = render_scene_frame(
             &scene,
@@ -1243,6 +1247,9 @@ fn scenario_4_translucent_glass_and_emissive_led_photo_and_timeline_mp4_parity()
             fade_out_ms: 0,
             muted: true,
             fit_mode: None,
+            start_frame: None,
+            duration_frames: None,
+            source_in_frame: None,
         },
         ClipPlacementMode::Exact,
         "gui",
@@ -1294,6 +1301,9 @@ fn scenario_4_translucent_glass_and_emissive_led_photo_and_timeline_mp4_parity()
             fade_out_ms: 0,
             muted: true,
             fit_mode: None,
+            start_frame: None,
+            duration_frames: None,
+            source_in_frame: None,
         },
         ClipPlacementMode::Exact,
         tl_spec,

@@ -1351,7 +1351,10 @@ fn feed_layer_to_fifo(
     model3d_renderer: Option<&dyn TimelineModel3dRendererPort>,
     cancel: &AtomicBool,
 ) -> Result<(), String> {
-    let frame_count = smooth_zoom_frame_count(layer.duration_ms, fps);
+    let frame_count = layer
+        .duration_frames
+        .map(|df| df.clamp(1, u64::from(u32::MAX)) as u32)
+        .unwrap_or_else(|| smooth_zoom_frame_count(layer.duration_ms, fps));
     let out_frame_bytes = (canvas_w as usize) * (canvas_h as usize) * 4;
     let mut out_buf = vec![0u8; out_frame_bytes];
     let mut scratch = SmoothZoomScratch::default();
@@ -1363,9 +1366,14 @@ fn feed_layer_to_fifo(
         .as_ref()
         .is_some_and(ClipAdvancedColorSpec::has_animated_grain);
     let per_frame_still_post = (apply_adv_color && has_animated_grain) || has_tracked_mosaic;
-    let start_frame_seed = ((f64::from(layer.start_ms) * f64::from(fps.max(1))) / 1_000.0 - 1e-4)
-        .ceil()
-        .max(0.0) as i32;
+    let start_frame_seed = layer
+        .start_frame
+        .map(|sf| sf.min(i32::MAX as u64) as i32)
+        .unwrap_or_else(|| {
+            ((f64::from(layer.start_ms) * f64::from(fps.max(1))) / 1_000.0 - 1e-4)
+                .ceil()
+                .max(0.0) as i32
+        });
 
     let is_model3d = layer.is_model3d();
     let default_model3d_spec = Model3dClipSpec::default();
@@ -2126,13 +2134,25 @@ fn spawn_video_frame_decoder(
     fps: u32,
     frame_count: u32,
 ) -> Result<Child, String> {
-    let dur_sec = f64::from(layer.duration_ms) / 1_000.0;
+    let dur_sec = if layer.duration_frames.is_some() {
+        (f64::from(frame_count) / f64::from(fps.max(1))) + 0.05
+    } else {
+        f64::from(layer.duration_ms) / 1_000.0
+    };
     let source_dur_sec = (dur_sec * layer.speed).max(0.1) + 0.5;
-    let vf = crate::features::timeline::domain::build_video_cfr_retime_filter(
-        fps,
-        layer.speed,
-        layer.duration_ms,
-    );
+    let vf = if layer.duration_frames.is_some() {
+        crate::features::timeline::domain::render_plan::build_video_cfr_retime_filter_frames(
+            fps,
+            layer.speed,
+            u64::from(frame_count),
+        )
+    } else {
+        crate::features::timeline::domain::build_video_cfr_retime_filter(
+            fps,
+            layer.speed,
+            layer.duration_ms,
+        )
+    };
 
     let mut cmd = Command::new(ffmpeg_path);
     cmd.args(["-v", "error"]);

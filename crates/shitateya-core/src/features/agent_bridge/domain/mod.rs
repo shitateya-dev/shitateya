@@ -540,6 +540,9 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
                     "start_ms": { "type": "integer", "default": 0 },
                     "duration_ms": { "type": "integer" },
                     "source_in_ms": { "type": "integer", "default": 0 },
+                    "start_frame": { "type": "integer", "description": "Optional 0-based start frame index for frame-accurate video clips" },
+                    "duration_frames": { "type": "integer", "description": "Optional positive frame count for frame-accurate video clips" },
+                    "source_in_frame": { "type": "integer", "description": "Optional 0-based source-in frame index for frame-accurate video clips" },
                     "volume_db": { "type": "number", "default": 0.0 },
                     "muted": { "type": "boolean", "default": false, "description": "Silence only this clip's sound; the picture stays visible" },
                     "transform": { "type": "object" },
@@ -577,7 +580,8 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
                     "from_track_id": { "type": "string" },
                     "clip_id": { "type": "string" },
                     "to_track_id": { "type": "string" },
-                    "target_start_ms": { "type": "integer" }
+                    "target_start_ms": { "type": "integer" },
+                    "target_start_frame": { "type": "integer", "description": "Optional 0-based target start frame index for frame-accurate video clips" }
                 }
             }),
         ),
@@ -593,7 +597,10 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
                     "clip_id": { "type": "string" },
                     "start_ms": { "type": "integer" },
                     "duration_ms": { "type": "integer" },
-                    "source_in_ms": { "type": "integer" }
+                    "source_in_ms": { "type": "integer" },
+                    "start_frame": { "type": "integer" },
+                    "duration_frames": { "type": "integer" },
+                    "source_in_frame": { "type": "integer" }
                 }
             }),
         ),
@@ -882,6 +889,7 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
                 "properties": {
                     "project_path": { "type": "string" },
                     "time_ms": { "type": "integer" },
+                    "frame_index": { "type": "integer", "description": "Optional 0-based frame index for exact frame rendering" },
                     "output_path": { "type": "string" },
                     "max_width": { "type": "integer" }
                 }
@@ -1725,6 +1733,10 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
                         "type": "object",
                         "description": "Camera setup and optional zoom/orbit end state: { position?, end_position?, target?, end_target?, fov_y_deg?, end_fov_y_deg?, roll_deg? }"
                     },
+                    "dof": {
+                        "type": "object",
+                        "description": "Depth-of-Field (Z-Buffer bokeh) settings: { enabled?, focus_distance?, focus_range?, blur_radius?, auto_focus_subject? }"
+                    },
                     "lighting": {
                         "type": "object",
                         "description": "Lighting setup: { ambient_intensity?, key_light_direction?, key_light_intensity?, key_light_color_hex?, environment_preset?: 'none'|'studio_softbox'|'warm_sunset'|'cyber_neon'|'natural_daylight', environment_intensity?, rim_light_intensity?, ground_shadow_enabled?, ground_shadow_opacity?, ground_shadow_softness? }"
@@ -1734,7 +1746,7 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
                         "description": "Material shading: { base_color_hex?, metallic?, roughness? }"
                     },
                     "transform_keyframes": { "type": "array", "description": "Explicit 3D transform keyframes [{ time_ms, position?, rotation_deg?, scale?, easing? }]" },
-                    "camera_keyframes": { "type": "array", "description": "Explicit 3D camera keyframes [{ time_ms, position?, target?, fov_y_deg?, roll_deg?, easing? }]" },
+                    "camera_keyframes": { "type": "array", "description": "Explicit 3D camera keyframes [{ time_ms, position?, target?, fov_y_deg?, roll_deg?, easing?, hold? }]" },
                     "supersample": { "type": "integer", "enum": [1, 2], "default": 1 }
                 }
             }),
@@ -1762,6 +1774,10 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
                     "scale_end": { "type": ["number", "array"] },
                     "easing": { "type": "string", "enum": ["linear", "ease_in", "ease_out", "ease_in_out"] },
                     "camera": { "type": "object" },
+                    "dof": {
+                        "type": "object",
+                        "description": "Depth-of-Field (Z-Buffer bokeh) settings: { enabled?, focus_distance?, focus_range?, blur_radius?, auto_focus_subject? }"
+                    },
                     "lighting": { "type": "object" },
                     "material": { "type": "object" },
                     "transform_keyframes": { "type": "array" },

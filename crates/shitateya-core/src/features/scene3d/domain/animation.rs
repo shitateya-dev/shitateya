@@ -186,6 +186,10 @@ pub struct CameraKeyframe {
     pub fov_y_deg: f32,
     pub roll_deg: f32,
     pub easing: EasingKind,
+    /// When `true`, holds this camera pose completely static until the next keyframe's exact
+    /// timestamp, producing an instantaneous multi-camera cut instead of smooth interpolation.
+    #[serde(default)]
+    pub hold: bool,
 }
 
 /// Evaluates an object's transform at `time_sec` by interpolating sorted keyframes.
@@ -265,7 +269,7 @@ pub fn evaluate_camera_at_time(
     for pair in sorted.windows(2) {
         let a = pair[0];
         let b = pair[1];
-        if time_sec >= a.time_sec && time_sec <= b.time_sec {
+        if time_sec >= a.time_sec && time_sec < b.time_sec {
             let span = b.time_sec - a.time_sec;
             if span <= 1e-9 {
                 return Camera3D {
@@ -273,6 +277,15 @@ pub fn evaluate_camera_at_time(
                     target: b.target,
                     fov_y_deg: b.fov_y_deg,
                     roll_deg: b.roll_deg,
+                    ..*base
+                };
+            }
+            if a.hold {
+                return Camera3D {
+                    position: a.position,
+                    target: a.target,
+                    fov_y_deg: a.fov_y_deg,
+                    roll_deg: a.roll_deg,
                     ..*base
                 };
             }

@@ -1,6 +1,9 @@
 import { listen } from "@tauri-apps/api/event";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
-import { resolveVisibleVisualClipsAt } from "../features/timeline/playbackEngine";
+import {
+  resolveVisibleVisualClipsAt,
+  resolveVisibleVisualClipsAtFrame,
+} from "../features/timeline/playbackEngine";
 import { buildLocalPreviewCachePlan } from "../features/timeline/previewCacheStore";
 import {
   buildDemoProjectHubSnapshot,
@@ -132,7 +135,13 @@ import {
   ZERO_CLIP_ADJUSTMENT,
   ZERO_COLOR_ADJUSTMENT,
 } from "./studioTypes";
-import { isTrackExcludedByMixPreset } from "./timecode";
+import {
+  durationMsForFrameSpan,
+  frameCountForDurationMs,
+  frameIndexForTimeMs,
+  isTrackExcludedByMixPreset,
+  timeMsForFrameIndex,
+} from "./timecode";
 
 export interface SetClipMutedInput {
   projectId: string;
@@ -1136,7 +1145,31 @@ export function createBrowserStudioClient(options?: {
       });
       record.timeline.width = Math.round(input.width);
       record.timeline.height = Math.round(input.height);
-      record.timeline.fps = Math.round(input.fps);
+      const nextFps = Math.max(1, Math.round(input.fps));
+      record.timeline.fps = nextFps;
+      for (const track of record.timeline.tracks) {
+        if (track.kind !== "video") continue;
+        for (const clip of track.clips) {
+          if (clip.startFrame != null || clip.durationFrames != null) {
+            const sf =
+              clip.startFrame != null
+                ? Math.max(0, Math.floor(clip.startFrame))
+                : frameIndexForTimeMs(clip.startMs, nextFps);
+            const df =
+              clip.durationFrames != null
+                ? Math.max(1, Math.floor(clip.durationFrames))
+                : frameCountForDurationMs(clip.durationMs, nextFps);
+            clip.startFrame = sf;
+            clip.durationFrames = df;
+            clip.startMs = timeMsForFrameIndex(sf, nextFps);
+            clip.durationMs = durationMsForFrameSpan(sf, df, nextFps);
+            if (clip.sourceInFrame != null) {
+              clip.sourceInMs = timeMsForFrameIndex(clip.sourceInFrame, nextFps);
+            }
+          }
+        }
+      }
+      record.timeline.totalDurationMs = computeTotalDurationMs(record.timeline.tracks);
       record.timeline.revision += 1;
       return {
         project: updatedProject,
@@ -1884,6 +1917,9 @@ export function createBrowserStudioClient(options?: {
       const tl = record.timeline;
       const clip: TimelineClipDto_Serialize = {
         ...input.clip,
+        startFrame: input.clip.startFrame ?? undefined,
+        durationFrames: input.clip.durationFrames ?? undefined,
+        sourceInFrame: input.clip.sourceInFrame ?? undefined,
         blendMode: input.clip.blendMode ?? undefined,
         model3d: input.clip.model3d ?? undefined,
         advancedColor: input.clip.advancedColor
@@ -1915,6 +1951,32 @@ export function createBrowserStudioClient(options?: {
           secondary: effect.secondary ?? null,
         })),
       };
+      const targetTrackForAdd = tl.tracks.find((t) => t.id === input.trackId);
+      const hasFrameAdd =
+        clip.startFrame != null || clip.durationFrames != null || clip.sourceInFrame != null;
+      if (hasFrameAdd && targetTrackForAdd && targetTrackForAdd.kind !== "video") {
+        throw new Error("Frame-based timing applies to video tracks only");
+      }
+      if (hasFrameAdd && targetTrackForAdd?.kind === "video") {
+        if (clip.durationFrames === 0) {
+          throw new Error("Clip durationFrames must be positive");
+        }
+        const sf =
+          clip.startFrame != null
+            ? Math.max(0, Math.floor(clip.startFrame))
+            : frameIndexForTimeMs(clip.startMs, tl.fps);
+        const df =
+          clip.durationFrames != null
+            ? Math.max(1, Math.floor(clip.durationFrames))
+            : frameCountForDurationMs(clip.durationMs, tl.fps);
+        clip.startFrame = sf;
+        clip.durationFrames = df;
+        clip.startMs = timeMsForFrameIndex(sf, tl.fps);
+        clip.durationMs = durationMsForFrameSpan(sf, df, tl.fps);
+        if (clip.sourceInFrame != null) {
+          clip.sourceInMs = timeMsForFrameIndex(clip.sourceInFrame, tl.fps);
+        }
+      }
       placeClipInTimeline(tl, input.trackId, clip, input.placementMode ?? "append");
       tl.totalDurationMs = computeTotalDurationMs(tl.tracks);
       tl.revision += 1;
@@ -2015,12 +2077,36 @@ export function createBrowserStudioClient(options?: {
       ) {
         throw new Error("Incompatible track kind for clip move");
       }
+      if (input.targetStartFrame != null && toTrack.kind !== "video") {
+        throw new Error("Frame-based move applies to video tracks only");
+      }
       const clipIdx = fromTrack.clips.findIndex((c) => c.id === input.clipId);
       if (clipIdx < 0) {
         throw new Error(`Clip not found: ${input.clipId}`);
       }
       const [clip] = fromTrack.clips.splice(clipIdx, 1);
-      clip.startMs = resolveNonOverlappingStart(toTrack, input.targetStartMs, clip.durationMs);
+      const hasExistingFrames = clip.startFrame != null || clip.durationFrames != null;
+      if (input.targetStartFrame != null || (hasExistingFrames && toTrack.kind === "video")) {
+        const desiredSf =
+          input.targetStartFrame != null
+            ? Math.max(0, Math.floor(input.targetStartFrame))
+            : frameIndexForTimeMs(input.targetStartMs, tl.fps);
+        const df =
+          clip.durationFrames != null
+            ? Math.max(1, Math.floor(clip.durationFrames))
+            : frameCountForDurationMs(clip.durationMs, tl.fps);
+        const desiredStartMs = timeMsForFrameIndex(desiredSf, tl.fps);
+        const desiredDurMs = durationMsForFrameSpan(desiredSf, df, tl.fps);
+        const resolvedMs = resolveNonOverlappingStart(toTrack, desiredStartMs, desiredDurMs);
+        const resolvedSf =
+          resolvedMs === desiredStartMs ? desiredSf : frameIndexForTimeMs(resolvedMs, tl.fps);
+        clip.startFrame = resolvedSf;
+        clip.durationFrames = df;
+        clip.startMs = timeMsForFrameIndex(resolvedSf, tl.fps);
+        clip.durationMs = durationMsForFrameSpan(resolvedSf, df, tl.fps);
+      } else {
+        clip.startMs = resolveNonOverlappingStart(toTrack, input.targetStartMs, clip.durationMs);
+      }
       toTrack.clips.push(clip);
       sortTrackClips(toTrack);
       tl.totalDurationMs = computeTotalDurationMs(tl.tracks);
@@ -2038,15 +2124,62 @@ export function createBrowserStudioClient(options?: {
       if (!track || !clip) {
         throw new Error(`Clip not found: ${input.clipId}`);
       }
-      const nextStart = input.startMs ?? clip.startMs;
-      const nextDuration = input.durationMs ?? clip.durationMs;
-      const nextSourceIn = input.sourceInMs ?? clip.sourceInMs;
-      if (nextDuration <= 0) {
-        throw new Error("Trimmed clip duration must be positive");
+      const hasFramePatch =
+        input.startFrame != null || input.durationFrames != null || input.sourceInFrame != null;
+      if (hasFramePatch && track.kind !== "video") {
+        throw new Error("Frame-based trim applies to video tracks only");
       }
-      clip.startMs = resolveNonOverlappingStart(track, nextStart, nextDuration, clip.id);
-      clip.durationMs = Math.round(nextDuration);
-      clip.sourceInMs = Math.max(0, Math.round(nextSourceIn));
+      if (
+        input.durationFrames !== undefined &&
+        input.durationFrames !== null &&
+        input.durationFrames <= 0
+      ) {
+        throw new Error("Trimmed clip durationFrames must be positive");
+      }
+      const hasExistingFrames = clip.startFrame != null || clip.durationFrames != null;
+      if (hasFramePatch || (hasExistingFrames && track.kind === "video")) {
+        const nextSf =
+          input.startFrame != null
+            ? Math.max(0, Math.floor(input.startFrame))
+            : input.startMs != null
+              ? frameIndexForTimeMs(input.startMs, tl.fps)
+              : clip.startFrame != null
+                ? Math.max(0, Math.floor(clip.startFrame))
+                : frameIndexForTimeMs(clip.startMs, tl.fps);
+        const nextDf =
+          input.durationFrames != null
+            ? Math.max(1, Math.floor(input.durationFrames))
+            : input.durationMs != null
+              ? frameCountForDurationMs(input.durationMs, tl.fps)
+              : clip.durationFrames != null
+                ? Math.max(1, Math.floor(clip.durationFrames))
+                : frameCountForDurationMs(clip.durationMs, tl.fps);
+        const desiredStartMs = timeMsForFrameIndex(nextSf, tl.fps);
+        const desiredDurMs = durationMsForFrameSpan(nextSf, nextDf, tl.fps);
+        const resolvedMs = resolveNonOverlappingStart(track, desiredStartMs, desiredDurMs, clip.id);
+        const resolvedSf =
+          resolvedMs === desiredStartMs ? nextSf : frameIndexForTimeMs(resolvedMs, tl.fps);
+        clip.startFrame = resolvedSf;
+        clip.durationFrames = nextDf;
+        clip.startMs = timeMsForFrameIndex(resolvedSf, tl.fps);
+        clip.durationMs = durationMsForFrameSpan(resolvedSf, nextDf, tl.fps);
+        if (input.sourceInFrame != null) {
+          clip.sourceInFrame = Math.max(0, Math.floor(input.sourceInFrame));
+          clip.sourceInMs = timeMsForFrameIndex(clip.sourceInFrame, tl.fps);
+        } else if (input.sourceInMs != null) {
+          clip.sourceInMs = Math.max(0, Math.round(input.sourceInMs));
+        }
+      } else {
+        const nextStart = input.startMs ?? clip.startMs;
+        const nextDuration = input.durationMs ?? clip.durationMs;
+        const nextSourceIn = input.sourceInMs ?? clip.sourceInMs;
+        if (nextDuration <= 0) {
+          throw new Error("Trimmed clip duration must be positive");
+        }
+        clip.startMs = resolveNonOverlappingStart(track, nextStart, nextDuration, clip.id);
+        clip.durationMs = Math.round(nextDuration);
+        clip.sourceInMs = Math.max(0, Math.round(nextSourceIn));
+      }
       sortTrackClips(track);
       tl.totalDurationMs = computeTotalDurationMs(tl.tracks);
       tl.revision += 1;
@@ -2698,17 +2831,27 @@ export function createBrowserStudioClient(options?: {
     ): Promise<TimelineFrameMetaDto> {
       const record = requireRecord(input.projectId);
       const tl = record.timeline;
-      const activeClipIds = resolveVisibleVisualClipsAt(tl, input.timeMs).map(
-        (entry) => entry.clip.id,
-      );
+      const resolvedFrameIndex =
+        input.frameIndex != null
+          ? Math.max(0, Math.floor(input.frameIndex))
+          : frameIndexForTimeMs(input.timeMs, tl.fps);
+      const resolvedTimeMs =
+        input.frameIndex != null ? timeMsForFrameIndex(resolvedFrameIndex, tl.fps) : input.timeMs;
+      const activeClipIds =
+        input.frameIndex != null
+          ? resolveVisibleVisualClipsAtFrame(tl, resolvedFrameIndex, resolvedTimeMs).map(
+              (entry) => entry.clip.id,
+            )
+          : resolveVisibleVisualClipsAt(tl, input.timeMs).map((entry) => entry.clip.id);
       return {
         projectId: tl.projectId,
         revision: tl.revision,
-        timeMs: input.timeMs,
+        timeMs: resolvedTimeMs,
+        frameIndex: resolvedFrameIndex,
         width: Math.min(tl.width, input.maxWidth ?? tl.width),
         height: tl.height,
         mimeType: "image/png",
-        mediaUri: `shitateya-media://localhost/timeline-frame/${tl.projectId}?timeMs=${Math.round(input.timeMs)}&rev=${tl.revision}`,
+        mediaUri: `shitateya-media://localhost/timeline-frame/${tl.projectId}?frameIndex=${resolvedFrameIndex}&timeMs=${Math.round(resolvedTimeMs)}&rev=${tl.revision}`,
         byteSize: 0,
         activeClipIds,
       };

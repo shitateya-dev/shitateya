@@ -123,6 +123,7 @@ impl AssetLibraryInspectorPort for Scene3dLibraryInspector {
                 ..LightingRig::default()
             },
             duration_sec: 1.0,
+            ..Scene3D::default()
         };
 
         let settings = RenderSettings {

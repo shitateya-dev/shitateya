@@ -153,9 +153,10 @@ pub use transitions::{
     StyledPreviewTransitionEffect, TrackClipTransitionInput, ANGLED_WIPE_FEATHER,
 };
 pub use visibility::{
-    collect_renderable_visual_clips, is_subtitle_track_renderable, is_visual_clip_renderable,
-    is_visual_track_renderable, resolve_visible_visual_clips_at, visual_clip_visible_end_ms,
-    RenderableVisualClipRef, VisibleVisualClipRef,
+    clip_is_active_at_frame, collect_renderable_visual_clips, is_subtitle_track_renderable,
+    is_visual_clip_renderable, is_visual_track_renderable, resolve_visible_visual_clips_at,
+    resolve_visible_visual_clips_at_frame, visual_clip_visible_end_ms, RenderableVisualClipRef,
+    VisibleVisualClipRef,
 };
 pub use voice_cleanup::{
     build_voice_cleanup_ffmpeg_filters, build_voice_cleanup_filter_stages,
@@ -858,11 +859,77 @@ pub struct TimelineClip {
     /// and then to the automatic rules in [`resolve_clip_fit_mode`].
     #[serde(default)]
     pub fit_mode: Option<ClipFitMode>,
+    /// Optional 0-based start frame index for frame-accurate video clips.
+    /// Legacy `.sht` files and audio clips omit this (`None`) and remain millisecond-based.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_frame: Option<u64>,
+    /// Optional positive display duration in frames for frame-accurate video clips.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_frames: Option<u64>,
+    /// Optional 0-based source-in frame index for frame-accurate video clips.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_in_frame: Option<u64>,
 }
 
 impl TimelineClip {
     pub fn end_ms(&self) -> u32 {
         self.start_ms.saturating_add(self.duration_ms)
+    }
+
+    pub fn has_frame_timing(&self) -> bool {
+        self.start_frame.is_some() || self.duration_frames.is_some()
+    }
+
+    /// Returns the half-open integer frame range `[start_frame, end_frame)` when this clip
+    /// uses frame-based timing, or `None` for legacy millisecond-based clips.
+    pub fn effective_frame_range(&self, fps: u32) -> Option<(u64, u64)> {
+        if !self.has_frame_timing() {
+            return None;
+        }
+        let sf = self
+            .start_frame
+            .unwrap_or_else(|| TimelineSequence::frame_index_for_time_ms(self.start_ms, fps));
+        let df = self
+            .duration_frames
+            .unwrap_or_else(|| TimelineSequence::frame_count_for_duration_ms(self.duration_ms, fps))
+            .max(1);
+        Some((sf, sf.saturating_add(df)))
+    }
+
+    /// Returns the effective end timestamp (ms), accounting for frame-based ranges so timeline
+    /// duration always covers every active frame.
+    pub fn effective_end_ms(&self, fps: u32) -> u32 {
+        if let Some((_, ef)) = self.effective_frame_range(fps) {
+            self.end_ms()
+                .max(TimelineSequence::time_ms_for_frame_index(ef, fps))
+        } else {
+            self.end_ms()
+        }
+    }
+
+    /// Synchronizes `start_ms` / `duration_ms` / `source_in_ms` from explicit frame fields
+    /// while preserving frame fields as the authoritative source of truth.
+    pub fn sync_ms_from_frames(&mut self, fps: u32) {
+        if self.has_frame_timing() {
+            let sf = self
+                .start_frame
+                .unwrap_or_else(|| TimelineSequence::frame_index_for_time_ms(self.start_ms, fps));
+            let df = self
+                .duration_frames
+                .unwrap_or_else(|| {
+                    TimelineSequence::frame_count_for_duration_ms(self.duration_ms, fps)
+                })
+                .max(1);
+            self.start_frame = Some(sf);
+            self.duration_frames = Some(df);
+            let start_ms = TimelineSequence::time_ms_for_frame_index(sf, fps);
+            let end_ms = TimelineSequence::time_ms_for_frame_index(sf.saturating_add(df), fps);
+            self.start_ms = start_ms;
+            self.duration_ms = end_ms.saturating_sub(start_ms).max(1);
+        }
+        if let Some(sif) = self.source_in_frame {
+            self.source_in_ms = TimelineSequence::time_ms_for_frame_index(sif, fps);
+        }
     }
 
     pub fn effective_audio_gain_db(&self) -> f64 {
@@ -963,6 +1030,11 @@ impl TimelineClip {
         if self.duration_ms == 0 {
             return Err(TimelineError::InvalidSpec(
                 "Clip duration must be positive".to_string(),
+            ));
+        }
+        if self.duration_frames == Some(0) {
+            return Err(TimelineError::InvalidSpec(
+                "Clip duration_frames must be positive".to_string(),
             ));
         }
         self.transform.validate()?;
@@ -1111,9 +1183,85 @@ impl TimelineTrack {
         candidate
     }
 
-    pub fn sort_clips(&mut self) {
+    pub fn has_frame_overlap(
+        &self,
+        start_frame: u64,
+        duration_frames: u64,
+        fps: u32,
+        ignore_clip_id: Option<&str>,
+    ) -> bool {
+        let end_frame = start_frame.saturating_add(duration_frames.max(1));
+        let start_ms = TimelineSequence::time_ms_for_frame_index(start_frame, fps);
+        let end_ms = TimelineSequence::time_ms_for_frame_index(end_frame, fps).max(start_ms + 1);
+        self.clips.iter().any(|existing| {
+            if ignore_clip_id.is_some_and(|ignore| existing.id == ignore) {
+                return false;
+            }
+            if let Some((es, ee)) = existing.effective_frame_range(fps) {
+                es < end_frame && start_frame < ee
+            } else {
+                existing.start_ms < end_ms && start_ms < existing.end_ms()
+            }
+        })
+    }
+
+    /// Finds a guaranteed non-overlapping start frame on this track at or near `desired_start_frame`.
+    pub fn resolve_non_overlapping_start_frame(
+        &self,
+        desired_start_frame: u64,
+        duration_frames: u64,
+        fps: u32,
+        ignore_clip_id: Option<&str>,
+    ) -> u64 {
+        let dur_frames = duration_frames.max(1);
+        if !self.has_frame_overlap(desired_start_frame, dur_frames, fps, ignore_clip_id) {
+            return desired_start_frame;
+        }
+        let mut others: Vec<(u64, u64)> = self
+            .clips
+            .iter()
+            .filter(|c| ignore_clip_id.is_none_or(|ignore| c.id != ignore))
+            .map(|c| {
+                c.effective_frame_range(fps).unwrap_or_else(|| {
+                    let s = TimelineSequence::frame_index_for_time_ms(c.start_ms, fps);
+                    let e = TimelineSequence::frame_index_for_time_ms(c.end_ms(), fps).max(s + 1);
+                    (s, e)
+                })
+            })
+            .collect();
+        others.sort_by_key(|&(s, _)| s);
+
+        let mut candidate = desired_start_frame;
+        for (es, ee) in others {
+            let cand_end = candidate.saturating_add(dur_frames);
+            if es < cand_end && candidate < ee {
+                candidate = ee;
+            }
+        }
+        candidate
+    }
+
+    pub fn tail_frame(&self, fps: u32) -> u64 {
         self.clips
-            .sort_by_key(|clip| (clip.start_ms, clip.id.clone()));
+            .iter()
+            .map(|clip| {
+                clip.effective_frame_range(fps).map_or_else(
+                    || TimelineSequence::frame_index_for_time_ms(clip.end_ms(), fps),
+                    |(_, ef)| ef,
+                )
+            })
+            .max()
+            .unwrap_or(0)
+    }
+
+    pub fn sort_clips(&mut self) {
+        self.clips.sort_by_key(|clip| {
+            (
+                clip.start_ms,
+                clip.start_frame.unwrap_or(0),
+                clip.id.clone(),
+            )
+        });
     }
 }
 
@@ -1205,11 +1353,35 @@ impl TimelineSequence {
         }
     }
 
+    /// Converts a 0-based integer frame index into its nearest integer millisecond timestamp
+    /// using exact rational rounding (`round(frame_index * 1000 / fps)`).
+    pub fn time_ms_for_frame_index(frame_index: u64, fps: u32) -> u32 {
+        let safe_fps = u128::from(fps.max(1));
+        ((u128::from(frame_index) * 1_000 + safe_fps / 2) / safe_fps).min(u128::from(u32::MAX))
+            as u32
+    }
+
+    /// Converts an integer millisecond timestamp into its nearest 0-based integer frame index
+    /// (`round(time_ms * fps / 1000)`). Guaranteed exact inverse of [`Self::time_ms_for_frame_index`]
+    /// for every `fps` in `1..=240`.
+    pub fn frame_index_for_time_ms(time_ms: u32, fps: u32) -> u64 {
+        let safe_fps = u128::from(fps.max(1));
+        ((u128::from(time_ms) * safe_fps + 500) / 1_000) as u64
+    }
+
+    /// Converts a positive millisecond duration into a positive integer frame count (`>= 1`).
+    pub fn frame_count_for_duration_ms(duration_ms: u32, fps: u32) -> u64 {
+        Self::frame_index_for_time_ms(duration_ms, fps).max(1)
+    }
+
     pub fn total_duration_ms(&self) -> u32 {
         let max_clip = self
             .tracks
             .iter()
-            .flat_map(|t| t.clips.iter().map(TimelineClip::end_ms))
+            .flat_map(|t| {
+                let fps = self.fps;
+                t.clips.iter().map(move |clip| clip.effective_end_ms(fps))
+            })
             .max()
             .unwrap_or(0);
         let max_subtitle = self
@@ -2308,12 +2480,32 @@ impl TimelineSequence {
                 "Cannot place media clip on subtitle track '{track_id}'"
             )));
         }
+        if target_kind != TrackKind::Video
+            && (clip.start_frame.is_some()
+                || clip.duration_frames.is_some()
+                || clip.source_in_frame.is_some())
+        {
+            return Err(TimelineError::InvalidSpec(format!(
+                "Frame-based timing applies to video tracks only (track '{track_id}' is {target_kind:?})"
+            )));
+        }
+        if target_kind == TrackKind::Video && clip.has_frame_timing() {
+            clip.sync_ms_from_frames(self.fps);
+        }
 
+        let fps = self.fps;
         match placement_mode {
             ClipPlacementMode::Append => {
-                let tail_ms = self.tracks[target_idx].tail_ms();
-                if clip.start_ms < tail_ms {
-                    clip.start_ms = tail_ms;
+                if clip.has_frame_timing() {
+                    let tail_frame = self.tracks[target_idx].tail_frame(fps);
+                    let sf = clip.start_frame.unwrap_or(0).max(tail_frame);
+                    clip.start_frame = Some(sf);
+                    clip.sync_ms_from_frames(fps);
+                } else {
+                    let tail_ms = self.tracks[target_idx].tail_ms();
+                    if clip.start_ms < tail_ms {
+                        clip.start_ms = tail_ms;
+                    }
                 }
                 let chosen_id = self.tracks[target_idx].id.clone();
                 self.tracks[target_idx].clips.push(clip);
@@ -2321,11 +2513,14 @@ impl TimelineSequence {
                 Ok(chosen_id)
             }
             ClipPlacementMode::Overlay => {
-                // Find first same-kind track starting from target_idx without overlap at clip.start_ms
+                // Find first same-kind track starting from target_idx without overlap
                 for idx in target_idx..self.tracks.len() {
-                    if self.tracks[idx].kind == target_kind
-                        && !self.tracks[idx].has_overlap(clip.start_ms, clip.duration_ms, None)
-                    {
+                    let overlaps = if let Some((sf, ef)) = clip.effective_frame_range(fps) {
+                        self.tracks[idx].has_frame_overlap(sf, ef - sf, fps, None)
+                    } else {
+                        self.tracks[idx].has_overlap(clip.start_ms, clip.duration_ms, None)
+                    };
+                    if self.tracks[idx].kind == target_kind && !overlaps {
                         let chosen_id = self.tracks[idx].id.clone();
                         self.tracks[idx].clips.push(clip);
                         self.tracks[idx].sort_clips();
@@ -2344,12 +2539,23 @@ impl TimelineSequence {
                 Ok(new_track_id)
             }
             ClipPlacementMode::Exact => {
-                let resolved_start = self.tracks[target_idx].resolve_non_overlapping_start(
-                    clip.start_ms,
-                    clip.duration_ms,
-                    None,
-                );
-                clip.start_ms = resolved_start;
+                if let Some((sf, ef)) = clip.effective_frame_range(fps) {
+                    let resolved_sf = self.tracks[target_idx].resolve_non_overlapping_start_frame(
+                        sf,
+                        ef - sf,
+                        fps,
+                        None,
+                    );
+                    clip.start_frame = Some(resolved_sf);
+                    clip.sync_ms_from_frames(fps);
+                } else {
+                    let resolved_start = self.tracks[target_idx].resolve_non_overlapping_start(
+                        clip.start_ms,
+                        clip.duration_ms,
+                        None,
+                    );
+                    clip.start_ms = resolved_start;
+                }
                 let chosen_id = self.tracks[target_idx].id.clone();
                 self.tracks[target_idx].clips.push(clip);
                 self.tracks[target_idx].sort_clips();
@@ -2364,6 +2570,17 @@ impl TimelineSequence {
         clip_id: &str,
         to_track_id: &str,
         target_start_ms: u32,
+    ) -> Result<(), TimelineError> {
+        self.move_clip_with_frame(from_track_id, clip_id, to_track_id, target_start_ms, None)
+    }
+
+    pub fn move_clip_with_frame(
+        &mut self,
+        from_track_id: &str,
+        clip_id: &str,
+        to_track_id: &str,
+        target_start_ms: u32,
+        target_start_frame: Option<u64>,
     ) -> Result<(), TimelineError> {
         let from_idx = self
             .tracks
@@ -2385,6 +2602,11 @@ impl TimelineSequence {
                 "Cannot move clip from track '{from_track_id}' ({from_kind:?}) to incompatible track '{to_track_id}' ({to_kind:?})"
             )));
         }
+        if target_start_frame.is_some() && to_kind != TrackKind::Video {
+            return Err(TimelineError::InvalidSpec(format!(
+                "Frame-based move applies to video tracks only (track '{to_track_id}' is {to_kind:?})"
+            )));
+        }
 
         let clip_pos = self.tracks[from_idx]
             .clips
@@ -2392,13 +2614,37 @@ impl TimelineSequence {
             .position(|c| c.id == clip_id)
             .ok_or_else(|| TimelineError::ClipNotFound(clip_id.to_string()))?;
         let mut clip = self.tracks[from_idx].clips.remove(clip_pos);
+        let fps = self.fps;
 
-        let snapped_start = self.tracks[to_idx].resolve_non_overlapping_start(
-            target_start_ms,
-            clip.duration_ms,
-            None,
-        );
-        clip.start_ms = snapped_start;
+        if let Some(desired_sf) = target_start_frame {
+            let df = clip
+                .duration_frames
+                .unwrap_or_else(|| Self::frame_count_for_duration_ms(clip.duration_ms, fps))
+                .max(1);
+            let resolved_sf =
+                self.tracks[to_idx].resolve_non_overlapping_start_frame(desired_sf, df, fps, None);
+            clip.start_frame = Some(resolved_sf);
+            clip.duration_frames = Some(df);
+            clip.sync_ms_from_frames(fps);
+        } else if clip.has_frame_timing() {
+            let desired_sf = Self::frame_index_for_time_ms(target_start_ms, fps);
+            let df = clip
+                .duration_frames
+                .unwrap_or_else(|| Self::frame_count_for_duration_ms(clip.duration_ms, fps))
+                .max(1);
+            let resolved_sf =
+                self.tracks[to_idx].resolve_non_overlapping_start_frame(desired_sf, df, fps, None);
+            clip.start_frame = Some(resolved_sf);
+            clip.duration_frames = Some(df);
+            clip.sync_ms_from_frames(fps);
+        } else {
+            let snapped_start = self.tracks[to_idx].resolve_non_overlapping_start(
+                target_start_ms,
+                clip.duration_ms,
+                None,
+            );
+            clip.start_ms = snapped_start;
+        }
         self.tracks[to_idx].clips.push(clip);
         self.tracks[to_idx].sort_clips();
         Ok(())
@@ -2412,6 +2658,31 @@ impl TimelineSequence {
         duration_ms: Option<u32>,
         source_in_ms: Option<u32>,
     ) -> Result<(), TimelineError> {
+        self.trim_clip_with_frames(
+            track_id,
+            clip_id,
+            start_ms,
+            duration_ms,
+            source_in_ms,
+            None,
+            None,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn trim_clip_with_frames(
+        &mut self,
+        track_id: &str,
+        clip_id: &str,
+        start_ms: Option<u32>,
+        duration_ms: Option<u32>,
+        source_in_ms: Option<u32>,
+        start_frame: Option<u64>,
+        duration_frames: Option<u64>,
+        source_in_frame: Option<u64>,
+    ) -> Result<(), TimelineError> {
+        let fps = self.fps;
         let track = self
             .tracks
             .iter_mut()
@@ -2424,6 +2695,58 @@ impl TimelineSequence {
             .find(|c| c.id == clip_id)
             .cloned()
             .ok_or_else(|| TimelineError::ClipNotFound(clip_id.to_string()))?;
+
+        let has_frame_patch =
+            start_frame.is_some() || duration_frames.is_some() || source_in_frame.is_some();
+        if has_frame_patch && track.kind != TrackKind::Video {
+            return Err(TimelineError::InvalidSpec(format!(
+                "Frame-based trim applies to video tracks only (track '{track_id}' is {:?})",
+                track.kind
+            )));
+        }
+        if duration_frames == Some(0) {
+            return Err(TimelineError::InvalidSpec(
+                "Trimmed clip duration_frames must be positive".to_string(),
+            ));
+        }
+
+        if has_frame_patch || existing.has_frame_timing() {
+            if duration_ms == Some(0) {
+                return Err(TimelineError::InvalidSpec(
+                    "Trimmed clip duration must be positive".to_string(),
+                ));
+            }
+            let next_sf = start_frame
+                .or_else(|| start_ms.map(|ms| Self::frame_index_for_time_ms(ms, fps)))
+                .or(existing.start_frame)
+                .unwrap_or_else(|| Self::frame_index_for_time_ms(existing.start_ms, fps));
+            let next_df = duration_frames
+                .or_else(|| duration_ms.map(|ms| Self::frame_count_for_duration_ms(ms, fps)))
+                .or(existing.duration_frames)
+                .unwrap_or_else(|| Self::frame_count_for_duration_ms(existing.duration_ms, fps))
+                .max(1);
+            let next_sif = source_in_frame.or(existing.source_in_frame);
+            let next_source_in_ms = source_in_ms.unwrap_or(existing.source_in_ms);
+
+            let resolved_sf =
+                track.resolve_non_overlapping_start_frame(next_sf, next_df, fps, Some(clip_id));
+
+            let clip = track
+                .clips
+                .iter_mut()
+                .find(|c| c.id == clip_id)
+                .ok_or_else(|| TimelineError::ClipNotFound(clip_id.to_string()))?;
+            clip.start_frame = Some(resolved_sf);
+            clip.duration_frames = Some(next_df);
+            clip.source_in_frame = next_sif;
+            if next_sif.is_none() {
+                clip.source_in_ms = next_source_in_ms;
+            }
+            clip.sync_ms_from_frames(fps);
+            clip.validate()?;
+            track.sort_clips();
+            return Ok(());
+        }
 
         let next_start = start_ms.unwrap_or(existing.start_ms);
         let next_dur = duration_ms.unwrap_or(existing.duration_ms);
@@ -2507,13 +2830,16 @@ impl TimelineSequence {
             }
         }
 
+        let orig_frame_range = orig.effective_frame_range(self.fps);
+        let orig_source_in_frame = orig.source_in_frame;
+
         let mut left_clip = orig.clone();
         left_clip.duration_ms = left_duration;
         left_clip.keyframes = left_keyframes;
         left_clip.fade_in_ms = orig.fade_in_ms.min(left_duration);
         left_clip.fade_out_ms = 0;
 
-        let right_clip = TimelineClip {
+        let mut right_clip = TimelineClip {
             id: candidate_right_id.clone(),
             name: format!("{} (Part 2)", orig.name),
             source_path: orig.source_path,
@@ -2538,7 +2864,33 @@ impl TimelineSequence {
             fade_out_ms: orig.fade_out_ms.min(right_duration),
             muted: orig.muted,
             fit_mode: orig.fit_mode,
+            start_frame: None,
+            duration_frames: None,
+            source_in_frame: None,
         };
+
+        if let Some((sf, ef)) = orig_frame_range {
+            let split_f = Self::frame_index_for_time_ms(split_at_ms, self.fps);
+            if split_f > sf && split_f < ef {
+                let left_df = split_f - sf;
+                let right_df = ef - split_f;
+                left_clip.start_frame = Some(sf);
+                left_clip.duration_frames = Some(left_df);
+                left_clip.sync_ms_from_frames(self.fps);
+
+                right_clip.start_frame = Some(split_f);
+                right_clip.duration_frames = Some(right_df);
+                if let Some(orig_sif) = orig_source_in_frame {
+                    let src_adv_frames = ((left_df as f64) * speed).round().max(0.0) as u64;
+                    right_clip.source_in_frame = Some(orig_sif.saturating_add(src_adv_frames));
+                }
+                right_clip.sync_ms_from_frames(self.fps);
+            } else {
+                left_clip.start_frame = None;
+                left_clip.duration_frames = None;
+                left_clip.source_in_frame = None;
+            }
+        }
 
         track.clips[clip_idx] = left_clip;
         track.clips.insert(clip_idx + 1, right_clip);
@@ -2617,6 +2969,27 @@ impl TimelineSequence {
         max_width: Option<u32>,
         background_hex: String,
     ) -> TimelineFrameSpec {
+        let frame_index = Self::frame_index_for_time_ms(time_ms, self.fps);
+        self.build_frame_spec_internal(frame_index, time_ms, max_width, background_hex)
+    }
+
+    pub fn build_frame_spec_at_frame(
+        &self,
+        frame_index: u64,
+        max_width: Option<u32>,
+        background_hex: String,
+    ) -> TimelineFrameSpec {
+        let time_ms = Self::time_ms_for_frame_index(frame_index, self.fps);
+        self.build_frame_spec_internal(frame_index, time_ms, max_width, background_hex)
+    }
+
+    fn build_frame_spec_internal(
+        &self,
+        frame_index: u64,
+        time_ms: u32,
+        max_width: Option<u32>,
+        background_hex: String,
+    ) -> TimelineFrameSpec {
         let full_width = even_px(self.width.max(2));
         let full_height = even_px(self.height.max(2));
         let (out_width, out_height) = match max_width {
@@ -2635,20 +3008,22 @@ impl TimelineSequence {
             ((sx + sy) * 0.5).clamp(1e-3, 1.0)
         };
 
-        let active_layers: Vec<ActiveFrameLayer> = resolve_visible_visual_clips_at(self, time_ms)
-            .into_iter()
-            .map(|entry| {
-                self.build_active_frame_layer(
-                    entry.track,
-                    entry.clip,
-                    entry.video_track_order,
-                    out_width,
-                    out_height,
-                    time_ms,
-                    entry.transition,
-                )
-            })
-            .collect();
+        let active_layers: Vec<ActiveFrameLayer> =
+            resolve_visible_visual_clips_at_frame(self, frame_index, time_ms)
+                .into_iter()
+                .map(|entry| {
+                    self.build_active_frame_layer(
+                        entry.track,
+                        entry.clip,
+                        entry.video_track_order,
+                        out_width,
+                        out_height,
+                        frame_index,
+                        time_ms,
+                        entry.transition,
+                    )
+                })
+                .collect();
 
         let active_adjustment_clips: Vec<AdjustmentClip> = self
             .adjustment_clips
@@ -2691,6 +3066,7 @@ impl TimelineSequence {
             project_id: self.project_id.clone(),
             revision: self.revision,
             time_ms,
+            frame_index,
             fps: self.fps.max(1),
             width: out_width,
             height: out_height,
@@ -2713,20 +3089,32 @@ impl TimelineSequence {
         video_track_order: usize,
         out_width: u32,
         out_height: u32,
+        frame_index: u64,
         time_ms: u32,
         transition: Option<ActiveLayerTransition>,
     ) -> ActiveFrameLayer {
-        let holding_tail = time_ms >= clip.end_ms();
+        let exact_frame_range = clip.effective_frame_range(self.fps);
+        let holding_tail = match exact_frame_range {
+            Some((_, ef)) => frame_index >= ef,
+            None => time_ms >= clip.end_ms(),
+        };
         let transform_local_ms = if holding_tail {
             clip.duration_ms
+        } else if let Some((sf, _)) = exact_frame_range {
+            Self::time_ms_for_frame_index(frame_index.saturating_sub(sf), self.fps)
         } else {
             time_ms.saturating_sub(clip.start_ms)
         };
         let sample_local_sec = if holding_tail {
             // 動画素材の末尾フレームを確実に抽出するため、EOF を避けて 1 フレーム手前を参照する。
-            let end_sec = snap_timeline_ms_to_frame_sec(clip.duration_ms, self.fps);
             let step_sec = 1.0 / f64::from(self.fps.max(1));
+            let end_sec = match exact_frame_range {
+                Some((sf, ef)) => (ef.saturating_sub(sf) as f64) * step_sec,
+                None => snap_timeline_ms_to_frame_sec(clip.duration_ms, self.fps),
+            };
             (end_sec - step_sec).max(0.0)
+        } else if let Some((sf, _)) = exact_frame_range {
+            (frame_index.saturating_sub(sf) as f64) / f64::from(self.fps.max(1))
         } else {
             let t_sec = snap_timeline_ms_to_frame_sec(time_ms, self.fps);
             let start_sec = snap_timeline_ms_to_frame_sec(clip.start_ms, self.fps);
@@ -2883,6 +3271,15 @@ impl TimelineSequence {
         self.width = width;
         self.height = height;
         self.fps = fps;
+        for track in &mut self.tracks {
+            if track.kind == TrackKind::Video {
+                for clip in &mut track.clips {
+                    if clip.has_frame_timing() {
+                        clip.sync_ms_from_frames(fps);
+                    }
+                }
+            }
+        }
         Ok(())
     }
 
@@ -3122,6 +3519,8 @@ pub struct TimelineFrameSpec {
     pub project_id: String,
     pub revision: u32,
     pub time_ms: u32,
+    #[serde(default)]
+    pub frame_index: u64,
     #[serde(default = "default_frame_fps")]
     pub fps: u32,
     pub width: u32,
@@ -3147,6 +3546,7 @@ pub struct RenderedTimelineFrame {
     pub project_id: String,
     pub revision: u32,
     pub time_ms: u32,
+    pub frame_index: u64,
     pub width: u32,
     pub height: u32,
     pub mime_type: String,

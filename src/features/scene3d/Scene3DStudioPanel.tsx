@@ -67,6 +67,11 @@ import {
   type Scene3DAssetLibraryHandoff,
 } from "./lookDevEngine";
 import {
+  getScene3DDofPreset,
+  resolveScene3DDofFocusDistance,
+  SCENE3D_DOF_PRESETS,
+} from "./scene3dDof";
+import {
   getScene3DBackdropPreset,
   getStudioEnvPreset,
   normalizeText3DExtrusionStyle,
@@ -160,12 +165,14 @@ export interface Scene3DStudioPanelProps {
   ipcBridge?: Audio3dIpcBridge;
   /** 「詳細書き出し・連携」ポップオーバーの初期開閉状態（既定: 折りたたみ） */
   initialExportDrawerOpen?: boolean;
+  /** 右側インスペクタの初期タブ（既定: "object"） */
+  initialInspectorTab?: Scene3DInspectorTabId;
   defaultMeshInspectPath?: string;
   defaultPngOutputPath?: string;
   defaultVideoOutputPath?: string;
 }
 
-type InspectorTabId = "object" | "camera" | "lighting";
+export type Scene3DInspectorTabId = "object" | "camera" | "lighting" | "inspect";
 
 function formatTimecode(ms: number): string {
   const safe = Math.max(0, Math.round(ms));
@@ -323,12 +330,14 @@ export function Scene3DStudioPanel({
   onSaveModelToAssetLibrary,
   ipcBridge,
   initialExportDrawerOpen = false,
+  initialInspectorTab = "object",
   defaultMeshInspectPath = "",
   defaultPngOutputPath = "",
   defaultVideoOutputPath = "",
 }: Scene3DStudioPanelProps) {
   const scene = useScene3DState();
-  const [inspectorTab, setInspectorTab] = useState<InspectorTabId>("object");
+  const [inspectorTab, setInspectorTab] = useState<Scene3DInspectorTabId>(initialInspectorTab);
+  const inspectorScrollRef = useRef<HTMLDivElement | null>(null);
   const [exportDrawerOpen, setExportDrawerOpen] = useState<boolean>(initialExportDrawerOpen);
   const [cameraPreset, setCameraPreset] = useState<Scene3DCameraPreset>("perspective");
   const [ipcMeshPath, setIpcMeshPath] = useState<string>(defaultMeshInspectPath);
@@ -414,6 +423,10 @@ export function Scene3DStudioPanel({
     () => getStudioEnvPreset(scene.environment.environmentPreset),
     [scene.environment.environmentPreset],
   );
+  const resolvedDofFocusDistance = useMemo(
+    () => resolveScene3DDofFocusDistance(scene.dof, evaluatedFrame.camera),
+    [scene.dof, evaluatedFrame.camera],
+  );
   const activeTextExtrusion = useMemo(() => {
     if (selectedObject?.kind === "text3d") {
       return normalizeText3DExtrusionStyle({
@@ -449,6 +462,20 @@ export function Scene3DStudioPanel({
       cancelled = true;
     };
   }, [effectiveBgUrl]);
+
+  const handleSelectInspectorTab = (nextTab: Scene3DInspectorTabId) => {
+    setInspectorTab(nextTab);
+    if (inspectorScrollRef.current) {
+      inspectorScrollRef.current.scrollTop = 0;
+    }
+  };
+
+  // タブ切替時にインスペクタのスクロール位置を必ず先頭へ戻す
+  useEffect(() => {
+    if (inspectorTab && inspectorScrollRef.current) {
+      inspectorScrollRef.current.scrollTop = 0;
+    }
+  }, [inspectorTab]);
 
   // ビューポートのサイズ追従
   useEffect(() => {
@@ -534,6 +561,7 @@ export function Scene3DStudioPanel({
       lightingRigId: evaluatedFrame.lightingRigId,
       objects: evaluatedFrame.renderObjects,
       environment: scene.environment,
+      dof: scene.dof,
       renderTarget: "viewport",
       showGrid: scene.showGrid,
       showGizmo: scene.showGizmo,
@@ -550,6 +578,7 @@ export function Scene3DStudioPanel({
     evaluatedFrame,
     viewportSize,
     scene.environment,
+    scene.dof,
     scene.showGrid,
     scene.showGizmo,
     scene.showWireframe,
@@ -667,6 +696,7 @@ export function Scene3DStudioPanel({
             lightingRigId: latestFrame.lightingRigId,
             objects: latestFrame.renderObjects,
             environment: latestScene.environment,
+            dof: latestScene.dof,
             renderTarget: "export",
             showGrid:
               latestScene.environment.backdropId === "transparent" ? false : latestScene.showGrid,
@@ -1477,7 +1507,7 @@ export function Scene3DStudioPanel({
       )}
 
       {/* メイン 3 ペイン：左シーンツリー / 中央 3D ビューポート / 右インスペクタ */}
-      <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[220px_minmax(0,1fr)_272px]">
+      <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[216px_minmax(0,1fr)_284px]">
         {/* 左ペイン：シーンツリー */}
         <aside
           data-scene3d-tree="true"
@@ -1506,7 +1536,7 @@ export function Scene3DStudioPanel({
                     type="button"
                     onClick={() => {
                       scene3dActions.selectObject(obj.id);
-                      setInspectorTab("object");
+                      handleSelectInspectorTab("object");
                     }}
                     className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
                   >
@@ -1597,12 +1627,12 @@ export function Scene3DStudioPanel({
             </div>
           </div>
 
-          {/* カメラ・照明クイック選択 */}
-          <div className="border-t border-[var(--border-subtle)] p-1.5 text-[10px]">
+          {/* カメラ・照明・検品クイック選択 */}
+          <div className="space-y-1 border-t border-[var(--border-subtle)] p-1.5 text-[10px]">
             <button
               type="button"
-              onClick={() => setInspectorTab("camera")}
-              className={`mb-1 flex w-full items-center justify-between rounded-[2px] px-2 py-1 ${
+              onClick={() => handleSelectInspectorTab("camera")}
+              className={`flex w-full items-center justify-between rounded-[2px] px-2 py-1 ${
                 inspectorTab === "camera"
                   ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
                   : "bg-[var(--bg-surface)]/50 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
@@ -1618,7 +1648,7 @@ export function Scene3DStudioPanel({
             </button>
             <button
               type="button"
-              onClick={() => setInspectorTab("lighting")}
+              onClick={() => handleSelectInspectorTab("lighting")}
               className={`flex w-full items-center justify-between rounded-[2px] px-2 py-1 ${
                 inspectorTab === "lighting"
                   ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
@@ -1631,6 +1661,23 @@ export function Scene3DStudioPanel({
               </span>
               <span className="font-mono text-[9px] tabular-nums">
                 {activeLightingRig.shortLabel}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => handleSelectInspectorTab("inspect")}
+              className={`flex w-full items-center justify-between rounded-[2px] px-2 py-1 ${
+                inspectorTab === "inspect"
+                  ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
+                  : "bg-[var(--bg-surface)]/50 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+              }`}
+            >
+              <span className="flex items-center gap-1.5">
+                <ScanSearch className="h-3 w-3 text-[#6ec99b]" />
+                <span>ルックデブ検品</span>
+              </span>
+              <span className="font-mono text-[9px] tabular-nums">
+                {activeShadingSpec.shortLabel}
               </span>
             </button>
           </div>
@@ -1683,17 +1730,23 @@ export function Scene3DStudioPanel({
           </div>
         </div>
 
-        {/* 右ペイン：インスペクタ（オブジェクト / カメラ / 照明） */}
+        {/* 右ペイン：インスペクタ（オブジェクト / カメラ / 照明 / 検品） */}
         <aside
           data-scene3d-inspector="true"
           className="flex min-h-0 flex-col border-t border-[var(--border-default)] bg-[var(--bg-panel)] lg:border-t-0 lg:border-l"
         >
-          <div className="grid grid-cols-3 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[10px]">
+          <div
+            role="tablist"
+            aria-label="3D インスペクタタブ"
+            data-testid="scene3d-inspector-tabs"
+            className="flex shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[10px]"
+          >
             {(
               [
-                { id: "object", label: "オブジェクト", icon: Box },
-                { id: "camera", label: "カメラ", icon: Camera },
-                { id: "lighting", label: "照明", icon: Lightbulb },
+                { id: "object", label: "オブジェクト", icon: Box, flexClass: "flex-[1.45]" },
+                { id: "camera", label: "カメラ", icon: Camera, flexClass: "flex-1" },
+                { id: "lighting", label: "照明", icon: Lightbulb, flexClass: "flex-1" },
+                { id: "inspect", label: "検品", icon: ScanSearch, flexClass: "flex-1" },
               ] as const
             ).map((tab) => {
               const Icon = tab.icon;
@@ -1702,406 +1755,31 @@ export function Scene3DStudioPanel({
                 <button
                   key={tab.id}
                   type="button"
-                  onClick={() => setInspectorTab(tab.id)}
-                  className={`flex items-center justify-center gap-1 border-b-2 py-1.5 font-medium ${
+                  role="tab"
+                  aria-selected={active}
+                  data-testid={`scene3d-inspector-tab-${tab.id}`}
+                  data-scene3d-inspector-tab={tab.id}
+                  onClick={() => handleSelectInspectorTab(tab.id)}
+                  className={`${tab.flexClass} flex min-w-0 items-center justify-center gap-0.5 whitespace-nowrap border-b-2 px-1 py-1.5 font-medium transition-colors ${
                     active
                       ? "border-[var(--accent-focus)] bg-[var(--bg-panel)] text-[var(--text-primary)]"
                       : "border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                   }`}
                 >
-                  <Icon className="h-3 w-3" />
+                  <Icon className="h-3 w-3 shrink-0" />
                   <span>{tab.label}</span>
                 </button>
               );
             })}
           </div>
 
-          <div className="flex-1 space-y-2.5 overflow-y-auto p-2.5">
-            {/* Look-Dev 検品（シェーディング4種・造形診断・4面図PNG書き出し・共有ライブラリー登録） */}
-            <section
-              data-testid="scene3d-lookdev-panel"
-              aria-label="ルックデブ検品と書き出し"
-              className="space-y-2 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 p-2"
-            >
-              <div className="flex items-center justify-between gap-1">
-                <span className="flex items-center gap-1 text-[10px] font-semibold text-[var(--text-primary)]">
-                  <ScanSearch className="h-3 w-3 shrink-0 text-[var(--accent-focus)]" />
-                  <span>ルックデブ検品</span>
-                </span>
-                <span
-                  data-testid="scene3d-mesh-health-badge"
-                  className={`rounded-[2px] border px-1.5 py-0.5 text-[9px] font-semibold ${
-                    meshDiagnostics.health === "ok"
-                      ? "border-[#2a5c42] bg-[#142920] text-[#7ee3b0]"
-                      : "border-[#7a5a22] bg-[#362811] text-[#fbbf24]"
-                  }`}
-                >
-                  {meshDiagnostics.degenerateTriangleCount > 0
-                    ? `縮退面 ${meshDiagnostics.degenerateTriangleCount}件`
-                    : meshDiagnostics.health === "ok"
-                      ? "造形良好"
-                      : "要確認"}
-                </span>
-              </div>
-
-              {/* 4モード シェーディング切替 */}
-              <fieldset
-                data-testid="scene3d-shading-mode-selector"
-                aria-label="表示シェーディングモード"
-                className="m-0 grid grid-cols-4 gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-0.5"
-              >
-                {LOOK_DEV_SHADING_MODES.map((spec) => {
-                  const active = scene.shadingMode === spec.id;
-                  return (
-                    <button
-                      key={spec.id}
-                      type="button"
-                      data-scene3d-shading-mode={spec.id}
-                      data-testid={`scene3d-shading-${spec.id}`}
-                      aria-pressed={active}
-                      title={spec.description}
-                      onClick={() => scene3dActions.setShadingMode(spec.id)}
-                      className={`truncate rounded-[2px] px-1 py-1 text-[9.5px] font-medium transition-colors ${
-                        active
-                          ? "bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
-                          : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                      }`}
-                    >
-                      {spec.shortLabel}
-                    </button>
-                  );
-                })}
-              </fieldset>
-
-              {scene.shadingMode === "normals" && (
-                <div
-                  data-testid="scene3d-normals-legend"
-                  className="rounded-[2px] border border-[#3e3152] bg-[#1a1524] px-1.5 py-1 text-[9px] text-[#d5c6f7]"
-                >
-                  RGB色＝表面の法線向き · <span className="font-semibold text-[#ff5c7c]">鮮赤</span>
-                  ＝裏返り面警告
-                </div>
-              )}
-
-              {/* メッシュ造形診断カード */}
-              <div
-                data-testid="scene3d-mesh-diagnostics"
-                className="space-y-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/90 p-1.5"
-              >
-                <div className="flex items-center justify-between gap-1 text-[9.5px]">
-                  <span className="truncate font-medium text-[var(--text-secondary)]">
-                    対象: {primaryInspectObject?.name ?? "なし"}
-                  </span>
-                  <span className="shrink-0 font-mono text-[9px] text-[var(--text-muted)]">
-                    法線{meshDiagnostics.hasNormals ? "○" : "—"} / UV
-                    {meshDiagnostics.hasUvs ? "○" : "—"}
-                  </span>
-                </div>
-                <div className="grid grid-cols-2 gap-1 text-[9.5px]">
-                  <div className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-1">
-                    <div className="text-[8.5px] text-[var(--text-muted)]">頂点数 / 三角形</div>
-                    <div
-                      data-testid="scene3d-diag-polycount"
-                      className="font-mono font-semibold tabular-nums text-[var(--text-primary)]"
-                    >
-                      {meshDiagnostics.vertexCount.toLocaleString("ja-JP")} /{" "}
-                      {meshDiagnostics.triangleCount.toLocaleString("ja-JP")}
-                    </div>
-                  </div>
-                  <div className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-1">
-                    <div className="text-[8.5px] text-[var(--text-muted)]">寸法比 (W:H:D)</div>
-                    <div
-                      data-testid="scene3d-diag-aspect"
-                      className="truncate font-mono font-semibold tabular-nums text-[var(--text-primary)]"
-                    >
-                      {meshDiagnostics.aspectRatioLabel}
-                    </div>
-                  </div>
-                </div>
-                <div className="flex items-center justify-between gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-1 text-[9.5px]">
-                  <span className="text-[var(--text-muted)]">境界 W×H×D</span>
-                  <span
-                    data-testid="scene3d-diag-dimensions"
-                    className="font-mono tabular-nums text-[var(--text-primary)]"
-                  >
-                    {meshDiagnostics.width.toFixed(2)} × {meshDiagnostics.height.toFixed(2)} ×{" "}
-                    {meshDiagnostics.depth.toFixed(2)}
-                  </span>
-                </div>
-                <div
-                  data-testid="scene3d-diag-winding"
-                  className={`flex items-center justify-between gap-1 text-[9px] ${
-                    meshDiagnostics.health === "ok" ? "text-[#7ee3b0]" : "text-[#fbbf24]"
-                  }`}
-                >
-                  <span className="truncate">{meshDiagnostics.windingSummaryJa}</span>
-                  {meshDiagnostics.degenerateTriangleCount > 0 && (
-                    <span
-                      data-testid="scene3d-diag-degenerate-warning"
-                      className="shrink-0 rounded-[2px] bg-[#45231b] px-1 py-0.5 font-mono text-[8.5px] text-[#fca5a5]"
-                    >
-                      縮退 {meshDiagnostics.degenerateTriangleCount}
-                    </span>
-                  )}
-                </div>
-              </div>
-
-              {/* 4面図 PNG 書き出し ＆ 共有ライブラリーへ 1-Click 登録 */}
-              <div className="grid grid-cols-1 gap-1">
-                <button
-                  type="button"
-                  data-testid="scene3d-export-4view-btn"
-                  onClick={handleExportFourViewContactSheet}
-                  title="正面・右側面・上面・斜め確認の4視点を1枚のスタジオPNGシートとして書き出し"
-                  className="flex h-[26px] w-full items-center justify-center gap-1.5 whitespace-nowrap rounded-[2px] border border-[#2f4d78] bg-[#1c2b42] px-2 text-[10px] font-medium text-[#9ec8ff] hover:bg-[#243857]"
-                >
-                  <LayoutGrid className="h-3 w-3 shrink-0" />
-                  <span>4面図 PNG 書き出し</span>
-                </button>
-                <button
-                  type="button"
-                  data-testid="scene3d-save-to-library-btn"
-                  onClick={handleSaveModelToLibrary}
-                  title="現在選択中の3Dモデルと造形診断メモを共有素材ライブラリー登録フォームへ引き継ぐ"
-                  className="flex h-[26px] w-full items-center justify-center gap-1.5 whitespace-nowrap rounded-[2px] border border-[#2f5746] bg-[#182e24] px-2 text-[10px] font-medium text-[#86e3b3] hover:bg-[#213e31]"
-                >
-                  <Library className="h-3 w-3 shrink-0" />
-                  <span>共有ライブラリーへ登録</span>
-                </button>
-              </div>
-
-              {lastFourViewSheet && (
-                <div
-                  data-testid="scene3d-fourview-preview-card"
-                  className="space-y-1 rounded-[2px] border border-[#2f4d78] bg-[#131a26] p-1.5"
-                >
-                  <div className="flex items-center justify-between gap-1 text-[9px] text-[#9ec8ff]">
-                    <span className="truncate font-medium">
-                      4面図生成済 ({lastFourViewSheet.shadingLabel})
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setLastFourViewSheet(null)}
-                      aria-label="4面図プレビューを閉じる"
-                      className="rounded-[2px] p-0.5 text-[var(--text-secondary)] hover:text-white"
-                    >
-                      <X className="h-2.5 w-2.5" />
-                    </button>
-                  </div>
-                  <img
-                    src={lastFourViewSheet.dataUrl}
-                    alt={lastFourViewSheet.fileName}
-                    data-testid="scene3d-fourview-preview-img"
-                    className="aspect-video w-full rounded-[2px] border border-[var(--border-subtle)] bg-[#0e1015] object-contain"
-                  />
-                  <div className="flex items-center justify-between gap-1 text-[8.5px] text-[var(--text-secondary)]">
-                    <span className="truncate font-mono">{lastFourViewSheet.fileName}</span>
-                    <a
-                      href={lastFourViewSheet.dataUrl}
-                      download={lastFourViewSheet.fileName}
-                      className="shrink-0 font-medium text-[#8bc2ff] hover:underline"
-                    >
-                      再保存
-                    </a>
-                  </div>
-                </div>
-              )}
-            </section>
-
-            {/* 環境背景・接地影・立体厚み（既定折りたたみで主要操作をすっきり維持） */}
-            <details
-              data-testid="scene3d-environment-details"
-              className="group rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/70"
-            >
-              <summary
-                data-testid="scene3d-environment-summary"
-                className="flex cursor-pointer list-none items-center justify-between gap-1.5 px-2 py-1.5 text-[10px] font-semibold text-[var(--text-primary)] select-none hover:bg-[var(--bg-hover)]"
-              >
-                <span className="truncate">環境背景・接地影・立体厚み</span>
-                <span className="flex shrink-0 items-center gap-1 text-[9px] font-normal text-[var(--text-secondary)]">
-                  <span
-                    aria-hidden="true"
-                    className="h-2.5 w-2.5 shrink-0 rounded-[2px] border border-white/25"
-                    style={{ background: activeBackdropPreset.swatchStyle }}
-                  />
-                  <span className="whitespace-nowrap">
-                    {scene.backgroundMode === "image" ? "背景合成" : activeBackdropPreset.label}
-                  </span>
-                  <ChevronDown className="h-3 w-3 shrink-0 transition-transform group-open:rotate-180" />
-                </span>
-              </summary>
-
-              <div className="space-y-2.5 border-t border-[var(--border-subtle)] p-2">
-                {/* 6 種の環境背景プリセット */}
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between text-[10px]">
-                    <span className="font-medium text-[var(--text-secondary)]">環境背景</span>
-                    <span className="text-[9px] text-[var(--text-muted)]">
-                      {scene.backgroundMode === "image" ? "背景合成" : activeBackdropPreset.label}
-                    </span>
-                  </div>
-                  <div data-testid="scene3d-backdrop-presets" className="grid grid-cols-2 gap-1">
-                    {SCENE3D_ENVIRONMENT_BACKDROPS.map((preset) => {
-                      const active =
-                        scene.backgroundMode !== "image" && topbarBackdropValue === preset.id;
-                      return (
-                        <button
-                          key={preset.id}
-                          type="button"
-                          data-scene3d-backdrop-preset={preset.id}
-                          aria-pressed={active}
-                          title={preset.description}
-                          onClick={() => scene3dActions.setEnvironmentBackdrop(preset.id)}
-                          className={`flex items-center gap-1.5 whitespace-nowrap rounded-[2px] border px-1.5 py-1 text-left text-[9px] font-medium transition-colors ${
-                            active
-                              ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
-                              : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                          }`}
-                        >
-                          <span
-                            aria-hidden="true"
-                            className="h-3 w-3 shrink-0 rounded-[2px] border border-white/25"
-                            style={{ background: preset.swatchStyle }}
-                          />
-                          <span className="truncate">{preset.label}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                  {scene.environment.backdropId === "transparent" && (
-                    <p className="text-[9px] leading-snug text-[var(--text-muted)]">
-                      書き出し・Photo／タイムライン送出時は背景を完全透過で出力します。
-                    </p>
-                  )}
-                </div>
-
-                {/* 床の接地影・映り込み */}
-                <div
-                  data-testid="scene3d-floor-shadow-controls"
-                  className="space-y-1.5 border-t border-[var(--border-subtle)] pt-2"
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="text-[10px] font-medium text-[var(--text-secondary)]">
-                      床の接地影・映り込み
-                    </span>
-                    <label className="flex cursor-pointer items-center gap-1 text-[10px] text-[var(--text-secondary)]">
-                      <input
-                        type="checkbox"
-                        data-testid="scene3d-contact-shadow-toggle"
-                        checked={scene.environment.contactShadowEnabled}
-                        onChange={(e) =>
-                          scene3dActions.updateEnvironment({
-                            contactShadowEnabled: e.target.checked,
-                          })
-                        }
-                      />
-                      <span>接地影</span>
-                    </label>
-                  </div>
-                  <CompactRangeField
-                    label="影の濃さ"
-                    dataTestId="scene3d-shadow-opacity-slider"
-                    value={scene.environment.shadowOpacity}
-                    min={0}
-                    max={1}
-                    step={0.02}
-                    disabled={!scene.environment.contactShadowEnabled}
-                    onChange={(shadowOpacity) =>
-                      scene3dActions.updateEnvironment({ shadowOpacity })
-                    }
-                  />
-                  <CompactRangeField
-                    label="影の広がり"
-                    dataTestId="scene3d-shadow-blur-slider"
-                    value={scene.environment.shadowBlur}
-                    min={0}
-                    max={1}
-                    step={0.02}
-                    disabled={!scene.environment.contactShadowEnabled}
-                    onChange={(shadowBlur) => scene3dActions.updateEnvironment({ shadowBlur })}
-                  />
-                  <CompactRangeField
-                    label="床の映り込み"
-                    dataTestId="scene3d-floor-reflection-slider"
-                    value={scene.environment.floorReflection}
-                    min={0}
-                    max={0.85}
-                    step={0.02}
-                    onChange={(floorReflection) =>
-                      scene3dActions.updateEnvironment({ floorReflection })
-                    }
-                  />
-                </div>
-
-                {/* 3D 文字の立体厚み（選択中 3D 文字または新規文字の既定値） */}
-                <div
-                  data-testid="scene3d-text-extrusion-controls"
-                  className="space-y-1.5 border-t border-[var(--border-subtle)] pt-2"
-                >
-                  <div className="flex items-center justify-between gap-1">
-                    <span className="text-[10px] font-medium text-[var(--text-secondary)]">
-                      3D 文字の立体厚み
-                    </span>
-                    <span className="truncate text-[9px] text-[var(--text-muted)]">
-                      {selectedObject?.kind === "text3d" ? "選択中文字" : "新規文字の既定値"}
-                    </span>
-                  </div>
-                  <CompactRangeField
-                    label="押し出し厚み"
-                    dataTestId="scene3d-text-extrude-depth-slider"
-                    value={activeTextExtrusion.extrudeDepth}
-                    min={0}
-                    max={24}
-                    step={1}
-                    precision={0}
-                    unit="層"
-                    disabled={Boolean(selectedObject?.kind === "text3d" && selectedObject.locked)}
-                    onChange={(extrudeDepth) => {
-                      if (selectedObject?.kind === "text3d") {
-                        scene3dActions.updateText3DExtrusion(selectedObject.id, { extrudeDepth });
-                        const mappedDepth = Number((0.08 + (extrudeDepth / 24) * 1.12).toFixed(2));
-                        scene3dActions.updateText3D(selectedObject.id, { depth: mappedDepth });
-                      } else {
-                        scene3dActions.updateDefaultText3DExtrusion({ extrudeDepth });
-                      }
-                    }}
-                  />
-                  <CompactRangeField
-                    label="側面の陰影"
-                    dataTestId="scene3d-text-side-shade-slider"
-                    value={activeTextExtrusion.sideShade}
-                    min={0}
-                    max={1}
-                    step={0.02}
-                    disabled={Boolean(selectedObject?.kind === "text3d" && selectedObject.locked)}
-                    onChange={(sideShade) => {
-                      if (selectedObject?.kind === "text3d") {
-                        scene3dActions.updateText3DExtrusion(selectedObject.id, { sideShade });
-                      } else {
-                        scene3dActions.updateDefaultText3DExtrusion({ sideShade });
-                      }
-                    }}
-                  />
-                  <CompactRangeField
-                    label="輪郭の光彩"
-                    dataTestId="scene3d-text-rim-glow-slider"
-                    value={activeTextExtrusion.rimGlow}
-                    min={0}
-                    max={1}
-                    step={0.02}
-                    disabled={Boolean(selectedObject?.kind === "text3d" && selectedObject.locked)}
-                    onChange={(rimGlow) => {
-                      if (selectedObject?.kind === "text3d") {
-                        scene3dActions.updateText3DExtrusion(selectedObject.id, { rimGlow });
-                      } else {
-                        scene3dActions.updateDefaultText3DExtrusion({ rimGlow });
-                      }
-                    }}
-                  />
-                </div>
-              </div>
-            </details>
-
+          <div
+            ref={inspectorScrollRef}
+            role="tabpanel"
+            data-testid="scene3d-inspector-body"
+            data-active-tab={inspectorTab}
+            className="flex-1 space-y-2 overflow-y-auto p-2"
+          >
             {inspectorTab === "object" && selectedObject && (
               <>
                 <div className="flex items-center justify-between gap-1.5">
@@ -2355,88 +2033,378 @@ export function Scene3DStudioPanel({
               </div>
             )}
 
-            {inspectorTab === "camera" && (
-              <div className="space-y-2.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/60 p-2">
-                <div className="flex items-center justify-between">
-                  <span className="text-[10px] font-semibold text-[var(--text-primary)]">
-                    3D カメラ制御
+            {inspectorTab === "object" && (
+              <details
+                data-testid="scene3d-text-extrusion-details"
+                className="group rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/60"
+              >
+                <summary
+                  data-testid="scene3d-text-extrusion-summary"
+                  className="flex cursor-pointer list-none items-center justify-between gap-1.5 px-2 py-1.5 text-[10px] font-semibold text-[var(--text-primary)] select-none hover:bg-[var(--bg-hover)]"
+                >
+                  <span className="truncate">3D 文字の立体厚み</span>
+                  <span className="flex shrink-0 items-center gap-1 text-[9px] font-normal text-[var(--text-muted)]">
+                    <span>
+                      {selectedObject?.kind === "text3d" ? "選択中文字" : "新規文字の既定値"}
+                    </span>
+                    <ChevronDown className="h-3 w-3 shrink-0 transition-transform group-open:rotate-180" />
                   </span>
-                  <button
-                    type="button"
-                    data-scene3d-stamp-camera-kf="true"
-                    title="現在時刻に多点カメラ軌跡キーフレームを追加"
-                    aria-label="現在時刻に多点カメラ軌跡キーフレームを追加"
-                    onClick={() => scene3dActions.recordCameraKeyframe()}
-                    className="flex items-center gap-1 rounded-[2px] border border-[#2f4d78] bg-[#1c2b42] px-1.5 py-0.5 text-[10px] text-[#7bb2ff] hover:bg-[#243857]"
-                  >
-                    <Diamond className="h-2.5 w-2.5" />
-                    <span>軌跡キー</span>
-                  </button>
+                </summary>
+                <div
+                  data-testid="scene3d-text-extrusion-controls"
+                  className="space-y-1.5 border-t border-[var(--border-subtle)] p-2"
+                >
+                  <CompactRangeField
+                    label="押し出し厚み"
+                    dataTestId="scene3d-text-extrude-depth-slider"
+                    value={activeTextExtrusion.extrudeDepth}
+                    min={0}
+                    max={24}
+                    step={1}
+                    precision={0}
+                    unit="層"
+                    disabled={Boolean(selectedObject?.kind === "text3d" && selectedObject.locked)}
+                    onChange={(extrudeDepth) => {
+                      if (selectedObject?.kind === "text3d") {
+                        scene3dActions.updateText3DExtrusion(selectedObject.id, { extrudeDepth });
+                        const mappedDepth = Number((0.08 + (extrudeDepth / 24) * 1.12).toFixed(2));
+                        scene3dActions.updateText3D(selectedObject.id, { depth: mappedDepth });
+                      } else {
+                        scene3dActions.updateDefaultText3DExtrusion({ extrudeDepth });
+                      }
+                    }}
+                  />
+                  <CompactRangeField
+                    label="側面の陰影"
+                    dataTestId="scene3d-text-side-shade-slider"
+                    value={activeTextExtrusion.sideShade}
+                    min={0}
+                    max={1}
+                    step={0.02}
+                    disabled={Boolean(selectedObject?.kind === "text3d" && selectedObject.locked)}
+                    onChange={(sideShade) => {
+                      if (selectedObject?.kind === "text3d") {
+                        scene3dActions.updateText3DExtrusion(selectedObject.id, { sideShade });
+                      } else {
+                        scene3dActions.updateDefaultText3DExtrusion({ sideShade });
+                      }
+                    }}
+                  />
+                  <CompactRangeField
+                    label="輪郭の光彩"
+                    dataTestId="scene3d-text-rim-glow-slider"
+                    value={activeTextExtrusion.rimGlow}
+                    min={0}
+                    max={1}
+                    step={0.02}
+                    disabled={Boolean(selectedObject?.kind === "text3d" && selectedObject.locked)}
+                    onChange={(rimGlow) => {
+                      if (selectedObject?.kind === "text3d") {
+                        scene3dActions.updateText3DExtrusion(selectedObject.id, { rimGlow });
+                      } else {
+                        scene3dActions.updateDefaultText3DExtrusion({ rimGlow });
+                      }
+                    }}
+                  />
+                </div>
+              </details>
+            )}
+
+            {inspectorTab === "camera" && (
+              <div className="space-y-2">
+                <div
+                  data-testid="scene3d-camera-controls-card"
+                  className="space-y-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/60 p-2"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-semibold text-[var(--text-primary)]">
+                      3D カメラ制御
+                    </span>
+                    <button
+                      type="button"
+                      data-scene3d-stamp-camera-kf="true"
+                      title="現在時刻に多点カメラ軌跡キーフレームを追加"
+                      aria-label="現在時刻に多点カメラ軌跡キーフレームを追加"
+                      onClick={() => scene3dActions.recordCameraKeyframe()}
+                      className="flex items-center gap-1 rounded-[2px] border border-[#2f4d78] bg-[#1c2b42] px-1.5 py-0.5 text-[10px] text-[#7bb2ff] hover:bg-[#243857]"
+                    >
+                      <Diamond className="h-2.5 w-2.5" />
+                      <span>軌跡キー</span>
+                    </button>
+                  </div>
+
+                  <CompactRangeField
+                    label="画角"
+                    value={scene.camera.fovDeg}
+                    min={15}
+                    max={110}
+                    step={1}
+                    unit="°"
+                    precision={0}
+                    onChange={(fovDeg) => scene3dActions.updateCamera({ fovDeg })}
+                  />
+                  <CompactRangeField
+                    label="カメラ距離"
+                    value={scene.camera.distance}
+                    min={1.0}
+                    max={25}
+                    step={0.1}
+                    onChange={(distance) => scene3dActions.updateCamera({ distance })}
+                  />
+                  <CompactRangeField
+                    label="水平角"
+                    value={scene.camera.yawDeg}
+                    min={-180}
+                    max={180}
+                    step={1}
+                    unit="°"
+                    precision={1}
+                    onChange={(yawDeg) => scene3dActions.updateCamera({ yawDeg })}
+                  />
+                  <CompactRangeField
+                    label="上下角"
+                    value={scene.camera.pitchDeg}
+                    min={-85}
+                    max={85}
+                    step={1}
+                    unit="°"
+                    precision={1}
+                    onChange={(pitchDeg) => scene3dActions.updateCamera({ pitchDeg })}
+                  />
+                  <CompactAxisRow
+                    label="注視点"
+                    x={scene.camera.target.x}
+                    y={scene.camera.target.y}
+                    z={scene.camera.target.z}
+                    min={-20}
+                    max={20}
+                    step={0.1}
+                    onChange={(axis, val) =>
+                      scene3dActions.updateCamera({ target: { [axis]: val } })
+                    }
+                  />
                 </div>
 
-                <CompactRangeField
-                  label="画角"
-                  value={scene.camera.fovDeg}
-                  min={15}
-                  max={110}
-                  step={1}
-                  unit="°"
-                  precision={0}
-                  onChange={(fovDeg) => scene3dActions.updateCamera({ fovDeg })}
-                />
-                <CompactRangeField
-                  label="カメラ距離"
-                  value={scene.camera.distance}
-                  min={1.0}
-                  max={25}
-                  step={0.1}
-                  onChange={(distance) => scene3dActions.updateCamera({ distance })}
-                />
-                <CompactRangeField
-                  label="水平角"
-                  value={scene.camera.yawDeg}
-                  min={-180}
-                  max={180}
-                  step={1}
-                  unit="°"
-                  precision={1}
-                  onChange={(yawDeg) => scene3dActions.updateCamera({ yawDeg })}
-                />
-                <CompactRangeField
-                  label="上下角"
-                  value={scene.camera.pitchDeg}
-                  min={-85}
-                  max={85}
-                  step={1}
-                  unit="°"
-                  precision={1}
-                  onChange={(pitchDeg) => scene3dActions.updateCamera({ pitchDeg })}
-                />
-                <CompactAxisRow
-                  label="注視点"
-                  x={scene.camera.target.x}
-                  y={scene.camera.target.y}
-                  z={scene.camera.target.z}
-                  min={-20}
-                  max={20}
-                  step={0.1}
-                  onChange={(axis, val) => scene3dActions.updateCamera({ target: { [axis]: val } })}
-                />
+                {/* 被写界深度（カメラボケ） */}
+                <div
+                  data-testid="scene3d-dof-card"
+                  className="space-y-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/60 p-2"
+                >
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="text-[10px] font-semibold text-[var(--text-primary)]">
+                      被写界深度（カメラボケ）
+                    </span>
+                    <label className="flex cursor-pointer items-center gap-1 text-[10px] text-[var(--text-secondary)]">
+                      <input
+                        type="checkbox"
+                        data-testid="scene3d-dof-enabled-toggle"
+                        checked={scene.dof.enabled}
+                        onChange={(e) =>
+                          scene3dActions.updateDof({
+                            enabled: e.target.checked,
+                            blurRadius:
+                              e.target.checked && scene.dof.blurRadius < 0.5
+                                ? 4.0
+                                : scene.dof.blurRadius,
+                          })
+                        }
+                      />
+                      <span>有効</span>
+                    </label>
+                  </div>
+
+                  <div data-testid="scene3d-dof-presets" className="grid grid-cols-2 gap-1">
+                    {SCENE3D_DOF_PRESETS.map((preset) => {
+                      const active =
+                        scene.dof.enabled === preset.config.enabled &&
+                        Math.abs(scene.dof.blurRadius - preset.config.blurRadius) < 0.25 &&
+                        Math.abs(scene.dof.focusRange - preset.config.focusRange) < 0.1;
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          data-scene3d-dof-preset={preset.id}
+                          aria-pressed={active}
+                          title={preset.description}
+                          onClick={() => scene3dActions.applyDofPreset(preset.id)}
+                          className={`truncate rounded-[2px] border px-1.5 py-1 text-left text-[9px] font-medium transition-colors ${
+                            active
+                              ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                              : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                          }`}
+                        >
+                          {preset.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="flex items-center justify-between gap-1">
+                    <label className="flex cursor-pointer items-center gap-1.5 text-[10px] text-[var(--text-secondary)]">
+                      <input
+                        type="checkbox"
+                        data-testid="scene3d-dof-autofocus-toggle"
+                        disabled={!scene.dof.enabled}
+                        checked={scene.dof.autoFocusSubject}
+                        onChange={(e) =>
+                          scene3dActions.updateDof({ autoFocusSubject: e.target.checked })
+                        }
+                      />
+                      <span>自動ピント合わせ（被写体中心へ追従）</span>
+                    </label>
+                    <span
+                      data-testid="scene3d-dof-resolved-focus"
+                      className="font-mono text-[9px] tabular-nums text-[var(--text-muted)]"
+                    >
+                      {resolvedDofFocusDistance.toFixed(1)}m
+                    </span>
+                  </div>
+
+                  <CompactRangeField
+                    label="ピント距離"
+                    dataTestId="scene3d-dof-focus-distance-slider"
+                    value={
+                      scene.dof.autoFocusSubject
+                        ? resolvedDofFocusDistance
+                        : scene.dof.focusDistance
+                    }
+                    min={0.5}
+                    max={30}
+                    step={0.1}
+                    precision={1}
+                    disabled={!scene.dof.enabled || scene.dof.autoFocusSubject}
+                    onChange={(focusDistance) =>
+                      scene3dActions.updateDof({ focusDistance, autoFocusSubject: false })
+                    }
+                  />
+                  <CompactRangeField
+                    label="ピント幅"
+                    dataTestId="scene3d-dof-focus-range-slider"
+                    value={scene.dof.focusRange}
+                    min={0.1}
+                    max={10}
+                    step={0.05}
+                    precision={2}
+                    disabled={!scene.dof.enabled}
+                    onChange={(focusRange) => scene3dActions.updateDof({ focusRange })}
+                  />
+                  <CompactRangeField
+                    label="ボケ強度"
+                    dataTestId="scene3d-dof-blur-radius-slider"
+                    value={scene.dof.blurRadius}
+                    min={0}
+                    max={24}
+                    step={0.5}
+                    unit="px"
+                    precision={1}
+                    disabled={!scene.dof.enabled}
+                    onChange={(blurRadius) => scene3dActions.updateDof({ blurRadius })}
+                  />
+                  <p className="text-[9px] leading-tight text-[var(--text-muted)]">
+                    {scene.dof.enabled
+                      ? `Z深度ベースボケ有効（ピント面 ${resolvedDofFocusDistance.toFixed(1)} · 幅 ${scene.dof.focusRange.toFixed(2)} · 半径 ${scene.dof.blurRadius.toFixed(1)}px）`
+                      : getScene3DDofPreset("sharp").description}
+                  </p>
+                </div>
+
+                {/* マルチカメラ・カット割りコントロール */}
+                <div
+                  data-testid="scene3d-camcut-card"
+                  className="space-y-2 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/60 p-2"
+                >
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="text-[10px] font-semibold text-[var(--text-primary)]">
+                      マルチカメラ・カット割り
+                    </span>
+                    <span className="font-mono text-[9px] tabular-nums text-[var(--text-muted)]">
+                      {scene.cameraKeyframes.length} 点
+                    </span>
+                  </div>
+
+                  <button
+                    type="button"
+                    data-testid="scene3d-apply-3angle-cut-preset"
+                    onClick={() => scene3dActions.applyMultiAngleCutPreset()}
+                    className="w-full rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 py-1 text-left text-[10px] font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)]"
+                  >
+                    3アングル・カット割り（正面→斜めアップ→俯瞰）
+                  </button>
+
+                  {scene.cameraKeyframes.length === 0 ? (
+                    <p className="text-[9px] leading-relaxed text-[var(--text-muted)]">
+                      「軌跡キー」または上のカット割りプリセットで複数アングルを登録すると、各点で「滑らか移動」と「瞬時カット（ホールド）」を使い分けられます。
+                    </p>
+                  ) : (
+                    <div
+                      data-testid="scene3d-camera-kf-list"
+                      className="max-h-36 space-y-1 overflow-y-auto pr-0.5"
+                    >
+                      {scene.cameraKeyframes.map((kf, idx) => (
+                        <div
+                          key={`cam-kf-row-${kf.timeMs}`}
+                          className="flex items-center justify-between gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-1 text-[9px]"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => scene3dActions.setCurrentTimeMs(kf.timeMs)}
+                            className="flex min-w-0 items-center gap-1 text-left font-mono tabular-nums text-[var(--text-primary)] hover:underline"
+                          >
+                            <span className="text-[var(--text-muted)]">#{idx + 1}</span>
+                            <span>{formatTimecode(kf.timeMs)}</span>
+                          </button>
+                          <div className="flex shrink-0 items-center gap-1">
+                            <button
+                              type="button"
+                              data-scene3d-cam-kf-hold={kf.timeMs}
+                              aria-pressed={Boolean(kf.hold)}
+                              title={
+                                kf.hold
+                                  ? "瞬時カット（ホールド）: 次キーフレーム直前まで姿勢を維持し瞬時に切替"
+                                  : "滑らか移動: 次キーフレームへ滑らかにカメラ移動"
+                              }
+                              onClick={() =>
+                                scene3dActions.setCameraKeyframeHold(kf.timeMs, !kf.hold)
+                              }
+                              className={`rounded-[2px] border px-1.5 py-0.5 text-[9px] font-medium ${
+                                kf.hold
+                                  ? "border-[#c47d2b] bg-[#3b2912] text-[#f5c77e]"
+                                  : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                              }`}
+                            >
+                              {kf.hold ? "瞬時カット" : "滑らか移動"}
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={`${formatTimecode(kf.timeMs)} のカメラキーフレームを削除`}
+                              onClick={() => scene3dActions.removeCameraKeyframeAt(kf.timeMs)}
+                              className="rounded-[2px] p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                            >
+                              <Trash2 className="h-2.5 w-2.5" />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
               </div>
             )}
 
             {inspectorTab === "lighting" && (
-              <div className="space-y-2.5">
-                <div className="space-y-2 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/60 p-2">
-                  <div className="flex items-center justify-between">
+              <div className="space-y-2">
+                <div
+                  data-testid="scene3d-lighting-preset-card"
+                  className="space-y-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/60 p-2"
+                >
+                  <div className="flex items-center justify-between gap-1">
                     <span className="text-[10px] font-semibold text-[var(--text-primary)]">
                       スタジオ照明プリセット
                     </span>
-                    <span className="text-[9px] text-[var(--text-muted)]">
+                    <span className="truncate text-[9px] text-[var(--text-muted)]">
                       {activeLightingRig.label}
                     </span>
                   </div>
-                  <div className="grid grid-cols-2 gap-1">
+                  <div className="grid grid-cols-3 gap-1">
                     {STUDIO_LIGHTING_RIGS.map((rig) => {
                       const active = !scene.useCustomLighting && scene.lightingRigId === rig.id;
                       return (
@@ -2446,7 +2414,7 @@ export function Scene3DStudioPanel({
                           aria-pressed={active}
                           title={rig.description}
                           onClick={() => scene3dActions.setLightingRig(rig.id)}
-                          className={`truncate rounded-[2px] border px-1.5 py-1 text-left text-[10px] font-medium ${
+                          className={`truncate rounded-[2px] border px-1.5 py-0.5 text-left text-[9.5px] font-medium ${
                             active
                               ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                               : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -2457,7 +2425,7 @@ export function Scene3DStudioPanel({
                       );
                     })}
                   </div>
-                  <p className="text-[9px] leading-relaxed text-[var(--text-muted)]">
+                  <p className="text-[9px] leading-tight text-[var(--text-muted)]">
                     {activeLightingRig.description}
                   </p>
                 </div>
@@ -2465,7 +2433,7 @@ export function Scene3DStudioPanel({
                 {/* スタジオ HDRI 環境映り込み（ソフトボックス／暖色サンセット／ネオン夜景／自然光） */}
                 <div
                   data-testid="scene3d-studio-env-card"
-                  className="space-y-2 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/60 p-2"
+                  className="space-y-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/60 p-2"
                 >
                   <div className="flex items-center justify-between gap-1">
                     <span className="text-[10px] font-semibold text-[var(--text-primary)]">
@@ -2486,7 +2454,7 @@ export function Scene3DStudioPanel({
                           aria-pressed={active}
                           title={preset.description}
                           onClick={() => scene3dActions.setStudioEnvPreset(preset.id)}
-                          className={`flex items-center gap-1.5 truncate rounded-[2px] border px-1.5 py-1 text-left text-[9px] font-medium transition-colors ${
+                          className={`flex items-center gap-1.5 truncate rounded-[2px] border px-1.5 py-0.5 text-left text-[9px] font-medium transition-colors ${
                             active
                               ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                               : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -2502,7 +2470,7 @@ export function Scene3DStudioPanel({
                       );
                     })}
                   </div>
-                  <p className="text-[9px] leading-relaxed text-[var(--text-muted)]">
+                  <p className="text-[9px] leading-tight text-[var(--text-muted)]">
                     {activeStudioEnvPreset.description}
                   </p>
                   <CompactRangeField
@@ -2530,52 +2498,124 @@ export function Scene3DStudioPanel({
                   />
                 </div>
 
-                {/* 透過背景対応ソフト接地影（シャドウキャッチャー） */}
+                {/* 透過背景対応ソフト接地影（シャドウキャッチャー）・床映り込み */}
                 <div
                   data-testid="scene3d-lighting-ground-shadow-card"
-                  className="space-y-2 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/60 p-2"
+                  className="space-y-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/60 p-2"
                 >
-                  <div className="flex items-center justify-between gap-1">
-                    <span className="text-[10px] font-semibold text-[var(--text-primary)]">
-                      接地影 (シャドウキャッチャー)
-                    </span>
-                    <label className="flex cursor-pointer items-center gap-1 text-[10px] text-[var(--text-secondary)]">
-                      <input
-                        type="checkbox"
-                        data-testid="scene3d-lighting-ground-shadow-toggle"
-                        checked={scene.environment.contactShadowEnabled}
-                        onChange={(e) =>
-                          scene3dActions.updateEnvironment({
-                            contactShadowEnabled: e.target.checked,
-                          })
-                        }
-                      />
-                      <span>有効</span>
-                    </label>
+                  <div data-testid="scene3d-floor-shadow-controls" className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="text-[10px] font-semibold text-[var(--text-primary)]">
+                        接地影 (シャドウキャッチャー)
+                      </span>
+                      <label className="flex cursor-pointer items-center gap-1 text-[10px] text-[var(--text-secondary)]">
+                        <input
+                          type="checkbox"
+                          data-testid="scene3d-contact-shadow-toggle"
+                          checked={scene.environment.contactShadowEnabled}
+                          onChange={(e) =>
+                            scene3dActions.updateEnvironment({
+                              contactShadowEnabled: e.target.checked,
+                            })
+                          }
+                        />
+                        <span>有効</span>
+                      </label>
+                    </div>
+                    <CompactRangeField
+                      label="影の濃さ"
+                      dataTestId="scene3d-shadow-opacity-slider"
+                      value={scene.environment.shadowOpacity}
+                      min={0}
+                      max={1}
+                      step={0.02}
+                      disabled={!scene.environment.contactShadowEnabled}
+                      onChange={(shadowOpacity) =>
+                        scene3dActions.updateEnvironment({ shadowOpacity })
+                      }
+                    />
+                    <CompactRangeField
+                      label="影の広がり"
+                      dataTestId="scene3d-shadow-blur-slider"
+                      value={scene.environment.shadowBlur}
+                      min={0}
+                      max={1}
+                      step={0.02}
+                      disabled={!scene.environment.contactShadowEnabled}
+                      onChange={(shadowBlur) => scene3dActions.updateEnvironment({ shadowBlur })}
+                    />
+                    <CompactRangeField
+                      label="床の映り込み"
+                      dataTestId="scene3d-floor-reflection-slider"
+                      value={scene.environment.floorReflection}
+                      min={0}
+                      max={0.85}
+                      step={0.02}
+                      onChange={(floorReflection) =>
+                        scene3dActions.updateEnvironment({ floorReflection })
+                      }
+                    />
                   </div>
-                  <CompactRangeField
-                    label="影の濃さ"
-                    dataTestId="scene3d-lighting-shadow-opacity-slider"
-                    value={scene.environment.shadowOpacity}
-                    min={0}
-                    max={1}
-                    step={0.02}
-                    disabled={!scene.environment.contactShadowEnabled}
-                    onChange={(shadowOpacity) =>
-                      scene3dActions.updateEnvironment({ shadowOpacity })
-                    }
-                  />
-                  <CompactRangeField
-                    label="影の柔らかさ"
-                    dataTestId="scene3d-lighting-shadow-softness-slider"
-                    value={scene.environment.shadowBlur}
-                    min={0}
-                    max={1}
-                    step={0.02}
-                    disabled={!scene.environment.contactShadowEnabled}
-                    onChange={(shadowBlur) => scene3dActions.updateEnvironment({ shadowBlur })}
-                  />
                 </div>
+
+                {/* 環境背景プリセット（主要照明・映り込み・接地影の下へ配置し展開しても押し出さない） */}
+                <details
+                  data-testid="scene3d-environment-details"
+                  className="group rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/70"
+                >
+                  <summary
+                    data-testid="scene3d-environment-summary"
+                    className="flex cursor-pointer list-none items-center justify-between gap-1.5 px-2 py-1.5 text-[10px] font-semibold text-[var(--text-primary)] select-none hover:bg-[var(--bg-hover)]"
+                  >
+                    <span className="truncate">環境背景</span>
+                    <span className="flex shrink-0 items-center gap-1 text-[9px] font-normal text-[var(--text-secondary)]">
+                      <span
+                        aria-hidden="true"
+                        className="h-2.5 w-2.5 shrink-0 rounded-[2px] border border-white/25"
+                        style={{ background: activeBackdropPreset.swatchStyle }}
+                      />
+                      <span className="whitespace-nowrap">
+                        {scene.backgroundMode === "image" ? "背景合成" : activeBackdropPreset.label}
+                      </span>
+                      <ChevronDown className="h-3 w-3 shrink-0 transition-transform group-open:rotate-180" />
+                    </span>
+                  </summary>
+                  <div className="space-y-1.5 border-t border-[var(--border-subtle)] p-2">
+                    <div data-testid="scene3d-backdrop-presets" className="grid grid-cols-2 gap-1">
+                      {SCENE3D_ENVIRONMENT_BACKDROPS.map((preset) => {
+                        const active =
+                          scene.backgroundMode !== "image" && topbarBackdropValue === preset.id;
+                        return (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            data-scene3d-backdrop-preset={preset.id}
+                            aria-pressed={active}
+                            title={preset.description}
+                            onClick={() => scene3dActions.setEnvironmentBackdrop(preset.id)}
+                            className={`flex items-center gap-1.5 whitespace-nowrap rounded-[2px] border px-1.5 py-1 text-left text-[9px] font-medium transition-colors ${
+                              active
+                                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                                : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                            }`}
+                          >
+                            <span
+                              aria-hidden="true"
+                              className="h-3 w-3 shrink-0 rounded-[2px] border border-white/25"
+                              style={{ background: preset.swatchStyle }}
+                            />
+                            <span className="truncate">{preset.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                    {scene.environment.backdropId === "transparent" && (
+                      <p className="text-[9px] leading-snug text-[var(--text-muted)]">
+                        書き出し・Photo／タイムライン送出時は背景を完全透過で出力します。
+                      </p>
+                    )}
+                  </div>
+                </details>
 
                 <div className="space-y-2 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/60 p-2">
                   <div className="flex items-center justify-between">
@@ -2665,6 +2705,199 @@ export function Scene3DStudioPanel({
                   />
                 </div>
               </div>
+            )}
+
+            {inspectorTab === "inspect" && (
+              <section
+                data-testid="scene3d-lookdev-panel"
+                aria-label="ルックデブ検品と書き出し"
+                className="space-y-2 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 p-2"
+              >
+                <div className="flex items-center justify-between gap-1">
+                  <span className="flex items-center gap-1 text-[10px] font-semibold text-[var(--text-primary)]">
+                    <ScanSearch className="h-3 w-3 shrink-0 text-[var(--accent-focus)]" />
+                    <span>ルックデブ検品</span>
+                  </span>
+                  <span
+                    data-testid="scene3d-mesh-health-badge"
+                    className={`rounded-[2px] border px-1.5 py-0.5 text-[9px] font-semibold ${
+                      meshDiagnostics.health === "ok"
+                        ? "border-[#2a5c42] bg-[#142920] text-[#7ee3b0]"
+                        : "border-[#7a5a22] bg-[#362811] text-[#fbbf24]"
+                    }`}
+                  >
+                    {meshDiagnostics.degenerateTriangleCount > 0
+                      ? `縮退面 ${meshDiagnostics.degenerateTriangleCount}件`
+                      : meshDiagnostics.health === "ok"
+                        ? "造形良好"
+                        : "要確認"}
+                  </span>
+                </div>
+
+                {/* 4モード シェーディング切替 */}
+                <fieldset
+                  data-testid="scene3d-shading-mode-selector"
+                  aria-label="表示シェーディングモード"
+                  className="m-0 grid grid-cols-4 gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-0.5"
+                >
+                  {LOOK_DEV_SHADING_MODES.map((spec) => {
+                    const active = scene.shadingMode === spec.id;
+                    return (
+                      <button
+                        key={spec.id}
+                        type="button"
+                        data-scene3d-shading-mode={spec.id}
+                        data-testid={`scene3d-shading-${spec.id}`}
+                        aria-pressed={active}
+                        title={spec.description}
+                        onClick={() => scene3dActions.setShadingMode(spec.id)}
+                        className={`truncate rounded-[2px] px-1 py-1 text-[9.5px] font-medium transition-colors ${
+                          active
+                            ? "bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
+                            : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                        }`}
+                      >
+                        {spec.shortLabel}
+                      </button>
+                    );
+                  })}
+                </fieldset>
+
+                {scene.shadingMode === "normals" && (
+                  <div
+                    data-testid="scene3d-normals-legend"
+                    className="rounded-[2px] border border-[#3e3152] bg-[#1a1524] px-1.5 py-1 text-[9px] text-[#d5c6f7]"
+                  >
+                    RGB色＝表面の法線向き ·{" "}
+                    <span className="font-semibold text-[#ff5c7c]">鮮赤</span>
+                    ＝裏返り面警告
+                  </div>
+                )}
+
+                {/* メッシュ造形診断カード */}
+                <div
+                  data-testid="scene3d-mesh-diagnostics"
+                  className="space-y-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/90 p-1.5"
+                >
+                  <div className="flex items-center justify-between gap-1 text-[9.5px]">
+                    <span className="truncate font-medium text-[var(--text-secondary)]">
+                      対象: {primaryInspectObject?.name ?? "なし"}
+                    </span>
+                    <span className="shrink-0 font-mono text-[9px] text-[var(--text-muted)]">
+                      法線{meshDiagnostics.hasNormals ? "○" : "—"} / UV
+                      {meshDiagnostics.hasUvs ? "○" : "—"}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1 text-[9.5px]">
+                    <div className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-1">
+                      <div className="text-[8.5px] text-[var(--text-muted)]">頂点数 / 三角形</div>
+                      <div
+                        data-testid="scene3d-diag-polycount"
+                        className="font-mono font-semibold tabular-nums text-[var(--text-primary)]"
+                      >
+                        {meshDiagnostics.vertexCount.toLocaleString("ja-JP")} /{" "}
+                        {meshDiagnostics.triangleCount.toLocaleString("ja-JP")}
+                      </div>
+                    </div>
+                    <div className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-1">
+                      <div className="text-[8.5px] text-[var(--text-muted)]">寸法比 (W:H:D)</div>
+                      <div
+                        data-testid="scene3d-diag-aspect"
+                        className="truncate font-mono font-semibold tabular-nums text-[var(--text-primary)]"
+                      >
+                        {meshDiagnostics.aspectRatioLabel}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-between gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-1 text-[9.5px]">
+                    <span className="text-[var(--text-muted)]">境界 W×H×D</span>
+                    <span
+                      data-testid="scene3d-diag-dimensions"
+                      className="font-mono tabular-nums text-[var(--text-primary)]"
+                    >
+                      {meshDiagnostics.width.toFixed(2)} × {meshDiagnostics.height.toFixed(2)} ×{" "}
+                      {meshDiagnostics.depth.toFixed(2)}
+                    </span>
+                  </div>
+                  <div
+                    data-testid="scene3d-diag-winding"
+                    className={`flex items-center justify-between gap-1 text-[9px] ${
+                      meshDiagnostics.health === "ok" ? "text-[#7ee3b0]" : "text-[#fbbf24]"
+                    }`}
+                  >
+                    <span className="truncate">{meshDiagnostics.windingSummaryJa}</span>
+                    {meshDiagnostics.degenerateTriangleCount > 0 && (
+                      <span
+                        data-testid="scene3d-diag-degenerate-warning"
+                        className="shrink-0 rounded-[2px] bg-[#45231b] px-1 py-0.5 font-mono text-[8.5px] text-[#fca5a5]"
+                      >
+                        縮退 {meshDiagnostics.degenerateTriangleCount}
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                {/* 4面図 PNG 書き出し ＆ 共有ライブラリーへ 1-Click 登録 */}
+                <div className="grid grid-cols-1 gap-1">
+                  <button
+                    type="button"
+                    data-testid="scene3d-export-4view-btn"
+                    onClick={handleExportFourViewContactSheet}
+                    title="正面・右側面・上面・斜め確認の4視点を1枚のスタジオPNGシートとして書き出し"
+                    className="flex h-[26px] w-full items-center justify-center gap-1.5 whitespace-nowrap rounded-[2px] border border-[#2f4d78] bg-[#1c2b42] px-2 text-[10px] font-medium text-[#9ec8ff] hover:bg-[#243857]"
+                  >
+                    <LayoutGrid className="h-3 w-3 shrink-0" />
+                    <span>4面図 PNG 書き出し</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="scene3d-save-to-library-btn"
+                    onClick={handleSaveModelToLibrary}
+                    title="現在選択中の3Dモデルと造形診断メモを共有素材ライブラリー登録フォームへ引き継ぐ"
+                    className="flex h-[26px] w-full items-center justify-center gap-1.5 whitespace-nowrap rounded-[2px] border border-[#2f5746] bg-[#182e24] px-2 text-[10px] font-medium text-[#86e3b3] hover:bg-[#213e31]"
+                  >
+                    <Library className="h-3 w-3 shrink-0" />
+                    <span>共有ライブラリーへ登録</span>
+                  </button>
+                </div>
+
+                {lastFourViewSheet && (
+                  <div
+                    data-testid="scene3d-fourview-preview-card"
+                    className="space-y-1 rounded-[2px] border border-[#2f4d78] bg-[var(--bg-canvas)] p-1.5"
+                  >
+                    <div className="flex items-center justify-between gap-1 text-[9px] text-[#9ec8ff]">
+                      <span className="truncate font-medium">
+                        4面図生成済 ({lastFourViewSheet.shadingLabel})
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setLastFourViewSheet(null)}
+                        aria-label="4面図プレビューを閉じる"
+                        className="rounded-[2px] p-0.5 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                      >
+                        <X className="h-2.5 w-2.5" />
+                      </button>
+                    </div>
+                    <img
+                      src={lastFourViewSheet.dataUrl}
+                      alt={lastFourViewSheet.fileName}
+                      data-testid="scene3d-fourview-preview-img"
+                      className="aspect-video w-full rounded-[2px] border border-[var(--border-subtle)] bg-[#0e1015] object-contain"
+                    />
+                    <div className="flex items-center justify-between gap-1 text-[8.5px] text-[var(--text-secondary)]">
+                      <span className="truncate font-mono">{lastFourViewSheet.fileName}</span>
+                      <a
+                        href={lastFourViewSheet.dataUrl}
+                        download={lastFourViewSheet.fileName}
+                        className="shrink-0 font-medium text-[#8bc2ff] hover:underline"
+                      >
+                        再保存
+                      </a>
+                    </div>
+                  </div>
+                )}
+              </section>
             )}
           </div>
         </aside>
@@ -2890,10 +3123,12 @@ export function Scene3DStudioPanel({
                 <button
                   key={`cam-${kf.timeMs}`}
                   type="button"
-                  title={`カメラ KF: ${formatTimecode(kf.timeMs)}`}
+                  title={`カメラ KF (${kf.hold ? "瞬時カット" : "滑らか移動"}): ${formatTimecode(kf.timeMs)}`}
                   onClick={() => scene3dActions.setCurrentTimeMs(kf.timeMs)}
                   style={{ left: `${leftPct}%` }}
-                  className="absolute top-0.5 h-2 w-2 -translate-x-1/2 rotate-45 bg-[#4b8df8]"
+                  className={`absolute top-0.5 h-2 w-2 -translate-x-1/2 ${
+                    kf.hold ? "bg-[#f0a848]" : "rotate-45 bg-[#4b8df8]"
+                  }`}
                 />
               );
             })}

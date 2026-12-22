@@ -24,7 +24,13 @@ import {
   TIMELINE_BLEND_MODE_OPTIONS,
   ZERO_CLIP_ADJUSTMENT,
 } from "../../app/studioTypes";
-import { audioMixPresetLabel, formatRulerLabel } from "../../app/timecode";
+import {
+  audioMixPresetLabel,
+  formatRulerLabel,
+  frameCountForDurationMs,
+  frameIndexForTimeMs,
+  timeMsForFrameIndex,
+} from "../../app/timecode";
 import type { StudioStateController } from "../../app/useStudioState";
 import type {
   AudioMixPresetDto,
@@ -116,8 +122,46 @@ export function TimelineInspector({
   );
 
   const timeline = studio.timeline;
+  const timelineFps = Math.max(1, timeline?.fps ?? 30);
+  const playheadFrame = frameIndexForTimeMs(studio.playheadMs, timelineFps);
   const selectedTrack = timeline?.tracks.find((t) => t.id === studio.selectedTrackId) ?? null;
   const selectedClip = selectedTrack?.clips.find((c) => c.id === studio.selectedClipId) ?? null;
+  const isSelectedVideoClip = Boolean(selectedClip && selectedTrack?.kind === "video");
+  const isSelectedFrameBased = Boolean(
+    selectedClip && (selectedClip.startFrame != null || selectedClip.durationFrames != null),
+  );
+  const selectedClipStartFrame = selectedClip
+    ? (selectedClip.startFrame ?? frameIndexForTimeMs(selectedClip.startMs, timelineFps))
+    : 0;
+  const selectedClipDurationFrames = selectedClip
+    ? Math.max(
+        1,
+        selectedClip.durationFrames ??
+          frameCountForDurationMs(selectedClip.durationMs, timelineFps),
+      )
+    : 1;
+
+  const handleSetVideoClipStartFrame = (nextStartFrame: number) => {
+    if (!selectedClip || !selectedTrack || selectedTrack.kind !== "video") return;
+    const clampedStart = Math.max(0, Math.floor(nextStartFrame));
+    const targetStartMs = timeMsForFrameIndex(clampedStart, timelineFps);
+    void studio.moveTimelineClip(
+      selectedTrack.id,
+      selectedClip.id,
+      selectedTrack.id,
+      targetStartMs,
+      clampedStart,
+    );
+  };
+
+  const handleSetVideoClipDurationFrames = (nextDurationFrames: number) => {
+    if (!selectedClip || !selectedTrack || selectedTrack.kind !== "video") return;
+    const clampedDuration = Math.max(1, Math.floor(nextDurationFrames));
+    void studio.trimTimelineClip(selectedTrack.id, selectedClip.id, {
+      startFrame: selectedClipStartFrame,
+      durationFrames: clampedDuration,
+    });
+  };
   const activeSpeedRamp = useClipSpeedRampState(selectedClip);
   const clipPlayheadOffsetMs = useMemo(() => {
     if (!selectedClip || !activeSpeedRamp) return 0;
@@ -646,8 +690,17 @@ export function TimelineInspector({
                 </div>
                 {selectedClip && (
                   <div className="text-[9px] text-[var(--text-muted)] tabular-nums">
-                    開始 {formatRulerLabel(selectedClip.startMs)} · 尺{" "}
-                    {(selectedClip.durationMs / 1000).toFixed(1)}s
+                    {isSelectedVideoClip && isSelectedFrameBased ? (
+                      <>
+                        開始 {selectedClipStartFrame}コマ ({selectedClip.startMs}ms) ·{" "}
+                        {selectedClipDurationFrames}コマ ({selectedClip.durationMs}ms)
+                      </>
+                    ) : (
+                      <>
+                        開始 {formatRulerLabel(selectedClip.startMs)} · 尺{" "}
+                        {(selectedClip.durationMs / 1000).toFixed(1)}s
+                      </>
+                    )}
                   </div>
                 )}
               </div>
@@ -674,6 +727,179 @@ export function TimelineInspector({
                 </div>
               )}
             </div>
+
+            {/* Frame-Precision Video Clip Placement & Duration Controls (Video tracks only; audio stays time-based) */}
+            {isSelectedVideoClip && selectedClip && selectedTrack && (
+              <div
+                data-testid="inspector-clip-frame-precision-section"
+                className="space-y-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2.5 py-2 text-[10px]"
+              >
+                <div className="flex items-center justify-between gap-1.5">
+                  <span className="font-semibold text-[var(--text-secondary)]">
+                    コマ位置・表示コマ数
+                  </span>
+                  <div className="flex items-center gap-1 tabular-nums">
+                    <span
+                      data-testid="inspector-clip-timing-mode-badge"
+                      className={`rounded-[2px] border px-1 py-0.5 text-[9px] font-medium ${
+                        isSelectedFrameBased
+                          ? "border-[var(--accent-focus)]/60 bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                          : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-muted)]"
+                      }`}
+                    >
+                      {isSelectedFrameBased ? "コマ指定" : "時刻指定"}
+                    </span>
+                    <span className="text-[9px] text-[var(--text-muted)]">{timelineFps}fps</span>
+                  </div>
+                </div>
+
+                {/* Start Frame Control (-1 / numeric input / +1 / Snap to playhead) */}
+                <div className="flex items-center justify-between gap-1.5">
+                  <label
+                    htmlFor="inspector-clip-start-frame-input"
+                    className="shrink-0 text-[10px] text-[var(--text-secondary)]"
+                  >
+                    開始コマ
+                  </label>
+                  <div className="flex items-center gap-1 tabular-nums">
+                    <button
+                      type="button"
+                      data-testid="inspector-clip-move-prev-frame"
+                      aria-label="開始コマを1コマ前へ移動"
+                      disabled={selectedClipStartFrame <= 0}
+                      onClick={() => handleSetVideoClipStartFrame(selectedClipStartFrame - 1)}
+                      className="flex h-[22px] items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[9px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                    >
+                      -1
+                    </button>
+                    <input
+                      id="inspector-clip-start-frame-input"
+                      data-testid="inspector-clip-start-frame-input"
+                      aria-label="開始コマ"
+                      type="number"
+                      min={0}
+                      step={1}
+                      value={selectedClipStartFrame}
+                      onChange={(e) => {
+                        const parsed = Number.parseInt(e.target.value, 10);
+                        if (!Number.isNaN(parsed) && parsed >= 0) {
+                          handleSetVideoClipStartFrame(parsed);
+                        }
+                      }}
+                      className="h-[22px] w-[58px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-right font-timecode text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
+                    />
+                    <button
+                      type="button"
+                      data-testid="inspector-clip-move-next-frame"
+                      aria-label="開始コマを1コマ後ろへ移動"
+                      onClick={() => handleSetVideoClipStartFrame(selectedClipStartFrame + 1)}
+                      className="flex h-[22px] items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[9px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)]"
+                    >
+                      +1
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="inspector-clip-snap-playhead-frame"
+                      title={`現在位置（${playheadFrame}コマ）へ開始コマを合わせる`}
+                      onClick={() => handleSetVideoClipStartFrame(playheadFrame)}
+                      className="flex h-[22px] items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[9px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)]"
+                    >
+                      現在({playheadFrame})
+                    </button>
+                  </div>
+                </div>
+
+                {/* Duration Frames Control (-1 / numeric input / +1) */}
+                <div className="flex items-center justify-between gap-1.5">
+                  <label
+                    htmlFor="inspector-clip-duration-frames-input"
+                    className="shrink-0 text-[10px] text-[var(--text-secondary)]"
+                  >
+                    表示コマ数
+                  </label>
+                  <div className="flex items-center gap-1 tabular-nums">
+                    <button
+                      type="button"
+                      data-testid="inspector-clip-duration-dec"
+                      aria-label="表示コマ数を1コマ短くする"
+                      disabled={selectedClipDurationFrames <= 1}
+                      onClick={() =>
+                        handleSetVideoClipDurationFrames(selectedClipDurationFrames - 1)
+                      }
+                      className="flex h-[22px] items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[9px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                    >
+                      -1
+                    </button>
+                    <input
+                      id="inspector-clip-duration-frames-input"
+                      data-testid="inspector-clip-duration-frames-input"
+                      aria-label="表示コマ数"
+                      type="number"
+                      min={1}
+                      step={1}
+                      value={selectedClipDurationFrames}
+                      onChange={(e) => {
+                        const parsed = Number.parseInt(e.target.value, 10);
+                        if (!Number.isNaN(parsed) && parsed >= 1) {
+                          handleSetVideoClipDurationFrames(parsed);
+                        }
+                      }}
+                      className="h-[22px] w-[58px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-right font-timecode text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
+                    />
+                    <button
+                      type="button"
+                      data-testid="inspector-clip-duration-inc"
+                      aria-label="表示コマ数を1コマ長くする"
+                      onClick={() =>
+                        handleSetVideoClipDurationFrames(selectedClipDurationFrames + 1)
+                      }
+                      className="flex h-[22px] items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[9px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)]"
+                    >
+                      +1
+                    </button>
+                  </div>
+                </div>
+
+                {/* Quick 1 / 2 / 3 Frame Presets */}
+                <div className="flex items-center justify-between gap-1">
+                  <span className="text-[9px] text-[var(--text-muted)]">クイック尺</span>
+                  <div className="flex items-center gap-1">
+                    {([1, 2, 3] as const).map((presetFrames) => {
+                      const active =
+                        isSelectedFrameBased && selectedClipDurationFrames === presetFrames;
+                      return (
+                        <button
+                          key={presetFrames}
+                          type="button"
+                          data-testid={`inspector-clip-duration-${presetFrames}f`}
+                          aria-pressed={active}
+                          onClick={() => handleSetVideoClipDurationFrames(presetFrames)}
+                          className={`h-[20px] rounded-[2px] border px-2 text-[9px] font-medium tabular-nums transition-colors ${
+                            active
+                              ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                              : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)]"
+                          }`}
+                        >
+                          {presetFrames}コマ
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Exact Half-Open Frame Range Summary */}
+                <div
+                  data-testid="inspector-clip-frame-range-summary"
+                  className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-1 font-timecode text-[9px] text-[var(--text-secondary)] tabular-nums"
+                >
+                  表示: {selectedClipStartFrame}
+                  {selectedClipDurationFrames > 1
+                    ? `〜${selectedClipStartFrame + selectedClipDurationFrames - 1}`
+                    : ""}
+                  コマ（{selectedClipStartFrame + selectedClipDurationFrames}コマ目で非表示）
+                </div>
+              </div>
+            )}
 
             {/* Selected Clip Audio Mute Toggle (Audio-Only Mute, Keeps Video Picture) */}
             {selectedClip && selectedTrack && (

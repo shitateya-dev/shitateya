@@ -202,7 +202,7 @@ describe("Issue #119: グリーンバック透過クロマキー / ルマキー 
     expect(ffmpegLuma).toContain("lumakey=threshold=0.000");
   });
 
-  it("シナリオ 4: ChromaKeyPanel の SSR 描画確認（Chroma / Luma モード・プリセット・スライダー・ビュー切替・ライブプレビュー）", () => {
+  it("シナリオ 4: ChromaKeyPanel の SSR 描画確認（日本語統一・狭幅レイアウト保護・内部フィルタ非露出）", () => {
     const chromaConfig = applyKeyerPreset(createDefaultKeyerConfig(), "green_screen");
     const chromaHtml = renderToStaticMarkup(
       createElement(ChromaKeyPanel, {
@@ -210,42 +210,66 @@ describe("Issue #119: グリーンバック透過クロマキー / ルマキー 
       }),
     );
 
-    // パネル骨格・モードタブ・4 プリセット
+    // パネル骨格・日本語モードタブ・定番 4 プリセット（英語表記残存なし）
     expect(chromaHtml).toContain('data-testid="chroma-key-panel"');
     expect(chromaHtml).toContain("クロマキー / ルマキー");
+    expect(chromaHtml).not.toContain("Fusion Studio");
     expect(chromaHtml).toContain('data-keyer-mode="chroma"');
     expect(chromaHtml).toContain('data-keyer-mode="luma"');
+    expect(chromaHtml).toContain("クロマキー");
+    expect(chromaHtml).toContain("ルマキー");
+    expect(chromaHtml).not.toContain("Chroma Key");
+    expect(chromaHtml).not.toContain("Luma Key");
+    expect(chromaHtml).not.toContain("Green Screen");
+    expect(chromaHtml).not.toContain("Blue Screen");
+    expect(chromaHtml).not.toContain("Black Luma");
+    expect(chromaHtml).not.toContain("White Luma");
+    expect(chromaHtml).toContain("グリーンバック");
+    expect(chromaHtml).toContain("ブルーバック");
+    expect(chromaHtml).toContain("黒背景抜き");
+    expect(chromaHtml).toContain("白背景抜き");
     for (const preset of KEYER_PRESETS) {
       expect(chromaHtml).toContain(`data-keyer-preset="${preset.id}"`);
       expect(chromaHtml).toContain(preset.label);
     }
 
-    // キー色ピッカー・スウォッチ・Chroma 各種スライダー・マット反転
+    // キー色ピッカー・スウォッチ・日本語統一スライダー・マット反転
     expect(chromaHtml).toContain('data-testid="keyer-chroma-controls"');
     expect(chromaHtml).toContain('data-testid="keyer-color-picker"');
     expect(chromaHtml).toContain('data-testid="keyer-color-hex-input"');
     for (const swatch of KEY_COLOR_SWATCHES) {
       expect(chromaHtml).toContain(`data-keyer-swatch="${swatch.hex}"`);
     }
-    expect(chromaHtml).toContain("許容幅 (Similarity)");
-    expect(chromaHtml).toContain("エッジフェザー (Smoothness)");
-    expect(chromaHtml).toContain("スピル抑制 (Spill Suppression)");
-    expect(chromaHtml).toContain("マット収縮/拡張 (Matte Choke)");
+    expect(chromaHtml).toContain("色の許容幅");
+    expect(chromaHtml).toContain("エッジフェザー");
+    expect(chromaHtml).toContain("スピル抑制");
+    expect(chromaHtml).toContain("マット収縮・拡張");
+    expect(chromaHtml).toContain("境界ぼかし");
+    expect(chromaHtml).not.toContain("(Similarity)");
+    expect(chromaHtml).not.toContain("(Smoothness)");
+    expect(chromaHtml).not.toContain("(Spill Suppression)");
+    expect(chromaHtml).not.toContain("(Matte Choke)");
+    expect(chromaHtml).not.toContain("(Edge Feather)");
     expect(chromaHtml).toContain('data-testid="keyer-invert-toggle"');
 
-    // ビュー切替（合成 / マット / 診断）・Before/After ライブプレビュー・FFmpeg 式
+    // ビュー切替（合成 / マット / 診断）・適用前/適用後プレビュー・日本語状態サマリー（内部 FFmpeg 式非露出）
     expect(chromaHtml).toContain('data-testid="keyer-preview-stage"');
     expect(chromaHtml).toContain('data-testid="keyer-preview-canvas"');
     expect(chromaHtml).toContain('data-testid="keyer-preview-before-badge"');
     expect(chromaHtml).toContain('data-testid="keyer-preview-after-badge"');
+    expect(chromaHtml).toContain("適用前");
+    expect(chromaHtml).toContain("適用後（合成）");
     expect(chromaHtml).toContain('data-keyer-view="composite"');
     expect(chromaHtml).toContain('data-keyer-view="matte"');
     expect(chromaHtml).toContain('data-keyer-view="status"');
     expect(chromaHtml).toContain('data-testid="keyer-matte-stats"');
-    expect(chromaHtml).toContain('data-testid="keyer-ffmpeg-filter"');
-    expect(chromaHtml).toContain("chromakey=color=0x00b140");
+    expect(chromaHtml).toContain('data-testid="keyer-status-summary"');
+    expect(chromaHtml).toContain("クロマキー有効");
+    expect(chromaHtml).toContain("#00B140");
+    expect(chromaHtml).not.toContain('data-testid="keyer-ffmpeg-filter"');
+    expect(chromaHtml).not.toContain("chromakey=color=");
 
-    // Luma Key モード時の SSR 描画
+    // ルマキー モード時の SSR 描画
     const lumaConfig = applyKeyerPreset(createDefaultKeyerConfig(), "black_luma");
     const lumaHtml = renderToStaticMarkup(
       createElement(ChromaKeyPanel, {
@@ -256,7 +280,9 @@ describe("Issue #119: グリーンバック透過クロマキー / ルマキー 
     expect(lumaHtml).toContain('data-luma-mode="black"');
     expect(lumaHtml).toContain('data-luma-mode="white"');
     expect(lumaHtml).toContain('data-luma-mode="band"');
-    expect(lumaHtml).toContain("暗部しきい値 (Low Threshold)");
-    expect(lumaHtml).toContain("lumakey=threshold=0.000");
+    expect(lumaHtml).toContain("暗部しきい値");
+    expect(lumaHtml).not.toContain("(Low Threshold)");
+    expect(lumaHtml).toContain("ルマキー有効");
+    expect(lumaHtml).not.toContain("lumakey=threshold=");
   });
 });
