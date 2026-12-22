@@ -2853,6 +2853,31 @@ impl ShitateyaApp {
         })
     }
 
+    pub fn set_depth_camera(
+        &self,
+        project_id: &str,
+        spec: Option<crate::features::timeline::domain::DepthCameraSpec>,
+        source: &str,
+    ) -> Result<TimelineSequence, CoreError> {
+        self.record_timeline_edit(project_id, source, "Depth camera updated", || {
+            Ok(self.timeline_flows().set_depth_camera(project_id, spec)?)
+        })
+    }
+
+    pub fn set_clip_depth_plane(
+        &self,
+        project_id: &str,
+        clip_id: &str,
+        spec: Option<crate::features::timeline::domain::ClipDepthPlaneSpec>,
+        source: &str,
+    ) -> Result<TimelineSequence, CoreError> {
+        self.record_timeline_edit(project_id, source, "Clip depth plane updated", || {
+            Ok(self
+                .timeline_flows()
+                .set_clip_depth_plane(project_id, clip_id, spec)?)
+        })
+    }
+
     /// Parses and imports a list of numbered transparent PNG files as a single frame-accurate
     /// timeline image sequence clip.
     #[allow(clippy::too_many_arguments)]
@@ -2991,7 +3016,6 @@ impl ShitateyaApp {
         let outcome = export_timeline_png_sequence_adapter(&sequence, spec, &self.frame_renderer)?;
         Ok(outcome)
     }
-
     pub fn set_audio_split_edit(
         &self,
         project_id: &str,

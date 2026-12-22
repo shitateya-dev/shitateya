@@ -62,6 +62,7 @@ import {
 } from "./colorNodeGraphEngine";
 import { resolveClipColorNodeGraph, useColorNodeGraphStore } from "./colorNodeGraphStore";
 import { isClipColorAdjustmentModified } from "./colorWheelsModel";
+import { useDepthCameraState } from "./depthCameraStore";
 import {
   applyFilmLookToImageData,
   type FilmLookSpec,
@@ -760,6 +761,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
   const colorCurvesState = useColorCurvesStore();
   const karaokeSnapshot = useKaraokeSubtitleStore();
   const trimPathState = useTrimPathState();
+  const depthCameraState = useDepthCameraState();
   const clipKeyerState = useClipKeyerStore();
   const clipMotionTrackingState = useClipMotionTrackingStore();
   const project = studio.project;
@@ -2017,6 +2019,10 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
         studio.selectedClipId,
         effectiveAdjustmentClips,
         resolveKeyerForClip,
+        {
+          camera: depthCameraState.camera,
+          clipPlanes: depthCameraState.clipPlanes,
+        },
       );
       applyPowerWindowPostProcessToCanvas(canvas, activePowerWindow);
       applyHslQualifierPostProcessToCanvas(canvas, activeHslQualifier);
@@ -2307,6 +2313,8 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
     clipKeyerState,
     clipMotionTrackingState,
     colorNodeGraphState,
+    depthCameraState.camera,
+    depthCameraState.clipPlanes,
     effectiveAdjustmentClips,
     filmLookFrameSeed,
     isMulticamMode,

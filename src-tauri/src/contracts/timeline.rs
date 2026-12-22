@@ -170,6 +170,73 @@ pub struct TrimPathOverlayDto {
     pub marker: TrimPathMarkerSpecDto,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum DepthFocusModeDto {
+    #[default]
+    Manual,
+    FollowTarget,
+    FollowClip,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DepthCameraKeyframeDto {
+    pub time_ms: u32,
+    pub position: [f64; 3],
+    pub target: [f64; 3],
+    pub fov_y_deg: f64,
+    pub roll_deg: f64,
+    pub easing: EasingKindDto,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DepthFocusKeyframeDto {
+    pub time_ms: u32,
+    pub focus_distance: f64,
+    pub focus_range: f64,
+    pub blur_radius: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub focus_target_clip_id: Option<String>,
+    pub easing: EasingKindDto,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DepthCameraSpecDto {
+    pub enabled: bool,
+    pub camera_position: [f64; 3],
+    pub camera_target: [f64; 3],
+    pub camera_fov_y_deg: f64,
+    pub camera_roll_deg: f64,
+    pub dof_enabled: bool,
+    pub dof_focus_distance: f64,
+    pub dof_focus_range: f64,
+    pub dof_blur_radius: f64,
+    pub dof_focus_mode: DepthFocusModeDto,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub dof_focus_target_clip_id: Option<String>,
+    pub camera_keyframes: Vec<DepthCameraKeyframeDto>,
+    pub focus_keyframes: Vec<DepthFocusKeyframeDto>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipDepthPlaneSpecDto {
+    pub enabled: bool,
+    pub depth_z: f64,
+    pub offset_x: f64,
+    pub offset_y: f64,
+    pub scale: f64,
+    pub rotation_x_deg: f64,
+    pub rotation_y_deg: f64,
+    pub rotation_z_deg: f64,
+    pub auto_scale_for_depth: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct AdjustmentClipDto {
@@ -1109,6 +1176,12 @@ pub struct TimelineSnapshotDto {
     pub trim_paths: Option<Vec<TrimPathOverlayDto>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
+    pub depth_camera: Option<DepthCameraSpecDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub clip_depth_planes: Option<BTreeMap<String, ClipDepthPlaneSpecDto>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
     pub audio_split_edits: Option<Vec<AudioSplitEditDto>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
@@ -1628,6 +1701,25 @@ pub struct UpsertTrimPathInput {
 pub struct RemoveTrimPathInput {
     pub project_id: String,
     pub trim_path_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SetDepthCameraInput {
+    pub project_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub depth_camera: Option<DepthCameraSpecDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SetClipDepthPlaneInput {
+    pub project_id: String,
+    pub clip_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub depth_plane: Option<ClipDepthPlaneSpecDto>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
