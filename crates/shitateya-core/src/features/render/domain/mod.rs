@@ -597,6 +597,49 @@ pub struct ProImageExportResult {
     pub histogram: RgbHistogram,
 }
 
+/// Non-destructive 3D model placement, camera, lighting, and material settings
+/// rendered directly into a transparent RGBA8 layer buffer during Photo compositing.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Model3dLayerRenderSpec {
+    pub position: [f64; 3],
+    pub rotation_deg: [f64; 3],
+    pub scale: [f64; 3],
+    pub camera_position: [f64; 3],
+    pub camera_target: [f64; 3],
+    pub camera_fov_y_deg: f64,
+    pub camera_roll_deg: f64,
+    pub ambient_intensity: f64,
+    pub key_light_direction: [f64; 3],
+    pub key_light_intensity: f64,
+    pub key_light_color_hex: String,
+    pub base_color_hex: String,
+    pub metallic: f64,
+    pub roughness: f64,
+    pub supersample: u8,
+}
+
+impl Default for Model3dLayerRenderSpec {
+    fn default() -> Self {
+        Self {
+            position: [0.0, 0.0, 0.0],
+            rotation_deg: [0.0, 0.0, 0.0],
+            scale: [1.0, 1.0, 1.0],
+            camera_position: [0.0, 0.6, 5.0],
+            camera_target: [0.0, 0.0, 0.0],
+            camera_fov_y_deg: 45.0,
+            camera_roll_deg: 0.0,
+            ambient_intensity: 0.25,
+            key_light_direction: [-0.35, -0.55, -0.75],
+            key_light_intensity: 1.25,
+            key_light_color_hex: "#fffaf0".to_string(),
+            base_color_hex: "#dbe6f5".to_string(),
+            metallic: 0.25,
+            roughness: 0.35,
+            supersample: 1,
+        }
+    }
+}
+
 impl ProLayerSpec {
     /// Upgrades this `ProLayerSpec` into a `RetouchLayerSpec` supporting tone curves,
     /// non-destructive brush/mask strokes, and feathered selection scoping.
@@ -610,6 +653,7 @@ impl ProLayerSpec {
             selection: None,
             vector: None,
             solid_fill_hex: None,
+            model3d: None,
         }
     }
 }
@@ -663,6 +707,9 @@ pub struct RetouchLayerSpec {
     /// Explicit solid fill color (`#RRGGBB` or `#RRGGBBAA`) for full-canvas solid fill layers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub solid_fill_hex: Option<String>,
+    /// Non-destructive 3D model layer specification rendered via `Model3dRasterizerPort`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model3d: Option<Model3dLayerRenderSpec>,
 }
 
 impl From<&ProLayerSpec> for RetouchLayerSpec {
@@ -676,6 +723,7 @@ impl From<&ProLayerSpec> for RetouchLayerSpec {
             selection: None,
             vector: None,
             solid_fill_hex: None,
+            model3d: None,
         }
     }
 }

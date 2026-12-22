@@ -391,6 +391,7 @@ function placeClipInTimeline(
 function classifyMediaPath(path: string): MediaAssetKindDto {
   const ext = path.split(".").pop()?.toLowerCase() ?? "";
   if (ext === "psd") return "psd";
+  if (["glb", "obj"].includes(ext)) return "model3d";
   if (["mp4", "mov", "mkv", "webm", "avi", "m4v"].includes(ext)) return "video";
   if (["mp3", "wav", "flac", "m4a", "aac", "ogg", "opus"].includes(ext)) return "audio";
   return "image";
@@ -728,7 +729,8 @@ export function createBrowserStudioClient(options?: {
             const name = trimmed.split(/[\\/]/).pop() || trimmed;
             const kind = classifyMediaPath(trimmed);
             const id = `asset_${String(assetCounter++).padStart(3, "0")}`;
-            const isVisual = kind === "image" || kind === "video" || kind === "psd";
+            const isVisual =
+              kind === "image" || kind === "video" || kind === "psd" || kind === "model3d";
             const asset: MediaAssetDto_Serialize = {
               id,
               name,
@@ -1402,6 +1404,7 @@ export function createBrowserStudioClient(options?: {
       const clip: TimelineClipDto_Serialize = {
         ...input.clip,
         blendMode: input.clip.blendMode ?? undefined,
+        model3d: input.clip.model3d ?? undefined,
         audioDsp: input.clip.audioDsp
           ? {
               ...input.clip.audioDsp,

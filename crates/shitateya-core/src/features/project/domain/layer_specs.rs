@@ -519,3 +519,259 @@ impl LayerEffectEntry {
         self.effect.validate()
     }
 }
+
+fn default_model3d_scale() -> [f64; 3] {
+    [1.0, 1.0, 1.0]
+}
+
+fn default_model3d_camera_position() -> [f64; 3] {
+    [0.0, 0.6, 5.0]
+}
+
+fn default_model3d_camera_fov_y_deg() -> f64 {
+    45.0
+}
+
+fn default_model3d_ambient_intensity() -> f64 {
+    0.25
+}
+
+fn default_model3d_key_light_direction() -> [f64; 3] {
+    [-0.35, -0.55, -0.75]
+}
+
+fn default_model3d_key_light_intensity() -> f64 {
+    1.25
+}
+
+fn default_model3d_key_light_color_hex() -> String {
+    "#fffaf0".to_string()
+}
+
+fn default_model3d_base_color_hex() -> String {
+    "#dbe6f5".to_string()
+}
+
+fn default_model3d_metallic() -> f64 {
+    0.25
+}
+
+fn default_model3d_roughness() -> f64 {
+    0.35
+}
+
+fn default_model3d_supersample() -> u8 {
+    1
+}
+
+/// Non-destructive 3D model placement, camera, material, and lighting parameters
+/// for a Photo `LayerKind::Model3d` layer.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Model3dLayerSpec {
+    #[serde(default)]
+    pub position: [f64; 3],
+    #[serde(default)]
+    pub rotation_deg: [f64; 3],
+    #[serde(default = "default_model3d_scale")]
+    pub scale: [f64; 3],
+    #[serde(default = "default_model3d_camera_position")]
+    pub camera_position: [f64; 3],
+    #[serde(default)]
+    pub camera_target: [f64; 3],
+    #[serde(default = "default_model3d_camera_fov_y_deg")]
+    pub camera_fov_y_deg: f64,
+    #[serde(default)]
+    pub camera_roll_deg: f64,
+    #[serde(default = "default_model3d_ambient_intensity")]
+    pub ambient_intensity: f64,
+    #[serde(default = "default_model3d_key_light_direction")]
+    pub key_light_direction: [f64; 3],
+    #[serde(default = "default_model3d_key_light_intensity")]
+    pub key_light_intensity: f64,
+    #[serde(default = "default_model3d_key_light_color_hex")]
+    pub key_light_color_hex: String,
+    #[serde(default = "default_model3d_base_color_hex")]
+    pub base_color_hex: String,
+    #[serde(default = "default_model3d_metallic")]
+    pub metallic: f64,
+    #[serde(default = "default_model3d_roughness")]
+    pub roughness: f64,
+    #[serde(default = "default_model3d_supersample")]
+    pub supersample: u8,
+}
+
+impl Default for Model3dLayerSpec {
+    fn default() -> Self {
+        Self {
+            position: [0.0, 0.0, 0.0],
+            rotation_deg: [0.0, 0.0, 0.0],
+            scale: default_model3d_scale(),
+            camera_position: default_model3d_camera_position(),
+            camera_target: [0.0, 0.0, 0.0],
+            camera_fov_y_deg: default_model3d_camera_fov_y_deg(),
+            camera_roll_deg: 0.0,
+            ambient_intensity: default_model3d_ambient_intensity(),
+            key_light_direction: default_model3d_key_light_direction(),
+            key_light_intensity: default_model3d_key_light_intensity(),
+            key_light_color_hex: default_model3d_key_light_color_hex(),
+            base_color_hex: default_model3d_base_color_hex(),
+            metallic: default_model3d_metallic(),
+            roughness: default_model3d_roughness(),
+            supersample: default_model3d_supersample(),
+        }
+    }
+}
+
+impl Model3dLayerSpec {
+    pub fn validate(&self) -> Result<(), ProjectError> {
+        for (label, vec) in [
+            ("model3d_spec.position", self.position),
+            ("model3d_spec.rotation_deg", self.rotation_deg),
+            ("model3d_spec.scale", self.scale),
+            ("model3d_spec.camera_position", self.camera_position),
+            ("model3d_spec.camera_target", self.camera_target),
+            ("model3d_spec.key_light_direction", self.key_light_direction),
+        ] {
+            if !vec.iter().all(|v| v.is_finite()) {
+                return Err(ProjectError::InvalidSpec(format!(
+                    "{label} must contain finite numbers"
+                )));
+            }
+        }
+        if self.scale.iter().any(|&s| s <= 0.0 || s > 1_000.0) {
+            return Err(ProjectError::InvalidSpec(
+                "model3d_spec.scale components must be within (0.0, 1000.0]".to_string(),
+            ));
+        }
+        let dx = self.camera_target[0] - self.camera_position[0];
+        let dy = self.camera_target[1] - self.camera_position[1];
+        let dz = self.camera_target[2] - self.camera_position[2];
+        if dx * dx + dy * dy + dz * dz <= 1e-10 {
+            return Err(ProjectError::InvalidSpec(
+                "model3d_spec camera_position and camera_target must not coincide".to_string(),
+            ));
+        }
+        if !self.camera_fov_y_deg.is_finite() || !(1.0..=175.0).contains(&self.camera_fov_y_deg) {
+            return Err(ProjectError::InvalidSpec(format!(
+                "model3d_spec.camera_fov_y_deg ({}) must be within [1.0, 175.0]",
+                self.camera_fov_y_deg
+            )));
+        }
+        if !self.camera_roll_deg.is_finite() {
+            return Err(ProjectError::InvalidSpec(
+                "model3d_spec.camera_roll_deg must be finite".to_string(),
+            ));
+        }
+        if !self.ambient_intensity.is_finite() || !(0.0..=10.0).contains(&self.ambient_intensity) {
+            return Err(ProjectError::InvalidSpec(format!(
+                "model3d_spec.ambient_intensity ({}) must be within [0.0, 10.0]",
+                self.ambient_intensity
+            )));
+        }
+        if !self.key_light_intensity.is_finite()
+            || !(0.0..=10.0).contains(&self.key_light_intensity)
+        {
+            return Err(ProjectError::InvalidSpec(format!(
+                "model3d_spec.key_light_intensity ({}) must be within [0.0, 10.0]",
+                self.key_light_intensity
+            )));
+        }
+        validate_hex_color(
+            "model3d_spec.key_light_color_hex",
+            &self.key_light_color_hex,
+        )?;
+        validate_hex_color("model3d_spec.base_color_hex", &self.base_color_hex)?;
+        if !self.metallic.is_finite() || !(0.0..=1.0).contains(&self.metallic) {
+            return Err(ProjectError::InvalidSpec(format!(
+                "model3d_spec.metallic ({}) must be within [0.0, 1.0]",
+                self.metallic
+            )));
+        }
+        if !self.roughness.is_finite() || !(0.0..=1.0).contains(&self.roughness) {
+            return Err(ProjectError::InvalidSpec(format!(
+                "model3d_spec.roughness ({}) must be within [0.0, 1.0]",
+                self.roughness
+            )));
+        }
+        if self.supersample != 1 && self.supersample != 2 {
+            return Err(ProjectError::InvalidSpec(format!(
+                "model3d_spec.supersample ({}) must be 1 or 2",
+                self.supersample
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// Partial in-place update patch for an existing Photo `LayerKind::Model3d` layer.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Model3dLayerPatch {
+    pub position: Option<[f64; 3]>,
+    pub rotation_deg: Option<[f64; 3]>,
+    pub scale: Option<[f64; 3]>,
+    pub camera_position: Option<[f64; 3]>,
+    pub camera_target: Option<[f64; 3]>,
+    pub camera_fov_y_deg: Option<f64>,
+    pub camera_roll_deg: Option<f64>,
+    pub ambient_intensity: Option<f64>,
+    pub key_light_direction: Option<[f64; 3]>,
+    pub key_light_intensity: Option<f64>,
+    pub key_light_color_hex: Option<String>,
+    pub base_color_hex: Option<String>,
+    pub metallic: Option<f64>,
+    pub roughness: Option<f64>,
+    pub supersample: Option<u8>,
+}
+
+impl Model3dLayerPatch {
+    pub fn apply_to(&self, current: &Model3dLayerSpec) -> Result<Model3dLayerSpec, ProjectError> {
+        let mut next = current.clone();
+        if let Some(position) = self.position {
+            next.position = position;
+        }
+        if let Some(rotation_deg) = self.rotation_deg {
+            next.rotation_deg = rotation_deg;
+        }
+        if let Some(scale) = self.scale {
+            next.scale = scale;
+        }
+        if let Some(camera_position) = self.camera_position {
+            next.camera_position = camera_position;
+        }
+        if let Some(camera_target) = self.camera_target {
+            next.camera_target = camera_target;
+        }
+        if let Some(camera_fov_y_deg) = self.camera_fov_y_deg {
+            next.camera_fov_y_deg = camera_fov_y_deg;
+        }
+        if let Some(camera_roll_deg) = self.camera_roll_deg {
+            next.camera_roll_deg = camera_roll_deg;
+        }
+        if let Some(ambient_intensity) = self.ambient_intensity {
+            next.ambient_intensity = ambient_intensity;
+        }
+        if let Some(key_light_direction) = self.key_light_direction {
+            next.key_light_direction = key_light_direction;
+        }
+        if let Some(key_light_intensity) = self.key_light_intensity {
+            next.key_light_intensity = key_light_intensity;
+        }
+        if let Some(ref key_light_color_hex) = self.key_light_color_hex {
+            next.key_light_color_hex = key_light_color_hex.clone();
+        }
+        if let Some(ref base_color_hex) = self.base_color_hex {
+            next.base_color_hex = base_color_hex.clone();
+        }
+        if let Some(metallic) = self.metallic {
+            next.metallic = metallic;
+        }
+        if let Some(roughness) = self.roughness {
+            next.roughness = roughness;
+        }
+        if let Some(supersample) = self.supersample {
+            next.supersample = supersample;
+        }
+        next.validate()?;
+        Ok(next)
+    }
+}

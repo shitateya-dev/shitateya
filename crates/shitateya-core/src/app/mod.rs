@@ -8,6 +8,7 @@ mod edit_history;
 mod preflight;
 mod preset_application;
 mod project_assets;
+mod scene3d_bridge;
 
 pub use preset_application::{AppliedPresetItem, ClipPresetApplicationOutcome, SkippedPresetItem};
 
@@ -16,6 +17,7 @@ use std::sync::Arc;
 
 use edit_history::{ProjectEditHistoryStore, UndoEntry};
 use preset_application::build_clip_preset_patch;
+use scene3d_bridge::{Scene3dAwareMediaProbe, Scene3dRenderBridge};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -32,8 +34,8 @@ use crate::features::presets::domain::{
     CreativePreset, CustomMacroInput, PresetError, PresetTuningOverrides,
 };
 use crate::features::project::adapters::{
-    HostMediaProbeAdapter, InMemoryProjectRepository, LocalAssetFileStore, SequentialIdGenerator,
-    SystemClock, WalkingSkeletonPsdImporter,
+    InMemoryProjectRepository, LocalAssetFileStore, SequentialIdGenerator, SystemClock,
+    WalkingSkeletonPsdImporter,
 };
 use crate::features::project::application::flows::{LayerPatch, ProjectFlows, ProjectSnapshot};
 use crate::features::project::application::ports::{ClockPort, IdGeneratorPort};
@@ -41,9 +43,9 @@ use crate::features::project::domain::{
     BlendMode, BrushStrokeMode, CanvasSelection, CanvasSpec, ColorAdjustment, ColorWheelsSpec,
     CropRect, HslAdjustment, HslBandAdjustment, LayerBrushStroke, LayerEffectEntry,
     LayerEffectKind, LayerKind, LayerTransform, LevelsAdjustment, LevelsChannel, MediaAsset,
-    MediaAssetKind, ProjectDocument, ProjectError, ProjectToneCurve,
-    SelectionShape as ProjectSelectionShape, ShapeKind, ShapeLayerPatch, ShapeLayerSpec, TextAlign,
-    TextLayerPatch, TextLayerSpec, WorkspaceMode,
+    MediaAssetKind, Model3dLayerPatch, Model3dLayerSpec, ProjectDocument, ProjectError,
+    ProjectToneCurve, SelectionShape as ProjectSelectionShape, ShapeKind, ShapeLayerPatch,
+    ShapeLayerSpec, TextAlign, TextLayerPatch, TextLayerSpec, WorkspaceMode,
 };
 use crate::features::render::adapters::{
     resolve_photo_text_font as resolve_photo_text_font_adapter, InMemoryCompositeFrameCache,
@@ -51,19 +53,19 @@ use crate::features::render::adapters::{
 };
 use crate::features::render::application::flows::RenderFlows;
 use crate::features::render::domain::{
-    build_channel_lut, BrushPoint, BrushStrokeSpec, BrushTarget, CurvePoint, ImageExportFormat,
-    ImageExportOptions, ImageExportResult, LayerEffectSpec, LayerTransformSpec, ProLayerSpec,
-    PsdExportResult, RenderAdjustment, RenderCropBounds, RenderError, RenderHslAdjustment,
-    RenderHslBandAdjustment, RenderLevelsAdjustment, RenderLevelsChannel, RenderedPreview,
-    RetouchLayerSpec, RetouchRenderRequest, RgbHistogram, SelectionShape as RenderSelectionShape,
-    SelectionSpec, ShapeKindSpec, ShapeRenderSpec, TextAlignSpec, TextRenderSpec, ToneCurveSpec,
-    VectorContentSpec, VectorLayerSpec,
+    build_channel_lut, BrushPoint, BrushStrokeSpec, BrushTarget, CurvePoint, DecodedLayerImage,
+    ImageExportFormat, ImageExportOptions, ImageExportResult, LayerEffectSpec, LayerTransformSpec,
+    Model3dLayerRenderSpec, ProLayerSpec, PsdExportResult, RenderAdjustment, RenderCropBounds,
+    RenderError, RenderHslAdjustment, RenderHslBandAdjustment, RenderLevelsAdjustment,
+    RenderLevelsChannel, RenderedPreview, RetouchLayerSpec, RetouchRenderRequest, RgbHistogram,
+    SelectionShape as RenderSelectionShape, SelectionSpec, ShapeKindSpec, ShapeRenderSpec,
+    TextAlignSpec, TextRenderSpec, ToneCurveSpec, VectorContentSpec, VectorLayerSpec,
 };
 use crate::features::timeline::adapters::{
     resolve_subtitle_font as resolve_subtitle_font_adapter,
     resolve_subtitle_font_with_weight as resolve_subtitle_font_with_weight_adapter,
     BeatDetectionAdapter, FfmpegAudioClipDecoder, FfprobeFrameRateProbe,
-    InMemoryTimelineRepository, RealTimelineFrameRenderer, WalkingSkeletonVideoExporter,
+    InMemoryTimelineRepository, Model3dAwareTimelineFrameRenderer, WalkingSkeletonVideoExporter,
 };
 use crate::features::timeline::application::flows::{
     BatchClipDraft, TimelineFlows, TrackStatePatch,
@@ -71,10 +73,10 @@ use crate::features::timeline::application::flows::{
 use crate::features::timeline::domain::{
     AdjustmentClip, AudioMixPreset, AudioSplitEdit, BeatDetectionOptions, ClipAudioDspSpec,
     ClipColorAdjustment, ClipFitMode, ClipPlacementMode, ClipTransform, DetectedBeats, DuckingRule,
-    EffectSpec, KeyframeSpec, RenderedAudioChunk, RenderedTimelineFrame, SpeedRampSpec,
-    StyledTransitionSpec, SubtitleCue, TimelineClip, TimelineError, TimelineMarker,
-    TimelineSequence, TrackKind, TransitionSpec, VideoEncodingSettings, VideoExportOutcome,
-    VideoExportProgress, VideoExportSpec,
+    EffectSpec, KeyframeSpec, Model3dClipMotionPatch, Model3dClipSpec, RenderedAudioChunk,
+    RenderedTimelineFrame, SpeedRampSpec, StyledTransitionSpec, SubtitleCue, TimelineClip,
+    TimelineError, TimelineMarker, TimelineSequence, TrackKind, TransitionSpec,
+    VideoEncodingSettings, VideoExportOutcome, VideoExportProgress, VideoExportSpec,
 };
 use crate::shared::font_catalog::FontResolution;
 
@@ -170,16 +172,17 @@ fn default_preset_store_dir() -> PathBuf {
 pub struct ShitateyaApp {
     project_repo: InMemoryProjectRepository,
     psd_importer: WalkingSkeletonPsdImporter,
-    media_probe: HostMediaProbeAdapter,
+    media_probe: Scene3dAwareMediaProbe,
     asset_files: LocalAssetFileStore,
     clock: SystemClock,
     id_gen: SequentialIdGenerator,
     renderer: WalkingSkeletonRenderer,
     text_rasterizer: SystemFontTextRasterizer,
     composite_cache: InMemoryCompositeFrameCache,
+    scene3d_bridge: Arc<Scene3dRenderBridge>,
     timeline_repo: InMemoryTimelineRepository,
     video_exporter: WalkingSkeletonVideoExporter,
-    frame_renderer: RealTimelineFrameRenderer,
+    frame_renderer: Model3dAwareTimelineFrameRenderer,
     frame_rate_probe: FfprobeFrameRateProbe,
     audio_decoder: Arc<FfmpegAudioClipDecoder>,
     beat_detector: BeatDetectionAdapter,
@@ -209,10 +212,11 @@ impl ShitateyaApp {
 
     pub fn with_preset_store(preset_store: Box<dyn PresetStorePort>) -> Self {
         let audio_decoder = Arc::new(FfmpegAudioClipDecoder::new());
+        let scene3d_bridge = Arc::new(Scene3dRenderBridge::default());
         Self {
             project_repo: InMemoryProjectRepository::default(),
             psd_importer: WalkingSkeletonPsdImporter::default(),
-            media_probe: HostMediaProbeAdapter,
+            media_probe: Scene3dAwareMediaProbe::new(Arc::clone(&scene3d_bridge)),
             asset_files: LocalAssetFileStore::default(),
             clock: SystemClock,
             id_gen: SequentialIdGenerator::default(),
@@ -222,8 +226,13 @@ impl ShitateyaApp {
             timeline_repo: InMemoryTimelineRepository::default(),
             video_exporter: WalkingSkeletonVideoExporter::with_audio_decoder(Arc::clone(
                 &audio_decoder,
-            )),
-            frame_renderer: RealTimelineFrameRenderer,
+            ))
+            .with_model3d_renderer(Arc::clone(&scene3d_bridge) as _),
+            frame_renderer: Model3dAwareTimelineFrameRenderer::with_model3d_renderer(Arc::clone(
+                &scene3d_bridge,
+            )
+                as _),
+            scene3d_bridge,
             frame_rate_probe: FfprobeFrameRateProbe,
             audio_decoder,
             beat_detector: BeatDetectionAdapter,
@@ -246,6 +255,7 @@ impl ShitateyaApp {
     pub fn render_flows(&self) -> RenderFlows<'_> {
         RenderFlows::new(&self.renderer, &self.text_rasterizer)
             .with_composite_cache(&self.composite_cache)
+            .with_model3d_rasterizer(self.scene3d_bridge.as_ref())
     }
 
     pub fn timeline_flows(&self) -> TimelineFlows<'_> {
@@ -480,6 +490,33 @@ impl ShitateyaApp {
             .project_flows()
             .add_solid_fill_layer(project_id, name, fill_hex)?;
         self.finish_project_edit(project_id, snapshot, source, "Solid fill layer added")
+    }
+
+    pub fn add_model3d_layer(
+        &self,
+        project_id: &str,
+        name: String,
+        source_path: String,
+        spec: Model3dLayerSpec,
+        source: &str,
+    ) -> Result<ProjectSnapshot, CoreError> {
+        let snapshot =
+            self.project_flows()
+                .add_model3d_layer(project_id, name, source_path, spec)?;
+        self.finish_project_edit(project_id, snapshot, source, "3D model layer added")
+    }
+
+    pub fn update_model3d_layer(
+        &self,
+        project_id: &str,
+        layer_id: &str,
+        patch: Model3dLayerPatch,
+        source: &str,
+    ) -> Result<ProjectSnapshot, CoreError> {
+        let snapshot = self
+            .project_flows()
+            .update_model3d_layer(project_id, layer_id, patch)?;
+        self.finish_project_edit(project_id, snapshot, source, "3D model layer updated")
     }
 
     pub fn add_text_layer(
@@ -854,6 +891,12 @@ impl ShitateyaApp {
         }
     }
 
+    pub fn render_project_rgba(&self, project_id: &str) -> Result<DecodedLayerImage, CoreError> {
+        let snapshot = self.project_flows().get_project(project_id)?;
+        let request = to_retouch_render_request(&snapshot.document);
+        Ok(self.render_flows().render_retouch_rgba(&request)?)
+    }
+
     pub fn render_project_preview(&self, project_id: &str) -> Result<RenderedPreview, CoreError> {
         let snapshot = self.project_flows().get_project(project_id)?;
         let request = to_retouch_render_request(&snapshot.document);
@@ -1141,6 +1184,54 @@ impl ShitateyaApp {
             Ok(self
                 .timeline_flows()
                 .add_clip(project_id, track_id, clip, placement_mode)?)
+        })
+    }
+
+    pub fn add_model3d_timeline_clip(
+        &self,
+        project_id: &str,
+        track_id: &str,
+        clip: TimelineClip,
+        placement_mode: ClipPlacementMode,
+        spec: Model3dClipSpec,
+        source: &str,
+    ) -> Result<TimelineSequence, CoreError> {
+        self.record_timeline_edit(project_id, source, "3D model timeline clip added", || {
+            Ok(self.timeline_flows().add_model3d_clip(
+                project_id,
+                track_id,
+                clip,
+                placement_mode,
+                spec,
+            )?)
+        })
+    }
+
+    pub fn set_clip_model3d(
+        &self,
+        project_id: &str,
+        clip_id: &str,
+        spec: Model3dClipSpec,
+        source: &str,
+    ) -> Result<TimelineSequence, CoreError> {
+        self.record_timeline_edit(project_id, source, "3D model clip updated", || {
+            Ok(self
+                .timeline_flows()
+                .set_clip_model3d(project_id, clip_id, spec)?)
+        })
+    }
+
+    pub fn update_clip_model3d_motion(
+        &self,
+        project_id: &str,
+        clip_id: &str,
+        patch: Model3dClipMotionPatch,
+        source: &str,
+    ) -> Result<TimelineSequence, CoreError> {
+        self.record_timeline_edit(project_id, source, "3D model clip motion updated", || {
+            Ok(self
+                .timeline_flows()
+                .update_clip_model3d_motion(project_id, clip_id, patch)?)
         })
     }
 
@@ -2050,6 +2141,16 @@ fn to_retouch_render_request(doc: &ProjectDocument) -> RetouchRenderRequest {
                 } else {
                     None
                 },
+                model3d: if layer.kind == LayerKind::Model3d || layer.model3d_spec.is_some() {
+                    Some(to_render_model3d(
+                        layer
+                            .model3d_spec
+                            .as_ref()
+                            .unwrap_or(&Model3dLayerSpec::default()),
+                    ))
+                } else {
+                    None
+                },
             })
             .collect(),
         master_adjustment: to_render_adjustment(&doc.master_adjustment),
@@ -2062,6 +2163,26 @@ fn to_retouch_render_request(doc: &ProjectDocument) -> RetouchRenderRequest {
             width: crop.width,
             height: crop.height,
         }),
+    }
+}
+
+fn to_render_model3d(spec: &Model3dLayerSpec) -> Model3dLayerRenderSpec {
+    Model3dLayerRenderSpec {
+        position: spec.position,
+        rotation_deg: spec.rotation_deg,
+        scale: spec.scale,
+        camera_position: spec.camera_position,
+        camera_target: spec.camera_target,
+        camera_fov_y_deg: spec.camera_fov_y_deg,
+        camera_roll_deg: spec.camera_roll_deg,
+        ambient_intensity: spec.ambient_intensity,
+        key_light_direction: spec.key_light_direction,
+        key_light_intensity: spec.key_light_intensity,
+        key_light_color_hex: spec.key_light_color_hex.clone(),
+        base_color_hex: spec.base_color_hex.clone(),
+        metallic: spec.metallic,
+        roughness: spec.roughness,
+        supersample: spec.supersample,
     }
 }
 

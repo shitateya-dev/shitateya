@@ -1,9 +1,9 @@
 use std::sync::Arc;
 
 use crate::features::timeline::domain::{
-    AudioClipPlan, BeatDetectionOptions, DecodedClipAudio, DetectedBeats, RenderedTimelineFrame,
-    ResolvedVideoEncoding, TimelineError, TimelineFrameSpec, TimelineRenderPlan, TimelineSequence,
-    VideoExportOutcome, VideoExportProgress,
+    AudioClipPlan, BeatDetectionOptions, DecodedClipAudio, DetectedBeats, Model3dClipSpec,
+    RenderedTimelineFrame, ResolvedVideoEncoding, TimelineError, TimelineFrameSpec,
+    TimelineRenderPlan, TimelineSequence, VideoExportOutcome, VideoExportProgress,
 };
 
 pub trait TimelineRepositoryPort: Send + Sync {
@@ -61,6 +61,20 @@ pub trait TimelineFrameRendererPort: Send + Sync {
         &self,
         spec: &TimelineFrameSpec,
     ) -> Result<RenderedTimelineFrame, TimelineError>;
+}
+
+/// Software 3D model rasterizer boundary injected from the Composition Root so both
+/// timeline preview frames and FFmpeg MP4 exports render keyframed `.glb`/`.obj` clips
+/// through the exact same 3D engine with true alpha transparency.
+pub trait TimelineModel3dRendererPort: Send + Sync {
+    fn render_model3d_frame_rgba(
+        &self,
+        source_path: &str,
+        spec: &Model3dClipSpec,
+        local_time_ms: f64,
+        width: u32,
+        height: u32,
+    ) -> Result<Vec<u8>, TimelineError>;
 }
 
 pub trait BeatDetectionPort: Send + Sync {

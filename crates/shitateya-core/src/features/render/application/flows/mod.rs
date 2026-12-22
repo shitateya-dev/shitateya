@@ -1,5 +1,5 @@
 use crate::features::render::application::ports::{
-    CompositeFrameCachePort, ImageRendererPort, TextRasterizerPort,
+    CompositeFrameCachePort, ImageRendererPort, Model3dRasterizerPort, TextRasterizerPort,
 };
 use crate::features::render::domain::brush::BrushStrokeSpec;
 use crate::features::render::domain::effects::LayerEffectSpec;
@@ -16,6 +16,7 @@ pub struct RenderFlows<'a> {
     renderer: &'a dyn ImageRendererPort,
     text_rasterizer: &'a dyn TextRasterizerPort,
     composite_cache: Option<&'a dyn CompositeFrameCachePort>,
+    model3d_rasterizer: Option<&'a dyn Model3dRasterizerPort>,
 }
 
 impl<'a> RenderFlows<'a> {
@@ -27,11 +28,17 @@ impl<'a> RenderFlows<'a> {
             renderer,
             text_rasterizer,
             composite_cache: None,
+            model3d_rasterizer: None,
         }
     }
 
     pub fn with_composite_cache(mut self, cache: &'a dyn CompositeFrameCachePort) -> Self {
         self.composite_cache = Some(cache);
+        self
+    }
+
+    pub fn with_model3d_rasterizer(mut self, rasterizer: &'a dyn Model3dRasterizerPort) -> Self {
+        self.model3d_rasterizer = Some(rasterizer);
         self
     }
 
@@ -254,6 +261,21 @@ impl<'a> RenderFlows<'a> {
         }
 
         self.render_pro_buffers(request, &decoded_layers, format)
+    }
+
+    /// Evaluates a full retouch scene (including 3D model layers) into a straight-alpha
+    /// sRGB RGBA8 buffer `(width, height, rgba8)`.
+    pub fn render_retouch_rgba(
+        &self,
+        request: &RetouchRenderRequest,
+    ) -> Result<DecodedLayerImage, RenderError> {
+        request.validate()?;
+        let canvas = self.evaluate_retouch_scene(request)?;
+        Ok(DecodedLayerImage {
+            width: canvas.width(),
+            height: canvas.height(),
+            rgba8: canvas.to_rgba8(),
+        })
     }
 
     /// Evaluates a full retouch scene (tone curves, brush/mask strokes, feathered selections,
@@ -701,6 +723,24 @@ impl<'a> RenderFlows<'a> {
         let mut rasters = Vec::with_capacity(effective.layers.len());
         for layer in &mut effective.layers {
             let shown = layer.base.visible && layer.base.opacity > 0.0;
+            if let Some(ref model_spec) = layer.model3d {
+                let loaded = match (layer.base.source_path.as_deref(), self.model3d_rasterizer) {
+                    (Some(path), Some(rasterizer)) if shown && !path.trim().is_empty() => {
+                        rasterizer.render_model3d_layer(
+                            path,
+                            model_spec,
+                            effective.width,
+                            effective.height,
+                        )?
+                    }
+                    _ => None,
+                };
+                if is_scaled {
+                    scale_rounded_masks(&mut layer.base.effects, scale_avg);
+                }
+                rasters.push(loaded);
+                continue;
+            }
             let is_raster_source = !layer.is_adjustment && layer.vector.is_none();
             let loaded = match layer.base.source_path.as_deref() {
                 Some(path) if is_raster_source && shown && !path.trim().is_empty() => self
@@ -766,6 +806,33 @@ impl<'a> RenderFlows<'a> {
         let mut missing_sources: Vec<(&str, &str)> = Vec::new();
         for (idx, layer) in request.layers.iter().enumerate() {
             let shown = layer.base.visible && layer.base.opacity > 0.0;
+            if let Some(ref model_spec) = layer.model3d {
+                let loaded = match (layer.base.source_path.as_deref(), self.model3d_rasterizer) {
+                    (Some(path), Some(rasterizer))
+                        if (shown || include_hidden) && !path.trim().is_empty() =>
+                    {
+                        let img = rasterizer.render_model3d_layer(
+                            path,
+                            model_spec,
+                            request.width,
+                            request.height,
+                        )?;
+                        if require_existing_visible_sources && shown && img.is_none() {
+                            let label = layer_names
+                                .and_then(|names| names.get(idx))
+                                .map(String::as_str)
+                                .map(str::trim)
+                                .filter(|name| !name.is_empty())
+                                .unwrap_or_else(|| layer.display_name());
+                            missing_sources.push((label, path));
+                        }
+                        img
+                    }
+                    _ => None,
+                };
+                decoded.push(loaded);
+                continue;
+            }
             let is_raster_source = !layer.is_adjustment && layer.vector.is_none();
             let loaded = match layer.base.source_path.as_deref() {
                 Some(path)

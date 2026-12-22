@@ -1,6 +1,6 @@
 use crate::features::render::domain::{
-    DecodedLayerImage, ImageExportFormat, RenderError, RetouchRenderRequest, TextCoverageMask,
-    TextRenderSpec, VectorPlacement,
+    DecodedLayerImage, ImageExportFormat, Model3dLayerRenderSpec, RenderError,
+    RetouchRenderRequest, TextCoverageMask, TextRenderSpec, VectorPlacement,
 };
 
 /// Raster layer image loaded for preview rendering paired with its original on-disk dimensions.
@@ -100,6 +100,20 @@ pub trait TextRasterizerPort: Send + Sync {
     fn font_environment_fingerprint(&self) -> u64 {
         0
     }
+}
+
+/// External 3D software rasterizer boundary for rendering `.glb`/`.obj` Photo layers
+/// into transparent straight-alpha RGBA8 pixel buffers matching the canvas dimensions.
+pub trait Model3dRasterizerPort: Send + Sync {
+    /// Renders the 3D model at `source_path` using `spec` into a `width x height` transparent
+    /// straight-alpha RGBA8 buffer. Returns `Ok(None)` when `source_path` does not exist on disk.
+    fn render_model3d_layer(
+        &self,
+        source_path: &str,
+        spec: &Model3dLayerRenderSpec,
+        width: u32,
+        height: u32,
+    ) -> Result<Option<DecodedLayerImage>, RenderError>;
 }
 
 /// Bounded full-resolution composited RGBA8 frame cache shared across eyedropper sampling,

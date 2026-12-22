@@ -7,9 +7,9 @@ use crate::features::project::domain::asset_links::AssetRemap;
 use crate::features::project::domain::{
     normalize_project_save_path, validate_hex_color, BlendMode, CanvasSelection, CanvasSpec,
     ColorAdjustment, ColorWheelsSpec, CropRect, Layer, LayerBrushStroke, LayerEffectEntry,
-    LayerKind, LayerTransform, MediaAsset, ProjectDocument, ProjectError, ProjectHistory,
-    ProjectToneCurve, ShapeLayerPatch, ShapeLayerSpec, TextLayerPatch, TextLayerSpec,
-    WorkspaceMode,
+    LayerKind, LayerTransform, MediaAsset, Model3dLayerPatch, Model3dLayerSpec, ProjectDocument,
+    ProjectError, ProjectHistory, ProjectToneCurve, ShapeLayerPatch, ShapeLayerSpec,
+    TextLayerPatch, TextLayerSpec, WorkspaceMode,
 };
 
 #[derive(Debug, Clone)]
@@ -293,6 +293,15 @@ impl<'a> ProjectFlows<'a> {
                 ));
             }
             LayerKind::Image | LayerKind::Adjustment => {}
+            LayerKind::Model3d => {
+                let path = source_path.ok_or_else(|| {
+                    ProjectError::InvalidSpec(
+                        "3D model layer requires a non-empty source_path (.glb or .obj)"
+                            .to_string(),
+                    )
+                })?;
+                return self.add_model3d_layer(project_id, name, path, Model3dLayerSpec::default());
+            }
         }
         self.mutate_project(project_id, |doc| {
             let layer = Layer::new_basic(
@@ -325,6 +334,29 @@ impl<'a> ProjectFlows<'a> {
             let layer_id = self.next_unique_layer_id(doc, "layer");
             doc.add_solid_fill_layer(layer_id, name, trimmed.to_string())
         })
+    }
+
+    pub fn add_model3d_layer(
+        &self,
+        project_id: &str,
+        name: String,
+        source_path: String,
+        spec: Model3dLayerSpec,
+    ) -> Result<ProjectSnapshot, ProjectError> {
+        spec.validate()?;
+        self.mutate_project(project_id, |doc| {
+            let layer_id = self.next_unique_layer_id(doc, "model3d_layer");
+            doc.add_model3d_layer(layer_id, name, source_path, spec)
+        })
+    }
+
+    pub fn update_model3d_layer(
+        &self,
+        project_id: &str,
+        layer_id: &str,
+        patch: Model3dLayerPatch,
+    ) -> Result<ProjectSnapshot, ProjectError> {
+        self.mutate_project(project_id, |doc| doc.update_model3d_layer(layer_id, patch))
     }
 
     pub fn add_text_layer(

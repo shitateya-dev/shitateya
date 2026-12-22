@@ -10,11 +10,11 @@ use crate::features::timeline::domain::{
     AdjustmentClip, AudioMixPlan, AudioMixPreset, AudioSplitEdit, BeatDetectionOptions,
     ClipAudioDspSpec, ClipColorAdjustment, ClipFitMode, ClipPlacementMode, ClipPresetPatch,
     ClipTransform, DecodedClipAudio, DetectedBeats, DuckingRule, EffectSpec, FrameRateMode,
-    KeyframePatch, KeyframeSpec, RenderedAudioChunk, RenderedTimelineFrame, SpeedRampSpec,
-    StyledTransitionSpec, SubtitleCue, TimelineBlendMode, TimelineClip, TimelineError,
-    TimelineMarker, TimelineMarkerKind, TimelineRenderPlan, TimelineSequence, TimelineTrack,
-    TrackKind, TransitionSpec, VideoEncodingSettings, VideoExportOutcome, VideoExportProgress,
-    VideoExportSpec, MAX_PREVIEW_CHUNK_FRAMES,
+    KeyframePatch, KeyframeSpec, Model3dClipMotionPatch, Model3dClipSpec, RenderedAudioChunk,
+    RenderedTimelineFrame, SpeedRampSpec, StyledTransitionSpec, SubtitleCue, TimelineBlendMode,
+    TimelineClip, TimelineError, TimelineMarker, TimelineMarkerKind, TimelineRenderPlan,
+    TimelineSequence, TimelineTrack, TrackKind, TransitionSpec, VideoEncodingSettings,
+    VideoExportOutcome, VideoExportProgress, VideoExportSpec, MAX_PREVIEW_CHUNK_FRAMES,
 };
 
 #[derive(Debug, Clone)]
@@ -137,6 +137,9 @@ impl<'a> TimelineFlows<'a> {
             } else {
                 dsp.validate(u32::MAX)?;
             }
+        }
+        for spec in sequence.clip_model3d.values() {
+            spec.validate()?;
         }
         self.repository.save(sequence.clone())?;
         Ok(sequence)
@@ -339,6 +342,41 @@ impl<'a> TimelineFlows<'a> {
         self.mutate_timeline(project_id, |sequence| {
             sequence.place_clip(track_id, clip, placement_mode)?;
             Ok(())
+        })
+    }
+
+    pub fn add_model3d_clip(
+        &self,
+        project_id: &str,
+        track_id: &str,
+        clip: TimelineClip,
+        placement_mode: ClipPlacementMode,
+        spec: Model3dClipSpec,
+    ) -> Result<TimelineSequence, TimelineError> {
+        self.mutate_timeline(project_id, |sequence| {
+            sequence.add_model3d_clip(track_id, clip, placement_mode, spec)
+        })
+    }
+
+    pub fn set_clip_model3d(
+        &self,
+        project_id: &str,
+        clip_id: &str,
+        spec: Model3dClipSpec,
+    ) -> Result<TimelineSequence, TimelineError> {
+        self.mutate_timeline(project_id, |sequence| {
+            sequence.set_clip_model3d(clip_id, spec)
+        })
+    }
+
+    pub fn update_clip_model3d_motion(
+        &self,
+        project_id: &str,
+        clip_id: &str,
+        patch: Model3dClipMotionPatch,
+    ) -> Result<TimelineSequence, TimelineError> {
+        self.mutate_timeline(project_id, |sequence| {
+            sequence.update_clip_model3d_motion(clip_id, patch)
         })
     }
 

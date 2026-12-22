@@ -393,6 +393,49 @@ pub struct ClipAudioDspSpecDto {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
+pub struct Model3dTransformKeyframeDto {
+    pub time_ms: u32,
+    pub position: [f64; 3],
+    pub rotation_deg: [f64; 3],
+    pub scale: [f64; 3],
+    pub easing: EasingKindDto,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct Model3dCameraKeyframeDto {
+    pub time_ms: u32,
+    pub position: [f64; 3],
+    pub target: [f64; 3],
+    pub fov_y_deg: f64,
+    pub roll_deg: f64,
+    pub easing: EasingKindDto,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct Model3dClipSpecDto {
+    pub position: [f64; 3],
+    pub rotation_deg: [f64; 3],
+    pub scale: [f64; 3],
+    pub camera_position: [f64; 3],
+    pub camera_target: [f64; 3],
+    pub camera_fov_y_deg: f64,
+    pub camera_roll_deg: f64,
+    pub ambient_intensity: f64,
+    pub key_light_direction: [f64; 3],
+    pub key_light_intensity: f64,
+    pub key_light_color_hex: String,
+    pub base_color_hex: String,
+    pub metallic: f64,
+    pub roughness: f64,
+    pub supersample: u8,
+    pub transform_keyframes: Vec<Model3dTransformKeyframeDto>,
+    pub camera_keyframes: Vec<Model3dCameraKeyframeDto>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
 pub struct TimelineClipDto {
     pub id: String,
     pub name: String,
@@ -424,6 +467,9 @@ pub struct TimelineClipDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub audio_dsp: Option<ClipAudioDspSpecDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub model3d: Option<Model3dClipSpecDto>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]

@@ -17,6 +17,8 @@ pub enum MediaAssetKindDto {
     Video,
     Audio,
     Psd,
+    #[serde(rename = "model3d")]
+    Model3d,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
@@ -145,6 +147,8 @@ pub enum LayerKindDto {
     Adjustment,
     Text,
     SolidFill,
+    #[serde(rename = "model3d")]
+    Model3d,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -333,6 +337,26 @@ pub struct SampledPixelDto {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
+pub struct Model3dLayerSpecDto {
+    pub position: [f64; 3],
+    pub rotation_deg: [f64; 3],
+    pub scale: [f64; 3],
+    pub camera_position: [f64; 3],
+    pub camera_target: [f64; 3],
+    pub camera_fov_y_deg: f64,
+    pub camera_roll_deg: f64,
+    pub ambient_intensity: f64,
+    pub key_light_direction: [f64; 3],
+    pub key_light_intensity: f64,
+    pub key_light_color_hex: String,
+    pub base_color_hex: String,
+    pub metallic: f64,
+    pub roughness: f64,
+    pub supersample: u8,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
 pub struct LayerDto {
     pub id: String,
     pub name: String,
@@ -358,6 +382,9 @@ pub struct LayerDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub fill_hex: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub model3d_spec: Option<Model3dLayerSpecDto>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub brush_strokes: Option<Vec<LayerBrushStrokeDto>>,

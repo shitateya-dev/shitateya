@@ -13,12 +13,12 @@ use super::visibility::{
     visual_clip_visible_end_ms,
 };
 use super::{
-    fit_target_box, required_source_duration_ms, resolve_clip_fit_mode,
+    fit_target_box, is_model3d_path, required_source_duration_ms, resolve_clip_fit_mode,
     speed_ramp_segments_for_output, AdjustmentClip, AudioMixPreset, ClipAudioDspSpec,
     ClipColorAdjustment, ClipFitMode, ClipTransform, EasingKind, EffectKind, EffectSpec,
-    KeyframeProperty, KeyframeSpec, SpeedRampSpec, StyledTransitionSpec, TimelineBlendMode,
-    TimelineError, TimelineSequence, TrackKind, TransitionKind, TransitionSpec, TransitionStyle,
-    VideoExportSpec,
+    KeyframeProperty, KeyframeSpec, Model3dClipSpec, SpeedRampSpec, StyledTransitionSpec,
+    TimelineBlendMode, TimelineError, TimelineSequence, TrackKind, TransitionKind, TransitionSpec,
+    TransitionStyle, VideoExportSpec,
 };
 
 const STILL_IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff"];
@@ -54,11 +54,21 @@ pub struct VideoLayerPlan {
     pub fit_mode: ClipFitMode,
     #[serde(default)]
     pub blend_mode: TimelineBlendMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model3d: Option<Model3dClipSpec>,
 }
 
 impl VideoLayerPlan {
+    /// このレイヤーが 3D モデル（`.glb`/`.obj`）のソフトウェアレンダリング対象かを返す。
+    pub fn is_model3d(&self) -> bool {
+        self.model3d.is_some() || is_model3d_path(&self.source_path)
+    }
+
     /// このレイヤーが単一パス・サブピクセル Lanczos3 ズームの対象かを返す。
     pub fn uses_smooth_zoom(&self) -> bool {
+        if self.is_model3d() {
+            return false;
+        }
         is_smooth_zoom_eligible(
             &self.keyframes,
             &self.transform,
@@ -392,6 +402,27 @@ impl TimelineRenderPlan {
             .collect()
     }
 
+    /// 3D モデル描画ストリームで供給する `video_layers` のインデックス一覧。
+    pub fn model3d_layer_indices(&self) -> Vec<usize> {
+        self.video_layers
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, layer)| layer.is_model3d().then_some(idx))
+            .collect()
+    }
+
+    /// raw RGBA FIFO ストリームで FFmpeg へ供給する `video_layers` のインデックス一覧
+    /// （スムーズズーム対象と 3D モデル描画対象の和集合）。
+    pub fn raw_rgba_stream_layer_indices(&self) -> Vec<usize> {
+        self.video_layers
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, layer)| {
+                (layer.uses_smooth_zoom() || layer.is_model3d()).then_some(idx)
+            })
+            .collect()
+    }
+
     /// 書き出し計画において、時刻 `time_ms` に映像合成へ参加するクリップ ID を奥→手前順で返す。
     pub fn visible_video_clip_ids_at(&self, time_ms: u32) -> Vec<&str> {
         let transition_inputs: Vec<TrackClipTransitionInput<'_>> = self
@@ -644,6 +675,10 @@ pub(crate) fn collect_video_layers(
                 round_even_px(box_h.clamp(16.0, f64::from(out_height.saturating_mul(4)))),
             )
         };
+        let model3d = sequence
+            .clip_model3d(&clip.id)
+            .cloned()
+            .or_else(|| is_model3d_path(&clip.source_path).then(Model3dClipSpec::default));
         layers.push(VideoLayerPlan {
             track_id: track.id.clone(),
             track_order,
@@ -666,6 +701,7 @@ pub(crate) fn collect_video_layers(
             scaled_height,
             fit_mode,
             blend_mode: sequence.clip_blend_mode(&clip.id),
+            model3d,
         });
     }
 
@@ -767,6 +803,8 @@ pub(crate) fn collect_audio_tracks(
                 .filter(|clip| {
                     !clip.muted
                         && !is_still_image_path(&clip.source_path)
+                        && !is_model3d_path(&clip.source_path)
+                        && sequence.clip_model3d(&clip.id).is_none()
                         && sequence.audio_split_edit_for_clip(&clip.id).is_none()
                 })
                 .map(|clip| {
@@ -828,7 +866,7 @@ pub(crate) fn collect_audio_tracks(
                 .audio_source_path
                 .as_deref()
                 .unwrap_or(&clip.source_path);
-            if is_still_image_path(source_path) {
+            if is_still_image_path(source_path) || is_model3d_path(source_path) {
                 continue;
             }
             let window = edit.resolve_audio_window(clip);
@@ -1613,6 +1651,9 @@ fn build_filter_graph(
 }
 
 fn is_guaranteed_full_canvas_opaque(layer: &VideoLayerPlan, canvas_w: u32, canvas_h: u32) -> bool {
+    if layer.is_model3d() {
+        return false;
+    }
     if layer.blend_mode != TimelineBlendMode::Normal {
         return false;
     }

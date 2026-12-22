@@ -13,11 +13,14 @@ use super::adjustment_clip_renderer::apply_adjustment_clip;
 use super::smooth_zoom_renderer::{render_smooth_zoom_frame, render_smooth_zoom_opaque_frame};
 use super::styled_transition_renderer::apply_styled_transition;
 use super::subtitle_renderer::{composite_subtitle, render_subtitle_cue_rgba};
-use crate::features::timeline::application::ports::TimelineFrameRendererPort;
+use crate::features::timeline::application::ports::{
+    TimelineFrameRendererPort, TimelineModel3dRendererPort,
+};
 use crate::features::timeline::domain::{
-    angled_wipe_mask_alpha, dip_to_color_channel, fit_target_box, slide_in_x_px, ActiveFrameLayer,
-    ClipColorAdjustment, ClipFitMode, EffectKind, PreviewTransitionMode, RenderedTimelineFrame,
-    SmoothZoomMapping, SubtitleMotionPlan, TimelineBlendMode, TimelineError, TimelineFrameSpec,
+    angled_wipe_mask_alpha, dip_to_color_channel, fit_target_box, is_model3d_path, slide_in_x_px,
+    ActiveFrameLayer, ClipColorAdjustment, ClipFitMode, ClipTransform, EffectKind, Model3dClipSpec,
+    PreviewTransitionMode, RenderedTimelineFrame, SmoothZoomMapping, SubtitleMotionPlan,
+    TimelineBlendMode, TimelineError, TimelineFrameSpec,
 };
 use crate::media_binaries::{resolve_media_binary, MediaBinary};
 
@@ -66,10 +69,44 @@ fn load_still_cached(path: &Path) -> Option<(Arc<RgbaImage>, bool)> {
     Some((arc_img, is_opaque))
 }
 
+/// Timeline frame renderer that shares `RealTimelineFrameRenderer` compositing while
+/// injecting a Composition-Root 3D software rasterizer for `.glb`/`.obj` clips.
+#[derive(Default)]
+pub struct Model3dAwareTimelineFrameRenderer {
+    model3d_renderer: Option<Arc<dyn TimelineModel3dRendererPort>>,
+}
+
+impl Model3dAwareTimelineFrameRenderer {
+    pub fn with_model3d_renderer(model3d_renderer: Arc<dyn TimelineModel3dRendererPort>) -> Self {
+        Self {
+            model3d_renderer: Some(model3d_renderer),
+        }
+    }
+}
+
+impl TimelineFrameRendererPort for Model3dAwareTimelineFrameRenderer {
+    fn render_frame(
+        &self,
+        spec: &TimelineFrameSpec,
+    ) -> Result<RenderedTimelineFrame, TimelineError> {
+        RealTimelineFrameRenderer.render_frame_with_model3d(spec, self.model3d_renderer.as_deref())
+    }
+}
+
 impl TimelineFrameRendererPort for RealTimelineFrameRenderer {
     fn render_frame(
         &self,
         spec: &TimelineFrameSpec,
+    ) -> Result<RenderedTimelineFrame, TimelineError> {
+        self.render_frame_with_model3d(spec, None)
+    }
+}
+
+impl RealTimelineFrameRenderer {
+    pub fn render_frame_with_model3d(
+        &self,
+        spec: &TimelineFrameSpec,
+        model3d_renderer: Option<&dyn TimelineModel3dRendererPort>,
     ) -> Result<RenderedTimelineFrame, TimelineError> {
         let bg = parse_hex_rgba(&spec.background_hex).unwrap_or(Rgba([20, 21, 24, 255]));
         let mut canvas = RgbaImage::from_pixel(spec.width, spec.height, bg);
@@ -102,6 +139,7 @@ impl TimelineFrameRendererPort for RealTimelineFrameRenderer {
                             spec.width,
                             spec.height,
                             spec.preview_scale,
+                            model3d_renderer,
                         ) {
                             active_clip_ids.push(outgoing.clip_id.clone());
                         }
@@ -111,6 +149,7 @@ impl TimelineFrameRendererPort for RealTimelineFrameRenderer {
                             spec.width,
                             spec.height,
                             spec.preview_scale,
+                            model3d_renderer,
                         ) {
                             active_clip_ids.push(incoming.clip_id.clone());
                         }
@@ -127,6 +166,7 @@ impl TimelineFrameRendererPort for RealTimelineFrameRenderer {
                             spec.preview_scale,
                             0.0,
                             None,
+                            model3d_renderer,
                         );
                         let in_canvas = render_layer_onto_transparent_canvas(
                             incoming,
@@ -135,6 +175,7 @@ impl TimelineFrameRendererPort for RealTimelineFrameRenderer {
                             spec.preview_scale,
                             tr.blur_sigma,
                             None,
+                            model3d_renderer,
                         );
                         if out_canvas.is_some() {
                             active_clip_ids.push(outgoing.clip_id.clone());
@@ -161,6 +202,7 @@ impl TimelineFrameRendererPort for RealTimelineFrameRenderer {
                 spec.width,
                 spec.height,
                 spec.preview_scale,
+                model3d_renderer,
             ) {
                 active_clip_ids.push(layer.clip_id.clone());
             }
@@ -212,6 +254,7 @@ fn render_standalone_layer_onto_canvas(
     canvas_w: u32,
     canvas_h: u32,
     preview_scale: f64,
+    model3d_renderer: Option<&dyn TimelineModel3dRendererPort>,
 ) -> bool {
     let scale = normalize_preview_scale(preview_scale);
     let (opacity_mult, extra_blur_sigma, dip_color, slide_progress, angled_wipe, styled_effect) =
@@ -283,6 +326,47 @@ fn render_standalone_layer_onto_canvas(
     );
     let styled_box_w = (target_box_w_f.round() as u32).min(canvas_w).max(2);
     let styled_box_h = (target_box_h_f.round() as u32).min(canvas_h).max(2);
+
+    if layer.model3d.is_some() || is_model3d_path(&layer.source_path) {
+        let Some(raw_img) = render_model3d_layer_image(layer, canvas_w, canvas_h, model3d_renderer)
+        else {
+            return false;
+        };
+        let mut processed = if is_identity_clip_transform(&layer.transform) {
+            raw_img
+        } else {
+            let mapping = SmoothZoomMapping::compute(
+                raw_img.width(),
+                raw_img.height(),
+                canvas_w,
+                canvas_h,
+                layer.fit_mode,
+                &layer.transform,
+            );
+            render_smooth_zoom_frame(&raw_img, &mapping)
+        };
+        apply_color_adjustment(&mut processed, &layer.adjustment);
+        processed = apply_visual_effects(processed, layer, scale);
+        if let Some(effect) = styled_effect {
+            processed = apply_styled_transition(processed, effect, canvas_w, canvas_h, scale);
+        }
+        if scaled_extra_blur > 0.05 {
+            processed = imageops::blur(&processed, (scaled_extra_blur as f32).clamp(0.1, 30.0));
+        }
+        if let Some((dip_rgba, progress)) = dip_color {
+            apply_dip_color(&mut processed, dip_rgba, progress);
+        }
+        if let Some((angle_deg, progress)) = angled_wipe {
+            apply_angled_wipe_mask(&mut processed, angle_deg, progress);
+        }
+        composite_full_canvas(
+            canvas,
+            &processed,
+            layer.transform.opacity * opacity_mult,
+            layer.blend_mode,
+        );
+        return true;
+    }
 
     if layer.smooth_zoom {
         let Some((raw_img, is_opaque)) = load_layer_frame_shared(layer) else {
@@ -360,10 +444,42 @@ fn render_layer_onto_transparent_canvas(
     preview_scale: f64,
     extra_blur_sigma: f64,
     dip_color: Option<(Rgba<u8>, f64)>,
+    model3d_renderer: Option<&dyn TimelineModel3dRendererPort>,
 ) -> Option<RgbaImage> {
     let scale = normalize_preview_scale(preview_scale);
     let scaled_extra_blur = extra_blur_sigma * scale;
     let mut buf = RgbaImage::from_pixel(canvas_w, canvas_h, Rgba([0, 0, 0, 0]));
+    if layer.model3d.is_some() || is_model3d_path(&layer.source_path) {
+        let raw_img = render_model3d_layer_image(layer, canvas_w, canvas_h, model3d_renderer)?;
+        let mut processed = if is_identity_clip_transform(&layer.transform) {
+            raw_img
+        } else {
+            let mapping = SmoothZoomMapping::compute(
+                raw_img.width(),
+                raw_img.height(),
+                canvas_w,
+                canvas_h,
+                layer.fit_mode,
+                &layer.transform,
+            );
+            render_smooth_zoom_frame(&raw_img, &mapping)
+        };
+        apply_color_adjustment(&mut processed, &layer.adjustment);
+        processed = apply_visual_effects(processed, layer, scale);
+        if scaled_extra_blur > 0.05 {
+            processed = imageops::blur(&processed, (scaled_extra_blur as f32).clamp(0.1, 30.0));
+        }
+        if let Some((dip_rgba, progress)) = dip_color {
+            apply_dip_color(&mut processed, dip_rgba, progress);
+        }
+        composite_full_canvas(
+            &mut buf,
+            &processed,
+            layer.transform.opacity,
+            TimelineBlendMode::Normal,
+        );
+        return Some(buf);
+    }
     if layer.smooth_zoom {
         let (raw_img, is_opaque) = load_layer_frame_shared(layer)?;
         let mapping = SmoothZoomMapping::compute(
@@ -422,6 +538,38 @@ fn normalize_preview_scale(preview_scale: f64) -> f64 {
     } else {
         1.0
     }
+}
+
+fn is_identity_clip_transform(tr: &ClipTransform) -> bool {
+    tr.crop_x.abs() <= 1e-6
+        && tr.crop_y.abs() <= 1e-6
+        && (tr.crop_width - 1.0).abs() <= 1e-6
+        && (tr.crop_height - 1.0).abs() <= 1e-6
+        && (tr.zoom - 1.0).abs() <= 1e-6
+        && tr.pan_x.abs() <= 1e-6
+        && tr.pan_y.abs() <= 1e-6
+        && tr.rotation_deg.abs() <= 1e-6
+}
+
+fn render_model3d_layer_image(
+    layer: &ActiveFrameLayer,
+    canvas_w: u32,
+    canvas_h: u32,
+    model3d_renderer: Option<&dyn TimelineModel3dRendererPort>,
+) -> Option<RgbaImage> {
+    let renderer = model3d_renderer?;
+    let default_spec = Model3dClipSpec::default();
+    let spec = layer.model3d.as_ref().unwrap_or(&default_spec);
+    let rgba = renderer
+        .render_model3d_frame_rgba(
+            &layer.source_path,
+            spec,
+            f64::from(layer.local_time_ms),
+            canvas_w,
+            canvas_h,
+        )
+        .ok()?;
+    RgbaImage::from_raw(canvas_w, canvas_h, rgba)
 }
 
 fn apply_dip_color(img: &mut RgbaImage, dip_rgba: Rgba<u8>, progress: f64) {

@@ -3,6 +3,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::thread;
 use std::time::Instant;
 
@@ -14,7 +15,9 @@ use super::export_finishing::{
 #[cfg(unix)]
 use super::smooth_zoom_renderer::SmoothZoomExportSession;
 use super::subtitle_renderer::render_subtitle_cues_to_pngs;
-use crate::features::timeline::application::ports::VideoExporterPort;
+use crate::features::timeline::application::ports::{
+    TimelineModel3dRendererPort, VideoExporterPort,
+};
 use crate::features::timeline::domain::{
     format_missing_media_error, format_unreadable_media_error, ms_to_frames,
     subtitle_overlay_duration_sec, AppliedVideoEncoding, AudioMixPlan, FfmpegInputSpec,
@@ -68,10 +71,28 @@ impl FfmpegVideoExporter {
         audio_decoder: &FfmpegAudioClipDecoder,
     ) -> Result<VideoExportOutcome, TimelineError> {
         let mut noop = |_progress: VideoExportProgress| {};
-        self.export_video_encoded_with_decoder_and_progress(
+        self.export_video_encoded_with_decoder_and_model3d_and_progress(
             plan,
             encoding,
             audio_decoder,
+            None,
+            &mut noop,
+        )
+    }
+
+    pub fn export_video_encoded_with_decoder_and_model3d(
+        &self,
+        plan: &TimelineRenderPlan,
+        encoding: &ResolvedVideoEncoding,
+        audio_decoder: &FfmpegAudioClipDecoder,
+        model3d_renderer: Option<Arc<dyn TimelineModel3dRendererPort>>,
+    ) -> Result<VideoExportOutcome, TimelineError> {
+        let mut noop = |_progress: VideoExportProgress| {};
+        self.export_video_encoded_with_decoder_and_model3d_and_progress(
+            plan,
+            encoding,
+            audio_decoder,
+            model3d_renderer,
             &mut noop,
         )
     }
@@ -83,6 +104,23 @@ impl FfmpegVideoExporter {
         plan: &TimelineRenderPlan,
         encoding: &ResolvedVideoEncoding,
         audio_decoder: &FfmpegAudioClipDecoder,
+        on_progress: &mut (dyn FnMut(VideoExportProgress) + Send),
+    ) -> Result<VideoExportOutcome, TimelineError> {
+        self.export_video_encoded_with_decoder_and_model3d_and_progress(
+            plan,
+            encoding,
+            audio_decoder,
+            None,
+            on_progress,
+        )
+    }
+
+    pub fn export_video_encoded_with_decoder_and_model3d_and_progress(
+        &self,
+        plan: &TimelineRenderPlan,
+        encoding: &ResolvedVideoEncoding,
+        audio_decoder: &FfmpegAudioClipDecoder,
+        model3d_renderer: Option<Arc<dyn TimelineModel3dRendererPort>>,
         on_progress: &mut (dyn FnMut(VideoExportProgress) + Send),
     ) -> Result<VideoExportOutcome, TimelineError> {
         let export_duration_ms = plan.export_duration_ms();
@@ -173,6 +211,7 @@ impl FfmpegVideoExporter {
             &subtitle_pngs,
             mixed_audio_scratch.pcm_path.as_deref(),
             &finish,
+            model3d_renderer,
             &mut progress,
         )?;
         drop(mixed_audio_scratch);
@@ -628,15 +667,20 @@ fn run_export_ffmpeg(
     subtitle_pngs: &[PathBuf],
     mixed_audio_pcm: Option<&Path>,
     finish: &OutputFinish<'_>,
+    model3d_renderer: Option<Arc<dyn TimelineModel3dRendererPort>>,
     progress: &mut ProgressEmitter<'_>,
 ) -> Result<(Vec<String>, std::io::Result<Output>), TimelineError> {
     #[cfg(unix)]
     {
-        let smooth_zoom_layers = plan.smooth_zoom_layer_indices();
-        if !smooth_zoom_layers.is_empty() {
-            let mut session =
-                SmoothZoomExportSession::prepare(ffmpeg_path, plan, &smooth_zoom_layers)?;
-            let fifos: Vec<(usize, PathBuf)> = smooth_zoom_layers
+        let raw_stream_layers = plan.raw_rgba_stream_layer_indices();
+        if !raw_stream_layers.is_empty() {
+            let mut session = SmoothZoomExportSession::prepare(
+                ffmpeg_path,
+                plan,
+                &raw_stream_layers,
+                model3d_renderer,
+            )?;
+            let fifos: Vec<(usize, PathBuf)> = raw_stream_layers
                 .iter()
                 .filter_map(|&idx| {
                     session
@@ -667,6 +711,17 @@ fn run_export_ffmpeg(
             let ffmpeg_ok = output_res.as_ref().is_ok_and(|out| out.status.success());
             session.finish(ffmpeg_ok)?;
             return Ok((args, output_res));
+        }
+    }
+
+    #[cfg(not(unix))]
+    {
+        let _ = model3d_renderer;
+        if !plan.model3d_layer_indices().is_empty() {
+            return Err(TimelineError::Export(
+                "3D モデルクリップのストリーミング書き出しはこのプラットフォームでは未対応です"
+                    .to_string(),
+            ));
         }
     }
 

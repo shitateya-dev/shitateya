@@ -67,6 +67,7 @@ impl ShitateyaMcpExecutor<'_> {
             "adjustment" => LayerKind::Adjustment,
             "text" => LayerKind::Text,
             "solid_fill" => LayerKind::SolidFill,
+            "model3d" => LayerKind::Model3d,
             other => {
                 return Err(AgentBridgeError::InvalidRequest(format!(
                     "Invalid layer kind '{other}'"
@@ -88,7 +89,7 @@ impl ShitateyaMcpExecutor<'_> {
                 PreparedLayerAdd::SolidFill(raw_fill)
             }
             LayerKind::Text => PreparedLayerAdd::Text(parse_text_layer_spec_from_args(args)?),
-            LayerKind::Image | LayerKind::Adjustment => {
+            LayerKind::Image | LayerKind::Adjustment | LayerKind::Model3d => {
                 let source_path = opt_str(args, "source_path")?.map(str::to_string);
                 PreparedLayerAdd::Basic { kind, source_path }
             }

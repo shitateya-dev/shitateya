@@ -8,8 +8,9 @@ use thiserror::Error;
 
 pub use color_adjust::{HslAdjustment, HslBandAdjustment, LevelsAdjustment, LevelsChannel};
 pub use layer_specs::{
-    validate_hex_color, LayerEffectEntry, LayerEffectKind, LayerTransform, ShapeKind,
-    ShapeLayerPatch, ShapeLayerSpec, TextAlign, TextLayerPatch, TextLayerSpec,
+    validate_hex_color, LayerEffectEntry, LayerEffectKind, LayerTransform, Model3dLayerPatch,
+    Model3dLayerSpec, ShapeKind, ShapeLayerPatch, ShapeLayerSpec, TextAlign, TextLayerPatch,
+    TextLayerSpec,
 };
 pub use retouch::{
     BrushStrokeMode, CanvasSelection, ColorWheelOffset, ColorWheelsSpec, CurveControlPoint,
@@ -72,6 +73,8 @@ pub enum MediaAssetKind {
     Video,
     Audio,
     Psd,
+    #[serde(rename = "model3d")]
+    Model3d,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -291,6 +294,8 @@ pub enum LayerKind {
     Adjustment,
     Text,
     SolidFill,
+    #[serde(rename = "model3d")]
+    Model3d,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -315,6 +320,8 @@ pub struct Layer {
     pub shape_spec: Option<ShapeLayerSpec>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fill_hex: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model3d_spec: Option<Model3dLayerSpec>,
     #[serde(default)]
     pub brush_strokes: Vec<LayerBrushStroke>,
 }
@@ -341,7 +348,20 @@ impl Layer {
             text_spec: None,
             shape_spec: None,
             fill_hex: None,
+            model3d_spec: None,
             brush_strokes: Vec::new(),
+        }
+    }
+
+    pub fn new_model3d(
+        id: String,
+        name: String,
+        source_path: String,
+        spec: Model3dLayerSpec,
+    ) -> Self {
+        Self {
+            model3d_spec: Some(spec),
+            ..Self::new_basic(id, name, LayerKind::Model3d, Some(source_path))
         }
     }
 
@@ -387,6 +407,20 @@ impl Layer {
         }
         if let Some(ref fill_hex) = self.fill_hex {
             validate_hex_color("fill_hex", fill_hex)?;
+        }
+        if let Some(ref model3d_spec) = self.model3d_spec {
+            model3d_spec.validate()?;
+        }
+        if self.kind == LayerKind::Model3d {
+            let has_source = self
+                .source_path
+                .as_deref()
+                .is_some_and(|p| !p.trim().is_empty());
+            if !has_source {
+                return Err(ProjectError::InvalidSpec(
+                    "3D model layer requires a non-empty source_path (.glb or .obj)".to_string(),
+                ));
+            }
         }
         let mut seen_effect_ids = std::collections::HashSet::with_capacity(self.effects.len());
         for effect in &self.effects {
@@ -668,6 +702,49 @@ impl ProjectDocument {
         layer.validate()?;
         self.layers.push(layer);
         Ok(())
+    }
+
+    pub fn add_model3d_layer(
+        &mut self,
+        id: String,
+        name: String,
+        source_path: String,
+        spec: Model3dLayerSpec,
+    ) -> Result<(), ProjectError> {
+        self.ensure_unique_layer_id(&id)?;
+        let trimmed_source = source_path.trim();
+        if trimmed_source.is_empty() {
+            return Err(ProjectError::InvalidSpec(
+                "3D model layer requires a non-empty source_path (.glb or .obj)".to_string(),
+            ));
+        }
+        let layer = Layer::new_model3d(
+            id,
+            name.trim().to_string(),
+            trimmed_source.to_string(),
+            spec,
+        );
+        layer.validate()?;
+        self.layers.push(layer);
+        Ok(())
+    }
+
+    pub fn update_model3d_layer(
+        &mut self,
+        layer_id: &str,
+        patch: Model3dLayerPatch,
+    ) -> Result<(), ProjectError> {
+        let layer = self.find_unlocked_layer_mut(layer_id, "updated")?;
+        if layer.kind != LayerKind::Model3d && layer.model3d_spec.is_none() {
+            return Err(ProjectError::InvalidSpec(format!(
+                "Layer '{layer_id}' is not a 3D model layer (kind: {:?})",
+                layer.kind
+            )));
+        }
+        let current = layer.model3d_spec.clone().unwrap_or_default();
+        let next_spec = patch.apply_to(&current)?;
+        layer.model3d_spec = Some(next_spec);
+        layer.validate()
     }
 
     /// Duplicates an existing layer directly above the source in painter's order.
