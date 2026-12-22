@@ -1,0 +1,832 @@
+import {
+  ArrowLeftToLine,
+  Check,
+  ClipboardCopy,
+  ClipboardPaste,
+  Filter,
+  RotateCcw,
+  Tag,
+  X,
+} from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { formatRulerLabel } from "../../app/timecode";
+import type { StudioStateController } from "../../app/useStudioState";
+import type {
+  TimelineClipDto_Serialize,
+  TimelineTrackDto_Serialize,
+} from "../../generated/bindings";
+import {
+  type AppliedClipAttributeResult,
+  applyClipAttributesToTarget,
+  buildUndoGapCloseMoves,
+  CLIP_ATTRIBUTE_CATEGORIES,
+  CLIP_COLOR_TAGS,
+  type ClipAttributeCategory,
+  type ClipAttributeSelection,
+  type ClipColorTagId,
+  computeCloseGapsPlan,
+  countClipsByColorTag,
+  countSelectedAttributeCategories,
+  DEFAULT_CLIP_ATTRIBUTE_SELECTION,
+  detectTrackGaps,
+  extractClipAttributePayload,
+  findClipsByColorTag,
+  formatGapDurationSeconds,
+  getClipColorTagMeta,
+  hasAnyAttributeSelected,
+  type TaggedClipMatch,
+} from "./clipAttributesTagsEngine";
+import {
+  clipAttributesTagsActions,
+  resolveProjectClipAttributesTags,
+  useClipAttributesTagsStore,
+} from "./clipAttributesTagsStore";
+import { filmLookActions, resolveClipFilmLook, useFilmLookStore } from "./filmLookStore";
+import { resolveClipAudioFade, setClipAudioFade, useAudioMixerState } from "./playbackEngine";
+import { proEditsStoreActions, useProEditsState } from "./proEditsStore";
+import { timelineEditingStoreActions } from "./timelineEditingMath";
+
+export interface ClipAttributesTagsPanelProps {
+  readonly studio: StudioStateController;
+  readonly selectedTrack: TimelineTrackDto_Serialize | null;
+  readonly selectedClip: TimelineClipDto_Serialize | null;
+  readonly onApplyTargetClip?: (
+    targetTrackId: string,
+    targetClip: TimelineClipDto_Serialize,
+    applied: AppliedClipAttributeResult,
+  ) => Promise<void> | void;
+}
+
+interface PendingSelectedClipPaste {
+  readonly trackId: string;
+  readonly clipId: string;
+  readonly existingEffectIds: readonly string[];
+  readonly applied: AppliedClipAttributeResult;
+}
+
+interface PendingSelectionRestore {
+  readonly trackId: string | null;
+  readonly clipId: string | null;
+}
+
+export function ClipAttributesTagsPanel({
+  studio,
+  selectedTrack,
+  selectedClip,
+  onApplyTargetClip,
+}: ClipAttributesTagsPanelProps) {
+  const projectScopeId = studio.project?.id ?? studio.timeline?.projectId ?? "default";
+  const storeSnapshot = useClipAttributesTagsStore();
+  const projectState = resolveProjectClipAttributesTags(storeSnapshot, projectScopeId);
+  const filmLookSnapshot = useFilmLookStore();
+  const proEdits = useProEditsState();
+  const audioMixer = useAudioMixerState();
+
+  const [selection, setSelection] = useState<ClipAttributeSelection>(
+    DEFAULT_CLIP_ATTRIBUTE_SELECTION,
+  );
+  const [showSameColorList, setShowSameColorList] = useState(false);
+  const [includeLeadingGap, setIncludeLeadingGap] = useState(false);
+  const [statusNote, setStatusNote] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const pendingQueueRef = useRef<PendingSelectedClipPaste[]>([]);
+  const pendingRestoreRef = useRef<PendingSelectionRestore | null>(null);
+  const processingQueuedRef = useRef(false);
+
+  const timeline = studio.timeline;
+
+  const selectedClipTagId: ClipColorTagId = selectedClip
+    ? (projectState.clipTags[selectedClip.id] ?? "none")
+    : "none";
+  const selectedTagMeta = getClipColorTagMeta(selectedClipTagId);
+
+  const tagCounts = useMemo(
+    () => countClipsByColorTag(timeline, projectState.clipTags),
+    [timeline, projectState.clipTags],
+  );
+
+  const sameColorMatches: TaggedClipMatch[] = useMemo(() => {
+    if (!timeline) return [];
+    const targetTag =
+      selectedClipTagId !== "none"
+        ? selectedClipTagId
+        : projectState.activeColorFilter !== "all"
+          ? projectState.activeColorFilter
+          : "none";
+    return findClipsByColorTag(timeline, projectState.clipTags, targetTag);
+  }, [timeline, projectState.clipTags, selectedClipTagId, projectState.activeColorFilter]);
+
+  const effectiveSameColorTagId: ClipColorTagId =
+    selectedClipTagId !== "none"
+      ? selectedClipTagId
+      : projectState.activeColorFilter !== "all"
+        ? projectState.activeColorFilter
+        : "none";
+  const effectiveSameColorMeta = getClipColorTagMeta(effectiveSameColorTagId);
+
+  const sameColorPasteTargets = useMemo(() => {
+    if (!timeline || !projectState.copiedAttributes) return [];
+    const sourceId = projectState.copiedAttributes.sourceClipId;
+    const matches = findClipsByColorTag(timeline, projectState.clipTags, effectiveSameColorTagId);
+    return matches.filter((m) => m.clipId !== sourceId);
+  }, [timeline, projectState.copiedAttributes, projectState.clipTags, effectiveSameColorTagId]);
+
+  const activeGapTrack: TimelineTrackDto_Serialize | null = useMemo(() => {
+    if (selectedTrack) return selectedTrack;
+    if (!timeline) return null;
+    return (
+      timeline.tracks.find((t) => t.kind === "video" && t.clips.length > 0) ??
+      timeline.tracks.find((t) => t.clips.length > 0) ??
+      timeline.tracks[0] ??
+      null
+    );
+  }, [selectedTrack, timeline]);
+
+  const sameTrackPasteTargets = useMemo(() => {
+    if (!activeGapTrack || !projectState.copiedAttributes) return [];
+    const sourceId = projectState.copiedAttributes.sourceClipId;
+    return activeGapTrack.clips
+      .filter((clip) => clip.id !== sourceId)
+      .map((clip) => ({ trackId: activeGapTrack.id, clip }));
+  }, [activeGapTrack, projectState.copiedAttributes]);
+
+  const gapAnalysis = useMemo(
+    () => detectTrackGaps(activeGapTrack, { includeLeadingGap }),
+    [activeGapTrack, includeLeadingGap],
+  );
+
+  const closeGapsPlan = useMemo(
+    () => computeCloseGapsPlan(activeGapTrack, { includeLeadingGap }),
+    [activeGapTrack, includeLeadingGap],
+  );
+
+  const selectedCategoryCount = countSelectedAttributeCategories(selection);
+  const canPaste = Boolean(projectState.copiedAttributes) && hasAnyAttributeSelected(selection);
+
+  // Drain any queued selected-clip-scoped studio mutations after React commits selectClip().
+  useEffect(() => {
+    if (processingQueuedRef.current) return;
+    const nextItem = pendingQueueRef.current[0];
+    if (!nextItem) return;
+    if (studio.selectedTrackId !== nextItem.trackId || studio.selectedClipId !== nextItem.clipId) {
+      return;
+    }
+
+    processingQueuedRef.current = true;
+    pendingQueueRef.current.shift();
+
+    void (async () => {
+      try {
+        if (nextItem.applied.changedTransform) {
+          await studio.updateSelectedClipTransform(nextItem.applied.clip.transform);
+        }
+        if (nextItem.applied.changedTransition) {
+          await studio.setSelectedClipTransition(nextItem.applied.clip.transitionIn);
+        }
+        if (nextItem.applied.changedEffects) {
+          for (const oldEffectId of nextItem.existingEffectIds) {
+            await studio.removeClipEffect(oldEffectId);
+          }
+          for (const fx of nextItem.applied.clip.effects) {
+            await studio.addClipEffect(fx);
+          }
+        }
+      } finally {
+        processingQueuedRef.current = false;
+        const following = pendingQueueRef.current[0];
+        if (following) {
+          studio.selectClip(following.trackId, following.clipId);
+        } else if (pendingRestoreRef.current) {
+          const restore = pendingRestoreRef.current;
+          pendingRestoreRef.current = null;
+          if (restore.trackId && restore.clipId) {
+            studio.selectClip(restore.trackId, restore.clipId);
+          }
+        }
+      }
+    })();
+  }, [studio]);
+
+  const handleToggleCategory = (category: ClipAttributeCategory) => {
+    setSelection((prev) => ({
+      ...prev,
+      [category]: !prev[category],
+    }));
+  };
+
+  const handleSelectAllCategories = (checked: boolean) => {
+    setSelection({
+      colorGrade: checked,
+      transformCrop: checked,
+      opacityBlend: checked,
+      effects: checked,
+      transitions: checked,
+      audioGainFade: checked,
+    });
+  };
+
+  const handleCopyFromSelected = () => {
+    if (!selectedClip || !selectedTrack) return;
+    const clipFilmLook = resolveClipFilmLook(filmLookSnapshot, projectScopeId, selectedClip.id);
+    const clipStyledTransition = proEdits.styledTransitions[selectedClip.id] ?? null;
+    const clipFadeOverride = resolveClipAudioFade(selectedClip.id, audioMixer, {
+      fadeInMs: selectedClip.fadeInMs,
+      fadeOutMs: selectedClip.fadeOutMs,
+    });
+    const payload = extractClipAttributePayload(selectedClip, {
+      filmLook: clipFilmLook,
+      styledTransition: clipStyledTransition,
+      audioFadeOverride: clipFadeOverride,
+    });
+    clipAttributesTagsActions.copyAttributesFromClip(projectScopeId, {
+      sourceTrackId: selectedTrack.id,
+      sourceClipId: selectedClip.id,
+      sourceClipName: selectedClip.name,
+      copiedAtMs: Date.now(),
+      payload,
+    });
+    setStatusNote(`「${selectedClip.name}」の属性をコピーしました。`);
+  };
+
+  const applyPayloadToTargets = async (
+    targets: readonly { readonly trackId: string; readonly clip: TimelineClipDto_Serialize }[],
+    scopeLabel: string,
+  ) => {
+    const copied = projectState.copiedAttributes;
+    if (!copied || !hasAnyAttributeSelected(selection) || targets.length === 0) return;
+
+    setBusy(true);
+    try {
+      const computed = targets.map((target) => {
+        const applied = applyClipAttributesToTarget(target.clip, copied.payload, selection, {
+          filmLook: resolveClipFilmLook(filmLookSnapshot, projectScopeId, target.clip.id),
+          styledTransition: proEdits.styledTransitions[target.clip.id] ?? null,
+        });
+        return { target, applied };
+      });
+
+      // 1. Batch color adjustment + film look
+      if (selection.colorGrade) {
+        const adjPatches = computed.map(({ target, applied }) => ({
+          trackId: target.trackId,
+          clipId: target.clip.id,
+          adjustment: applied.clip.adjustment,
+        }));
+        if (studio.batchUpdateClipAdjustments) {
+          await studio.batchUpdateClipAdjustments(adjPatches);
+        } else if (studio.updateClipAdjustment) {
+          for (const patch of adjPatches) {
+            await studio.updateClipAdjustment(patch.trackId, patch.clipId, patch.adjustment);
+          }
+        } else {
+          for (const patch of adjPatches) {
+            if (patch.clipId === studio.selectedClipId) {
+              await studio.updateSelectedClipAdjustment(patch.adjustment);
+            }
+          }
+        }
+        for (const { target, applied } of computed) {
+          if (applied.filmLook) {
+            filmLookActions.setClipFilmLook(projectScopeId, target.clip.id, applied.filmLook);
+          } else {
+            filmLookActions.resetClipFilmLook(projectScopeId, target.clip.id);
+          }
+        }
+      }
+
+      // 2. Direct clipId/trackId-addressed mutations (blend mode, styled transition, audio mix/mute)
+      for (const { target, applied } of computed) {
+        if (applied.changedBlendMode && studio.setClipBlendMode) {
+          await studio.setClipBlendMode(target.clip.id, applied.clip.blendMode ?? "normal");
+        }
+        if (applied.changedTransition) {
+          proEditsStoreActions.setStyledTransition(target.clip.id, applied.styledTransition);
+        }
+        if (applied.changedAudio) {
+          const gainDb = applied.clip.audioGainDb ?? applied.clip.volumeDb ?? 0;
+          const fadeInMs = applied.clip.fadeInMs ?? 0;
+          const fadeOutMs = applied.clip.fadeOutMs ?? 0;
+          setClipAudioFade(target.clip.id, { fadeInMs, fadeOutMs }, target.clip.durationMs);
+          if (studio.setClipAudioMix) {
+            await studio.setClipAudioMix(target.clip.id, gainDb, fadeInMs, fadeOutMs);
+          }
+          if (studio.setClipMuted) {
+            await studio.setClipMuted(target.trackId, target.clip.id, Boolean(applied.clip.muted));
+          }
+        }
+        if (onApplyTargetClip) {
+          await onApplyTargetClip(target.trackId, target.clip, applied);
+        }
+      }
+
+      // 3. Selected-clip-scoped mutations (transform/opacity, legacy transitionIn, effects)
+      const needsSelectionScope = computed.filter(
+        ({ applied }) =>
+          applied.changedTransform || applied.changedTransition || applied.changedEffects,
+      );
+
+      const deferredQueue: PendingSelectedClipPaste[] = [];
+      for (const { target, applied } of needsSelectionScope) {
+        if (target.trackId === studio.selectedTrackId && target.clip.id === studio.selectedClipId) {
+          if (applied.changedTransform) {
+            await studio.updateSelectedClipTransform(applied.clip.transform);
+          }
+          if (applied.changedTransition) {
+            await studio.setSelectedClipTransition(applied.clip.transitionIn);
+          }
+          if (applied.changedEffects) {
+            for (const existingFx of target.clip.effects) {
+              await studio.removeClipEffect(existingFx.id);
+            }
+            for (const nextFx of applied.clip.effects) {
+              await studio.addClipEffect(nextFx);
+            }
+          }
+        } else {
+          deferredQueue.push({
+            trackId: target.trackId,
+            clipId: target.clip.id,
+            existingEffectIds: target.clip.effects.map((fx) => fx.id),
+            applied,
+          });
+        }
+      }
+
+      if (deferredQueue.length > 0) {
+        pendingRestoreRef.current = {
+          trackId: studio.selectedTrackId,
+          clipId: studio.selectedClipId,
+        };
+        pendingQueueRef.current = deferredQueue;
+        studio.selectClip(deferredQueue[0].trackId, deferredQueue[0].clipId);
+      }
+
+      const categoryNames = CLIP_ATTRIBUTE_CATEGORIES.filter((c) => selection[c.id])
+        .map((c) => c.shortLabel)
+        .join("・");
+      setStatusNote(`${scopeLabel}（${targets.length}件）へ「${categoryNames}」を貼り付けました。`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handlePasteSelected = () => {
+    if (!selectedClip || !selectedTrack) return;
+    void applyPayloadToTargets(
+      [{ trackId: selectedTrack.id, clip: selectedClip }],
+      `「${selectedClip.name}」`,
+    );
+  };
+
+  const handlePasteSameColor = () => {
+    if (!timeline || sameColorPasteTargets.length === 0) return;
+    const targets: { trackId: string; clip: TimelineClipDto_Serialize }[] = [];
+    for (const match of sameColorPasteTargets) {
+      const track = timeline.tracks.find((t) => t.id === match.trackId);
+      const clip = track?.clips.find((c) => c.id === match.clipId);
+      if (track && clip) {
+        targets.push({ trackId: track.id, clip });
+      }
+    }
+    if (targets.length === 0) return;
+    void applyPayloadToTargets(targets, `同色タグ「${effectiveSameColorMeta.shortLabel}」`);
+  };
+
+  const handlePasteSameTrack = () => {
+    if (!activeGapTrack || sameTrackPasteTargets.length === 0) return;
+    void applyPayloadToTargets(sameTrackPasteTargets, `トラック「${activeGapTrack.name}」`);
+  };
+
+  const handleAssignTag = (tagId: ClipColorTagId) => {
+    if (!selectedClip) return;
+    clipAttributesTagsActions.setClipTag(projectScopeId, selectedClip.id, tagId);
+    const meta = getClipColorTagMeta(tagId);
+    setStatusNote(
+      tagId === "none"
+        ? `「${selectedClip.name}」の色タグを解除しました。`
+        : `「${selectedClip.name}」に「${meta.label}」を設定しました。`,
+    );
+  };
+
+  const handleSelectSameColorClips = () => {
+    setShowSameColorList(true);
+    if (sameColorMatches.length === 0) {
+      setStatusNote(`「${effectiveSameColorMeta.shortLabel}」のクリップが見つかりません。`);
+      return;
+    }
+    timelineEditingStoreActions.setSelectedClips(
+      sameColorMatches.map((m) => ({ trackId: m.trackId, clipId: m.clipId })),
+    );
+    const primary = sameColorMatches[0];
+    studio.selectClip(primary.trackId, primary.clipId);
+    setStatusNote(
+      `「${effectiveSameColorMeta.shortLabel}」のクリップ ${sameColorMatches.length} 件を選択しました。`,
+    );
+  };
+
+  const handleCloseGaps = async () => {
+    if (!activeGapTrack || closeGapsPlan.shifts.length === 0) return;
+    setBusy(true);
+    try {
+      for (const shift of closeGapsPlan.shifts) {
+        await studio.moveTimelineClip(shift.trackId, shift.clipId, shift.trackId, shift.toStartMs);
+      }
+      if (closeGapsPlan.undoSnapshot) {
+        clipAttributesTagsActions.recordGapCloseUndo(projectScopeId, closeGapsPlan.undoSnapshot);
+      }
+      setStatusNote(
+        `空きギャップ ${closeGapsPlan.gaps.length} 箇所（合計 ${formatGapDurationSeconds(closeGapsPlan.totalReclaimedMs)}）を詰めました。`,
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleUndoCloseGaps = async () => {
+    const undoSnap = projectState.lastGapCloseUndo;
+    if (!undoSnap) return;
+    setBusy(true);
+    try {
+      const restores = buildUndoGapCloseMoves(undoSnap);
+      for (const move of restores) {
+        await studio.moveTimelineClip(move.trackId, move.clipId, move.trackId, move.startMs);
+      }
+      clipAttributesTagsActions.clearGapCloseUndo(projectScopeId);
+      setStatusNote(`ギャップ詰めを取り消し、元の開始位置へ戻しました。`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div
+      data-testid="clip-attributes-tags-panel"
+      className="space-y-2.5 bg-[var(--bg-panel)] px-2.5 py-2 text-[10px] text-[var(--text-primary)]"
+    >
+      {/* 1. Selective Paste Attributes */}
+      <section
+        data-testid="clip-attrs-section"
+        aria-label="属性コピーと選択ペースト"
+        className="space-y-1.5 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/70 p-2"
+      >
+        <div className="flex items-center justify-between gap-1.5">
+          <span className="flex items-center gap-1 font-semibold text-[var(--text-secondary)]">
+            <ClipboardCopy className="h-3 w-3 shrink-0 text-[var(--accent-focus)]" />
+            <span className="whitespace-nowrap">属性コピー＆選択ペースト</span>
+          </span>
+          <div className="flex shrink-0 items-center gap-1 text-[9px]">
+            <button
+              type="button"
+              data-testid="clip-attrs-select-all-btn"
+              onClick={() => handleSelectAllCategories(true)}
+              className="whitespace-nowrap rounded-[2px] px-1 py-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            >
+              全選択
+            </button>
+            <button
+              type="button"
+              data-testid="clip-attrs-clear-selection-btn"
+              onClick={() => handleSelectAllCategories(false)}
+              className="whitespace-nowrap rounded-[2px] px-1 py-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            >
+              解除
+            </button>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          data-testid="clip-attrs-copy-btn"
+          disabled={!selectedClip || busy}
+          onClick={handleCopyFromSelected}
+          className="flex h-[24px] w-full items-center justify-center gap-1.5 whitespace-nowrap rounded-[3px] border border-[var(--accent-focus)]/70 bg-[var(--accent-tint)] px-2 text-[10px] font-semibold text-[var(--text-primary)] hover:brightness-110 disabled:opacity-40"
+        >
+          <ClipboardCopy className="h-3 w-3 shrink-0" />
+          <span>選択クリップから属性をコピー</span>
+        </button>
+
+        {projectState.copiedAttributes ? (
+          <div
+            data-testid="clip-attrs-source-banner"
+            className="flex items-center justify-between gap-1.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-1 text-[9px]"
+          >
+            <span className="min-w-0 truncate text-[var(--text-secondary)]">
+              コピー元:{" "}
+              <strong className="font-semibold text-[var(--text-primary)]">
+                {projectState.copiedAttributes.sourceClipName}
+              </strong>
+            </span>
+            <button
+              type="button"
+              data-testid="clip-attrs-clear-copied-btn"
+              aria-label="コピー済み属性をクリア"
+              onClick={() => clipAttributesTagsActions.clearCopiedAttributes(projectScopeId)}
+              className="flex h-4 w-4 shrink-0 items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            >
+              <X className="h-2.5 w-2.5" />
+            </button>
+          </div>
+        ) : (
+          <p className="text-[9px] text-[var(--text-muted)]">
+            コピー元のクリップを選んで「属性をコピー」すると、項目を選んで一括反映できます。
+          </p>
+        )}
+
+        <div className="grid grid-cols-2 gap-x-1.5 gap-y-1 pt-0.5">
+          {CLIP_ATTRIBUTE_CATEGORIES.map((category) => (
+            <label
+              key={category.id}
+              data-testid={`clip-attr-option-${category.id}`}
+              className="flex min-w-0 cursor-pointer items-center gap-1 rounded-[2px] px-1 py-0.5 text-[9.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] select-none"
+            >
+              <input
+                type="checkbox"
+                data-testid={`clip-attr-checkbox-${category.id}`}
+                checked={selection[category.id]}
+                onChange={() => handleToggleCategory(category.id)}
+                className="h-3 w-3 shrink-0 rounded-[2px] accent-[var(--accent-focus)]"
+              />
+              <span className="truncate whitespace-nowrap">{category.label}</span>
+            </label>
+          ))}
+        </div>
+
+        <div className="space-y-1 pt-0.5">
+          <button
+            type="button"
+            data-testid="clip-attrs-paste-selected-btn"
+            disabled={!canPaste || !selectedClip || busy}
+            onClick={handlePasteSelected}
+            className="flex h-[24px] w-full items-center justify-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+          >
+            <ClipboardPaste className="h-3 w-3 shrink-0" />
+            <span>選択クリップへ貼り付け ({selectedCategoryCount}項目)</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="clip-attrs-paste-same-color-btn"
+            disabled={!canPaste || sameColorPasteTargets.length === 0 || busy}
+            onClick={handlePasteSameColor}
+            className="flex h-[24px] w-full items-center justify-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+          >
+            <Tag className="h-3 w-3 shrink-0" />
+            <span>同色タグすべてへ一括貼り付け ({sameColorPasteTargets.length})</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="clip-attrs-paste-same-track-btn"
+            disabled={!canPaste || sameTrackPasteTargets.length === 0 || busy}
+            onClick={handlePasteSameTrack}
+            className="flex h-[24px] w-full items-center justify-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+          >
+            <ClipboardPaste className="h-3 w-3 shrink-0" />
+            <span>同トラックすべてへ一括貼り付け ({sameTrackPasteTargets.length})</span>
+          </button>
+        </div>
+      </section>
+
+      {/* 2. Clip Color Tags & Select Same Color */}
+      <section
+        data-testid="clip-tags-section"
+        aria-label="色タグと同色選択"
+        className="space-y-1.5 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/70 p-2"
+      >
+        <div className="flex items-center justify-between gap-1.5">
+          <span className="flex items-center gap-1 font-semibold text-[var(--text-secondary)]">
+            <Tag className="h-3 w-3 shrink-0 text-[#fb923c]" />
+            <span className="whitespace-nowrap">色タグ＆同色選択</span>
+          </span>
+          <span
+            data-testid="clip-tag-current-label"
+            className="truncate rounded-[2px] px-1.5 py-0.5 text-[9px] font-medium text-[var(--text-primary)]"
+            style={{ backgroundColor: selectedTagMeta.tintRgba }}
+          >
+            {selectedTagMeta.label}
+          </span>
+        </div>
+
+        <fieldset
+          aria-label="クリップ色タグパレット"
+          className="m-0 flex items-center justify-between gap-1 border-0 p-0 py-0.5"
+        >
+          {CLIP_COLOR_TAGS.map((tag) => {
+            const active = selectedClipTagId === tag.id;
+            const count = tagCounts[tag.id];
+            return (
+              <button
+                key={tag.id}
+                type="button"
+                data-testid={`clip-tag-dot-${tag.id}`}
+                aria-label={`色タグ: ${tag.label}`}
+                aria-pressed={active}
+                title={`${tag.label} (${count}件)`}
+                disabled={!selectedClip}
+                onClick={() => handleAssignTag(tag.id)}
+                className={`relative flex h-6 w-6 shrink-0 items-center justify-center rounded-full border transition-transform disabled:opacity-40 ${
+                  active
+                    ? "scale-105 border-white ring-1 ring-white/70"
+                    : "border-white/20 hover:scale-105 hover:border-white/70"
+                }`}
+                style={{ backgroundColor: tag.swatchHex }}
+              >
+                {active && <Check className="h-3 w-3 text-[#0f172a] drop-shadow" />}
+              </button>
+            );
+          })}
+        </fieldset>
+
+        <button
+          type="button"
+          data-testid="clip-tag-select-same-color-btn"
+          disabled={sameColorMatches.length === 0}
+          onClick={handleSelectSameColorClips}
+          className="flex h-[24px] w-full items-center justify-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+        >
+          <span>
+            同色クリップを一覧表示・選択 ({effectiveSameColorMeta.shortLabel}:{" "}
+            {sameColorMatches.length}件)
+          </span>
+        </button>
+
+        {showSameColorList && sameColorMatches.length > 0 && (
+          <div
+            data-testid="clip-tag-same-color-list"
+            className="max-h-[84px] space-y-1 overflow-y-auto rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-1.5"
+          >
+            <div className="flex items-center justify-between text-[9px] text-[var(--text-muted)]">
+              <span>
+                「{effectiveSameColorMeta.label}」一覧 ({sameColorMatches.length}件)
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowSameColorList(false)}
+                className="text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              >
+                閉じる
+              </button>
+            </div>
+            <div className="flex flex-wrap gap-1">
+              {sameColorMatches.map((match) => {
+                const isCurrent = studio.selectedClipId === match.clipId;
+                return (
+                  <button
+                    key={`${match.trackId}-${match.clipId}`}
+                    type="button"
+                    data-testid={`clip-tag-match-${match.clipId}`}
+                    onClick={() => studio.selectClip(match.trackId, match.clipId)}
+                    className={`flex max-w-full items-center gap-1 rounded-[2px] border px-1.5 py-0.5 text-[9px] whitespace-nowrap ${
+                      isCurrent
+                        ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                        : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                    }`}
+                  >
+                    <span
+                      className="h-1.5 w-1.5 shrink-0 rounded-full"
+                      style={{ backgroundColor: effectiveSameColorMeta.swatchHex }}
+                    />
+                    <span className="truncate">{match.clipName}</span>
+                    <span className="shrink-0 font-timecode text-[8px] text-[var(--text-muted)] tabular-nums">
+                      {formatRulerLabel(match.startMs)}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Track Highlight Filter */}
+        <div
+          data-testid="clip-tag-filter-row"
+          className="flex items-center justify-between gap-1 border-t border-[var(--border-subtle)] pt-1.5"
+        >
+          <span className="flex shrink-0 items-center gap-1 text-[9px] text-[var(--text-muted)] whitespace-nowrap">
+            <Filter className="h-2.5 w-2.5" />
+            <span>強調表示:</span>
+          </span>
+          <div className="flex min-w-0 items-center gap-1">
+            <button
+              type="button"
+              data-testid="clip-tag-filter-all"
+              aria-pressed={projectState.activeColorFilter === "all"}
+              onClick={() => clipAttributesTagsActions.setActiveColorFilter(projectScopeId, "all")}
+              className={`h-[18px] shrink-0 whitespace-nowrap rounded-[2px] border px-1.5 text-[9px] font-medium ${
+                projectState.activeColorFilter === "all"
+                  ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                  : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              すべて
+            </button>
+            {CLIP_COLOR_TAGS.filter((tag) => tag.id !== "none").map((tag) => {
+              const active = projectState.activeColorFilter === tag.id;
+              return (
+                <button
+                  key={tag.id}
+                  type="button"
+                  data-testid={`clip-tag-filter-${tag.id}`}
+                  aria-label={`タイムラインで${tag.shortLabel}を強調表示`}
+                  aria-pressed={active}
+                  title={`${tag.label} のみ強調表示 (${tagCounts[tag.id]}件)`}
+                  onClick={() =>
+                    clipAttributesTagsActions.setActiveColorFilter(
+                      projectScopeId,
+                      active ? "all" : tag.id,
+                    )
+                  }
+                  className={`h-4 w-4 shrink-0 rounded-full border transition-transform ${
+                    active
+                      ? "scale-110 border-white ring-1 ring-white/80"
+                      : "border-white/20 opacity-80 hover:opacity-100"
+                  }`}
+                  style={{ backgroundColor: tag.swatchHex }}
+                />
+              );
+            })}
+          </div>
+        </div>
+      </section>
+
+      {/* 3. One-Click Ripple Close Gaps */}
+      <section
+        data-testid="clip-gaps-section"
+        aria-label="空きギャップを一括詰め"
+        className="space-y-1.5 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/70 p-2"
+      >
+        <div className="flex items-center justify-between gap-1.5">
+          <span className="flex items-center gap-1 font-semibold text-[var(--text-secondary)]">
+            <ArrowLeftToLine className="h-3 w-3 shrink-0 text-[#38bdf8]" />
+            <span className="whitespace-nowrap">空きギャップを一括詰め</span>
+          </span>
+          {activeGapTrack && (
+            <span className="truncate text-[9px] text-[var(--text-muted)]">
+              {activeGapTrack.name}
+            </span>
+          )}
+        </div>
+
+        <div className="flex items-center justify-between gap-2">
+          <span
+            data-testid="clip-gap-summary"
+            className={`min-w-0 truncate rounded-[2px] px-1.5 py-0.5 text-[9.5px] font-medium tabular-nums ${
+              gapAnalysis.gapCount > 0
+                ? "border border-[#f59e0b]/45 bg-[#f59e0b]/15 text-[#fde68a]"
+                : "border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-muted)]"
+            }`}
+          >
+            {gapAnalysis.gapCount > 0
+              ? `空きギャップ ${gapAnalysis.gapCount}箇所・合計 ${formatGapDurationSeconds(gapAnalysis.totalGapMs)}`
+              : "ギャップなし"}
+          </span>
+
+          <label className="flex shrink-0 cursor-pointer items-center gap-1 text-[9px] text-[var(--text-secondary)] whitespace-nowrap select-none">
+            <input
+              type="checkbox"
+              data-testid="clip-gap-include-leading-toggle"
+              checked={includeLeadingGap}
+              onChange={(e) => setIncludeLeadingGap(e.target.checked)}
+              className="h-3 w-3 rounded-[2px] accent-[var(--accent-focus)]"
+            />
+            <span>先頭も詰める</span>
+          </label>
+        </div>
+
+        <div className="grid grid-cols-2 gap-1.5">
+          <button
+            type="button"
+            data-testid="clip-gap-close-btn"
+            disabled={closeGapsPlan.shifts.length === 0 || busy}
+            onClick={() => void handleCloseGaps()}
+            className="flex h-[24px] items-center justify-center gap-1 whitespace-nowrap rounded-[3px] border border-[#38bdf8]/60 bg-[#38bdf8]/15 px-1.5 text-[9.5px] font-semibold text-[#e0f2fe] hover:bg-[#38bdf8]/25 disabled:opacity-40"
+          >
+            <ArrowLeftToLine className="h-3 w-3 shrink-0" />
+            <span>ギャップを一括で詰める</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="clip-gap-undo-btn"
+            disabled={!projectState.lastGapCloseUndo || busy}
+            onClick={() => void handleUndoCloseGaps()}
+            className="flex h-[24px] items-center justify-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[9.5px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+          >
+            <RotateCcw className="h-3 w-3 shrink-0" />
+            <span>詰める前へ戻す</span>
+          </button>
+        </div>
+      </section>
+
+      {statusNote && (
+        <p
+          data-testid="clip-attrs-tags-status"
+          className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[9px] leading-snug text-[var(--text-secondary)]"
+        >
+          {statusNote}
+        </p>
+      )}
+    </div>
+  );
+}

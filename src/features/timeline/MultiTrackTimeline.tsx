@@ -56,6 +56,11 @@ import type {
 } from "../../generated/bindings";
 import { AudioMixerPanel, persistClipAudioMix } from "./AudioMixerPanel";
 import { CompoundSequenceBar } from "./CompoundSequenceBar";
+import { getClipColorTagMeta } from "./clipAttributesTagsEngine";
+import {
+  resolveProjectClipAttributesTags,
+  useClipAttributesTagsStore,
+} from "./clipAttributesTagsStore";
 import {
   type ActiveEditableContext,
   compoundSequenceStoreActions,
@@ -746,6 +751,11 @@ export function MultiTrackTimeline({
   } | null>(null);
   const mixerState = useAudioMixerState();
   const proEdits = useProEditsState();
+  const clipAttrsTagsSnapshot = useClipAttributesTagsStore();
+  const projectClipAttrsTags = resolveProjectClipAttributesTags(
+    clipAttrsTagsSnapshot,
+    studio.project?.id ?? studio.timeline?.projectId,
+  );
   const markersStoreState = useTimelineMarkersState();
   const editingSession = useTimelineEditingSession();
   const compoundState = useCompoundSequenceState();
@@ -3920,6 +3930,12 @@ export function MultiTrackTimeline({
                             : 0;
 
                         const isClipMuted = Boolean(clip.muted);
+                        const clipColorTagId = projectClipAttrsTags.clipTags[clip.id] ?? "none";
+                        const clipColorTagMeta =
+                          clipColorTagId !== "none" ? getClipColorTagMeta(clipColorTagId) : null;
+                        const isDimmedByColorFilter =
+                          projectClipAttrsTags.activeColorFilter !== "all" &&
+                          clipColorTagId !== projectClipAttrsTags.activeColorFilter;
                         const compoundId = extractCompoundIdFromClip(clip);
                         const compoundSpec =
                           compoundId && activeContext
@@ -3932,6 +3948,8 @@ export function MultiTrackTimeline({
                             data-clip-id={clip.id}
                             data-compound-clip-id={compoundSpec ? compoundSpec.id : undefined}
                             data-clip-muted={isClipMuted ? "true" : "false"}
+                            data-clip-color-tag={clipColorTagId}
+                            data-color-filter-dimmed={isDimmedByColorFilter ? "true" : undefined}
                             data-multi-selected={
                               effectiveSelectedClips.length > 1 && isMultiSelected
                                 ? "true"
@@ -3947,7 +3965,9 @@ export function MultiTrackTimeline({
                                   ? "rgba(248, 113, 113, 0.72)"
                                   : "var(--border-default)",
                             }}
-                            className={`group absolute bottom-[3px] top-[3px] overflow-hidden rounded-[2px] border text-left select-none ${
+                            className={`group absolute bottom-[3px] top-[3px] overflow-hidden rounded-[2px] border text-left select-none transition-opacity ${
+                              isDimmedByColorFilter ? "opacity-35" : ""
+                            } ${
                               isProTrimAffected
                                 ? "z-30 shadow-lg ring-1 ring-[#f59e0b]"
                                 : isDraggingThis
@@ -3987,11 +4007,21 @@ export function MultiTrackTimeline({
                               }`}
                             />
 
-                            {/* Top 2px Family Accent Bar */}
-                            <span
-                              className="pointer-events-none absolute inset-x-0 top-0 h-[2px]"
-                              style={{ backgroundColor: palette.bar }}
-                            />
+                            {/* Top Accent Bar (3px DaVinci Color Tag Strip when tagged, else 2px Family Bar) */}
+                            {clipColorTagMeta?.barAccentHex ? (
+                              <span
+                                data-testid={`clip-color-tag-strip-${clip.id}`}
+                                data-tag-id={clipColorTagMeta.id}
+                                title={`色タグ: ${clipColorTagMeta.label}`}
+                                className="pointer-events-none absolute inset-x-0 top-0 z-10 h-[3px]"
+                                style={{ backgroundColor: clipColorTagMeta.barAccentHex }}
+                              />
+                            ) : (
+                              <span
+                                className="pointer-events-none absolute inset-x-0 top-0 h-[2px]"
+                                style={{ backgroundColor: palette.bar }}
+                              />
+                            )}
 
                             {/* Left Edge Trim Handle */}
                             <button
