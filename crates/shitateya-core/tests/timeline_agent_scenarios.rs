@@ -605,7 +605,10 @@ fn scenario_timeline_photo_video_collage_keyframes_effects_ducking_and_music_onl
     assert!(full_args_joined.contains("eq=brightness="));
     assert!(full_args_joined.contains("gblur=sigma="));
     assert!(full_args_joined.contains("vignette="));
-    assert!(full_args_joined.contains("zoompan="));
+    assert!(
+        full_args_joined.contains("rawvideo") || full_args_joined.contains("zoompan="),
+        "animated zoom clip must be rendered via subpixel smooth-zoom rawvideo stream or zoompan filter"
+    );
 
     if has_ffmpeg {
         assert!(full_outcome.executed_ffmpeg);
