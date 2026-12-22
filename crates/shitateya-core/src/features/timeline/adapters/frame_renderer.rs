@@ -33,6 +33,7 @@ struct CachedStillImage {
     path: PathBuf,
     file_len: u64,
     modified: Option<SystemTime>,
+    content_hash: String,
     image: Arc<RgbaImage>,
     is_opaque: bool,
 }
@@ -50,10 +51,15 @@ fn load_still_cached(path: &Path) -> Option<(Arc<RgbaImage>, bool)> {
     let meta = fs::metadata(path).ok()?;
     let file_len = meta.len();
     let modified = meta.modified().ok();
+    let content_hash = super::preview_cache_renderer::compute_file_content_fingerprint_hex(path)?;
 
     if let Ok(guard) = STILL_IMAGE_CACHE.lock() {
         if let Some(ref cached) = *guard {
-            if cached.path == path && cached.file_len == file_len && cached.modified == modified {
+            if cached.path == path
+                && cached.file_len == file_len
+                && cached.modified == modified
+                && cached.content_hash == content_hash
+            {
                 return Some((Arc::clone(&cached.image), cached.is_opaque));
             }
         }
@@ -67,6 +73,7 @@ fn load_still_cached(path: &Path) -> Option<(Arc<RgbaImage>, bool)> {
             path: path.to_path_buf(),
             file_len,
             modified,
+            content_hash,
             image: Arc::clone(&arc_img),
             is_opaque,
         });
