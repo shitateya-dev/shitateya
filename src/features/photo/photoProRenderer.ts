@@ -106,6 +106,14 @@ import {
   resolveProjectPhotoDetailDehazeMap,
 } from "./photoDetailDehazeStore";
 import {
+  applyLayerMaskRubylithOverlayToRgbaBuffer,
+  applyLayerMaskStrokesToRgbaBuffer,
+  collectLayerMaskStrokes,
+  computeLayerMaskAlphaBuffer,
+  DEFAULT_LAYER_MASK_DISPLAY_STATE,
+  type LayerMaskDisplayState,
+} from "./photoLayerMaskEngine";
+import {
   type CloneStampStrokeRecord,
   getPhotoProState,
   type RetouchPoint,
@@ -200,6 +208,7 @@ export interface PhotoProRenderOptions {
   activeLayerId?: string | null;
   strokes: readonly BrushStrokeRecord[];
   activeStroke?: BrushStrokeRecord | null;
+  layerMaskOptions?: Readonly<Record<string, LayerMaskDisplayState>> | null;
   healingPatches?: readonly SpotHealingPatchRecord[];
   activeHealingPatch?: SpotHealingPatchRecord | null;
   cloneStrokes?: readonly CloneStampStrokeRecord[];
@@ -2230,6 +2239,17 @@ export function renderPhotoProToCanvas(
     const layerHasMagicWand = Boolean(
       hasMagicWand && effectiveMagicWand && layer.id === magicWandTargetLayerId,
     );
+    const layerMaskOption =
+      options.layerMaskOptions?.[layer.id] ?? DEFAULT_LAYER_MASK_DISPLAY_STATE;
+    const layerMaskStrokes = !options.bypassAdjustment
+      ? collectLayerMaskStrokes(
+          options.strokes,
+          options.activeStroke,
+          layer.id,
+          options.activeLayerId,
+        )
+      : [];
+    const layerHasActiveLayerMask = layerMaskStrokes.length > 0 && !layerMaskOption.disabled;
     if (
       layerHasActiveStyles ||
       layerHasActiveLiquify ||
@@ -2242,7 +2262,8 @@ export function renderPhotoProToCanvas(
       layerHasActiveRetouchHeal ||
       layerHasActiveDodgeBurn ||
       layerHasActiveDetailDehaze ||
-      layerHasActiveSemanticPaint
+      layerHasActiveSemanticPaint ||
+      layerHasActiveLayerMask
     ) {
       const offscreen = createOffscreenStyleCanvas(w, h, options.createOffscreenCanvas);
       if (offscreen) {
@@ -2299,6 +2320,18 @@ export function renderPhotoProToCanvas(
           }
           if (layerHasActivePenCutout && penCutoutConfig) {
             applyPenCutoutToImageData(layerImageData, penCutoutConfig);
+          }
+          if (layerHasActiveLayerMask) {
+            const maskedLayer = applyLayerMaskStrokesToRgbaBuffer(
+              layerImageData.data,
+              w,
+              h,
+              docW,
+              docH,
+              layerMaskStrokes,
+              layerMaskOption,
+            );
+            layerImageData.data.set(maskedLayer);
           }
           if (layerHasActiveGradientPattern && gradPatConfig) {
             const overlaid = applyGradientPatternToRgbaBuffer(
@@ -2417,9 +2450,11 @@ export function renderPhotoProToCanvas(
   }
 
   for (const stroke of options.strokes) {
-    drawBrushStroke(ctx, stroke, scaleX, scaleY);
+    if (stroke.mode === "brush") {
+      drawBrushStroke(ctx, stroke, scaleX, scaleY);
+    }
   }
-  if (options.activeStroke) {
+  if (options.activeStroke && options.activeStroke.mode === "brush") {
     drawBrushStroke(ctx, options.activeStroke, scaleX, scaleY);
   }
 
@@ -2594,6 +2629,36 @@ export function renderPhotoProToCanvas(
   }
   if (hasLensPerspective && effectiveLensPerspective) {
     finalHist = applyLensPerspectiveToImageData(imageData, effectiveLensPerspective);
+  }
+  if (!options.bypassAdjustment && options.layerMaskOptions) {
+    for (const layer of project.layers) {
+      if (!layer.visible) continue;
+      const opt = options.layerMaskOptions[layer.id];
+      if (!opt?.overlayRubylith) continue;
+      const maskStrokes = collectLayerMaskStrokes(
+        options.strokes,
+        options.activeStroke,
+        layer.id,
+        options.activeLayerId,
+      );
+      if (maskStrokes.length === 0) continue;
+      const maskAlpha = computeLayerMaskAlphaBuffer(
+        imageData.width,
+        imageData.height,
+        docW,
+        docH,
+        maskStrokes,
+        opt,
+      );
+      const overlaid = applyLayerMaskRubylithOverlayToRgbaBuffer(
+        imageData.data,
+        imageData.width,
+        imageData.height,
+        maskAlpha,
+        opt,
+      );
+      imageData.data.set(overlaid);
+    }
   }
   if (hasCropStraighten && effectiveCropStraighten) {
     const cropped = applyCropStraightenToRgbaBuffer(
