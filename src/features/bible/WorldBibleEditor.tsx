@@ -4,7 +4,9 @@ import {
   BookOpen,
   CheckCircle2,
   ExternalLink,
+  GitBranch,
   Link2,
+  Lock,
   Plus,
   Search,
   ShieldAlert,
@@ -63,6 +65,13 @@ export interface WorldBibleEditorProps {
   ) => void;
   onOpenLibraryAsset: (assetId: string) => void;
   onCreateEntry: (kind: WorldBibleEntryKind) => void;
+  versionSummary?: {
+    readonly latestLabel: string;
+    readonly revisionCount: number;
+    readonly adoptionCount: number;
+    readonly pinnedCount: number;
+  };
+  onOpenVersionsTab?: () => void;
 }
 
 const SAMPLE_KIND_FILTERS: readonly { id: AssetLibraryKindFilter; label: string }[] = [
@@ -96,6 +105,8 @@ export function WorldBibleEditor({
   onRebindSample,
   onOpenLibraryAsset,
   onCreateEntry,
+  versionSummary,
+  onOpenVersionsTab,
 }: WorldBibleEditorProps) {
   const [newRuleText, setNewRuleText] = useState("");
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -418,6 +429,39 @@ export function WorldBibleEditor({
                 />
               </label>
             </div>
+
+            {/* Version Stack Quick Status Bar (#509) */}
+            {versionSummary && onOpenVersionsTab && (
+              <div
+                data-testid="world-bible-editor-version-bar"
+                className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-[5px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[10.5px]"
+              >
+                <div className="flex flex-wrap items-center gap-2 text-[var(--text-secondary)]">
+                  <span className="inline-flex items-center gap-1 font-mono font-bold text-[var(--text-primary)]">
+                    <GitBranch className="h-3 w-3 text-[var(--accent-focus)]" />
+                    <span>
+                      版管理: {versionSummary.latestLabel}（全 {versionSummary.revisionCount} 版）
+                    </span>
+                  </span>
+                  <span>採用記録 {versionSummary.adoptionCount} 件</span>
+                  {versionSummary.pinnedCount > 0 && (
+                    <span className="inline-flex items-center gap-1 rounded-[2px] border border-amber-500/45 bg-amber-500/15 px-1.5 py-0.5 text-[9.5px] font-semibold text-[var(--badge-warn-fg)]">
+                      <Lock className="h-2.5 w-2.5" />
+                      <span>承認固定 {versionSummary.pinnedCount} 件</span>
+                    </span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  data-testid="world-bible-open-versions-btn"
+                  onClick={onOpenVersionsTab}
+                  className="inline-flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                >
+                  <GitBranch className="h-3 w-3 text-[var(--accent-focus)]" />
+                  <span>版管理・選択改訂を開く</span>
+                </button>
+              </div>
+            )}
           </div>
 
           {/* Linked Samples Section (Core Bidirectional Anchor) */}

@@ -32,7 +32,7 @@ export const SHOT_CASTING_STORAGE_KEY = "shitateya.shot_casting.v1";
 
 const MAX_HISTORY_DEPTH = 60;
 
-export type WorldBibleWorkspaceTab = "articles" | "casting";
+export type WorldBibleWorkspaceTab = "articles" | "casting" | "versions";
 
 export interface ShotCastingContext extends WorldBibleContext {
   readonly episodeId?: string | null;

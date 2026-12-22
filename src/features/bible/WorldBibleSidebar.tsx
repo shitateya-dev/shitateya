@@ -70,6 +70,9 @@ export interface WorldBibleSidebarProps {
   searchText: string;
   onlyWithMissingSamples: boolean;
   libraryEntries: readonly AssetLibraryEntryDto_Serialize[];
+  versionBadgeByEntryId?: Readonly<
+    Record<string, { readonly latestLabel: string; readonly pinnedCount: number }>
+  >;
   onSelectEntry: (entryId: string) => void;
   onChangeScopeFilter: (scope: WorldBibleScopeFilter) => void;
   onChangeKindFilter: (kind: WorldBibleKindFilter) => void;
@@ -93,6 +96,7 @@ export function WorldBibleSidebar({
   searchText,
   onlyWithMissingSamples,
   libraryEntries,
+  versionBadgeByEntryId,
   onSelectEntry,
   onChangeScopeFilter,
   onChangeKindFilter,
@@ -320,6 +324,7 @@ export function WorldBibleSidebar({
             const kindMeta = WORLD_BIBLE_KIND_META[entry.kind];
             const isDuplicate = duplicateTitleKeys.has(entry.title.trim().toLowerCase());
             const missingCount = countMissingSamplesForEntry(entry, libraryEntries);
+            const versionBadge = versionBadgeByEntryId?.[entry.entryId];
             return (
               <button
                 key={entry.entryId}
@@ -345,6 +350,11 @@ export function WorldBibleSidebar({
                     <span className="rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[9.5px] text-[var(--text-secondary)]">
                       {getWorldBibleScopeLabel(entry.scope)}
                     </span>
+                    {versionBadge && (
+                      <span className="rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-[var(--text-primary)]">
+                        {versionBadge.latestLabel}
+                      </span>
+                    )}
                     {isDuplicate && (
                       <span
                         data-testid={`world-bible-duplicate-badge-${entry.entryId}`}
