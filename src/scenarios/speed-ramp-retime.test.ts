@@ -270,6 +270,18 @@ describe("スピードランプ＆リタイムカーブ / 逆再生 / フリー�
     );
     expect(initialHtml).toContain("フレームブレンド");
     expect(initialHtml).toContain("オプティカルフロー");
+    // Issue #389: フレーム補間方式の3ボタンが途中改行・上下クリップされない flex-wrap + whitespace-nowrap 構成
+    expect(initialHtml).toMatch(
+      /data-testid="speed-ramp-interpolation"[^>]*class="[^"]*flex flex-wrap[^"]*"/,
+    );
+    for (const mode of ["nearest", "frame_blend", "optical_flow"]) {
+      expect(initialHtml).toMatch(
+        new RegExp(`data-interpolation-mode="${mode}"[^>]*class="[^"]*whitespace-nowrap[^"]*"`),
+      );
+      expect(initialHtml).not.toMatch(
+        new RegExp(`data-interpolation-mode="${mode}"[^>]*class="[^"]*h-\\[22px\\][^"]*"`),
+      );
+    }
 
     // 1) 「早送り→等速」プリセットを選択 -> 5.00s より短縮された実再生長が表示される
     getActions(2500).selectPreset("montage-jump-in");

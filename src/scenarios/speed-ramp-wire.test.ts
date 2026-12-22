@@ -201,16 +201,25 @@ afterEach(() => {
 });
 
 describe("Issue #166 Part 2: TimelineInspector への SpeedRampPanel ライブ統合シナリオ", () => {
-  it("シナリオ 1: TimelineInspector でクリップを選択すると、元尺とクリップ内再生位置オフセットを正確に表示した SpeedRampPanel が展開され、折りたたみ・未選択時も安全に描画される", async () => {
+  it("シナリオ 1: TimelineInspector でクリップを選択すると、速度調整パネルは既定で折りたたまれ色調補正へ即到達でき、展開時は元尺と再生位置オフセットを正確に表示する (Issue #389)", async () => {
     const { project, timeline, clipA, clipB } = await createTwoClipTimelineFixture();
 
-    // 1. クリップ A (0ms..5000ms) を選択、プレイヘッド 1750ms -> 元尺 5.00s / 再生位置 1.75s
+    // 0. 既定ではスピードランプは折りたたまれ、色調補正が初期視界へ収まる構成
     const studioA = buildMockStudio(project, timeline, {
       selectedTrackId: "v1",
       selectedClipId: clipA.id,
       playheadMs: 1750,
     });
-    const htmlA = renderToStaticMarkup(createElement(TimelineInspector, { studio: studioA }));
+    const defaultHtml = renderToStaticMarkup(createElement(TimelineInspector, { studio: studioA }));
+    expect(defaultHtml).toContain('data-testid="clip-speed-ramp-section"');
+    expect(defaultHtml).toMatch(/data-testid="clip-speed-ramp-toggle"[^>]*aria-expanded="false"/);
+    expect(defaultHtml).not.toContain('data-testid="speed-ramp-panel"');
+    expect(defaultHtml).toContain("クリップ色調補正");
+
+    // 1. 展開時: クリップ A (0ms..5000ms) を選択、プレイヘッド 1750ms -> 元尺 5.00s / 再生位置 1.75s
+    const htmlA = renderToStaticMarkup(
+      createElement(TimelineInspector, { studio: studioA, initialSpeedRampOpen: true }),
+    );
 
     expect(htmlA).toContain('data-testid="clip-speed-ramp-section"');
     expect(htmlA).toContain('data-testid="clip-speed-ramp-toggle"');
@@ -229,7 +238,9 @@ describe("Issue #166 Part 2: TimelineInspector への SpeedRampPanel ライブ�
       selectedClipId: clipB.id,
       playheadMs: 6250,
     });
-    const htmlB = renderToStaticMarkup(createElement(TimelineInspector, { studio: studioB }));
+    const htmlB = renderToStaticMarkup(
+      createElement(TimelineInspector, { studio: studioB, initialSpeedRampOpen: true }),
+    );
 
     expect(htmlB).toContain(`data-clip-id="${clipB.id}"`);
     expect(htmlB).toContain(`対象クリップ: ${clipB.name}`);
@@ -241,24 +252,13 @@ describe("Issue #166 Part 2: TimelineInspector への SpeedRampPanel ライブ�
     expect(computeClipPlayheadOffsetMs(clipB, 1000, stateB)).toBe(0);
     expect(computeClipPlayheadOffsetMs(clipB, 12000, stateB)).toBe(4000);
 
-    // 3. セクション折りたたみ時はトグルヘッダのみ表示されパネル本体は非表示になる
-    const collapsedHtml = renderToStaticMarkup(
-      createElement(TimelineInspector, {
-        studio: studioA,
-        initialSpeedRampOpen: false,
-      }),
-    );
-    expect(collapsedHtml).toContain('data-testid="clip-speed-ramp-section"');
-    expect(collapsedHtml).toMatch(/data-testid="clip-speed-ramp-toggle"[^>]*aria-expanded="false"/);
-    expect(collapsedHtml).not.toContain('data-testid="speed-ramp-panel"');
-
-    // 4. クリップ未選択時はパネルを出さずに案内文を表示する
+    // 3. クリップ未選択時に展開した場合はパネルを出さずに案内文を表示する
     const emptyStudio = buildMockStudio(project, timeline, {
       selectedTrackId: null,
       selectedClipId: null,
     });
     const emptyHtml = renderToStaticMarkup(
-      createElement(TimelineInspector, { studio: emptyStudio }),
+      createElement(TimelineInspector, { studio: emptyStudio, initialSpeedRampOpen: true }),
     );
     expect(emptyHtml).toContain('data-testid="clip-speed-ramp-empty"');
     expect(emptyHtml).toContain(
@@ -311,6 +311,7 @@ describe("Issue #166 Part 2: TimelineInspector への SpeedRampPanel ライブ�
           selectedClipId: clipB.id,
           playheadMs: 7000,
         }),
+        initialSpeedRampOpen: true,
       }),
     );
     expect(htmlB).toContain(`data-clip-id="${clipB.id}"`);
@@ -328,6 +329,7 @@ describe("Issue #166 Part 2: TimelineInspector への SpeedRampPanel ライブ�
           selectedClipId: clipA.id,
           playheadMs: 2500,
         }),
+        initialSpeedRampOpen: true,
       }),
     );
     expect(htmlARestored).toContain(`data-clip-id="${clipA.id}"`);
@@ -468,6 +470,7 @@ describe("Issue #166 Part 2: TimelineInspector への SpeedRampPanel ライブ�
           selectedClipId: clipA.id,
           playheadMs: 1000,
         }),
+        initialSpeedRampOpen: true,
       }),
     );
     expect(appliedHtml).toContain('data-testid="clip-speed-ramp-active-dot"');

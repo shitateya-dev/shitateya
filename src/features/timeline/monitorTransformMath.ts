@@ -324,9 +324,55 @@ function rotatePointAround(point: Point2D, center: Point2D, rad: number): Point2
   };
 }
 
+function clipSegmentToRect(
+  a: Point2D,
+  b: Point2D,
+  minX: number,
+  minY: number,
+  maxX: number,
+  maxY: number,
+): readonly [Point2D, Point2D] | null {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  let t0 = 0;
+  let t1 = 1;
+
+  const checks: readonly [number, number][] = [
+    [-dx, a.x - minX],
+    [dx, maxX - a.x],
+    [-dy, a.y - minY],
+    [dy, maxY - a.y],
+  ];
+
+  for (const [p, q] of checks) {
+    if (Math.abs(p) < 1e-9) {
+      if (q < 0) return null;
+      continue;
+    }
+    const ratio = q / p;
+    if (p < 0) {
+      if (ratio > t1) return null;
+      if (ratio > t0) t0 = ratio;
+    } else {
+      if (ratio < t0) return null;
+      if (ratio < t1) t1 = ratio;
+    }
+  }
+
+  return [
+    { x: roundTo(a.x + t0 * dx, 2), y: roundTo(a.y + t0 * dy, 2) },
+    { x: roundTo(a.x + t1 * dx, 2), y: roundTo(a.y + t1 * dy, 2) },
+  ];
+}
+
 /**
  * Computes the screen-space bounding box and handle coordinates of the selected
  * visual clip inside `ProgramMonitor`'s rendered canvas rectangle.
+ *
+ * The 4 rotated corner vertices (`corners` and `visualCorners`) are kept strictly rigid
+ * (exact 90° inner angles at every pan, scale, and rotation) so the bounding polygon never
+ * warps into a trapezoid or kite near the monitor boundary; overflow is clipped naturally
+ * by the SVG viewport.
  */
 export function computeClipScreenBoundingBox(
   canvasRect: MonitorCanvasRect,
@@ -340,6 +386,8 @@ export function computeClipScreenBoundingBox(
   const rectTop = canvasRect.top ?? 0;
   const rectW = Math.max(16, canvasRect.width);
   const rectH = Math.max(16, canvasRect.height);
+  const stageRight = rectLeft * 2 + rectW;
+  const stageBottom = rectTop * 2 + rectH;
   const zoom = clampClipZoom(transform.zoom);
   const rotationDeg = normalizeRotationDeg(transform.rotationDeg);
   const rad = (rotationDeg * Math.PI) / 180;
@@ -361,28 +409,15 @@ export function computeClipScreenBoundingBox(
     se: rotatePointAround({ x: centerX + halfW, y: centerY + halfH }, center, rad),
   };
 
-  const margin = Math.max(4, options?.handleMarginPx ?? DEFAULT_HANDLE_MARGIN_PX);
-  const minX = rectLeft + margin;
-  const maxX = rectLeft + rectW - margin;
-  const minY = rectTop + margin;
-  const maxY = rectTop + rectH - margin;
-  const clampPoint = (pt: Point2D): Point2D => ({
-    x: roundTo(clamp(pt.x, minX, maxX), 2),
-    y: roundTo(clamp(pt.y, minY, maxY), 2),
-  });
-
+  // Never clamp individual corners independently; keep the bounding rectangle strictly rigid.
   const visualCorners: Record<ClipCornerHandleId, Point2D> = {
-    nw: clampPoint(corners.nw),
-    ne: clampPoint(corners.ne),
-    sw: clampPoint(corners.sw),
-    se: clampPoint(corners.se),
+    nw: corners.nw,
+    ne: corners.ne,
+    sw: corners.sw,
+    se: corners.se,
   };
 
   const topCenter = rotatePointAround({ x: centerX, y: centerY - halfH }, center, rad);
-  const visualTopCenter: Point2D = {
-    x: roundTo((visualCorners.nw.x + visualCorners.ne.x) * 0.5, 2),
-    y: roundTo((visualCorners.nw.y + visualCorners.ne.y) * 0.5, 2),
-  };
 
   const stemPx = Math.max(14, options?.rotateStemPx ?? DEFAULT_ROTATE_STEM_PX);
   // Outward normal from top edge in rotated screen coordinates: (sin(rad), -cos(rad))
@@ -393,35 +428,53 @@ export function computeClipScreenBoundingBox(
     y: roundTo(topCenter.y + outNormalY * stemPx, 2),
   };
 
-  const safePad = 14;
+  const safePad = Math.max(12, options?.handleMarginPx ?? DEFAULT_HANDLE_MARGIN_PX + 6);
+  const clampToStage = (pt: Point2D): Point2D => ({
+    x: roundTo(clamp(pt.x, safePad, Math.max(safePad, stageRight - safePad)), 2),
+    y: roundTo(clamp(pt.y, safePad, Math.max(safePad, stageBottom - safePad)), 2),
+  });
+
+  const topCenterInsideStage =
+    topCenter.x >= 0 && topCenter.x <= stageRight && topCenter.y >= 0 && topCenter.y <= stageBottom;
   const outwardFitsInsideStage =
-    outwardHandle.x >= rectLeft + safePad &&
-    outwardHandle.x <= rectLeft + rectW - safePad &&
-    outwardHandle.y >= rectTop + safePad &&
-    outwardHandle.y <= rectTop + rectH - safePad;
+    topCenterInsideStage &&
+    outwardHandle.x >= safePad &&
+    outwardHandle.x <= stageRight - safePad &&
+    outwardHandle.y >= safePad &&
+    outwardHandle.y <= stageBottom - safePad;
 
   const rotateHandleInside = !outwardFitsInsideStage;
-  const rotateStemAnchor = outwardFitsInsideStage ? topCenter : visualTopCenter;
-  const rotateHandle: Point2D = outwardFitsInsideStage
-    ? outwardHandle
-    : {
-        x: roundTo(
-          clamp(
-            visualTopCenter.x - outNormalX * stemPx,
-            rectLeft + safePad,
-            rectLeft + rectW - safePad,
-          ),
-          2,
-        ),
-        y: roundTo(
-          clamp(
-            visualTopCenter.y - outNormalY * stemPx,
-            rectTop + safePad,
-            rectTop + rectH - safePad,
-          ),
-          2,
-        ),
+  let rotateStemAnchor: Point2D;
+  let rotateHandle: Point2D;
+
+  if (outwardFitsInsideStage) {
+    rotateStemAnchor = topCenter;
+    rotateHandle = outwardHandle;
+  } else if (topCenterInsideStage) {
+    rotateStemAnchor = topCenter;
+    rotateHandle = clampToStage({
+      x: topCenter.x - outNormalX * stemPx,
+      y: topCenter.y - outNormalY * stemPx,
+    });
+  } else {
+    const visibleTopEdge = clipSegmentToRect(corners.nw, corners.ne, 0, 0, stageRight, stageBottom);
+    if (visibleTopEdge) {
+      rotateStemAnchor = {
+        x: roundTo((visibleTopEdge[0].x + visibleTopEdge[1].x) * 0.5, 2),
+        y: roundTo((visibleTopEdge[0].y + visibleTopEdge[1].y) * 0.5, 2),
       };
+      rotateHandle = clampToStage({
+        x: rotateStemAnchor.x - outNormalX * stemPx,
+        y: rotateStemAnchor.y - outNormalY * stemPx,
+      });
+    } else {
+      rotateStemAnchor = clampToStage(center);
+      rotateHandle = clampToStage({
+        x: rotateStemAnchor.x + outNormalX * stemPx,
+        y: rotateStemAnchor.y + outNormalY * stemPx,
+      });
+    }
+  }
 
   return {
     centerX,

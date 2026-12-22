@@ -775,9 +775,11 @@ export function SpeedRampPanel({
 
       {/* Frame Interpolation Mode Selector */}
       <div className="space-y-1">
-        <div className="flex items-center justify-between text-[10px]">
-          <span className="text-[var(--text-secondary)]">フレーム補間方式</span>
-          <span className="text-[9px] text-[var(--text-muted)]">
+        <div className="flex flex-wrap items-center justify-between gap-x-1.5 gap-y-0.5 text-[10px]">
+          <span className="shrink-0 whitespace-nowrap text-[var(--text-secondary)]">
+            フレーム補間方式
+          </span>
+          <span className="truncate text-[9px] text-[var(--text-muted)]">
             {
               FRAME_INTERPOLATION_OPTIONS.find((opt) => opt.id === liveConfig.interpolation)
                 ?.description
@@ -787,7 +789,7 @@ export function SpeedRampPanel({
         <fieldset
           data-testid="speed-ramp-interpolation"
           aria-label="フレーム補間方式"
-          className="m-0 grid grid-cols-3 gap-1 border-0 p-0"
+          className="m-0 flex flex-wrap gap-1 border-0 p-0"
         >
           {FRAME_INTERPOLATION_OPTIONS.map((option) => {
             const active = liveConfig.interpolation === option.id;
@@ -798,8 +800,9 @@ export function SpeedRampPanel({
                 disabled={disabled}
                 data-interpolation-mode={option.id}
                 aria-pressed={active}
+                title={option.description}
                 onClick={() => actions.setInterpolation(option.id)}
-                className={`h-[22px] rounded-[2px] border px-1 text-[10px] font-medium transition-colors ${
+                className={`flex min-h-[24px] flex-auto items-center justify-center whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium leading-tight transition-colors ${
                   active
                     ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                     : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"

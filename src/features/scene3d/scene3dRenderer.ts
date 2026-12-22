@@ -40,7 +40,13 @@ import {
 export interface Scene3DRenderObject {
   id: string;
   name: string;
-  kind?: "primitive" | "text3d" | "imported_obj" | "imported_glb";
+  kind?:
+    | "primitive"
+    | "text3d"
+    | "imported_obj"
+    | "imported_glb"
+    | "imported_gltf"
+    | "imported_stl";
   visible: boolean;
   selected: boolean;
   mesh: Mesh3D;

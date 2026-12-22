@@ -576,4 +576,98 @@ describe("Issue #376 Slice A: プログラムモニター直接変形ハンド�
     expect(resetResult?.rotationDeg).toBe(0);
     expect(resetResult?.opacity).toBe(1);
   });
+
+  it("シナリオ 6 (Issue #387): 回転・拡大・画面端へのはみ出し移動を行っても操作枠ポリゴンの4内角は常に 90.0° ± 0.1° の厳密な長方形を維持し、SVG が境界で自然クリップされる", () => {
+    const computeInnerAnglesDeg = (pts: readonly { x: number; y: number }[]): number[] =>
+      pts.map((curr, idx) => {
+        const prev = pts[(idx + pts.length - 1) % pts.length];
+        const next = pts[(idx + 1) % pts.length];
+        const v1x = prev.x - curr.x;
+        const v1y = prev.y - curr.y;
+        const v2x = next.x - curr.x;
+        const v2y = next.y - curr.y;
+        const dot = v1x * v2x + v1y * v2y;
+        const mag = Math.hypot(v1x, v1y) * Math.hypot(v2x, v2y);
+        const cos = Math.max(-1, Math.min(1, dot / Math.max(1e-9, mag)));
+        return (Math.acos(cos) * 180) / Math.PI;
+      });
+
+    const cases = [
+      // Issue #387 要件ケース: rotation = 25°, posX = +0.4, posY = -0.35 (1280x720 相当キャンバス)
+      {
+        label: "720p rotated off-edge",
+        canvasRect: computeLetterboxedCanvasRect(680, 320, 1920, 1080),
+        transform: { panX: 0.4, panY: -0.35, zoom: 1.0, rotationDeg: 25 },
+      },
+      // Issue #387 実測ケース: 1920x1080 / zoom 0.83 / pan (+0.07, +0.06) / rot +20°
+      {
+        label: "1080p rotated near-edge",
+        canvasRect: computeLetterboxedCanvasRect(1120, 560, 1920, 1080),
+        transform: { panX: 0.07, panY: 0.06, zoom: 0.83, rotationDeg: 20 },
+      },
+      // 縦長 9:16 キャンバス + 拡大 + 負回転
+      {
+        label: "9:16 portrait zoomed & rotated",
+        canvasRect: computeLetterboxedCanvasRect(680, 360, 1080, 1920),
+        transform: { panX: -0.28, panY: 0.32, zoom: 1.45, rotationDeg: -35 },
+      },
+    ];
+
+    for (const tc of cases) {
+      const box = computeClipScreenBoundingBox(tc.canvasRect, tc.transform);
+      const mathAngles = computeInnerAnglesDeg([
+        box.corners.nw,
+        box.corners.ne,
+        box.corners.se,
+        box.corners.sw,
+      ]);
+      for (const angle of mathAngles) {
+        expect(Math.abs(angle - 90)).toBeLessThanOrEqual(0.1);
+      }
+
+      // visualCorners も個別クランプせず剛体長方形を保持する
+      expect(box.visualCorners).toEqual(box.corners);
+
+      // 回転ハンドルは画面外へ飛ばず操作可能なステージ内に収まる
+      const stageW = (tc.canvasRect.left ?? 0) * 2 + tc.canvasRect.width;
+      const stageH = (tc.canvasRect.top ?? 0) * 2 + tc.canvasRect.height;
+      expect(box.rotateHandle.x).toBeGreaterThanOrEqual(0);
+      expect(box.rotateHandle.x).toBeLessThanOrEqual(stageW);
+      expect(box.rotateHandle.y).toBeGreaterThanOrEqual(0);
+      expect(box.rotateHandle.y).toBeLessThanOrEqual(stageH);
+
+      // 実レンダリングされた SVG polygon の頂点座標でも4内角が 90.0° ± 0.1° かつ overflow="hidden"
+      const clip = makeVisualClip({
+        transform: { ...DEFAULT_CLIP_TRANSFORM, ...tc.transform },
+      });
+      const html = renderToStaticMarkup(
+        createElement(MonitorTransformOverlay, {
+          enabled: true,
+          canvasRect: tc.canvasRect,
+          frameWidth: 1920,
+          frameHeight: 1080,
+          playheadMs: 1500,
+          selectedClip: clip,
+          activeSubtitleCues: [],
+          onCommitClipTransform: () => {},
+          onCommitSubtitleCue: () => {},
+        }),
+      );
+      expect(html).toContain('overflow="hidden"');
+      const polyMatch = html.match(/data-testid="monitor-transform-bbox"[^>]*points="([^"]+)"/);
+      expect(polyMatch).not.toBeNull();
+      const domPoints = (polyMatch?.[1] ?? "")
+        .trim()
+        .split(/\s+/)
+        .map((pair) => {
+          const [xStr, yStr] = pair.split(",");
+          return { x: Number(xStr), y: Number(yStr) };
+        });
+      expect(domPoints).toHaveLength(4);
+      const domAngles = computeInnerAnglesDeg(domPoints);
+      for (const angle of domAngles) {
+        expect(Math.abs(angle - 90)).toBeLessThanOrEqual(0.1);
+      }
+    }
+  });
 });
