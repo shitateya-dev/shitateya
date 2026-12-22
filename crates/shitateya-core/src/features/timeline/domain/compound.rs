@@ -30,8 +30,8 @@ use super::pro_edits::{AdjustmentClip, AudioSplitEdit, SpeedRampSpec, StyledTran
 use super::visibility::is_visual_track_renderable;
 use super::{
     is_still_image_path, validate_audio_gain_db, ClipColorAdjustment, ClipFitMode, ClipTransform,
-    KeyframeSpec, TimelineBlendMode, TimelineClip, TimelineError, TimelineSequence, TimelineTrack,
-    TrackKind, MAX_AUDIO_GAIN_DB, MIN_AUDIO_GAIN_DB,
+    KeyframeSpec, SubtitleCue, TimelineBlendMode, TimelineClip, TimelineError, TimelineSequence,
+    TimelineTrack, TrackKind, MAX_AUDIO_GAIN_DB, MIN_AUDIO_GAIN_DB,
 };
 
 /// Canonical `source_path` URI prefix for compound proxy clips on a parent timeline.
@@ -54,7 +54,8 @@ pub fn extract_compound_id(source_path: &str) -> Option<&str> {
 }
 
 /// Optional story/production setting references attached to a single cut/clip
-/// (characters, location, costume). Omitted on legacy `.sht` projects.
+/// (characters, location, costume, adopted setting version, and per-usage costume override).
+/// Omitted on legacy `.sht` projects.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct ClipSceneSettingRefs {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -63,6 +64,12 @@ pub struct ClipSceneSettingRefs {
     pub location_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub costume_id: Option<String>,
+    /// Adopted production-setting revision/version tag (e.g., `"ep1-v1"`, `"ep1-trailer-v2"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setting_version: Option<String>,
+    /// Usage-specific costume exception (e.g., `"予告専用ジャケット"`), isolated from shared scenes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub costume_override: Option<String>,
 }
 
 impl ClipSceneSettingRefs {
@@ -83,6 +90,14 @@ impl ClipSceneSettingRefs {
             .costume_id
             .map(|id| id.trim().to_string())
             .filter(|id| !id.is_empty());
+        self.setting_version = self
+            .setting_version
+            .map(|ver| ver.trim().to_string())
+            .filter(|ver| !ver.is_empty());
+        self.costume_override = self
+            .costume_override
+            .map(|ovr| ovr.trim().to_string())
+            .filter(|ovr| !ovr.is_empty());
         self
     }
 
@@ -96,7 +111,187 @@ impl ClipSceneSettingRefs {
                 .costume_id
                 .as_deref()
                 .is_none_or(|id| id.trim().is_empty())
+            && self
+                .setting_version
+                .as_deref()
+                .is_none_or(|ver| ver.trim().is_empty())
+            && self
+                .costume_override
+                .as_deref()
+                .is_none_or(|ovr| ovr.trim().is_empty())
     }
+
+    /// Merges an instance-level override onto base setting references without mutating the base.
+    pub fn merge_override(&self, instance_override: &ClipSceneSettingRefs) -> Self {
+        let mut merged = self.clone();
+        if !instance_override.character_ids.is_empty() {
+            merged.character_ids = instance_override.character_ids.clone();
+        }
+        if instance_override.location_id.is_some() {
+            merged.location_id = instance_override.location_id.clone();
+        }
+        if instance_override.costume_id.is_some() {
+            merged.costume_id = instance_override.costume_id.clone();
+        }
+        if instance_override.setting_version.is_some() {
+            merged.setting_version = instance_override.setting_version.clone();
+        }
+        if instance_override.costume_override.is_some() {
+            merged.costume_override = instance_override.costume_override.clone();
+        }
+        merged.normalized()
+    }
+}
+
+/// Optional per-instance metadata attached to a placed compound proxy clip (usage role & episode).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct CompoundInstanceMeta {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub episode_label: Option<String>,
+}
+
+impl CompoundInstanceMeta {
+    pub fn normalized(mut self) -> Self {
+        self.usage_label = self
+            .usage_label
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        self.episode_label = self
+            .episode_label
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        self
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.usage_label
+            .as_deref()
+            .is_none_or(|s| s.trim().is_empty())
+            && self
+                .episode_label
+                .as_deref()
+                .is_none_or(|s| s.trim().is_empty())
+    }
+}
+
+/// One placed proxy instance of a [`CompoundClipDefinition`] on the parent timeline.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompoundClipUsage {
+    pub track_id: String,
+    pub clip_id: String,
+    pub clip_name: String,
+    pub start_ms: u32,
+    pub duration_ms: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub episode_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scene_settings: Option<ClipSceneSettingRefs>,
+}
+
+/// Impact preview returned before editing a shared compound clip (which placements and episodes
+/// will receive updates vs remain isolated).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompoundClipImpactSummary {
+    pub compound_id: String,
+    pub compound_name: String,
+    pub is_shared: bool,
+    pub usage_count: usize,
+    pub affected_episodes: Vec<String>,
+    pub usages: Vec<CompoundClipUsage>,
+}
+
+/// Parameters for placing a linked (shared-reference) instance of an existing compound clip.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct PlaceCompoundReferenceSpec {
+    pub compound_id: String,
+    pub target_track_id: String,
+    pub start_ms: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clip_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub episode_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scene_settings: Option<ClipSceneSettingRefs>,
+}
+
+/// Parameters for creating an independent (unlinked) copy of an existing compound clip and placing
+/// it on the parent timeline so edits to the shared original never alter this copy.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct DuplicateCompoundIndependentSpec {
+    pub source_compound_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_clip_id: Option<String>,
+    pub target_track_id: String,
+    pub start_ms: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_compound_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_clip_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub episode_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scene_settings_override: Option<ClipSceneSettingRefs>,
+}
+
+/// Detects whether adding a reference `target_compound_id -> candidate_child_compound_id` would
+/// introduce a direct (`A -> A`) or transitive (`A -> B -> ... -> A`) cycle across definitions.
+pub fn detect_compound_cycle(
+    definitions: &BTreeMap<String, CompoundClipDefinition>,
+    target_compound_id: &str,
+    candidate_child_compound_id: &str,
+) -> Option<Vec<String>> {
+    if target_compound_id == candidate_child_compound_id {
+        return Some(vec![
+            target_compound_id.to_string(),
+            candidate_child_compound_id.to_string(),
+        ]);
+    }
+    let mut visited = BTreeSet::new();
+    let mut stack: Vec<(String, Vec<String>)> = vec![(
+        candidate_child_compound_id.to_string(),
+        vec![
+            target_compound_id.to_string(),
+            candidate_child_compound_id.to_string(),
+        ],
+    )];
+    while let Some((current, path)) = stack.pop() {
+        if !visited.insert(current.clone()) {
+            continue;
+        }
+        let Some(def) = definitions.get(&current) else {
+            continue;
+        };
+        for track in &def.tracks {
+            for clip in &track.clips {
+                let Some(next_cid) = clip.compound_clip_id() else {
+                    continue;
+                };
+                if next_cid == target_compound_id {
+                    let mut cycle_path = path;
+                    cycle_path.push(target_compound_id.to_string());
+                    return Some(cycle_path);
+                }
+                if !visited.contains(next_cid) {
+                    let mut next_path = path.clone();
+                    next_path.push(next_cid.to_string());
+                    stack.push((next_cid.to_string(), next_path));
+                }
+            }
+        }
+    }
+    None
 }
 
 /// Identifies a clip on a specific track for compound creation or decomposition results.
@@ -206,8 +401,15 @@ impl CompoundClipDefinition {
             track.validate()?;
             for clip in &track.clips {
                 if let Some(nested_id) = clip.compound_clip_id() {
+                    if nested_id == expected_id {
+                        return Err(TimelineError::InvalidSpec(format!(
+                            "場面「{}」を自分自身の中へ入れると循環するため反映できません (1-level nesting only)",
+                            self.name
+                        )));
+                    }
                     return Err(TimelineError::InvalidSpec(format!(
-                        "Compound clip '{expected_id}' cannot contain nested compound clip '{nested_id}' (only 1-level nesting is supported)"
+                        "場面「{}」の中へ別の複合クリップ '{}' は入れられません (1-level nesting only)",
+                        self.name, nested_id
                     )));
                 }
                 if !seen_clip_ids.insert(clip.id.as_str()) {
@@ -362,9 +564,17 @@ impl TimelineSequence {
                 .any(|track| track.clips.iter().any(TimelineClip::is_compound_clip))
     }
 
-    /// Validates all compound clip definitions and parent references (1-level nesting only).
+    /// Validates all compound clip definitions and parent references (rejecting direct/mutual
+    /// cycles with a clear Japanese reason and enforcing 1-level nesting).
     pub fn validate_compound_clips(&self) -> Result<(), TimelineError> {
         for (id, def) in &self.compound_definitions {
+            for track in &def.tracks {
+                for clip in &track.clips {
+                    if let Some(nested_id) = clip.compound_clip_id() {
+                        return Err(self.compound_nesting_rejection_error(id, nested_id));
+                    }
+                }
+            }
             def.validate(id)?;
         }
         for track in &self.tracks {
@@ -379,6 +589,429 @@ impl TimelineSequence {
                 }
             }
         }
+        Ok(())
+    }
+
+    fn compound_nesting_rejection_error(
+        &self,
+        target_compound_id: &str,
+        candidate_child_compound_id: &str,
+    ) -> TimelineError {
+        let target_name = self
+            .compound_definitions
+            .get(target_compound_id)
+            .map_or(target_compound_id, |d| d.name.as_str());
+        let child_name = self
+            .compound_definitions
+            .get(candidate_child_compound_id)
+            .map_or(candidate_child_compound_id, |d| d.name.as_str());
+        if target_compound_id == candidate_child_compound_id {
+            TimelineError::InvalidSpec(format!(
+                "場面「{target_name}」を自分自身の中へ入れると循環するため反映できません (1-level nesting only)"
+            ))
+        } else if detect_compound_cycle(
+            &self.compound_definitions,
+            target_compound_id,
+            candidate_child_compound_id,
+        )
+        .is_some()
+        {
+            TimelineError::InvalidSpec(format!(
+                "場面「{target_name}」と場面「{child_name}」が循環参照になるため反映できません (1-level nesting only)"
+            ))
+        } else {
+            TimelineError::InvalidSpec(format!(
+                "場面「{target_name}」の中へ別の場面「{child_name}」は入れられません (1-level nesting only)"
+            ))
+        }
+    }
+
+    /// Sets or clears per-instance usage/episode metadata for a compound proxy clip.
+    pub fn set_compound_instance_metadata(
+        &mut self,
+        clip_id: &str,
+        meta: Option<CompoundInstanceMeta>,
+    ) -> Result<(), TimelineError> {
+        let found = self
+            .find_clip(clip_id)
+            .is_some_and(|(_, clip)| clip.is_compound_clip());
+        if !found {
+            return Err(TimelineError::ClipNotFound(clip_id.to_string()));
+        }
+        match meta.map(CompoundInstanceMeta::normalized) {
+            Some(clean) if !clean.is_empty() => {
+                self.compound_instance_metadata
+                    .insert(clip_id.to_string(), clean);
+            }
+            _ => {
+                self.compound_instance_metadata.remove(clip_id);
+            }
+        }
+        Ok(())
+    }
+
+    /// Returns an impact summary listing every parent-timeline placement and affected episode
+    /// referencing `compound_id`, so editors can verify where edits will propagate before editing.
+    pub fn inspect_compound_usages(
+        &self,
+        compound_id: &str,
+    ) -> Result<CompoundClipImpactSummary, TimelineError> {
+        let def = self
+            .compound_definitions
+            .get(compound_id)
+            .ok_or_else(|| TimelineError::ClipNotFound(compound_id.to_string()))?;
+        let mut usages = Vec::new();
+        let mut episodes = Vec::new();
+        let mut seen_episodes = BTreeSet::new();
+
+        for track in &self.tracks {
+            for clip in &track.clips {
+                if clip.compound_clip_id() != Some(compound_id) {
+                    continue;
+                }
+                let meta = self.compound_instance_metadata.get(&clip.id);
+                let episode_label = meta.and_then(|m| m.episode_label.clone());
+                if let Some(ref ep) = episode_label {
+                    if seen_episodes.insert(ep.clone()) {
+                        episodes.push(ep.clone());
+                    }
+                }
+                usages.push(CompoundClipUsage {
+                    track_id: track.id.clone(),
+                    clip_id: clip.id.clone(),
+                    clip_name: clip.name.clone(),
+                    start_ms: clip.start_ms,
+                    duration_ms: clip.duration_ms,
+                    usage_label: meta.and_then(|m| m.usage_label.clone()),
+                    episode_label,
+                    scene_settings: self.clip_scene_settings.get(&clip.id).cloned(),
+                });
+            }
+        }
+        usages.sort_by_key(|u| (u.start_ms, u.clip_id.clone()));
+        let usage_count = usages.len();
+        Ok(CompoundClipImpactSummary {
+            compound_id: def.id.clone(),
+            compound_name: def.name.clone(),
+            is_shared: usage_count > 1,
+            usage_count,
+            affected_episodes: episodes,
+            usages,
+        })
+    }
+
+    /// Places a new linked (shared-reference) proxy instance pointing to an existing
+    /// [`CompoundClipDefinition`]. Subsequent edits to that definition automatically update all
+    /// linked instances across the timeline.
+    pub fn place_compound_clip_reference(
+        &mut self,
+        spec: PlaceCompoundReferenceSpec,
+    ) -> Result<TimelineClip, TimelineError> {
+        let compound_id = spec.compound_id.trim();
+        let def = self
+            .compound_definitions
+            .get(compound_id)
+            .cloned()
+            .ok_or_else(|| TimelineError::ClipNotFound(compound_id.to_string()))?;
+
+        let target_track_idx =
+            self.validate_proxy_host_track(&spec.target_track_id, spec.start_ms, def.duration_ms)?;
+        let clip_id = self.resolve_new_proxy_clip_id(spec.clip_id.as_deref(), compound_id)?;
+        let clip_name = spec
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| def.name.clone());
+
+        let proxy = build_compound_proxy_clip(
+            clip_id.clone(),
+            clip_name,
+            compound_id,
+            spec.start_ms,
+            def.duration_ms,
+        );
+        proxy.validate()?;
+        self.tracks[target_track_idx].clips.push(proxy.clone());
+        self.tracks[target_track_idx].sort_clips();
+
+        let meta = CompoundInstanceMeta {
+            usage_label: spec.usage_label,
+            episode_label: spec.episode_label,
+        }
+        .normalized();
+        if !meta.is_empty() {
+            self.compound_instance_metadata
+                .insert(clip_id.clone(), meta);
+        }
+        if let Some(settings) = spec.scene_settings.map(ClipSceneSettingRefs::normalized) {
+            if !settings.is_empty() {
+                self.clip_scene_settings.insert(clip_id, settings);
+            }
+        }
+        self.validate_compound_clips()?;
+        Ok(proxy)
+    }
+
+    /// Deep-clones an existing [`CompoundClipDefinition`] into a brand-new independent definition
+    /// (with fresh remapped internal clip IDs and inherited setting version / costume overrides)
+    /// and places it onto `target_track_id` at `start_ms`. Edits to the original shared scene
+    /// never affect the independent copy.
+    pub fn duplicate_compound_clip_independent(
+        &mut self,
+        spec: DuplicateCompoundIndependentSpec,
+    ) -> Result<(CompoundClipDefinition, TimelineClip), TimelineError> {
+        let source_compound_id = spec.source_compound_id.trim();
+        let source_def = self
+            .compound_definitions
+            .get(source_compound_id)
+            .cloned()
+            .ok_or_else(|| TimelineError::ClipNotFound(source_compound_id.to_string()))?;
+
+        let target_track_idx = self.validate_proxy_host_track(
+            &spec.target_track_id,
+            spec.start_ms,
+            source_def.duration_ms,
+        )?;
+
+        let new_compound_id = self.resolve_new_compound_id(spec.new_compound_id.as_deref())?;
+        let new_name = spec
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("{} (独立コピー)", source_def.name));
+
+        let inherited_proxy_settings = spec
+            .source_clip_id
+            .as_deref()
+            .and_then(|cid| self.clip_scene_settings.get(cid).cloned());
+        let effective_proxy_settings = merge_optional_scene_settings(
+            inherited_proxy_settings.as_ref(),
+            spec.scene_settings_override.as_ref(),
+        );
+
+        let cloned_def = self.clone_compound_definition_independent(
+            &source_def,
+            &new_compound_id,
+            &new_name,
+            spec.scene_settings_override.as_ref(),
+        );
+        cloned_def.validate(&new_compound_id)?;
+
+        let new_clip_id =
+            self.resolve_new_proxy_clip_id(spec.new_clip_id.as_deref(), &new_compound_id)?;
+        let proxy = build_compound_proxy_clip(
+            new_clip_id.clone(),
+            new_name,
+            &new_compound_id,
+            spec.start_ms,
+            cloned_def.duration_ms,
+        );
+        proxy.validate()?;
+
+        self.compound_definitions
+            .insert(new_compound_id.clone(), cloned_def.clone());
+        self.tracks[target_track_idx].clips.push(proxy.clone());
+        self.tracks[target_track_idx].sort_clips();
+
+        let meta = CompoundInstanceMeta {
+            usage_label: spec.usage_label,
+            episode_label: spec.episode_label,
+        }
+        .normalized();
+        if !meta.is_empty() {
+            self.compound_instance_metadata
+                .insert(new_clip_id.clone(), meta);
+        }
+        if let Some(settings) = effective_proxy_settings {
+            if !settings.is_empty() {
+                self.clip_scene_settings.insert(new_clip_id, settings);
+            }
+        }
+        self.validate_compound_clips()?;
+        Ok((cloned_def, proxy))
+    }
+
+    /// Detaches ("Make Unique") a single placed proxy clip from its shared
+    /// [`CompoundClipDefinition`] so it gets its own independent definition while inheriting all
+    /// adopted setting versions and costume overrides. Other linked instances keep referencing
+    /// the original shared definition.
+    pub fn unlink_compound_clip_instance(
+        &mut self,
+        track_id: &str,
+        clip_id: &str,
+        new_name: Option<String>,
+    ) -> Result<CompoundClipDefinition, TimelineError> {
+        let (track_idx, clip_idx) = self.find_compound_proxy_indices(track_id, clip_id)?;
+        let proxy = self.tracks[track_idx].clips[clip_idx].clone();
+        let source_compound_id = proxy
+            .compound_clip_id()
+            .ok_or_else(|| {
+                TimelineError::InvalidSpec(format!("Clip '{}' is not a compound clip", proxy.id))
+            })?
+            .to_string();
+        let source_def = self
+            .compound_definitions
+            .get(&source_compound_id)
+            .cloned()
+            .ok_or_else(|| TimelineError::ClipNotFound(source_compound_id.clone()))?;
+
+        let usage_count = self.count_compound_usages(&source_compound_id);
+        let resolved_name = new_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+
+        if usage_count <= 1 {
+            if let Some(name) = resolved_name {
+                if let Some(def) = self.compound_definitions.get_mut(&source_compound_id) {
+                    def.name = name.clone();
+                    def.revision = def.revision.saturating_add(1);
+                }
+                self.tracks[track_idx].clips[clip_idx].name = name;
+            }
+            return self
+                .compound_definitions
+                .get(&source_compound_id)
+                .cloned()
+                .ok_or(TimelineError::ClipNotFound(source_compound_id));
+        }
+
+        let new_compound_id = self.next_unique_compound_id();
+        let target_name = resolved_name.unwrap_or_else(|| format!("{} (独立化)", source_def.name));
+        let instance_settings = self.clip_scene_settings.get(&proxy.id).cloned();
+        let detached_def = self.clone_compound_definition_independent(
+            &source_def,
+            &new_compound_id,
+            &target_name,
+            instance_settings.as_ref(),
+        );
+        detached_def.validate(&new_compound_id)?;
+
+        self.compound_definitions
+            .insert(new_compound_id.clone(), detached_def.clone());
+        let target_proxy = &mut self.tracks[track_idx].clips[clip_idx];
+        target_proxy.source_path = format!("{COMPOUND_SOURCE_PREFIX}{new_compound_id}");
+        target_proxy.name = target_name;
+
+        self.validate_compound_clips()?;
+        Ok(detached_def)
+    }
+
+    /// Inserts a clip into an existing [`CompoundClipDefinition`], rejecting any self-reference,
+    /// mutual cycle, or 2nd-level compound nesting BEFORE mutating state so the timeline stays
+    /// in its last valid editable state.
+    pub fn insert_clip_into_compound(
+        &mut self,
+        compound_id: &str,
+        track_id: &str,
+        clip: TimelineClip,
+    ) -> Result<(), TimelineError> {
+        if !self.compound_definitions.contains_key(compound_id) {
+            return Err(TimelineError::ClipNotFound(compound_id.to_string()));
+        }
+        if let Some(nested_cid) = clip.compound_clip_id() {
+            return Err(self.compound_nesting_rejection_error(compound_id, nested_cid));
+        }
+        clip.validate()?;
+        if self.clip_id_exists(&clip.id) {
+            return Err(TimelineError::InvalidSpec(format!(
+                "Clip id '{}' already exists in timeline",
+                clip.id
+            )));
+        }
+
+        let fps = self.fps;
+        let def = self
+            .compound_definitions
+            .get_mut(compound_id)
+            .ok_or_else(|| TimelineError::ClipNotFound(compound_id.to_string()))?;
+        let old_def_duration = def.duration_ms;
+
+        if let Some(track) = def.tracks.iter_mut().find(|t| t.id == track_id) {
+            if track.kind == TrackKind::Subtitle {
+                return Err(TimelineError::InvalidSpec(format!(
+                    "Cannot insert media clip into subtitle track '{track_id}'"
+                )));
+            }
+            track.clips.push(clip);
+            track.sort_clips();
+        } else {
+            return Err(TimelineError::TrackNotFound(track_id.to_string()));
+        }
+
+        let next_def_duration = def.computed_duration_ms(fps).max(1);
+        def.duration_ms = next_def_duration;
+        def.revision = def.revision.saturating_add(1);
+        def.validate(compound_id)?;
+        self.sync_untrimmed_proxy_durations(compound_id, old_def_duration, next_def_duration);
+        Ok(())
+    }
+
+    /// Inserts or updates a subtitle cue inside a [`CompoundClipDefinition`], creating a nested
+    /// subtitle track when absent and propagating the update to all linked proxy instances.
+    pub fn upsert_compound_nested_subtitle_cue(
+        &mut self,
+        compound_id: &str,
+        track_id: &str,
+        cue: SubtitleCue,
+    ) -> Result<(), TimelineError> {
+        cue.validate()?;
+        let trimmed_track_id = track_id.trim();
+        if trimmed_track_id.is_empty() {
+            return Err(TimelineError::InvalidSpec(
+                "Nested subtitle track_id must not be empty".to_string(),
+            ));
+        }
+
+        let fps = self.fps;
+        let def = self
+            .compound_definitions
+            .get_mut(compound_id)
+            .ok_or_else(|| TimelineError::ClipNotFound(compound_id.to_string()))?;
+        let old_def_duration = def.duration_ms;
+
+        if let Some(track) = def.tracks.iter_mut().find(|t| t.id == trimmed_track_id) {
+            if track.kind != TrackKind::Subtitle {
+                return Err(TimelineError::InvalidSpec(format!(
+                    "Track '{trimmed_track_id}' inside compound '{compound_id}' is not a subtitle track"
+                )));
+            }
+            if let Some(existing) = track.subtitle_cues.iter_mut().find(|c| c.id == cue.id) {
+                *existing = cue;
+            } else {
+                track.subtitle_cues.push(cue);
+            }
+            track
+                .subtitle_cues
+                .sort_by_key(|c| (c.start_ms, c.end_ms, c.id.clone()));
+        } else {
+            def.tracks.push(TimelineTrack {
+                id: trimmed_track_id.to_string(),
+                name: "Nested Subtitles".to_string(),
+                kind: TrackKind::Subtitle,
+                muted: false,
+                solo: false,
+                visible: true,
+                volume_db: 0.0,
+                gain_db: 0.0,
+                pan: 0.0,
+                clips: Vec::new(),
+                subtitle_cues: vec![cue],
+                default_fit_mode: None,
+                default_subtitle_style: None,
+            });
+        }
+
+        let next_def_duration = def.computed_duration_ms(fps).max(1);
+        def.duration_ms = next_def_duration;
+        def.revision = def.revision.saturating_add(1);
+        def.validate(compound_id)?;
+        self.sync_untrimmed_proxy_durations(compound_id, old_def_duration, next_def_duration);
         Ok(())
     }
 
@@ -716,9 +1349,12 @@ impl TimelineSequence {
                     "Nested clip source_path must not be empty".to_string(),
                 ));
             }
+            if let Some(nested_cid) = extract_compound_id(trimmed) {
+                return Err(self.compound_nesting_rejection_error(compound_id, nested_cid));
+            }
             if is_compound_source_path(trimmed) {
                 return Err(TimelineError::InvalidSpec(
-                    "Cannot assign a compound:// source inside a compound clip (only 1-level nesting is supported)".to_string(),
+                    "場面の中へ複合クリップ参照は入れられません (1-level nesting only)".to_string(),
                 ));
             }
         }
@@ -822,31 +1458,7 @@ impl TimelineSequence {
         def.revision = def.revision.saturating_add(1);
         def.validate(compound_id)?;
 
-        // If the internal span changed, sync untrimmed parent proxy clips only when safe
-        // (never shifting or overlapping surrounding clips on the parent track).
-        if next_def_duration != old_def_duration {
-            for parent_track in &mut self.tracks {
-                let mut updates: Vec<(usize, u32)> = Vec::new();
-                for (idx, clip) in parent_track.clips.iter().enumerate() {
-                    if clip.compound_clip_id() == Some(compound_id)
-                        && clip.duration_ms == old_def_duration
-                    {
-                        let safe = next_def_duration < old_def_duration
-                            || !parent_track.has_overlap(
-                                clip.start_ms,
-                                next_def_duration,
-                                Some(&clip.id),
-                            );
-                        if safe {
-                            updates.push((idx, next_def_duration));
-                        }
-                    }
-                }
-                for (idx, dur) in updates {
-                    parent_track.clips[idx].duration_ms = dur;
-                }
-            }
-        }
+        self.sync_untrimmed_proxy_durations(compound_id, old_def_duration, next_def_duration);
         Ok(())
     }
 
@@ -872,8 +1484,10 @@ impl TimelineSequence {
             .cloned()
             .ok_or_else(|| TimelineError::ClipNotFound(compound_id.clone()))?;
 
-        // Remove the proxy clip from its host track.
+        // Remove the proxy clip from its host track and clear its instance metadata.
         self.tracks[host_track_idx].clips.remove(host_clip_idx);
+        self.compound_instance_metadata.remove(&proxy.id);
+        let proxy_scene_override = self.clip_scene_settings.remove(&proxy.id);
 
         let proxy_start_frame = Self::frame_index_for_time_ms(proxy.start_ms, self.fps);
         let mut restored_refs = Vec::new();
@@ -947,7 +1561,14 @@ impl TimelineSequence {
                 self.clip_motion_tracking.insert(new_id.clone(), v);
             }
             if let Some(v) = def.clip_scene_settings.get(old_id).cloned() {
-                self.clip_scene_settings.insert(new_id.clone(), v);
+                let merged = proxy_scene_override
+                    .as_ref()
+                    .map_or(v.clone(), |ovr| v.merge_override(ovr));
+                self.clip_scene_settings.insert(new_id.clone(), merged);
+            } else if let Some(ref ovr) = proxy_scene_override {
+                if !ovr.is_empty() {
+                    self.clip_scene_settings.insert(new_id.clone(), ovr.clone());
+                }
             }
         }
         for mut edit in def.audio_split_edits {
@@ -1024,6 +1645,7 @@ impl TimelineSequence {
             default_karaoke_subtitle: self.default_karaoke_subtitle.clone(),
             track_voice_cleanup: self.track_voice_cleanup.clone(),
             compound_definitions: BTreeMap::new(),
+            compound_instance_metadata: BTreeMap::new(),
             revision: self.revision,
         };
 
@@ -1085,7 +1707,13 @@ impl TimelineSequence {
                         ) else {
                             continue;
                         };
-                        copy_nested_side_tables(&mut flat, def, &child.id, &flat_clip.id);
+                        copy_nested_side_tables(
+                            &mut flat,
+                            def,
+                            &child.id,
+                            &flat_clip.id,
+                            self.clip_scene_settings.get(&host.id),
+                        );
                         expanded_clips.push(flat_clip);
                     }
 
@@ -1251,21 +1879,262 @@ impl TimelineSequence {
             let clip_idx = self.tracks[track_idx]
                 .clips
                 .iter()
-                .position(|c| c.id == clip_id || c.compound_clip_id() == Some(clip_id))
+                .position(|c| c.id == clip_id)
+                .or_else(|| {
+                    self.tracks[track_idx]
+                        .clips
+                        .iter()
+                        .position(|c| c.compound_clip_id() == Some(clip_id))
+                })
                 .ok_or_else(|| TimelineError::ClipNotFound(clip_id.to_string()))?;
             return Ok((track_idx, clip_idx));
         }
 
         for (track_idx, track) in self.tracks.iter().enumerate() {
+            if let Some(clip_idx) = track.clips.iter().position(|c| c.id == clip_id) {
+                return Ok((track_idx, clip_idx));
+            }
+        }
+        for (track_idx, track) in self.tracks.iter().enumerate() {
             if let Some(clip_idx) = track
                 .clips
                 .iter()
-                .position(|c| c.id == clip_id || c.compound_clip_id() == Some(clip_id))
+                .position(|c| c.compound_clip_id() == Some(clip_id))
             {
                 return Ok((track_idx, clip_idx));
             }
         }
         Err(TimelineError::ClipNotFound(clip_id.to_string()))
+    }
+
+    fn count_compound_usages(&self, compound_id: &str) -> usize {
+        self.tracks
+            .iter()
+            .flat_map(|t| t.clips.iter())
+            .filter(|c| c.compound_clip_id() == Some(compound_id))
+            .count()
+    }
+
+    fn sync_untrimmed_proxy_durations(
+        &mut self,
+        compound_id: &str,
+        old_def_duration: u32,
+        next_def_duration: u32,
+    ) {
+        if next_def_duration == old_def_duration {
+            return;
+        }
+        for parent_track in &mut self.tracks {
+            let mut updates: Vec<(usize, u32)> = Vec::new();
+            for (idx, clip) in parent_track.clips.iter().enumerate() {
+                if clip.compound_clip_id() == Some(compound_id)
+                    && clip.duration_ms == old_def_duration
+                {
+                    let safe = next_def_duration < old_def_duration
+                        || !parent_track.has_overlap(
+                            clip.start_ms,
+                            next_def_duration,
+                            Some(&clip.id),
+                        );
+                    if safe {
+                        updates.push((idx, next_def_duration));
+                    }
+                }
+            }
+            for (idx, dur) in updates {
+                parent_track.clips[idx].duration_ms = dur;
+            }
+        }
+    }
+
+    fn validate_proxy_host_track(
+        &self,
+        target_track_id: &str,
+        start_ms: u32,
+        duration_ms: u32,
+    ) -> Result<usize, TimelineError> {
+        let trimmed = target_track_id.trim();
+        let idx = self
+            .tracks
+            .iter()
+            .position(|t| t.id == trimmed)
+            .ok_or_else(|| TimelineError::TrackNotFound(trimmed.to_string()))?;
+        if self.tracks[idx].kind != TrackKind::Video {
+            return Err(TimelineError::InvalidSpec(format!(
+                "Track '{trimmed}' must be a Video track to place a compound clip"
+            )));
+        }
+        if self.tracks[idx].has_overlap(start_ms, duration_ms, None) {
+            return Err(TimelineError::InvalidSpec(format!(
+                "トラック '{trimmed}' の指定位置 ({start_ms}ms) には既存クリップが重なっているため配置できません"
+            )));
+        }
+        Ok(idx)
+    }
+
+    fn resolve_new_compound_id(&self, requested: Option<&str>) -> Result<String, TimelineError> {
+        match requested.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(explicit) => {
+                if self.compound_definitions.contains_key(explicit)
+                    || self.clip_id_exists(explicit)
+                    || is_compound_source_path(explicit)
+                {
+                    return Err(TimelineError::InvalidSpec(format!(
+                        "Compound clip id already exists or is invalid: {explicit}"
+                    )));
+                }
+                Ok(explicit.to_string())
+            }
+            None => Ok(self.next_unique_compound_id()),
+        }
+    }
+
+    fn resolve_new_proxy_clip_id(
+        &self,
+        requested: Option<&str>,
+        base_id: &str,
+    ) -> Result<String, TimelineError> {
+        match requested.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(explicit) => {
+                if self.clip_id_exists(explicit) {
+                    return Err(TimelineError::InvalidSpec(format!(
+                        "Proxy clip id already exists: {explicit}"
+                    )));
+                }
+                Ok(explicit.to_string())
+            }
+            None => {
+                let mut idx = 1u32;
+                loop {
+                    let candidate = format!("{base_id}_ref_{idx}");
+                    if !self.clip_id_exists(&candidate) {
+                        return Ok(candidate);
+                    }
+                    idx += 1;
+                }
+            }
+        }
+    }
+
+    fn clone_compound_definition_independent(
+        &self,
+        source_def: &CompoundClipDefinition,
+        new_compound_id: &str,
+        new_name: &str,
+        scene_override: Option<&ClipSceneSettingRefs>,
+    ) -> CompoundClipDefinition {
+        let mut used_ids: BTreeSet<String> = self
+            .tracks
+            .iter()
+            .flat_map(|t| t.clips.iter().map(|c| c.id.clone()))
+            .collect();
+        for def in self.compound_definitions.values() {
+            for t in &def.tracks {
+                for c in &t.clips {
+                    used_ids.insert(c.id.clone());
+                }
+            }
+        }
+
+        let mut id_map: BTreeMap<String, String> = BTreeMap::new();
+        let mut cloned_tracks = Vec::with_capacity(source_def.tracks.len());
+        for track in &source_def.tracks {
+            let mut next_track = track.clone();
+            for clip in &mut next_track.clips {
+                let old_id = clip.id.clone();
+                let new_id = allocate_unique_id(&used_ids, &format!("{old_id}_{new_compound_id}"));
+                used_ids.insert(new_id.clone());
+                id_map.insert(old_id, new_id.clone());
+                clip.id = new_id;
+            }
+            for cue in &mut next_track.subtitle_cues {
+                cue.id = format!("{}_{new_compound_id}", cue.id);
+            }
+            cloned_tracks.push(next_track);
+        }
+
+        let mut def = CompoundClipDefinition {
+            id: new_compound_id.to_string(),
+            name: new_name.to_string(),
+            duration_ms: source_def.duration_ms,
+            tracks: cloned_tracks,
+            adjustment_clips: source_def
+                .adjustment_clips
+                .iter()
+                .map(|adj| {
+                    let mut cloned = adj.clone();
+                    cloned.id = format!("{}_{new_compound_id}", adj.id);
+                    cloned
+                })
+                .collect(),
+            audio_split_edits: source_def
+                .audio_split_edits
+                .iter()
+                .filter_map(|edit| {
+                    let mut cloned = edit.clone();
+                    cloned.clip_id = id_map.get(&edit.clip_id)?.clone();
+                    Some(cloned)
+                })
+                .collect(),
+            speed_ramps: source_def
+                .speed_ramps
+                .iter()
+                .filter_map(|ramp| {
+                    let mut cloned = ramp.clone();
+                    cloned.clip_id = id_map.get(&ramp.clip_id)?.clone();
+                    Some(cloned)
+                })
+                .collect(),
+            styled_transitions: source_def
+                .styled_transitions
+                .iter()
+                .filter_map(|tr| {
+                    let mut cloned = tr.clone();
+                    cloned.clip_id = id_map.get(&tr.clip_id)?.clone();
+                    Some(cloned)
+                })
+                .collect(),
+            clip_blend_modes: BTreeMap::new(),
+            clip_audio_dsp: BTreeMap::new(),
+            clip_model3d: BTreeMap::new(),
+            clip_scene_overlays: BTreeMap::new(),
+            clip_advanced_color: BTreeMap::new(),
+            clip_keyers: BTreeMap::new(),
+            clip_motion_tracking: BTreeMap::new(),
+            clip_scene_settings: BTreeMap::new(),
+            revision: 1,
+        };
+
+        for (old_id, new_id) in &id_map {
+            if let Some(&v) = source_def.clip_blend_modes.get(old_id) {
+                def.clip_blend_modes.insert(new_id.clone(), v);
+            }
+            if let Some(v) = source_def.clip_audio_dsp.get(old_id) {
+                def.clip_audio_dsp.insert(new_id.clone(), v.clone());
+            }
+            if let Some(v) = source_def.clip_model3d.get(old_id) {
+                def.clip_model3d.insert(new_id.clone(), v.clone());
+            }
+            if let Some(v) = source_def.clip_scene_overlays.get(old_id) {
+                def.clip_scene_overlays.insert(new_id.clone(), v.clone());
+            }
+            if let Some(v) = source_def.clip_advanced_color.get(old_id) {
+                def.clip_advanced_color.insert(new_id.clone(), v.clone());
+            }
+            if let Some(v) = source_def.clip_keyers.get(old_id) {
+                def.clip_keyers.insert(new_id.clone(), v.clone());
+            }
+            if let Some(v) = source_def.clip_motion_tracking.get(old_id) {
+                def.clip_motion_tracking.insert(new_id.clone(), v.clone());
+            }
+            if let Some(v) = source_def.clip_scene_settings.get(old_id) {
+                let merged = scene_override.map_or_else(|| v.clone(), |ovr| v.merge_override(ovr));
+                if !merged.is_empty() {
+                    def.clip_scene_settings.insert(new_id.clone(), merged);
+                }
+            }
+        }
+        def
     }
 
     fn next_unique_compound_id(&self) -> String {
@@ -1279,6 +2148,72 @@ impl TimelineSequence {
             }
             idx += 1;
         }
+    }
+}
+
+fn allocate_unique_id(used: &BTreeSet<String>, base: &str) -> String {
+    if !used.contains(base) {
+        return base.to_string();
+    }
+    let mut idx = 2u32;
+    loop {
+        let candidate = format!("{base}_{idx}");
+        if !used.contains(&candidate) {
+            return candidate;
+        }
+        idx += 1;
+    }
+}
+
+fn merge_optional_scene_settings(
+    base: Option<&ClipSceneSettingRefs>,
+    override_refs: Option<&ClipSceneSettingRefs>,
+) -> Option<ClipSceneSettingRefs> {
+    match (base, override_refs) {
+        (Some(b), Some(o)) => {
+            let merged = b.merge_override(o);
+            (!merged.is_empty()).then_some(merged)
+        }
+        (Some(b), None) => {
+            let clean = b.clone().normalized();
+            (!clean.is_empty()).then_some(clean)
+        }
+        (None, Some(o)) => {
+            let clean = o.clone().normalized();
+            (!clean.is_empty()).then_some(clean)
+        }
+        (None, None) => None,
+    }
+}
+
+fn build_compound_proxy_clip(
+    clip_id: String,
+    name: String,
+    compound_id: &str,
+    start_ms: u32,
+    duration_ms: u32,
+) -> TimelineClip {
+    TimelineClip {
+        id: clip_id,
+        name,
+        source_path: format!("{COMPOUND_SOURCE_PREFIX}{compound_id}"),
+        start_ms,
+        duration_ms,
+        source_in_ms: 0,
+        transform: ClipTransform::default(),
+        adjustment: ClipColorAdjustment::default(),
+        transition_in: None,
+        keyframes: Vec::new(),
+        effects: Vec::new(),
+        volume_db: 0.0,
+        audio_gain_db: 0.0,
+        fade_in_ms: 0,
+        fade_out_ms: 0,
+        muted: false,
+        fit_mode: None,
+        start_frame: None,
+        duration_frames: None,
+        source_in_frame: None,
     }
 }
 
@@ -1399,6 +2334,7 @@ fn copy_nested_side_tables(
     def: &CompoundClipDefinition,
     child_id: &str,
     flat_clip_id: &str,
+    host_scene_override: Option<&ClipSceneSettingRefs>,
 ) {
     if let Some(&blend) = def.clip_blend_modes.get(child_id) {
         flat.clip_blend_modes
@@ -1429,8 +2365,15 @@ fn copy_nested_side_tables(
             .insert(flat_clip_id.to_string(), mt.clone());
     }
     if let Some(settings) = def.clip_scene_settings.get(child_id) {
+        let merged = host_scene_override
+            .map_or_else(|| settings.clone(), |ovr| settings.merge_override(ovr));
         flat.clip_scene_settings
-            .insert(flat_clip_id.to_string(), settings.clone());
+            .insert(flat_clip_id.to_string(), merged);
+    } else if let Some(ovr) = host_scene_override {
+        if !ovr.is_empty() {
+            flat.clip_scene_settings
+                .insert(flat_clip_id.to_string(), ovr.clone());
+        }
     }
     for edit in &def.audio_split_edits {
         if edit.clip_id == child_id {

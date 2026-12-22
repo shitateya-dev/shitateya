@@ -199,7 +199,9 @@ pub fn build_reframed_sequence_for_variant(
     source: &TimelineSequence,
     target: &VideoVariantTargetSpec,
 ) -> TimelineSequence {
-    let mut reframed = source.clone();
+    // Expand 1-level compound clips before reframing so primary video clips, BlurFill backdrops,
+    // overlay tracks, and nested subtitle cues are all reframed cleanly without mutating `source`.
+    let mut reframed = source.expanded_for_evaluation().into_owned();
     let src_w = source.width.max(16);
     let src_h = source.height.max(16);
     let (target_w, target_h) = target.normalized_dimensions();

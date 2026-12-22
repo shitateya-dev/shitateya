@@ -380,6 +380,7 @@ fn scenario_compound_save_reopen_swap_logo_cache_invalidation_export_parity_and_
         character_ids: vec!["char_hana".to_string(), "char_ren".to_string()],
         location_id: Some("loc_station_rooftop".to_string()),
         costume_id: Some("costume_winter_coat".to_string()),
+        ..Default::default()
     };
     app1.set_clip_scene_settings(
         &pid1,

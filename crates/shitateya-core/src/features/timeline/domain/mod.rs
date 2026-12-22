@@ -41,9 +41,11 @@ pub use color_pipeline::{
     apply_film_look_rgba, apply_hsl_qualifier_rgba, apply_power_window_rgba, film_grain_frame_seed,
 };
 pub use compound::{
-    compose_clip_adjustment, compose_clip_transform, extract_compound_id, is_compound_source_path,
-    ClipSceneSettingRefs, CompoundClipDefinition, CompoundClipSelectionRef, CreateCompoundClipSpec,
-    NestedClipPatch, COMPOUND_SOURCE_PREFIX,
+    compose_clip_adjustment, compose_clip_transform, detect_compound_cycle, extract_compound_id,
+    is_compound_source_path, ClipSceneSettingRefs, CompoundClipDefinition,
+    CompoundClipImpactSummary, CompoundClipSelectionRef, CompoundClipUsage, CompoundInstanceMeta,
+    CreateCompoundClipSpec, DuplicateCompoundIndependentSpec, NestedClipPatch,
+    PlaceCompoundReferenceSpec, COMPOUND_SOURCE_PREFIX,
 };
 pub use cube_lut::{
     apply_cube_lut_rgba, builtin_studio_lut_by_id, builtin_studio_luts, parse_cube_lut,
@@ -1329,6 +1331,9 @@ pub struct TimelineSequence {
     /// Authoritative 1-level nested compound clip definitions persisted inside `.sht`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub compound_definitions: BTreeMap<String, CompoundClipDefinition>,
+    /// Optional per-instance metadata (usage role & episode label) for compound proxy clips.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub compound_instance_metadata: BTreeMap<String, CompoundInstanceMeta>,
     pub revision: u32,
 }
 
@@ -1367,6 +1372,7 @@ impl TimelineSequence {
             default_karaoke_subtitle: None,
             track_voice_cleanup: BTreeMap::new(),
             compound_definitions: BTreeMap::new(),
+            compound_instance_metadata: BTreeMap::new(),
             revision: 1,
         }
     }
@@ -2988,6 +2994,7 @@ impl TimelineSequence {
         self.clip_keyers.remove(clip_id);
         self.clip_motion_tracking.remove(clip_id);
         self.clip_scene_settings.remove(clip_id);
+        self.compound_instance_metadata.remove(clip_id);
         if let Some(cid) = removed_compound_id {
             self.prune_unused_compound_definition(&cid);
         }
