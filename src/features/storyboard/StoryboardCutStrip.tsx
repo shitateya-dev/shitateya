@@ -1,14 +1,21 @@
 import {
+  AlertTriangle,
   ArrowLeft,
   ArrowRight,
   Clock,
   Copy,
   GripVertical,
   ImagePlus,
+  MessageSquare,
   Trash2,
   Volume2,
 } from "lucide-react";
 import { useState } from "react";
+import {
+  type CutReviewAnnotation,
+  resolveActiveCutVersion,
+  resolveAnnotationVisibility,
+} from "./cutReviewEngine";
 import {
   computeStoryboardTimelineLayout,
   formatShortTimestamp,
@@ -18,6 +25,7 @@ import {
 
 export interface StoryboardCutStripProps {
   cuts: readonly StoryboardCut[];
+  annotations?: readonly CutReviewAnnotation[];
   selectedCutId: string | null;
   activePlaybackCutId: string | null;
   fps: number;
@@ -32,6 +40,7 @@ export interface StoryboardCutStripProps {
 
 export function StoryboardCutStrip({
   cuts,
+  annotations = [],
   selectedCutId,
   activePlaybackCutId,
   fps,
@@ -73,6 +82,11 @@ export function StoryboardCutStrip({
         {layout.entries.map((entry) => {
           const { cut, index, startMs, endMs, durationMs } = entry;
           const visual = resolveCutActiveVisual(cut);
+          const activeVer = resolveActiveCutVersion(cut);
+          const cutAnnotations = annotations.filter((ann) => ann.cutId === cut.cutId);
+          const cutOutOfRangeCount = cutAnnotations.filter(
+            (ann) => resolveAnnotationVisibility(ann, cut, fps, entry).state === "out_of_range",
+          ).length;
           const isSelected = cut.cutId === selectedCutId;
           const isPlayingCut = cut.cutId === activePlaybackCutId;
           const isDragOver = dragOverIndex === index && draggingIndex !== index;
@@ -149,6 +163,18 @@ export function StoryboardCutStrip({
                   >
                     {visual.isFinalMedia ? "本番" : "仮絵"}
                   </span>
+                  {activeVer && (
+                    <span
+                      data-testid={`cut-card-version-${cut.cutCode}`}
+                      className={`shrink-0 rounded-[2px] px-1 py-0 text-[9px] font-semibold ${
+                        cut.approvedVersionId === activeVer.versionId
+                          ? "bg-[var(--status-ok)]/20 text-[var(--status-ok)]"
+                          : "bg-[var(--accent-tint)] text-[var(--accent-focus)]"
+                      }`}
+                    >
+                      {activeVer.versionLabel}
+                    </span>
+                  )}
                   {cut.storyContext?.isFlashback && (
                     <span className="shrink-0 rounded-[2px] bg-[#45341b] px-1 py-0 text-[9px] font-semibold text-[#f0c975]">
                       回想
@@ -223,6 +249,23 @@ export function StoryboardCutStrip({
                 <span className="font-timecode absolute bottom-1 right-1 rounded-[2px] bg-[#0b0d12]/85 px-1.5 py-0.5 text-[9px] text-[#dce2ee]">
                   {formatShortTimestamp(startMs)}–{formatShortTimestamp(endMs)}
                 </span>
+                {cutOutOfRangeCount > 0 ? (
+                  <span
+                    data-testid={`cut-card-out-of-range-${cut.cutCode}`}
+                    className="absolute left-1 top-1 inline-flex items-center gap-0.5 rounded-[2px] bg-[#c93b3b]/95 px-1.5 py-0.5 text-[9px] font-bold text-white shadow"
+                  >
+                    <AlertTriangle className="h-2.5 w-2.5" />
+                    要確認 {cutOutOfRangeCount}
+                  </span>
+                ) : cutAnnotations.length > 0 ? (
+                  <span
+                    data-testid={`cut-card-annotations-${cut.cutCode}`}
+                    className="absolute left-1 top-1 inline-flex items-center gap-0.5 rounded-[2px] bg-[#1e3a8a]/90 px-1.5 py-0.5 text-[9px] font-semibold text-white shadow"
+                  >
+                    <MessageSquare className="h-2.5 w-2.5" />
+                    指示 {cutAnnotations.length}
+                  </span>
+                ) : null}
               </div>
 
               {/* Quick Duration Row */}

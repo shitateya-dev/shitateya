@@ -1,5 +1,27 @@
 import { useSyncExternalStore } from "react";
 import {
+  adoptCutVersion,
+  type CreateCutReviewAnnotationInput,
+  type CutReviewAnnotation,
+  type CutReviewAnnotationPatch,
+  type CutReviewAnnotationStatus,
+  type CutReviewJumpTarget,
+  type CutVersionStatus,
+  type CutVersionTake,
+  cloneCutReviewAnnotation,
+  createCutReviewAnnotation,
+  createDefaultReviewAnnotations,
+  createDefaultSharedReferenceMaster,
+  type RegisterCutVersionInput,
+  registerCutVersionTake,
+  removeCutReviewAnnotation,
+  resolveAnnotationJumpTarget,
+  rollbackCutToVersion,
+  type StoryboardSharedReferenceMaster,
+  updateCutReviewAnnotation,
+  updateCutVersionStatus,
+} from "./cutReviewEngine";
+import {
   addStoryboardCut,
   type CreateStoryboardCutInput,
   clearCutFinalMedia,
@@ -27,12 +49,16 @@ export interface StoryboardHistoryStep {
   readonly label: string;
   readonly cuts: StoryboardCut[];
   readonly selectedCutId: string | null;
+  readonly annotations: CutReviewAnnotation[];
+  readonly sharedReferenceMaster: StoryboardSharedReferenceMaster;
 }
 
 export interface StoryboardProjectSession {
   readonly projectId: string;
   readonly cuts: StoryboardCut[];
   readonly selectedCutId: string | null;
+  readonly annotations: CutReviewAnnotation[];
+  readonly sharedReferenceMaster: StoryboardSharedReferenceMaster;
   readonly playheadMs: number;
   readonly isPlaying: boolean;
   readonly loopPlayback: boolean;
@@ -91,6 +117,8 @@ function writePersistedDocument(session: StoryboardProjectSession): void {
       cuts: session.cuts.map(cloneStoryboardCut),
       selectedCutId: session.selectedCutId,
       lastSyncedAtIso: session.lastSyncedAtIso,
+      annotations: session.annotations.map(cloneCutReviewAnnotation),
+      sharedReferenceMaster: { ...session.sharedReferenceMaster },
     };
     storage.setItem(getStorageKey(session.projectId), JSON.stringify(payload));
   } catch {
@@ -112,6 +140,12 @@ function removePersistedDocument(projectKey: string): void {
 function createSessionForProject(projectKey: string, fromStorage = true): StoryboardProjectSession {
   const persisted = fromStorage ? readPersistedDocument(projectKey) : null;
   const cuts = persisted ? persisted.cuts : createDefaultStoryboardCuts();
+  const annotations = persisted
+    ? (persisted.annotations ?? []).map(cloneCutReviewAnnotation)
+    : createDefaultReviewAnnotations(cuts);
+  const sharedReferenceMaster = persisted?.sharedReferenceMaster
+    ? { ...persisted.sharedReferenceMaster }
+    : createDefaultSharedReferenceMaster();
   const selectedCutId =
     persisted?.selectedCutId && cuts.some((c) => c.cutId === persisted.selectedCutId)
       ? persisted.selectedCutId
@@ -121,6 +155,8 @@ function createSessionForProject(projectKey: string, fromStorage = true): Storyb
     projectId: projectKey,
     cuts,
     selectedCutId,
+    annotations,
+    sharedReferenceMaster,
     playheadMs: 0,
     isPlaying: false,
     loopPlayback: true,
@@ -160,6 +196,8 @@ function commitSessionMutation(
   updater: (prev: StoryboardProjectSession) => {
     cuts: StoryboardCut[];
     selectedCutId?: string | null;
+    annotations?: CutReviewAnnotation[];
+    sharedReferenceMaster?: StoryboardSharedReferenceMaster;
     statusMessage?: string;
     recordHistory?: boolean;
     lastSyncedAtIso?: string | null;
@@ -171,6 +209,10 @@ function commitSessionMutation(
   if (!patch) return prev;
 
   const nextCuts = patch.cuts.map(cloneStoryboardCut);
+  const nextAnnotations = (patch.annotations ?? prev.annotations).map(cloneCutReviewAnnotation);
+  const nextSharedMaster = patch.sharedReferenceMaster
+    ? { ...patch.sharedReferenceMaster }
+    : { ...prev.sharedReferenceMaster };
   const nextSelected =
     patch.selectedCutId !== undefined
       ? patch.selectedCutId
@@ -189,6 +231,8 @@ function commitSessionMutation(
           label,
           cuts: prev.cuts.map(cloneStoryboardCut),
           selectedCutId: prev.selectedCutId,
+          annotations: prev.annotations.map(cloneCutReviewAnnotation),
+          sharedReferenceMaster: { ...prev.sharedReferenceMaster },
         },
       ]
     : prev.past;
@@ -197,6 +241,8 @@ function commitSessionMutation(
     ...prev,
     cuts: nextCuts,
     selectedCutId: nextSelected,
+    annotations: nextAnnotations,
+    sharedReferenceMaster: nextSharedMaster,
     playheadMs: clampedPlayheadMs,
     lastSyncedAtIso:
       patch.lastSyncedAtIso !== undefined ? patch.lastSyncedAtIso : prev.lastSyncedAtIso,
@@ -448,12 +494,153 @@ export const storyboardActions = {
       const nextCuts = updateStoryboardCut(prev.cuts, cutId, {
         roughBoardUrl,
         roughBoardName,
+        versions: target.versions.map((v) =>
+          v.versionId === target.activeVersionId && !v.isFinalMedia
+            ? { ...v, mediaUrl: roughBoardUrl, mediaName: roughBoardName }
+            : v,
+        ),
       });
       return {
         cuts: nextCuts,
         statusMessage: `${target.cutCode} の仮絵を「${roughBoardName}」へ更新しました`,
       };
     });
+  },
+
+  registerCutVersion(cutId: string, input: RegisterCutVersionInput): CutVersionTake | null {
+    let created: CutVersionTake | null = null;
+    commitSessionMutation(activeProjectId, "カットの新版を登録", (prev) => {
+      const target = prev.cuts.find((c) => c.cutId === cutId);
+      if (!target) return null;
+      const { cuts, addedVersion } = registerCutVersionTake(prev.cuts, cutId, input);
+      if (!addedVersion) return null;
+      created = addedVersion;
+      return {
+        cuts,
+        selectedCutId: cutId,
+        statusMessage: `${target.cutCode} に新版 ${addedVersion.versionLabel}「${addedVersion.title}」を登録しました`,
+      };
+    });
+    return created;
+  },
+
+  adoptCutVersion(
+    cutId: string,
+    versionId: string,
+    options?: { markApproved?: boolean; restoreReferenceContext?: boolean },
+  ): void {
+    commitSessionMutation(activeProjectId, "カットの採用版を切替", (prev) => {
+      const target = prev.cuts.find((c) => c.cutId === cutId);
+      const take = target?.versions.find((v) => v.versionId === versionId);
+      if (!target || !take) return null;
+      const nextCuts = adoptCutVersion(prev.cuts, cutId, versionId, options);
+      return {
+        cuts: nextCuts,
+        selectedCutId: cutId,
+        statusMessage: `${target.cutCode} の採用版を ${take.versionLabel}（${take.referenceSnapshot.settingVersionLabel}）へ切り替えました（他カット・共通最新版は変更なし）`,
+      };
+    });
+  },
+
+  rollbackCutVersion(cutId: string, targetVersionId: string, rollbackNote?: string): void {
+    commitSessionMutation(activeProjectId, "選択カットのみ前版へ差し戻し", (prev) => {
+      const target = prev.cuts.find((c) => c.cutId === cutId);
+      const take = target?.versions.find((v) => v.versionId === targetVersionId);
+      if (!target || !take) return null;
+      const nextCuts = rollbackCutToVersion(prev.cuts, cutId, targetVersionId, rollbackNote);
+      return {
+        cuts: nextCuts,
+        selectedCutId: cutId,
+        statusMessage: `${target.cutCode} のみ ${take.versionLabel}（当時の絵・${take.referenceSnapshot.settingVersionLabel}・${take.referenceSnapshot.scriptVersionLabel}）へ差し戻しました（他カット・共通最新版は保持）`,
+      };
+    });
+  },
+
+  setCutVersionStatus(cutId: string, versionId: string, status: CutVersionStatus): void {
+    commitSessionMutation(activeProjectId, "カット版の確認状況を更新", (prev) => {
+      const target = prev.cuts.find((c) => c.cutId === cutId);
+      if (!target) return null;
+      const nextCuts = updateCutVersionStatus(prev.cuts, cutId, versionId, status);
+      return {
+        cuts: nextCuts,
+        statusMessage: `${target.cutCode} の版ステータスを更新しました`,
+      };
+    });
+  },
+
+  updateSharedReferenceMaster(patch: Partial<StoryboardSharedReferenceMaster>): void {
+    commitSessionMutation(activeProjectId, "作品共通の最新設定・脚本版を更新", (prev) => ({
+      cuts: prev.cuts,
+      sharedReferenceMaster: {
+        ...prev.sharedReferenceMaster,
+        ...patch,
+        updatedAt: patch.updatedAt ?? new Date().toISOString(),
+      },
+      statusMessage: "作品共通の最新設定・脚本マスターを更新しました",
+    }));
+  },
+
+  addReviewAnnotation(input: CreateCutReviewAnnotationInput): CutReviewAnnotation | null {
+    let created: CutReviewAnnotation | null = null;
+    commitSessionMutation(activeProjectId, "修正指示を登録", (prev) => {
+      const targetCut = prev.cuts.find((c) => c.cutId === input.cutId);
+      if (!targetCut) return null;
+      const ann = createCutReviewAnnotation(input);
+      created = ann;
+      return {
+        cuts: prev.cuts,
+        annotations: [...prev.annotations, ann],
+        selectedCutId: targetCut.cutId,
+        statusMessage: `${targetCut.cutCode}（${ann.localFrameIndex}f）へ修正指示を登録しました（担当: ${ann.assignee}）`,
+      };
+    });
+    return created;
+  },
+
+  updateReviewAnnotation(annotationId: string, patch: CutReviewAnnotationPatch): void {
+    commitSessionMutation(activeProjectId, "修正指示を更新", (prev) => {
+      if (!prev.annotations.some((a) => a.annotationId === annotationId)) return null;
+      return {
+        cuts: prev.cuts,
+        annotations: updateCutReviewAnnotation(prev.annotations, annotationId, patch),
+        statusMessage: "修正指示を更新しました",
+      };
+    });
+  },
+
+  setReviewAnnotationStatus(annotationId: string, status: CutReviewAnnotationStatus): void {
+    storyboardActions.updateReviewAnnotation(annotationId, { status });
+  },
+
+  removeReviewAnnotation(annotationId: string): void {
+    commitSessionMutation(activeProjectId, "修正指示を削除", (prev) => {
+      if (!prev.annotations.some((a) => a.annotationId === annotationId)) return null;
+      return {
+        cuts: prev.cuts,
+        annotations: removeCutReviewAnnotation(prev.annotations, annotationId),
+        statusMessage: "修正指示を削除しました",
+      };
+    });
+  },
+
+  jumpToReviewAnnotation(annotationId: string, fps = 30): CutReviewJumpTarget | null {
+    const prev = ensureSession(activeProjectId);
+    const ann = prev.annotations.find((a) => a.annotationId === annotationId);
+    if (!ann) return null;
+    const target = resolveAnnotationJumpTarget(ann, prev.cuts, fps);
+    if (!target) return null;
+
+    updateEphemeralSession(activeProjectId, (current) => ({
+      ...current,
+      selectedCutId: target.cutId,
+      playheadMs: target.globalTimeMs,
+      statusMessage:
+        target.visibility.state === "out_of_range"
+          ? `${target.cutCode}（上映 #${target.screeningOrder}）へ移動しましたが、対象コマ ${target.localFrameIndex}f は短縮により範囲外です`
+          : `${target.cutCode}（上映 #${target.screeningOrder}）の ${target.localFrameIndex}f へ移動しました`,
+    }));
+
+    return target;
   },
 
   replaceWithFinalMedia(cutId: string, media: ReplaceCutFinalMediaInput): void {
@@ -611,6 +798,8 @@ export const storyboardActions = {
         label: step.label,
         cuts: prev.cuts.map(cloneStoryboardCut),
         selectedCutId: prev.selectedCutId,
+        annotations: prev.annotations.map(cloneCutReviewAnnotation),
+        sharedReferenceMaster: { ...prev.sharedReferenceMaster },
       },
     ];
     const layout = computeStoryboardTimelineLayout(step.cuts);
@@ -618,6 +807,8 @@ export const storyboardActions = {
       ...prev,
       cuts: step.cuts.map(cloneStoryboardCut),
       selectedCutId: step.selectedCutId,
+      annotations: step.annotations.map(cloneCutReviewAnnotation),
+      sharedReferenceMaster: { ...step.sharedReferenceMaster },
       playheadMs: Math.min(prev.playheadMs, layout.totalDurationMs),
       past: nextPast,
       future: nextFuture,
@@ -642,6 +833,8 @@ export const storyboardActions = {
         label: step.label,
         cuts: prev.cuts.map(cloneStoryboardCut),
         selectedCutId: prev.selectedCutId,
+        annotations: prev.annotations.map(cloneCutReviewAnnotation),
+        sharedReferenceMaster: { ...prev.sharedReferenceMaster },
       },
     ];
     const layout = computeStoryboardTimelineLayout(step.cuts);
@@ -649,6 +842,8 @@ export const storyboardActions = {
       ...prev,
       cuts: step.cuts.map(cloneStoryboardCut),
       selectedCutId: step.selectedCutId,
+      annotations: step.annotations.map(cloneCutReviewAnnotation),
+      sharedReferenceMaster: { ...step.sharedReferenceMaster },
       playheadMs: Math.min(prev.playheadMs, layout.totalDurationMs),
       past: nextPast,
       future: nextFuture,
@@ -668,6 +863,8 @@ export const storyboardActions = {
       cuts: session.cuts.map(cloneStoryboardCut),
       selectedCutId: session.selectedCutId,
       lastSyncedAtIso: session.lastSyncedAtIso,
+      annotations: session.annotations.map(cloneCutReviewAnnotation),
+      sharedReferenceMaster: { ...session.sharedReferenceMaster },
     };
   },
 
@@ -681,6 +878,9 @@ export const storyboardActions = {
     commitSessionMutation(projectId, "絵コンテ状態を読み込み", () => ({
       cuts: normalized.cuts,
       selectedCutId: normalized.selectedCutId,
+      annotations: normalized.annotations ?? [],
+      sharedReferenceMaster:
+        normalized.sharedReferenceMaster ?? createDefaultSharedReferenceMaster(),
       lastSyncedAtIso: normalized.lastSyncedAtIso,
       recordHistory: options?.recordHistory ?? false,
       statusMessage: `絵コンテを読み込みました（${normalized.cuts.length} カット）`,

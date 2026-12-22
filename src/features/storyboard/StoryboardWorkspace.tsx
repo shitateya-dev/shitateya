@@ -1,15 +1,19 @@
 import {
+  AlertTriangle,
   CheckCircle2,
   Clapperboard,
   Film,
+  GitCompareArrows,
   ImagePlus,
   Loader2,
   Redo2,
   Send,
   Undo2,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { MediaPoolItem } from "../../app/studioTypes";
+import { CutReviewComparePanel } from "./CutReviewComparePanel";
+import { countOutOfRangeAnnotations } from "./cutReviewEngine";
 import { StoryboardAnimaticMonitor } from "./StoryboardAnimaticMonitor";
 import { StoryboardCutEditor } from "./StoryboardCutEditor";
 import { StoryboardCutStrip } from "./StoryboardCutStrip";
@@ -21,9 +25,12 @@ import {
 } from "./storyboardEngine";
 import { storyboardActions, useStoryboardState } from "./storyboardStore";
 
+export type StoryboardViewMode = "animatic" | "review";
+
 export interface StoryboardWorkspaceProps {
   projectId?: string | null;
   fps?: number;
+  initialViewMode?: StoryboardViewMode;
   mediaPool: readonly MediaPoolItem[];
   mediaThumbUrls: ReadonlyMap<string, string>;
   onSyncToTimeline: (cuts: readonly StoryboardCut[]) => Promise<{
@@ -47,6 +54,7 @@ export interface StoryboardWorkspaceProps {
 export function StoryboardWorkspace({
   projectId,
   fps = 30,
+  initialViewMode = "animatic",
   mediaPool,
   mediaThumbUrls,
   onSyncToTimeline,
@@ -55,6 +63,7 @@ export function StoryboardWorkspace({
 }: StoryboardWorkspaceProps) {
   const { session } = useStoryboardState();
   const [syncing, setSyncing] = useState(false);
+  const [viewMode, setViewMode] = useState<StoryboardViewMode>(initialViewMode);
 
   useEffect(() => {
     storyboardActions.setActiveProject(projectId);
@@ -69,6 +78,18 @@ export function StoryboardWorkspace({
   const finalizedCount = session.cuts.filter(
     (cut) => cut.useFinalMedia && Boolean(cut.finalMediaPath),
   ).length;
+  const outOfRangeAnnotationCount = useMemo(
+    () => countOutOfRangeAnnotations(session.annotations, session.cuts, fps),
+    [session.annotations, session.cuts, fps],
+  );
+  const openAnnotationCount = useMemo(
+    () =>
+      session.annotations.filter(
+        (ann) =>
+          ann.status === "open" || ann.status === "in_progress" || ann.status === "needs_attention",
+      ).length,
+    [session.annotations],
+  );
 
   const handleSyncClick = async () => {
     if (syncing || session.cuts.length === 0) return;
@@ -103,6 +124,56 @@ export function StoryboardWorkspace({
             <span>絵コンテ</span>
           </div>
           <span className="h-3.5 w-[1px] shrink-0 bg-[var(--border-default)]" />
+          {/* Mode Switch: Animatic / Layout vs Frame.io-grade Version Compare & Review */}
+          <div
+            role="tablist"
+            aria-label="絵コンテ表示モード切替"
+            className="flex shrink-0 items-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-0.5"
+          >
+            <button
+              type="button"
+              role="tab"
+              data-testid="storyboard-mode-animatic-btn"
+              aria-selected={viewMode === "animatic"}
+              onClick={() => setViewMode("animatic")}
+              className={`flex h-[20px] items-center gap-1 whitespace-nowrap rounded-[2px] px-2 text-[10px] font-semibold transition-colors ${
+                viewMode === "animatic"
+                  ? "bg-[var(--accent-tint)] text-[var(--accent-focus)]"
+                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <Film className="h-3 w-3" />
+              <span>仮再生・構成</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              data-testid="storyboard-mode-review-btn"
+              aria-selected={viewMode === "review"}
+              onClick={() => setViewMode("review")}
+              className={`flex h-[20px] items-center gap-1 whitespace-nowrap rounded-[2px] px-2 text-[10px] font-semibold transition-colors ${
+                viewMode === "review"
+                  ? "bg-[var(--accent-tint)] text-[var(--accent-focus)]"
+                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <GitCompareArrows className="h-3 w-3" />
+              <span>版比較・修正指示</span>
+              {outOfRangeAnnotationCount > 0 ? (
+                <span
+                  data-testid="storyboard-review-out-of-range-pill"
+                  className="inline-flex items-center gap-0.5 rounded-[2px] bg-[var(--status-danger)] px-1 py-0 text-[9px] font-bold text-white"
+                >
+                  <AlertTriangle className="h-2.5 w-2.5" />
+                  要確認 {outOfRangeAnnotationCount}
+                </span>
+              ) : openAnnotationCount > 0 ? (
+                <span className="rounded-[2px] bg-[var(--accent-focus)]/20 px-1 py-0 text-[9px] tabular-nums text-[var(--accent-focus)]">
+                  {openAnnotationCount}
+                </span>
+              ) : null}
+            </button>
+          </div>
           <span
             data-testid="storyboard-total-duration-badge"
             className="font-timecode shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-0.5 text-[10px] text-[var(--text-primary)]"
@@ -112,13 +183,13 @@ export function StoryboardWorkspace({
           </span>
           <span
             data-testid="storyboard-finalized-ratio-badge"
-            className="hidden shrink-0 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] tabular-nums text-[var(--text-secondary)] sm:inline"
+            className="hidden shrink-0 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] tabular-nums text-[var(--text-secondary)] xl:inline"
           >
             本番差し替え {finalizedCount}/{layout.cutCount}
           </span>
           <span
             data-testid="storyboard-status-message"
-            className="hidden min-w-0 truncate text-[10px] text-[var(--text-secondary)] lg:inline"
+            className="hidden min-w-0 truncate text-[10px] text-[var(--text-secondary)] 2xl:inline"
           >
             {session.statusMessage}
           </span>
@@ -191,51 +262,94 @@ export function StoryboardWorkspace({
         </div>
       </div>
 
-      {/* Upper Split: Animatic Monitor (Left) + Selected Cut Editor (Right) */}
-      <div className="flex min-h-0 flex-[56] overflow-hidden">
-        <StoryboardAnimaticMonitor
-          cuts={session.cuts}
-          fps={fps}
-          playheadMs={session.playheadMs}
-          isPlaying={session.isPlaying}
-          loopPlayback={session.loopPlayback}
-          onSetPlayheadMs={(ms) => storyboardActions.setPlayheadMs(ms)}
-          onTogglePlayback={() => storyboardActions.togglePlayback()}
-          onSetIsPlaying={(playing) => storyboardActions.setIsPlaying(playing)}
-          onStepCut={(delta) => storyboardActions.stepCut(delta)}
-          onSetLoopPlayback={(loop) => storyboardActions.setLoopPlayback(loop)}
-          onSelectCut={(cutId) => storyboardActions.selectCut(cutId)}
-        />
+      {/* Upper Split: Animatic + Cut Editor OR Frame.io-grade Version Compare & Review */}
+      <div className="flex min-h-0 flex-[58] overflow-hidden">
+        {viewMode === "review" ? (
+          <CutReviewComparePanel
+            cuts={session.cuts}
+            selectedCutId={selectedEntry?.cut.cutId ?? null}
+            playheadMs={session.playheadMs}
+            fps={fps}
+            annotations={session.annotations}
+            sharedReferenceMaster={session.sharedReferenceMaster}
+            onSelectCut={(cutId) => storyboardActions.selectCut(cutId)}
+            onSetPlayheadMs={(ms) => storyboardActions.setPlayheadMs(ms)}
+            onRegisterCutVersion={(cutId, input) =>
+              storyboardActions.registerCutVersion(cutId, input)
+            }
+            onAdoptCutVersion={(cutId, versionId, options) =>
+              storyboardActions.adoptCutVersion(cutId, versionId, options)
+            }
+            onRollbackCutVersion={(cutId, targetVersionId, note) =>
+              storyboardActions.rollbackCutVersion(cutId, targetVersionId, note)
+            }
+            onSetCutVersionStatus={(cutId, versionId, status) =>
+              storyboardActions.setCutVersionStatus(cutId, versionId, status)
+            }
+            onAddAnnotation={(input) => storyboardActions.addReviewAnnotation(input)}
+            onSetAnnotationStatus={(id, status) =>
+              storyboardActions.setReviewAnnotationStatus(id, status)
+            }
+            onRemoveAnnotation={(id) => storyboardActions.removeReviewAnnotation(id)}
+            onJumpToAnnotation={(id, currentFps) =>
+              storyboardActions.jumpToReviewAnnotation(id, currentFps)
+            }
+          />
+        ) : (
+          <>
+            <StoryboardAnimaticMonitor
+              cuts={session.cuts}
+              fps={fps}
+              playheadMs={session.playheadMs}
+              isPlaying={session.isPlaying}
+              loopPlayback={session.loopPlayback}
+              onSetPlayheadMs={(ms) => storyboardActions.setPlayheadMs(ms)}
+              onTogglePlayback={() => storyboardActions.togglePlayback()}
+              onSetIsPlaying={(playing) => storyboardActions.setIsPlaying(playing)}
+              onStepCut={(delta) => storyboardActions.stepCut(delta)}
+              onSetLoopPlayback={(loop) => storyboardActions.setLoopPlayback(loop)}
+              onSelectCut={(cutId) => storyboardActions.selectCut(cutId)}
+            />
 
-        <StoryboardCutEditor
-          cut={selectedEntry?.cut ?? null}
-          screeningOrder={(selectedEntry?.index ?? 0) + 1}
-          fps={fps}
-          mediaPool={mediaPool}
-          mediaThumbUrls={mediaThumbUrls}
-          onUpdateCut={(cutId, patch, label) => storyboardActions.updateCut(cutId, patch, label)}
-          onSetDurationMs={(cutId, durationMs) =>
-            storyboardActions.setCutDuration(cutId, durationMs)
-          }
-          onNudgeDurationMs={(cutId, deltaMs) => storyboardActions.nudgeCutDuration(cutId, deltaMs)}
-          onSetRoughBoard={(cutId, url, name) =>
-            storyboardActions.setCutRoughBoard(cutId, url, name)
-          }
-          onReplaceWithFinalMedia={(cutId, media) =>
-            storyboardActions.replaceWithFinalMedia(cutId, media)
-          }
-          onToggleFinalMedia={(cutId, useFinal) =>
-            storyboardActions.toggleCutFinalMedia(cutId, useFinal)
-          }
-          onClearFinalMedia={(cutId) => storyboardActions.clearFinalMedia(cutId)}
-          onUpdateStoryContext={(cutId, ctx) => storyboardActions.updateCutStoryContext(cutId, ctx)}
-        />
+            <StoryboardCutEditor
+              cut={selectedEntry?.cut ?? null}
+              screeningOrder={(selectedEntry?.index ?? 0) + 1}
+              fps={fps}
+              mediaPool={mediaPool}
+              mediaThumbUrls={mediaThumbUrls}
+              onOpenReviewCompare={() => setViewMode("review")}
+              onUpdateCut={(cutId, patch, label) =>
+                storyboardActions.updateCut(cutId, patch, label)
+              }
+              onSetDurationMs={(cutId, durationMs) =>
+                storyboardActions.setCutDuration(cutId, durationMs)
+              }
+              onNudgeDurationMs={(cutId, deltaMs) =>
+                storyboardActions.nudgeCutDuration(cutId, deltaMs)
+              }
+              onSetRoughBoard={(cutId, url, name) =>
+                storyboardActions.setCutRoughBoard(cutId, url, name)
+              }
+              onReplaceWithFinalMedia={(cutId, media) =>
+                storyboardActions.replaceWithFinalMedia(cutId, media)
+              }
+              onToggleFinalMedia={(cutId, useFinal) =>
+                storyboardActions.toggleCutFinalMedia(cutId, useFinal)
+              }
+              onClearFinalMedia={(cutId) => storyboardActions.clearFinalMedia(cutId)}
+              onUpdateStoryContext={(cutId, ctx) =>
+                storyboardActions.updateCutStoryContext(cutId, ctx)
+              }
+            />
+          </>
+        )}
       </div>
 
       {/* Lower Strip: Storyboard Cut Board */}
-      <div className="flex min-h-[215px] flex-[44] flex-col overflow-hidden">
+      <div className="flex min-h-[210px] flex-[42] flex-col overflow-hidden">
         <StoryboardCutStrip
           cuts={session.cuts}
+          annotations={session.annotations}
           selectedCutId={selectedEntry?.cut.cutId ?? null}
           activePlaybackCutId={frame.activeEntry?.cut.cutId ?? null}
           fps={fps}
