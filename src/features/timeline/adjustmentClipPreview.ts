@@ -3,7 +3,11 @@ import type {
   TimelineSnapshotDto_Serialize,
   TimelineTrackDto_Serialize,
 } from "../../generated/bindings";
-import type { AdjustmentClipSpec, TransitionStyleId } from "./proEditsStore";
+import {
+  type AdjustmentClipSpec,
+  resolveAdjustmentScopeMode,
+  type TransitionStyleId,
+} from "./proEditsStore";
 
 export type AdjustmentTrackPlacement =
   | { readonly kind: "after_all" }
@@ -83,6 +87,10 @@ export function adjustmentClipSpecToDto(clip: AdjustmentClipSpec): AdjustmentCli
  * Converts a serialized timeline `AdjustmentClipDto_Serialize` back to a GUI `AdjustmentClipSpec`.
  */
 export function adjustmentClipDtoToSpec(dto: AdjustmentClipDto_Serialize): AdjustmentClipSpec {
+  const targetTrackIds = Array.isArray(dto.targetTrackIds)
+    ? dto.targetTrackIds.map((id) => id.trim()).filter((id) => id.length > 0)
+    : [];
+  const applyBelowTrackId = dto.applyBelowTrackId?.trim() || null;
   return {
     id: dto.id,
     name: dto.name,
@@ -104,10 +112,9 @@ export function adjustmentClipDtoToSpec(dto: AdjustmentClipDto_Serialize): Adjus
     flashIntensity: dto.flashIntensity ?? 0,
     flashColorHex: dto.flashColorHex ?? "#ffffff",
     transitionStyle: (dto.transitionStyle as TransitionStyleId | null | undefined) ?? null,
-    targetTrackIds: Array.isArray(dto.targetTrackIds)
-      ? dto.targetTrackIds.map((id) => id.trim()).filter((id) => id.length > 0)
-      : [],
-    applyBelowTrackId: dto.applyBelowTrackId?.trim() || null,
+    targetTrackIds,
+    applyBelowTrackId,
+    scopeMode: resolveAdjustmentScopeMode({ targetTrackIds, applyBelowTrackId }),
   };
 }
 
@@ -138,7 +145,7 @@ export function mergeEffectiveAdjustmentClips(
  * Resolves where in the bottom-to-top video track stack an adjustment clip applies.
  */
 export function resolveAdjustmentTrackPlacement(
-  adj: Pick<AdjustmentClipSpec, "targetTrackIds" | "applyBelowTrackId">,
+  adj: Pick<AdjustmentClipSpec, "targetTrackIds" | "applyBelowTrackId" | "scopeMode">,
   allVideoTrackIds: readonly string[],
   renderableVideoTrackIds: readonly string[],
 ): AdjustmentTrackPlacement {
@@ -148,7 +155,7 @@ export function resolveAdjustmentTrackPlacement(
   const belowId = adj.applyBelowTrackId?.trim() || null;
 
   if (targetTrackIds.length === 0 && !belowId) {
-    return { kind: "after_all" };
+    return adj.scopeMode === "selected" ? { kind: "none" } : { kind: "after_all" };
   }
   if (renderableVideoTrackIds.length === 0) {
     return { kind: "none" };

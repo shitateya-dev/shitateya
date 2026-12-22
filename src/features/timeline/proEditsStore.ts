@@ -182,6 +182,8 @@ export interface AdjustmentClipColorGrade {
   temperature: number;
 }
 
+export type AdjustmentScopeMode = "all" | "selected" | "below";
+
 export interface AdjustmentClipSpec {
   id: string;
   name: string;
@@ -198,10 +200,21 @@ export interface AdjustmentClipSpec {
   flashIntensity: number;
   flashColorHex: string | null;
   transitionStyle: TransitionStyleId | null;
-  /** Optional targeted video track IDs (empty = all video tracks unless applyBelowTrackId is set). */
+  /** Optional targeted video track IDs (empty = all video tracks unless applyBelowTrackId or scopeMode === "selected" is set). */
   targetTrackIds?: string[];
   /** Optional upper-bound video track ID (applies only to video tracks below this track). */
   applyBelowTrackId?: string | null;
+  /** Explicit UI scope mode so unchecking the last track in "selected" mode stays in "selected" instead of snapping back to "all". */
+  scopeMode?: AdjustmentScopeMode;
+}
+
+export function resolveAdjustmentScopeMode(
+  clip: Pick<AdjustmentClipSpec, "targetTrackIds" | "applyBelowTrackId" | "scopeMode">,
+): AdjustmentScopeMode {
+  if (clip.applyBelowTrackId?.trim()) return "below";
+  if ((clip.targetTrackIds ?? []).some((id) => id.trim().length > 0)) return "selected";
+  if (clip.scopeMode === "selected") return "selected";
+  return "all";
 }
 
 export interface AudioSplitEditSpec {
@@ -396,6 +409,7 @@ export function createDefaultAdjustmentClip(
     transitionStyle: null,
     targetTrackIds: [],
     applyBelowTrackId: null,
+    scopeMode: "all",
   };
 }
 
@@ -425,6 +439,8 @@ export function summarizeAdjustmentEffects(
   } else if (clip.targetTrackIds && clip.targetTrackIds.length > 0) {
     const names = clip.targetTrackIds.map((id) => formatAdjustmentScopeTrackLabel(id, tracks));
     tags.push(`${names.join("・")} のみ`);
+  } else if (clip.scopeMode === "selected") {
+    tags.push("対象トラック未選択");
   }
   if (clip.vignetteIntensity > 0.01) {
     tags.push(`周辺減光 ${Math.round(clip.vignetteIntensity * 100)}%`);
@@ -1032,6 +1048,15 @@ export const proEditsStoreActions = {
   },
 
   upsertAdjustmentClip(clip: AdjustmentClipSpec): void {
+    const normalizedTargetTrackIds = Array.isArray(clip.targetTrackIds)
+      ? clip.targetTrackIds.map((id) => id.trim()).filter((id) => id.length > 0)
+      : [];
+    const normalizedApplyBelowTrackId = clip.applyBelowTrackId?.trim() || null;
+    const normalizedScopeMode = resolveAdjustmentScopeMode({
+      targetTrackIds: normalizedTargetTrackIds,
+      applyBelowTrackId: normalizedApplyBelowTrackId,
+      scopeMode: clip.scopeMode,
+    });
     const normalized: AdjustmentClipSpec = {
       ...clip,
       startMs: Math.max(0, Math.round(clip.startMs)),
@@ -1042,10 +1067,9 @@ export const proEditsStoreActions = {
       rgbGlitchPx: Number(clampNumber(clip.rgbGlitchPx, 0, 60).toFixed(1)),
       vignetteIntensity: Number(clampNumber(clip.vignetteIntensity, 0, 1).toFixed(2)),
       flashIntensity: Number(clampNumber(clip.flashIntensity, 0, 1).toFixed(2)),
-      targetTrackIds: Array.isArray(clip.targetTrackIds)
-        ? clip.targetTrackIds.map((id) => id.trim()).filter((id) => id.length > 0)
-        : [],
-      applyBelowTrackId: clip.applyBelowTrackId?.trim() || null,
+      targetTrackIds: normalizedTargetTrackIds,
+      applyBelowTrackId: normalizedApplyBelowTrackId,
+      scopeMode: normalizedScopeMode,
     };
     updateState((prev) => {
       const next = prev.adjustmentClips.filter((item) => item.id !== normalized.id);

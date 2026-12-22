@@ -21,6 +21,7 @@ import type { TimelineClipDto_Serialize } from "../../generated/bindings";
 import { AutoCutScenePanel } from "./AutoCutScenePanel";
 import {
   type AdjustmentClipSpec,
+  type AdjustmentScopeMode,
   type AudioSplitEditSpec,
   computeSpeedRampSummary,
   findTransitionStyleMeta,
@@ -28,6 +29,7 @@ import {
   mapLegacyKindToTransitionStyle,
   mapTransitionStyleToLegacyKind,
   proEditsStoreActions,
+  resolveAdjustmentScopeMode,
   resolveAudioSplitWindow,
   SPEED_RAMP_PRESETS,
   type SpeedRampSpec,
@@ -708,11 +710,7 @@ export function ProEditsInspectorTab({ studio, selectedClip }: ProEditsInspector
                       );
                       const targetIds = selectedAdjustment.targetTrackIds ?? [];
                       const belowId = selectedAdjustment.applyBelowTrackId ?? null;
-                      const scopeMode: "all" | "selected" | "below" = belowId
-                        ? "below"
-                        : targetIds.length > 0
-                          ? "selected"
-                          : "all";
+                      const scopeMode = resolveAdjustmentScopeMode(selectedAdjustment);
                       return (
                         <div
                           data-testid="adjustment-target-scope"
@@ -725,15 +723,17 @@ export function ProEditsInspectorTab({ studio, selectedClip }: ProEditsInspector
                               disabled={!selectedAdjustment.enabled}
                               value={scopeMode}
                               onChange={(e) => {
-                                const mode = e.target.value as "all" | "selected" | "below";
+                                const mode = e.target.value as AdjustmentScopeMode;
                                 if (mode === "all") {
                                   proEditsStoreActions.updateAdjustmentClip(selectedAdjustment.id, {
+                                    scopeMode: "all",
                                     targetTrackIds: [],
                                     applyBelowTrackId: null,
                                   });
                                 } else if (mode === "selected") {
                                   const defaultTrack = videoTracks[0]?.id ?? "v1";
                                   proEditsStoreActions.updateAdjustmentClip(selectedAdjustment.id, {
+                                    scopeMode: "selected",
                                     targetTrackIds:
                                       targetIds.length > 0 ? targetIds : [defaultTrack],
                                     applyBelowTrackId: null,
@@ -742,6 +742,7 @@ export function ProEditsInspectorTab({ studio, selectedClip }: ProEditsInspector
                                   const defaultBelow =
                                     videoTracks[1]?.id ?? videoTracks[0]?.id ?? "v2";
                                   proEditsStoreActions.updateAdjustmentClip(selectedAdjustment.id, {
+                                    scopeMode: "below",
                                     targetTrackIds: [],
                                     applyBelowTrackId: belowId ?? defaultBelow,
                                   });
@@ -758,38 +759,49 @@ export function ProEditsInspectorTab({ studio, selectedClip }: ProEditsInspector
                           </label>
 
                           {scopeMode === "selected" && videoTracks.length > 0 && (
-                            <div className="flex flex-wrap gap-1.5 pt-0.5">
-                              {videoTracks.map((track) => {
-                                const checked = targetIds.includes(track.id);
-                                const trackDisplayName = formatTrackDisplayName(track);
-                                return (
-                                  <label
-                                    key={track.id}
-                                    className="flex items-center gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]"
-                                  >
-                                    <input
-                                      type="checkbox"
-                                      aria-label={`調整対象 ${trackDisplayName}`}
-                                      disabled={!selectedAdjustment.enabled}
-                                      checked={checked}
-                                      onChange={(e) => {
-                                        const next = e.target.checked
-                                          ? [...new Set([...targetIds, track.id])]
-                                          : targetIds.filter((id) => id !== track.id);
-                                        proEditsStoreActions.updateAdjustmentClip(
-                                          selectedAdjustment.id,
-                                          {
-                                            targetTrackIds: next,
-                                            applyBelowTrackId: null,
-                                          },
-                                        );
-                                      }}
-                                      className="accent-[#a882ff]"
-                                    />
-                                    <span>{trackDisplayName}</span>
-                                  </label>
-                                );
-                              })}
+                            <div className="space-y-1 pt-0.5">
+                              <div className="flex flex-wrap gap-1.5">
+                                {videoTracks.map((track) => {
+                                  const checked = targetIds.includes(track.id);
+                                  const trackDisplayName = formatTrackDisplayName(track);
+                                  return (
+                                    <label
+                                      key={track.id}
+                                      className="flex items-center gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]"
+                                    >
+                                      <input
+                                        type="checkbox"
+                                        aria-label={`調整対象 ${trackDisplayName}`}
+                                        disabled={!selectedAdjustment.enabled}
+                                        checked={checked}
+                                        onChange={(e) => {
+                                          const next = e.target.checked
+                                            ? [...new Set([...targetIds, track.id])]
+                                            : targetIds.filter((id) => id !== track.id);
+                                          proEditsStoreActions.updateAdjustmentClip(
+                                            selectedAdjustment.id,
+                                            {
+                                              scopeMode: "selected",
+                                              targetTrackIds: next,
+                                              applyBelowTrackId: null,
+                                            },
+                                          );
+                                        }}
+                                        className="accent-[#a882ff]"
+                                      />
+                                      <span>{trackDisplayName}</span>
+                                    </label>
+                                  );
+                                })}
+                              </div>
+                              {targetIds.length === 0 && (
+                                <p
+                                  data-testid="adjustment-target-scope-empty-hint"
+                                  className="rounded-[2px] border border-amber-500/40 bg-amber-500/10 px-1.5 py-1 text-[10px] text-amber-200"
+                                >
+                                  適用する映像トラックを1つ以上選んでください
+                                </p>
+                              )}
                             </div>
                           )}
 
@@ -802,6 +814,7 @@ export function ProEditsInspectorTab({ studio, selectedClip }: ProEditsInspector
                                 value={belowId ?? videoTracks[1]?.id ?? videoTracks[0]?.id}
                                 onChange={(e) =>
                                   proEditsStoreActions.updateAdjustmentClip(selectedAdjustment.id, {
+                                    scopeMode: "below",
                                     targetTrackIds: [],
                                     applyBelowTrackId: e.target.value,
                                   })
