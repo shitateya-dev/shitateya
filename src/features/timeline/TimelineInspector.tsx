@@ -1,20 +1,24 @@
 import {
+  AlertTriangle,
   ArrowLeftToLine,
   ChevronDown,
   ChevronRight,
   ClipboardPaste,
+  CopyPlus,
   Diamond,
   Disc,
   Download,
   FolderOpen,
   Gauge,
   Layers,
+  Link2,
   MessageSquareText,
   RefreshCw,
   Scissors,
   SlidersHorizontal,
   Sparkles,
   Trash2,
+  Unlink,
   Volume2,
   VolumeX,
   X,
@@ -58,8 +62,11 @@ import {
 import { applyColorGradeClipboard, type ColorGradeClipboard } from "./colorWheelsModel";
 import {
   compoundSequenceStoreActions,
+  detectCompoundCycleError,
   extractCompoundIdFromClip,
+  findNextNonOverlappingStartMs,
   getActiveEditableContext,
+  getCompoundUsageSummary,
   isCompoundProxyClip,
   useCompoundSequenceState,
 } from "./compoundSequenceStore";
@@ -153,11 +160,27 @@ export function TimelineInspector({
   const selectedCompoundSpec = selectedCompoundId
     ? (activeCompoundContext?.sequence.compoundClips[selectedCompoundId] ?? null)
     : null;
+  const fallbackEpisodeLabel = useMemo(() => {
+    const prod = studio.project?.productionContext;
+    if (!prod?.seriesId) return studio.project?.name || undefined;
+    const epNum = prod.episodeNumber != null ? `第${prod.episodeNumber}話` : "";
+    const role =
+      prod.deliverableKind === "trailer" || prod.deliverableKind === "teaser" ? "予告" : "本編";
+    return [epNum, role].filter(Boolean).join(" ") || prod.episodeTitle || studio.project?.name;
+  }, [studio.project?.name, studio.project?.productionContext]);
+  const activeCompoundUsageSummary = useMemo(() => {
+    if (!activeCompoundContext) return null;
+    const targetId = currentCompound?.id ?? selectedCompoundId;
+    if (!targetId) return null;
+    return getCompoundUsageSummary(activeCompoundContext.sequence, targetId, fallbackEpisodeLabel);
+  }, [activeCompoundContext, currentCompound?.id, fallbackEpisodeLabel, selectedCompoundId]);
   const [nestedSourceDraft, setNestedSourceDraft] = useState(() => selectedClip?.sourcePath ?? "");
   const [nestedNameDraft, setNestedNameDraft] = useState(() => selectedClip?.name ?? "");
+  const [compoundCycleError, setCompoundCycleError] = useState<string | null>(null);
   useEffect(() => {
     setNestedSourceDraft(selectedClip?.sourcePath ?? "");
     setNestedNameDraft(selectedClip?.name ?? "");
+    setCompoundCycleError(null);
   }, [selectedClip?.sourcePath, selectedClip?.name]);
   const isSelectedVideoClip = Boolean(selectedClip && selectedTrack?.kind === "video");
   const isSelectedFrameBased = Boolean(
@@ -351,12 +374,32 @@ export function TimelineInspector({
     if (!currentCompound || !selectedTrack || !selectedClip) return;
     const resolvedPath = (nextSourcePath ?? nestedSourceDraft).trim();
     if (!resolvedPath) return;
+    if (activeCompoundContext) {
+      const cycleErr = detectCompoundCycleError(
+        activeCompoundContext.sequence,
+        currentCompound.id,
+        resolvedPath,
+      );
+      if (cycleErr) {
+        setCompoundCycleError(cycleErr);
+        return;
+      }
+    }
+    setCompoundCycleError(null);
     const resolvedName = (nextName ?? nestedNameDraft).trim() || selectedClip.name;
     if (studio.updateCompoundNestedClip) {
-      await studio.updateCompoundNestedClip(currentCompound.id, selectedTrack.id, selectedClip.id, {
-        sourcePath: resolvedPath,
-        name: resolvedName,
-      });
+      const updated = await studio.updateCompoundNestedClip(
+        currentCompound.id,
+        selectedTrack.id,
+        selectedClip.id,
+        {
+          sourcePath: resolvedPath,
+          name: resolvedName,
+        },
+      );
+      if (!updated && studio.lastError) {
+        setCompoundCycleError(studio.lastError);
+      }
       return;
     }
     compoundSequenceStoreActions.updateNestedClipInCompound(
@@ -365,6 +408,96 @@ export function TimelineInspector({
       selectedClip.id,
       (clip) => ({ ...clip, sourcePath: resolvedPath, name: resolvedName }),
     );
+  };
+
+  const handleInspectorPlaceLinked = async () => {
+    if (!selectedCompoundSpec || !activeCompoundContext) return;
+    const targetTrack =
+      activeCompoundContext.sequence.tracks.find(
+        (t) => t.id === (selectedTrack?.id ?? selectedCompoundSpec.hostTrackId),
+      ) ?? activeCompoundContext.sequence.tracks.find((t) => t.kind === "video");
+    if (!targetTrack) return;
+    const nextStartMs = findNextNonOverlappingStartMs(targetTrack, selectedCompoundSpec.durationMs);
+    const nextIdx = (activeCompoundUsageSummary?.usageCount ?? 1) + 1;
+    const usageLabel = nextIdx === 2 ? "本編 末尾" : `共有配置 #${nextIdx}`;
+    if (studio.placeCompoundClipReference) {
+      const res = await studio.placeCompoundClipReference(
+        selectedCompoundSpec.id,
+        targetTrack.id,
+        nextStartMs,
+        { usageLabel, episodeLabel: fallbackEpisodeLabel },
+      );
+      if (res) {
+        timelineEditingStoreActions.setSelectedClips([
+          { trackId: targetTrack.id, clipId: res.clipId },
+        ]);
+        studio.selectClip(targetTrack.id, res.clipId);
+      }
+      return;
+    }
+    const placed = compoundSequenceStoreActions.placeCompoundReference(selectedCompoundSpec.id, {
+      targetTrackId: targetTrack.id,
+      startMs: nextStartMs,
+      usageLabel,
+      episodeLabel: fallbackEpisodeLabel,
+    });
+    if (placed) {
+      timelineEditingStoreActions.setSelectedClips([
+        { trackId: targetTrack.id, clipId: placed.id },
+      ]);
+      studio.selectClip(targetTrack.id, placed.id);
+    }
+  };
+
+  const handleInspectorDuplicateIndependent = async () => {
+    if (!selectedCompoundSpec || !activeCompoundContext) return;
+    const targetTrack =
+      activeCompoundContext.sequence.tracks.find(
+        (t) => t.id === (selectedTrack?.id ?? selectedCompoundSpec.hostTrackId),
+      ) ?? activeCompoundContext.sequence.tracks.find((t) => t.kind === "video");
+    if (!targetTrack) return;
+    const nextStartMs = findNextNonOverlappingStartMs(targetTrack, selectedCompoundSpec.durationMs);
+    if (studio.duplicateCompoundClipIndependent) {
+      const res = await studio.duplicateCompoundClipIndependent(
+        selectedCompoundSpec.id,
+        targetTrack.id,
+        nextStartMs,
+        {
+          sourceClipId: selectedClip?.id,
+          usageLabel: "独立写し",
+          episodeLabel: fallbackEpisodeLabel,
+        },
+      );
+      if (res) {
+        timelineEditingStoreActions.setSelectedClips([
+          { trackId: targetTrack.id, clipId: res.clipId },
+        ]);
+        studio.selectClip(targetTrack.id, res.clipId);
+      }
+      return;
+    }
+    const res = compoundSequenceStoreActions.duplicateCompoundIndependent(selectedCompoundSpec.id, {
+      sourceClipId: selectedClip?.id,
+      targetTrackId: targetTrack.id,
+      startMs: nextStartMs,
+      usageLabel: "独立写し",
+      episodeLabel: fallbackEpisodeLabel,
+    });
+    if (res.clip) {
+      timelineEditingStoreActions.setSelectedClips([
+        { trackId: targetTrack.id, clipId: res.clip.id },
+      ]);
+      studio.selectClip(targetTrack.id, res.clip.id);
+    }
+  };
+
+  const handleInspectorUnlinkInstance = async () => {
+    if (!selectedTrack || !selectedClip) return;
+    if (studio.unlinkCompoundClipInstance) {
+      await studio.unlinkCompoundClipInstance(selectedTrack.id, selectedClip.id);
+      return;
+    }
+    compoundSequenceStoreActions.unlinkCompoundInstance(selectedTrack.id, selectedClip.id);
   };
 
   const handleApplySpeedRamp = async (nextConfig: SpeedRampConfig) => {
@@ -835,13 +968,13 @@ export function TimelineInspector({
               )}
             </div>
 
-            {/* Parent Compound Clip Summary & Open Action */}
+            {/* Parent Compound Clip Summary, Usage Impact & Linked/Independent Actions */}
             {selectedCompoundSpec && !currentCompound && (
               <div
                 data-testid="inspector-compound-summary"
-                className="space-y-1.5 border-b border-[#8b5cf6]/40 bg-[var(--bg-surface)] px-2.5 py-2 text-[10px]"
+                className="space-y-2 border-b border-[#8b5cf6]/40 bg-[var(--bg-surface)] px-2.5 py-2 text-[10px]"
               >
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center justify-between gap-1.5">
                   <span className="font-semibold text-[var(--text-primary)]">
                     複合クリップ（内包 {selectedCompoundSpec.containedClips.length} クリップ）
                   </span>
@@ -854,14 +987,106 @@ export function TimelineInspector({
                       studio.clearClipSelection();
                       studio.setPlayheadMs(0);
                     }}
-                    className="flex h-[22px] items-center gap-1 rounded-[2px] border border-[#8b5cf6] bg-[#8b5cf6]/20 px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[#8b5cf6]/30"
+                    className="flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border border-[#8b5cf6] bg-[#8b5cf6]/20 px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[#8b5cf6]/30"
                   >
                     <FolderOpen className="h-3 w-3 text-[#8b5cf6]" />
                     <span>中身を開く</span>
                   </button>
                 </div>
+
+                {activeCompoundUsageSummary && (
+                  <div className="space-y-1.5">
+                    <div className="flex flex-wrap items-center gap-1">
+                      <span
+                        data-testid="inspector-compound-usage-badge"
+                        data-compound-shared={
+                          activeCompoundUsageSummary.isShared ? "true" : "false"
+                        }
+                        className={`inline-flex items-center gap-1 rounded-[2px] border px-1.5 py-0.5 text-[9px] font-semibold tabular-nums ${
+                          activeCompoundUsageSummary.isShared
+                            ? "border-[#0284c7]/55 bg-[#0284c7]/15 text-[var(--text-primary)]"
+                            : "border-[#059669]/55 bg-[#059669]/15 text-[var(--text-primary)]"
+                        }`}
+                      >
+                        <Link2 className="h-2.5 w-2.5" />
+                        <span>
+                          {activeCompoundUsageSummary.isShared
+                            ? `共有参照（${activeCompoundUsageSummary.usageCount}か所で使用中）`
+                            : "独立場面（1か所のみ）"}
+                        </span>
+                      </span>
+                      {activeCompoundUsageSummary.affectedEpisodes.length > 0 && (
+                        <span
+                          data-testid="inspector-compound-affected-episodes"
+                          className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[9px] text-[var(--text-secondary)]"
+                        >
+                          影響先: {activeCompoundUsageSummary.affectedEpisodes.join("・")}
+                        </span>
+                      )}
+                    </div>
+
+                    <div
+                      data-testid="inspector-compound-impact-list"
+                      className="space-y-0.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1 text-[9px] text-[var(--text-secondary)]"
+                    >
+                      <div className="font-semibold text-[var(--text-primary)]">
+                        {activeCompoundUsageSummary.isShared
+                          ? "中身を直すと更新が届く箇所（事前確認）"
+                          : "この独立場面の使用箇所"}
+                      </div>
+                      {activeCompoundUsageSummary.usages.map((usage) => (
+                        <div
+                          key={`${usage.trackId}:${usage.clipId}`}
+                          className="flex items-center justify-between gap-2 tabular-nums"
+                        >
+                          <span className="truncate">
+                            {[usage.episodeLabel, usage.usageLabel ?? usage.clipName]
+                              .filter(Boolean)
+                              .join(" · ")}
+                          </span>
+                          <span className="shrink-0 text-[var(--text-muted)]">
+                            {formatRulerLabel(usage.startMs)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex flex-col gap-1 pt-0.5">
+                  <button
+                    type="button"
+                    data-testid="inspector-place-linked-compound-btn"
+                    onClick={() => void handleInspectorPlaceLinked()}
+                    className="flex h-[24px] w-full items-center justify-center gap-1 rounded-[2px] border border-[#0284c7]/60 bg-[#0284c7]/15 px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[#0284c7]/25"
+                  >
+                    <Link2 className="h-3 w-3 text-[#0284c7]" />
+                    <span>同じ場面を共有配置（連動）</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="inspector-duplicate-independent-compound-btn"
+                    onClick={() => void handleInspectorDuplicateIndependent()}
+                    className="flex h-[24px] w-full items-center justify-center gap-1 rounded-[2px] border border-[#059669]/60 bg-[#059669]/15 px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[#059669]/25"
+                  >
+                    <CopyPlus className="h-3 w-3 text-[#059669]" />
+                    <span>独立した写しを作成（個別編集用）</span>
+                  </button>
+                  {activeCompoundUsageSummary?.isShared && (
+                    <button
+                      type="button"
+                      data-testid="inspector-unlink-compound-btn"
+                      onClick={() => void handleInspectorUnlinkInstance()}
+                      className="flex h-[24px] w-full items-center justify-center gap-1 rounded-[2px] border border-[#d97706]/60 bg-[#d97706]/15 px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[#d97706]/25"
+                    >
+                      <Unlink className="h-3 w-3 text-[#d97706]" />
+                      <span>この箇所だけ連動解除（独立化）</span>
+                    </button>
+                  )}
+                </div>
+
                 <p className="text-[9px] leading-relaxed text-[var(--text-secondary)]">
-                  中の映像・ロゴ・音を個別に選んで差し替えられます。本編の前後配置と音合わせは維持されます。
+                  共有配置は元の編集が全箇所へ同時反映されます。予告用など個別に変える場合は「独立した写し」を使います。
                 </p>
               </div>
             )}
@@ -880,6 +1105,34 @@ export function TimelineInspector({
                     1段ネスト
                   </span>
                 </div>
+                {activeCompoundUsageSummary && (
+                  <div
+                    data-testid="inspector-nested-impact-notice"
+                    className={`rounded-[2px] border px-2 py-1 text-[9px] ${
+                      activeCompoundUsageSummary.isShared
+                        ? "border-[#0284c7]/45 bg-[#0284c7]/10 text-[var(--text-primary)]"
+                        : "border-[#059669]/45 bg-[#059669]/10 text-[var(--text-primary)]"
+                    }`}
+                  >
+                    {activeCompoundUsageSummary.isShared
+                      ? `この編集は共有参照中の ${activeCompoundUsageSummary.usageCount} か所${
+                          activeCompoundUsageSummary.affectedEpisodes.length > 0
+                            ? `（${activeCompoundUsageSummary.affectedEpisodes.join("・")}）`
+                            : ""
+                        }へ同時反映されます。独立複製には影響しません。`
+                      : "この場面は独立場面（1か所のみ）のため、他の共有場面には影響しません。"}
+                  </div>
+                )}
+                {compoundCycleError && (
+                  <div
+                    role="alert"
+                    data-testid="inspector-compound-cycle-error"
+                    className="flex items-start gap-1.5 rounded-[2px] border border-[#e11d48]/60 bg-[#e11d48]/12 px-2 py-1.5 text-[9px] text-[var(--text-primary)]"
+                  >
+                    <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0 text-[#e11d48]" />
+                    <span className="leading-relaxed">{compoundCycleError}</span>
+                  </div>
+                )}
                 <div className="space-y-1">
                   <label
                     htmlFor="nested-clip-source-path-input"
@@ -938,11 +1191,13 @@ export function TimelineInspector({
               </div>
             )}
 
-            {/* Clip Scene Setting References (Characters / Location / Costume) */}
+            {/* Clip Scene Setting References (Characters / Location / Costume / Version / Override) */}
             {selectedClip?.sceneSettingRefs &&
               (selectedClip.sceneSettingRefs.characterIds.length > 0 ||
                 selectedClip.sceneSettingRefs.locationId ||
-                selectedClip.sceneSettingRefs.costumeId) && (
+                selectedClip.sceneSettingRefs.costumeId ||
+                selectedClip.sceneSettingRefs.settingVersion ||
+                selectedClip.sceneSettingRefs.costumeOverride) && (
                 <div
                   data-testid="inspector-clip-scene-settings"
                   className="space-y-1 border-b border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2.5 py-1.5 text-[10px]"
@@ -967,6 +1222,22 @@ export function TimelineInspector({
                     {selectedClip.sceneSettingRefs.costumeId && (
                       <span className="rounded-[2px] border border-[#d97706]/45 bg-[#d97706]/12 px-1.5 py-0.5 text-[var(--text-primary)]">
                         衣装: {selectedClip.sceneSettingRefs.costumeId}
+                      </span>
+                    )}
+                    {selectedClip.sceneSettingRefs.settingVersion && (
+                      <span
+                        data-testid="inspector-setting-version-badge"
+                        className="rounded-[2px] border border-[#7c3aed]/45 bg-[#7c3aed]/12 px-1.5 py-0.5 text-[var(--text-primary)]"
+                      >
+                        採用版: {selectedClip.sceneSettingRefs.settingVersion}
+                      </span>
+                    )}
+                    {selectedClip.sceneSettingRefs.costumeOverride && (
+                      <span
+                        data-testid="inspector-costume-override-badge"
+                        className="rounded-[2px] border border-[#db2777]/45 bg-[#db2777]/12 px-1.5 py-0.5 text-[var(--text-primary)]"
+                      >
+                        衣装例外: {selectedClip.sceneSettingRefs.costumeOverride}
                       </span>
                     )}
                   </div>

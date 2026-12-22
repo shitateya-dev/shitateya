@@ -12,11 +12,12 @@ use crate::features::timeline::domain::{
     AudioMixPlan, AudioMixPreset, AudioSplitEdit, BeatDetectionOptions, ClipAdvancedColorSpec,
     ClipAudioDspSpec, ClipColorAdjustment, ClipFitMode, ClipKeyerSpec, ClipMotionTrackSpec,
     ClipMotionTrackingSpec, ClipPlacementMode, ClipPresetPatch, ClipSceneSettingRefs,
-    ClipStabilizationSpec, ClipTransform, CompoundClipDefinition, CompoundClipSelectionRef,
-    CreateCompoundClipSpec, CustomLutEntry, DecodedClipAudio, DetectedBeats, DuckingRule,
-    EffectSpec, ExportedVideoVariantResult, FrameRateMode, KaraokeSubtitleSpec, KeyframePatch,
-    KeyframeSpec, Model3dClipMotionPatch, Model3dClipSpec, MotionTrackAnalysisOptions,
-    NestedClipPatch, RenderedAudioChunk, RenderedTimelineFrame, SpeedRampSpec,
+    ClipStabilizationSpec, ClipTransform, CompoundClipDefinition, CompoundClipImpactSummary,
+    CompoundClipSelectionRef, CompoundInstanceMeta, CreateCompoundClipSpec, CustomLutEntry,
+    DecodedClipAudio, DetectedBeats, DuckingRule, DuplicateCompoundIndependentSpec, EffectSpec,
+    ExportedVideoVariantResult, FrameRateMode, KaraokeSubtitleSpec, KeyframePatch, KeyframeSpec,
+    Model3dClipMotionPatch, Model3dClipSpec, MotionTrackAnalysisOptions, NestedClipPatch,
+    PlaceCompoundReferenceSpec, RenderedAudioChunk, RenderedTimelineFrame, SpeedRampSpec,
     StabilizationAnalysisOptions, StyledTransitionSpec, SubtitleCue, SubtitleStyle,
     TimelineBlendMode, TimelineClip, TimelineError, TimelineMarker, TimelineMarkerKind,
     TimelineRenderPlan, TimelineSequence, TimelineTrack, TrackKind, TransitionSpec,
@@ -1585,6 +1586,96 @@ impl<'a> TimelineFlows<'a> {
         sequence.touch();
         self.repository.save(sequence.clone())?;
         Ok((sequence, restored))
+    }
+
+    /// Places a linked (shared-reference) proxy instance pointing to an existing compound clip.
+    pub fn place_compound_clip_reference(
+        &self,
+        project_id: &str,
+        spec: PlaceCompoundReferenceSpec,
+    ) -> Result<(TimelineSequence, TimelineClip), TimelineError> {
+        let mut sequence = self.repository.load(project_id)?;
+        let proxy = sequence.place_compound_clip_reference(spec)?;
+        sequence.touch();
+        self.repository.save(sequence.clone())?;
+        Ok((sequence, proxy))
+    }
+
+    /// Deep-clones an existing compound clip into an independent copy (inheriting setting versions
+    /// and costume overrides) and places it onto the parent timeline.
+    pub fn duplicate_compound_clip_independent(
+        &self,
+        project_id: &str,
+        spec: DuplicateCompoundIndependentSpec,
+    ) -> Result<(TimelineSequence, CompoundClipDefinition, TimelineClip), TimelineError> {
+        let mut sequence = self.repository.load(project_id)?;
+        let (definition, proxy) = sequence.duplicate_compound_clip_independent(spec)?;
+        sequence.touch();
+        self.repository.save(sequence.clone())?;
+        Ok((sequence, definition, proxy))
+    }
+
+    /// Detaches ("Make Unique") one placed compound proxy clip from its shared definition.
+    pub fn unlink_compound_clip_instance(
+        &self,
+        project_id: &str,
+        track_id: &str,
+        clip_id: &str,
+        new_name: Option<String>,
+    ) -> Result<(TimelineSequence, CompoundClipDefinition), TimelineError> {
+        let mut sequence = self.repository.load(project_id)?;
+        let definition = sequence.unlink_compound_clip_instance(track_id, clip_id, new_name)?;
+        sequence.touch();
+        self.repository.save(sequence.clone())?;
+        Ok((sequence, definition))
+    }
+
+    /// Inserts a clip into an existing compound clip, rejecting cycles/2nd-level nesting safely.
+    pub fn insert_clip_into_compound(
+        &self,
+        project_id: &str,
+        compound_id: &str,
+        track_id: &str,
+        clip: TimelineClip,
+    ) -> Result<TimelineSequence, TimelineError> {
+        self.mutate_timeline(project_id, |sequence| {
+            sequence.insert_clip_into_compound(compound_id, track_id, clip)
+        })
+    }
+
+    /// Upserts a subtitle cue inside an existing compound clip definition.
+    pub fn upsert_compound_nested_subtitle_cue(
+        &self,
+        project_id: &str,
+        compound_id: &str,
+        track_id: &str,
+        cue: SubtitleCue,
+    ) -> Result<TimelineSequence, TimelineError> {
+        self.mutate_timeline(project_id, |sequence| {
+            sequence.upsert_compound_nested_subtitle_cue(compound_id, track_id, cue)
+        })
+    }
+
+    /// Sets or clears usage/episode metadata for a placed compound proxy clip.
+    pub fn set_compound_instance_metadata(
+        &self,
+        project_id: &str,
+        clip_id: &str,
+        meta: Option<CompoundInstanceMeta>,
+    ) -> Result<TimelineSequence, TimelineError> {
+        self.mutate_timeline(project_id, |sequence| {
+            sequence.set_compound_instance_metadata(clip_id, meta)
+        })
+    }
+
+    /// Returns impact summary (all placements and affected episodes) for a compound definition.
+    pub fn inspect_compound_usages(
+        &self,
+        project_id: &str,
+        compound_id: &str,
+    ) -> Result<CompoundClipImpactSummary, TimelineError> {
+        let sequence = self.repository.load(project_id)?;
+        sequence.inspect_compound_usages(compound_id)
     }
 
     /// Sets or clears optional scene setting references (characters, location, costume) on a clip.

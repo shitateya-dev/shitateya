@@ -95,12 +95,14 @@ use crate::features::timeline::application::flows::{
 use crate::features::timeline::domain::{
     AdjustmentClip, AudioMixPreset, AudioSplitEdit, BeatDetectionOptions, ClipAudioDspSpec,
     ClipColorAdjustment, ClipFitMode, ClipPlacementMode, ClipSceneSettingRefs, ClipTransform,
-    CompoundClipDefinition, CompoundClipSelectionRef, CreateCompoundClipSpec, DetectedBeats,
-    DuckingRule, EffectSpec, ExportedVideoVariantResult, KeyframeSpec, Model3dClipMotionPatch,
-    Model3dClipSpec, NestedClipPatch, RenderedAudioChunk, RenderedTimelineFrame, SpeedRampSpec,
-    StyledTransitionSpec, SubtitleCue, TimelineClip, TimelineError, TimelineMarker,
-    TimelineSequence, TrackKind, TransitionSpec, VideoEncodingSettings, VideoExportOutcome,
-    VideoExportProgress, VideoExportSpec, VideoVariantTargetSpec,
+    CompoundClipDefinition, CompoundClipImpactSummary, CompoundClipSelectionRef,
+    CompoundInstanceMeta, CreateCompoundClipSpec, DetectedBeats, DuckingRule,
+    DuplicateCompoundIndependentSpec, EffectSpec, ExportedVideoVariantResult, KeyframeSpec,
+    Model3dClipMotionPatch, Model3dClipSpec, NestedClipPatch, PlaceCompoundReferenceSpec,
+    RenderedAudioChunk, RenderedTimelineFrame, SpeedRampSpec, StyledTransitionSpec, SubtitleCue,
+    TimelineClip, TimelineError, TimelineMarker, TimelineSequence, TrackKind, TransitionSpec,
+    VideoEncodingSettings, VideoExportOutcome, VideoExportProgress, VideoExportSpec,
+    VideoVariantTargetSpec,
 };
 use crate::shared::font_catalog::FontResolution;
 
@@ -1874,6 +1876,151 @@ impl ShitateyaApp {
             &format!("Compound clip '{clip_id}' decomposed"),
         )?;
         Ok((after, restored))
+    }
+
+    pub fn place_compound_clip_reference(
+        &self,
+        project_id: &str,
+        spec: PlaceCompoundReferenceSpec,
+        source: &str,
+    ) -> Result<(TimelineSequence, TimelineClip), CoreError> {
+        let before = self.timeline_flows().get_timeline(project_id)?;
+        let (after, proxy) = self
+            .timeline_flows()
+            .place_compound_clip_reference(project_id, spec)?;
+        self.edit_history
+            .record_timeline_edit(project_id, before, after.clone());
+        self.record_sync(
+            project_id,
+            after.revision,
+            source,
+            &format!("Linked compound clip '{}' placed", proxy.name),
+        )?;
+        Ok((after, proxy))
+    }
+
+    pub fn duplicate_compound_clip_independent(
+        &self,
+        project_id: &str,
+        spec: DuplicateCompoundIndependentSpec,
+        source: &str,
+    ) -> Result<(TimelineSequence, CompoundClipDefinition, TimelineClip), CoreError> {
+        let before = self.timeline_flows().get_timeline(project_id)?;
+        let (after, definition, proxy) = self
+            .timeline_flows()
+            .duplicate_compound_clip_independent(project_id, spec)?;
+        self.edit_history
+            .record_timeline_edit(project_id, before, after.clone());
+        self.record_sync(
+            project_id,
+            after.revision,
+            source,
+            &format!("Independent compound clip '{}' duplicated", definition.name),
+        )?;
+        Ok((after, definition, proxy))
+    }
+
+    pub fn unlink_compound_clip_instance(
+        &self,
+        project_id: &str,
+        track_id: &str,
+        clip_id: &str,
+        new_name: Option<String>,
+        source: &str,
+    ) -> Result<(TimelineSequence, CompoundClipDefinition), CoreError> {
+        let before = self.timeline_flows().get_timeline(project_id)?;
+        let (after, definition) = self
+            .timeline_flows()
+            .unlink_compound_clip_instance(project_id, track_id, clip_id, new_name)?;
+        self.edit_history
+            .record_timeline_edit(project_id, before, after.clone());
+        self.record_sync(
+            project_id,
+            after.revision,
+            source,
+            &format!(
+                "Compound clip '{clip_id}' unlinked into '{}'",
+                definition.id
+            ),
+        )?;
+        Ok((after, definition))
+    }
+
+    pub fn insert_clip_into_compound(
+        &self,
+        project_id: &str,
+        compound_id: &str,
+        track_id: &str,
+        clip: TimelineClip,
+        source: &str,
+    ) -> Result<TimelineSequence, CoreError> {
+        let clip_id = clip.id.clone();
+        self.record_timeline_edit(
+            project_id,
+            source,
+            &format!("Clip '{clip_id}' inserted into compound '{compound_id}'"),
+            || {
+                Ok(self.timeline_flows().insert_clip_into_compound(
+                    project_id,
+                    compound_id,
+                    track_id,
+                    clip,
+                )?)
+            },
+        )
+    }
+
+    pub fn upsert_compound_nested_subtitle_cue(
+        &self,
+        project_id: &str,
+        compound_id: &str,
+        track_id: &str,
+        cue: SubtitleCue,
+        source: &str,
+    ) -> Result<TimelineSequence, CoreError> {
+        let cue_id = cue.id.clone();
+        self.record_timeline_edit(
+            project_id,
+            source,
+            &format!("Subtitle cue '{cue_id}' updated inside compound '{compound_id}'"),
+            || {
+                Ok(self.timeline_flows().upsert_compound_nested_subtitle_cue(
+                    project_id,
+                    compound_id,
+                    track_id,
+                    cue,
+                )?)
+            },
+        )
+    }
+
+    pub fn set_compound_instance_metadata(
+        &self,
+        project_id: &str,
+        clip_id: &str,
+        meta: Option<CompoundInstanceMeta>,
+        source: &str,
+    ) -> Result<TimelineSequence, CoreError> {
+        self.record_timeline_edit(
+            project_id,
+            source,
+            &format!("Compound instance '{clip_id}' metadata updated"),
+            || {
+                Ok(self
+                    .timeline_flows()
+                    .set_compound_instance_metadata(project_id, clip_id, meta)?)
+            },
+        )
+    }
+
+    pub fn inspect_compound_usages(
+        &self,
+        project_id: &str,
+        compound_id: &str,
+    ) -> Result<CompoundClipImpactSummary, CoreError> {
+        Ok(self
+            .timeline_flows()
+            .inspect_compound_usages(project_id, compound_id)?)
     }
 
     pub fn set_clip_scene_settings(

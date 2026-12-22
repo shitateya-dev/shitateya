@@ -853,6 +853,23 @@ pub struct ClipSceneSettingRefsDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub costume_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub setting_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub costume_override: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CompoundInstanceMetaDto {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub usage_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub episode_label: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
@@ -973,6 +990,9 @@ pub struct TimelineSnapshotDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub compound_definitions: Option<BTreeMap<String, CompoundClipDefinitionDto>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub compound_instance_metadata: Option<BTreeMap<String, CompoundInstanceMetaDto>>,
     pub revision: u32,
 }
 
@@ -1977,4 +1997,111 @@ pub struct SetClipSceneSettingsInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub scene_setting_refs: Option<ClipSceneSettingRefsDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaceCompoundClipReferenceInput {
+    pub project_id: String,
+    pub compound_id: String,
+    pub target_track_id: String,
+    pub start_ms: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub clip_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub usage_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub episode_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub scene_setting_refs: Option<ClipSceneSettingRefsDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaceCompoundClipReferenceResultDto {
+    pub timeline: TimelineSnapshotDto,
+    pub clip_id: String,
+    pub compound_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DuplicateCompoundClipIndependentInput {
+    pub project_id: String,
+    pub source_compound_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub source_clip_id: Option<String>,
+    pub target_track_id: String,
+    pub start_ms: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub new_compound_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub new_clip_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub usage_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub episode_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub scene_setting_refs_override: Option<ClipSceneSettingRefsDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DuplicateCompoundClipIndependentResultDto {
+    pub timeline: TimelineSnapshotDto,
+    pub compound_id: String,
+    pub clip_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct UnlinkCompoundClipInstanceInput {
+    pub project_id: String,
+    pub track_id: String,
+    pub clip_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub new_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct UnlinkCompoundClipInstanceResultDto {
+    pub timeline: TimelineSnapshotDto,
+    pub compound_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct UpsertCompoundNestedSubtitleCueInput {
+    pub project_id: String,
+    pub compound_id: String,
+    pub track_id: String,
+    pub cue: SubtitleCueDto,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SetCompoundInstanceMetadataInput {
+    pub project_id: String,
+    pub clip_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub meta: Option<CompoundInstanceMetaDto>,
 }

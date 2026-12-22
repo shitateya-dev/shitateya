@@ -1,21 +1,28 @@
 import {
+  AlertTriangle,
   ArrowLeft,
   ChevronDown,
   ChevronRight,
   Copy,
+  CopyPlus,
   Film,
   FolderOpen,
   Layers,
+  Link2,
   Pencil,
   Plus,
   Smartphone,
   Trash2,
   Ungroup,
+  Unlink,
+  X,
 } from "lucide-react";
 import { useState } from "react";
 import {
+  type CompoundUsageSummary,
   compoundSequenceStoreActions,
   getActiveEditableContext,
+  getCompoundUsageSummary,
   type ProjectSequenceSpec,
   type ProjectSequencesState,
   SEQUENCE_PRESETS,
@@ -31,6 +38,13 @@ export interface CompoundSequenceBarProps {
   selectedClips?: readonly SequenceClipRef[];
   /** 単一選択中の複合クリップ ID（未選択時は null） */
   selectedCompoundClipId?: string | null;
+  /** 単一選択中の複合クリッププロキシインスタンス情報 */
+  selectedProxyClip?: { trackId: string; clipId: string; compoundId: string } | null;
+  /** 選択中または編集中の複合クリップの使用箇所・影響話サマリー */
+  compoundUsageSummary?: CompoundUsageSummary | null;
+  /** 循環参照などのエラー通知メッセージ */
+  compoundErrorMessage?: string | null;
+  onDismissCompoundError?: () => void;
   /** プリセットドロップダウンの初期開閉（SSR 確認やストーリー向け） */
   initialPresetMenuOpen?: boolean;
   onSwitchSequence?: (sequenceId: string) => void;
@@ -42,6 +56,9 @@ export interface CompoundSequenceBarProps {
   onCreateCompoundClip?: (selectedClips: readonly SequenceClipRef[]) => void;
   onOpenCompoundClip?: (compoundId: string) => void;
   onDecomposeCompoundClip?: (compoundId: string) => void;
+  onPlaceLinkedCompound?: (compoundId: string) => void;
+  onDuplicateIndependentCompound?: (compoundId: string, sourceClipId?: string) => void;
+  onUnlinkCompoundInstance?: (trackId: string, clipId: string) => void;
   onExitCompoundClip?: () => void;
   onExitToBreadcrumbDepth?: (depth: number) => void;
 }
@@ -67,6 +84,10 @@ export function CompoundSequenceBar({
   state: externalState,
   selectedClips = [],
   selectedCompoundClipId = null,
+  selectedProxyClip = null,
+  compoundUsageSummary = null,
+  compoundErrorMessage = null,
+  onDismissCompoundError,
   initialPresetMenuOpen = false,
   onSwitchSequence,
   onCreateSequence,
@@ -77,6 +98,9 @@ export function CompoundSequenceBar({
   onCreateCompoundClip,
   onOpenCompoundClip,
   onDecomposeCompoundClip,
+  onPlaceLinkedCompound,
+  onDuplicateIndependentCompound,
+  onUnlinkCompoundInstance,
   onExitCompoundClip,
   onExitToBreadcrumbDepth,
 }: CompoundSequenceBarProps) {
@@ -91,11 +115,18 @@ export function CompoundSequenceBar({
   const [renameDraft, setRenameDraft] = useState("");
 
   const resolvedSelectedCompoundId =
-    selectedCompoundClipId && activeSequence.compoundClips[selectedCompoundClipId]
-      ? selectedCompoundClipId
-      : selectedClips.length === 1 && activeSequence.compoundClips[selectedClips[0].clipId]
-        ? selectedClips[0].clipId
-        : null;
+    selectedProxyClip?.compoundId && activeSequence.compoundClips[selectedProxyClip.compoundId]
+      ? selectedProxyClip.compoundId
+      : selectedCompoundClipId && activeSequence.compoundClips[selectedCompoundClipId]
+        ? selectedCompoundClipId
+        : selectedClips.length === 1 && activeSequence.compoundClips[selectedClips[0].clipId]
+          ? selectedClips[0].clipId
+          : null;
+
+  const activeUsageCompoundId = context.currentCompound?.id ?? resolvedSelectedCompoundId;
+  const effectiveUsageSummary =
+    compoundUsageSummary ??
+    (activeUsageCompoundId ? getCompoundUsageSummary(activeSequence, activeUsageCompoundId) : null);
 
   const hasCompoundInSelection = selectedClips.some((ref) =>
     Boolean(activeSequence.compoundClips[ref.clipId]),
@@ -104,6 +135,38 @@ export function CompoundSequenceBar({
     !isInsideCompound && !hasCompoundInSelection && selectedClips.length >= 2;
   const canDecompose = Boolean(resolvedSelectedCompoundId) || isInsideCompound;
   const decomposeTargetId = resolvedSelectedCompoundId ?? context.currentCompound?.id ?? null;
+
+  const handlePlaceLinked = () => {
+    if (!resolvedSelectedCompoundId) return;
+    if (onPlaceLinkedCompound) {
+      onPlaceLinkedCompound(resolvedSelectedCompoundId);
+      return;
+    }
+    compoundSequenceStoreActions.placeCompoundReference(resolvedSelectedCompoundId);
+  };
+
+  const handleDuplicateIndependent = () => {
+    if (!resolvedSelectedCompoundId) return;
+    if (onDuplicateIndependentCompound) {
+      onDuplicateIndependentCompound(resolvedSelectedCompoundId, selectedProxyClip?.clipId);
+      return;
+    }
+    compoundSequenceStoreActions.duplicateCompoundIndependent(resolvedSelectedCompoundId, {
+      sourceClipId: selectedProxyClip?.clipId,
+    });
+  };
+
+  const handleUnlinkInstance = () => {
+    if (!selectedProxyClip) return;
+    if (onUnlinkCompoundInstance) {
+      onUnlinkCompoundInstance(selectedProxyClip.trackId, selectedProxyClip.clipId);
+      return;
+    }
+    compoundSequenceStoreActions.unlinkCompoundInstance(
+      selectedProxyClip.trackId,
+      selectedProxyClip.clipId,
+    );
+  };
 
   const handleSwitchSequence = (sequenceId: string) => {
     setPresetMenuOpen(false);
@@ -376,17 +439,80 @@ export function CompoundSequenceBar({
             </span>
           </button>
 
+          {resolvedSelectedCompoundId && !isInsideCompound && effectiveUsageSummary && (
+            <span
+              data-testid="compound-bar-usage-badge"
+              data-compound-shared={effectiveUsageSummary.isShared ? "true" : "false"}
+              title={
+                effectiveUsageSummary.isShared
+                  ? `同じ場面を ${effectiveUsageSummary.usageCount} か所で共有参照中（編集すると全箇所に反映）`
+                  : "この 1 か所のみで使用中の独立場面"
+              }
+              className={`flex h-[24px] items-center gap-1 rounded-[2px] border px-1.5 text-[10px] font-medium tabular-nums ${
+                effectiveUsageSummary.isShared
+                  ? "border-[#38bdf8]/55 bg-[#0c4a6e]/40 text-[#bae6fd]"
+                  : "border-[#10b981]/50 bg-[#064e3b]/35 text-[#a7f3d0]"
+              }`}
+            >
+              <Link2 className="h-3 w-3 shrink-0" />
+              <span>
+                {effectiveUsageSummary.isShared
+                  ? `共有参照（${effectiveUsageSummary.usageCount}か所で使用中）`
+                  : "独立場面（1か所のみ）"}
+              </span>
+            </span>
+          )}
+
           {resolvedSelectedCompoundId && (
             <button
               type="button"
               data-testid="open-compound-clip-btn"
               onClick={handleOpenCompound}
               title="選択中の複合クリップの中を開いて個別クリップを編集"
-              className="flex h-[24px] items-center gap-1 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[#4b8df8]/25"
+              className="flex h-[24px] items-center gap-1 rounded-[2px] border border-[var(--accent-focus)] bg-[#1e3a5f]/70 px-2 text-[10px] font-medium text-[#e0f2fe] hover:bg-[#4b8df8]/35"
             >
-              <FolderOpen className="h-3 w-3 text-[var(--accent-focus)]" />
+              <FolderOpen className="h-3 w-3 text-[#7dd3fc]" />
               <span>中身を開く</span>
             </button>
+          )}
+
+          {resolvedSelectedCompoundId && !isInsideCompound && (
+            <>
+              <button
+                type="button"
+                data-testid="place-linked-compound-btn"
+                onClick={handlePlaceLinked}
+                title="同じ場面を共有参照（連動）としてタイムラインへもう 1 か所配置"
+                className="flex h-[24px] items-center gap-1 rounded-[2px] border border-[#38bdf8]/60 bg-[#0c4a6e]/35 px-2 text-[10px] font-medium text-[#e0f2fe] hover:border-[#7dd3fc] hover:bg-[#0c4a6e]/55"
+              >
+                <Link2 className="h-3 w-3 text-[#7dd3fc]" />
+                <span>共有配置（連動）</span>
+              </button>
+
+              <button
+                type="button"
+                data-testid="duplicate-independent-compound-btn"
+                onClick={handleDuplicateIndependent}
+                title="予告用など個別に直せる独立した写し（別定義）を作成して配置"
+                className="flex h-[24px] items-center gap-1 rounded-[2px] border border-[#10b981]/60 bg-[#064e3b]/35 px-2 text-[10px] font-medium text-[#d1fae5] hover:border-[#34d399] hover:bg-[#064e3b]/55"
+              >
+                <CopyPlus className="h-3 w-3 text-[#6ee7b7]" />
+                <span>独立した写し</span>
+              </button>
+
+              {effectiveUsageSummary?.isShared && selectedProxyClip && (
+                <button
+                  type="button"
+                  data-testid="unlink-compound-instance-btn"
+                  onClick={handleUnlinkInstance}
+                  title="この配置箇所だけ共有連動を解除して独立化"
+                  className="flex h-[24px] items-center gap-1 rounded-[2px] border border-[#f59e0b]/55 bg-[#78350f]/35 px-2 text-[10px] font-medium text-[#fef3c7] hover:border-[#fbbf24] hover:bg-[#78350f]/55"
+                >
+                  <Unlink className="h-3 w-3 text-[#fbbf24]" />
+                  <span>連動解除</span>
+                </button>
+              )}
+            </>
           )}
 
           <button
@@ -496,16 +622,60 @@ export function CompoundSequenceBar({
             })}
           </div>
 
-          <button
-            type="button"
-            data-testid="exit-compound-clip-btn"
-            onClick={handleExitCompound}
-            className="flex h-[20px] shrink-0 items-center gap-1 rounded-[2px] border border-[#a78bfa]/60 bg-[#312650] px-2 text-[10px] font-medium text-[#f5f3ff] hover:border-[#c4b5fd] hover:bg-[#3f3168]"
-          >
-            <ArrowLeft className="h-3 w-3" />
-            <span>親タイムラインへ戻る</span>
-          </button>
+          <div className="flex shrink-0 items-center gap-2">
+            {effectiveUsageSummary && (
+              <span
+                data-testid="compound-breadcrumb-impact-badge"
+                className={`rounded-[2px] border px-1.5 py-px text-[9px] font-medium tabular-nums ${
+                  effectiveUsageSummary.isShared
+                    ? "border-[#38bdf8]/60 bg-[#0c4a6e]/45 text-[#bae6fd]"
+                    : "border-[#10b981]/50 bg-[#064e3b]/40 text-[#a7f3d0]"
+                }`}
+              >
+                {effectiveUsageSummary.isShared
+                  ? `連動中: ${effectiveUsageSummary.usageCount}か所${
+                      effectiveUsageSummary.affectedEpisodes.length > 0
+                        ? `（${effectiveUsageSummary.affectedEpisodes.join(" / ")}）`
+                        : ""
+                    }へ反映`
+                  : "独立場面（1か所のみ更新）"}
+              </span>
+            )}
+
+            <button
+              type="button"
+              data-testid="exit-compound-clip-btn"
+              onClick={handleExitCompound}
+              className="flex h-[20px] shrink-0 items-center gap-1 rounded-[2px] border border-[#a78bfa]/60 bg-[#312650] px-2 text-[10px] font-medium text-[#f5f3ff] hover:border-[#c4b5fd] hover:bg-[#3f3168]"
+            >
+              <ArrowLeft className="h-3 w-3" />
+              <span>親タイムラインへ戻る</span>
+            </button>
+          </div>
         </nav>
+      )}
+
+      {compoundErrorMessage && (
+        <div
+          role="alert"
+          data-testid="compound-cycle-error-banner"
+          className="flex items-center justify-between gap-2 border-t border-[#f43f5e]/55 bg-[#4c0519]/90 px-2.5 py-1 text-[10px] text-[#ffe4e6]"
+        >
+          <div className="flex min-w-0 items-center gap-1.5">
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-[#fb7185]" />
+            <span className="truncate font-medium">{compoundErrorMessage}</span>
+          </div>
+          {onDismissCompoundError && (
+            <button
+              type="button"
+              aria-label="エラー通知を閉じる"
+              onClick={onDismissCompoundError}
+              className="rounded-[2px] p-0.5 text-[#fecdd3] hover:bg-white/10"
+            >
+              <X className="h-3 w-3" />
+            </button>
+          )}
+        </div>
       )}
     </section>
   );

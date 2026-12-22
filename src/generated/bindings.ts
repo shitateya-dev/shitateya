@@ -86,6 +86,11 @@ export const commands = {
 	createCompoundClip: (input: CreateCompoundClipInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<CreateCompoundClipResultDto_Serialize>("create_compound_clip", { input }, options),
 	updateCompoundNestedClip: (input: UpdateCompoundNestedClipInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("update_compound_nested_clip", { input }, options),
 	decomposeCompoundClip: (input: DecomposeCompoundClipInput, options?: InvokeOptions) => __TAURI_INVOKE<DecomposeCompoundClipResultDto_Serialize>("decompose_compound_clip", { input }, options),
+	placeCompoundClipReference: (input: PlaceCompoundClipReferenceInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<PlaceCompoundClipReferenceResultDto_Serialize>("place_compound_clip_reference", { input }, options),
+	duplicateCompoundClipIndependent: (input: DuplicateCompoundClipIndependentInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<DuplicateCompoundClipIndependentResultDto_Serialize>("duplicate_compound_clip_independent", { input }, options),
+	unlinkCompoundClipInstance: (input: UnlinkCompoundClipInstanceInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<UnlinkCompoundClipInstanceResultDto_Serialize>("unlink_compound_clip_instance", { input }, options),
+	upsertCompoundNestedSubtitleCue: (input: UpsertCompoundNestedSubtitleCueInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("upsert_compound_nested_subtitle_cue", { input }, options),
+	setCompoundInstanceMetadata: (input: SetCompoundInstanceMetadataInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("set_compound_instance_metadata", { input }, options),
 	setClipSceneSettings: (input: SetClipSceneSettingsInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("set_clip_scene_settings", { input }, options),
 	updateClipTransform: (input: UpdateClipTransformInput, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("update_clip_transform", { input }, options),
 	updateClipAdjustment: (input: UpdateClipAdjustmentInput, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("update_clip_adjustment", { input }, options),
@@ -1104,12 +1109,16 @@ export type ClipSceneSettingRefsDto_Deserialize = {
 	characterIds?: string[],
 	locationId?: string | null,
 	costumeId?: string | null,
+	settingVersion?: string | null,
+	costumeOverride?: string | null,
 };
 
 export type ClipSceneSettingRefsDto_Serialize = {
 	characterIds: string[],
 	locationId?: string,
 	costumeId?: string,
+	settingVersion?: string,
+	costumeOverride?: string,
 };
 
 export type ClipStabilizationSpecDto = ClipStabilizationSpecDto_Serialize | ClipStabilizationSpecDto_Deserialize;
@@ -1291,6 +1300,18 @@ export type CompoundClipDefinitionDto_Serialize = {
 export type CompoundClipSelectionRefDto = {
 	trackId: string,
 	clipId: string,
+};
+
+export type CompoundInstanceMetaDto = CompoundInstanceMetaDto_Serialize | CompoundInstanceMetaDto_Deserialize;
+
+export type CompoundInstanceMetaDto_Deserialize = {
+	usageLabel?: string | null,
+	episodeLabel?: string | null,
+};
+
+export type CompoundInstanceMetaDto_Serialize = {
+	usageLabel?: string,
+	episodeLabel?: string,
 };
 
 export type CreateCompoundClipInput = CreateCompoundClipInput_Serialize | CreateCompoundClipInput_Deserialize;
@@ -1608,6 +1629,50 @@ export type DuckingRuleDto = {
 	attackMs: number,
 	releaseMs: number,
 	enabled: boolean,
+};
+
+export type DuplicateCompoundClipIndependentInput = DuplicateCompoundClipIndependentInput_Serialize | DuplicateCompoundClipIndependentInput_Deserialize;
+
+export type DuplicateCompoundClipIndependentInput_Deserialize = {
+	projectId: string,
+	sourceCompoundId: string,
+	sourceClipId?: string | null,
+	targetTrackId: string,
+	startMs: number,
+	newCompoundId?: string | null,
+	newClipId?: string | null,
+	name?: string | null,
+	usageLabel?: string | null,
+	episodeLabel?: string | null,
+	sceneSettingRefsOverride?: ClipSceneSettingRefsDto_Deserialize | null,
+};
+
+export type DuplicateCompoundClipIndependentInput_Serialize = {
+	projectId: string,
+	sourceCompoundId: string,
+	sourceClipId?: string,
+	targetTrackId: string,
+	startMs: number,
+	newCompoundId?: string,
+	newClipId?: string,
+	name?: string,
+	usageLabel?: string,
+	episodeLabel?: string,
+	sceneSettingRefsOverride?: ClipSceneSettingRefsDto_Serialize,
+};
+
+export type DuplicateCompoundClipIndependentResultDto = DuplicateCompoundClipIndependentResultDto_Serialize | DuplicateCompoundClipIndependentResultDto_Deserialize;
+
+export type DuplicateCompoundClipIndependentResultDto_Deserialize = {
+	timeline: TimelineSnapshotDto_Deserialize,
+	compoundId: string,
+	clipId: string,
+};
+
+export type DuplicateCompoundClipIndependentResultDto_Serialize = {
+	timeline: TimelineSnapshotDto_Serialize,
+	compoundId: string,
+	clipId: string,
 };
 
 export type DuplicateLayerInput = {
@@ -2367,6 +2432,46 @@ export type PhotoHistogramDto = {
 	luma: number[],
 	meanLuminance: number | null,
 	pixelCount: number | null,
+};
+
+export type PlaceCompoundClipReferenceInput = PlaceCompoundClipReferenceInput_Serialize | PlaceCompoundClipReferenceInput_Deserialize;
+
+export type PlaceCompoundClipReferenceInput_Deserialize = {
+	projectId: string,
+	compoundId: string,
+	targetTrackId: string,
+	startMs: number,
+	clipId?: string | null,
+	name?: string | null,
+	usageLabel?: string | null,
+	episodeLabel?: string | null,
+	sceneSettingRefs?: ClipSceneSettingRefsDto_Deserialize | null,
+};
+
+export type PlaceCompoundClipReferenceInput_Serialize = {
+	projectId: string,
+	compoundId: string,
+	targetTrackId: string,
+	startMs: number,
+	clipId?: string,
+	name?: string,
+	usageLabel?: string,
+	episodeLabel?: string,
+	sceneSettingRefs?: ClipSceneSettingRefsDto_Serialize,
+};
+
+export type PlaceCompoundClipReferenceResultDto = PlaceCompoundClipReferenceResultDto_Serialize | PlaceCompoundClipReferenceResultDto_Deserialize;
+
+export type PlaceCompoundClipReferenceResultDto_Deserialize = {
+	timeline: TimelineSnapshotDto_Deserialize,
+	clipId: string,
+	compoundId: string,
+};
+
+export type PlaceCompoundClipReferenceResultDto_Serialize = {
+	timeline: TimelineSnapshotDto_Serialize,
+	clipId: string,
+	compoundId: string,
 };
 
 export type PowerWindowGradeDto = {
@@ -3268,6 +3373,20 @@ export type SetColorWheelsInput = {
 	colorWheels: ColorWheelsSpecDto,
 };
 
+export type SetCompoundInstanceMetadataInput = SetCompoundInstanceMetadataInput_Serialize | SetCompoundInstanceMetadataInput_Deserialize;
+
+export type SetCompoundInstanceMetadataInput_Deserialize = {
+	projectId: string,
+	clipId: string,
+	meta?: CompoundInstanceMetaDto_Deserialize | null,
+};
+
+export type SetCompoundInstanceMetadataInput_Serialize = {
+	projectId: string,
+	clipId: string,
+	meta?: CompoundInstanceMetaDto_Serialize,
+};
+
 export type SetDefaultKaraokeSubtitleInput = SetDefaultKaraokeSubtitleInput_Serialize | SetDefaultKaraokeSubtitleInput_Deserialize;
 
 export type SetDefaultKaraokeSubtitleInput_Deserialize = {
@@ -3741,6 +3860,7 @@ export type TimelineSnapshotDto_Deserialize = {
 	defaultKaraokeSubtitle?: KaraokeSubtitleSpecDto_Deserialize | null,
 	trackVoiceCleanup?: { [key in string]: VoiceCleanupSpecDto_Deserialize } | null,
 	compoundDefinitions?: { [key in string]: CompoundClipDefinitionDto_Deserialize } | null,
+	compoundInstanceMetadata?: { [key in string]: CompoundInstanceMetaDto_Deserialize } | null,
 	revision: number,
 };
 
@@ -3763,6 +3883,7 @@ export type TimelineSnapshotDto_Serialize = {
 	defaultKaraokeSubtitle?: KaraokeSubtitleSpecDto_Serialize,
 	trackVoiceCleanup?: { [key in string]: VoiceCleanupSpecDto_Serialize },
 	compoundDefinitions?: { [key in string]: CompoundClipDefinitionDto_Serialize },
+	compoundInstanceMetadata?: { [key in string]: CompoundInstanceMetaDto_Serialize },
 	revision: number,
 };
 
@@ -3882,6 +4003,34 @@ export type TunePresetInput_Deserialize = {
 export type TunePresetInput_Serialize = {
 	basePresetId: string,
 	overrides: PresetTuningOverridesDto_Serialize,
+};
+
+export type UnlinkCompoundClipInstanceInput = UnlinkCompoundClipInstanceInput_Serialize | UnlinkCompoundClipInstanceInput_Deserialize;
+
+export type UnlinkCompoundClipInstanceInput_Deserialize = {
+	projectId: string,
+	trackId: string,
+	clipId: string,
+	newName?: string | null,
+};
+
+export type UnlinkCompoundClipInstanceInput_Serialize = {
+	projectId: string,
+	trackId: string,
+	clipId: string,
+	newName?: string,
+};
+
+export type UnlinkCompoundClipInstanceResultDto = UnlinkCompoundClipInstanceResultDto_Serialize | UnlinkCompoundClipInstanceResultDto_Deserialize;
+
+export type UnlinkCompoundClipInstanceResultDto_Deserialize = {
+	timeline: TimelineSnapshotDto_Deserialize,
+	compoundId: string,
+};
+
+export type UnlinkCompoundClipInstanceResultDto_Serialize = {
+	timeline: TimelineSnapshotDto_Serialize,
+	compoundId: string,
 };
 
 export type UpdateAssetLibraryEntryRequestDto = UpdateAssetLibraryEntryRequestDto_Serialize | UpdateAssetLibraryEntryRequestDto_Deserialize;
@@ -4119,6 +4268,22 @@ export type UpsertClipKeyframeInput = {
 	trackId: string,
 	clipId: string,
 	keyframe: KeyframeSpecDto,
+};
+
+export type UpsertCompoundNestedSubtitleCueInput = UpsertCompoundNestedSubtitleCueInput_Serialize | UpsertCompoundNestedSubtitleCueInput_Deserialize;
+
+export type UpsertCompoundNestedSubtitleCueInput_Deserialize = {
+	projectId: string,
+	compoundId: string,
+	trackId: string,
+	cue: SubtitleCueDto_Deserialize,
+};
+
+export type UpsertCompoundNestedSubtitleCueInput_Serialize = {
+	projectId: string,
+	compoundId: string,
+	trackId: string,
+	cue: SubtitleCueDto_Serialize,
 };
 
 export type UpsertCustomLutInput = {

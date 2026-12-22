@@ -681,6 +681,7 @@ pub fn slice_sequence_for_preview_segment(
         default_karaoke_subtitle: sequence.default_karaoke_subtitle.clone(),
         track_voice_cleanup: BTreeMap::new(),
         compound_definitions: BTreeMap::new(),
+        compound_instance_metadata: BTreeMap::new(),
         revision: sequence.revision,
     };
 
