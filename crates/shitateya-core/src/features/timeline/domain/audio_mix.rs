@@ -4,8 +4,9 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use super::audio_dsp::{
-    clamp_brickwall_stereo, equal_power_fade_in, equal_power_fade_out,
-    evaluate_volume_keyframes_gain, ClipAudioDspProcessor,
+    clamp_brickwall_stereo, constant_power_pan_gains, equal_power_fade_in, equal_power_fade_out,
+    evaluate_pan_keyframes, evaluate_volume_keyframes_gain, pitch_shift_stereo_pcm,
+    ClipAudioDspProcessor,
 };
 use super::render_plan::{collect_audio_tracks, AudioClipPlan, AudioTrackPlan, DuckingWindow};
 use super::{AudioMixPreset, TimelineRenderPlan, TimelineSequence};
@@ -368,11 +369,22 @@ pub fn mix_audio_window(
             let has_fades = fade_in_frames > 0 || fade_out_frames > 0;
             let has_xfades = xfade_in_frames > 0 || xfade_out_frames > 0;
             let has_volume_kfs = !clip.audio_dsp.volume_keyframes.is_empty();
-            let src_samples = &decoded.samples;
+            let has_pan_kfs = !clip.audio_dsp.pan_keyframes.is_empty();
+            let usable_frames = clip_dur_frames.min(decoded_frames) as usize;
+            let pitched_storage = if clip.audio_dsp.has_pitch_shift() {
+                Some(pitch_shift_stereo_pcm(
+                    &decoded.samples[..usable_frames * AUDIO_CHANNELS],
+                    AUDIO_SAMPLE_RATE,
+                    clip.audio_dsp.pitch_semitones,
+                ))
+            } else {
+                None
+            };
+            let src_samples: &[f32] = pitched_storage.as_deref().unwrap_or(&decoded.samples);
 
-            // Advance stateful DSP (noise reduction, 3-band EQ + HPF, compressor + limiter)
-            // from local frame 0 through `mix_start - clip_start` in registers so windowed
-            // preview chunks are bit-identical to full-clip export rendering.
+            // Advance stateful DSP (noise reduction, 3-band EQ + HPF, compressor + limiter,
+            // stereo echo, stereo reverb) from local frame 0 through `mix_start - clip_start`
+            // so windowed preview chunks are bit-identical to full-clip export rendering.
             let mut dsp_processor = if clip.audio_dsp.has_stateful_dsp() {
                 let mut proc = ClipAudioDspProcessor::new(&clip.audio_dsp, AUDIO_SAMPLE_RATE);
                 let warmup_end = mix_start - clip_start;
@@ -393,9 +405,13 @@ pub fn mix_audio_window(
 
             for global_frame in mix_start..mix_end {
                 let local_frame = global_frame - clip_start;
+                let local_sec = if has_volume_kfs || has_pan_kfs {
+                    local_frame as f64 / f64::from(AUDIO_SAMPLE_RATE)
+                } else {
+                    0.0
+                };
                 let mut gain = clip_gain;
                 if has_volume_kfs {
-                    let local_sec = local_frame as f64 / f64::from(AUDIO_SAMPLE_RATE);
                     gain *=
                         evaluate_volume_keyframes_gain(&clip.audio_dsp.volume_keyframes, local_sec);
                 }
@@ -425,6 +441,14 @@ pub fn mix_audio_window(
                         }
                     }
                 }
+                let (pan_l, pan_r) = if has_pan_kfs {
+                    constant_power_pan_gains(evaluate_pan_keyframes(
+                        &clip.audio_dsp.pan_keyframes,
+                        local_sec,
+                    ))
+                } else {
+                    (1.0, 1.0)
+                };
                 let src_idx = (local_frame as usize) * AUDIO_CHANNELS;
                 let out_idx = ((global_frame - start_frame) as usize) * AUDIO_CHANNELS;
                 if let Some(ref mut proc) = dsp_processor {
@@ -432,11 +456,16 @@ pub fn mix_audio_window(
                         f64::from(src_samples[src_idx]),
                         f64::from(src_samples[src_idx + 1]),
                     );
-                    let mut sl = pl * gain;
-                    let mut sr = pr * gain;
+                    let mut sl = pl * gain * pan_l;
+                    let mut sr = pr * gain * pan_r;
                     if enforce_post_fader_limiter {
                         (sl, sr) = clamp_brickwall_stereo(sl, sr);
                     }
+                    track_buf[out_idx] += sl as f32;
+                    track_buf[out_idx + 1] += sr as f32;
+                } else if has_pan_kfs {
+                    let sl = f64::from(src_samples[src_idx]) * gain * pan_l;
+                    let sr = f64::from(src_samples[src_idx + 1]) * gain * pan_r;
                     track_buf[out_idx] += sl as f32;
                     track_buf[out_idx + 1] += sr as f32;
                 } else {

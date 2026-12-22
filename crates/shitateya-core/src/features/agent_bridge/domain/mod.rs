@@ -1245,7 +1245,7 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
         ),
         tool(
             "set_clip_audio_mix",
-            "Set clip-level audio_gain_db ([-60.0, 24.0]), fade_in_ms / fade_out_ms, muted, time-varying volume_keyframes, 3-band EQ (+ optional low_cut_hz HPF), dynamic range compressor (with -0.5 dBFS brickwall limiter), noise_reduction gate/expander, and equal-power crossfade_in_ms / crossfade_out_ms / crossfade_ms on a timeline clip. muted: true silences only the clip's sound (including J/L and detached split audio); the picture stays visible. Omitted fields keep their current values",
+            "Set clip-level audio_gain_db ([-60.0, 24.0]), fade_in_ms / fade_out_ms, muted, time-varying volume_keyframes, 3-band EQ (+ optional low_cut_hz HPF), dynamic range compressor (with -0.5 dBFS brickwall limiter), noise_reduction gate/expander, stereo algorithmic reverb (room/hall/plate/ambient), stereo/ping-pong echo delay, time-varying constant-power pan_keyframes, duration-preserving pitch_semitones ([-12.0, +12.0]), and equal-power crossfade_in_ms / crossfade_out_ms / crossfade_ms on a timeline clip. muted: true silences only the clip's sound (including J/L and detached split audio); the picture stays visible. Omitted fields keep their current values",
             json!({
                 "type": "object",
                 "required": ["project_path", "clip_id"],
@@ -1300,6 +1300,46 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
                             "strength": { "type": "number" },
                             "floor_db": { "type": "number" }
                         }
+                    },
+                    "reverb": {
+                        "type": "object",
+                        "description": "Pure-Rust stereo algorithmic Schroeder/Freeverb reverb (preset: room|hall|plate|ambient, wet_mix 0..1, decay_sec 0.1..6.0, damping 0..1, pre_delay_ms 0..120)",
+                        "properties": {
+                            "enabled": { "type": "boolean" },
+                            "preset": { "type": "string", "enum": ["room", "hall", "plate", "ambient"] },
+                            "wet_mix": { "type": "number" },
+                            "decay_sec": { "type": "number" },
+                            "damping": { "type": "number" },
+                            "pre_delay_ms": { "type": "number" }
+                        }
+                    },
+                    "echo": {
+                        "type": "object",
+                        "description": "Pure-Rust stereo feedback delay / ping-pong echo (delay_ms 40..1500, feedback 0..0.85, wet_mix 0..1, ping_pong)",
+                        "properties": {
+                            "enabled": { "type": "boolean" },
+                            "delay_ms": { "type": "number" },
+                            "feedback": { "type": "number" },
+                            "wet_mix": { "type": "number" },
+                            "ping_pong": { "type": "boolean" }
+                        }
+                    },
+                    "pan_keyframes": {
+                        "type": "array",
+                        "description": "Clip-local constant-power stereo pan automation keyframes ([{ offset_ms, pan: -1.0..=1.0, easing?: 'linear'|'smooth'|'ease_in'|'ease_out'|'ease_in_out' }])",
+                        "items": {
+                            "type": "object",
+                            "required": ["offset_ms", "pan"],
+                            "properties": {
+                                "offset_ms": { "type": "integer" },
+                                "pan": { "type": "number" },
+                                "easing": { "type": "string", "enum": ["linear", "smooth", "ease_in", "ease_out", "ease_in_out"] }
+                            }
+                        }
+                    },
+                    "pitch_semitones": {
+                        "type": "number",
+                        "description": "Duration-preserving pitch shift in semitones ([-12.0, +12.0], default 0.0)"
                     },
                     "crossfade_in_ms": { "type": "integer", "description": "Equal-power sine crossfade-in duration in ms" },
                     "crossfade_out_ms": { "type": "integer", "description": "Equal-power cosine crossfade-out duration in ms" },

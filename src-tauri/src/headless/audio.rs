@@ -3,20 +3,24 @@
 use serde_json::{json, Map, Value};
 use shitateya_core::features::agent_bridge::domain::{format_missing_id_hint, AgentBridgeError};
 use shitateya_core::features::timeline::domain::{
-    AudioSplitEdit, AudioVolumeInterpolation, AudioVolumeKeyframe, BeatDetectionOptions,
-    DuckingRule, MAX_AUDIO_GAIN_DB, MAX_AUDIO_PAN, MAX_COMPRESSOR_ATTACK_MS,
-    MAX_COMPRESSOR_MAKEUP_DB, MAX_COMPRESSOR_RATIO, MAX_COMPRESSOR_RELEASE_MS,
-    MAX_COMPRESSOR_THRESHOLD_DB, MAX_EQ_BAND_GAIN_DB, MAX_EQ_LOW_CUT_HZ,
-    MAX_NOISE_REDUCTION_FLOOR_DB, MAX_VOLUME_KEYFRAME_DB, MIN_AUDIO_GAIN_DB, MIN_AUDIO_PAN,
-    MIN_COMPRESSOR_ATTACK_MS, MIN_COMPRESSOR_MAKEUP_DB, MIN_COMPRESSOR_RATIO,
-    MIN_COMPRESSOR_RELEASE_MS, MIN_COMPRESSOR_THRESHOLD_DB, MIN_EQ_BAND_GAIN_DB, MIN_EQ_LOW_CUT_HZ,
-    MIN_NOISE_REDUCTION_FLOOR_DB, MIN_VOLUME_KEYFRAME_DB,
+    AudioPanKeyframe, AudioSplitEdit, AudioVolumeInterpolation, AudioVolumeKeyframe,
+    BeatDetectionOptions, DuckingRule, AUDIO_PAN_EASINGS, AUDIO_REVERB_PRESETS, MAX_AUDIO_GAIN_DB,
+    MAX_AUDIO_PAN, MAX_COMPRESSOR_ATTACK_MS, MAX_COMPRESSOR_MAKEUP_DB, MAX_COMPRESSOR_RATIO,
+    MAX_COMPRESSOR_RELEASE_MS, MAX_COMPRESSOR_THRESHOLD_DB, MAX_ECHO_DELAY_MS, MAX_ECHO_FEEDBACK,
+    MAX_ECHO_WET_MIX, MAX_EQ_BAND_GAIN_DB, MAX_EQ_LOW_CUT_HZ, MAX_NOISE_REDUCTION_FLOOR_DB,
+    MAX_PAN_KEYFRAME_VALUE, MAX_PITCH_SEMITONES, MAX_REVERB_DAMPING, MAX_REVERB_DECAY_SEC,
+    MAX_REVERB_PRE_DELAY_MS, MAX_REVERB_WET_MIX, MAX_VOLUME_KEYFRAME_DB, MIN_AUDIO_GAIN_DB,
+    MIN_AUDIO_PAN, MIN_COMPRESSOR_ATTACK_MS, MIN_COMPRESSOR_MAKEUP_DB, MIN_COMPRESSOR_RATIO,
+    MIN_COMPRESSOR_RELEASE_MS, MIN_COMPRESSOR_THRESHOLD_DB, MIN_ECHO_DELAY_MS, MIN_ECHO_FEEDBACK,
+    MIN_ECHO_WET_MIX, MIN_EQ_BAND_GAIN_DB, MIN_EQ_LOW_CUT_HZ, MIN_NOISE_REDUCTION_FLOOR_DB,
+    MIN_PAN_KEYFRAME_VALUE, MIN_PITCH_SEMITONES, MIN_REVERB_DAMPING, MIN_REVERB_DECAY_SEC,
+    MIN_REVERB_PRE_DELAY_MS, MIN_REVERB_WET_MIX, MIN_VOLUME_KEYFRAME_DB,
 };
 
 use super::args::{
     opt_array, opt_bool, opt_f64, opt_object, opt_str, opt_u32, parse_mix_preset,
-    project_bundle_response, required_f64, required_str, required_u32, validate_f64_range,
-    validate_object_keys,
+    project_bundle_response, required_f64, required_str, required_u32, strict_choice,
+    strict_unsigned, validate_f64_range, validate_object_keys,
 };
 use super::ShitateyaMcpExecutor;
 
@@ -100,6 +104,10 @@ impl ShitateyaMcpExecutor<'_> {
         let eq_opt = opt_object(args, "eq")?;
         let compressor_opt = opt_object(args, "compressor")?;
         let noise_reduction_opt = opt_object(args, "noise_reduction")?;
+        let reverb_opt = opt_object(args, "reverb")?;
+        let echo_opt = opt_object(args, "echo")?;
+        let pan_keyframes_opt = opt_array(args, "pan_keyframes")?;
+        let pitch_semitones_opt = opt_f64(args, "pitch_semitones")?;
         let crossfade_in_ms_opt = opt_u32(args, "crossfade_in_ms")?;
         let crossfade_out_ms_opt = opt_u32(args, "crossfade_out_ms")?;
         let crossfade_ms_opt = opt_u32(args, "crossfade_ms")?;
@@ -111,6 +119,15 @@ impl ShitateyaMcpExecutor<'_> {
                 MIN_AUDIO_GAIN_DB,
                 MAX_AUDIO_GAIN_DB,
                 Some("dB"),
+            )?;
+        }
+        if let Some(pitch) = pitch_semitones_opt {
+            validate_f64_range(
+                "pitch_semitones",
+                pitch,
+                MIN_PITCH_SEMITONES,
+                MAX_PITCH_SEMITONES,
+                Some("semitones"),
             )?;
         }
 
@@ -153,6 +170,10 @@ impl ShitateyaMcpExecutor<'_> {
             "eq",
             "compressor",
             "noise_reduction",
+            "reverb",
+            "echo",
+            "pan_keyframes",
+            "pitch_semitones",
             "crossfade_in_ms",
             "crossfade_out_ms",
             "crossfade_ms",
@@ -375,6 +396,168 @@ impl ShitateyaMcpExecutor<'_> {
                 } else if touched {
                     dsp.noise_reduction.enabled = true;
                 }
+            }
+
+            if let Some(obj) = reverb_opt {
+                validate_object_keys(
+                    "parameter 'reverb'",
+                    obj,
+                    &[
+                        "damping",
+                        "decay_sec",
+                        "enabled",
+                        "pre_delay_ms",
+                        "preset",
+                        "wet_mix",
+                    ],
+                )?;
+                let mut touched = false;
+                if let Some(preset) = strict_choice(obj, "preset", AUDIO_REVERB_PRESETS)? {
+                    dsp.reverb.preset = preset.to_string();
+                    touched = true;
+                }
+                if let Some(v) = opt_f64(obj, "wet_mix")? {
+                    validate_f64_range(
+                        "reverb.wet_mix",
+                        v,
+                        MIN_REVERB_WET_MIX,
+                        MAX_REVERB_WET_MIX,
+                        None,
+                    )?;
+                    dsp.reverb.wet_mix = v as f32;
+                    touched = true;
+                }
+                if let Some(v) = opt_f64(obj, "decay_sec")? {
+                    validate_f64_range(
+                        "reverb.decay_sec",
+                        v,
+                        MIN_REVERB_DECAY_SEC,
+                        MAX_REVERB_DECAY_SEC,
+                        Some("s"),
+                    )?;
+                    dsp.reverb.decay_sec = v as f32;
+                    touched = true;
+                }
+                if let Some(v) = opt_f64(obj, "damping")? {
+                    validate_f64_range(
+                        "reverb.damping",
+                        v,
+                        MIN_REVERB_DAMPING,
+                        MAX_REVERB_DAMPING,
+                        None,
+                    )?;
+                    dsp.reverb.damping = v as f32;
+                    touched = true;
+                }
+                if let Some(v) = opt_f64(obj, "pre_delay_ms")? {
+                    validate_f64_range(
+                        "reverb.pre_delay_ms",
+                        v,
+                        MIN_REVERB_PRE_DELAY_MS,
+                        MAX_REVERB_PRE_DELAY_MS,
+                        Some("ms"),
+                    )?;
+                    dsp.reverb.pre_delay_ms = v as f32;
+                    touched = true;
+                }
+                if let Some(enabled) = opt_bool(obj, "enabled")? {
+                    dsp.reverb.enabled = enabled;
+                } else if touched {
+                    dsp.reverb.enabled = true;
+                }
+            }
+
+            if let Some(obj) = echo_opt {
+                validate_object_keys(
+                    "parameter 'echo'",
+                    obj,
+                    &["delay_ms", "enabled", "feedback", "ping_pong", "wet_mix"],
+                )?;
+                let mut touched = false;
+                if let Some(v) = opt_f64(obj, "delay_ms")? {
+                    validate_f64_range(
+                        "echo.delay_ms",
+                        v,
+                        MIN_ECHO_DELAY_MS,
+                        MAX_ECHO_DELAY_MS,
+                        Some("ms"),
+                    )?;
+                    dsp.echo.delay_ms = v as f32;
+                    touched = true;
+                }
+                if let Some(v) = opt_f64(obj, "feedback")? {
+                    validate_f64_range(
+                        "echo.feedback",
+                        v,
+                        MIN_ECHO_FEEDBACK,
+                        MAX_ECHO_FEEDBACK,
+                        None,
+                    )?;
+                    dsp.echo.feedback = v as f32;
+                    touched = true;
+                }
+                if let Some(v) = opt_f64(obj, "wet_mix")? {
+                    validate_f64_range(
+                        "echo.wet_mix",
+                        v,
+                        MIN_ECHO_WET_MIX,
+                        MAX_ECHO_WET_MIX,
+                        None,
+                    )?;
+                    dsp.echo.wet_mix = v as f32;
+                    touched = true;
+                }
+                if let Some(ping_pong) = opt_bool(obj, "ping_pong")? {
+                    dsp.echo.ping_pong = ping_pong;
+                    touched = true;
+                }
+                if let Some(enabled) = opt_bool(obj, "enabled")? {
+                    dsp.echo.enabled = enabled;
+                } else if touched {
+                    dsp.echo.enabled = true;
+                }
+            }
+
+            if let Some(raw_pan_kfs) = pan_keyframes_opt {
+                let mut parsed_pan = Vec::with_capacity(raw_pan_kfs.len());
+                for (idx, item) in raw_pan_kfs.iter().enumerate() {
+                    let obj = item.as_object().ok_or_else(|| {
+                        AgentBridgeError::InvalidRequest(format!(
+                            "parameter 'pan_keyframes[{idx}]' must be an object"
+                        ))
+                    })?;
+                    validate_object_keys(
+                        &format!("parameter 'pan_keyframes[{idx}]'"),
+                        obj,
+                        &["easing", "offset_ms", "pan"],
+                    )?;
+                    let offset_ms = strict_unsigned(obj, "offset_ms")?.ok_or_else(|| {
+                        AgentBridgeError::InvalidRequest(format!(
+                            "Missing required non-negative integer 'pan_keyframes[{idx}].offset_ms'"
+                        ))
+                    })?;
+                    let pan = required_f64(obj, "pan")?;
+                    validate_f64_range(
+                        &format!("pan_keyframes[{idx}].pan"),
+                        pan,
+                        MIN_PAN_KEYFRAME_VALUE,
+                        MAX_PAN_KEYFRAME_VALUE,
+                        None,
+                    )?;
+                    let easing = strict_choice(obj, "easing", AUDIO_PAN_EASINGS)?
+                        .unwrap_or("linear")
+                        .to_string();
+                    parsed_pan.push(AudioPanKeyframe {
+                        offset_ms,
+                        pan: pan as f32,
+                        easing,
+                    });
+                }
+                dsp.pan_keyframes = parsed_pan;
+            }
+
+            if let Some(pitch) = pitch_semitones_opt {
+                dsp.pitch_semitones = pitch as f32;
             }
 
             if let Some(in_ms) = crossfade_in_ms_opt {

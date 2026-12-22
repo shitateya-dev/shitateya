@@ -23,6 +23,30 @@ pub const MAX_COMPRESSOR_MAKEUP_DB: f64 = 24.0;
 pub const MIN_NOISE_REDUCTION_FLOOR_DB: f64 = -80.0;
 pub const MAX_NOISE_REDUCTION_FLOOR_DB: f64 = -10.0;
 
+pub const AUDIO_REVERB_PRESETS: &[&str] = &["room", "hall", "plate", "ambient"];
+pub const MIN_REVERB_WET_MIX: f64 = 0.0;
+pub const MAX_REVERB_WET_MIX: f64 = 1.0;
+pub const MIN_REVERB_DECAY_SEC: f64 = 0.1;
+pub const MAX_REVERB_DECAY_SEC: f64 = 6.0;
+pub const MIN_REVERB_DAMPING: f64 = 0.0;
+pub const MAX_REVERB_DAMPING: f64 = 1.0;
+pub const MIN_REVERB_PRE_DELAY_MS: f64 = 0.0;
+pub const MAX_REVERB_PRE_DELAY_MS: f64 = 120.0;
+
+pub const MIN_ECHO_DELAY_MS: f64 = 40.0;
+pub const MAX_ECHO_DELAY_MS: f64 = 1_500.0;
+pub const MIN_ECHO_FEEDBACK: f64 = 0.0;
+pub const MAX_ECHO_FEEDBACK: f64 = 0.85;
+pub const MIN_ECHO_WET_MIX: f64 = 0.0;
+pub const MAX_ECHO_WET_MIX: f64 = 1.0;
+
+pub const AUDIO_PAN_EASINGS: &[&str] = &["linear", "smooth", "ease_in", "ease_out", "ease_in_out"];
+pub const MIN_PAN_KEYFRAME_VALUE: f64 = -1.0;
+pub const MAX_PAN_KEYFRAME_VALUE: f64 = 1.0;
+
+pub const MIN_PITCH_SEMITONES: f64 = -12.0;
+pub const MAX_PITCH_SEMITONES: f64 = 12.0;
+
 pub const EQ_LOW_SHELF_HZ: f64 = 120.0;
 pub const EQ_MID_PEAK_HZ: f64 = 1_200.0;
 pub const EQ_MID_PEAK_Q: f64 = 1.0;
@@ -273,6 +297,190 @@ impl AudioNoiseReductionSpec {
     }
 }
 
+/// Pure-Rust stereo algorithmic Schroeder/Freeverb reverb specification.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AudioReverbSpec {
+    pub enabled: bool,
+    pub preset: String,
+    pub wet_mix: f32,
+    pub decay_sec: f32,
+    pub damping: f32,
+    pub pre_delay_ms: f32,
+}
+
+impl Default for AudioReverbSpec {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            preset: "room".to_string(),
+            wet_mix: 0.25,
+            decay_sec: 1.2,
+            damping: 0.45,
+            pre_delay_ms: 12.0,
+        }
+    }
+}
+
+impl AudioReverbSpec {
+    pub fn is_active(&self) -> bool {
+        self.enabled && self.wet_mix > 1e-4
+    }
+
+    pub fn is_default(&self) -> bool {
+        let def = Self::default();
+        !self.enabled
+            && self.preset == def.preset
+            && (self.wet_mix - def.wet_mix).abs() <= 1e-6
+            && (self.decay_sec - def.decay_sec).abs() <= 1e-6
+            && (self.damping - def.damping).abs() <= 1e-6
+            && (self.pre_delay_ms - def.pre_delay_ms).abs() <= 1e-6
+    }
+
+    pub fn validate(&self) -> Result<(), TimelineError> {
+        if !AUDIO_REVERB_PRESETS.contains(&self.preset.as_str()) {
+            return Err(TimelineError::InvalidSpec(format!(
+                "Invalid reverb.preset '{}' (expected one of: {})",
+                self.preset,
+                AUDIO_REVERB_PRESETS.join(", ")
+            )));
+        }
+        validate_finite_range(
+            "reverb.wet_mix",
+            f64::from(self.wet_mix),
+            MIN_REVERB_WET_MIX,
+            MAX_REVERB_WET_MIX,
+        )?;
+        validate_finite_range(
+            "reverb.decay_sec",
+            f64::from(self.decay_sec),
+            MIN_REVERB_DECAY_SEC,
+            MAX_REVERB_DECAY_SEC,
+        )?;
+        validate_finite_range(
+            "reverb.damping",
+            f64::from(self.damping),
+            MIN_REVERB_DAMPING,
+            MAX_REVERB_DAMPING,
+        )?;
+        validate_finite_range(
+            "reverb.pre_delay_ms",
+            f64::from(self.pre_delay_ms),
+            MIN_REVERB_PRE_DELAY_MS,
+            MAX_REVERB_PRE_DELAY_MS,
+        )?;
+        Ok(())
+    }
+}
+
+/// Pure-Rust stereo feedback delay / ping-pong echo specification.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AudioEchoSpec {
+    pub enabled: bool,
+    pub delay_ms: f32,
+    pub feedback: f32,
+    pub wet_mix: f32,
+    pub ping_pong: bool,
+}
+
+impl Default for AudioEchoSpec {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            delay_ms: 250.0,
+            feedback: 0.35,
+            wet_mix: 0.30,
+            ping_pong: false,
+        }
+    }
+}
+
+impl AudioEchoSpec {
+    pub fn is_active(&self) -> bool {
+        self.enabled && self.wet_mix > 1e-4
+    }
+
+    pub fn is_default(&self) -> bool {
+        let def = Self::default();
+        !self.enabled
+            && (self.delay_ms - def.delay_ms).abs() <= 1e-5
+            && (self.feedback - def.feedback).abs() <= 1e-6
+            && (self.wet_mix - def.wet_mix).abs() <= 1e-6
+            && self.ping_pong == def.ping_pong
+    }
+
+    pub fn validate(&self) -> Result<(), TimelineError> {
+        validate_finite_range(
+            "echo.delay_ms",
+            f64::from(self.delay_ms),
+            MIN_ECHO_DELAY_MS,
+            MAX_ECHO_DELAY_MS,
+        )?;
+        validate_finite_range(
+            "echo.feedback",
+            f64::from(self.feedback),
+            MIN_ECHO_FEEDBACK,
+            MAX_ECHO_FEEDBACK,
+        )?;
+        validate_finite_range(
+            "echo.wet_mix",
+            f64::from(self.wet_mix),
+            MIN_ECHO_WET_MIX,
+            MAX_ECHO_WET_MIX,
+        )?;
+        Ok(())
+    }
+}
+
+fn default_pan_easing() -> String {
+    "linear".to_string()
+}
+
+/// Time-varying per-clip stereo pan automation keyframe (`offset_ms` is clip-local).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AudioPanKeyframe {
+    pub offset_ms: u64,
+    pub pan: f32,
+    #[serde(default = "default_pan_easing")]
+    pub easing: String,
+}
+
+impl AudioPanKeyframe {
+    pub fn linear(offset_ms: u64, pan: f32) -> Self {
+        Self {
+            offset_ms,
+            pan,
+            easing: "linear".to_string(),
+        }
+    }
+
+    pub fn smooth(offset_ms: u64, pan: f32) -> Self {
+        Self {
+            offset_ms,
+            pan,
+            easing: "smooth".to_string(),
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), TimelineError> {
+        validate_finite_range(
+            "pan_keyframes[].pan",
+            f64::from(self.pan),
+            MIN_PAN_KEYFRAME_VALUE,
+            MAX_PAN_KEYFRAME_VALUE,
+        )?;
+        if !AUDIO_PAN_EASINGS.contains(&self.easing.as_str()) {
+            return Err(TimelineError::InvalidSpec(format!(
+                "Invalid pan_keyframes[].easing '{}' (expected one of: {})",
+                self.easing,
+                AUDIO_PAN_EASINGS.join(", ")
+            )));
+        }
+        Ok(())
+    }
+}
+
 /// Complete per-clip non-destructive audio DSP & automation specification persisted in `.sht`
 /// and executed identically in preview audio mix and FFmpeg video export.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -287,6 +495,14 @@ pub struct ClipAudioDspSpec {
     #[serde(default)]
     pub noise_reduction: AudioNoiseReductionSpec,
     #[serde(default)]
+    pub reverb: AudioReverbSpec,
+    #[serde(default)]
+    pub echo: AudioEchoSpec,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pan_keyframes: Vec<AudioPanKeyframe>,
+    #[serde(default)]
+    pub pitch_semitones: f32,
+    #[serde(default)]
     pub crossfade_in_ms: u32,
     #[serde(default)]
     pub crossfade_out_ms: u32,
@@ -298,17 +514,30 @@ impl ClipAudioDspSpec {
             && self.eq.is_default()
             && self.compressor.is_default()
             && self.noise_reduction.is_default()
+            && self.reverb.is_default()
+            && self.echo.is_default()
+            && self.pan_keyframes.is_empty()
+            && self.pitch_semitones.abs() <= 1e-6
             && self.crossfade_in_ms == 0
             && self.crossfade_out_ms == 0
     }
 
     pub fn has_stateful_dsp(&self) -> bool {
-        self.noise_reduction.is_active() || self.eq.is_active() || self.compressor.enabled
+        self.noise_reduction.is_active()
+            || self.eq.is_active()
+            || self.compressor.enabled
+            || self.echo.is_active()
+            || self.reverb.is_active()
+    }
+
+    pub fn has_pitch_shift(&self) -> bool {
+        self.pitch_semitones.is_finite() && self.pitch_semitones.abs() > 1e-3
     }
 
     /// Normalizes keyframe ordering and validates every DSP parameter and duration bound.
     pub fn normalize_and_validate(&mut self, clip_duration_ms: u32) -> Result<(), TimelineError> {
         self.volume_keyframes.sort_by_key(|kf| kf.time_ms);
+        self.pan_keyframes.sort_by_key(|kf| kf.offset_ms);
         self.validate(clip_duration_ms)
     }
 
@@ -332,9 +561,36 @@ impl ClipAudioDspSpec {
             }
             prev_time = Some(kf.time_ms);
         }
+        let mut prev_pan_offset: Option<u64> = None;
+        for kf in &self.pan_keyframes {
+            kf.validate()?;
+            if let Some(prev) = prev_pan_offset {
+                if kf.offset_ms == prev {
+                    return Err(TimelineError::InvalidSpec(format!(
+                        "Duplicate pan_keyframes timestamp at {} ms",
+                        kf.offset_ms
+                    )));
+                }
+                if kf.offset_ms < prev {
+                    return Err(TimelineError::InvalidSpec(format!(
+                        "pan_keyframes must be sorted by offset_ms ({} < {prev})",
+                        kf.offset_ms
+                    )));
+                }
+            }
+            prev_pan_offset = Some(kf.offset_ms);
+        }
         self.eq.validate()?;
         self.compressor.validate()?;
         self.noise_reduction.validate()?;
+        self.reverb.validate()?;
+        self.echo.validate()?;
+        validate_finite_range(
+            "pitch_semitones",
+            f64::from(self.pitch_semitones),
+            MIN_PITCH_SEMITONES,
+            MAX_PITCH_SEMITONES,
+        )?;
         if u64::from(self.crossfade_in_ms) + u64::from(self.crossfade_out_ms)
             > u64::from(clip_duration_ms)
         {
@@ -366,11 +622,33 @@ impl ClipAudioDspSpec {
             })
             .collect();
 
+        let split_u64 = u64::from(split_offset_ms);
+        let left_pan_kfs: Vec<AudioPanKeyframe> = self
+            .pan_keyframes
+            .iter()
+            .filter(|kf| kf.offset_ms <= split_u64)
+            .cloned()
+            .collect();
+        let right_pan_kfs: Vec<AudioPanKeyframe> = self
+            .pan_keyframes
+            .iter()
+            .filter(|kf| kf.offset_ms >= split_u64)
+            .map(|kf| AudioPanKeyframe {
+                offset_ms: kf.offset_ms.saturating_sub(split_u64),
+                pan: kf.pan,
+                easing: kf.easing.clone(),
+            })
+            .collect();
+
         let left = Self {
             volume_keyframes: left_kfs,
             eq: self.eq.clone(),
             compressor: self.compressor.clone(),
             noise_reduction: self.noise_reduction.clone(),
+            reverb: self.reverb.clone(),
+            echo: self.echo.clone(),
+            pan_keyframes: left_pan_kfs,
+            pitch_semitones: self.pitch_semitones,
             crossfade_in_ms: self.crossfade_in_ms.min(split_offset_ms),
             crossfade_out_ms: 0,
         };
@@ -379,6 +657,10 @@ impl ClipAudioDspSpec {
             eq: self.eq.clone(),
             compressor: self.compressor.clone(),
             noise_reduction: self.noise_reduction.clone(),
+            reverb: self.reverb.clone(),
+            echo: self.echo.clone(),
+            pan_keyframes: right_pan_kfs,
+            pitch_semitones: self.pitch_semitones,
             crossfade_in_ms: 0,
             crossfade_out_ms: self.crossfade_out_ms.min(right_duration_ms),
         };
@@ -452,6 +734,55 @@ pub fn equal_power_fade_out(u: f64) -> f64 {
     (u.clamp(0.0, 1.0) * FRAC_PI_2).cos()
 }
 
+/// Evaluates clip-local stereo pan automation (`-1.0` full Left ..= `+1.0` full Right) at `local_time_sec`.
+pub fn evaluate_pan_keyframes(keyframes: &[AudioPanKeyframe], local_time_sec: f64) -> f64 {
+    if keyframes.is_empty() {
+        return 0.0;
+    }
+    let first = &keyframes[0];
+    let first_t = first.offset_ms as f64 / 1_000.0;
+    if keyframes.len() == 1 || local_time_sec <= first_t {
+        return f64::from(first.pan).clamp(MIN_PAN_KEYFRAME_VALUE, MAX_PAN_KEYFRAME_VALUE);
+    }
+    let last = &keyframes[keyframes.len() - 1];
+    let last_t = last.offset_ms as f64 / 1_000.0;
+    if local_time_sec >= last_t {
+        return f64::from(last.pan).clamp(MIN_PAN_KEYFRAME_VALUE, MAX_PAN_KEYFRAME_VALUE);
+    }
+
+    for pair in keyframes.windows(2) {
+        let a = &pair[0];
+        let b = &pair[1];
+        let t0 = a.offset_ms as f64 / 1_000.0;
+        let t1 = b.offset_ms as f64 / 1_000.0;
+        if local_time_sec >= t0 && local_time_sec <= t1 {
+            let span = t1 - t0;
+            if span <= 1e-9 {
+                return f64::from(b.pan).clamp(MIN_PAN_KEYFRAME_VALUE, MAX_PAN_KEYFRAME_VALUE);
+            }
+            let raw_u = ((local_time_sec - t0) / span).clamp(0.0, 1.0);
+            let u = match a.easing.as_str() {
+                "smooth" | "ease_in_out" => raw_u * raw_u * (3.0 - 2.0 * raw_u),
+                "ease_in" => raw_u * raw_u,
+                "ease_out" => 1.0 - (1.0 - raw_u) * (1.0 - raw_u),
+                _ => raw_u,
+            };
+            let p0 = f64::from(a.pan);
+            let p1 = f64::from(b.pan);
+            return (p0 + (p1 - p0) * u).clamp(MIN_PAN_KEYFRAME_VALUE, MAX_PAN_KEYFRAME_VALUE);
+        }
+    }
+    f64::from(last.pan).clamp(MIN_PAN_KEYFRAME_VALUE, MAX_PAN_KEYFRAME_VALUE)
+}
+
+/// Constant-power stereo pan law (`pan in [-1.0, +1.0]` -> `(cos(theta), sin(theta))`).
+#[inline]
+pub fn constant_power_pan_gains(pan: f64) -> (f64, f64) {
+    let clamped = pan.clamp(MIN_PAN_KEYFRAME_VALUE, MAX_PAN_KEYFRAME_VALUE);
+    let theta = (clamped + 1.0) * 0.5 * FRAC_PI_2;
+    (theta.cos(), theta.sin())
+}
+
 /// Stereo Direct Form II Transposed biquad IIR filter (Audio EQ Cookbook).
 #[derive(Debug, Clone)]
 struct StereoBiquad {
@@ -492,6 +823,22 @@ impl StereoBiquad {
         let b0 = (1.0 + cos_w0) * 0.5;
         let b1 = -(1.0 + cos_w0);
         let b2 = (1.0 + cos_w0) * 0.5;
+        let a0 = 1.0 + alpha;
+        let a1 = -2.0 * cos_w0;
+        let a2 = 1.0 - alpha;
+        Self::from_normalized(b0, b1, b2, a0, a1, a2)
+    }
+
+    fn low_pass(sample_rate: f64, freq_hz: f64, q: f64) -> Self {
+        let f0 = freq_hz.clamp(20.0, sample_rate * 0.45);
+        let w0 = 2.0 * PI * f0 / sample_rate;
+        let cos_w0 = w0.cos();
+        let sin_w0 = w0.sin();
+        let alpha = sin_w0 / (2.0 * q.max(0.1));
+
+        let b0 = (1.0 - cos_w0) * 0.5;
+        let b1 = 1.0 - cos_w0;
+        let b2 = (1.0 - cos_w0) * 0.5;
         let a0 = 1.0 + alpha;
         let a1 = -2.0 * cos_w0;
         let a2 = 1.0 - alpha;
@@ -719,13 +1066,258 @@ impl CompressorLimiterState {
     }
 }
 
+/// Stateful stereo feedback / ping-pong echo delay line.
+#[derive(Debug, Clone)]
+struct StereoEchoState {
+    buf_l: Vec<f64>,
+    buf_r: Vec<f64>,
+    pos: usize,
+    feedback: f64,
+    wet_mix: f64,
+    ping_pong: bool,
+}
+
+impl StereoEchoState {
+    fn new(spec: &AudioEchoSpec, sample_rate: f64) -> Self {
+        let delay_samples = ((f64::from(spec.delay_ms) / 1_000.0) * sample_rate)
+            .round()
+            .max(1.0) as usize;
+        Self {
+            buf_l: vec![0.0; delay_samples],
+            buf_r: vec![0.0; delay_samples],
+            pos: 0,
+            feedback: f64::from(spec.feedback).clamp(MIN_ECHO_FEEDBACK, MAX_ECHO_FEEDBACK),
+            wet_mix: f64::from(spec.wet_mix).clamp(MIN_ECHO_WET_MIX, MAX_ECHO_WET_MIX),
+            ping_pong: spec.ping_pong,
+        }
+    }
+
+    #[inline]
+    fn process_stereo(&mut self, l: f64, r: f64) -> (f64, f64) {
+        let tap_l = self.buf_l[self.pos];
+        let tap_r = self.buf_r[self.pos];
+
+        if self.ping_pong {
+            // Cross-feed input and feedback into opposite channels so an impulse on L
+            // bounces first to R at `delay_ms`, then back to L at `2 * delay_ms`.
+            self.buf_r[self.pos] = flush_denormal(l + tap_l * self.feedback);
+            self.buf_l[self.pos] = flush_denormal(r + tap_r * self.feedback);
+        } else {
+            self.buf_l[self.pos] = flush_denormal(l + tap_l * self.feedback);
+            self.buf_r[self.pos] = flush_denormal(r + tap_r * self.feedback);
+        }
+
+        self.pos += 1;
+        if self.pos >= self.buf_l.len() {
+            self.pos = 0;
+        }
+
+        let dry = 1.0 - self.wet_mix;
+        (
+            l * dry + tap_l * self.wet_mix,
+            r * dry + tap_r * self.wet_mix,
+        )
+    }
+}
+
+#[derive(Debug, Clone)]
+struct LowpassCombFilter {
+    buf: Vec<f64>,
+    pos: usize,
+    feedback: f64,
+    damp1: f64,
+    damp2: f64,
+    filter_store: f64,
+}
+
+impl LowpassCombFilter {
+    fn new(delay_samples: usize, feedback: f64, damp: f64) -> Self {
+        let len = delay_samples.max(1);
+        let damp1 = damp.clamp(0.0, 0.85);
+        Self {
+            buf: vec![0.0; len],
+            pos: 0,
+            feedback: feedback.clamp(0.0, 0.985),
+            damp1,
+            damp2: 1.0 - damp1,
+            filter_store: 0.0,
+        }
+    }
+
+    #[inline]
+    fn process(&mut self, input: f64) -> f64 {
+        let output = self.buf[self.pos];
+        self.filter_store = flush_denormal(output * self.damp2 + self.filter_store * self.damp1);
+        self.buf[self.pos] = flush_denormal(input + self.filter_store * self.feedback);
+        self.pos += 1;
+        if self.pos >= self.buf.len() {
+            self.pos = 0;
+        }
+        output
+    }
+}
+
+#[derive(Debug, Clone)]
+struct SchroederAllPass {
+    buf: Vec<f64>,
+    pos: usize,
+    feedback: f64,
+}
+
+impl SchroederAllPass {
+    fn new(delay_samples: usize, feedback: f64) -> Self {
+        let len = delay_samples.max(1);
+        Self {
+            buf: vec![0.0; len],
+            pos: 0,
+            feedback: feedback.clamp(0.1, 0.75),
+        }
+    }
+
+    #[inline]
+    fn process(&mut self, input: f64) -> f64 {
+        let buf_out = self.buf[self.pos];
+        let v = flush_denormal(input + self.feedback * buf_out);
+        self.buf[self.pos] = v;
+        self.pos += 1;
+        if self.pos >= self.buf.len() {
+            self.pos = 0;
+        }
+        buf_out - self.feedback * v
+    }
+}
+
+/// Pure-Rust Stereo Schroeder/Freeverb algorithmic reverb:
+/// stereo pre-delay -> 8 parallel lowpass-feedback comb filters per channel
+/// (decorrelated L/R delay lengths for studio stereo width) -> 4 series all-pass diffusers.
+#[derive(Debug, Clone)]
+struct StereoReverbState {
+    pre_delay_l: Vec<f64>,
+    pre_delay_r: Vec<f64>,
+    pre_delay_pos: usize,
+    combs_l: [LowpassCombFilter; 8],
+    combs_r: [LowpassCombFilter; 8],
+    allpasses_l: [SchroederAllPass; 4],
+    allpasses_r: [SchroederAllPass; 4],
+    wet_mix: f64,
+    wet_scale: f64,
+}
+
+impl StereoReverbState {
+    fn new(spec: &AudioReverbSpec, sample_rate: f64) -> Self {
+        const BASE_COMB_TUNINGS_44K: [usize; 8] = [1116, 1188, 1277, 1356, 1422, 1491, 1557, 1617];
+        const BASE_ALLPASS_TUNINGS_44K: [usize; 4] = [556, 441, 341, 225];
+        const STEREO_SPREAD_44K: f64 = 23.0;
+
+        let (length_scale, damp_bias, allpass_fb, wet_gain) = match spec.preset.as_str() {
+            "hall" => (1.15_f64, 0.0_f64, 0.55_f64, 1.0_f64),
+            "plate" => (0.92, -0.10, 0.62, 1.05),
+            "ambient" => (1.35, -0.06, 0.58, 1.08),
+            _ => (0.82, 0.08, 0.50, 0.96), // "room"
+        };
+
+        let sr_ratio = sample_rate / 44_100.0;
+        let stereo_spread = (STEREO_SPREAD_44K * sr_ratio).round().max(1.0) as usize;
+        let decay_sec = f64::from(spec.decay_sec).clamp(MIN_REVERB_DECAY_SEC, MAX_REVERB_DECAY_SEC);
+        let damp = (f64::from(spec.damping) + damp_bias).clamp(0.0, 1.0) * 0.65;
+
+        let make_comb = |base_44k: usize, extra_spread: usize| -> LowpassCombFilter {
+            let len = ((base_44k as f64) * sr_ratio * length_scale)
+                .round()
+                .max(16.0) as usize
+                + extra_spread;
+            // Exact RT60 feedback gain per comb line: g = 10^(-3 * L / (RT60 * fs))
+            let feedback = 10_f64.powf(-3.0 * (len as f64) / (decay_sec * sample_rate));
+            LowpassCombFilter::new(len, feedback, damp)
+        };
+
+        let make_allpass = |base_44k: usize, extra_spread: usize| -> SchroederAllPass {
+            let len = ((base_44k as f64) * sr_ratio * length_scale.sqrt())
+                .round()
+                .max(8.0) as usize
+                + extra_spread;
+            SchroederAllPass::new(len, allpass_fb)
+        };
+
+        let combs_l = std::array::from_fn(|i| make_comb(BASE_COMB_TUNINGS_44K[i], 0));
+        let combs_r = std::array::from_fn(|i| make_comb(BASE_COMB_TUNINGS_44K[i], stereo_spread));
+        let allpasses_l = std::array::from_fn(|i| make_allpass(BASE_ALLPASS_TUNINGS_44K[i], 0));
+        let allpasses_r =
+            std::array::from_fn(|i| make_allpass(BASE_ALLPASS_TUNINGS_44K[i], stereo_spread));
+
+        let pre_delay_samples = ((f64::from(spec.pre_delay_ms) / 1_000.0) * sample_rate)
+            .round()
+            .max(0.0) as usize;
+
+        Self {
+            pre_delay_l: vec![0.0; pre_delay_samples],
+            pre_delay_r: vec![0.0; pre_delay_samples],
+            pre_delay_pos: 0,
+            combs_l,
+            combs_r,
+            allpasses_l,
+            allpasses_r,
+            wet_mix: f64::from(spec.wet_mix).clamp(MIN_REVERB_WET_MIX, MAX_REVERB_WET_MIX),
+            // Normalize 8 parallel combs so wet output sits cleanly near dry signal level
+            wet_scale: 0.25 * wet_gain,
+        }
+    }
+
+    #[inline]
+    fn process_stereo(&mut self, l: f64, r: f64) -> (f64, f64) {
+        let (pre_l, pre_r) = if self.pre_delay_l.is_empty() {
+            (l, r)
+        } else {
+            let out_l = self.pre_delay_l[self.pre_delay_pos];
+            let out_r = self.pre_delay_r[self.pre_delay_pos];
+            self.pre_delay_l[self.pre_delay_pos] = l;
+            self.pre_delay_r[self.pre_delay_pos] = r;
+            self.pre_delay_pos += 1;
+            if self.pre_delay_pos >= self.pre_delay_l.len() {
+                self.pre_delay_pos = 0;
+            }
+            (out_l, out_r)
+        };
+
+        // Cross-blend input gently so even hard-panned sources bloom across both channels
+        let in_l = 0.7 * pre_l + 0.3 * pre_r;
+        let in_r = 0.7 * pre_r + 0.3 * pre_l;
+
+        let mut acc_l = 0.0_f64;
+        let mut acc_r = 0.0_f64;
+        for comb in &mut self.combs_l {
+            acc_l += comb.process(in_l);
+        }
+        for comb in &mut self.combs_r {
+            acc_r += comb.process(in_r);
+        }
+
+        let mut wet_l = acc_l * self.wet_scale;
+        let mut wet_r = acc_r * self.wet_scale;
+        for ap in &mut self.allpasses_l {
+            wet_l = ap.process(wet_l);
+        }
+        for ap in &mut self.allpasses_r {
+            wet_r = ap.process(wet_r);
+        }
+
+        let dry = 1.0 - self.wet_mix;
+        (
+            l * dry + wet_l * self.wet_mix,
+            r * dry + wet_r * self.wet_mix,
+        )
+    }
+}
+
 /// Stateful per-clip DSP processor combining Noise Reduction -> 3-Band EQ (+ HPF) ->
-/// Dynamic Range Compressor + `-0.5 dBFS` Brickwall Limiter.
+/// Dynamic Range Compressor + `-0.5 dBFS` Brickwall Limiter -> Stereo Echo -> Stereo Reverb.
 #[derive(Debug, Clone)]
 pub struct ClipAudioDspProcessor {
     noise_gate: Option<NoiseGateState>,
     eq_filters: Vec<StereoBiquad>,
     compressor: Option<CompressorLimiterState>,
+    echo: Option<StereoEchoState>,
+    reverb: Option<StereoReverbState>,
 }
 
 impl ClipAudioDspProcessor {
@@ -774,10 +1366,24 @@ impl ClipAudioDspProcessor {
             None
         };
 
+        let echo = if spec.echo.is_active() {
+            Some(StereoEchoState::new(&spec.echo, sr))
+        } else {
+            None
+        };
+
+        let reverb = if spec.reverb.is_active() {
+            Some(StereoReverbState::new(&spec.reverb, sr))
+        } else {
+            None
+        };
+
         Self {
             noise_gate,
             eq_filters,
             compressor,
+            echo,
+            reverb,
         }
     }
 
@@ -796,7 +1402,219 @@ impl ClipAudioDspProcessor {
         if let Some(ref mut comp) = self.compressor {
             (l, r) = comp.process_stereo(l, r);
         }
+        if let Some(ref mut echo) = self.echo {
+            (l, r) = echo.process_stereo(l, r);
+        }
+        if let Some(ref mut reverb) = self.reverb {
+            (l, r) = reverb.process_stereo(l, r);
+        }
         (l, r)
+    }
+}
+
+/// Duration-preserving pure-Rust stereo pitch shifter (`semitones in [-12.0, +12.0]`).
+///
+/// Uses WSOLA (Waveform Similarity Overlap-Add) time-scaling by `pitch_ratio = 2^(semitones/12)`
+/// followed by optional anti-aliasing Butterworth low-pass filtering and Catmull-Rom cubic
+/// resampling back to the exact original frame count, guaranteeing 100% duration preservation
+/// and bit-identical output between chunked preview and full export.
+pub fn pitch_shift_stereo_pcm(samples: &[f32], sample_rate: u32, semitones: f32) -> Vec<f32> {
+    let total_frames = samples.len() / 2;
+    if total_frames < 2 || !semitones.is_finite() || semitones.abs() <= 1e-3 {
+        return samples[..total_frames * 2].to_vec();
+    }
+
+    let clamped_st = f64::from(semitones).clamp(MIN_PITCH_SEMITONES, MAX_PITCH_SEMITONES);
+    let pitch_ratio = 2.0_f64.powf(clamped_st / 12.0);
+    let stretched_frames = ((total_frames as f64) * pitch_ratio).round().max(2.0) as usize;
+
+    let (mut stretched_l, mut stretched_r) =
+        wsola_time_scale_stereo(samples, total_frames, stretched_frames, sample_rate);
+
+    if pitch_ratio > 1.02 {
+        let sr = f64::from(sample_rate);
+        let cutoff = (0.44 * sr / pitch_ratio).clamp(800.0, 0.45 * sr);
+        let mut lpf = StereoBiquad::low_pass(sr, cutoff, FRAC_1_SQRT_2);
+        for i in 0..stretched_frames {
+            let (fl, fr) = lpf.process_stereo(stretched_l[i], stretched_r[i]);
+            stretched_l[i] = fl;
+            stretched_r[i] = fr;
+        }
+    }
+
+    let mut output = Vec::with_capacity(total_frames * 2);
+    let denom = (total_frames - 1).max(1) as f64;
+    let max_src = (stretched_frames - 1) as f64;
+    for i in 0..total_frames {
+        let src_pos = ((i as f64) * max_src / denom).clamp(0.0, max_src);
+        let sl = sample_catmull_rom(&stretched_l, src_pos);
+        let sr = sample_catmull_rom(&stretched_r, src_pos);
+        output.push(sl as f32);
+        output.push(sr as f32);
+    }
+    output
+}
+
+fn wsola_time_scale_stereo(
+    interleaved: &[f32],
+    in_frames: usize,
+    out_frames: usize,
+    sample_rate: u32,
+) -> (Vec<f64>, Vec<f64>) {
+    if in_frames < 64 {
+        let mut out_l = vec![0.0_f64; out_frames];
+        let mut out_r = vec![0.0_f64; out_frames];
+        for i in 0..out_frames {
+            let src = ((i * in_frames) / out_frames.max(1)).min(in_frames - 1);
+            out_l[i] = f64::from(interleaved[src * 2]);
+            out_r[i] = f64::from(interleaved[src * 2 + 1]);
+        }
+        return (out_l, out_r);
+    }
+
+    let target_win = ((sample_rate as usize) * 40 / 1_000).clamp(128, 2_048);
+    let win_len = (target_win.min(in_frames / 2).max(32)) & !1;
+    let hop_s = (win_len / 2).max(16);
+    let delta_max = (hop_s / 2).min(512);
+    let stretch = out_frames as f64 / in_frames as f64;
+
+    let mut mono = Vec::with_capacity(in_frames);
+    for i in 0..in_frames {
+        mono.push(0.5 * (f64::from(interleaved[i * 2]) + f64::from(interleaved[i * 2 + 1])));
+    }
+
+    let mut hann = Vec::with_capacity(win_len);
+    for j in 0..win_len {
+        hann.push(0.5 * (1.0 - (2.0 * PI * (j as f64) / (win_len as f64)).cos()));
+    }
+
+    let buf_len = out_frames + win_len;
+    let mut acc_l = vec![0.0_f64; buf_len];
+    let mut acc_r = vec![0.0_f64; buf_len];
+    let mut win_norm = vec![0.0_f64; buf_len];
+
+    let max_ana_start = in_frames.saturating_sub(win_len);
+    let mut prev_ana_pos = 0_usize;
+    let mut syn_pos = 0_usize;
+
+    while syn_pos < out_frames {
+        let ana_pos = if syn_pos == 0 {
+            0
+        } else {
+            let nominal = ((syn_pos as f64) / stretch).round() as isize;
+            let natural = prev_ana_pos.saturating_add(hop_s);
+            if natural + hop_s <= in_frames && max_ana_start > 0 {
+                let lo = (nominal - delta_max as isize).clamp(0, max_ana_start as isize) as usize;
+                let hi = (nominal + delta_max as isize).clamp(0, max_ana_start as isize) as usize;
+                find_best_wsola_offset(&mono, natural, lo, hi, hop_s)
+            } else {
+                nominal.clamp(0, max_ana_start as isize) as usize
+            }
+        };
+
+        for (j, &w) in hann.iter().enumerate() {
+            let src_idx = (ana_pos + j) * 2;
+            let dst_idx = syn_pos + j;
+            acc_l[dst_idx] += f64::from(interleaved[src_idx]) * w;
+            acc_r[dst_idx] += f64::from(interleaved[src_idx + 1]) * w;
+            win_norm[dst_idx] += w;
+        }
+
+        prev_ana_pos = ana_pos;
+        syn_pos += hop_s;
+    }
+
+    let mut out_l = vec![0.0_f64; out_frames];
+    let mut out_r = vec![0.0_f64; out_frames];
+    for i in 0..out_frames {
+        let norm = win_norm[i];
+        if norm > 1e-6 {
+            out_l[i] = acc_l[i] / norm;
+            out_r[i] = acc_r[i] / norm;
+        }
+    }
+    (out_l, out_r)
+}
+
+fn find_best_wsola_offset(
+    mono: &[f64],
+    template_start: usize,
+    lo: usize,
+    hi: usize,
+    cmp_len: usize,
+) -> usize {
+    if lo >= hi {
+        return lo;
+    }
+
+    let score = |cand: usize, stride: usize| -> f64 {
+        let mut dot = 0.0_f64;
+        let mut energy = 1e-12_f64;
+        let mut i = 0;
+        while i < cmp_len {
+            let a = mono[template_start + i];
+            let b = mono[cand + i];
+            dot += a * b;
+            energy += b * b;
+            i += stride;
+        }
+        dot / energy.sqrt()
+    };
+
+    // Coarse search (step 4, stride 4) followed by 1-sample fine refinement.
+    let mut best_pos = lo;
+    let mut best_score = f64::NEG_INFINITY;
+    let mut cand = lo;
+    while cand <= hi {
+        let s = score(cand, 4);
+        if s > best_score {
+            best_score = s;
+            best_pos = cand;
+        }
+        cand += 4;
+    }
+
+    let refine_lo = best_pos.saturating_sub(4).max(lo);
+    let refine_hi = (best_pos + 4).min(hi);
+    best_score = f64::NEG_INFINITY;
+    for pos in refine_lo..=refine_hi {
+        let s = score(pos, 2);
+        if s > best_score {
+            best_score = s;
+            best_pos = pos;
+        }
+    }
+    best_pos
+}
+
+#[inline]
+fn sample_catmull_rom(buf: &[f64], pos: f64) -> f64 {
+    let last = buf.len() - 1;
+    let i1 = (pos.floor() as usize).min(last);
+    let t = (pos - i1 as f64).clamp(0.0, 1.0);
+    let i0 = i1.saturating_sub(1);
+    let i2 = (i1 + 1).min(last);
+    let i3 = (i1 + 2).min(last);
+
+    let p0 = buf[i0];
+    let p1 = buf[i1];
+    let p2 = buf[i2];
+    let p3 = buf[i3];
+
+    let t2 = t * t;
+    let t3 = t2 * t;
+    0.5 * ((2.0 * p1)
+        + (-p0 + p2) * t
+        + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2
+        + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t3)
+}
+
+#[inline]
+fn flush_denormal(x: f64) -> f64 {
+    if x.abs() < 1e-18 {
+        0.0
+    } else {
+        x
     }
 }
 

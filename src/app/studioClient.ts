@@ -1333,6 +1333,10 @@ export function createBrowserStudioClient(options?: {
         input.eq !== undefined ||
         input.compressor !== undefined ||
         input.noiseReduction !== undefined ||
+        input.reverb !== undefined ||
+        input.echo !== undefined ||
+        input.panKeyframes !== undefined ||
+        input.pitchSemitones !== undefined ||
         input.crossfadeInMs !== undefined ||
         input.crossfadeOutMs !== undefined;
       if (hasDspPatch) {
@@ -1351,6 +1355,45 @@ export function createBrowserStudioClient(options?: {
           crossfadeInMs: 0,
           crossfadeOutMs: 0,
         };
+        const nextReverb =
+          input.reverb != null
+            ? {
+                ...(prev.reverb ?? {
+                  enabled: false,
+                  preset: "room",
+                  wetMix: 0.25,
+                  decaySec: 1.2,
+                  damping: 0.45,
+                  preDelayMs: 12,
+                }),
+                ...input.reverb,
+              }
+            : prev.reverb;
+        const nextEcho =
+          input.echo != null
+            ? {
+                ...(prev.echo ?? {
+                  enabled: false,
+                  delayMs: 250,
+                  feedback: 0.35,
+                  wetMix: 0.3,
+                  pingPong: false,
+                }),
+                ...input.echo,
+              }
+            : prev.echo;
+        const nextPanKeyframes =
+          input.panKeyframes != null
+            ? input.panKeyframes.map((kf) => ({
+                offsetMs: Math.max(0, Math.round(kf.offsetMs)),
+                pan: Math.max(-1, Math.min(1, kf.pan ?? 0)),
+                easing: kf.easing ?? "linear",
+              }))
+            : prev.panKeyframes;
+        const nextPitchSemitones =
+          input.pitchSemitones != null
+            ? Math.max(-12, Math.min(12, input.pitchSemitones))
+            : prev.pitchSemitones;
         targetClip.audioDsp = {
           volumeKeyframes:
             input.volumeKeyframes != null
@@ -1369,6 +1412,10 @@ export function createBrowserStudioClient(options?: {
             input.noiseReduction != null
               ? { ...prev.noiseReduction, ...input.noiseReduction }
               : prev.noiseReduction,
+          ...(nextReverb !== undefined ? { reverb: nextReverb } : {}),
+          ...(nextEcho !== undefined ? { echo: nextEcho } : {}),
+          ...(nextPanKeyframes !== undefined ? { panKeyframes: nextPanKeyframes } : {}),
+          ...(nextPitchSemitones !== undefined ? { pitchSemitones: nextPitchSemitones } : {}),
           crossfadeInMs:
             input.crossfadeInMs != null
               ? Math.max(0, Math.round(input.crossfadeInMs))
@@ -1409,6 +1456,10 @@ export function createBrowserStudioClient(options?: {
           ? {
               ...input.clip.audioDsp,
               volumeKeyframes: input.clip.audioDsp.volumeKeyframes ?? [],
+              reverb: input.clip.audioDsp.reverb ?? undefined,
+              echo: input.clip.audioDsp.echo ?? undefined,
+              panKeyframes: input.clip.audioDsp.panKeyframes ?? undefined,
+              pitchSemitones: input.clip.audioDsp.pitchSemitones ?? undefined,
             }
           : undefined,
         transform: {
