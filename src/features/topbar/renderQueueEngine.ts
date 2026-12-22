@@ -662,6 +662,305 @@ export function updateRenderJobOutputPath(
   return jobs.map((job) => (job.id === jobId ? { ...job, outputPath } : job));
 }
 
+export const BULK_NAMING_DEFAULT_TEMPLATE = "{project}_{preset}_{date}";
+
+export const BULK_NAMING_TOKENS: readonly { readonly token: string; readonly label: string }[] = [
+  { token: "{project}", label: "作品名" },
+  { token: "{preset}", label: "プリセット" },
+  { token: "{date}", label: "日付" },
+  { token: "{index}", label: "連番" },
+];
+
+export interface ApplyBulkNamingResult {
+  readonly jobs: RenderQueueJob[];
+  readonly appliedCount: number;
+  readonly renamedJobIds: string[];
+  readonly rejectedReason: "empty_template" | "no_queued_jobs" | null;
+}
+
+function sanitizeFilenameSegment(raw: string): string {
+  // Strip control characters and replace forbidden Windows/Linux filename chars safely.
+  let cleaned = "";
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) continue;
+    cleaned += raw[i];
+  }
+  return cleaned
+    .replace(/[\\/:*?"<>|]/g, "_")
+    .replace(/\s+/g, "_")
+    .replace(/_+/g, "_")
+    .replace(/^[_.]+|[_.]+$/g, "");
+}
+
+function formatCompactDateStamp(date?: string | Date): string {
+  if (typeof date === "string" && /^\d{8}$/.test(date.trim())) {
+    return date.trim();
+  }
+  const parsed = date instanceof Date ? date : date ? new Date(date) : new Date();
+  if (Number.isNaN(parsed.getTime())) {
+    const fallback = new Date();
+    return `${fallback.getFullYear()}${String(fallback.getMonth() + 1).padStart(2, "0")}${String(fallback.getDate()).padStart(2, "0")}`;
+  }
+  const yyyy = parsed.getFullYear();
+  const mm = String(parsed.getMonth() + 1).padStart(2, "0");
+  const dd = String(parsed.getDate()).padStart(2, "0");
+  return `${yyyy}${mm}${dd}`;
+}
+
+function ensureUniqueOutputPath(
+  baseName: string,
+  ext: string,
+  usedLowerPaths: Set<string>,
+): string {
+  const safeBase = sanitizeFilenameSegment(baseName) || "shitateya_export";
+  const candidate = `${safeBase}.${ext}`;
+  if (!usedLowerPaths.has(candidate.toLowerCase())) {
+    usedLowerPaths.add(candidate.toLowerCase());
+    return candidate;
+  }
+  for (let suffix = 2; suffix < 10_000; suffix += 1) {
+    const numbered = `${safeBase}_${String(suffix).padStart(2, "0")}.${ext}`;
+    if (!usedLowerPaths.has(numbered.toLowerCase())) {
+      usedLowerPaths.add(numbered.toLowerCase());
+      return numbered;
+    }
+  }
+  const fallback = `${safeBase}_${Date.now().toString(36)}.${ext}`;
+  usedLowerPaths.add(fallback.toLowerCase());
+  return fallback;
+}
+
+function presetSlugForJob(job: RenderQueueJob): string {
+  if (job.presetId !== "custom") {
+    const spec = DELIVER_PRESETS.find((preset) => preset.id === job.presetId);
+    if (spec) {
+      return sanitizeFilenameSegment(spec.filenameSuffix.replace(/^_+/, "")) || spec.id;
+    }
+  }
+  return sanitizeFilenameSegment(job.format);
+}
+
+/**
+ * Duplicates a render queue job right below the original, generating a unique output
+ * filename and resetting execution state back to "queued".
+ */
+export function duplicateRenderJob(
+  jobs: readonly RenderQueueJob[],
+  jobId: string,
+  options?: { readonly id?: string; readonly createdAt?: string },
+): RenderQueueJob[] {
+  const index = jobs.findIndex((job) => job.id === jobId);
+  if (index === -1) return [...jobs];
+  const original = jobs[index];
+  const usedLower = new Set(jobs.map((job) => job.outputPath.trim().toLowerCase()).filter(Boolean));
+  const ext = formatExtensionForRenderFormat(original.format);
+  const rawBase = stripRenderFileExtension(original.outputPath).replace(/_copy(?:_\d+)?$/i, "");
+  const safeBase = sanitizeFilenameSegment(rawBase) || "shitateya_export";
+  const uniquePath = ensureUniqueOutputPath(`${safeBase}_copy`, ext, usedLower);
+
+  const cloned: RenderQueueJob = {
+    ...original,
+    id: options?.id ?? generateRenderJobId(),
+    outputPath: uniquePath,
+    status: "queued",
+    progressPct: 0,
+    errorMessage: undefined,
+    completedAt: undefined,
+    createdAt: options?.createdAt ?? new Date().toISOString(),
+  };
+
+  const next = [...jobs];
+  next.splice(index + 1, 0, cloned);
+  return next;
+}
+
+/**
+ * Switches a job's delivery preset inline, preserving a sensible duration and recalculating
+ * extension, dimensions, fps, and estimated output size immediately.
+ */
+export function updateRenderJobPreset(
+  jobs: readonly RenderQueueJob[],
+  jobId: string,
+  presetId: DeliverPresetId,
+  layerCount?: number,
+): RenderQueueJob[] {
+  const spec = DELIVER_PRESETS.find((preset) => preset.id === presetId);
+  if (!spec) return [...jobs];
+
+  return jobs.map((job) => {
+    if (job.id !== jobId) return job;
+    const base = sanitizeFilenameSegment(stripRenderFileExtension(job.outputPath)) || "shitateya";
+    const effectiveDurationMs =
+      spec.mediaKind === "photo" ? 0 : job.durationMs >= 1000 ? job.durationMs : 30_000;
+    const estimatedBytes = estimateRenderJobBytes({
+      format: spec.format,
+      width: spec.width,
+      height: spec.height,
+      fps: spec.fps,
+      durationMs: effectiveDurationMs,
+      qualityPreset: spec.qualityPreset,
+      customBitrateKbps: spec.videoBitrateKbps > 0 ? spec.videoBitrateKbps : null,
+      audioBitrateKbps: spec.audioBitrateKbps,
+      layerCount,
+    });
+    return {
+      ...job,
+      label: spec.label,
+      presetId: spec.id,
+      format: spec.format,
+      outputPath: `${base}.${spec.extension}`,
+      width: spec.width,
+      height: spec.height,
+      fps: spec.fps,
+      qualityPreset: spec.qualityPreset,
+      loudnessLufs: spec.loudnessLufs,
+      durationMs: effectiveDurationMs,
+      estimatedBytes,
+      aspectPresetId: spec.aspectPresetId,
+      mixPreset: spec.mixPreset,
+      includeSubtitles: spec.includeSubtitles,
+      customBitrateKbps: spec.videoBitrateKbps > 0 ? spec.videoBitrateKbps : null,
+    };
+  });
+}
+
+/**
+ * Switches a job's output format inline and adjusts incompatible media properties
+ * (photo fps=0/duration=0, audio dimensions=0, video safe resolution/fps) with immediate
+ * estimate recalculation.
+ */
+export function updateRenderJobFormat(
+  jobs: readonly RenderQueueJob[],
+  jobId: string,
+  format: RenderQueueFormat,
+  layerCount?: number,
+): RenderQueueJob[] {
+  return jobs.map((job) => {
+    if (job.id !== jobId) return job;
+    const isPhoto = isPhotoRenderFormat(format);
+    const isAudio = format === "audio_aac";
+    const nextWidth = isAudio ? 0 : job.width >= 16 ? job.width : 1920;
+    const nextHeight = isAudio ? 0 : job.height >= 16 ? job.height : 1080;
+    const nextFps = isPhoto || isAudio ? 0 : job.fps >= 1 ? job.fps : 30;
+    const nextDurationMs = isPhoto ? 0 : job.durationMs >= 1000 ? job.durationMs : 30_000;
+    const nextLoudnessLufs = isPhoto
+      ? null
+      : isAudio
+        ? (job.loudnessLufs ?? -16)
+        : job.loudnessLufs;
+    const ext = formatExtensionForRenderFormat(format);
+    const base = sanitizeFilenameSegment(stripRenderFileExtension(job.outputPath)) || "shitateya";
+    const matchedPreset = DELIVER_PRESETS.find((preset) => preset.id === job.presetId);
+    const nextPresetId: RenderJobPresetId =
+      matchedPreset && matchedPreset.format === format ? matchedPreset.id : "custom";
+    const nextEstimatedBytes = estimateRenderJobBytes({
+      format,
+      width: nextWidth,
+      height: nextHeight,
+      fps: nextFps,
+      durationMs: nextDurationMs,
+      qualityPreset: job.qualityPreset,
+      customBitrateKbps: isPhoto || isAudio ? null : job.customBitrateKbps,
+      audioBitrateKbps: isAudio ? 192 : undefined,
+      layerCount,
+    });
+    return {
+      ...job,
+      presetId: nextPresetId,
+      format,
+      outputPath: `${base}.${ext}`,
+      width: nextWidth,
+      height: nextHeight,
+      fps: nextFps,
+      durationMs: nextDurationMs,
+      loudnessLufs: nextLoudnessLufs,
+      estimatedBytes: nextEstimatedBytes,
+      customBitrateKbps: isPhoto || isAudio ? null : job.customBitrateKbps,
+    };
+  });
+}
+
+/**
+ * Applies a batch filename template to all `queued` jobs while preserving non-queued
+ * jobs untouched. Forbidden characters are sanitized and duplicate paths receive automatic
+ * numeric suffixes so silent overwrites never occur.
+ */
+export function applyBulkNamingTemplate(
+  jobs: readonly RenderQueueJob[],
+  template: string,
+  options: { readonly projectName: string; readonly date?: string | Date },
+): ApplyBulkNamingResult {
+  const trimmedTemplate = template.trim();
+  if (!trimmedTemplate) {
+    return {
+      jobs: [...jobs],
+      appliedCount: 0,
+      renamedJobIds: [],
+      rejectedReason: "empty_template",
+    };
+  }
+
+  const queuedCount = jobs.filter((job) => job.status === "queued").length;
+  if (queuedCount === 0) {
+    return {
+      jobs: [...jobs],
+      appliedCount: 0,
+      renamedJobIds: [],
+      rejectedReason: "no_queued_jobs",
+    };
+  }
+
+  const projectSlug = sanitizeFilenameSegment(options.projectName) || "shitateya_project";
+  const dateStamp = formatCompactDateStamp(options.date);
+  const usedLowerPaths = new Set<string>();
+  for (const job of jobs) {
+    if (job.status !== "queued") {
+      const preserved = job.outputPath.trim().toLowerCase();
+      if (preserved) usedLowerPaths.add(preserved);
+    }
+  }
+
+  const renamedJobIds: string[] = [];
+  let queuedIndex = 0;
+
+  const nextJobs = jobs.map((job) => {
+    if (job.status !== "queued") {
+      return job;
+    }
+    queuedIndex += 1;
+    const indexLabel = String(queuedIndex).padStart(2, "0");
+    const resLabel =
+      job.format === "audio_aac"
+        ? "audio"
+        : job.width > 0 && job.height > 0
+          ? `${job.width}x${job.height}`
+          : "default";
+    const rawExpanded = trimmedTemplate
+      .replaceAll("{project}", projectSlug)
+      .replaceAll("{preset}", presetSlugForJob(job))
+      .replaceAll("{date}", dateStamp)
+      .replaceAll("{index}", indexLabel)
+      .replaceAll("{format}", sanitizeFilenameSegment(job.format))
+      .replaceAll("{res}", resLabel);
+
+    const ext = formatExtensionForRenderFormat(job.format);
+    const uniquePath = ensureUniqueOutputPath(rawExpanded, ext, usedLowerPaths);
+    renamedJobIds.push(job.id);
+    return {
+      ...job,
+      outputPath: uniquePath,
+    };
+  });
+
+  return {
+    jobs: nextJobs,
+    appliedCount: renamedJobIds.length,
+    renamedJobIds,
+    rejectedReason: null,
+  };
+}
+
 /**
  * Re-queues ONLY failed jobs so already completed renders are preserved untouched.
  */
@@ -949,6 +1248,31 @@ export const renderQueueActions = {
     const next = updateRenderJobOutputPath(queueState, jobId, outputPath);
     emitQueueChange(next);
     return next;
+  },
+  duplicate(jobId: string): RenderQueueJob[] {
+    const next = duplicateRenderJob(queueState, jobId);
+    emitQueueChange(next);
+    return next;
+  },
+  updatePreset(jobId: string, presetId: DeliverPresetId, layerCount?: number): RenderQueueJob[] {
+    const next = updateRenderJobPreset(queueState, jobId, presetId, layerCount);
+    emitQueueChange(next);
+    return next;
+  },
+  updateFormat(jobId: string, format: RenderQueueFormat, layerCount?: number): RenderQueueJob[] {
+    const next = updateRenderJobFormat(queueState, jobId, format, layerCount);
+    emitQueueChange(next);
+    return next;
+  },
+  applyNamingTemplate(
+    template: string,
+    options: { readonly projectName: string; readonly date?: string | Date },
+  ): ApplyBulkNamingResult {
+    const result = applyBulkNamingTemplate(queueState, template, options);
+    if (result.rejectedReason === null) {
+      emitQueueChange(result.jobs);
+    }
+    return result;
   },
   retryFailed(): RenderQueueJob[] {
     const next = retryFailedJobs(queueState);
