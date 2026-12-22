@@ -122,6 +122,7 @@ import {
   createSampledColor,
   rgbaToHex,
 } from "./selectionGeometry";
+import { resolveProjectTextWarpTelopMap, useTextWarpTelopState } from "./textWarpTelopStore";
 import {
   buildSplitBeforeClipPath,
   computeSplitPositionFromPointer,
@@ -661,6 +662,11 @@ export function PhotoViewport({
     () => resolveProjectGradientPatternMap(gradientPatternState, projectId),
     [gradientPatternState, projectId],
   );
+  const textWarpTelopState = useTextWarpTelopState();
+  const activeLayerTextWarpTelop = useMemo(
+    () => resolveProjectTextWarpTelopMap(textWarpTelopState, projectId),
+    [textWarpTelopState, projectId],
+  );
   const activeLayerBlendIf = useMemo(
     () =>
       projectId && proState.layerBlendIfByProject[projectId]
@@ -1079,6 +1085,7 @@ export function PhotoViewport({
       layerLiquify: activeLayerLiquify,
       layerBlendIf: activeLayerBlendIf,
       layerGradientPattern: activeLayerGradientPattern,
+      layerTextWarpTelop: activeLayerTextWarpTelop,
       colorMatchWipe: activeColorMatchWipe,
       lensPerspective: activeLensPerspective,
       cropStraighten: activeCropStraighten,
@@ -1112,6 +1119,7 @@ export function PhotoViewport({
         layerLiquify: null,
         layerBlendIf: null,
         layerGradientPattern: null,
+        layerTextWarpTelop: null,
         colorMatchWipe: null,
         lensPerspective: null,
         cropStraighten: null,
@@ -1138,6 +1146,7 @@ export function PhotoViewport({
     activeLayerLiquify,
     activeLayerBlendIf,
     activeLayerGradientPattern,
+    activeLayerTextWarpTelop,
     activeColorMatchWipe,
     activeLensPerspective,
     activeCropStraighten,
