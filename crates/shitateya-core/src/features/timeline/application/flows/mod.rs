@@ -1890,6 +1890,53 @@ impl<'a> TimelineFlows<'a> {
         self.repository.save(sequence.clone())?;
         Ok(sequence)
     }
+
+    pub fn execute_idempotent_transaction(
+        &self,
+        project_id: &str,
+        request: crate::features::timeline::domain::idempotent_tx::ExecuteIdempotentTransactionRequest,
+    ) -> Result<
+        (
+            TimelineSequence,
+            crate::features::timeline::domain::idempotent_tx::ExecuteIdempotentTransactionOutcome,
+        ),
+        TimelineError,
+    > {
+        let mut sequence = self.repository.load(project_id)?;
+        let outcome =
+            crate::features::timeline::domain::idempotent_tx::execute_idempotent_transaction(
+                &mut sequence,
+                request,
+            )?;
+        if !outcome.deduplicated {
+            sequence.touch();
+            self.repository.save(sequence.clone())?;
+        }
+        Ok((sequence, outcome))
+    }
+
+    pub fn undo_edit_transaction(
+        &self,
+        project_id: &str,
+        tx_id: &str,
+        force: bool,
+    ) -> Result<
+        (
+            TimelineSequence,
+            crate::features::timeline::domain::idempotent_tx::EditTransactionRecord,
+        ),
+        TimelineError,
+    > {
+        let mut sequence = self.repository.load(project_id)?;
+        let record = crate::features::timeline::domain::idempotent_tx::undo_edit_transaction(
+            &mut sequence,
+            tx_id,
+            force,
+        )?;
+        sequence.touch();
+        self.repository.save(sequence.clone())?;
+        Ok((sequence, record))
+    }
 }
 
 fn find_clip_mut<'a>(

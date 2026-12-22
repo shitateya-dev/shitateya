@@ -1664,6 +1664,7 @@ impl TimelineSequence {
             track_voice_cleanup: self.track_voice_cleanup.clone(),
             compound_definitions: BTreeMap::new(),
             compound_instance_metadata: BTreeMap::new(),
+            edit_transactions: Vec::new(),
             revision: self.revision,
         };
 

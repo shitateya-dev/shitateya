@@ -755,6 +755,7 @@ pub fn slice_sequence_for_preview_segment(
         track_voice_cleanup: BTreeMap::new(),
         compound_definitions: BTreeMap::new(),
         compound_instance_metadata: BTreeMap::new(),
+        edit_transactions: Vec::new(),
         revision: sequence.revision,
     };
 
