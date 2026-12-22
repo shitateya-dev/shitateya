@@ -426,7 +426,7 @@ export function OnionSkinPanel({
                     : "現在選択中のコマを削除（元に戻すで復元可能）"
                 }
                 onClick={() => onionSkinActions.deleteCurrentFrame(projectId)}
-                className="flex items-center justify-center gap-0.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 py-0.5 text-[9px] text-[var(--status-danger)] hover:border-[var(--status-danger)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-45"
+                className="flex items-center justify-center gap-0.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 py-0.5 text-[9px] text-[var(--btn-danger-fg)] hover:border-[var(--btn-danger-border)] hover:bg-[var(--btn-danger-bg)] disabled:cursor-not-allowed disabled:opacity-45"
               >
                 <Trash2 className="h-2.5 w-2.5 shrink-0" />
                 <span>削除</span>

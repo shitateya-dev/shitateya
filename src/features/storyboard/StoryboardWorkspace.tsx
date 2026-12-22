@@ -182,7 +182,7 @@ export function StoryboardWorkspace({
               onClick={() => setViewMode("animatic")}
               className={`flex h-[20px] items-center gap-1 whitespace-nowrap rounded-[2px] px-2 text-[10px] font-semibold transition-colors ${
                 viewMode === "animatic"
-                  ? "bg-[var(--accent-tint)] text-[var(--accent-focus)]"
+                  ? "bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
                   : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
               }`}
             >
@@ -197,7 +197,7 @@ export function StoryboardWorkspace({
               onClick={() => setViewMode("script")}
               className={`flex h-[20px] items-center gap-1 whitespace-nowrap rounded-[2px] px-2 text-[10px] font-semibold transition-colors ${
                 viewMode === "script"
-                  ? "bg-[var(--accent-tint)] text-[var(--accent-focus)]"
+                  ? "bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
                   : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
               }`}
             >
@@ -206,12 +206,12 @@ export function StoryboardWorkspace({
               {(scriptImpactSummary?.impactedCuts.length ?? 0) > 0 ? (
                 <span
                   data-testid="storyboard-script-impact-tab-pill"
-                  className="inline-flex items-center gap-0.5 rounded-[2px] bg-[var(--status-danger)] px-1 py-0 text-[9px] font-bold text-white"
+                  className="inline-flex items-center gap-0.5 rounded-[2px] bg-[var(--status-danger)] px-1 py-0 text-[9px] font-bold text-[var(--status-danger-on-solid)]"
                 >
                   改訂 {scriptImpactSummary?.impactedCuts.length}
                 </span>
               ) : (scriptImpactSummary?.unusedBeats.length ?? 0) > 0 ? (
-                <span className="rounded-[2px] bg-[var(--status-warn)]/20 px-1 py-0 text-[9px] tabular-nums text-[var(--status-warn)]">
+                <span className="rounded-[2px] bg-[var(--tone-amber-bg)] px-1 py-0 text-[9px] tabular-nums text-[var(--tone-amber-fg)]">
                   未使用 {scriptImpactSummary?.unusedBeats.length}
                 </span>
               ) : null}
@@ -224,7 +224,7 @@ export function StoryboardWorkspace({
               onClick={() => setViewMode("review")}
               className={`flex h-[20px] items-center gap-1 whitespace-nowrap rounded-[2px] px-2 text-[10px] font-semibold transition-colors ${
                 viewMode === "review"
-                  ? "bg-[var(--accent-tint)] text-[var(--accent-focus)]"
+                  ? "bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
                   : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
               }`}
             >
@@ -233,13 +233,13 @@ export function StoryboardWorkspace({
               {outOfRangeAnnotationCount > 0 ? (
                 <span
                   data-testid="storyboard-review-out-of-range-pill"
-                  className="inline-flex items-center gap-0.5 rounded-[2px] bg-[var(--status-danger)] px-1 py-0 text-[9px] font-bold text-white"
+                  className="inline-flex items-center gap-0.5 rounded-[2px] bg-[var(--status-danger)] px-1 py-0 text-[9px] font-bold text-[var(--status-danger-on-solid)]"
                 >
                   <AlertTriangle className="h-2.5 w-2.5" />
                   要確認 {outOfRangeAnnotationCount}
                 </span>
               ) : openAnnotationCount > 0 ? (
-                <span className="rounded-[2px] bg-[var(--accent-focus)]/20 px-1 py-0 text-[9px] tabular-nums text-[var(--accent-focus)]">
+                <span className="rounded-[2px] bg-[var(--tone-blue-bg)] px-1 py-0 text-[9px] tabular-nums text-[var(--tone-blue-fg)]">
                   {openAnnotationCount}
                 </span>
               ) : null}
@@ -252,7 +252,7 @@ export function StoryboardWorkspace({
               onClick={() => setViewMode("lipsync")}
               className={`flex h-[20px] items-center gap-1 whitespace-nowrap rounded-[2px] px-2 text-[10px] font-semibold transition-colors ${
                 viewMode === "lipsync"
-                  ? "bg-[var(--accent-tint)] text-[var(--accent-focus)]"
+                  ? "bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
                   : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
               }`}
             >

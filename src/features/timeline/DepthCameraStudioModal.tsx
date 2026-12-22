@@ -623,10 +623,13 @@ export function DepthCameraStudioModal({ studio, open, onClose }: DepthCameraStu
                   {/* 各奥行き面 */}
                   {diagramPlanes.map((plane, idx) => {
                     const x = mapZToDiagramX(plane.depthZ);
-                    const yLabel = 22 + (idx % 3) * 16;
-                    const shortLabel = plane.label.replace(/（.*$/, "").slice(0, 6);
+                    const yLabel = 18 + (idx % 3) * 18;
+                    const shortLabel = plane.label.replace(/（.*$/, "").slice(0, 10);
+                    const pillW = Math.max(42, shortLabel.length * 9.5 + 10);
+                    const halfPill = pillW / 2;
+                    const clampedX = Math.max(halfPill + 4, Math.min(520 - halfPill - 4, x));
                     return (
-                      <g key={plane.key}>
+                      <g key={plane.key} data-testid={`depth-map-plane-${idx}`}>
                         <line
                           x1={x}
                           y1={24}
@@ -641,8 +644,18 @@ export function DepthCameraStudioModal({ studio, open, onClose }: DepthCameraStu
                           }
                           strokeWidth="3"
                         />
+                        <rect
+                          x={clampedX - pillW / 2}
+                          y={yLabel - 10}
+                          width={pillW}
+                          height={13}
+                          rx="3"
+                          fill="var(--bg-canvas)"
+                          stroke="var(--border-subtle)"
+                          strokeWidth="0.7"
+                        />
                         <text
-                          x={x}
+                          x={clampedX}
                           y={yLabel}
                           textAnchor="middle"
                           fontSize="9"

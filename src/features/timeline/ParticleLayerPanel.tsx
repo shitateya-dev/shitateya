@@ -35,14 +35,35 @@ const DEPTH_LABELS: Record<ParticleLayerDepth, string> = {
 };
 
 export function ParticleLayerPanel({ studio }: ParticleLayerPanelProps) {
-  const { particleLayers, selectedId, canUndo } = useParticleLayerState();
+  const { particleLayers, selectedId, canUndo, lastError } = useParticleLayerState();
   const [open, setOpen] = useState(true);
   const [overrideError, setOverrideError] = useState<string | null>(null);
+  const [nameDraft, setNameDraft] = useState<{ layerId: string; value: string } | null>(null);
 
   const selected = useMemo(
     () => particleLayers.find((p) => p.id === selectedId) ?? particleLayers[0] ?? null,
     [particleLayers, selectedId],
   );
+
+  const displayedName =
+    selected && nameDraft && nameDraft.layerId === selected.id
+      ? nameDraft.value
+      : (selected?.name ?? "");
+
+  const commitNameDraft = (layerId: string) => {
+    if (nameDraft && nameDraft.layerId === layerId) {
+      particleStoreActions.updateLayer(
+        layerId,
+        (prev) => ({
+          ...prev,
+          name: nameDraft.value,
+        }),
+        { gestureKey: `name:${layerId}` },
+      );
+      setNameDraft(null);
+    }
+    particleStoreActions.endHistoryGesture(`name:${layerId}`);
+  };
 
   const defaultDurationMs = Math.max(3000, studio.timeline?.totalDurationMs ?? 3000);
   const currentDensity = selected ? effectiveDensityAtMs(selected, studio.playheadMs) : 0;
@@ -123,6 +144,25 @@ export function ParticleLayerPanel({ studio }: ParticleLayerPanelProps) {
             </button>
           </div>
 
+          {lastError && (
+            <div
+              role="alert"
+              data-testid="particle-save-error"
+              className="flex items-center justify-between gap-2 rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-2 py-1 text-[9.5px] text-[var(--btn-danger-fg)]"
+            >
+              <span>{lastError}</span>
+              <button
+                type="button"
+                data-testid="particle-save-error-dismiss"
+                aria-label="保存エラーを閉じる"
+                onClick={() => particleStoreActions.clearLastError()}
+                className="shrink-0 rounded-[2px] border border-[var(--btn-danger-border)] px-1 py-0.5 text-[9px] font-medium hover:bg-[var(--btn-danger-bg-hover)]"
+              >
+                閉じる
+              </button>
+            </div>
+          )}
+
           {particleLayers.length === 0 ? (
             <div className="rounded-[2px] border border-dashed border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-2 text-[10px] leading-relaxed text-[var(--text-muted)]">
               同じコマに戻れば必ず同じ位置・回転・色で雨や紙吹雪を再現できます。人物の奥と手前に分けて重ねられます。
@@ -176,7 +216,7 @@ export function ParticleLayerPanel({ studio }: ParticleLayerPanelProps) {
                       data-testid="particle-layer-remove-btn"
                       aria-label={`${layer.name} を削除`}
                       onClick={() => particleStoreActions.removeLayer(layer.id)}
-                      className="text-[var(--text-muted)] hover:text-rose-600 dark:hover:text-rose-400"
+                      className="text-[var(--text-muted)] hover:text-[var(--btn-danger-fg)]"
                     >
                       <Trash2 className="h-3 w-3" />
                     </button>
@@ -194,14 +234,34 @@ export function ParticleLayerPanel({ studio }: ParticleLayerPanelProps) {
                 </label>
                 <input
                   id="particle-name-input"
+                  data-testid="particle-name-input"
                   type="text"
-                  value={selected.name}
-                  onChange={(e) =>
-                    particleStoreActions.updateLayer(selected.id, (prev) => ({
-                      ...prev,
-                      name: e.target.value,
-                    }))
-                  }
+                  value={displayedName}
+                  onFocus={() => {
+                    particleStoreActions.beginHistoryGesture(`name:${selected.id}`);
+                    setNameDraft({ layerId: selected.id, value: selected.name });
+                  }}
+                  onChange={(e) => {
+                    const nextVal = e.target.value;
+                    setNameDraft({ layerId: selected.id, value: nextVal });
+                    // Defer empty-string fallback until blur/Enter so select-all + delete does not snap to default name.
+                    if (nextVal.trim().length > 0) {
+                      particleStoreActions.updateLayer(
+                        selected.id,
+                        (prev) => ({
+                          ...prev,
+                          name: nextVal,
+                        }),
+                        { gestureKey: `name:${selected.id}` },
+                      );
+                    }
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.currentTarget.blur();
+                    }
+                  }}
+                  onBlur={() => commitNameDraft(selected.id)}
                   className="w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[10px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
                 />
               </div>
@@ -267,11 +327,25 @@ export function ParticleLayerPanel({ studio }: ParticleLayerPanelProps) {
                     max={75}
                     step={1}
                     value={selected.angleDeg}
+                    onPointerDown={() =>
+                      particleStoreActions.beginHistoryGesture(`angle:${selected.id}`)
+                    }
+                    onPointerUp={() =>
+                      particleStoreActions.endHistoryGesture(`angle:${selected.id}`)
+                    }
+                    onPointerCancel={() =>
+                      particleStoreActions.endHistoryGesture(`angle:${selected.id}`)
+                    }
+                    onBlur={() => particleStoreActions.endHistoryGesture(`angle:${selected.id}`)}
                     onChange={(e) =>
-                      particleStoreActions.updateLayer(selected.id, (prev) => ({
-                        ...prev,
-                        angleDeg: Number(e.target.value),
-                      }))
+                      particleStoreActions.updateLayer(
+                        selected.id,
+                        (prev) => ({
+                          ...prev,
+                          angleDeg: Number(e.target.value),
+                        }),
+                        { gestureKey: `angle:${selected.id}` },
+                      )
                     }
                     className="w-full accent-[var(--accent-focus)]"
                   />
@@ -291,11 +365,25 @@ export function ParticleLayerPanel({ studio }: ParticleLayerPanelProps) {
                     max={2}
                     step={0.05}
                     value={selected.windSpeed}
+                    onPointerDown={() =>
+                      particleStoreActions.beginHistoryGesture(`wind:${selected.id}`)
+                    }
+                    onPointerUp={() =>
+                      particleStoreActions.endHistoryGesture(`wind:${selected.id}`)
+                    }
+                    onPointerCancel={() =>
+                      particleStoreActions.endHistoryGesture(`wind:${selected.id}`)
+                    }
+                    onBlur={() => particleStoreActions.endHistoryGesture(`wind:${selected.id}`)}
                     onChange={(e) =>
-                      particleStoreActions.updateLayer(selected.id, (prev) => ({
-                        ...prev,
-                        windSpeed: Number(e.target.value),
-                      }))
+                      particleStoreActions.updateLayer(
+                        selected.id,
+                        (prev) => ({
+                          ...prev,
+                          windSpeed: Number(e.target.value),
+                        }),
+                        { gestureKey: `wind:${selected.id}` },
+                      )
                     }
                     className="w-full accent-[var(--accent-focus)]"
                   />
@@ -328,7 +416,16 @@ export function ParticleLayerPanel({ studio }: ParticleLayerPanelProps) {
                     max={MAX_PARTICLE_DENSITY}
                     step={5}
                     value={selected.density}
-                    onPointerDown={() => particleStoreActions.beginHistoryGesture()}
+                    onPointerDown={() =>
+                      particleStoreActions.beginHistoryGesture(`density:${selected.id}`)
+                    }
+                    onPointerUp={() =>
+                      particleStoreActions.endHistoryGesture(`density:${selected.id}`)
+                    }
+                    onPointerCancel={() =>
+                      particleStoreActions.endHistoryGesture(`density:${selected.id}`)
+                    }
+                    onBlur={() => particleStoreActions.endHistoryGesture(`density:${selected.id}`)}
                     onChange={(e) =>
                       particleStoreActions.updateLayer(
                         selected.id,
@@ -336,7 +433,7 @@ export function ParticleLayerPanel({ studio }: ParticleLayerPanelProps) {
                           ...prev,
                           density: Number(e.target.value),
                         }),
-                        { recordHistory: false },
+                        { gestureKey: `density:${selected.id}` },
                       )
                     }
                     className="w-full accent-[var(--accent-focus)]"
@@ -357,11 +454,25 @@ export function ParticleLayerPanel({ studio }: ParticleLayerPanelProps) {
                     max={64}
                     step={1}
                     value={selected.sizePx}
+                    onPointerDown={() =>
+                      particleStoreActions.beginHistoryGesture(`size:${selected.id}`)
+                    }
+                    onPointerUp={() =>
+                      particleStoreActions.endHistoryGesture(`size:${selected.id}`)
+                    }
+                    onPointerCancel={() =>
+                      particleStoreActions.endHistoryGesture(`size:${selected.id}`)
+                    }
+                    onBlur={() => particleStoreActions.endHistoryGesture(`size:${selected.id}`)}
                     onChange={(e) =>
-                      particleStoreActions.updateLayer(selected.id, (prev) => ({
-                        ...prev,
-                        sizePx: Number(e.target.value),
-                      }))
+                      particleStoreActions.updateLayer(
+                        selected.id,
+                        (prev) => ({
+                          ...prev,
+                          sizePx: Number(e.target.value),
+                        }),
+                        { gestureKey: `size:${selected.id}` },
+                      )
                     }
                     className="w-full accent-[var(--accent-focus)]"
                   />
@@ -381,11 +492,25 @@ export function ParticleLayerPanel({ studio }: ParticleLayerPanelProps) {
                     max={4}
                     step={0.05}
                     value={selected.speed}
+                    onPointerDown={() =>
+                      particleStoreActions.beginHistoryGesture(`speed:${selected.id}`)
+                    }
+                    onPointerUp={() =>
+                      particleStoreActions.endHistoryGesture(`speed:${selected.id}`)
+                    }
+                    onPointerCancel={() =>
+                      particleStoreActions.endHistoryGesture(`speed:${selected.id}`)
+                    }
+                    onBlur={() => particleStoreActions.endHistoryGesture(`speed:${selected.id}`)}
                     onChange={(e) =>
-                      particleStoreActions.updateLayer(selected.id, (prev) => ({
-                        ...prev,
-                        speed: Number(e.target.value),
-                      }))
+                      particleStoreActions.updateLayer(
+                        selected.id,
+                        (prev) => ({
+                          ...prev,
+                          speed: Number(e.target.value),
+                        }),
+                        { gestureKey: `speed:${selected.id}` },
+                      )
                     }
                     className="w-full accent-[var(--accent-focus)]"
                   />
@@ -468,7 +593,7 @@ export function ParticleLayerPanel({ studio }: ParticleLayerPanelProps) {
                   <div
                     role="alert"
                     data-testid="particle-override-error"
-                    className="rounded-[2px] border border-rose-500/40 bg-rose-500/10 px-1.5 py-1 text-[9px] text-rose-700 dark:text-rose-300"
+                    className="rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-1.5 py-1 text-[9px] text-[var(--btn-danger-fg)]"
                   >
                     {overrideError}
                   </div>
@@ -479,6 +604,15 @@ export function ParticleLayerPanel({ studio }: ParticleLayerPanelProps) {
                   </div>
                 ) : (
                   <div className="space-y-1">
+                    <div
+                      aria-hidden="true"
+                      className="grid grid-cols-[1fr_1fr_1fr_auto] items-center gap-1 px-1 text-[9px] text-[var(--text-secondary)]"
+                    >
+                      <span>開始 (ms)</span>
+                      <span>終了 (ms)</span>
+                      <span>粒数</span>
+                      <span className="w-3" />
+                    </div>
                     {selected.densityOverrides.map((ov) => (
                       <div
                         key={ov.id}
@@ -545,7 +679,7 @@ export function ParticleLayerPanel({ studio }: ParticleLayerPanelProps) {
                             setOverrideError(null);
                             particleStoreActions.removeDensityOverride(selected.id, ov.id);
                           }}
-                          className="text-[var(--text-muted)] hover:text-rose-600 dark:hover:text-rose-400"
+                          className="text-[var(--text-muted)] hover:text-[var(--btn-danger-fg)]"
                         >
                           <Trash2 className="h-3 w-3" />
                         </button>

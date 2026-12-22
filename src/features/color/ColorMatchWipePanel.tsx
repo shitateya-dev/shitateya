@@ -706,13 +706,13 @@ export function ColorMatchWipePanel({
           {/* Side Labels */}
           <span
             data-testid="wipe-first-side-badge"
-            className="pointer-events-none absolute top-1.5 left-1.5 rounded-[2px] bg-[rgba(18,19,22,0.8)] px-1.5 py-0.5 text-[9px] font-medium text-[var(--text-secondary)]"
+            className="pointer-events-none absolute top-1.5 left-1.5 rounded-[2px] border border-[var(--canvas-hud-border)] bg-[var(--canvas-hud-bg)] px-1.5 py-0.5 text-[9px] font-medium text-[var(--canvas-hud-muted)]"
           >
             {firstSideLabel}
           </span>
           <span
             data-testid="wipe-second-side-badge"
-            className="pointer-events-none absolute right-1.5 bottom-1.5 rounded-[2px] bg-[rgba(18,19,22,0.8)] px-1.5 py-0.5 text-[9px] font-medium text-[var(--text-primary)]"
+            className="pointer-events-none absolute right-1.5 bottom-1.5 rounded-[2px] border border-[var(--canvas-hud-border)] bg-[var(--canvas-hud-bg)] px-1.5 py-0.5 text-[9px] font-medium text-[var(--canvas-hud-fg)]"
           >
             補正後
           </span>

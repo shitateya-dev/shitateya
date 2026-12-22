@@ -848,7 +848,19 @@ export function CanvasSizeModal({
                     strokeWidth="1.6"
                   />
 
-                  {/* Original / Old Canvas Rect */}
+                  {/* Original / Old Canvas Rect (dual dark+light dashed border stays visible on white, black, transparent, and blur fills) */}
+                  <rect
+                    x={oldRect.x}
+                    y={oldRect.y}
+                    width={oldRect.width}
+                    height={oldRect.height}
+                    rx={1.5}
+                    fill="rgba(15, 23, 42, 0.08)"
+                    stroke="#0f172a"
+                    strokeOpacity="0.85"
+                    strokeWidth="2.2"
+                    strokeDasharray="4 2.5"
+                  />
                   <rect
                     data-testid="canvas-preview-old-box"
                     x={oldRect.x}
@@ -856,9 +868,9 @@ export function CanvasSizeModal({
                     width={oldRect.width}
                     height={oldRect.height}
                     rx={1.5}
-                    fill="rgba(230, 232, 236, 0.14)"
-                    stroke="#e6e8ec"
-                    strokeWidth="1.2"
+                    fill="none"
+                    stroke="#f8fafc"
+                    strokeWidth="1.1"
                     strokeDasharray="4 2.5"
                   />
 
