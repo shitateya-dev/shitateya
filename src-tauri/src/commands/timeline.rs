@@ -10,14 +10,15 @@ use shitateya_core::features::timeline::domain::{
     ClipAudioDspSpec, ClipColorAdjustment, ClipLutSpec, ClipPlacementMode, ClipTransform,
     ColorCurvePoint, ColorCurvesSpec, ColorNodeGraphSpec, ColorNodeKind, ColorNodeTopology,
     ColorPipelineNode, CustomLutEntry, DuckingRule, EasingKind, EffectKind, EffectSpec,
-    ExportQuality, FilmGrainSize, FilmLookSpec, HslQualifierGrade, HslQualifierSpec, KaraokeMode,
-    KaraokeSubtitleSpec, KeyframePatch, KeyframeProperty, KeyframeSpec, LoudnessPreset,
-    Model3dClipSpec, PowerWindowGrade, PowerWindowShape, PowerWindowSpec, PreviewCachePlan,
-    PreviewCacheSegmentState, PreviewCacheSegmentStatus, SerialCustomGradeDelta, SpeedRampSegment,
-    SpeedRampSpec, StyledTransitionSpec, SubtitleAnimation, SubtitleCue, SubtitlePosition,
-    SubtitleStyle, TimelineBlendMode, TimelineClip, TimelineMarker, TimelineMarkerKind,
-    TimelineSequence, TimelineTrack, TrackKind, TransitionKind, TransitionSpec, TransitionStyle,
-    VideoEncodingSettings, VideoExportSpec,
+    ExportQuality, FilmGrainSize, FilmLookSpec, HslQualifierGrade, HslQualifierSpec,
+    HumRemovalMode, KaraokeMode, KaraokeSubtitleSpec, KeyframePatch, KeyframeProperty,
+    KeyframeSpec, LoudnessPreset, Model3dClipSpec, PowerWindowGrade, PowerWindowShape,
+    PowerWindowSpec, PreviewCachePlan, PreviewCacheSegmentState, PreviewCacheSegmentStatus,
+    SerialCustomGradeDelta, SpeedRampSegment, SpeedRampSpec, StyledTransitionSpec,
+    SubtitleAnimation, SubtitleCue, SubtitlePosition, SubtitleStyle, TimelineBlendMode,
+    TimelineClip, TimelineMarker, TimelineMarkerKind, TimelineSequence, TimelineTrack, TrackKind,
+    TransitionKind, TransitionSpec, TransitionStyle, VideoEncodingSettings, VideoExportSpec,
+    VoiceCleanupSpec,
 };
 use tauri::{AppHandle, Emitter, State};
 
@@ -34,11 +35,11 @@ use crate::contracts::{
     CustomLutEntryDto, DeleteCustomLutInput, DetectAudioBeatsInput, DetectAudioBeatsResultDto,
     DuckingRuleDto, EasingKindDto, EffectKindDto, EffectSpecDto, ExportProgressEventDto,
     ExportSubtitlesSrtInput, ExportVideoInput, ExportVideoResultDto, FilmGrainSizeDto,
-    FilmLookSpecDto, HslQualifierGradeDto, HslQualifierSpecDto, ImportSubtitlesSrtInput,
-    InspectPreviewCacheInput, KaraokeModeDto, KaraokeSubtitleSpecDto, KeyframePropertyDto,
-    KeyframeSpecDto, Model3dCameraKeyframeDto, Model3dClipSpecDto, Model3dTransformKeyframeDto,
-    MoveTimelineClipInput, PowerWindowGradeDto, PowerWindowShapeDto, PowerWindowSpecDto,
-    PreparePreviewCacheInput, PreviewCachePlanDto, PreviewCacheSegmentStateDto,
+    FilmLookSpecDto, HslQualifierGradeDto, HslQualifierSpecDto, HumRemovalModeDto,
+    ImportSubtitlesSrtInput, InspectPreviewCacheInput, KaraokeModeDto, KaraokeSubtitleSpecDto,
+    KeyframePropertyDto, KeyframeSpecDto, Model3dCameraKeyframeDto, Model3dClipSpecDto,
+    Model3dTransformKeyframeDto, MoveTimelineClipInput, PowerWindowGradeDto, PowerWindowShapeDto,
+    PowerWindowSpecDto, PreparePreviewCacheInput, PreviewCachePlanDto, PreviewCacheSegmentStateDto,
     PreviewCacheSegmentStatusDto, RemoveAdjustmentClipInput, RemoveAudioSplitEditInput,
     RemoveClipEffectInput, RemoveClipKeyframeInput, RemoveClipSpeedRampInput,
     RemoveStyledTransitionInput, RemoveSubtitleCueInput, RemoveTimelineClipInput,
@@ -46,15 +47,16 @@ use crate::contracts::{
     SetAudioMixPresetInput, SetAudioSplitEditInput, SetClipAdvancedColorInput,
     SetClipAudioMixInput, SetClipBlendModeInput, SetClipSpeedRampInput,
     SetDefaultKaraokeSubtitleInput, SetStyledTransitionInput, SetSubtitleKaraokeInput,
-    SetTrackAudioMixInput, SetTrackStateInput, SetTransitionInput, SnapToNearestMarkerInput,
-    SnapToNearestMarkerResultDto, SpeedRampSegmentDto, SpeedRampSpecDto, SplitTimelineClipInput,
-    SplitTimelineClipResultDto, StyledTransitionSpecDto, SubtitleAnimationDto, SubtitleCueDto,
-    SubtitlePositionDto, SubtitleStyleDto, TimelineBlendModeDto, TimelineClipDto,
-    TimelineFrameMetaDto, TimelineMarkerDto, TimelineMarkerKindDto, TimelineSnapshotDto,
-    TimelineTrackDto, TrackKindDto, TransitionKindDto, TransitionSpecDto, TransitionStyleDto,
-    TrimTimelineClipInput, UpdateClipAdjustmentInput, UpdateClipKeyframeInput,
-    UpdateClipTransformInput, UpsertAdjustmentClipInput, UpsertClipKeyframeInput,
-    UpsertCustomLutInput, UpsertDuckingRuleInput, UpsertSubtitleCueInput,
+    SetTrackAudioMixInput, SetTrackStateInput, SetTrackVoiceCleanupInput, SetTransitionInput,
+    SnapToNearestMarkerInput, SnapToNearestMarkerResultDto, SpeedRampSegmentDto, SpeedRampSpecDto,
+    SplitTimelineClipInput, SplitTimelineClipResultDto, StyledTransitionSpecDto,
+    SubtitleAnimationDto, SubtitleCueDto, SubtitlePositionDto, SubtitleStyleDto,
+    TimelineBlendModeDto, TimelineClipDto, TimelineFrameMetaDto, TimelineMarkerDto,
+    TimelineMarkerKindDto, TimelineSnapshotDto, TimelineTrackDto, TrackKindDto, TransitionKindDto,
+    TransitionSpecDto, TransitionStyleDto, TrimTimelineClipInput, UpdateClipAdjustmentInput,
+    UpdateClipKeyframeInput, UpdateClipTransformInput, UpsertAdjustmentClipInput,
+    UpsertClipKeyframeInput, UpsertCustomLutInput, UpsertDuckingRuleInput, UpsertSubtitleCueInput,
+    VoiceCleanupSpecDto,
 };
 
 #[tauri::command]
@@ -472,6 +474,21 @@ pub fn set_default_karaoke_subtitle(
         &input.project_id,
         input.karaoke.map(from_karaoke_subtitle_dto),
         input.apply_to_existing_cues.unwrap_or(false),
+        "gui",
+    )?;
+    Ok(to_timeline_snapshot_dto(seq))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn set_track_voice_cleanup(
+    state: State<'_, AppState>,
+    input: SetTrackVoiceCleanupInput,
+) -> Result<TimelineSnapshotDto, AppError> {
+    let seq = state.core.set_track_voice_cleanup(
+        &input.project_id,
+        &input.track_id,
+        input.voice_cleanup.map(from_voice_cleanup_dto),
         "gui",
     )?;
     Ok(to_timeline_snapshot_dto(seq))
@@ -2138,6 +2155,50 @@ fn to_timeline_marker_dto(marker: TimelineMarker) -> TimelineMarkerDto {
     }
 }
 
+fn from_hum_removal_mode_dto(mode: HumRemovalModeDto) -> HumRemovalMode {
+    match mode {
+        HumRemovalModeDto::Off => HumRemovalMode::Off,
+        HumRemovalModeDto::EastJp50Hz => HumRemovalMode::EastJp50Hz,
+        HumRemovalModeDto::WestJp60Hz => HumRemovalMode::WestJp60Hz,
+    }
+}
+
+fn to_hum_removal_mode_dto(mode: HumRemovalMode) -> HumRemovalModeDto {
+    match mode {
+        HumRemovalMode::Off => HumRemovalModeDto::Off,
+        HumRemovalMode::EastJp50Hz => HumRemovalModeDto::EastJp50Hz,
+        HumRemovalMode::WestJp60Hz => HumRemovalModeDto::WestJp60Hz,
+    }
+}
+
+fn from_voice_cleanup_dto(dto: VoiceCleanupSpecDto) -> VoiceCleanupSpec {
+    VoiceCleanupSpec {
+        enabled: dto.enabled,
+        preset_id: dto.preset_id,
+        voice_isolation_pct: dto.voice_isolation_pct,
+        rumble_cut_hz: dto.rumble_cut_hz,
+        de_esser_reduction_db: dto.de_esser_reduction_db,
+        de_esser_freq_hz: dto.de_esser_freq_hz,
+        hum_removal_mode: from_hum_removal_mode_dto(dto.hum_removal_mode),
+        clarity_boost_db: dto.clarity_boost_db,
+        bypassed: dto.bypassed,
+    }
+}
+
+fn to_voice_cleanup_dto(spec: VoiceCleanupSpec) -> VoiceCleanupSpecDto {
+    VoiceCleanupSpecDto {
+        enabled: spec.enabled,
+        preset_id: spec.preset_id,
+        voice_isolation_pct: spec.voice_isolation_pct,
+        rumble_cut_hz: spec.rumble_cut_hz,
+        de_esser_reduction_db: spec.de_esser_reduction_db,
+        de_esser_freq_hz: spec.de_esser_freq_hz,
+        hum_removal_mode: to_hum_removal_mode_dto(spec.hum_removal_mode),
+        clarity_boost_db: spec.clarity_boost_db,
+        bypassed: spec.bypassed,
+    }
+}
+
 pub(crate) fn to_timeline_snapshot_dto(seq: TimelineSequence) -> TimelineSnapshotDto {
     let total_duration_ms = seq.total_duration_ms();
     let audible_track_ids = seq.audible_track_ids(seq.active_mix_preset);
@@ -2155,6 +2216,11 @@ pub(crate) fn to_timeline_snapshot_dto(seq: TimelineSequence) -> TimelineSnapsho
         })
         .collect();
     let default_karaoke_subtitle = seq.default_karaoke_subtitle.map(to_karaoke_subtitle_dto);
+    let track_voice_cleanup: BTreeMap<String, VoiceCleanupSpecDto> = seq
+        .track_voice_cleanup
+        .into_iter()
+        .map(|(k, v)| (k, to_voice_cleanup_dto(v)))
+        .collect();
     TimelineSnapshotDto {
         project_id: seq.project_id,
         width: seq.width,
@@ -2204,6 +2270,7 @@ pub(crate) fn to_timeline_snapshot_dto(seq: TimelineSequence) -> TimelineSnapsho
         ),
         custom_luts: (!custom_luts.is_empty()).then_some(custom_luts),
         default_karaoke_subtitle,
+        track_voice_cleanup: (!track_voice_cleanup.is_empty()).then_some(track_voice_cleanup),
         revision: seq.revision,
     }
 }
