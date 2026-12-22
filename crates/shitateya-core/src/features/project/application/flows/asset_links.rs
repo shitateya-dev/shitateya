@@ -12,7 +12,7 @@ use crate::features::project::domain::asset_links::{
     is_relative_reference, match_relink_candidate, portable_reference, resolve_reference,
     safe_relative_companion_subpath, AmbiguousRelink, AssetCollectionReport, AssetMove,
     AssetReference, AssetRelinkReport, AssetRelinkRequest, AssetRemap, RelinkMatch,
-    RelinkNeedsConfirmation,
+    RelinkNeedsConfirmation, PORTABLE_SETTINGS_MANIFEST_FILENAME,
 };
 use crate::features::project::domain::ProjectError;
 
@@ -136,11 +136,16 @@ impl<'a> AssetLinkFlows<'a> {
             reused: Vec::new(),
             already_inside_count: 0,
             missing: Vec::new(),
+            settings_manifest_path: None,
+            settings_manifest: None,
         };
         let mut remap = AssetRemap::new();
         let mut taken_targets = BTreeSet::new();
         for reference in references {
             let source = self.files.absolute_path(&reference.path)?;
+            if is_portable_settings_manifest_path(&source, &assets_dir) {
+                continue;
+            }
             if portable_reference(&source, &assets_dir) != source {
                 report.already_inside_count += 1;
                 continue;
@@ -267,6 +272,19 @@ impl<'a> AssetLinkFlows<'a> {
     ) -> Result<AssetRemap, ProjectError> {
         let mut remap = AssetRemap::new();
         for replacement in replacements {
+            if replacement.from.trim().is_empty() || replacement.to.trim().is_empty() {
+                return Err(ProjectError::InvalidSpec(
+                    "Replacement 'from' and 'to' paths must not be empty".to_string(),
+                ));
+            }
+            if is_relative_reference(&replacement.to)
+                && safe_relative_companion_subpath(&replacement.to).is_none()
+            {
+                return Err(ProjectError::InvalidSpec(format!(
+                    "Replacement path escapes base directory: {}",
+                    replacement.to
+                )));
+            }
             if !references.iter().any(|r| r.path == replacement.from) {
                 return Err(ProjectError::InvalidSpec(format!(
                     "'{}' is not used by this project",
@@ -555,6 +573,11 @@ impl<'a> AssetLinkFlows<'a> {
         }
         Ok(())
     }
+}
+
+fn is_portable_settings_manifest_path(source: &str, assets_dir: &str) -> bool {
+    let manifest_path = Path::new(assets_dir).join(PORTABLE_SETTINGS_MANIFEST_FILENAME);
+    Path::new(source) == manifest_path
 }
 
 fn is_multi_file_model3d_path(path: &str) -> bool {

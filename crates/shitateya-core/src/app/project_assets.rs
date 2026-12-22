@@ -3,13 +3,15 @@
 //! Photo（レイヤー・素材プール）とタイムライン（クリップ・別音声）の素材参照を 1 つの一覧に集め、
 //! 保存・読み込み・まとめ・つなぎ直しのどれでも、同じ付け替え表を両方へ当てる。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
 use super::{CoreError, ShitateyaApp, ShtProjectBundle};
 use crate::features::project::application::flows::asset_links::AssetLinkFlows;
 use crate::features::project::domain::asset_links::{
     group_asset_references, AssetCollectionReport, AssetReference, AssetRelinkReport,
-    AssetRelinkRequest, AssetRemap, AssetUser, AssetUserKind,
+    AssetRelinkRequest, AssetRemap, AssetUser, AssetUserKind, PortableSettingUsage,
+    PortableSettingsManifest, PORTABLE_SETTINGS_MANIFEST_FILENAME,
 };
 use crate::features::project::domain::{ProjectDocument, ProjectError};
 use crate::features::timeline::domain::media_sources::TimelineMediaUser;
@@ -30,9 +32,18 @@ impl ShitateyaApp {
     ) -> Result<AssetCollectionReport, CoreError> {
         let project_file = self.saved_project_file(project_id)?;
         let references = self.asset_references(project_id)?;
-        let (remap, report) = self
+        let (remap, mut report) = self
             .asset_link_flows()
             .collect_assets(&project_file, references)?;
+        if let Some(manifest) = self.build_portable_settings_manifest(project_id)? {
+            let manifest_path = Path::new(&report.assets_dir)
+                .join(PORTABLE_SETTINGS_MANIFEST_FILENAME)
+                .to_string_lossy()
+                .into_owned();
+            write_settings_manifest_atomically(&manifest_path, &manifest)?;
+            report.settings_manifest_path = Some(manifest_path);
+            report.settings_manifest = Some(manifest);
+        }
         self.apply_asset_remap(
             project_id,
             &project_file,
@@ -113,39 +124,57 @@ impl ShitateyaApp {
                     track_id,
                     clip_id,
                     name,
+                    compound_id,
+                    compound_name,
                 } => AssetUser {
                     kind: AssetUserKind::TimelineClip,
                     id: clip_id,
                     name,
                     track_id: Some(track_id),
+                    compound_id,
+                    compound_name,
                 },
-                TimelineMediaUser::SeparateAudio { clip_id } => AssetUser {
+                TimelineMediaUser::SeparateAudio {
+                    clip_id,
+                    compound_id,
+                    compound_name,
+                } => AssetUser {
                     kind: AssetUserKind::AudioSplitEdit,
                     name: clip_id.clone(),
                     id: clip_id,
                     track_id: None,
+                    compound_id,
+                    compound_name,
                 },
                 TimelineMediaUser::TrimPathMarker { overlay_id, name } => AssetUser {
                     kind: AssetUserKind::TimelineClip,
                     id: overlay_id,
                     name,
                     track_id: None,
+                    compound_id: None,
+                    compound_name: None,
                 },
                 TimelineMediaUser::ImageSequenceFrame {
                     track_id,
                     clip_id,
                     name,
+                    compound_id,
+                    compound_name,
                     ..
                 }
                 | TimelineMediaUser::ImageSequenceSubstitute {
                     track_id,
                     clip_id,
                     name,
+                    compound_id,
+                    compound_name,
                 } => AssetUser {
                     kind: AssetUserKind::TimelineClip,
                     id: clip_id,
                     name,
                     track_id: Some(track_id),
+                    compound_id,
+                    compound_name,
                 },
             };
             (source.path, user)
@@ -156,6 +185,71 @@ impl ShitateyaApp {
                 .into_iter()
                 .chain(timeline_entries),
         ))
+    }
+
+    fn build_portable_settings_manifest(
+        &self,
+        project_id: &str,
+    ) -> Result<Option<PortableSettingsManifest>, CoreError> {
+        let document = self.project_flows().get_project(project_id)?.document;
+        let timeline = self.timeline_flows().get_timeline(project_id)?;
+        let entries = timeline.collect_scene_setting_refs();
+        let ctx = document.production_context.as_ref();
+        if ctx.is_none() && entries.is_empty() {
+            return Ok(None);
+        }
+
+        let mut adopted_versions = BTreeSet::new();
+        let mut char_ids = BTreeSet::new();
+        let mut location_ids = BTreeSet::new();
+        let mut costume_ids = BTreeSet::new();
+        let mut usages = Vec::with_capacity(entries.len());
+        let mut cut_overrides = Vec::new();
+
+        for entry in entries {
+            if let Some(ref v) = entry.settings.setting_version {
+                adopted_versions.insert(v.clone());
+            }
+            for cid in &entry.settings.character_ids {
+                char_ids.insert(cid.clone());
+            }
+            if let Some(ref lid) = entry.settings.location_id {
+                location_ids.insert(lid.clone());
+            }
+            if let Some(ref cid) = entry.settings.costume_id {
+                costume_ids.insert(cid.clone());
+            }
+            let usage = PortableSettingUsage {
+                clip_id: entry.clip_id,
+                clip_name: entry.clip_name,
+                compound_id: entry.compound_id,
+                compound_name: entry.compound_name,
+                character_ids: entry.settings.character_ids,
+                location_id: entry.settings.location_id,
+                costume_id: entry.settings.costume_id,
+                setting_version: entry.settings.setting_version,
+                costume_override: entry.settings.costume_override,
+            };
+            if usage.costume_override.is_some() {
+                cut_overrides.push(usage.clone());
+            }
+            usages.push(usage);
+        }
+
+        Ok(Some(PortableSettingsManifest {
+            schema_version: 1,
+            production_uid: ctx.map(|c| c.production_uid.clone()),
+            series_id: ctx.and_then(|c| c.series_id.clone()),
+            series_title: ctx.and_then(|c| c.series_title.clone()),
+            episode_id: ctx.and_then(|c| c.episode_id.clone()),
+            shared_scope_id: ctx.and_then(|c| c.shared_scope_id.clone()),
+            adopted_versions: adopted_versions.into_iter().collect(),
+            referenced_character_ids: char_ids.into_iter().collect(),
+            referenced_location_ids: location_ids.into_iter().collect(),
+            referenced_costume_ids: costume_ids.into_iter().collect(),
+            cut_overrides,
+            usages,
+        }))
     }
 
     fn saved_project_file(&self, project_id: &str) -> Result<String, CoreError> {
@@ -192,6 +286,38 @@ impl ShitateyaApp {
         self.save_project_to_path(project_id, project_file)?;
         Ok(())
     }
+}
+
+fn write_settings_manifest_atomically(
+    manifest_path: &str,
+    manifest: &PortableSettingsManifest,
+) -> Result<(), CoreError> {
+    let target = Path::new(manifest_path);
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent).map_err(|err| {
+            CoreError::Project(ProjectError::InvalidSpec(format!(
+                "Failed to create assets directory for settings manifest: {err}"
+            )))
+        })?;
+    }
+    let json = serde_json::to_vec_pretty(manifest).map_err(|err| {
+        CoreError::Project(ProjectError::InvalidSpec(format!(
+            "Failed to serialize settings manifest: {err}"
+        )))
+    })?;
+    let tmp_path = target.with_extension("json.tmp");
+    std::fs::write(&tmp_path, json).map_err(|err| {
+        CoreError::Project(ProjectError::InvalidSpec(format!(
+            "Failed to write temporary settings manifest: {err}"
+        )))
+    })?;
+    if let Err(err) = std::fs::rename(&tmp_path, target) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(CoreError::Project(ProjectError::InvalidSpec(format!(
+            "Failed to finalize settings manifest: {err}"
+        ))));
+    }
+    Ok(())
 }
 
 fn asset_paths(document: &ProjectDocument, timeline: Option<&TimelineSequence>) -> Vec<String> {
