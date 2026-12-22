@@ -1425,6 +1425,7 @@ fn collect_track_matte_source_layers(
                     } else {
                         None
                     },
+                    source_fps: sequence.clip_source_fps(&clip.id),
                     blur_effect_disabled: clip.is_blur_effect_explicitly_disabled(),
                 },
             );
