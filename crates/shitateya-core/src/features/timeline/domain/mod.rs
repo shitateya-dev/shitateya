@@ -20,6 +20,7 @@ pub mod subtitle_wrap;
 pub mod subtitles;
 pub mod transform_hierarchy;
 pub mod transitions;
+pub mod trim_path;
 pub mod visibility;
 pub mod voice_cleanup;
 
@@ -138,9 +139,9 @@ pub use render_plan::{
     DuckingWindow, FfmpegInputSpec, ReferencedMediaAsset, TimelineRenderPlan, VideoLayerPlan,
 };
 pub use smooth_zoom::{
-    evaluate_keyframes_at_ms_f64, evaluate_keyframes_at_ms_f64_with_fps, is_smooth_zoom_eligible,
-    resolve_smooth_zoom_transform, resolve_smooth_zoom_transform_with_fps, smooth_zoom_frame_count,
-    SmoothZoomMapping,
+    evaluate_blur_radius_at_ms_with_fps, evaluate_keyframes_at_ms_f64,
+    evaluate_keyframes_at_ms_f64_with_fps, is_smooth_zoom_eligible, resolve_smooth_zoom_transform,
+    resolve_smooth_zoom_transform_with_fps, smooth_zoom_frame_count, SmoothZoomMapping,
 };
 pub use subtitle_wrap::{
     char_width_factor, estimate_line_width_px, is_line_end_prohibited, is_line_start_prohibited,
@@ -173,6 +174,13 @@ pub use transitions::{
     whip_zoom_amount, whip_zoom_in_factor, whip_zoom_out_factor, ActiveLayerTransition,
     IncomingTransition, PreviewTransitionMode, SameTrackTransitionPair,
     StyledPreviewTransitionEffect, TrackClipTransitionInput, ANGLED_WIPE_FEATHER,
+};
+pub use trim_path::{
+    evaluate_trim_path_at_frame, evaluate_trim_path_at_ms, parse_trim_path_hex_rgba,
+    trim_paths_active_frame_span, EvaluatedTrimPath, TrimPathAnchor, TrimPathLineCap,
+    TrimPathLineJoin, TrimPathMarkerKind, TrimPathMarkerSpec, TrimPathOverlay, TrimPathPoint,
+    MAX_TRIM_PATH_MARKER_SIZE_PX, MAX_TRIM_PATH_STROKE_WIDTH_PX, MIN_TRIM_PATH_MARKER_SIZE_PX,
+    MIN_TRIM_PATH_STROKE_WIDTH_PX,
 };
 pub use visibility::{
     clip_is_active_at_frame, collect_renderable_visual_clips, is_subtitle_track_renderable,
@@ -478,6 +486,7 @@ pub enum KeyframeProperty {
     CropY,
     CropWidth,
     CropHeight,
+    BlurRadius,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
@@ -695,6 +704,7 @@ impl KeyframeSpec {
             KeyframeProperty::CropWidth | KeyframeProperty::CropHeight => {
                 (0.01..=1.0).contains(&self.value)
             }
+            KeyframeProperty::BlurRadius => (0.0..=50.0).contains(&self.value),
         };
         if !valid {
             return Err(TimelineError::InvalidSpec(format!(
@@ -1059,6 +1069,36 @@ impl TimelineClip {
             .any(|kf| kf.easing == EasingKind::Hold)
     }
 
+    /// クリップに明示登録された `GaussianBlur` エフェクトがすべて無効化されているかを返す。
+    pub fn is_blur_effect_explicitly_disabled(&self) -> bool {
+        let mut found = false;
+        for effect in &self.effects {
+            if effect.kind == EffectKind::GaussianBlur {
+                found = true;
+                if effect.enabled {
+                    return false;
+                }
+            }
+        }
+        found
+    }
+
+    /// `KeyframeProperty::BlurRadius` のキーフレームが 1 点以上あり、かつぼかしエフェクトが
+    /// 明示無効化されていないかを返す。
+    pub fn has_keyframed_blur(&self) -> bool {
+        !self.is_blur_effect_explicitly_disabled()
+            && self
+                .keyframes
+                .iter()
+                .any(|kf| kf.property == KeyframeProperty::BlurRadius)
+    }
+
+    /// 指定ローカル時刻（ms）でのキーフレームぼかし強度（0.0..=50.0）を評価する。
+    /// 変化点（`BlurRadius` キーフレーム）がない場合は `None` を返し従来の一定ぼかしを保つ。
+    pub fn evaluate_blur_radius_at_ms(&self, local_time_ms: f64, fps: Option<u32>) -> Option<f64> {
+        evaluate_blur_radius_at_ms_with_fps(&self.keyframes, &self.effects, local_time_ms, fps)
+    }
+
     pub fn evaluate_property(&self, property: KeyframeProperty, local_time_ms: u32) -> Option<f64> {
         let mut points: Vec<&KeyframeSpec> = self
             .keyframes
@@ -1362,6 +1402,9 @@ pub struct TimelineSequence {
     pub ducking_rules: Vec<DuckingRule>,
     #[serde(default)]
     pub adjustment_clips: Vec<AdjustmentClip>,
+    /// Non-destructive animated Trim Paths (progressive line drawing + tip-following marker) persisted in `.sht`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub trim_paths: Vec<TrimPathOverlay>,
     #[serde(default)]
     pub audio_split_edits: Vec<AudioSplitEdit>,
     #[serde(default)]
@@ -1433,6 +1476,7 @@ impl TimelineSequence {
             tracks,
             ducking_rules: Vec::new(),
             adjustment_clips: Vec::new(),
+            trim_paths: Vec::new(),
             audio_split_edits: Vec::new(),
             speed_ramps: Vec::new(),
             styled_transitions: Vec::new(),
@@ -1499,6 +1543,13 @@ impl TimelineSequence {
             .map(AdjustmentClip::end_ms)
             .max()
             .unwrap_or(0);
+        let max_trim_path = self
+            .trim_paths
+            .iter()
+            .filter(|tp| tp.enabled)
+            .map(TrimPathOverlay::end_ms)
+            .max()
+            .unwrap_or(0);
         let max_split_audio = self
             .audio_split_edits
             .iter()
@@ -1512,6 +1563,7 @@ impl TimelineSequence {
         max_clip
             .max(max_subtitle)
             .max(max_adjustment)
+            .max(max_trim_path)
             .max(max_split_audio)
     }
 
@@ -1551,6 +1603,33 @@ impl TimelineSequence {
         if self.adjustment_clips.len() == before {
             return Err(TimelineError::NotFound(format!(
                 "AdjustmentClip not found: {adjustment_id}"
+            )));
+        }
+        Ok(())
+    }
+
+    pub fn upsert_trim_path(&mut self, overlay: TrimPathOverlay) -> Result<(), TimelineError> {
+        overlay.validate()?;
+        if let Some(existing) = self
+            .trim_paths
+            .iter_mut()
+            .find(|item| item.id == overlay.id)
+        {
+            *existing = overlay;
+        } else {
+            self.trim_paths.push(overlay);
+        }
+        self.trim_paths
+            .sort_by_key(|item| (item.start_ms, item.id.clone()));
+        Ok(())
+    }
+
+    pub fn remove_trim_path(&mut self, trim_path_id: &str) -> Result<(), TimelineError> {
+        let before = self.trim_paths.len();
+        self.trim_paths.retain(|item| item.id != trim_path_id);
+        if self.trim_paths.len() == before {
+            return Err(TimelineError::NotFound(format!(
+                "TrimPathOverlay not found: {trim_path_id}"
             )));
         }
         Ok(())
@@ -3484,6 +3563,17 @@ impl TimelineSequence {
             .cloned()
             .collect();
 
+        let active_trim_paths: Vec<TrimPathOverlay> = seq
+            .trim_paths
+            .iter()
+            .filter(|tp| {
+                tp.enabled
+                    && frame_index >= tp.start_frame_index(seq.fps)
+                    && frame_index < tp.end_frame_index(seq.fps)
+            })
+            .cloned()
+            .collect();
+
         let mut active_subtitles: Vec<SubtitleCue> = seq
             .tracks
             .iter()
@@ -3528,6 +3618,7 @@ impl TimelineSequence {
             video_track_ids,
             layers: active_layers,
             adjustment_clips: active_adjustment_clips,
+            trim_paths: active_trim_paths,
             subtitles: active_subtitles,
             custom_luts: seq.custom_luts.clone(),
         }
@@ -3629,8 +3720,31 @@ impl TimelineSequence {
             evaluated_transform.pan_x = (evaluated_transform.pan_x + dx_norm).clamp(-2.0, 2.0);
             evaluated_transform.pan_y = (evaluated_transform.pan_y + dy_norm).clamp(-2.0, 2.0);
         }
-        let active_effects: Vec<EffectSpec> =
+        let mut active_effects: Vec<EffectSpec> =
             clip.effects.iter().filter(|e| e.enabled).cloned().collect();
+        let has_keyframed_blur = clip.has_keyframed_blur();
+        if let Some(evaluated_blur) =
+            clip.evaluate_blur_radius_at_ms(local_time_ms_f64, Some(self.fps))
+        {
+            let mut updated_existing_blur = false;
+            for effect in &mut active_effects {
+                if effect.kind == EffectKind::GaussianBlur {
+                    effect.intensity = evaluated_blur;
+                    updated_existing_blur = true;
+                    break;
+                }
+            }
+            if !updated_existing_blur && evaluated_blur > 0.05 {
+                active_effects.push(EffectSpec {
+                    id: "__keyframed_blur_radius__".to_string(),
+                    kind: EffectKind::GaussianBlur,
+                    enabled: true,
+                    intensity: evaluated_blur,
+                    color_hex: None,
+                    secondary: None,
+                });
+            }
+        }
         let fit_mode = resolve_clip_fit_mode(
             clip.fit_mode,
             track.default_fit_mode,
@@ -3674,6 +3788,7 @@ impl TimelineSequence {
             keyer.as_ref().is_some_and(ClipKeyerSpec::is_active) && !is_slide_transition;
         let uses_motion_full_canvas =
             (has_motion_tracking || has_transform_hierarchy) && !is_slide_transition;
+        let uses_keyframed_blur_full_canvas = has_keyframed_blur && !is_slide_transition;
         ActiveFrameLayer {
             track_id: track.id.clone(),
             track_order: video_track_order,
@@ -3692,7 +3807,8 @@ impl TimelineSequence {
             smooth_zoom: smooth_zoom
                 || uses_advanced_full_canvas
                 || uses_keyer_full_canvas
-                || uses_motion_full_canvas,
+                || uses_motion_full_canvas
+                || uses_keyframed_blur_full_canvas,
             transition,
             model3d,
             advanced_color,
@@ -4009,6 +4125,8 @@ pub struct TimelineFrameSpec {
     pub layers: Vec<ActiveFrameLayer>,
     #[serde(default)]
     pub adjustment_clips: Vec<AdjustmentClip>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub trim_paths: Vec<TrimPathOverlay>,
     pub subtitles: Vec<SubtitleCue>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub custom_luts: BTreeMap<String, CustomLutEntry>,

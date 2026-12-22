@@ -4,6 +4,8 @@ import {
   Clapperboard,
   GitBranch,
   Library,
+  Map as MapIcon,
+  Network,
   Plus,
   Redo2,
   Undo2,
@@ -26,6 +28,8 @@ import {
 } from "./shotCastingStore";
 import { WorldBibleEditor } from "./WorldBibleEditor";
 import { WorldBibleSidebar } from "./WorldBibleSidebar";
+import { WorldGraphPanel } from "./WorldGraphPanel";
+import { WorldStageMapPanel } from "./WorldStageMapPanel";
 import {
   countMissingSamplesForEntry,
   countWorldBibleEntriesByKind,
@@ -37,6 +41,7 @@ import {
   type WorldBibleEntryKind,
 } from "./worldBibleEngine";
 import { useWorldBibleState, worldBibleActions } from "./worldBibleStore";
+import { useWorldGraphMapState, worldGraphMapActions } from "./worldGraphMapStore";
 
 export interface WorldBibleWorkspaceProps {
   context: WorldBibleContext;
@@ -56,6 +61,7 @@ export function WorldBibleWorkspace({
   const bibleState = useWorldBibleState();
   const castingState = useShotCastingState();
   const versionState = useBibleVersionState();
+  const graphMapState = useWorldGraphMapState();
   const libraryState = useAssetLibraryState();
 
   const {
@@ -83,6 +89,7 @@ export function WorldBibleWorkspace({
     worldBibleActions.syncContext(syncedContext);
     shotCastingActions.syncContext(syncedContext);
     bibleVersionActions.syncContext(syncedContext);
+    worldGraphMapActions.syncContext(syncedContext);
   }, [
     episodeId,
     episodeNumber,
@@ -127,21 +134,27 @@ export function WorldBibleWorkspace({
   const canUndo =
     activeTab === "casting"
       ? castingState.past.length > 0
-      : activeTab === "articles"
-        ? bibleState.past.length > 0
-        : false;
+      : activeTab === "graph" || activeTab === "map"
+        ? graphMapState.past.length > 0
+        : activeTab === "articles"
+          ? bibleState.past.length > 0
+          : false;
   const canRedo =
     activeTab === "casting"
       ? castingState.future.length > 0
-      : activeTab === "articles"
-        ? bibleState.future.length > 0
-        : false;
+      : activeTab === "graph" || activeTab === "map"
+        ? graphMapState.future.length > 0
+        : activeTab === "articles"
+          ? bibleState.future.length > 0
+          : false;
   const activeStatusMessage =
     activeTab === "casting"
       ? castingState.statusMessage
       : activeTab === "versions"
         ? versionState.statusMessage
-        : bibleState.statusMessage;
+        : activeTab === "graph" || activeTab === "map"
+          ? graphMapState.statusMessage
+          : bibleState.statusMessage;
   const castingLayerCount = Object.keys(castingState.document.layers).length;
   const totalRevisionCount = useMemo(
     () =>
@@ -265,12 +278,102 @@ export function WorldBibleWorkspace({
     });
   }, []);
 
+  const visibleEntryIds = useMemo(
+    () => new Set(allVisibleEntries.map((entry) => entry.entryId)),
+    [allVisibleEntries],
+  );
+
+  const visibleRelationCount = useMemo(
+    () =>
+      graphMapState.document.relations.filter(
+        (rel) => visibleEntryIds.has(rel.sourceEntryId) && visibleEntryIds.has(rel.targetEntryId),
+      ).length,
+    [graphMapState.document.relations, visibleEntryIds],
+  );
+
+  const visiblePinCount = useMemo(
+    () =>
+      graphMapState.document.pins.filter((pin) => visibleEntryIds.has(pin.locationEntryId)).length,
+    [graphMapState.document.pins, visibleEntryIds],
+  );
+
+  const selectedEntryGraphMapSummary = useMemo(() => {
+    if (!selectedEntry) return undefined;
+    const relationCount = graphMapState.document.relations.filter(
+      (rel) =>
+        rel.sourceEntryId === selectedEntry.entryId ||
+        rel.targetEntryId === selectedEntry.entryId ||
+        rel.evidenceEntryId === selectedEntry.entryId,
+    ).length;
+    const affiliationCount = graphMapState.document.affiliations.filter(
+      (aff) =>
+        aff.memberEntryId === selectedEntry.entryId || aff.groupEntryId === selectedEntry.entryId,
+    ).length;
+    const mapPin =
+      graphMapState.document.pins.find((pin) => pin.locationEntryId === selectedEntry.entryId) ??
+      null;
+    if (relationCount === 0 && affiliationCount === 0 && !mapPin) return undefined;
+    return {
+      relationCount,
+      affiliationCount,
+      isPinnedOnMap: mapPin !== null,
+    };
+  }, [graphMapState.document, selectedEntry]);
+
   const handleOpenLibraryAsset = useCallback(
     (assetId: string) => {
       assetLibraryActions.selectEntry(assetId);
       onOpenAssetLibrary?.(assetId);
     },
     [onOpenAssetLibrary],
+  );
+
+  const handleJumpToArticle = useCallback(
+    (entryId: string) => {
+      if (!entryId) return;
+      worldBibleActions.selectEntry(entryId);
+      handleSwitchTab("articles");
+    },
+    [handleSwitchTab],
+  );
+
+  const handleJumpToGraphNode = useCallback(
+    (entryId: string) => {
+      if (!entryId) return;
+      worldGraphMapActions.selectNode(entryId);
+      handleSwitchTab("graph");
+    },
+    [handleSwitchTab],
+  );
+
+  const handleJumpToMapLocation = useCallback(
+    (locationEntryId: string) => {
+      if (!locationEntryId) return;
+      const pin = graphMapState.document.pins.find((p) => p.locationEntryId === locationEntryId);
+      if (pin) {
+        worldGraphMapActions.selectPin(pin.pinId);
+      }
+      handleSwitchTab("map");
+    },
+    [graphMapState.document.pins, handleSwitchTab],
+  );
+
+  const handleJumpToCastingCut = useCallback(
+    (clipId: string, sceneId: string | null) => {
+      if (!clipId) return;
+      shotCastingActions.selectScope("cut", { sceneId, clipId });
+      handleSwitchTab("casting");
+    },
+    [handleSwitchTab],
+  );
+
+  const handleJumpToCastingScene = useCallback(
+    (sceneId: string) => {
+      if (!sceneId) return;
+      shotCastingActions.selectScope("scene", { sceneId });
+      handleSwitchTab("casting");
+    },
+    [handleSwitchTab],
   );
 
   return (
@@ -290,7 +393,7 @@ export function WorldBibleWorkspace({
           </div>
           <span className="h-3.5 w-[1px] shrink-0 bg-[var(--border-default)]" />
 
-          {/* Mode Switcher Tabs: 設定記事・見本 (#507) / 場面・カット割り当て (#508) */}
+          {/* Mode Switcher Tabs: 一覧 / 相関図 / 舞台地図 / 場面割り当て / 版管理 */}
           <div
             role="tablist"
             aria-label="設定資料の作業モード"
@@ -309,7 +412,47 @@ export function WorldBibleWorkspace({
               }`}
             >
               <BookOpen className="h-3 w-3" />
-              <span>設定記事・見本</span>
+              <span>一覧</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "graph"}
+              data-testid="world-bible-tab-graph"
+              onClick={() => handleSwitchTab("graph")}
+              className={`inline-flex items-center gap-1 whitespace-nowrap rounded-[2px] px-2 py-0.5 font-semibold transition-colors ${
+                activeTab === "graph"
+                  ? "bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <Network className="h-3 w-3" />
+              <span>相関図</span>
+              {visibleRelationCount > 0 && (
+                <span className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 text-[9px] tabular-nums text-[var(--text-secondary)]">
+                  {visibleRelationCount}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "map"}
+              data-testid="world-bible-tab-map"
+              onClick={() => handleSwitchTab("map")}
+              className={`inline-flex items-center gap-1 whitespace-nowrap rounded-[2px] px-2 py-0.5 font-semibold transition-colors ${
+                activeTab === "map"
+                  ? "bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <MapIcon className="h-3 w-3" />
+              <span>舞台地図</span>
+              {visiblePinCount > 0 && (
+                <span className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 text-[9px] tabular-nums text-[var(--text-secondary)]">
+                  {visiblePinCount}
+                </span>
+              )}
             </button>
             <button
               type="button"
@@ -324,7 +467,7 @@ export function WorldBibleWorkspace({
               }`}
             >
               <Clapperboard className="h-3 w-3" />
-              <span>場面・カット割り当て</span>
+              <span>場面割り当て</span>
               {castingLayerCount > 0 && (
                 <span className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 text-[9px] tabular-nums text-[var(--text-secondary)]">
                   {castingLayerCount}
@@ -344,7 +487,7 @@ export function WorldBibleWorkspace({
               }`}
             >
               <GitBranch className="h-3 w-3" />
-              <span>版管理・選択改訂</span>
+              <span>版管理</span>
               {totalRevisionCount > 0 && (
                 <span className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 text-[9px] tabular-nums text-[var(--text-secondary)]">
                   {totalRevisionCount}
@@ -355,7 +498,7 @@ export function WorldBibleWorkspace({
 
           <span
             data-testid="world-bible-summary-badge"
-            className="hidden shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-0.5 text-[10px] tabular-nums text-[var(--text-primary)] md:inline"
+            className="hidden shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-0.5 text-[10px] tabular-nums text-[var(--text-primary)] xl:inline"
           >
             設定 {allVisibleEntries.length} 件 · 見本リンク {totalLinkedSamples} 件
           </span>
@@ -370,7 +513,7 @@ export function WorldBibleWorkspace({
           )}
           <span
             data-testid="world-bible-status-message"
-            className="hidden min-w-0 truncate text-[10px] text-[var(--text-secondary)] xl:inline"
+            className="hidden min-w-0 truncate text-[10px] text-[var(--text-secondary)] 2xl:inline"
           >
             {activeStatusMessage}
           </span>
@@ -383,7 +526,11 @@ export function WorldBibleWorkspace({
               data-testid="world-bible-undo-btn"
               disabled={!canUndo}
               onClick={() =>
-                activeTab === "casting" ? shotCastingActions.undo() : worldBibleActions.undo()
+                activeTab === "casting"
+                  ? shotCastingActions.undo()
+                  : activeTab === "graph" || activeTab === "map"
+                    ? worldGraphMapActions.undo()
+                    : worldBibleActions.undo()
               }
               title="変更を元に戻す"
               aria-label="設定資料を元に戻す"
@@ -396,7 +543,11 @@ export function WorldBibleWorkspace({
               data-testid="world-bible-redo-btn"
               disabled={!canRedo}
               onClick={() =>
-                activeTab === "casting" ? shotCastingActions.redo() : worldBibleActions.redo()
+                activeTab === "casting"
+                  ? shotCastingActions.redo()
+                  : activeTab === "graph" || activeTab === "map"
+                    ? worldGraphMapActions.redo()
+                    : worldBibleActions.redo()
               }
               title="変更をやり直す"
               aria-label="設定資料をやり直す"
@@ -436,8 +587,35 @@ export function WorldBibleWorkspace({
         </div>
       </div>
 
-      {/* Main Content: Articles (#507) OR Shot Casting Board (#508) OR Version Stack (#509) */}
-      {activeTab === "casting" ? (
+      {/* Main Content: Articles (#507) | Graph (#511) | Stage Map (#511) | Casting (#508) | Versions (#509) */}
+      {activeTab === "graph" ? (
+        <WorldGraphPanel
+          context={effectiveContext}
+          visibleEntries={allVisibleEntries}
+          libraryEntries={libraryState.entries}
+          castingDocument={castingState.document}
+          timeline={timeline}
+          onJumpToArticle={handleJumpToArticle}
+          onJumpToMapLocation={handleJumpToMapLocation}
+          onJumpToCastingCut={handleJumpToCastingCut}
+          onCreateEntry={handleCreateEntry}
+        />
+      ) : activeTab === "map" ? (
+        <WorldStageMapPanel
+          context={effectiveContext}
+          visibleEntries={allVisibleEntries}
+          libraryEntries={libraryState.entries}
+          castingDocument={castingState.document}
+          timeline={timeline}
+          resolveAssetThumbUrl={resolveAssetThumbUrl}
+          onOpenLibraryAsset={handleOpenLibraryAsset}
+          onJumpToArticle={handleJumpToArticle}
+          onJumpToGraphNode={handleJumpToGraphNode}
+          onJumpToCastingCut={handleJumpToCastingCut}
+          onJumpToCastingScene={handleJumpToCastingScene}
+          onCreateEntry={handleCreateEntry}
+        />
+      ) : activeTab === "casting" ? (
         <ShotCastingBoard
           context={effectiveContext}
           bibleEntries={allVisibleEntries}
@@ -494,6 +672,15 @@ export function WorldBibleWorkspace({
             resolveAssetThumbUrl={resolveAssetThumbUrl}
             versionSummary={selectedEntryVersionSummary}
             onOpenVersionsTab={() => handleSwitchTab("versions")}
+            graphMapSummary={selectedEntryGraphMapSummary}
+            onOpenGraphTab={
+              selectedEntry ? () => handleJumpToGraphNode(selectedEntry.entryId) : undefined
+            }
+            onOpenMapTab={
+              selectedEntry?.kind === "location"
+                ? () => handleJumpToMapLocation(selectedEntry.entryId)
+                : undefined
+            }
             onUpdateEntry={(entryId, patch, label) =>
               worldBibleActions.updateEntry(entryId, patch, label)
             }

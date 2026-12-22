@@ -337,6 +337,7 @@ const KEYFRAME_PROPERTY_LABELS: Record<string, string> = {
   crop_y: "切り抜き Y",
   crop_width: "切り抜き幅",
   crop_height: "切り抜き高さ",
+  blur_radius: "ぼかし強度",
   blur: "ぼかし量",
   exposure: "露出",
 };

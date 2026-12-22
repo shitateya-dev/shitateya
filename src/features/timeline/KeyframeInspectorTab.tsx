@@ -1,5 +1,5 @@
 import { Crosshair, Diamond, Plus, Trash2 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { PrecisionSlider } from "../../app/PrecisionSlider";
 import { KEYFRAME_PROPERTIES } from "../../app/studioTypes";
 import { formatRulerLabel } from "../../app/timecode";
@@ -17,6 +17,7 @@ import {
   clampKeyframePropertyValue,
   clampKeyframeTimeMs,
   detectKeyframePresetId,
+  evaluateClipBlurRadiusAtPlayhead,
   getKeyframePropertyColor,
   getKeyframePropertyMeta,
   getSplinePresetById,
@@ -31,11 +32,15 @@ import {
 export interface KeyframeInspectorTabProps {
   studio: StudioStateController;
   selectedClip: TimelineClipDto_Serialize | null;
+  initialProperty?: KeyframePropertyDto;
+  requestedProperty?: KeyframePropertyDto | null;
+  onRequestedPropertyHandled?: () => void;
 }
 
 function readClipPropertyValue(
   clip: TimelineClipDto_Serialize,
   property: KeyframePropertyDto,
+  playheadMs: number,
 ): number {
   const tr = clip.transform;
   switch (property) {
@@ -57,15 +62,43 @@ function readClipPropertyValue(
       return tr.cropWidth ?? 1;
     case "crop_height":
       return tr.cropHeight ?? 1;
+    case "blur_radius":
+      return evaluateClipBlurRadiusAtPlayhead(clip, playheadMs);
   }
 }
 
-export function KeyframeInspectorTab({ studio, selectedClip }: KeyframeInspectorTabProps) {
-  const [property, setProperty] = useState<KeyframePropertyDto>("zoom");
+export function KeyframeInspectorTab({
+  studio,
+  selectedClip,
+  initialProperty = "zoom",
+  requestedProperty = null,
+  onRequestedPropertyHandled,
+}: KeyframeInspectorTabProps) {
+  const [property, setProperty] = useState<KeyframePropertyDto>(initialProperty);
   const [presetId, setPresetId] = useState<SplinePresetId>("smooth_s");
-  const [draftValue, setDraftValue] = useState<number>(1.15);
+  const [draftValue, setDraftValue] = useState<number>(() =>
+    selectedClip
+      ? readClipPropertyValue(selectedClip, initialProperty, studio.playheadMs)
+      : getKeyframePropertyMeta(initialProperty).defaultValue,
+  );
   const [selectedKeyframeId, setSelectedKeyframeId] = useState<string | null>(null);
   const [filterByProperty, setFilterByProperty] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (!requestedProperty) return;
+    setProperty(requestedProperty);
+    if (selectedClip) {
+      setDraftValue(readClipPropertyValue(selectedClip, requestedProperty, studio.playheadMs));
+      const firstForProp = selectedClip.keyframes
+        .filter((kf) => kf.property === requestedProperty)
+        .sort((a, b) => a.timeMs - b.timeMs)[0];
+      setSelectedKeyframeId(firstForProp?.id ?? null);
+    } else {
+      setDraftValue(getKeyframePropertyMeta(requestedProperty).defaultValue);
+      setSelectedKeyframeId(null);
+    }
+    onRequestedPropertyHandled?.();
+  }, [requestedProperty, selectedClip, studio.playheadMs, onRequestedPropertyHandled]);
 
   const customHandlesById = useClipKeyframeHandles(selectedClip?.id ?? null);
   const propMeta = getKeyframePropertyMeta(property);
@@ -82,11 +115,11 @@ export function KeyframeInspectorTab({ studio, selectedClip }: KeyframeInspector
     0,
     Math.min(selectedClip.durationMs, Math.round(studio.playheadMs - selectedClip.startMs)),
   );
-  const fallbackValue = readClipPropertyValue(selectedClip, property);
+  const fallbackValue = readClipPropertyValue(selectedClip, property, studio.playheadMs);
 
   const handlePropertyChange = (nextProp: KeyframePropertyDto) => {
     setProperty(nextProp);
-    setDraftValue(readClipPropertyValue(selectedClip, nextProp));
+    setDraftValue(readClipPropertyValue(selectedClip, nextProp, studio.playheadMs));
     const firstForProp = selectedClip.keyframes
       .filter((kf) => kf.property === nextProp)
       .sort((a, b) => a.timeMs - b.timeMs)[0];

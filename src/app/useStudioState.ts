@@ -182,6 +182,7 @@ const VALID_KEYFRAME_PROPERTIES = new Set<KeyframePropertyDto>([
   "crop_y",
   "crop_width",
   "crop_height",
+  "blur_radius",
 ]);
 
 function readPresetNumericParam(preset: CreativePreset, key: string): number | null {

@@ -21,8 +21,8 @@ use crate::features::timeline::domain::{
     StabilizationAnalysisOptions, StyledTransitionSpec, SubtitleCue, SubtitleStyle,
     TimelineBlendMode, TimelineClip, TimelineError, TimelineMarker, TimelineMarkerKind,
     TimelineRenderPlan, TimelineSequence, TimelineTrack, TrackKind, TransitionSpec,
-    VideoEncodingSettings, VideoExportOutcome, VideoExportProgress, VideoExportSpec,
-    VideoVariantTargetSpec, MAX_PREVIEW_CHUNK_FRAMES,
+    TrimPathOverlay, VideoEncodingSettings, VideoExportOutcome, VideoExportProgress,
+    VideoExportSpec, VideoVariantTargetSpec, MAX_PREVIEW_CHUNK_FRAMES,
 };
 
 #[derive(Debug, Clone)]
@@ -126,6 +126,9 @@ impl<'a> TimelineFlows<'a> {
         }
         for adjustment in &sequence.adjustment_clips {
             adjustment.validate()?;
+        }
+        for trim_path in &sequence.trim_paths {
+            trim_path.validate()?;
         }
         for split_edit in &sequence.audio_split_edits {
             split_edit.validate()?;
@@ -1302,6 +1305,24 @@ impl<'a> TimelineFlows<'a> {
     ) -> Result<TimelineSequence, TimelineError> {
         self.mutate_timeline(project_id, |sequence| {
             sequence.remove_adjustment_clip(adjustment_id)
+        })
+    }
+
+    pub fn upsert_trim_path(
+        &self,
+        project_id: &str,
+        overlay: TrimPathOverlay,
+    ) -> Result<TimelineSequence, TimelineError> {
+        self.mutate_timeline(project_id, |sequence| sequence.upsert_trim_path(overlay))
+    }
+
+    pub fn remove_trim_path(
+        &self,
+        project_id: &str,
+        trim_path_id: &str,
+    ) -> Result<TimelineSequence, TimelineError> {
+        self.mutate_timeline(project_id, |sequence| {
+            sequence.remove_trim_path(trim_path_id)
         })
     }
 

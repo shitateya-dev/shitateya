@@ -24,8 +24,9 @@ use shitateya_core::features::timeline::domain::{
     SubtitlePosition, SubtitleStyle, TimelineBlendMode, TimelineClip, TimelineMarker,
     TimelineMarkerKind, TimelineSequence, TimelineTrack, TrackKind, TrackPointSpec,
     TrackingFollowTargetKind, TrackingRegionSpec, TransitionKind, TransitionSpec, TransitionStyle,
-    VideoAspectReframeMode, VideoEncodingSettings, VideoExportSpec, VideoVariantTargetSpec,
-    VoiceCleanupSpec,
+    TrimPathAnchor, TrimPathLineCap, TrimPathLineJoin, TrimPathMarkerKind, TrimPathMarkerSpec,
+    TrimPathOverlay, VideoAspectReframeMode, VideoEncodingSettings, VideoExportSpec,
+    VideoVariantTargetSpec, VoiceCleanupSpec,
 };
 use tauri::{AppHandle, Emitter, State};
 
@@ -59,24 +60,27 @@ use crate::contracts::{
     PreviewCacheSegmentStateDto, PreviewCacheSegmentStatusDto, RemoveAdjustmentClipInput,
     RemoveAudioSplitEditInput, RemoveClipEffectInput, RemoveClipKeyframeInput,
     RemoveClipSpeedRampInput, RemoveStyledTransitionInput, RemoveSubtitleCueInput,
-    RemoveTimelineClipInput, RemoveTimelineMarkerInput, RenderTimelineFrameInput,
-    SerialCustomGradeDeltaDto, SetAudioMixPresetInput, SetAudioSplitEditInput,
-    SetClipAdvancedColorInput, SetClipAnchorInput, SetClipAudioMixInput, SetClipBlendModeInput,
-    SetClipKeyerInput, SetClipMotionTrackingInput, SetClipParentInput, SetClipSceneSettingsInput,
-    SetClipSpeedRampInput, SetCompoundInstanceMetadataInput, SetDefaultKaraokeSubtitleInput,
-    SetStyledTransitionInput, SetSubtitleKaraokeInput, SetTrackAudioMixInput, SetTrackStateInput,
-    SetTrackVoiceCleanupInput, SetTransitionInput, SnapToNearestMarkerInput,
-    SnapToNearestMarkerResultDto, SpeedRampSegmentDto, SpeedRampSpecDto, SplitTimelineClipInput,
-    SplitTimelineClipResultDto, StabilizationModeDto, StabilizationSmoothingKernelDto,
-    StyledTransitionSpecDto, SubtitleAnimationDto, SubtitleCueDto, SubtitlePositionDto,
-    SubtitleStyleDto, TimelineBlendModeDto, TimelineClipDto, TimelineFrameMetaDto,
-    TimelineMarkerDto, TimelineMarkerKindDto, TimelineSnapshotDto, TimelineTrackDto, TrackKindDto,
-    TrackPointSpecDto, TrackingFollowTargetKindDto, TrackingRegionSpecDto, TransitionKindDto,
-    TransitionSpecDto, TransitionStyleDto, TrimTimelineClipInput, UnlinkCompoundClipInstanceInput,
-    UnlinkCompoundClipInstanceResultDto, UpdateClipAdjustmentInput, UpdateClipKeyframeInput,
-    UpdateClipTransformInput, UpdateCompoundNestedClipInput, UpsertAdjustmentClipInput,
-    UpsertClipKeyframeInput, UpsertCompoundNestedSubtitleCueInput, UpsertCustomLutInput,
-    UpsertDuckingRuleInput, UpsertSubtitleCueInput, VideoAspectReframeModeDto,
+    RemoveTimelineClipInput, RemoveTimelineMarkerInput, RemoveTrimPathInput,
+    RenderTimelineFrameInput, SerialCustomGradeDeltaDto, SetAudioMixPresetInput,
+    SetAudioSplitEditInput, SetClipAdvancedColorInput, SetClipAnchorInput, SetClipAudioMixInput,
+    SetClipBlendModeInput, SetClipKeyerInput, SetClipMotionTrackingInput, SetClipParentInput,
+    SetClipSceneSettingsInput, SetClipSpeedRampInput, SetCompoundInstanceMetadataInput,
+    SetDefaultKaraokeSubtitleInput, SetStyledTransitionInput, SetSubtitleKaraokeInput,
+    SetTrackAudioMixInput, SetTrackStateInput, SetTrackVoiceCleanupInput, SetTransitionInput,
+    SnapToNearestMarkerInput, SnapToNearestMarkerResultDto, SpeedRampSegmentDto, SpeedRampSpecDto,
+    SplitTimelineClipInput, SplitTimelineClipResultDto, StabilizationModeDto,
+    StabilizationSmoothingKernelDto, StyledTransitionSpecDto, SubtitleAnimationDto, SubtitleCueDto,
+    SubtitlePositionDto, SubtitleStyleDto, TimelineBlendModeDto, TimelineClipDto,
+    TimelineFrameMetaDto, TimelineMarkerDto, TimelineMarkerKindDto, TimelineSnapshotDto,
+    TimelineTrackDto, TrackKindDto, TrackPointSpecDto, TrackingFollowTargetKindDto,
+    TrackingRegionSpecDto, TransitionKindDto, TransitionSpecDto, TransitionStyleDto,
+    TrimPathAnchorDto, TrimPathLineCapDto, TrimPathLineJoinDto, TrimPathMarkerKindDto,
+    TrimPathMarkerSpecDto, TrimPathOverlayDto, TrimTimelineClipInput,
+    UnlinkCompoundClipInstanceInput, UnlinkCompoundClipInstanceResultDto,
+    UpdateClipAdjustmentInput, UpdateClipKeyframeInput, UpdateClipTransformInput,
+    UpdateCompoundNestedClipInput, UpsertAdjustmentClipInput, UpsertClipKeyframeInput,
+    UpsertCompoundNestedSubtitleCueInput, UpsertCustomLutInput, UpsertDuckingRuleInput,
+    UpsertSubtitleCueInput, UpsertTrimPathInput, VideoAspectReframeModeDto,
     VideoVariantTargetSpecDto, VoiceCleanupSpecDto,
 };
 
@@ -1108,6 +1112,32 @@ pub fn remove_adjustment_clip(
 
 #[tauri::command]
 #[specta::specta]
+pub fn upsert_trim_path(
+    state: State<'_, AppState>,
+    input: UpsertTrimPathInput,
+) -> Result<TimelineSnapshotDto, AppError> {
+    let seq = state.core.upsert_trim_path(
+        &input.project_id,
+        from_trim_path_overlay_dto(input.trim_path),
+        "gui",
+    )?;
+    Ok(to_timeline_snapshot_dto(seq))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn remove_trim_path(
+    state: State<'_, AppState>,
+    input: RemoveTrimPathInput,
+) -> Result<TimelineSnapshotDto, AppError> {
+    let seq = state
+        .core
+        .remove_trim_path(&input.project_id, &input.trim_path_id, "gui")?;
+    Ok(to_timeline_snapshot_dto(seq))
+}
+
+#[tauri::command]
+#[specta::specta]
 pub fn set_audio_split_edit(
     state: State<'_, AppState>,
     input: SetAudioSplitEditInput,
@@ -1405,6 +1435,7 @@ fn from_keyframe_dto(dto: KeyframeSpecDto) -> KeyframeSpec {
             KeyframePropertyDto::CropY => KeyframeProperty::CropY,
             KeyframePropertyDto::CropWidth => KeyframeProperty::CropWidth,
             KeyframePropertyDto::CropHeight => KeyframeProperty::CropHeight,
+            KeyframePropertyDto::BlurRadius => KeyframeProperty::BlurRadius,
         },
         time_ms: dto.time_ms,
         value: dto.value,
@@ -1425,6 +1456,7 @@ fn to_keyframe_dto(kf: KeyframeSpec) -> KeyframeSpecDto {
             KeyframeProperty::CropY => KeyframePropertyDto::CropY,
             KeyframeProperty::CropWidth => KeyframePropertyDto::CropWidth,
             KeyframeProperty::CropHeight => KeyframePropertyDto::CropHeight,
+            KeyframeProperty::BlurRadius => KeyframePropertyDto::BlurRadius,
         },
         time_ms: kf.time_ms,
         value: kf.value,
@@ -2796,6 +2828,148 @@ fn to_adjustment_clip_dto(adj: AdjustmentClip) -> AdjustmentClipDto {
     }
 }
 
+fn from_trim_path_line_cap_dto(dto: TrimPathLineCapDto) -> TrimPathLineCap {
+    match dto {
+        TrimPathLineCapDto::Round => TrimPathLineCap::Round,
+        TrimPathLineCapDto::Butt => TrimPathLineCap::Butt,
+        TrimPathLineCapDto::Square => TrimPathLineCap::Square,
+    }
+}
+
+fn to_trim_path_line_cap_dto(cap: TrimPathLineCap) -> TrimPathLineCapDto {
+    match cap {
+        TrimPathLineCap::Round => TrimPathLineCapDto::Round,
+        TrimPathLineCap::Butt => TrimPathLineCapDto::Butt,
+        TrimPathLineCap::Square => TrimPathLineCapDto::Square,
+    }
+}
+
+fn from_trim_path_line_join_dto(dto: TrimPathLineJoinDto) -> TrimPathLineJoin {
+    match dto {
+        TrimPathLineJoinDto::Round => TrimPathLineJoin::Round,
+        TrimPathLineJoinDto::Miter => TrimPathLineJoin::Miter,
+        TrimPathLineJoinDto::Bevel => TrimPathLineJoin::Bevel,
+    }
+}
+
+fn to_trim_path_line_join_dto(join: TrimPathLineJoin) -> TrimPathLineJoinDto {
+    match join {
+        TrimPathLineJoin::Round => TrimPathLineJoinDto::Round,
+        TrimPathLineJoin::Miter => TrimPathLineJoinDto::Miter,
+        TrimPathLineJoin::Bevel => TrimPathLineJoinDto::Bevel,
+    }
+}
+
+fn from_trim_path_marker_kind_dto(dto: TrimPathMarkerKindDto) -> TrimPathMarkerKind {
+    match dto {
+        TrimPathMarkerKindDto::None => TrimPathMarkerKind::None,
+        TrimPathMarkerKindDto::Arrow => TrimPathMarkerKind::Arrow,
+        TrimPathMarkerKindDto::Pin => TrimPathMarkerKind::Pin,
+        TrimPathMarkerKindDto::Circle => TrimPathMarkerKind::Circle,
+        TrimPathMarkerKindDto::Image => TrimPathMarkerKind::Image,
+    }
+}
+
+fn to_trim_path_marker_kind_dto(kind: TrimPathMarkerKind) -> TrimPathMarkerKindDto {
+    match kind {
+        TrimPathMarkerKind::None => TrimPathMarkerKindDto::None,
+        TrimPathMarkerKind::Arrow => TrimPathMarkerKindDto::Arrow,
+        TrimPathMarkerKind::Pin => TrimPathMarkerKindDto::Pin,
+        TrimPathMarkerKind::Circle => TrimPathMarkerKindDto::Circle,
+        TrimPathMarkerKind::Image => TrimPathMarkerKindDto::Image,
+    }
+}
+
+fn from_trim_path_overlay_dto(dto: TrimPathOverlayDto) -> TrimPathOverlay {
+    TrimPathOverlay {
+        id: dto.id,
+        name: dto.name,
+        enabled: dto.enabled,
+        start_ms: dto.start_ms,
+        duration_ms: dto.duration_ms,
+        draw_duration_ms: dto.draw_duration_ms,
+        trim_start_pct: dto.trim_start_pct,
+        trim_end_pct: dto.trim_end_pct,
+        easing: from_easing_dto(dto.easing),
+        anchors: dto
+            .anchors
+            .into_iter()
+            .map(|a| TrimPathAnchor {
+                x: a.x,
+                y: a.y,
+                handle_in_x: a.handle_in_x,
+                handle_in_y: a.handle_in_y,
+                handle_out_x: a.handle_out_x,
+                handle_out_y: a.handle_out_y,
+            })
+            .collect(),
+        closed: dto.closed,
+        stroke_color_hex: dto.stroke_color_hex,
+        stroke_width_px: dto.stroke_width_px,
+        line_cap: from_trim_path_line_cap_dto(dto.line_cap),
+        line_join: from_trim_path_line_join_dto(dto.line_join),
+        opacity: dto.opacity,
+        dashed: dto.dashed,
+        dash_length_px: dto.dash_length_px,
+        dash_gap_px: dto.dash_gap_px,
+        marker: TrimPathMarkerSpec {
+            kind: from_trim_path_marker_kind_dto(dto.marker.kind),
+            size_px: dto.marker.size_px,
+            color_hex: dto.marker.color_hex,
+            border_color_hex: dto.marker.border_color_hex,
+            image_path: dto.marker.image_path,
+            orient_to_path: dto.marker.orient_to_path,
+            rotation_offset_deg: dto.marker.rotation_offset_deg,
+            visible_at_start: dto.marker.visible_at_start,
+        },
+    }
+}
+
+fn to_trim_path_overlay_dto(tp: TrimPathOverlay) -> TrimPathOverlayDto {
+    TrimPathOverlayDto {
+        id: tp.id,
+        name: tp.name,
+        enabled: tp.enabled,
+        start_ms: tp.start_ms,
+        duration_ms: tp.duration_ms,
+        draw_duration_ms: tp.draw_duration_ms,
+        trim_start_pct: tp.trim_start_pct,
+        trim_end_pct: tp.trim_end_pct,
+        easing: to_easing_dto(tp.easing),
+        anchors: tp
+            .anchors
+            .into_iter()
+            .map(|a| TrimPathAnchorDto {
+                x: a.x,
+                y: a.y,
+                handle_in_x: a.handle_in_x,
+                handle_in_y: a.handle_in_y,
+                handle_out_x: a.handle_out_x,
+                handle_out_y: a.handle_out_y,
+            })
+            .collect(),
+        closed: tp.closed,
+        stroke_color_hex: tp.stroke_color_hex,
+        stroke_width_px: tp.stroke_width_px,
+        line_cap: to_trim_path_line_cap_dto(tp.line_cap),
+        line_join: to_trim_path_line_join_dto(tp.line_join),
+        opacity: tp.opacity,
+        dashed: tp.dashed,
+        dash_length_px: tp.dash_length_px,
+        dash_gap_px: tp.dash_gap_px,
+        marker: TrimPathMarkerSpecDto {
+            kind: to_trim_path_marker_kind_dto(tp.marker.kind),
+            size_px: tp.marker.size_px,
+            color_hex: tp.marker.color_hex,
+            border_color_hex: tp.marker.border_color_hex,
+            image_path: tp.marker.image_path,
+            orient_to_path: tp.marker.orient_to_path,
+            rotation_offset_deg: tp.marker.rotation_offset_deg,
+            visible_at_start: tp.marker.visible_at_start,
+        },
+    }
+}
+
 fn from_audio_split_edit_dto(dto: AudioSplitEditDto) -> AudioSplitEdit {
     AudioSplitEdit {
         clip_id: dto.clip_id,
@@ -3005,6 +3179,12 @@ pub(crate) fn to_timeline_snapshot_dto(seq: TimelineSequence) -> TimelineSnapsho
             seq.adjustment_clips
                 .into_iter()
                 .map(to_adjustment_clip_dto)
+                .collect(),
+        ),
+        trim_paths: Some(
+            seq.trim_paths
+                .into_iter()
+                .map(to_trim_path_overlay_dto)
                 .collect(),
         ),
         audio_split_edits: Some(

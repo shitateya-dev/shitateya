@@ -14,6 +14,7 @@ use super::adjustment_clip_renderer::apply_adjustment_clip;
 use super::smooth_zoom_renderer::{render_smooth_zoom_frame, render_smooth_zoom_opaque_frame};
 use super::styled_transition_renderer::apply_styled_transition;
 use super::subtitle_renderer::{composite_subtitle, render_subtitle_cue_rgba_at_ms};
+use super::trim_path_renderer::composite_trim_paths_onto_canvas;
 use crate::features::timeline::application::ports::{
     TimelineFrameRendererPort, TimelineModel3dRendererPort,
 };
@@ -215,6 +216,14 @@ impl RealTimelineFrameRenderer {
         for adj in global_adjs {
             canvas = apply_adjustment_clip(canvas, adj, spec.time_ms, preview_scale);
         }
+
+        composite_trim_paths_onto_canvas(
+            &mut canvas,
+            &spec.trim_paths,
+            spec.frame_index,
+            spec.fps,
+            preview_scale,
+        )?;
 
         for cue in &spec.subtitles {
             let subtitle =
@@ -1257,7 +1266,7 @@ fn apply_visual_effects_with_filter(
             EffectKind::GaussianBlur if effect.intensity > 0.05 => {
                 let sigma = effect.intensity * preview_scale;
                 if sigma > 0.05 {
-                    img = imageops::blur(&img, (sigma as f32).clamp(0.1, 30.0));
+                    img = imageops::blur(&img, (sigma as f32).clamp(0.1, 50.0));
                 }
             }
             EffectKind::Border if include_box_frame_effects && effect.intensity >= 1.0 => {

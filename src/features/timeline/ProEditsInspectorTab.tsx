@@ -38,6 +38,7 @@ import {
   type TransitionStyleId,
   useProEditsState,
 } from "./proEditsStore";
+import { TrimPathPanel } from "./TrimPathPanel";
 import { clearActiveTimelineDragSession, writePresetDragPayload } from "./timelineDirectDnd";
 
 export interface ProEditsInspectorTabProps {
@@ -284,6 +285,9 @@ export function ProEditsInspectorTab({ studio, selectedClip }: ProEditsInspector
       data-testid="pro-edits-inspector"
       className="divide-y divide-[var(--border-subtle)] text-[11px]"
     >
+      {/* 0. Trim Paths & Tip-Following Marker (Issue #485) */}
+      <TrimPathPanel studio={studio} />
+
       {/* 1. 11-Style Transition Picker & Tuner */}
       <section data-testid="pro-transitions-section">
         <button

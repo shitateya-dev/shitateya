@@ -7,6 +7,8 @@ import {
   GitBranch,
   Link2,
   Lock,
+  MapPin,
+  Network,
   Plus,
   Search,
   ShieldAlert,
@@ -72,6 +74,13 @@ export interface WorldBibleEditorProps {
     readonly pinnedCount: number;
   };
   onOpenVersionsTab?: () => void;
+  graphMapSummary?: {
+    readonly relationCount: number;
+    readonly affiliationCount: number;
+    readonly isPinnedOnMap: boolean;
+  };
+  onOpenGraphTab?: () => void;
+  onOpenMapTab?: () => void;
 }
 
 const SAMPLE_KIND_FILTERS: readonly { id: AssetLibraryKindFilter; label: string }[] = [
@@ -107,6 +116,9 @@ export function WorldBibleEditor({
   onCreateEntry,
   versionSummary,
   onOpenVersionsTab,
+  graphMapSummary,
+  onOpenGraphTab,
+  onOpenMapTab,
 }: WorldBibleEditorProps) {
   const [newRuleText, setNewRuleText] = useState("");
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -460,6 +472,54 @@ export function WorldBibleEditor({
                   <GitBranch className="h-3 w-3 text-[var(--accent-focus)]" />
                   <span>版管理・選択改訂を開く</span>
                 </button>
+              </div>
+            )}
+
+            {/* Optional Graph & Map Quick Jump Bar (#511 — only shown when linked) */}
+            {graphMapSummary && (onOpenGraphTab || onOpenMapTab) && (
+              <div
+                data-testid="world-bible-editor-graph-map-bar"
+                className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-[5px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[10.5px]"
+              >
+                <div className="flex flex-wrap items-center gap-2 text-[var(--text-secondary)]">
+                  <span className="inline-flex items-center gap-1 font-semibold text-[var(--text-primary)]">
+                    <Network className="h-3 w-3 text-[var(--accent-focus)]" />
+                    <span>
+                      相関リンク {graphMapSummary.relationCount} 件 · 所属{" "}
+                      {graphMapSummary.affiliationCount} 件
+                    </span>
+                  </span>
+                  {graphMapSummary.isPinnedOnMap && (
+                    <span className="inline-flex items-center gap-1 rounded-[2px] border border-emerald-500/45 bg-emerald-500/15 px-1.5 py-0.5 text-[9.5px] font-semibold text-[var(--badge-main-fg)]">
+                      <MapPin className="h-2.5 w-2.5" />
+                      <span>舞台地図に配置済み</span>
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-1.5">
+                  {onOpenGraphTab && (
+                    <button
+                      type="button"
+                      data-testid="world-bible-open-graph-btn"
+                      onClick={onOpenGraphTab}
+                      className="inline-flex h-[22px] items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)]"
+                    >
+                      <Network className="h-3 w-3 text-[var(--accent-focus)]" />
+                      <span>相関図で見る</span>
+                    </button>
+                  )}
+                  {onOpenMapTab && graphMapSummary.isPinnedOnMap && (
+                    <button
+                      type="button"
+                      data-testid="world-bible-open-map-btn"
+                      onClick={onOpenMapTab}
+                      className="inline-flex h-[22px] items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)]"
+                    >
+                      <MapPin className="h-3 w-3 text-[var(--accent-focus)]" />
+                      <span>舞台地図で見る</span>
+                    </button>
+                  )}
+                </div>
               </div>
             )}
           </div>

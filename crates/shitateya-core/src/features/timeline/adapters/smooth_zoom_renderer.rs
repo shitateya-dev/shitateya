@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 
-use image::RgbaImage;
+use image::{imageops, RgbaImage};
 
 use crate::features::timeline::application::ports::TimelineModel3dRendererPort;
 use crate::features::timeline::domain::{
@@ -1382,12 +1382,16 @@ fn feed_layer_to_fifo(
     let mut scratch = SmoothZoomScratch::default();
     let apply_keyer = layer.has_active_keyer();
     let has_tracked_mosaic = layer.has_active_mosaic_blur();
-    let apply_adv_color = layer.has_advanced_color_grade() || apply_keyer || has_tracked_mosaic;
+    let has_keyframed_blur = layer.has_keyframed_blur();
+    let apply_adv_color =
+        layer.has_advanced_color_grade() || apply_keyer || has_tracked_mosaic || has_keyframed_blur;
     let has_animated_grain = layer
         .advanced_color
         .as_ref()
         .is_some_and(ClipAdvancedColorSpec::has_animated_grain);
-    let per_frame_still_post = (apply_adv_color && has_animated_grain) || has_tracked_mosaic;
+    let per_frame_still_color_or_mosaic =
+        (apply_adv_color && has_animated_grain) || has_tracked_mosaic;
+    let per_frame_still_post = per_frame_still_color_or_mosaic || has_keyframed_blur;
     let start_frame_seed = layer
         .start_frame
         .map(|sf| sf.min(i32::MAX as u64) as i32)
@@ -1440,6 +1444,7 @@ fn feed_layer_to_fifo(
     let has_frame_effects = super::frame_renderer::has_box_frame_effects(&layer.effects);
     let mut has_video_frame = false;
     let mut last_still_tr: Option<ClipTransform> = None;
+    let mut last_still_blur_key: Option<u32> = None;
     let mut still_base_buf: Vec<u8> = Vec::new();
 
     let stream_result = (|| -> Result<(), String> {
@@ -1530,9 +1535,9 @@ fn feed_layer_to_fifo(
                             apply_clip_keyer_rgba(target_buf, canvas_w, canvas_h, keyer);
                         }
                     }
-                    if apply_adv_color && !per_frame_still_post {
+                    if apply_adv_color && !has_animated_grain {
                         apply_clip_color_pipeline_rgba(
-                            &mut out_buf,
+                            target_buf,
                             canvas_w,
                             canvas_h,
                             &layer.adjustment,
@@ -1543,30 +1548,54 @@ fn feed_layer_to_fifo(
                         );
                     }
                     last_still_tr = Some(tr);
+                    last_still_blur_key = None;
                 }
                 if per_frame_still_post {
-                    out_buf.copy_from_slice(&still_base_buf);
-                    if apply_adv_color {
-                        apply_clip_color_pipeline_rgba(
-                            &mut out_buf,
-                            canvas_w,
-                            canvas_h,
-                            &layer.adjustment,
-                            layer.advanced_color.as_ref(),
-                            custom_luts,
-                            frame_seed,
-                            false,
-                        );
-                    }
-                    if let Some(ref track) = layer.motion_track {
-                        if track.is_mosaic_blur_active() {
-                            apply_tracked_mosaic_blur_rgba(
+                    let blur_sigma = if has_keyframed_blur {
+                        layer
+                            .evaluate_blur_radius_at_ms(local_ms, fps)
+                            .unwrap_or(0.0)
+                    } else {
+                        0.0
+                    };
+                    let blur_key = (blur_sigma * 10_000.0).round() as u32;
+                    let can_reuse_blur_cache =
+                        !per_frame_still_color_or_mosaic && last_still_blur_key == Some(blur_key);
+                    if !can_reuse_blur_cache {
+                        out_buf.copy_from_slice(&still_base_buf);
+                        if apply_adv_color && has_animated_grain {
+                            apply_clip_color_pipeline_rgba(
                                 &mut out_buf,
                                 canvas_w,
                                 canvas_h,
-                                track,
-                                local_ms,
+                                &layer.adjustment,
+                                layer.advanced_color.as_ref(),
+                                custom_luts,
+                                frame_seed,
+                                false,
                             );
+                        }
+                        if let Some(ref track) = layer.motion_track {
+                            if track.is_mosaic_blur_active() {
+                                apply_tracked_mosaic_blur_rgba(
+                                    &mut out_buf,
+                                    canvas_w,
+                                    canvas_h,
+                                    track,
+                                    local_ms,
+                                );
+                            }
+                        }
+                        if has_keyframed_blur && blur_sigma > 0.05 {
+                            apply_gaussian_blur_rgba_in_place(
+                                &mut out_buf,
+                                canvas_w,
+                                canvas_h,
+                                blur_sigma,
+                            );
+                        }
+                        if !per_frame_still_color_or_mosaic {
+                            last_still_blur_key = Some(blur_key);
                         }
                     }
                 }
@@ -1653,6 +1682,19 @@ fn feed_layer_to_fifo(
                         );
                     }
                 }
+                if has_keyframed_blur {
+                    let blur_sigma = layer
+                        .evaluate_blur_radius_at_ms(local_ms, fps)
+                        .unwrap_or(0.0);
+                    if blur_sigma > 0.05 {
+                        apply_gaussian_blur_rgba_in_place(
+                            &mut out_buf,
+                            canvas_w,
+                            canvas_h,
+                            blur_sigma,
+                        );
+                    }
+                }
             }
 
             if let Err(err) = writer.write_all(&out_buf) {
@@ -1671,6 +1713,20 @@ fn feed_layer_to_fifo(
 }
 
 #[cfg(unix)]
+fn apply_gaussian_blur_rgba_in_place(buf: &mut Vec<u8>, width: u32, height: u32, sigma: f64) {
+    if sigma <= 0.05 {
+        return;
+    }
+    let raw = std::mem::take(buf);
+    if let Some(img) = RgbaImage::from_raw(width, height, raw) {
+        let blurred = imageops::blur(&img, (sigma as f32).clamp(0.1, 50.0));
+        *buf = blurred.into_raw();
+    } else {
+        *buf = vec![0u8; (width as usize) * (height as usize) * 4];
+    }
+}
+
+#[cfg(unix)]
 #[derive(PartialEq)]
 struct Model3dFramePose {
     position: [f64; 3],
@@ -1681,6 +1737,7 @@ struct Model3dFramePose {
     camera_fov_y_deg: f64,
     camera_roll_deg: f64,
     clip_tr: ClipTransform,
+    blur_sigma_key: u32,
 }
 
 #[cfg(unix)]
@@ -1696,6 +1753,13 @@ impl Model3dFramePose {
         let tr3d = spec.evaluate_transform_at_ms(local_ms);
         let cam3d = spec.evaluate_camera_at_ms(local_ms);
         let clip_tr = resolve_layer_transform_with_motion(layer, local_ms, canvas_w, canvas_h, fps);
+        let blur_sigma = if layer.has_keyframed_blur() {
+            layer
+                .evaluate_blur_radius_at_ms(local_ms, fps)
+                .unwrap_or(0.0)
+        } else {
+            0.0
+        };
         Self {
             position: tr3d.position,
             rotation_deg: tr3d.rotation_deg,
@@ -1705,6 +1769,7 @@ impl Model3dFramePose {
             camera_fov_y_deg: cam3d.fov_y_deg,
             camera_roll_deg: cam3d.roll_deg,
             clip_tr,
+            blur_sigma_key: (blur_sigma * 10_000.0).round() as u32,
         }
     }
 }
@@ -1799,6 +1864,7 @@ fn stream_model3d_frames_to_writer(
         write_model3d_rendered_run(
             &single_buf[0],
             &clip_tr0,
+            f64::from(pose0.blur_sigma_key) / 10_000.0,
             repeat_count,
             layer,
             custom_luts,
@@ -1829,7 +1895,7 @@ fn stream_model3d_frames_to_writer(
 
     struct RenderedBatch {
         bufs: Vec<Vec<u8>>,
-        meta: Vec<(ClipTransform, u32)>,
+        meta: Vec<(ClipTransform, f64, u32)>,
         unique_count: usize,
     }
 
@@ -1858,13 +1924,14 @@ fn stream_model3d_frames_to_writer(
                 }
 
                 batch_times.clear();
-                let mut meta: Vec<(ClipTransform, u32)> = Vec::with_capacity(batch_limit);
+                let mut meta: Vec<(ClipTransform, f64, u32)> = Vec::with_capacity(batch_limit);
 
                 while cur_idx < frame_count && batch_times.len() < batch_limit {
                     let local_ms = f64::from(cur_idx) * 1_000.0 / fps_f;
                     let pose =
                         Model3dFramePose::evaluate(layer, spec, local_ms, canvas_w, canvas_h, fps);
                     let clip_tr = pose.clip_tr.clone();
+                    let blur_sigma = f64::from(pose.blur_sigma_key) / 10_000.0;
                     let mut repeat_count = 1_u32;
                     cur_idx += 1;
 
@@ -1881,7 +1948,7 @@ fn stream_model3d_frames_to_writer(
                     }
 
                     batch_times.push(local_ms);
-                    meta.push((clip_tr, repeat_count));
+                    meta.push((clip_tr, blur_sigma, repeat_count));
                 }
 
                 let unique_count = batch_times.len();
@@ -1930,12 +1997,13 @@ fn stream_model3d_frames_to_writer(
         while let Ok(batch_res) = ready_rx.recv() {
             match batch_res {
                 Ok(batch) => {
-                    for (slot_idx, (clip_tr, repeat_count)) in
+                    for (slot_idx, (clip_tr, blur_sigma, repeat_count)) in
                         batch.meta.iter().take(batch.unique_count).enumerate()
                     {
                         if let Err(err) = write_model3d_rendered_run(
                             &batch.bufs[slot_idx],
                             clip_tr,
+                            *blur_sigma,
                             *repeat_count,
                             layer,
                             custom_luts,
@@ -1985,6 +2053,7 @@ fn stream_model3d_frames_to_writer(
 fn write_model3d_rendered_run(
     rgba: &[u8],
     clip_tr: &ClipTransform,
+    blur_sigma: f64,
     repeat_count: u32,
     layer: &VideoLayerPlan,
     custom_luts: &BTreeMap<String, CustomLutEntry>,
@@ -2022,7 +2091,8 @@ fn write_model3d_rendered_run(
     };
 
     let apply_keyer = layer.has_active_keyer();
-    if apply_keyer || apply_adv_color {
+    let apply_blur = blur_sigma > 0.05;
+    if apply_keyer || apply_adv_color || apply_blur {
         let mut keyed_base = transformed.to_vec();
         if let Some(ref keyer) = layer.keyer {
             if keyer.is_active() {
@@ -2046,6 +2116,9 @@ fn write_model3d_rendered_run(
                     run_start_frame_seed.saturating_add(rep as i32),
                     false,
                 );
+                if apply_blur {
+                    apply_gaussian_blur_rgba_in_place(&mut graded, canvas_w, canvas_h, blur_sigma);
+                }
                 if let Err(err) = writer.write_all(&graded) {
                     if cancel.load(Ordering::SeqCst) || err.kind() == std::io::ErrorKind::BrokenPipe
                     {
@@ -2067,6 +2140,9 @@ fn write_model3d_rendered_run(
                     run_start_frame_seed,
                     false,
                 );
+            }
+            if apply_blur {
+                apply_gaussian_blur_rgba_in_place(&mut keyed_base, canvas_w, canvas_h, blur_sigma);
             }
             for _ in 0..repeat_count {
                 if cancel.load(Ordering::SeqCst) {

@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use super::TimelineSequence;
+use super::{TimelineSequence, TrimPathMarkerKind};
 
 /// 素材ファイルを使っているタイムライン上の箇所。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -14,6 +14,10 @@ pub enum TimelineMediaUser {
     },
     SeparateAudio {
         clip_id: String,
+    },
+    TrimPathMarker {
+        overlay_id: String,
+        name: String,
     },
 }
 
@@ -79,8 +83,25 @@ impl TimelineSequence {
                     })
             })
         });
+        let trim_path_markers = self.trim_paths.iter().filter_map(|tp| {
+            if tp.marker.kind != TrimPathMarkerKind::Image {
+                return None;
+            }
+            tp.marker
+                .image_path
+                .as_ref()
+                .filter(|path| !path.trim().is_empty())
+                .map(|path| TimelineMediaSource {
+                    path: path.clone(),
+                    user: TimelineMediaUser::TrimPathMarker {
+                        overlay_id: tp.id.clone(),
+                        name: tp.name.clone(),
+                    },
+                })
+        });
         clips
             .chain(separate_audio)
+            .chain(trim_path_markers)
             .chain(nested_clips)
             .chain(nested_separate_audio)
             .collect()
@@ -121,6 +142,12 @@ impl TimelineSequence {
                     edit.audio_source_path = Some(next.clone());
                     changed += 1;
                 }
+            }
+        }
+        for tp in &mut self.trim_paths {
+            if let Some(next) = tp.marker.image_path.as_ref().and_then(|p| remap.get(p)) {
+                tp.marker.image_path = Some(next.clone());
+                changed += 1;
             }
         }
         changed

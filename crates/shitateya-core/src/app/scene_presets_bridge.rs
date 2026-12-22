@@ -1127,6 +1127,7 @@ fn parse_keyframe_property(raw: &str) -> Option<KeyframeProperty> {
         "crop_y" => Some(KeyframeProperty::CropY),
         "crop_width" => Some(KeyframeProperty::CropWidth),
         "crop_height" => Some(KeyframeProperty::CropHeight),
+        "blur_radius" => Some(KeyframeProperty::BlurRadius),
         _ => None,
     }
 }
@@ -1142,6 +1143,7 @@ fn keyframe_property_key(prop: KeyframeProperty) -> &'static str {
         KeyframeProperty::CropY => "crop_y",
         KeyframeProperty::CropWidth => "crop_width",
         KeyframeProperty::CropHeight => "crop_height",
+        KeyframeProperty::BlurRadius => "blur_radius",
     }
 }
 

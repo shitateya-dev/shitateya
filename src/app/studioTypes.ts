@@ -217,6 +217,15 @@ export const KEYFRAME_PROPERTIES: readonly KeyframePropertyMeta[] = [
     defaultValue: 1,
     unit: "",
   },
+  {
+    id: "blur_radius",
+    label: "ぼかし強度",
+    min: 0,
+    max: 50,
+    step: 0.5,
+    defaultValue: 0,
+    unit: "px",
+  },
 ];
 
 export const EASING_OPTIONS: readonly { id: EasingKindDto; label: string }[] = [

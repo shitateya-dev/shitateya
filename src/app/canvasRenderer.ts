@@ -5,6 +5,7 @@ import {
   listAllVideoTrackIds,
   mergeEffectiveAdjustmentClips,
 } from "../features/timeline/adjustmentClipPreview";
+import { evaluateClipBlurRadiusAtPlayhead } from "../features/timeline/keyframeCurveMath";
 import { evaluateClipWorldTransformAtMs } from "../features/timeline/parentAnchorMath";
 import {
   isSubtitleTrackRenderable,
@@ -540,10 +541,14 @@ export function renderTimelineFrameToCanvas(
       }
 
       const activeKeyer = resolveClipKeyer?.(activeClip) ?? null;
+      const clipBlurPx = evaluateClipBlurRadiusAtPlayhead(activeClip, playheadMs) * previewScale;
 
       drawClipWithOptionalKeyer(targetCtx, w, h, activeKeyer, (clipCtx) => {
         clipCtx.save();
         clipCtx.globalAlpha = Math.max(0, Math.min(1, baseOpacity * transAlpha));
+        if (clipBlurPx > 0.05 && "filter" in clipCtx) {
+          clipCtx.filter = `blur(${clipBlurPx.toFixed(2)}px)`;
+        }
 
         const centerX = w * 0.5 + panX * w;
         const centerY = h * 0.5 + panY * h;

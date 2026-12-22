@@ -22,6 +22,7 @@ use super::visibility::{
 use super::{
     is_still_image_path, resolve_segment_easing, AdjustmentClip, EasingKind, KeyframeProperty,
     KeyframeSpec, SubtitleCue, TimelineClip, TimelineSequence, TimelineTrack, TrackKind,
+    TrimPathMarkerKind, TrimPathOverlay,
 };
 
 /// Default fixed segment window duration in milliseconds (2.0 seconds).
@@ -337,6 +338,15 @@ pub fn collect_visual_source_paths(sequence: &TimelineSequence) -> Vec<String> {
             unique.insert(entry.clip.source_path.clone());
         }
     }
+    for tp in &sequence.trim_paths {
+        if tp.enabled && tp.marker.kind == TrimPathMarkerKind::Image {
+            if let Some(ref path) = tp.marker.image_path {
+                if !path.trim().is_empty() {
+                    unique.insert(path.clone());
+                }
+            }
+        }
+    }
     unique.into_iter().collect()
 }
 
@@ -536,6 +546,13 @@ pub fn slice_sequence_for_preview_segment(
         prepared_clips.insert(sliced_clip.id.clone(), sliced_clip);
     }
 
+    // Preserve exact trim path draw start origin when an enabled trim path overlaps this segment.
+    for tp in &sequence.trim_paths {
+        if tp.enabled && ranges_overlap(tp.start_ms, tp.end_ms(), seg_start_ms, clamped_end) {
+            earliest_start_ms = earliest_start_ms.min(tp.start_ms);
+        }
+    }
+
     // 3. Determine shifted local origin so `local_range_start_ms` is close to 0.
     let origin_ms = earliest_start_ms.min(seg_start_ms);
     let local_range_start_ms = seg_start_ms.saturating_sub(origin_ms);
@@ -602,6 +619,18 @@ pub fn slice_sequence_for_preview_segment(
                 duration_ms: clamped_adj_end.saturating_sub(clamped_adj_start).max(1),
                 ..adj.clone()
             }
+        })
+        .collect();
+
+    let sliced_trim_paths: Vec<TrimPathOverlay> = sequence
+        .trim_paths
+        .iter()
+        .filter(|tp| {
+            tp.enabled && ranges_overlap(tp.start_ms, tp.end_ms(), seg_start_ms, clamped_end)
+        })
+        .map(|tp| TrimPathOverlay {
+            start_ms: tp.start_ms.saturating_sub(origin_ms),
+            ..tp.clone()
         })
         .collect();
 
@@ -680,6 +709,7 @@ pub fn slice_sequence_for_preview_segment(
         tracks: sliced_tracks,
         ducking_rules: Vec::new(),
         adjustment_clips: sliced_adjustments,
+        trim_paths: sliced_trim_paths,
         audio_split_edits: Vec::new(),
         speed_ramps: sliced_speed_ramps,
         styled_transitions: sliced_styled_transitions,
@@ -746,6 +776,7 @@ fn keyframe_property_discriminant(prop: KeyframeProperty) -> u8 {
         KeyframeProperty::CropY => 6,
         KeyframeProperty::CropWidth => 7,
         KeyframeProperty::CropHeight => 8,
+        KeyframeProperty::BlurRadius => 9,
     }
 }
 
@@ -764,6 +795,7 @@ fn resample_clip_keyframes(
         KeyframeProperty::CropY,
         KeyframeProperty::CropWidth,
         KeyframeProperty::CropHeight,
+        KeyframeProperty::BlurRadius,
     ];
     let window_end_local_ms = window_start_local_ms.saturating_add(window_duration_ms);
     let mut out = Vec::new();
@@ -1112,6 +1144,31 @@ fn compute_segment_content_hash(
         let adj_end = adj.start_ms.saturating_add(adj.duration_ms);
         if ranges_overlap(adj.start_ms, adj_end, seg_start_ms, seg_end_ms) {
             hasher.update_json(adj);
+        }
+    }
+
+    // Enabled trim path overlays overlapping [seg_start_ms, seg_end_ms) + marker image fingerprints.
+    hasher.update_str("TRIM_PATHS");
+    let mut trim_paths: Vec<&TrimPathOverlay> = sequence
+        .trim_paths
+        .iter()
+        .filter(|tp| {
+            tp.enabled && ranges_overlap(tp.start_ms, tp.end_ms(), seg_start_ms, seg_end_ms)
+        })
+        .collect();
+    trim_paths.sort_by_key(|tp| (tp.start_ms, tp.id.as_str()));
+    for tp in trim_paths {
+        hasher.update_json(tp);
+        if tp.marker.kind == TrimPathMarkerKind::Image {
+            if let Some(ref path) = tp.marker.image_path {
+                if let Some(fp) = fingerprints.get(path) {
+                    hasher.update_str(&fp.path);
+                    hasher.update_u64(fp.byte_len);
+                    hasher.update_u64(fp.modified_unix_ms);
+                } else {
+                    hasher.update_str("NO_MARKER_FP");
+                }
+            }
         }
     }
 
