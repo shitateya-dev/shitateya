@@ -462,7 +462,7 @@ describe("DaVinci 級モニター再生・リアルタイム音声ミキシン�
   });
 
   it("シナリオ 3: フレーム先読みキャッシュ (FrameLruCache) のヒット・LRU 昇格・エビクション・リビジョン失効・先読み計画", () => {
-    // 1. 再生方向・シャトル速度・ループ境界に応じた先読みタイムスタンプ計画
+    // 1. 再生方向・シャトル速度・ループ境界に応じた先読みタイムスタンプ計画（30fps 等速コマ刻み）
     const forward1x = planLookaheadFrameTimesMs({
       currentTimeMs: 1000,
       fps: 30,
@@ -472,7 +472,7 @@ describe("DaVinci 級モニター再生・リアルタイム音声ミキシン�
       loopPlayback: false,
       lookaheadCount: 4,
     });
-    expect(forward1x).toEqual([990, 1056, 1122, 1188, 1254]);
+    expect(forward1x).toEqual([1000, 1033, 1067, 1100, 1133]);
 
     const reverse1x = planLookaheadFrameTimesMs({
       currentTimeMs: 1000,
@@ -483,7 +483,7 @@ describe("DaVinci 級モニター再生・リアルタイム音声ミキシン�
       loopPlayback: false,
       lookaheadCount: 3,
     });
-    expect(reverse1x).toEqual([990, 924, 858, 792]);
+    expect(reverse1x).toEqual([1000, 967, 933, 900]);
 
     // ループ有効時は末尾を超えて先頭フレームを先読みする
     const loopWrap = planLookaheadFrameTimesMs({
@@ -495,7 +495,7 @@ describe("DaVinci 級モニター再生・リアルタイム音声ミキシン�
       loopPlayback: true,
       lookaheadCount: 3,
     });
-    expect(loopWrap[0]).toBe(4950);
+    expect(loopWrap[0]).toBe(4933);
     expect(loopWrap.some((ms) => ms < 200)).toBe(true);
 
     // 一時停止中は前後フレームを先読みしコマ送り応答を高める

@@ -275,12 +275,12 @@ describe("Timeline プロ再生・3 連カラーホイール・Fairlight ミキ�
     expect(reverseWrap.shouldStop).toBe(false);
     expect(reverseWrap.nextMs).toBe(4970);
 
-    // プレビューフレーム更新のスロットリングと量子化
-    expect(computePreviewFrameThrottleMs(false, 0)).toBe(45);
-    expect(computePreviewFrameThrottleMs(true, 1)).toBe(66);
-    expect(computePreviewFrameThrottleMs(true, 2)).toBe(90);
+    // プレビューフレーム更新間隔（Issue #416: 15fps/66ms 上限を撤廃し 30fps 等速更新を維持）
+    expect(computePreviewFrameThrottleMs(false, 0)).toBe(33);
+    expect(computePreviewFrameThrottleMs(true, 1)).toBe(33);
+    expect(computePreviewFrameThrottleMs(true, 2)).toBe(33);
     expect(quantizePreviewFrameTimeMs(1015, 30, false, 0)).toBe(1000);
-    expect(quantizePreviewFrameTimeMs(1015, 30, true, 1)).toBe(990);
+    expect(quantizePreviewFrameTimeMs(1015, 30, true, 1)).toBe(1000);
   });
 
   it("シナリオ 2: 64 点実波形ピーク × ゲイン × パン × ミュート/ソロ × ダッキング × フェードのライブ L/R VU 計算", async () => {
