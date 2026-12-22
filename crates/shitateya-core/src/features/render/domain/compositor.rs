@@ -985,7 +985,8 @@ pub(crate) fn render_adjustment_layer(
             matches!(
                 stroke.target,
                 BrushTarget::MaskHide | BrushTarget::MaskReveal
-            )
+            ) && !stroke.points.is_empty()
+                && stroke.opacity > 1e-6
         })
         .cloned()
         .collect();

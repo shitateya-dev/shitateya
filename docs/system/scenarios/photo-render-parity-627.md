@@ -34,7 +34,7 @@
 ### シナリオ 2: 通常レイヤーにおける `GaussianBlur`・`ToneCurve` の選択範囲クリッピング
 
 1. 制作者が高コントラストの縦縞または左右色境界（例: `x < 24` が赤/青境界、`x >= 40` が黒/白の高コントラスト境界）を持つ通常レイヤー（調整レイヤーではない）を用意する。
-   - `GaussianBlur` は `ShitateyaApp` 経路および `RetouchRenderRequest` 経路で確認する（`LayerEffectKind` に `ToneCurve` は無いため、`ToneCurve` は `RetouchRenderRequest` 経路で確認する）。
+   - `ShitateyaApp` の `doc.selection` はマスターキャンバス全体向けの選択範囲（`to_retouch_render_request` で各レイヤーの `layer.selection` は `None`）であるため、通常レイヤー個別の `GaussianBlur` / `ToneCurve` 選択範囲クリッピングは `RetouchRenderRequest` 経路（`composite_retouch_scene`）で検証する。
 2. 選択範囲の内側（例: `x in [40, 80)`）に必ず高コントラスト境界または明暗差を含め、以下のケースをそれぞれ合成して、元画像（効果なし）および選択範囲なし（全領域適用）と比較する。
    - ケース A: `feather_px == 0.0` の矩形選択＋`GaussianBlur`（境界付近を含む内側で明確に変化し、外側直近を含む非選択領域は全チャンネル完全一致＝差分 0）
    - ケース B: `feather_px == 0.0` の矩形選択＋強い `ToneCurve`（選択範囲内側は選択範囲なし時と同等に変化し、外側は全チャンネル完全一致＝差分 0）

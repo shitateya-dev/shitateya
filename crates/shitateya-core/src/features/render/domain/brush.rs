@@ -180,6 +180,7 @@ pub(crate) struct LayerBrushSession {
     mask_coverage: Option<Vec<f32>>,
     mask_disabled: bool,
     mask_inverted: bool,
+    inverted_applied: bool,
     stroke_buffer: Vec<f32>,
 }
 
@@ -209,16 +210,17 @@ impl LayerBrushSession {
             mask_coverage: None,
             mask_disabled: false,
             mask_inverted: false,
+            inverted_applied: false,
             stroke_buffer: vec![0.0_f32; pixel_count],
         }
     }
 
-    /// Commits the current mask phase into `canvas.a` (inverting coverage when `mask_inverted`
-    /// is enabled and at least one mask stroke ran in this phase) and resets tracking before a
-    /// rasterizing/alpha-modifying effect (`DropShadow`, `GaussianBlur`, `StrokeBorder`,
-    /// `RoundedMask`, `AlphaMask`) or final layer output.
+    /// Commits the current mask phase into `canvas.a` (inverting coverage at most once when
+    /// `mask_inverted` is enabled and at least one mask stroke ran in the phase) and resets
+    /// tracking before a rasterizing/alpha-modifying effect (`DropShadow`, `GaussianBlur`,
+    /// `StrokeBorder`, `RoundedMask`, `AlphaMask`) or final layer output.
     pub(crate) fn flush_mask_phase(&mut self, canvas: &mut LinearCanvas) {
-        if self.mask_inverted && !self.mask_disabled {
+        if self.mask_inverted && !self.mask_disabled && !self.inverted_applied {
             if let Some(ref cov) = self.mask_coverage {
                 let pixels = canvas.pixels_mut();
                 if cov.len() == pixels.len() {
@@ -226,6 +228,7 @@ impl LayerBrushSession {
                         let eff = (1.0 - m).clamp(0.0, 1.0);
                         px.a = (px.a * eff).clamp(0.0, 1.0);
                     }
+                    self.inverted_applied = true;
                 }
             }
         }
@@ -316,7 +319,7 @@ impl LayerBrushSession {
                 }
             }
             BrushTarget::MaskHide => {
-                if self.mask_inverted {
+                if self.mask_inverted && !self.inverted_applied {
                     let cov = self
                         .mask_coverage
                         .get_or_insert_with(|| vec![1.0_f32; pixel_count]);
@@ -356,7 +359,7 @@ impl LayerBrushSession {
                 }
             }
             BrushTarget::MaskReveal => {
-                if self.mask_inverted {
+                if self.mask_inverted && !self.inverted_applied {
                     let cov = self
                         .mask_coverage
                         .get_or_insert_with(|| vec![1.0_f32; pixel_count]);

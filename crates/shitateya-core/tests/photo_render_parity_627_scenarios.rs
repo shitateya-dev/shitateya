@@ -14,8 +14,7 @@ use shitateya_core::features::asset_library::domain::{
     UpdateAssetLibraryEntryRequest,
 };
 use shitateya_core::features::project::domain::{
-    BrushStrokeMode, CanvasSelection, CanvasSpec, LayerBrushStroke, LayerEffectEntry,
-    LayerEffectKind, LayerKind, ProductionDeliverableKind, SelectionShape,
+    BrushStrokeMode, CanvasSpec, LayerBrushStroke, LayerKind, ProductionDeliverableKind,
 };
 use shitateya_core::features::render::domain::{
     build_retouch_psd_document, composite_retouch_scene, export_psd_bytes, AlphaMaskSpec,
@@ -494,18 +493,29 @@ fn s2_individual_layer_blur_and_tone_curve_selection_clipping() {
         "反転選択で ToneCurve が矩形外側へ全面適用されていません"
     );
 
-    // --- ケース E: Paint / MaskHide 併用 ---
+    // --- ケース E: Paint / MaskHide / ToneCurve / GaussianBlur 併用 ---
     let mut combo_layer = make_retouch_layer("combo");
     combo_layer.selection = Some(SelectionSpec::rectangle(44.0, 0.0, 40.0, h as f32, 0.0));
-    combo_layer.brush_strokes = vec![BrushStrokeSpec {
-        target: BrushTarget::MaskHide,
-        points: vec![BrushPoint::new(60.0, 24.0)],
-        radius_px: 10.0,
-        hardness: 1.0,
-        opacity: 1.0,
-        color_hex: "#000000".to_string(),
-        spacing: 0.25,
-    }];
+    combo_layer.brush_strokes = vec![
+        BrushStrokeSpec {
+            target: BrushTarget::Paint,
+            points: vec![BrushPoint::new(30.0, 24.0), BrushPoint::new(72.0, 24.0)],
+            radius_px: 3.0,
+            hardness: 1.0,
+            opacity: 1.0,
+            color_hex: "#00ff00".to_string(),
+            spacing: 0.25,
+        },
+        BrushStrokeSpec {
+            target: BrushTarget::MaskHide,
+            points: vec![BrushPoint::new(60.0, 24.0)],
+            radius_px: 10.0,
+            hardness: 1.0,
+            opacity: 1.0,
+            color_hex: "#000000".to_string(),
+            spacing: 0.25,
+        },
+    ];
     combo_layer
         .base
         .effects
@@ -522,82 +532,27 @@ fn s2_individual_layer_blur_and_tone_curve_selection_clipping() {
             color_hex: "#ffffff".to_string(),
             spacing: 0.25,
         }));
+    combo_layer
+        .base
+        .effects
+        .push(LayerEffectSpec::GaussianBlur { radius: 4.0 });
     let combo_px = render(combo_layer);
     assert_eq!(
         max_channel_diff(&combo_px, &base_px, w, 0, 0, 44, h),
         0,
-        "併用ケースで選択範囲外が変化しています"
+        "併用ケース（Paint + MaskHide + ToneCurve + MaskReveal + GaussianBlur）で選択範囲外が変化しています"
     );
     let revealed_idx = ((24 * w + 60) * 4) as usize;
     assert!(
-        combo_px[revealed_idx + 3] >= 250,
-        "ToneCurve を挟んだ MaskReveal が機能していません: {:?}",
+        combo_px[revealed_idx + 3] >= 250 && combo_px[revealed_idx + 1] > 180,
+        "ToneCurve を挟んだ MaskReveal 後の緑 Paint が機能していません: {:?}",
         &combo_px[revealed_idx..revealed_idx + 4]
     );
-
-    // ShitateyaApp 経路でも通常レイヤーの選択範囲＋GaussianBlur は未変化（プロジェクト選択がマスターのみか確認）
-    let scratch = ScratchDir::new("s2_app");
-    let src_path = scratch.path("sharp.png");
-    let sharp = RgbaImage::from_raw(w, h, decoded.rgba8.clone()).expect("sharp img");
-    save_png(&src_path, &sharp);
-    let app = ShitateyaApp::default();
-    let pid = app
-        .create_project(
-            "選択範囲ぼかし検証".to_string(),
-            CanvasSpec {
-                width: w,
-                height: h,
-                fps: 30,
-                background_hex: "#00000000".to_string(),
-            },
-            "test",
-        )
-        .expect("create")
-        .document
-        .id;
-    let lid = app
-        .add_layer(
-            &pid,
-            "通常画像".to_string(),
-            LayerKind::Image,
-            Some(src_path.to_string_lossy().into_owned()),
-            "test",
-        )
-        .expect("add")
-        .document
-        .layers[0]
-        .id
-        .clone();
-    app.set_selection(
-        &pid,
-        CanvasSelection {
-            shape: SelectionShape::Rectangle,
-            x: 44.0,
-            y: 0.0,
-            width: 40.0,
-            height: h as f64,
-            feather_px: 0.0,
-            inverted: false,
-        },
-        "test",
-    )
-    .expect("set selection");
-    app.add_layer_effect(
-        &pid,
-        &lid,
-        LayerEffectEntry {
-            id: "fx_blur".to_string(),
-            enabled: true,
-            effect: LayerEffectKind::Blur { radius: 6.0 },
-        },
-        "test",
-    )
-    .expect("add blur");
-    let app_preview = app.render_project_preview(&pid).expect("preview");
-    let app_rgba = image::load_from_memory(&app_preview.bytes)
-        .expect("decode app preview")
-        .to_rgba8();
-    assert_eq!(app_rgba.dimensions(), (w, h));
+    let blur_edge_diff = max_channel_diff(&combo_px, &base_px, w, 56, 4, 64, 10);
+    assert!(
+        blur_edge_diff > 30,
+        "併用ケースの選択範囲内境界 x=60 で GaussianBlur が効いていません: diff={blur_edge_diff}"
+    );
 }
 
 fn px_at(img: &RgbaImage, x: u32, y: u32) -> [u8; 4] {
@@ -903,6 +858,25 @@ fn s3_layer_mask_disabled_and_inverted_persistence_and_parity() {
     app.set_layer_locked(&pid, &fg_id, false, "test")
         .expect("unlock fg");
 
+    // --- duplicate_layer で mask_disabled / mask_inverted が保持される ---
+    let dup_snap = app
+        .duplicate_layer(&pid, &fg_id, "test")
+        .expect("duplicate fg");
+    let dup_layer = dup_snap
+        .document
+        .layers
+        .iter()
+        .find(|l| l.id != fg_id && l.name.contains("前景赤"))
+        .expect("duplicated fg exists");
+    assert!(
+        dup_layer.mask_disabled,
+        "複製レイヤーで mask_disabled が保持されていません"
+    );
+    assert!(
+        dup_layer.mask_inverted,
+        "複製レイヤーで mask_inverted が保持されていません"
+    );
+
     // --- 旧形式 .sht 後方互換: mask_disabled / mask_inverted が無くても false として読め再保存後も維持 ---
     let raw_sht = fs::read_to_string(&sht_path).expect("read sht");
     let mut json_val: serde_json::Value = serde_json::from_str(&raw_sht).expect("parse json");
@@ -1033,6 +1007,74 @@ fn s3_layer_mask_disabled_and_inverted_persistence_and_parity() {
         "effect MaskHide+inverted の外は青になるべき"
     );
 
+    // --- 回帰: mask_inverted: true で flush_mask_phase (DropShadow/GaussianBlur) 跨ぎ後に後続 MaskReveal / MaskHide が全消し・積集合にならない ---
+    let mut ds_inv = make_retouch_layer("ds_inv");
+    ds_inv.mask_inverted = true;
+    ds_inv.brush_strokes = vec![BrushStrokeSpec {
+        target: BrushTarget::MaskHide,
+        points: vec![BrushPoint::new(12.0, 20.0)],
+        radius_px: 8.0,
+        hardness: 1.0,
+        opacity: 1.0,
+        color_hex: "#000000".to_string(),
+        spacing: 0.25,
+    }];
+    ds_inv.base.effects.push(LayerEffectSpec::DropShadow {
+        offset_x: 4.0,
+        offset_y: 0.0,
+        blur_radius: 0.0,
+        color_hex: "#000000".to_string(),
+        opacity: 1.0,
+    });
+    ds_inv
+        .base
+        .effects
+        .push(LayerEffectSpec::BrushStroke(BrushStrokeSpec {
+            target: BrushTarget::MaskReveal,
+            points: vec![BrushPoint::new(32.0, 20.0)],
+            radius_px: 4.0,
+            hardness: 1.0,
+            opacity: 1.0,
+            color_hex: "#ffffff".to_string(),
+            spacing: 0.25,
+        }));
+    let ds_inv_req = RetouchRenderRequest {
+        project_id: "ds_inv".to_string(),
+        revision: 1,
+        width: 40,
+        height: 40,
+        background_hex: "#0000ff".to_string(),
+        layers: vec![ds_inv],
+        master_adjustment: RenderAdjustment::default(),
+        master_preset: None,
+        tone_curve: None,
+        selection: None,
+        crop: None,
+    };
+    let ds_red = DecodedLayerImage {
+        width: 40,
+        height: 40,
+        rgba8: RgbaImage::from_pixel(40, 40, Rgba([255, 0, 0, 255])).into_raw(),
+    };
+    let ds_inv_img = RgbaImage::from_raw(
+        40,
+        40,
+        composite_retouch_scene(&ds_inv_req, &[Some(ds_red)])
+            .unwrap()
+            .to_rgba8(),
+    )
+    .unwrap();
+    assert!(
+        is_red(px_at(&ds_inv_img, 12, 20)),
+        "DropShadow 跨ぎ後の MaskReveal で反転シルエットが消えてはいけません: {:?}",
+        px_at(&ds_inv_img, 12, 20)
+    );
+    let shadow_px = px_at(&ds_inv_img, 22, 20);
+    assert!(
+        shadow_px[0] < 30 && shadow_px[2] < 30,
+        "DropShadow の影が残るべきです: {shadow_px:?}"
+    );
+
     // --- 調整レイヤー: selection + MaskHide + mask_inverted: true の 3 領域、AlphaMask、RoundedMask、PSD 統合/レイヤー ---
     let gray = DecodedLayerImage {
         width: 64,
@@ -1133,6 +1175,52 @@ fn s3_layer_mask_disabled_and_inverted_persistence_and_parity() {
         px_at(&adj_dis_img, 4, 4)[0] > 160 && px_at(&adj_dis_img, 32, 20)[0] > 160,
         "調整レイヤー mask_disabled: true は AlphaMask / RoundedMask / MaskHide を全て無効化すべき"
     );
+
+    // 調整レイヤーの空 / opacity=0.0 マスクストローク + mask_inverted: true は無操作（全領域調整適用）
+    let mut adj_empty_stroke = make_retouch_layer("adj_empty").as_adjustment();
+    adj_empty_stroke.base.adjustment.exposure = 1.5;
+    adj_empty_stroke.mask_inverted = true;
+    adj_empty_stroke.brush_strokes = vec![
+        BrushStrokeSpec {
+            target: BrushTarget::MaskHide,
+            points: vec![],
+            radius_px: 8.0,
+            hardness: 1.0,
+            opacity: 1.0,
+            color_hex: "#000000".to_string(),
+            spacing: 0.25,
+        },
+        BrushStrokeSpec {
+            target: BrushTarget::MaskHide,
+            points: vec![BrushPoint::new(10.0, 10.0)],
+            radius_px: 8.0,
+            hardness: 1.0,
+            opacity: 0.0,
+            color_hex: "#000000".to_string(),
+            spacing: 0.25,
+        },
+    ];
+    let adj_empty_req = RetouchRenderRequest {
+        layers: vec![make_retouch_layer("base_gray"), adj_empty_stroke],
+        ..adj_dis_req
+    };
+    let gray2 = DecodedLayerImage {
+        width: 64,
+        height: 40,
+        rgba8: RgbaImage::from_pixel(64, 40, Rgba([100, 100, 100, 255])).into_raw(),
+    };
+    let adj_empty_img = RgbaImage::from_raw(
+        64,
+        40,
+        composite_retouch_scene(&adj_empty_req, &[Some(gray2), None])
+            .unwrap()
+            .to_rgba8(),
+    )
+    .unwrap();
+    assert!(
+        px_at(&adj_empty_img, 10, 10)[0] > 160 && px_at(&adj_empty_img, 50, 30)[0] > 160,
+        "調整レイヤーの空/opacity=0 マスクストローク+反転で全消しになってはいけません"
+    );
 }
 
 /// シナリオ 4: 破損・空・スキーマ不正・不正 UTF-8 の .sht をアプリ本体から開いた際の日本語案内
@@ -1179,6 +1267,27 @@ fn s4_corrupt_sht_friendly_japanese_error_in_app() {
             &err_assign.to_string(),
             &file_name,
             &format!("assign_project_file_production/{label}"),
+        );
+
+        let err_flow = app
+            .project_flows()
+            .open_project_from_path(&path_str)
+            .expect_err("ProjectFlows::open_project_from_path must fail on corrupt .sht");
+        let open_prefix = err_open
+            .to_string()
+            .split(':')
+            .take(2)
+            .collect::<Vec<_>>()
+            .join(":");
+        let flow_prefix = err_flow
+            .to_string()
+            .split(':')
+            .take(2)
+            .collect::<Vec<_>>()
+            .join(":");
+        assert_eq!(
+            open_prefix, flow_prefix,
+            "[{label}] open_project_from_path と ProjectFlows でメッセージ形式が一致すべき"
         );
     }
 }
