@@ -1,0 +1,852 @@
+import { ArrowLeftRight, ChevronRight, Palette, Plus, Sparkles, Trash2, Wand2 } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import type { StudioStateController } from "../../app/useStudioState";
+import type { LayerDto_Serialize, ProjectSnapshotDto_Serialize } from "../../generated/bindings";
+import {
+  BUILTIN_COLOR_PALETTES,
+  type BuiltinColorPaletteId,
+  type ContrastReadabilityTone,
+  evaluateContrastReadability,
+  extractDominantPaletteFromRgba,
+  findBuiltinPalette,
+  generateColorHarmonies,
+  hexToRgb,
+  normalizeSwatchHex,
+  suggestReadableForeground,
+} from "./colorSwatchesEngine";
+import {
+  type ColorSwatchesTabId,
+  colorSwatchesActions,
+  useColorSwatchesState,
+} from "./colorSwatchesStore";
+
+export type SwatchApplyTarget =
+  | "text_color"
+  | "text_outline"
+  | "shape_fill"
+  | "shape_stroke"
+  | "solid_fill"
+  | "foreground"
+  | "contrast_bg";
+
+export interface ExtractedRgbaSample {
+  readonly data: Uint8ClampedArray;
+  readonly width: number;
+  readonly height: number;
+  readonly sourceLabel?: string;
+}
+
+export interface ColorSwatchesPanelProps {
+  studio: StudioStateController;
+  layer: LayerDto_Serialize | null;
+  disabled?: boolean;
+  initialOpen?: boolean;
+  hasTextTarget?: boolean;
+  hasShapeTarget?: boolean;
+  shapeIsLine?: boolean;
+  hasSolidFillTarget?: boolean;
+  currentLayerColorHex?: string | null;
+  onApplyColorToTarget?: (target: SwatchApplyTarget, hex: string) => void;
+  onExtractSampleRgba?: () => ExtractedRgbaSample | null;
+}
+
+interface TargetOption {
+  readonly id: SwatchApplyTarget;
+  readonly label: string;
+}
+
+function buildTargetOptions(
+  hasTextTarget: boolean,
+  hasShapeTarget: boolean,
+  shapeIsLine: boolean,
+  hasSolidFillTarget: boolean,
+): TargetOption[] {
+  const options: TargetOption[] = [];
+  if (hasTextTarget) {
+    options.push({ id: "text_color", label: "文字色" });
+    options.push({ id: "text_outline", label: "縁取り" });
+  } else if (hasShapeTarget) {
+    if (!shapeIsLine) {
+      options.push({ id: "shape_fill", label: "図形塗り" });
+    }
+    options.push({ id: "shape_stroke", label: "枠線色" });
+  } else if (hasSolidFillTarget) {
+    options.push({ id: "solid_fill", label: "単色塗り" });
+  }
+  options.push({ id: "foreground", label: "前景色" });
+  options.push({ id: "contrast_bg", label: "背景比較" });
+  return options;
+}
+
+function hasOpaquePixels(data: Uint8ClampedArray): boolean {
+  for (let i = 3; i < data.length; i += 16) {
+    if (data[i] >= 128) return true;
+  }
+  return false;
+}
+
+function sampleDrawableToRgba(
+  source: HTMLCanvasElement | HTMLImageElement,
+  naturalWidth: number,
+  naturalHeight: number,
+  sourceLabel: string,
+): ExtractedRgbaSample | null {
+  if (typeof document === "undefined" || naturalWidth <= 0 || naturalHeight <= 0) {
+    return null;
+  }
+  const maxDim = 160;
+  const scale = Math.min(1, maxDim / Math.max(naturalWidth, naturalHeight));
+  const width = Math.max(1, Math.round(naturalWidth * scale));
+  const height = Math.max(1, Math.round(naturalHeight * scale));
+  try {
+    const offscreen = document.createElement("canvas");
+    offscreen.width = width;
+    offscreen.height = height;
+    const ctx = offscreen.getContext("2d", { willReadFrequently: true });
+    if (!ctx) return null;
+    ctx.drawImage(source, 0, 0, width, height);
+    const imageData = ctx.getImageData(0, 0, width, height);
+    if (!hasOpaquePixels(imageData.data)) return null;
+    return {
+      data: imageData.data,
+      width,
+      height,
+      sourceLabel,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function buildFallbackProjectRgba(
+  project: ProjectSnapshotDto_Serialize | null,
+): ExtractedRgbaSample | null {
+  if (!project) return null;
+  const paletteColors: string[] = [];
+  if (project.canvas?.backgroundHex) {
+    paletteColors.push(normalizeSwatchHex(project.canvas.backgroundHex, "#141518"));
+  }
+  for (const item of project.layers) {
+    if (!item.visible) continue;
+    if (item.fillHex) paletteColors.push(normalizeSwatchHex(item.fillHex, "#262A33"));
+    if (item.shapeSpec?.fillHex) {
+      paletteColors.push(normalizeSwatchHex(item.shapeSpec.fillHex, "#4B8DF8"));
+    }
+    if (item.shapeSpec?.strokeHex) {
+      paletteColors.push(normalizeSwatchHex(item.shapeSpec.strokeHex, "#E6E8EC"));
+    }
+    if (item.textSpec?.colorHex) {
+      paletteColors.push(normalizeSwatchHex(item.textSpec.colorHex, "#F4F6FA"));
+    }
+    if (item.textSpec?.outlineColorHex) {
+      paletteColors.push(normalizeSwatchHex(item.textSpec.outlineColorHex, "#141518"));
+    }
+  }
+  if (paletteColors.length === 0) return null;
+
+  const width = 48;
+  const height = 24;
+  const data = new Uint8ClampedArray(width * height * 4);
+  const bandWidth = Math.max(1, Math.floor(width / paletteColors.length));
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const colorIdx = Math.min(paletteColors.length - 1, Math.floor(x / bandWidth));
+      const rgb = hexToRgb(paletteColors[colorIdx]);
+      const offset = (y * width + x) * 4;
+      data[offset] = rgb.r;
+      data[offset + 1] = rgb.g;
+      data[offset + 2] = rgb.b;
+      data[offset + 3] = 255;
+    }
+  }
+  return {
+    data,
+    width,
+    height,
+    sourceLabel: "レイヤー構成カラー",
+  };
+}
+
+function captureLiveViewportRgba(studio: StudioStateController): ExtractedRgbaSample | null {
+  if (typeof document !== "undefined") {
+    const stageCanvas = document.querySelector<HTMLCanvasElement>(
+      '[data-testid="photo-canvas-stage"] canvas',
+    );
+    if (stageCanvas && stageCanvas.width > 0 && stageCanvas.height > 0) {
+      const sampled = sampleDrawableToRgba(
+        stageCanvas,
+        stageCanvas.width,
+        stageCanvas.height,
+        `キャンバス (${stageCanvas.width}×${stageCanvas.height})`,
+      );
+      if (sampled) return sampled;
+    }
+
+    const stageImg = document.querySelector<HTMLImageElement>(
+      '[data-testid="photo-canvas-stage"] img',
+    );
+    if (stageImg?.complete && stageImg.naturalWidth > 0 && stageImg.naturalHeight > 0) {
+      const sampled = sampleDrawableToRgba(
+        stageImg,
+        stageImg.naturalWidth,
+        stageImg.naturalHeight,
+        `プレビュー画像 (${stageImg.naturalWidth}×${stageImg.naturalHeight})`,
+      );
+      if (sampled) return sampled;
+    }
+  }
+
+  for (const [, img] of studio.loadedImages) {
+    if (img.complete && img.naturalWidth > 0 && img.naturalHeight > 0) {
+      const sampled = sampleDrawableToRgba(
+        img,
+        img.naturalWidth,
+        img.naturalHeight,
+        `読み込み画像 (${img.naturalWidth}×${img.naturalHeight})`,
+      );
+      if (sampled) return sampled;
+    }
+  }
+
+  return buildFallbackProjectRgba(studio.project);
+}
+
+function contrastBadgeClass(tone: ContrastReadabilityTone): string {
+  switch (tone) {
+    case "excellent":
+      return "border-emerald-500/50 bg-emerald-500/15 text-emerald-300";
+    case "good":
+      return "border-sky-500/50 bg-sky-500/15 text-sky-200";
+    case "large":
+      return "border-amber-500/50 bg-amber-500/15 text-amber-200";
+    case "poor":
+      return "border-rose-500/50 bg-rose-500/15 text-rose-200";
+  }
+}
+
+export function ColorSwatchesPanel({
+  studio,
+  layer,
+  disabled = false,
+  initialOpen = false,
+  hasTextTarget = false,
+  hasShapeTarget = false,
+  shapeIsLine = false,
+  hasSolidFillTarget = false,
+  currentLayerColorHex,
+  onApplyColorToTarget,
+  onExtractSampleRgba,
+}: ColorSwatchesPanelProps) {
+  const store = useColorSwatchesState();
+  const [isOpen, setIsOpen] = useState(initialOpen);
+  const [brandNameDraft, setBrandNameDraft] = useState("");
+  const [statusNotice, setStatusNotice] = useState<string | null>(null);
+
+  const targetOptions = useMemo(
+    () => buildTargetOptions(hasTextTarget, hasShapeTarget, shapeIsLine, hasSolidFillTarget),
+    [hasTextTarget, hasShapeTarget, shapeIsLine, hasSolidFillTarget],
+  );
+  const defaultTarget = targetOptions[0]?.id ?? "foreground";
+  const [selectedTarget, setSelectedTarget] = useState<SwatchApplyTarget>(defaultTarget);
+
+  useEffect(() => {
+    setSelectedTarget((prev) =>
+      targetOptions.some((opt) => opt.id === prev) ? prev : defaultTarget,
+    );
+  }, [defaultTarget, targetOptions]);
+
+  const activeBuiltinPalette = useMemo(
+    () => findBuiltinPalette(store.selectedBuiltinPaletteId),
+    [store.selectedBuiltinPaletteId],
+  );
+  const harmonies = useMemo(
+    () => generateColorHarmonies(store.activeColorHex),
+    [store.activeColorHex],
+  );
+  const contrast = useMemo(
+    () => evaluateContrastReadability(store.activeColorHex, store.contrastBgHex),
+    [store.activeColorHex, store.contrastBgHex],
+  );
+  const readableSuggestion = useMemo(
+    () => suggestReadableForeground(store.contrastBgHex, store.activeColorHex),
+    [store.contrastBgHex, store.activeColorHex],
+  );
+
+  const applySwatch = (rawHex: string, explicitTarget?: SwatchApplyTarget) => {
+    const normalized = normalizeSwatchHex(rawHex, store.activeColorHex);
+    const target = explicitTarget ?? selectedTarget;
+    if (target === "contrast_bg") {
+      colorSwatchesActions.setContrastBg(normalized);
+      setStatusNotice(`背景比較色を ${normalized} に設定`);
+      return;
+    }
+    colorSwatchesActions.recordRecentColor(normalized);
+    if (!disabled) {
+      onApplyColorToTarget?.(target, normalized);
+    }
+    const targetLabel = targetOptions.find((opt) => opt.id === target)?.label ?? "前景色";
+    setStatusNotice(`${targetLabel}へ ${normalized} を適用`);
+  };
+
+  const handleSaveCurrentBrandColor = () => {
+    const colorToSave = currentLayerColorHex
+      ? normalizeSwatchHex(currentLayerColorHex, store.activeColorHex)
+      : store.activeColorHex;
+    const saved = colorSwatchesActions.addCustomSwatch(colorToSave, brandNameDraft);
+    setBrandNameDraft("");
+    setStatusNotice(`「${saved.name}」(${saved.hex}) を保存しました`);
+  };
+
+  const handleExtractFromPhoto = () => {
+    const sample = onExtractSampleRgba ? onExtractSampleRgba() : captureLiveViewportRgba(studio);
+    if (!sample) {
+      setStatusNotice("抽出できる画像がキャンバスにありません");
+      return;
+    }
+    const extracted = extractDominantPaletteFromRgba(sample.data, sample.width, sample.height, 6);
+    if (extracted.length === 0) {
+      setStatusNotice("有効な不透明ピクセルが見つかりませんでした");
+      return;
+    }
+    colorSwatchesActions.setExtractedPalette(
+      extracted,
+      sample.sourceLabel ?? `${sample.width}×${sample.height}`,
+    );
+    setStatusNotice(`写真から代表色 ${extracted.length} 色を抽出しました`);
+  };
+
+  const handleApplyRecommendedForeground = () => {
+    const targetForText = selectedTarget === "contrast_bg" ? defaultTarget : selectedTarget;
+    applySwatch(readableSuggestion.bestHex, targetForText);
+  };
+
+  const tabItems: readonly { id: ColorSwatchesTabId; label: string }[] = [
+    { id: "builtin", label: "定番パレット" },
+    {
+      id: "brand",
+      label:
+        store.customSwatches.length > 0
+          ? `ブランド色(${store.customSwatches.length})`
+          : "ブランド色",
+    },
+    { id: "extracted", label: "写真から抽出" },
+  ];
+
+  return (
+    <details
+      data-testid="color-swatches-details"
+      open={isOpen}
+      onToggle={(event) => setIsOpen(event.currentTarget.open)}
+      className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)]"
+    >
+      <summary
+        data-testid="color-swatches-summary"
+        className="flex cursor-pointer list-none items-center justify-between gap-1.5 bg-[var(--bg-surface)] px-2 py-1.5 text-[10px] font-semibold tracking-[0.02em] text-[var(--text-primary)] select-none hover:bg-[var(--bg-hover)] [&::-webkit-details-marker]:hidden"
+      >
+        <span className="flex min-w-0 items-center gap-1">
+          <ChevronRight
+            className={`h-3 w-3 shrink-0 text-[var(--text-muted)] transition-transform ${
+              isOpen ? "rotate-90" : ""
+            }`}
+          />
+          <Palette className="h-3 w-3 shrink-0 text-[var(--accent-focus)]" />
+          <span className="truncate whitespace-nowrap">スウォッチ・配色パレット</span>
+        </span>
+        <span className="flex shrink-0 items-center gap-1">
+          <span
+            aria-hidden="true"
+            className="inline-block h-3 w-3 rounded-[2px] border border-white/25"
+            style={{ backgroundColor: store.activeColorHex }}
+          />
+          <span className="font-mono text-[9px] text-[var(--text-muted)]">
+            {store.activeColorHex}
+          </span>
+          <span
+            className={`rounded-[2px] border px-1 py-0 text-[9px] font-medium whitespace-nowrap ${contrastBadgeClass(contrast.tone)}`}
+          >
+            {contrast.grade}
+          </span>
+        </span>
+      </summary>
+
+      <div
+        data-testid="color-swatches-panel"
+        className="space-y-2 border-t border-[var(--border-subtle)] p-2"
+      >
+        {/* 適用先ターゲット選択 */}
+        <div className="space-y-1">
+          <div className="flex items-center justify-between gap-1 text-[9px] text-[var(--text-muted)]">
+            <span className="whitespace-nowrap">クリック時の適用先</span>
+            {layer && <span className="truncate text-[var(--text-secondary)]">{layer.name}</span>}
+          </div>
+          <div className="flex flex-wrap items-center gap-1">
+            {targetOptions.map((opt) => {
+              const active = selectedTarget === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  data-testid={`color-swatches-target-${opt.id}`}
+                  aria-pressed={active}
+                  disabled={disabled && opt.id !== "contrast_bg" && opt.id !== "foreground"}
+                  onClick={() => setSelectedTarget(opt.id)}
+                  className={`h-[20px] shrink-0 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors disabled:opacity-45 ${
+                    active
+                      ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                      : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* パレットモード切替タブ */}
+        <div
+          role="tablist"
+          aria-label="スウォッチ種別切替"
+          className="grid grid-cols-3 gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5"
+        >
+          {tabItems.map((tab) => {
+            const selected = store.activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={selected}
+                data-testid={`color-swatches-tab-${tab.id}`}
+                onClick={() => colorSwatchesActions.setActiveTab(tab.id)}
+                className={`h-[22px] min-w-0 whitespace-nowrap rounded-[2px] px-1 text-[10px] font-medium transition-colors ${
+                  selected
+                    ? "bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                    : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                {tab.label}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* タブ 1: 定番パレット */}
+        {store.activeTab === "builtin" && (
+          <div data-testid="color-swatches-builtin-view" className="space-y-1.5">
+            <label className="block space-y-1">
+              <span className="sr-only">定番パレットを選択</span>
+              <select
+                aria-label="定番パレット"
+                data-testid="color-swatches-palette-select"
+                value={store.selectedBuiltinPaletteId}
+                onChange={(event) =>
+                  colorSwatchesActions.setSelectedBuiltinPalette(
+                    event.target.value as BuiltinColorPaletteId,
+                  )
+                }
+                className="h-[24px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
+              >
+                {BUILTIN_COLOR_PALETTES.map((palette) => (
+                  <option key={palette.id} value={palette.id}>
+                    {palette.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <p className="text-[9px] leading-snug text-[var(--text-muted)]">
+              {activeBuiltinPalette.description}
+            </p>
+            <div className="grid grid-cols-4 gap-1">
+              {activeBuiltinPalette.swatches.map((swatch, idx) => {
+                const isActive = store.activeColorHex === swatch.hex;
+                return (
+                  <button
+                    key={swatch.hex}
+                    type="button"
+                    data-testid={`color-swatch-builtin-${activeBuiltinPalette.id}-${idx}`}
+                    data-swatch-hex={swatch.hex}
+                    title={`${swatch.name} (${swatch.hex}) を適用`}
+                    aria-label={`${swatch.name} ${swatch.hex}`}
+                    onClick={() => applySwatch(swatch.hex)}
+                    className={`flex min-w-0 flex-col items-stretch rounded-[2px] border p-0.5 text-left transition-colors ${
+                      isActive
+                        ? "border-[var(--accent-focus)] bg-[var(--accent-tint)]"
+                        : "border-[var(--border-default)] bg-[var(--bg-surface)] hover:border-[var(--text-secondary)]"
+                    }`}
+                  >
+                    <span
+                      aria-hidden="true"
+                      className="block h-5 w-full rounded-[1px] border border-white/15"
+                      style={{ backgroundColor: swatch.hex }}
+                    />
+                    <span className="mt-0.5 truncate text-[8px] leading-tight text-[var(--text-secondary)]">
+                      {swatch.name}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* タブ 2: 保存ブランド色 */}
+        {store.activeTab === "brand" && (
+          <div data-testid="color-swatches-brand-view" className="space-y-1.5">
+            <div className="flex items-center gap-1">
+              <input
+                type="text"
+                aria-label="ブランド色の名前"
+                data-testid="color-swatches-brand-name-input"
+                value={brandNameDraft}
+                onChange={(event) => setBrandNameDraft(event.target.value)}
+                placeholder="色名（省略可）"
+                maxLength={32}
+                className="h-[22px] min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
+              />
+              <button
+                type="button"
+                data-testid="color-swatches-save-btn"
+                onClick={handleSaveCurrentBrandColor}
+                className="flex h-[22px] shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:brightness-110"
+              >
+                <Plus className="h-2.5 w-2.5 shrink-0" />
+                <span>今の色を保存</span>
+              </button>
+            </div>
+
+            {store.customSwatches.length === 0 ? (
+              <div className="rounded-[2px] border border-dashed border-[var(--border-subtle)] px-2 py-2 text-center text-[9px] text-[var(--text-muted)]">
+                「+ 今の色を保存」でブランド定番色を永続登録できます
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 gap-1">
+                {store.customSwatches.map((swatch) => (
+                  <div
+                    key={swatch.id}
+                    data-testid={`color-swatch-brand-card-${swatch.id}`}
+                    className="flex min-w-0 items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-1"
+                  >
+                    <button
+                      type="button"
+                      data-testid={`color-swatch-brand-apply-${swatch.id}`}
+                      data-swatch-hex={swatch.hex}
+                      title={`${swatch.name} (${swatch.hex}) を適用`}
+                      onClick={() => applySwatch(swatch.hex)}
+                      className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                    >
+                      <span
+                        aria-hidden="true"
+                        className="h-4 w-4 shrink-0 rounded-[2px] border border-white/20"
+                        style={{ backgroundColor: swatch.hex }}
+                      />
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-[9px] font-medium text-[var(--text-primary)]">
+                          {swatch.name}
+                        </span>
+                        <span className="block font-mono text-[8px] text-[var(--text-muted)]">
+                          {swatch.hex}
+                        </span>
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid={`color-swatch-brand-delete-${swatch.id}`}
+                      aria-label={`${swatch.name}を削除`}
+                      title="ブランド色を削除"
+                      onClick={() => colorSwatchesActions.removeCustomSwatch(swatch.id)}
+                      className="flex h-4 w-4 shrink-0 items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--status-danger)]"
+                    >
+                      <Trash2 className="h-2.5 w-2.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* タブ 3: 写真から代表色を抽出 */}
+        {store.activeTab === "extracted" && (
+          <div data-testid="color-swatches-extracted-view" className="space-y-1.5">
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                data-testid="color-swatches-extract-btn"
+                onClick={handleExtractFromPhoto}
+                className="flex h-[24px] flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:brightness-110"
+              >
+                <Sparkles className="h-3 w-3 shrink-0" />
+                <span>写真から代表色を抽出</span>
+              </button>
+              <button
+                type="button"
+                data-testid="color-swatches-quick-save-btn"
+                title="現在選択中の色をブランド色へ保存"
+                onClick={handleSaveCurrentBrandColor}
+                className="flex h-[24px] shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              >
+                <Plus className="h-2.5 w-2.5 shrink-0" />
+                <span>保存</span>
+              </button>
+            </div>
+
+            {store.extractedPalette.length === 0 ? (
+              <div className="rounded-[2px] border border-dashed border-[var(--border-subtle)] px-2 py-2 text-center text-[9px] text-[var(--text-muted)]">
+                ボタンを押すとキャンバス画像から主要 5〜6 色を自動抽出します
+              </div>
+            ) : (
+              <div className="space-y-1">
+                {store.extractedSourceLabel && (
+                  <div className="truncate text-[9px] text-[var(--text-muted)]">
+                    抽出元: {store.extractedSourceLabel}
+                  </div>
+                )}
+                <div className="grid grid-cols-3 gap-1">
+                  {store.extractedPalette.map((swatch, idx) => (
+                    <button
+                      key={swatch.hex}
+                      type="button"
+                      data-testid={`color-swatch-extracted-${idx}`}
+                      data-swatch-hex={swatch.hex}
+                      title={`${swatch.name} ${swatch.hex} (${swatch.percent}%) を適用`}
+                      onClick={() => applySwatch(swatch.hex)}
+                      className={`flex min-w-0 flex-col rounded-[2px] border p-1 text-left transition-colors ${
+                        store.activeColorHex === swatch.hex
+                          ? "border-[var(--accent-focus)] bg-[var(--accent-tint)]"
+                          : "border-[var(--border-default)] bg-[var(--bg-surface)] hover:border-[var(--text-secondary)]"
+                      }`}
+                    >
+                      <span
+                        aria-hidden="true"
+                        className="block h-5 w-full rounded-[1px] border border-white/15"
+                        style={{ backgroundColor: swatch.hex }}
+                      />
+                      <span className="mt-0.5 flex items-center justify-between gap-0.5 text-[8px]">
+                        <span className="truncate font-mono text-[var(--text-primary)]">
+                          {swatch.hex}
+                        </span>
+                        <span className="shrink-0 tabular-nums text-[var(--text-muted)]">
+                          {swatch.percent}%
+                        </span>
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* 最近適用した色 */}
+        {store.recentColors.length > 0 && (
+          <div className="flex items-center gap-1.5 border-t border-[var(--border-subtle)] pt-1.5">
+            <span className="shrink-0 whitespace-nowrap text-[9px] text-[var(--text-muted)]">
+              履歴
+            </span>
+            <div className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden">
+              {store.recentColors.slice(0, 8).map((hex) => (
+                <button
+                  key={hex}
+                  type="button"
+                  data-testid={`color-swatch-recent-${hex.slice(1)}`}
+                  title={`最近使った色 ${hex}`}
+                  aria-label={`履歴の色 ${hex}`}
+                  onClick={() => applySwatch(hex)}
+                  className="h-4 w-4 shrink-0 rounded-[2px] border border-white/20 hover:scale-105"
+                  style={{ backgroundColor: hex }}
+                />
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* 配色提案（調和色：補色・類似色・トライアド・明暗） */}
+        <div
+          data-testid="color-swatches-harmony-section"
+          className="space-y-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5"
+        >
+          <div className="flex items-center justify-between gap-1 text-[9px]">
+            <span className="font-semibold whitespace-nowrap text-[var(--text-secondary)]">
+              配色提案（調和色）
+            </span>
+            <span className="font-mono text-[var(--text-muted)]">基準 {harmonies.baseHex}</span>
+          </div>
+
+          <div className="grid grid-cols-3 gap-1 text-[9px]">
+            {/* 補色 */}
+            <div className="space-y-0.5">
+              <div className="text-[8px] text-[var(--text-muted)]">補色</div>
+              <div className="flex items-center gap-1">
+                {harmonies.complementary.map((item) => (
+                  <button
+                    key={item.hex}
+                    type="button"
+                    data-testid="color-harmony-complementary-0"
+                    data-swatch-hex={item.hex}
+                    title={`${item.label} (${item.hex})`}
+                    aria-label={`補色 ${item.hex}`}
+                    onClick={() => applySwatch(item.hex)}
+                    className="h-4 flex-1 rounded-[2px] border border-white/20"
+                    style={{ backgroundColor: item.hex }}
+                  />
+                ))}
+              </div>
+            </div>
+
+            {/* 類似色 */}
+            <div className="space-y-0.5">
+              <div className="text-[8px] text-[var(--text-muted)]">類似色</div>
+              <div className="flex items-center gap-1">
+                {harmonies.analogous.map((item, idx) => (
+                  <button
+                    key={item.label}
+                    type="button"
+                    data-testid={`color-harmony-analogous-${idx}`}
+                    data-swatch-hex={item.hex}
+                    title={`${item.label} (${item.hex})`}
+                    aria-label={`類似色 ${item.hex}`}
+                    onClick={() => applySwatch(item.hex)}
+                    className="h-4 flex-1 rounded-[2px] border border-white/20"
+                    style={{ backgroundColor: item.hex }}
+                  />
+                ))}
+              </div>
+            </div>
+
+            {/* トライアド */}
+            <div className="space-y-0.5">
+              <div className="text-[8px] text-[var(--text-muted)]">トライアド</div>
+              <div className="flex items-center gap-1">
+                {harmonies.triadic.map((item, idx) => (
+                  <button
+                    key={item.label}
+                    type="button"
+                    data-testid={`color-harmony-triadic-${idx}`}
+                    data-swatch-hex={item.hex}
+                    title={`${item.label} (${item.hex})`}
+                    aria-label={`トライアド ${item.hex}`}
+                    onClick={() => applySwatch(item.hex)}
+                    className="h-4 flex-1 rounded-[2px] border border-white/20"
+                    style={{ backgroundColor: item.hex }}
+                  />
+                ))}
+              </div>
+            </div>
+          </div>
+
+          {/* 明暗バリエーション */}
+          <div className="flex items-center gap-1">
+            <span className="shrink-0 whitespace-nowrap text-[8px] text-[var(--text-muted)]">
+              明暗
+            </span>
+            <div className="grid flex-1 grid-cols-4 gap-1">
+              {harmonies.shadesTints.map((item, idx) => (
+                <button
+                  key={item.label}
+                  type="button"
+                  data-testid={`color-harmony-shade-${idx}`}
+                  data-swatch-hex={item.hex}
+                  title={`${item.label} (${item.hex})`}
+                  aria-label={`明暗バリエーション ${item.hex}`}
+                  onClick={() => applySwatch(item.hex)}
+                  className="h-3.5 rounded-[2px] border border-white/20"
+                  style={{ backgroundColor: item.hex }}
+                />
+              ))}
+            </div>
+          </div>
+        </div>
+
+        {/* WCAG 2.1 文字・背景コントラスト比チェッカー */}
+        <div
+          data-testid="color-swatches-contrast-section"
+          className="space-y-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5"
+        >
+          <div className="flex items-center justify-between gap-1">
+            <span className="text-[9px] font-semibold whitespace-nowrap text-[var(--text-secondary)]">
+              読みやすさ判定
+            </span>
+            <span
+              data-testid="color-swatches-contrast-result"
+              className={`rounded-[2px] border px-1.5 py-0.5 text-[9px] font-semibold tabular-nums whitespace-nowrap ${contrastBadgeClass(contrast.tone)}`}
+            >
+              コントラスト比 {contrast.ratioLabel} · {contrast.summaryLabel}
+            </span>
+          </div>
+
+          {/* プレビュー見本 + 文字色・背景色ピッカー */}
+          <div className="flex items-center gap-1.5">
+            <div
+              data-testid="color-swatches-contrast-preview"
+              className="flex h-[26px] min-w-[64px] shrink-0 items-center justify-center rounded-[2px] border border-white/15 px-2 text-[11px] font-bold"
+              style={{
+                color: contrast.foregroundHex,
+                backgroundColor: contrast.backgroundHex,
+              }}
+            >
+              Aa 見出し
+            </div>
+
+            <label className="flex min-w-0 flex-1 items-center justify-between rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 py-0.5 text-[9px]">
+              <span className="shrink-0 text-[var(--text-muted)]">文字</span>
+              <input
+                type="color"
+                aria-label="比較用の文字色"
+                data-testid="color-swatches-contrast-fg-input"
+                value={store.activeColorHex.toLowerCase()}
+                onChange={(event) => colorSwatchesActions.setActiveColor(event.target.value)}
+                className="h-4 w-5 cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-transparent p-0"
+              />
+            </label>
+
+            <label className="flex min-w-0 flex-1 items-center justify-between rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 py-0.5 text-[9px]">
+              <span className="shrink-0 text-[var(--text-muted)]">背景</span>
+              <input
+                type="color"
+                aria-label="比較用の背景色"
+                data-testid="color-swatches-contrast-bg-input"
+                value={store.contrastBgHex.toLowerCase()}
+                onChange={(event) => colorSwatchesActions.setContrastBg(event.target.value)}
+                className="h-4 w-5 cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-transparent p-0"
+              />
+            </label>
+
+            <button
+              type="button"
+              data-testid="color-swatches-contrast-swap"
+              aria-label="文字色と背景色を入れ替え"
+              title="文字色と背景色を入れ替え"
+              onClick={() => colorSwatchesActions.swapContrastColors()}
+              className="flex h-[24px] w-[24px] shrink-0 items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            >
+              <ArrowLeftRight className="h-3 w-3" />
+            </button>
+          </div>
+
+          <button
+            type="button"
+            data-testid="color-swatches-recommend-fg"
+            onClick={handleApplyRecommendedForeground}
+            className="flex h-[22px] w-full items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+          >
+            <Wand2 className="h-3 w-3 shrink-0 text-[var(--accent-focus)]" />
+            <span>
+              推奨文字色を適用 ({readableSuggestion.bestHex} ·{" "}
+              {readableSuggestion.bestRatio.toFixed(1)}:1)
+            </span>
+          </button>
+        </div>
+
+        {statusNotice && (
+          <div
+            data-testid="color-swatches-status"
+            className="truncate text-[9px] text-[var(--text-muted)]"
+          >
+            {statusNotice}
+          </div>
+        )}
+      </div>
+    </details>
+  );
+}
