@@ -144,11 +144,15 @@ pub use particle::{
     MIN_PARTICLE_WIND_SPEED,
 };
 pub use preview_cache::{
-    build_preview_cache_media_url, collect_visual_source_paths, is_safe_cache_identifier,
+    build_preview_cache_media_url, collect_visual_source_paths, compute_content_fingerprint_hex,
+    is_safe_cache_identifier, is_valid_mp4_header_bytes, parse_mp4_box_header,
     partition_preview_segments, resolve_preview_cache_dimensions,
-    slice_sequence_for_preview_segment, PreviewCachePlan, PreviewCachePlanner, PreviewCacheScale,
-    PreviewCacheSegmentState, PreviewCacheSegmentStatus, SlicedPreviewSegment,
-    SourceFileFingerprint, DEFAULT_PREVIEW_CACHE_MAX_BYTES, PREVIEW_CACHE_SEGMENT_DURATION_MS,
+    slice_sequence_for_preview_segment, CacheBenchmarkReport, CacheBudgetThresholds,
+    CacheInvalidationReport, CacheMetricVerdict, CacheMetricsSample, CacheStalenessCheck,
+    ContentFingerprintHasher, PreviewCachePlan, PreviewCachePlanner, PreviewCacheScale,
+    PreviewCacheSegmentState, PreviewCacheSegmentStatus, SegmentSourceDependency,
+    SlicedPreviewSegment, SourceFileFingerprint, DEFAULT_PREVIEW_CACHE_MAX_BYTES,
+    PREVIEW_CACHE_SEGMENT_DURATION_MS,
 };
 pub use pro_edits::{
     map_clip_output_to_source_ms, map_clip_output_to_source_sec, required_source_duration_ms,

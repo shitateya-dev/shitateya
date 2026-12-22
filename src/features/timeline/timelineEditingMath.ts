@@ -171,9 +171,12 @@ function mergeIntervals(intervals: [number, number][]): [number, number][] {
 export function computeRippleDeletePlan(
   timeline: TimelineSnapshotDto_Serialize,
   targets: ClipRef[],
+  lockedTrackIds?: readonly string[],
 ): RippleDeletePlan {
+  const lockedSet = new Set(lockedTrackIds ?? []);
   const dedup = new Map<string, ClipRef>();
   for (const target of targets) {
+    if (lockedSet.has(target.trackId)) continue;
     dedup.set(clipRefKey(target), target);
   }
 
@@ -182,7 +185,7 @@ export function computeRippleDeletePlan(
   let totalClosedMs = 0;
 
   for (const track of timeline.tracks) {
-    if (track.kind === "subtitle") continue;
+    if (track.kind === "subtitle" || lockedSet.has(track.id)) continue;
     const removedIds = new Set<string>();
     const removedIntervals: [number, number][] = [];
 
@@ -315,11 +318,15 @@ export function computeCloseAllTrackGapsPlan(
   timeline: TimelineSnapshotDto_Serialize,
   trackId?: string,
   minGapMs = 50,
+  lockedTrackIds?: readonly string[],
 ): ClipMoveStep[] {
+  const lockedSet = new Set(lockedTrackIds ?? []);
   const threshold = Math.max(1, Math.round(minGapMs));
   const targetTracks = trackId
-    ? timeline.tracks.filter((item) => item.id === trackId && item.kind !== "subtitle")
-    : timeline.tracks.filter((item) => item.kind !== "subtitle");
+    ? timeline.tracks.filter(
+        (item) => item.id === trackId && item.kind !== "subtitle" && !lockedSet.has(item.id),
+      )
+    : timeline.tracks.filter((item) => item.kind !== "subtitle" && !lockedSet.has(item.id));
 
   const steps: ClipMoveStep[] = [];
   for (const track of targetTracks) {
@@ -668,13 +675,19 @@ export interface TimelineEditingSessionState {
   inOutRange: TimelineInOutRange;
   selectedClips: ClipRef[];
   selectedGap: TimelineGap | null;
+  lockedTrackIds: readonly string[];
 }
 
 const INITIAL_SESSION_STATE: TimelineEditingSessionState = {
   inOutRange: INITIAL_IN_OUT_RANGE,
   selectedClips: [],
   selectedGap: null,
+  lockedTrackIds: [],
 };
+
+export function isTrackLocked(lockedTrackIds: readonly string[], trackId: string): boolean {
+  return lockedTrackIds.includes(trackId);
+}
 
 let sharedEditingSession: TimelineEditingSessionState = INITIAL_SESSION_STATE;
 const sessionListeners = new Set<() => void>();
@@ -777,6 +790,60 @@ export const timelineEditingStoreActions = {
       ...sharedEditingSession,
       selectedGap: gap,
       selectedClips: gap ? [] : sharedEditingSession.selectedClips,
+    };
+    emitSessionChange();
+  },
+
+  toggleTrackLock(trackId: string): readonly string[] {
+    const exists = sharedEditingSession.lockedTrackIds.includes(trackId);
+    const nextLocked = exists
+      ? sharedEditingSession.lockedTrackIds.filter((id) => id !== trackId)
+      : [...sharedEditingSession.lockedTrackIds, trackId];
+    sharedEditingSession = {
+      ...sharedEditingSession,
+      lockedTrackIds: nextLocked,
+      selectedClips: exists
+        ? sharedEditingSession.selectedClips
+        : sharedEditingSession.selectedClips.filter((ref) => ref.trackId !== trackId),
+      selectedGap:
+        !exists && sharedEditingSession.selectedGap?.trackId === trackId
+          ? null
+          : sharedEditingSession.selectedGap,
+    };
+    emitSessionChange();
+    return nextLocked;
+  },
+
+  setTrackLocked(trackId: string, locked: boolean): readonly string[] {
+    const exists = sharedEditingSession.lockedTrackIds.includes(trackId);
+    if (exists === locked) {
+      return sharedEditingSession.lockedTrackIds;
+    }
+    return timelineEditingStoreActions.toggleTrackLock(trackId);
+  },
+
+  setLockedTrackIds(trackIds: readonly string[]): void {
+    const dedup = Array.from(new Set(trackIds));
+    const lockedSet = new Set(dedup);
+    sharedEditingSession = {
+      ...sharedEditingSession,
+      lockedTrackIds: dedup,
+      selectedClips: sharedEditingSession.selectedClips.filter(
+        (ref) => !lockedSet.has(ref.trackId),
+      ),
+      selectedGap:
+        sharedEditingSession.selectedGap && lockedSet.has(sharedEditingSession.selectedGap.trackId)
+          ? null
+          : sharedEditingSession.selectedGap,
+    };
+    emitSessionChange();
+  },
+
+  clearTrackLocks(): void {
+    if (sharedEditingSession.lockedTrackIds.length === 0) return;
+    sharedEditingSession = {
+      ...sharedEditingSession,
+      lockedTrackIds: [],
     };
     emitSessionChange();
   },
@@ -1161,4 +1228,441 @@ export function splitSubtitleCueAtTime(
     secondCue,
     splitMs,
   };
+}
+
+// ---------------------------------------------------------------------------
+// 9. Pro Rough-Cut Editing: Q/W Ripple Trim to Playhead & I/O Lift / Extract
+// ---------------------------------------------------------------------------
+
+export const MIN_ROUGHCUT_CLIP_DURATION_MS = 100;
+
+export type RippleTrimDirection = "head" | "tail";
+
+export interface RippleTrimClipStep {
+  trackId: string;
+  clipId: string;
+  startMs: number;
+  durationMs: number;
+  sourceInMs: number;
+  trimmedMs: number;
+}
+
+export interface RippleTrimToPlayheadPlan {
+  direction: RippleTrimDirection;
+  trims: RippleTrimClipStep[];
+  shifts: ClipMoveStep[];
+  nextPlayheadMs: number;
+  totalTrimmedMs: number;
+}
+
+export type InOutRangeEditMode = "lift" | "extract";
+
+export interface RangeTrimClipStep {
+  trackId: string;
+  clipId: string;
+  startMs: number;
+  durationMs: number;
+  sourceInMs: number;
+}
+
+export interface RangeSplitClipStep {
+  trackId: string;
+  clipId: string;
+  splitAtMs: number;
+  leftDurationMs: number;
+  rightTargetStartMs: number;
+  rightDurationMs: number;
+  rightSourceInMs: number;
+}
+
+export interface InOutRangeEditPlan {
+  mode: InOutRangeEditMode;
+  rangeStartMs: number;
+  rangeEndMs: number;
+  rangeDurationMs: number;
+  removals: ClipRef[];
+  trims: RangeTrimClipStep[];
+  splits: RangeSplitClipStep[];
+  shifts: ClipMoveStep[];
+  nextPlayheadMs: number;
+  affectedCount: number;
+}
+
+function getClipPlaybackSpeed(clip: TimelineClipDto_Serialize): number {
+  const speedEffect = clip.effects.find((effect) => effect.enabled && effect.kind === "speed");
+  const raw = speedEffect?.intensity ?? 1;
+  return Number.isFinite(raw) && raw > 0 ? raw : 1;
+}
+
+/**
+ * Computes a Premiere Pro / DaVinci Resolve style Q/W ripple trim to playhead plan.
+ * - "head" (Q): trims clip head up to playheadMs, advances sourceInMs, pulls clip & following clips left, moves playhead to clip start.
+ * - "tail" (W): trims clip tail after playheadMs, pulls following clips left, keeps playhead at cut point.
+ * Respects locked tracks and enforces minimum surviving clip duration.
+ */
+export function computeRippleTrimToPlayheadPlan(
+  timeline: TimelineSnapshotDto_Serialize,
+  playheadMs: number,
+  direction: RippleTrimDirection,
+  options?: {
+    selectedClips?: readonly ClipRef[];
+    lockedTrackIds?: readonly string[];
+    minDurationMs?: number;
+  },
+): RippleTrimToPlayheadPlan {
+  const targetMs = sanitizeTimeMs(playheadMs);
+  const minDur = Math.max(1, Math.round(options?.minDurationMs ?? MIN_ROUGHCUT_CLIP_DURATION_MS));
+  const lockedSet = new Set(options?.lockedTrackIds ?? []);
+
+  const canTrimClip = (clip: TimelineClipDto_Serialize): boolean => {
+    const start = Math.max(0, Math.round(clip.startMs));
+    const dur = Math.max(0, Math.round(clip.durationMs));
+    const end = start + dur;
+    if (targetMs <= start || targetMs >= end) return false;
+    if (direction === "head") {
+      return end - targetMs >= minDur;
+    }
+    return targetMs - start >= minDur;
+  };
+
+  const trackTargets = new Map<
+    string,
+    { track: TimelineTrackDto_Serialize; clip: TimelineClipDto_Serialize }
+  >();
+
+  // 1. Prefer explicitly selected unlocked clips that strictly span playheadMs
+  for (const ref of options?.selectedClips ?? []) {
+    if (lockedSet.has(ref.trackId) || trackTargets.has(ref.trackId)) continue;
+    const track = timeline.tracks.find((item) => item.id === ref.trackId);
+    if (!track || track.kind === "subtitle") continue;
+    const clip = track.clips.find((item) => item.id === ref.clipId);
+    if (clip && canTrimClip(clip)) {
+      trackTargets.set(track.id, { track, clip });
+    }
+  }
+
+  // 2. Otherwise target all unlocked non-subtitle tracks with a clip spanning playheadMs
+  if (trackTargets.size === 0) {
+    for (const track of timeline.tracks) {
+      if (track.kind === "subtitle" || lockedSet.has(track.id)) continue;
+      const hit = track.clips.find((clip) => canTrimClip(clip));
+      if (hit) {
+        trackTargets.set(track.id, { track, clip: hit });
+      }
+    }
+  }
+
+  if (trackTargets.size === 0) {
+    return {
+      direction,
+      trims: [],
+      shifts: [],
+      nextPlayheadMs: targetMs,
+      totalTrimmedMs: 0,
+    };
+  }
+
+  const trims: RippleTrimClipStep[] = [];
+  const shifts: ClipMoveStep[] = [];
+  let totalTrimmedMs = 0;
+  let headCutAnchorMs: number | null = null;
+
+  for (const { track, clip } of trackTargets.values()) {
+    const origStart = Math.max(0, Math.round(clip.startMs));
+    const origDur = Math.max(0, Math.round(clip.durationMs));
+    const origEnd = origStart + origDur;
+    const speed = getClipPlaybackSpeed(clip);
+
+    let trimmedMs = 0;
+    let nextDur = origDur;
+    let nextSourceInMs = clip.sourceInMs;
+
+    if (direction === "head") {
+      trimmedMs = targetMs - origStart;
+      nextDur = origDur - trimmedMs;
+      nextSourceInMs = Math.max(0, Math.round(clip.sourceInMs + trimmedMs * speed));
+      headCutAnchorMs = headCutAnchorMs === null ? origStart : Math.min(headCutAnchorMs, origStart);
+    } else {
+      nextDur = targetMs - origStart;
+      trimmedMs = origDur - nextDur;
+    }
+
+    if (trimmedMs <= 0 || nextDur < minDur) continue;
+    totalTrimmedMs += trimmedMs;
+
+    trims.push({
+      trackId: track.id,
+      clipId: clip.id,
+      startMs: origStart,
+      durationMs: nextDur,
+      sourceInMs: nextSourceInMs,
+      trimmedMs,
+    });
+
+    const followers = track.clips
+      .filter((other) => other.id !== clip.id && other.startMs >= origEnd)
+      .slice()
+      .sort((a, b) => a.startMs - b.startMs || a.id.localeCompare(b.id));
+
+    for (const follower of followers) {
+      const targetStartMs = Math.max(0, Math.round(follower.startMs - trimmedMs));
+      if (targetStartMs !== follower.startMs) {
+        shifts.push({
+          fromTrackId: track.id,
+          toTrackId: track.id,
+          clipId: follower.id,
+          origStartMs: follower.startMs,
+          targetStartMs,
+        });
+      }
+    }
+  }
+
+  return {
+    direction,
+    trims,
+    shifts,
+    nextPlayheadMs: direction === "head" && headCutAnchorMs !== null ? headCutAnchorMs : targetMs,
+    totalTrimmedMs,
+  };
+}
+
+/**
+ * Computes a collision-safe In/Out range Lift (;) or Extract (') edit plan across unlocked tracks.
+ * - "lift": removes/trims/splits clips within [inMs, outMs], leaving a gap to preserve downstream sync.
+ * - "extract": performs the same cut and shifts all downstream clips (including split right halves) left by (outMs - inMs).
+ */
+export function computeInOutRangeEditPlan(
+  timeline: TimelineSnapshotDto_Serialize,
+  range: TimelineInOutRange,
+  mode: InOutRangeEditMode,
+  options?: {
+    lockedTrackIds?: readonly string[];
+    minDurationMs?: number;
+  },
+): InOutRangeEditPlan {
+  const metrics = computeInOutRangeMetrics(range);
+  if (!metrics.isComplete || metrics.startMs === null || metrics.endMs === null) {
+    return {
+      mode,
+      rangeStartMs: metrics.startMs ?? 0,
+      rangeEndMs: metrics.endMs ?? 0,
+      rangeDurationMs: 0,
+      removals: [],
+      trims: [],
+      splits: [],
+      shifts: [],
+      nextPlayheadMs: metrics.startMs ?? 0,
+      affectedCount: 0,
+    };
+  }
+
+  const inMs = metrics.startMs;
+  const outMs = metrics.endMs;
+  const rangeDurationMs = metrics.durationMs;
+  const minDur = Math.max(1, Math.round(options?.minDurationMs ?? MIN_ROUGHCUT_CLIP_DURATION_MS));
+  const lockedSet = new Set(options?.lockedTrackIds ?? []);
+
+  const removals: ClipRef[] = [];
+  const trims: RangeTrimClipStep[] = [];
+  const splits: RangeSplitClipStep[] = [];
+  const shifts: ClipMoveStep[] = [];
+
+  for (const track of timeline.tracks) {
+    if (track.kind === "subtitle" || lockedSet.has(track.id)) continue;
+    const sorted = track.clips
+      .slice()
+      .sort((a, b) => a.startMs - b.startMs || a.id.localeCompare(b.id));
+
+    for (const clip of sorted) {
+      const clipStart = Math.max(0, Math.round(clip.startMs));
+      const clipDur = Math.max(0, Math.round(clip.durationMs));
+      const clipEnd = clipStart + clipDur;
+      const speed = getClipPlaybackSpeed(clip);
+
+      if (clipEnd <= inMs) {
+        continue;
+      }
+
+      if (clipStart >= outMs) {
+        if (mode === "extract") {
+          const targetStartMs = Math.max(0, Math.round(clipStart - rangeDurationMs));
+          if (targetStartMs !== clipStart) {
+            shifts.push({
+              fromTrackId: track.id,
+              toTrackId: track.id,
+              clipId: clip.id,
+              origStartMs: clipStart,
+              targetStartMs,
+            });
+          }
+        }
+        continue;
+      }
+
+      // Wholly inside [inMs, outMs]
+      if (clipStart >= inMs && clipEnd <= outMs) {
+        removals.push({ trackId: track.id, clipId: clip.id });
+        continue;
+      }
+
+      // Spans across entire [inMs, outMs]
+      if (clipStart < inMs && clipEnd > outMs) {
+        const leftDurationMs = inMs - clipStart;
+        const rightDurationMs = clipEnd - outMs;
+        const rightSourceInMs = Math.max(
+          0,
+          Math.round(clip.sourceInMs + (outMs - clipStart) * speed),
+        );
+        const rightTargetStartMs = mode === "extract" ? inMs : outMs;
+
+        if (leftDurationMs < minDur && rightDurationMs < minDur) {
+          removals.push({ trackId: track.id, clipId: clip.id });
+        } else if (leftDurationMs < minDur) {
+          trims.push({
+            trackId: track.id,
+            clipId: clip.id,
+            startMs: rightTargetStartMs,
+            durationMs: rightDurationMs,
+            sourceInMs: rightSourceInMs,
+          });
+        } else if (rightDurationMs < minDur) {
+          trims.push({
+            trackId: track.id,
+            clipId: clip.id,
+            startMs: clipStart,
+            durationMs: leftDurationMs,
+            sourceInMs: clip.sourceInMs,
+          });
+        } else {
+          splits.push({
+            trackId: track.id,
+            clipId: clip.id,
+            splitAtMs: outMs,
+            leftDurationMs,
+            rightTargetStartMs,
+            rightDurationMs,
+            rightSourceInMs,
+          });
+        }
+        continue;
+      }
+
+      // Straddles inMs only
+      if (clipStart < inMs && clipEnd > inMs && clipEnd <= outMs) {
+        const leftDurationMs = inMs - clipStart;
+        if (leftDurationMs < minDur) {
+          removals.push({ trackId: track.id, clipId: clip.id });
+        } else {
+          trims.push({
+            trackId: track.id,
+            clipId: clip.id,
+            startMs: clipStart,
+            durationMs: leftDurationMs,
+            sourceInMs: clip.sourceInMs,
+          });
+        }
+        continue;
+      }
+
+      // Straddles outMs only
+      if (clipStart >= inMs && clipStart < outMs && clipEnd > outMs) {
+        const rightDurationMs = clipEnd - outMs;
+        const rightSourceInMs = Math.max(
+          0,
+          Math.round(clip.sourceInMs + (outMs - clipStart) * speed),
+        );
+        if (rightDurationMs < minDur) {
+          removals.push({ trackId: track.id, clipId: clip.id });
+        } else {
+          trims.push({
+            trackId: track.id,
+            clipId: clip.id,
+            startMs: mode === "extract" ? inMs : outMs,
+            durationMs: rightDurationMs,
+            sourceInMs: rightSourceInMs,
+          });
+        }
+      }
+    }
+  }
+
+  return {
+    mode,
+    rangeStartMs: inMs,
+    rangeEndMs: outMs,
+    rangeDurationMs,
+    removals,
+    trims,
+    splits,
+    shifts,
+    nextPlayheadMs: inMs,
+    affectedCount: removals.length + trims.length + splits.length + shifts.length,
+  };
+}
+
+/**
+ * Pure helper applying an InOutRangeEditPlan directly to track arrays (used for client-local sequences / tests).
+ */
+export function applyInOutRangeEditPlanToTracks(
+  tracks: readonly TimelineTrackDto_Serialize[],
+  plan: InOutRangeEditPlan,
+): TimelineTrackDto_Serialize[] {
+  if (plan.affectedCount === 0) return tracks.slice();
+  const removeKeys = new Set(plan.removals.map((r) => clipRefKey(r)));
+  const trimByKey = new Map(
+    plan.trims.map((t) => [clipRefKey({ trackId: t.trackId, clipId: t.clipId }), t]),
+  );
+  const splitByKey = new Map(
+    plan.splits.map((s) => [clipRefKey({ trackId: s.trackId, clipId: s.clipId }), s]),
+  );
+  const shiftByKey = new Map(
+    plan.shifts.map((m) => [clipRefKey({ trackId: m.fromTrackId, clipId: m.clipId }), m]),
+  );
+
+  return tracks.map((track) => {
+    if (track.kind === "subtitle") return track;
+    const nextClips: TimelineClipDto_Serialize[] = [];
+    for (const clip of track.clips) {
+      const key = clipRefKey({ trackId: track.id, clipId: clip.id });
+      if (removeKeys.has(key)) continue;
+      const splitStep = splitByKey.get(key);
+      if (splitStep) {
+        const leftClip: TimelineClipDto_Serialize = {
+          ...clip,
+          durationMs: splitStep.leftDurationMs,
+        };
+        const rightClip: TimelineClipDto_Serialize = {
+          ...clip,
+          id: `${clip.id}_r_${splitStep.splitAtMs}`,
+          startMs: splitStep.rightTargetStartMs,
+          durationMs: splitStep.rightDurationMs,
+          sourceInMs: splitStep.rightSourceInMs,
+        };
+        nextClips.push(leftClip, rightClip);
+        continue;
+      }
+      const trimStep = trimByKey.get(key);
+      if (trimStep) {
+        nextClips.push({
+          ...clip,
+          startMs: trimStep.startMs,
+          durationMs: trimStep.durationMs,
+          sourceInMs: trimStep.sourceInMs,
+        });
+        continue;
+      }
+      const shiftStep = shiftByKey.get(key);
+      if (shiftStep) {
+        nextClips.push({
+          ...clip,
+          startMs: shiftStep.targetStartMs,
+        });
+        continue;
+      }
+      nextClips.push(clip);
+    }
+    nextClips.sort((a, b) => a.startMs - b.startMs || a.id.localeCompare(b.id));
+    return { ...track, clips: nextClips };
+  });
 }
