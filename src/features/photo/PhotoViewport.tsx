@@ -76,6 +76,19 @@ import {
   usePhotoGuidesState,
 } from "./guidesAlignmentEngine";
 import { samplePixelHexAtNormalizedCoords } from "./magicWandRefineEngine";
+import {
+  createPressureStroke,
+  hasActiveOnionSkinContent,
+  type PressureStroke,
+  type PressureStrokePoint,
+  resolveCurrentDrawing,
+} from "./onionSkinEngine";
+import {
+  getOnionSkinState,
+  onionSkinActions,
+  resolveProjectOnionSkin,
+  useOnionSkinState,
+} from "./onionSkinStore";
 import { buildPenCutoutSvgPath, PEN_CUTOUT_MIN_CLOSED_POINTS } from "./penCutoutEngine";
 import {
   computePerspectiveGridLines,
@@ -532,6 +545,7 @@ export function PhotoViewport({
     null,
   );
   const [activeDodgeBurnStroke, setActiveDodgeBurnStroke] = useState<DodgeBurnStroke | null>(null);
+  const [activeOnionSkinStroke, setActiveOnionSkinStroke] = useState<PressureStroke | null>(null);
   const [activeRetouchClonePreview, setActiveRetouchClonePreview] =
     useState<NormalizedPoint | null>(null);
   const [cloneHintHud, setCloneHintHud] = useState<string | null>(null);
@@ -792,6 +806,22 @@ export function PhotoViewport({
     (!retouchTargetLayerId || semanticPaintState.inspection.layerId === retouchTargetLayerId)
       ? semanticPaintState.inspection
       : null;
+  const onionSkinState = useOnionSkinState();
+  const activeOnionSkinProject = useMemo(
+    () => resolveProjectOnionSkin(onionSkinState, projectId),
+    [onionSkinState, projectId],
+  );
+  const activeOnionSkinDrawing = useMemo(
+    () => resolveCurrentDrawing(activeOnionSkinProject),
+    [activeOnionSkinProject],
+  );
+  const hasOnionSkinStage = Boolean(
+    activeOnionSkinProject.config.enabled ||
+      onionSkinState.penDrawActive ||
+      hasActiveOnionSkinContent(activeOnionSkinProject, activeOnionSkinStroke),
+  );
+  const hasRenderableStage = hasLayers || hasOnionSkinStage;
+  const isOnionSkinPenInteractive = Boolean(hasRenderableStage && onionSkinState.penDrawActive);
   const isPerspectiveWarpEditInteractive = Boolean(
     hasLayers && retouchTargetLayerId && proState.perspectiveWarpEditActive,
   );
@@ -1388,9 +1418,40 @@ export function PhotoViewport({
     };
   }, [studio.clientMode, hasLayers, projectId, effectivePreviewUri, previewBackend]);
 
+  // オニオンスキン表示中・作画中の [ / ] キーによる素早い前後絵めくり（止め区間スキップ対応）
+  useEffect(() => {
+    if (!activeOnionSkinProject.config.enabled && !onionSkinState.penDrawActive) {
+      return;
+    }
+    const onOnionSkinKeyDown = (ev: KeyboardEvent) => {
+      const target = ev.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (ev.key === "[") {
+        ev.preventDefault();
+        onionSkinActions.stepDistinctDrawing("before", projectId);
+      } else if (ev.key === "]") {
+        ev.preventDefault();
+        onionSkinActions.stepDistinctDrawing("after", projectId);
+      } else if (ev.key === "Escape" && onionSkinState.penDrawActive) {
+        ev.preventDefault();
+        onionSkinActions.setPenDrawActive(false);
+      }
+    };
+    window.addEventListener("keydown", onOnionSkinKeyDown);
+    return () => window.removeEventListener("keydown", onOnionSkinKeyDown);
+  }, [activeOnionSkinProject.config.enabled, onionSkinState.penDrawActive, projectId]);
+
   // Render live composite canvas (After) + optional Before canvas for split comparison
   useEffect(() => {
-    if (!project || !hasLayers) {
+    if (!project || !hasRenderableStage) {
       lastHistogramKeyRef.current = null;
       setHistogram(null);
       return;
@@ -1428,6 +1489,9 @@ export function PhotoViewport({
       activeDodgeBurnStroke,
       layerDetailDehaze: activeLayerDetailDehazeMap,
       semanticPaint: activeSemanticPaintProject,
+      onionSkin: activeOnionSkinProject,
+      activeOnionSkinStroke,
+      includeOnionSkinOverlay: true,
       colorMatchWipe: activeColorMatchWipe,
       lensPerspective: activeLensPerspective,
       cropStraighten: activeCropStraighten,
@@ -1471,6 +1535,8 @@ export function PhotoViewport({
         layerDodgeBurn: null,
         layerDetailDehaze: null,
         semanticPaint: null,
+        onionSkin: null,
+        includeOnionSkinOverlay: false,
         colorMatchWipe: null,
         lensPerspective: null,
         cropStraighten: null,
@@ -1483,7 +1549,7 @@ export function PhotoViewport({
     }
   }, [
     project,
-    hasLayers,
+    hasRenderableStage,
     studio.clientMode,
     isSplitCompareActive,
     studio.loadedImages,
@@ -1508,6 +1574,8 @@ export function PhotoViewport({
     activeDodgeBurnStroke,
     activeLayerDetailDehazeMap,
     activeSemanticPaintProject,
+    activeOnionSkinProject,
+    activeOnionSkinStroke,
     activeColorMatchWipe,
     activeLensPerspective,
     activeCropStraighten,
@@ -2230,6 +2298,102 @@ export function PhotoViewport({
     window.addEventListener("mouseup", onUp);
   };
 
+  const beginOnionSkinPenDrag = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (!project) return;
+    const startPt = clientToNormalizedCanvasPoint(e.clientX, e.clientY);
+    if (!startPt) return;
+    const projOnion = resolveProjectOnionSkin(getOnionSkinState(), project.id);
+    const pen = projOnion.pen;
+
+    const resolvePointerPressure = (
+      ev: { pointerType?: string; pressure?: number },
+      prevPt: PressureStrokePoint | null,
+      nextX: number,
+      nextY: number,
+      nowMs: number,
+    ): number => {
+      if (ev.pointerType === "pen" && typeof ev.pressure === "number" && ev.pressure > 0) {
+        return Math.max(0.05, Math.min(1, ev.pressure));
+      }
+      if (
+        typeof ev.pressure === "number" &&
+        ev.pressure > 0 &&
+        Math.abs(ev.pressure - 0.5) > 0.01
+      ) {
+        return Math.max(0.05, Math.min(1, ev.pressure));
+      }
+      if (prevPt && prevPt.timestamp !== undefined) {
+        const dt = Math.max(8, nowMs - prevPt.timestamp);
+        const speed = Math.hypot(nextX - prevPt.x, nextY - prevPt.y) / dt;
+        // マウス操作時はゆっくり描くと太く、素早く払うと細くなる自然な筆圧補完
+        const speedNorm = Math.min(1, speed * 520);
+        return Math.max(0.25, Math.min(0.95, 0.85 - speedNorm * 0.48));
+      }
+      return 0.65;
+    };
+
+    const startTime = Date.now();
+    const rawPoints: PressureStrokePoint[] = [
+      {
+        x: startPt.x,
+        y: startPt.y,
+        pressure: resolvePointerPressure(e, null, startPt.x, startPt.y, startTime),
+        timestamp: startTime,
+      },
+    ];
+
+    const buildPreviewStroke = () =>
+      createPressureStroke({
+        id: "active_onion_skin_preview",
+        tool: pen.tool,
+        colorHex: pen.colorHex,
+        baseWidthPx: pen.baseWidthPx,
+        opacity: pen.opacity,
+        stabilization: pen.stabilization,
+        pressureSensitivity: pen.pressureSensitivity,
+        minWidthRatio: pen.minWidthRatio,
+        rawPoints,
+      });
+
+    setActiveOnionSkinStroke(buildPreviewStroke());
+
+    const onPointerMove = (ev: globalThis.PointerEvent) => {
+      const pt = clientToNormalizedCanvasPoint(ev.clientX, ev.clientY);
+      if (!pt) return;
+      const last = rawPoints[rawPoints.length - 1];
+      if (last && Math.hypot(pt.x - last.x, pt.y - last.y) < 0.0025) return;
+      const now = Date.now();
+      rawPoints.push({
+        x: pt.x,
+        y: pt.y,
+        pressure: resolvePointerPressure(ev, last ?? null, pt.x, pt.y, now),
+        timestamp: now,
+      });
+      setActiveOnionSkinStroke(buildPreviewStroke());
+    };
+
+    const onPointerUp = () => {
+      window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("pointerup", onPointerUp);
+      window.removeEventListener("pointercancel", onPointerUp);
+      setActiveOnionSkinStroke(null);
+      onionSkinActions.appendStrokeToCurrentDrawing(rawPoints, project.id);
+    };
+
+    window.addEventListener("pointermove", onPointerMove);
+    window.addEventListener("pointerup", onPointerUp);
+    window.addEventListener("pointercancel", onPointerUp);
+  };
+
+  const handleViewportPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0 || !isOnionSkinPenInteractive) return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest("[data-viewport-control]")) return;
+    if (activeTool === "hand" || isSpacePanning) return;
+    e.preventDefault();
+    beginOnionSkinPenDrag(e);
+  };
+
   const beginHealingDrag = (startClientX: number, startClientY: number) => {
     const startPt = clientToDocumentPoint(startClientX, startClientY);
     if (!startPt) return;
@@ -2872,7 +3036,7 @@ export function PhotoViewport({
       return;
     }
 
-    if (!hasLayers) return;
+    if (!hasRenderableStage) return;
 
     if (isRetouchPaintInteractive && retouchTargetLayerId) {
       e.preventDefault();
@@ -2906,6 +3070,11 @@ export function PhotoViewport({
     if (isDodgeBurnPaintInteractive && retouchTargetLayerId) {
       e.preventDefault();
       beginDodgeBurnDrag(e.clientX, e.clientY, retouchTargetLayerId);
+      return;
+    }
+
+    if (isOnionSkinPenInteractive) {
+      e.preventDefault();
       return;
     }
 
@@ -2943,6 +3112,8 @@ export function PhotoViewport({
           layerDodgeBurn: activeLayerDodgeBurnMap,
           layerDetailDehaze: activeLayerDetailDehazeMap,
           semanticPaint: null,
+          onionSkin: null,
+          includeOnionSkinOverlay: false,
           colorMatchWipe: activeColorMatchWipe,
           lensPerspective: activeLensPerspective,
           cropStraighten: activeCropStraighten,
@@ -3031,6 +3202,7 @@ export function PhotoViewport({
       isRetouchPaintInteractive ||
       isDodgeBurnPaintInteractive ||
       isSemanticBucketInteractive ||
+      isOnionSkinPenInteractive ||
       isPerspectiveWarpEditInteractive ||
       isPenCutoutEditInteractive
     ) {
@@ -3551,7 +3723,8 @@ export function PhotoViewport({
       isSplitCompareActive ||
       Boolean(activeToneEyedropper) ||
       isRetouchPaintInteractive ||
-      isDodgeBurnPaintInteractive,
+      isDodgeBurnPaintInteractive ||
+      isOnionSkinPenInteractive,
     magicWandSeedPickActive: proState.magicWandSeedPickActive,
   });
   const effectiveSelectedTransform = selectedLayer
@@ -3572,6 +3745,7 @@ export function PhotoViewport({
       ref={containerRef}
       role="application"
       aria-label="Photo 編集ビューポート"
+      onPointerDown={handleViewportPointerDown}
       onMouseDown={handleMouseDown}
       onMouseMove={handleMouseMove}
       onMouseLeave={() => {
@@ -3840,7 +4014,7 @@ export function PhotoViewport({
       )}
 
       {/* Empty Canvas Guidance (0 Layers: no synthetic sample imagery) */}
-      {!hasLayers ? (
+      {!hasRenderableStage ? (
         <div
           data-viewport-control="true"
           className="z-10 flex w-full max-w-[380px] flex-col items-center rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-6 py-7 text-center"
@@ -4525,7 +4699,8 @@ export function PhotoViewport({
                           if (
                             isRetouchPaintInteractive ||
                             isDodgeBurnPaintInteractive ||
-                            isSemanticBucketInteractive
+                            isSemanticBucketInteractive ||
+                            isOnionSkinPenInteractive
                           ) {
                             return;
                           }
@@ -4540,7 +4715,7 @@ export function PhotoViewport({
                           beginLayerMoveDrag(e.clientX, e.clientY);
                         }}
                         className={`absolute inset-0 border-0 bg-transparent p-0 ${
-                          isSemanticBucketInteractive
+                          isSemanticBucketInteractive || isOnionSkinPenInteractive
                             ? "pointer-events-none cursor-crosshair"
                             : "pointer-events-auto cursor-move"
                         }`}
@@ -5132,6 +5307,61 @@ export function PhotoViewport({
               >
                 終了
               </button>
+            </div>
+          )}
+
+          {/* Onion Skin Light-Table Quick Flip & Pressure Pen HUD (Preview-Only, Never Exported) */}
+          {(activeOnionSkinProject.config.enabled || isOnionSkinPenInteractive) && (
+            <div
+              data-testid="onion-skin-lighttable-hud"
+              data-viewport-control="true"
+              className="absolute top-2 left-2 z-30 flex flex-wrap items-center gap-1.5 rounded-[3px] border border-[var(--accent-focus)]/80 bg-[var(--bg-surface)]/95 px-2 py-1 text-[10px] font-medium text-[var(--text-primary)] shadow backdrop-blur-sm"
+            >
+              <span className="font-mono font-semibold text-[var(--accent-focus)]">
+                F{activeOnionSkinProject.currentFrameIndex + 1}/
+                {activeOnionSkinProject.frames.length} {activeOnionSkinDrawing?.label ?? ""}
+              </span>
+              <button
+                type="button"
+                data-testid="onion-skin-hud-prev-btn"
+                onClick={() => onionSkinActions.stepDistinctDrawing("before", projectId)}
+                className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[9.5px] hover:bg-[var(--bg-hover)]"
+              >
+                ← 前の絵 [
+              </button>
+              <button
+                type="button"
+                data-testid="onion-skin-hud-next-btn"
+                onClick={() => onionSkinActions.stepDistinctDrawing("after", projectId)}
+                className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[9.5px] hover:bg-[var(--bg-hover)]"
+              >
+                次の絵 ] →
+              </button>
+              <button
+                type="button"
+                data-testid="onion-skin-hud-compare-btn"
+                onClick={() => onionSkinActions.toggleShowOriginalComparison(projectId)}
+                className={`rounded-[2px] border px-1.5 py-0.5 text-[9.5px] ${
+                  activeOnionSkinProject.showOriginalComparison
+                    ? "border-amber-500 bg-amber-500/20 text-[var(--text-primary)]"
+                    : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                }`}
+              >
+                {activeOnionSkinProject.showOriginalComparison ? "元の絵中" : "元絵比較"}
+              </button>
+              <span className="rounded-[2px] bg-[var(--bg-panel)] px-1 py-0.5 text-[9px] text-[var(--text-muted)]">
+                透過は書出非混入
+              </span>
+              {isOnionSkinPenInteractive && (
+                <button
+                  type="button"
+                  data-testid="onion-skin-hud-exit-pen-btn"
+                  onClick={() => onionSkinActions.setPenDrawActive(false)}
+                  className="rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-1.5 py-0.5 text-[9.5px] text-white"
+                >
+                  ペン終了
+                </button>
+              )}
             </div>
           )}
 
