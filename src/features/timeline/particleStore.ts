@@ -45,6 +45,7 @@ let ipcBridge: ParticleIpcBridge | null = null;
 let idCounter = 1;
 let nextOpId = 1;
 let mutationSeq = 0;
+let sessionSeq = 0;
 let lastErrorMutationId = 0;
 let activeGesture: ActiveGesture | null = null;
 const listeners = new Set<() => void>();
@@ -262,7 +263,8 @@ function recordSaveError(message: string, errorMutationId: number): void {
 }
 
 function clearErrorIfLatestSuccess(callMutationId: number): void {
-  if (state.lastError !== null && callMutationId >= lastErrorMutationId) {
+  // Strictly greater than lastErrorMutationId so a sibling success from the same undo() cannot wipe a partial failure.
+  if (state.lastError !== null && callMutationId > lastErrorMutationId) {
     state = { ...state, lastError: null };
     emit();
   }
@@ -272,7 +274,7 @@ function handleMutationIpcResult(
   promise: Promise<boolean | undefined> | undefined,
   params: {
     callMutationId: number;
-    callProjectId: string | null;
+    callSessionSeq: number;
     prevSnapshot: ParticleLayerSpec[];
     prevSelected: string | null;
     pushedOpId: number | null;
@@ -280,10 +282,10 @@ function handleMutationIpcResult(
   },
 ): void {
   if (!promise) return;
-  const { callMutationId, callProjectId, prevSnapshot, prevSelected, pushedOpId, errorMessage } =
+  const { callMutationId, callSessionSeq, prevSnapshot, prevSelected, pushedOpId, errorMessage } =
     params;
   const onFailure = () => {
-    if (currentProjectId !== callProjectId) return;
+    if (callSessionSeq !== sessionSeq) return;
     if (callMutationId === mutationSeq) {
       if (pushedOpId !== null) {
         removeHistoryEntryByOpId(pushedOpId);
@@ -307,7 +309,7 @@ function handleMutationIpcResult(
   };
   void promise.then(
     (ok) => {
-      if (currentProjectId !== callProjectId) return;
+      if (callSessionSeq !== sessionSeq) return;
       if (ok === false) {
         onFailure();
       } else {
@@ -322,14 +324,14 @@ function handleMutationIpcResult(
 
 function handleProjectScopedIpcFailure(
   promise: Promise<boolean | undefined> | undefined,
-  callProjectId: string | null,
+  callSessionSeq: number,
   callMutationId: number,
   errorMessage: string,
 ): void {
   if (!promise) return;
   void promise.then(
     (ok) => {
-      if (currentProjectId !== callProjectId) return;
+      if (callSessionSeq !== sessionSeq) return;
       if (ok === false) {
         recordSaveError(errorMessage, callMutationId);
       } else {
@@ -337,7 +339,7 @@ function handleProjectScopedIpcFailure(
       }
     },
     () => {
-      if (currentProjectId !== callProjectId) return;
+      if (callSessionSeq !== sessionSeq) return;
       recordSaveError(errorMessage, callMutationId);
     },
   );
@@ -369,6 +371,7 @@ export const particleStoreActions = {
     currentProjectId = null;
     historyPast = [];
     activeGesture = null;
+    sessionSeq += 1;
     mutationSeq += 1;
     lastErrorMutationId = mutationSeq;
     state = { particleLayers: [], selectedId: null, canUndo: false, lastError: null };
@@ -387,6 +390,7 @@ export const particleStoreActions = {
       currentProjectId = normalizedProjectId;
       historyPast = [];
       activeGesture = null;
+      sessionSeq += 1;
       mutationSeq += 1;
       lastErrorMutationId = mutationSeq;
       state = { ...state, lastError: null };
@@ -422,7 +426,7 @@ export const particleStoreActions = {
     const prevSelected = state.selectedId;
     const opId = nextOpId++;
     const callMutationId = ++mutationSeq;
-    const callProjectId = currentProjectId;
+    const callSessionSeq = sessionSeq;
     pushUndoSnapshot(opId);
     const spec = normalizeLayer(
       createPresetParticleLayer(kind, depth, startMs, durationMs, state.particleLayers.length + 1),
@@ -439,7 +443,7 @@ export const particleStoreActions = {
     emit();
     handleMutationIpcResult(ipcBridge?.upsertParticleLayer?.(spec), {
       callMutationId,
-      callProjectId,
+      callSessionSeq,
       prevSnapshot,
       prevSelected,
       pushedOpId: opId,
@@ -513,7 +517,7 @@ export const particleStoreActions = {
     }
 
     const callMutationId = ++mutationSeq;
-    const callProjectId = currentProjectId;
+    const callSessionSeq = sessionSeq;
     state = {
       particleLayers: nextList,
       selectedId: normalized.id,
@@ -523,7 +527,7 @@ export const particleStoreActions = {
     emit();
     handleMutationIpcResult(ipcBridge?.upsertParticleLayer?.(normalized), {
       callMutationId,
-      callProjectId,
+      callSessionSeq,
       prevSnapshot,
       prevSelected,
       pushedOpId,
@@ -548,7 +552,7 @@ export const particleStoreActions = {
     const prevSelected = state.selectedId;
     const opId = nextOpId++;
     const callMutationId = ++mutationSeq;
-    const callProjectId = currentProjectId;
+    const callSessionSeq = sessionSeq;
     pushUndoSnapshot(opId);
     const nextList = state.particleLayers.filter((p) => p.id !== id);
     state = {
@@ -560,7 +564,7 @@ export const particleStoreActions = {
     emit();
     handleMutationIpcResult(ipcBridge?.removeParticleLayer?.(id), {
       callMutationId,
-      callProjectId,
+      callSessionSeq,
       prevSnapshot,
       prevSelected,
       pushedOpId: opId,
@@ -637,7 +641,7 @@ export const particleStoreActions = {
     if (!entry) return false;
     const prevList = entry.layers;
     const callMutationId = ++mutationSeq;
-    const callProjectId = currentProjectId;
+    const callSessionSeq = sessionSeq;
     const currentIds = new Set(state.particleLayers.map((p) => p.id));
     const prevIds = new Set(prevList.map((p) => p.id));
     const nextSelected =
@@ -656,7 +660,7 @@ export const particleStoreActions = {
         if (!prevIds.has(removedId)) {
           handleProjectScopedIpcFailure(
             ipcBridge.removeParticleLayer?.(removedId),
-            callProjectId,
+            callSessionSeq,
             callMutationId,
             "元に戻す操作の同期に失敗しました。",
           );
@@ -665,7 +669,7 @@ export const particleStoreActions = {
       for (const layer of prevList) {
         handleProjectScopedIpcFailure(
           ipcBridge.upsertParticleLayer?.(layer),
-          callProjectId,
+          callSessionSeq,
           callMutationId,
           "元に戻す操作の同期に失敗しました。",
         );

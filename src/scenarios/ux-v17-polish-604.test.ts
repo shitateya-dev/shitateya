@@ -3,10 +3,13 @@ import { resolve } from "node:path";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import type { StudioStateController } from "../app/useStudioState";
 import { ColorMatchWipePanel } from "../features/color/ColorMatchWipePanel";
 import { createDefaultColorMatchWipeState } from "../features/color/clipColorMatchStore";
 import { ColorNodeGraphPanel } from "../features/timeline/ColorNodeGraphPanel";
 import { createDefaultColorNodeGraph } from "../features/timeline/colorNodeGraphEngine";
+import { DepthCameraStudioModal } from "../features/timeline/DepthCameraStudioModal";
+import { depthCameraStoreActions } from "../features/timeline/depthCameraStore";
 import { getKaraokeStylePreset } from "../features/timeline/karaokeSubtitleEngine";
 import { PreviewCacheDiagnosticsPanel } from "../features/timeline/PreviewCacheDiagnosticsPanel";
 import { buildLocalPreviewCachePlan } from "../features/timeline/previewCacheStore";
@@ -177,16 +180,59 @@ describe("Issue #604: 明暗両テーマ視認性・診断見出し整合・ラ�
     expect(rowMatches.length).toBe(5);
   });
 
-  it("関連コンポーネントが暗色固定・低コントラストの旧指定を撤廃し、多層カメラスタジオが十分な文字長と背景ピルを持つ", () => {
-    const root = resolve(process.cwd());
-    const depthSrc = readFileSync(
-      resolve(root, "src/features/timeline/DepthCameraStudioModal.tsx"),
-      "utf-8",
-    );
-    expect(depthSrc).toContain(".slice(0, 10)");
-    expect(depthSrc).toContain('fill="var(--bg-canvas)"');
-    expect(depthSrc).not.toContain(".slice(0, 6)");
+  it("DepthCameraStudioModal の上面奥行き図で端 Z（-5.0 / +6.5）かつ 10 文字ラベルの背景ピルが viewBox 0..520 内に収まる", () => {
+    const timeline = makeNonEmptyTimeline();
+    const farClip = {
+      ...timeline.tracks[0].clips[0],
+      id: "clip_far",
+      name: "非常に長い背景建物の名前テスト（見本）",
+    };
+    const nearClip = {
+      ...timeline.tracks[0].clips[0],
+      id: "clip_near",
+      name: "非常に長い前景の花束の名前テスト（見本）",
+    };
+    const multiTimeline: TimelineSnapshotDto_Serialize = {
+      ...timeline,
+      tracks: [{ ...timeline.tracks[0], clips: [farClip, nearClip] }],
+    };
+    depthCameraStoreActions.reset();
+    depthCameraStoreActions.setEnabled(true);
+    depthCameraStoreActions.setClipPlane("clip_far", { enabled: true, depthZ: -5.0 });
+    depthCameraStoreActions.setClipPlane("clip_near", { enabled: true, depthZ: 6.5 });
 
+    const studioStub = {
+      timeline: multiTimeline,
+      playheadMs: 0,
+      selectedClipId: "clip_far",
+      setPlayheadMs: () => {},
+    } as unknown as StudioStateController;
+
+    const html = renderToStaticMarkup(
+      createElement(DepthCameraStudioModal, {
+        studio: studioStub,
+        open: true,
+        onClose: () => {},
+      }),
+    );
+
+    const pillMatches = Array.from(
+      html.matchAll(
+        /data-testid="depth-map-plane-\d+".*?<rect x="([^"]+)" y="[^"]+" width="([^"]+)"/g,
+      ),
+    );
+    expect(pillMatches.length).toBe(2);
+    for (const match of pillMatches) {
+      const rectX = Number.parseFloat(match[1]);
+      const rectW = Number.parseFloat(match[2]);
+      expect(rectX).toBeGreaterThanOrEqual(0);
+      expect(rectX + rectW).toBeLessThanOrEqual(520);
+    }
+    depthCameraStoreActions.reset();
+  });
+
+  it("関連コンポーネントが暗色固定・低コントラストの旧指定を撤廃し、二重破線枠を持つ", () => {
+    const root = resolve(process.cwd());
     const canvasModalSrc = readFileSync(
       resolve(root, "src/features/photo/CanvasSizeModal.tsx"),
       "utf-8",

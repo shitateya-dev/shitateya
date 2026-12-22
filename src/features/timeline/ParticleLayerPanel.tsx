@@ -336,7 +336,6 @@ export function ParticleLayerPanel({ studio }: ParticleLayerPanelProps) {
                     onPointerCancel={() =>
                       particleStoreActions.endHistoryGesture(`angle:${selected.id}`)
                     }
-                    onKeyUp={() => particleStoreActions.endHistoryGesture(`angle:${selected.id}`)}
                     onBlur={() => particleStoreActions.endHistoryGesture(`angle:${selected.id}`)}
                     onChange={(e) =>
                       particleStoreActions.updateLayer(
@@ -375,7 +374,6 @@ export function ParticleLayerPanel({ studio }: ParticleLayerPanelProps) {
                     onPointerCancel={() =>
                       particleStoreActions.endHistoryGesture(`wind:${selected.id}`)
                     }
-                    onKeyUp={() => particleStoreActions.endHistoryGesture(`wind:${selected.id}`)}
                     onBlur={() => particleStoreActions.endHistoryGesture(`wind:${selected.id}`)}
                     onChange={(e) =>
                       particleStoreActions.updateLayer(
@@ -427,7 +425,6 @@ export function ParticleLayerPanel({ studio }: ParticleLayerPanelProps) {
                     onPointerCancel={() =>
                       particleStoreActions.endHistoryGesture(`density:${selected.id}`)
                     }
-                    onKeyUp={() => particleStoreActions.endHistoryGesture(`density:${selected.id}`)}
                     onBlur={() => particleStoreActions.endHistoryGesture(`density:${selected.id}`)}
                     onChange={(e) =>
                       particleStoreActions.updateLayer(
@@ -466,7 +463,6 @@ export function ParticleLayerPanel({ studio }: ParticleLayerPanelProps) {
                     onPointerCancel={() =>
                       particleStoreActions.endHistoryGesture(`size:${selected.id}`)
                     }
-                    onKeyUp={() => particleStoreActions.endHistoryGesture(`size:${selected.id}`)}
                     onBlur={() => particleStoreActions.endHistoryGesture(`size:${selected.id}`)}
                     onChange={(e) =>
                       particleStoreActions.updateLayer(
@@ -505,7 +501,6 @@ export function ParticleLayerPanel({ studio }: ParticleLayerPanelProps) {
                     onPointerCancel={() =>
                       particleStoreActions.endHistoryGesture(`speed:${selected.id}`)
                     }
-                    onKeyUp={() => particleStoreActions.endHistoryGesture(`speed:${selected.id}`)}
                     onBlur={() => particleStoreActions.endHistoryGesture(`speed:${selected.id}`)}
                     onChange={(e) =>
                       particleStoreActions.updateLayer(

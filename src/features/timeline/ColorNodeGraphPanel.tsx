@@ -503,7 +503,7 @@ export function ColorNodeGraphPanel({
                 <text
                   x={card.x + 6}
                   y={card.y + 12}
-                  fill={card.node.bypassed ? "var(--text-secondary)" : "var(--text-secondary)"}
+                  fill="var(--text-secondary)"
                   fontSize="8.5"
                   fontFamily="monospace"
                   fontWeight="700"

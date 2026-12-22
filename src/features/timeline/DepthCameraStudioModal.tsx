@@ -625,8 +625,9 @@ export function DepthCameraStudioModal({ studio, open, onClose }: DepthCameraStu
                     const x = mapZToDiagramX(plane.depthZ);
                     const yLabel = 18 + (idx % 3) * 18;
                     const shortLabel = plane.label.replace(/（.*$/, "").slice(0, 10);
-                    const clampedX = Math.max(46, Math.min(474, x));
                     const pillW = Math.max(42, shortLabel.length * 9.5 + 10);
+                    const halfPill = pillW / 2;
+                    const clampedX = Math.max(halfPill + 4, Math.min(520 - halfPill - 4, x));
                     return (
                       <g key={plane.key} data-testid={`depth-map-plane-${idx}`}>
                         <line

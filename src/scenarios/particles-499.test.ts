@@ -197,7 +197,6 @@ describe("Issue #499: 決定論的・再現可能な雨／紙吹雪パーティ�
 
   it("全スライダー・名前欄の連続変更が 1 件の Undo にまとまり、無変化操作は履歴を増やさず、途中 tick や先行操作の遅延失敗・reject・undo 競合でも最新状態を壊さない（Issue #604）", async () => {
     const layer = particleStoreActions.addPreset("rain", "behind", 0, 3000);
-    const initial = getParticleStoreState().particleLayers[0];
 
     // 無変化クリック（begin -> end without change）および正規化後無変化は履歴を増やさない
     particleStoreActions.reset();
@@ -318,7 +317,7 @@ describe("Issue #499: 決定論的・再現可能な雨／紙吹雪パーティ�
     expect(getParticleStoreState().lastError).toBeNull();
     // Undo closes active gesture and returns to base angle (ignoring stale failures)
     expect(particleStoreActions.undo()).toBe(true);
-    expect(getParticleStoreState().particleLayers[0].angleDeg).toBe(initial.angleDeg);
+    expect(getParticleStoreState().particleLayers[0].angleDeg).toBe(base.angleDeg);
 
     // 4. undo() 自身の IPC reject でも未処理にならず lastError へ表示される
     const undoRejectIdx = rejectors.length - 1;
@@ -327,7 +326,32 @@ describe("Issue #499: 決定論的・再現可能な雨／紙吹雪パーティ�
     await Promise.resolve();
     expect(getParticleStoreState().lastError).toBeTruthy();
 
-    // 5. プロジェクト切替後の遅延失敗は新プロジェクトを汚さない
+    // 4b. 複数層を戻す undo() で 1 件目が失敗し同世代の 2 件目が成功しても lastError が消えない（部分失敗保護）
+    particleStoreActions.setIpcBridge(null);
+    particleStoreActions.hydrateFromTimeline([particleLayerSpecToDto(base)], "proj-multi");
+    const extra = particleStoreActions.addPreset("confetti", "front", 500, 3000);
+    const multiResolvers: Array<(ok: boolean) => void> = [];
+    particleStoreActions.setIpcBridge({
+      removeParticleLayer: () =>
+        new Promise<boolean>((resolve) => {
+          multiResolvers.push(resolve);
+        }),
+      upsertParticleLayer: () =>
+        new Promise<boolean>((resolve) => {
+          multiResolvers.push(resolve);
+        }),
+    });
+    expect(extra.id).toBeTruthy();
+    expect(particleStoreActions.undo()).toBe(true);
+    expect(multiResolvers.length).toBeGreaterThanOrEqual(2);
+    multiResolvers[0](false);
+    await Promise.resolve();
+    expect(getParticleStoreState().lastError).toBeTruthy();
+    multiResolvers[1](true);
+    await Promise.resolve();
+    expect(getParticleStoreState().lastError).toBeTruthy();
+
+    // 5. プロジェクト切替後・reset() 後（null->null）・同プロジェクト再訪（A->B->A）の遅延失敗は新セッションを汚さない
     let staleFail: ((ok: boolean) => void) | null = null;
     particleStoreActions.setIpcBridge({
       upsertParticleLayer: () =>
@@ -344,6 +368,44 @@ describe("Issue #499: 決定論的・再現可能な雨／紙吹雪パーティ�
     await Promise.resolve();
     await Promise.resolve();
     expect(getParticleStoreState().particleLayers).toEqual([]);
+    expect(getParticleStoreState().lastError).toBeNull();
+
+    // null -> reset() -> null での旧世代失敗遮断
+    let nullStaleFail: ((ok: boolean) => void) | null = null;
+    particleStoreActions.reset();
+    particleStoreActions.setIpcBridge({
+      upsertParticleLayer: () =>
+        new Promise<boolean>((resolve) => {
+          nullStaleFail = resolve;
+        }),
+    });
+    particleStoreActions.addPreset("rain", "behind", 0, 3000);
+    particleStoreActions.reset();
+    expect(getParticleStoreState().lastError).toBeNull();
+    if (nullStaleFail) {
+      (nullStaleFail as (ok: boolean) => void)(false);
+    }
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(getParticleStoreState().lastError).toBeNull();
+
+    // proj-A -> proj-B -> proj-A 再訪での旧世代失敗遮断
+    let revisitStaleFail: ((ok: boolean) => void) | null = null;
+    particleStoreActions.setIpcBridge({
+      upsertParticleLayer: () =>
+        new Promise<boolean>((resolve) => {
+          revisitStaleFail = resolve;
+        }),
+    });
+    particleStoreActions.hydrateFromTimeline([particleLayerSpecToDto(base)], "proj-A");
+    particleStoreActions.updateLayer(base.id, (p) => ({ ...p, density: 500 }));
+    particleStoreActions.hydrateFromTimeline([], "proj-B");
+    particleStoreActions.hydrateFromTimeline([particleLayerSpecToDto(base)], "proj-A");
+    if (revisitStaleFail) {
+      (revisitStaleFail as (ok: boolean) => void)(false);
+    }
+    await Promise.resolve();
+    await Promise.resolve();
     expect(getParticleStoreState().lastError).toBeNull();
 
     // パネル上に途中区間の 3 見出しが表示される（SSR）
