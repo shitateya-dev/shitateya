@@ -16,13 +16,13 @@ use shitateya_core::features::project::domain::{
     LayerTransform, LevelsAdjustment, ShapeKind, ShapeLayerSpec, TextAlign, TextLayerSpec,
 };
 use shitateya_core::features::render::domain::color_space::{linear_to_srgb_u8, srgb_u8_to_linear};
-use shitateya_core::features::render::domain::psd_writer::psd_blend_mode_key;
 use shitateya_core::features::render::domain::{
-    composite_retouch_scene, composite_scene, export_psd_bytes, AlphaMaskSpec, BrushPoint,
-    BrushStrokeSpec, BrushTarget, ColorGradePreset, CurvePoint, DecodedLayerImage,
-    ImageExportFormat, LayerEffectSpec, LayerTransformSpec, LinearCanvas, ProLayerSpec,
-    PsdExportDocument, PsdExportLayer, RenderAdjustment, RenderBlendMode, RenderLayerSpec,
-    RenderRequest, RetouchLayerSpec, RetouchRenderRequest, SelectionSpec, ToneCurveSpec,
+    build_retouch_psd_document, composite_retouch_scene, composite_scene, export_psd_bytes,
+    AlphaMaskSpec, BrushPoint, BrushStrokeSpec, BrushTarget, ColorGradePreset, CurvePoint,
+    DecodedLayerImage, ImageExportFormat, LayerEffectSpec, LayerTransformSpec, LinearCanvas,
+    ProLayerSpec, PsdExportDocument, PsdExportLayer, RenderAdjustment, RenderBlendMode,
+    RenderLayerSpec, RenderRequest, RetouchLayerSpec, RetouchRenderRequest, SelectionSpec,
+    ToneCurveSpec,
 };
 
 static SCENARIO_DIR_SEQ: AtomicU32 = AtomicU32::new(1);
@@ -533,54 +533,202 @@ fn s1_effect_stack_mask_reveal_and_selection_scoping_on_normal_and_adjustment_la
         "Effect-stack Paint inside selection must draw green: {in_sel_paint_px:?}"
     );
 
-    // 1f. Pre-masked outside-selection check on normal layer using AlphaMask + MaskReveal crossing boundary
-    let mut pre_masked_layer = retouch_layer("pre_masked", "normal", 1.0, true)
-        .with_selection(SelectionSpec::rectangle(48.0, 0.0, 48.0, 64.0, 0.0));
-    pre_masked_layer
+    // 1f. Effect-stack MaskHide crossing outside selection (x=10..34 crosses boundary x=24 -> x=12 MUST stay orange!)
+    //     + overlapping MaskHide -> Paint -> MaskReveal (exercises `cov[i] < 1.0` path)
+    //     + DropShadow flush check (verify shadow pixel exists AND post-DropShadow MaskReveal cannot undo old mask).
+    let mut mixed_layer = retouch_layer("mixed_mask_paint_shadow", "normal", 1.0, true)
+        .with_selection(SelectionSpec::rectangle(24.0, 0.0, 72.0, 64.0, 0.0))
+        .with_brush_strokes(vec![BrushStrokeSpec {
+            target: BrushTarget::MaskHide,
+            points: vec![BrushPoint::new(40.0, 32.0), BrushPoint::new(62.0, 32.0)],
+            radius_px: 10.0,
+            hardness: 1.0,
+            opacity: 1.0,
+            color_hex: "#000000".to_string(),
+            spacing: 0.2,
+        }]);
+    // Effect-stack MaskHide crosses selection boundary x=24
+    mixed_layer
         .base
         .effects
-        .push(LayerEffectSpec::AlphaMask(AlphaMaskSpec::Rect {
-            x: 0.75,
-            y: 0.0,
-            width: 0.25,
-            height: 1.0,
-            feather: 0.0,
-            invert: false,
+        .push(LayerEffectSpec::BrushStroke(BrushStrokeSpec {
+            target: BrushTarget::MaskHide,
+            points: vec![BrushPoint::new(10.0, 14.0), BrushPoint::new(34.0, 14.0)],
+            radius_px: 6.0,
+            hardness: 1.0,
+            opacity: 1.0,
+            color_hex: "#000000".to_string(),
+            spacing: 0.2,
         }));
-    pre_masked_layer
+    // Overlapping Paint right on top of the hidden spot (x=40, y=32) while `cov[i] < 1.0`
+    mixed_layer
+        .base
+        .effects
+        .push(LayerEffectSpec::BrushStroke(BrushStrokeSpec {
+            target: BrushTarget::Paint,
+            points: vec![BrushPoint::new(40.0, 32.0)],
+            radius_px: 4.0,
+            hardness: 1.0,
+            opacity: 1.0,
+            color_hex: "#22c55e".to_string(),
+            spacing: 0.2,
+        }));
+    // Reveal the adjacent hidden region (x=54, y=32) after overlapping Paint
+    mixed_layer
         .base
         .effects
         .push(LayerEffectSpec::BrushStroke(BrushStrokeSpec {
             target: BrushTarget::MaskReveal,
-            points: vec![BrushPoint::new(16.0, 32.0), BrushPoint::new(60.0, 32.0)],
-            radius_px: 10.0,
+            points: vec![BrushPoint::new(54.0, 32.0)],
+            radius_px: 6.0,
             hardness: 1.0,
             opacity: 1.0,
             color_hex: "#ffffff".to_string(),
             spacing: 0.2,
         }));
-    // Wait: AlphaMask multiplies px.a directly, so pre_masked_layer's unmasked_alpha for x<72 is 0;
-    // ensure even a cross-selection MaskReveal never turns outside-selection px back on!
-    let pre_masked_req = RetouchRenderRequest {
-        project_id: "s1_normal_premask".to_string(),
-        revision: 2,
-        width: w,
-        height: h,
-        background_hex: "#000000".to_string(),
-        layers: vec![retouch_layer("bg", "normal", 1.0, true), pre_masked_layer],
-        master_adjustment: RenderAdjustment::default(),
-        master_preset: None,
-        tone_curve: None,
-        selection: None,
-        crop: None,
-    };
-    let pre_masked_out =
-        composite_retouch_scene(&pre_masked_req, &[Some(bottom_img.clone()), Some(top_img)])
-            .expect("S1 premask composites");
+    // MaskHide at (x=32, y=50) right before DropShadow, then DropShadow (flushes mask phase),
+    // then post-DropShadow MaskReveal at (x=32, y=50) which MUST NOT resurrect the flushed pre-shadow mask.
+    mixed_layer
+        .base
+        .effects
+        .push(LayerEffectSpec::BrushStroke(BrushStrokeSpec {
+            target: BrushTarget::MaskHide,
+            points: vec![BrushPoint::new(32.0, 50.0)],
+            radius_px: 6.0,
+            hardness: 1.0,
+            opacity: 1.0,
+            color_hex: "#000000".to_string(),
+            spacing: 0.2,
+        }));
+    mixed_layer.base.effects.push(LayerEffectSpec::DropShadow {
+        offset_x: 6.0,
+        offset_y: 0.0,
+        blur_radius: 0.0,
+        color_hex: "#000000".to_string(),
+        opacity: 1.0,
+    });
+    mixed_layer
+        .base
+        .effects
+        .push(LayerEffectSpec::BrushStroke(BrushStrokeSpec {
+            target: BrushTarget::MaskReveal,
+            points: vec![BrushPoint::new(32.0, 50.0)],
+            radius_px: 6.0,
+            hardness: 1.0,
+            opacity: 1.0,
+            color_hex: "#ffffff".to_string(),
+            spacing: 0.2,
+        }));
+    let mixed_out = composite_retouch_scene(
+        &RetouchRenderRequest {
+            project_id: "s1_mixed".to_string(),
+            revision: 3,
+            width: w,
+            height: h,
+            background_hex: "#000000".to_string(),
+            layers: vec![retouch_layer("bg", "normal", 1.0, true), mixed_layer],
+            master_adjustment: RenderAdjustment::default(),
+            master_preset: None,
+            tone_curve: None,
+            selection: None,
+            crop: None,
+        },
+        &[Some(bottom_img.clone()), Some(top_img.clone())],
+    )
+    .expect("S1 mixed mask+paint+shadow composites");
+    // Outside selection (x=12, y=14), effect-stack MaskHide MUST stay orange!
     assert_eq!(
-        pre_masked_out.sample_srgb_pixel(16, 32).expect("px"),
+        mixed_out.sample_srgb_pixel(12, 14).expect("px"),
+        [235, 115, 35, 255],
+        "Effect-stack MaskHide must obey spec.selection outside selection"
+    );
+    // Inside selection (x=32, y=14), effect-stack MaskHide hides orange -> blue shows!
+    assert_eq!(
+        mixed_out.sample_srgb_pixel(32, 14).expect("px"),
         [25, 90, 215, 255],
-        "MaskReveal outside selection must leave pre-masked region blue"
+        "Effect-stack MaskHide must hide orange inside selection"
+    );
+    // Overlapping Paint over hidden spot (x=40, y=32) remains vivid green!
+    let overlap_paint_px = mixed_out.sample_srgb_pixel(40, 32).expect("px");
+    assert!(
+        overlap_paint_px[1] > 180 && overlap_paint_px[0] < 60,
+        "Paint overlapping MaskHide must stay visible: {overlap_paint_px:?}"
+    );
+    // Adjacent revealed spot (x=54, y=32) restores to exact orange!
+    assert_eq!(
+        mixed_out.sample_srgb_pixel(54, 32).expect("px"),
+        [235, 115, 35, 255],
+        "MaskReveal adjacent to overlapping Paint must restore orange"
+    );
+    // Post-DropShadow MaskReveal MUST NOT resurrect the pre-DropShadow flushed hole (x=32, y=50 stays shadowed/darkened blue, NOT orange!)
+    let flushed_px = mixed_out.sample_srgb_pixel(32, 50).expect("px");
+    assert!(
+        flushed_px[0] < 80,
+        "DropShadow must flush mask phase so subsequent MaskReveal cannot resurrect pre-shadow orange: {flushed_px:?}"
+    );
+    // DropShadow cast rightward into originally transparent right edge (x=79, y=32) must darken blue background!
+    let shadow_px = mixed_out.sample_srgb_pixel(79, 32).expect("px");
+    assert!(
+        shadow_px[2] < 80,
+        "DropShadow must cast opaque shadow pixel into transparent right zone: {shadow_px:?}"
+    );
+
+    // 1g. Feathered selection modulation check on normal-layer MaskReveal (non-vacuous: 0 < sel < 1!)
+    let mut feathered_layer = retouch_layer("feathered_reveal", "normal", 1.0, true)
+        .with_selection(SelectionSpec::rectangle(28.0, 0.0, 40.0, 64.0, 12.0))
+        .with_brush_strokes(vec![BrushStrokeSpec {
+            target: BrushTarget::MaskHide,
+            points: vec![BrushPoint::new(10.0, 32.0), BrushPoint::new(50.0, 32.0)],
+            radius_px: 12.0,
+            hardness: 1.0,
+            opacity: 1.0,
+            color_hex: "#000000".to_string(),
+            spacing: 0.2,
+        }]);
+    feathered_layer
+        .base
+        .effects
+        .push(LayerEffectSpec::BrushStroke(BrushStrokeSpec {
+            target: BrushTarget::MaskReveal,
+            points: vec![BrushPoint::new(12.0, 32.0), BrushPoint::new(48.0, 32.0)],
+            radius_px: 12.0,
+            hardness: 1.0,
+            opacity: 1.0,
+            color_hex: "#ffffff".to_string(),
+            spacing: 0.2,
+        }));
+    let feathered_out = composite_retouch_scene(
+        &RetouchRenderRequest {
+            project_id: "s1_feathered".to_string(),
+            revision: 4,
+            width: w,
+            height: h,
+            background_hex: "#000000".to_string(),
+            layers: vec![retouch_layer("bg", "normal", 1.0, true), feathered_layer],
+            master_adjustment: RenderAdjustment::default(),
+            master_preset: None,
+            tone_curve: None,
+            selection: None,
+            crop: None,
+        },
+        &[Some(bottom_img), Some(top_img)],
+    )
+    .expect("S1 feathered reveal composites");
+    // Outside feather (x=12): untouched orange because MaskHide was also clipped by selection
+    // Inside feather edge (x=28): partial sel (~0.5) => MaskHide drops cov to ~0.5, MaskReveal lifts to ~0.75 (blended orange+blue!)
+    // Inside core (x=44): full sel (1.0) => restored to full orange!
+    assert_eq!(
+        feathered_out.sample_srgb_pixel(12, 32).expect("px"),
+        [235, 115, 35, 255]
+    );
+    let feather_mid = feathered_out.sample_srgb_pixel(28, 32).expect("px");
+    assert!(
+        feather_mid[0] > 170 && feather_mid[0] < 230 && feather_mid[2] > 70,
+        "Feathered selection edge (28, 32) must smoothly modulate MaskHide+MaskReveal: {feather_mid:?}"
+    );
+    assert_eq!(
+        feathered_out.sample_srgb_pixel(44, 32).expect("px"),
+        [235, 115, 35, 255]
     );
 
     // 2. Adjustment layer Case A: base MaskHide -> effect-stack MaskReveal restores +1.5 EV exposure!
@@ -673,23 +821,21 @@ fn s1_effect_stack_mask_reveal_and_selection_scoping_on_normal_and_adjustment_la
             color_hex: "#ffffff".to_string(),
             spacing: 0.2,
         }));
-    let adj_b_out = composite_retouch_scene(
-        &RetouchRenderRequest {
-            project_id: "s1_adj_b".to_string(),
-            revision: 1,
-            width: w,
-            height: h,
-            background_hex: "#000000".to_string(),
-            layers: vec![retouch_layer("bg", "normal", 1.0, true), adj_case_b],
-            master_adjustment: RenderAdjustment::default(),
-            master_preset: None,
-            tone_curve: None,
-            selection: None,
-            crop: None,
-        },
-        &[Some(bg_teal), None],
-    )
-    .expect("S1 adj case B composites");
+    let adj_b_req = RetouchRenderRequest {
+        project_id: "s1_adj_b".to_string(),
+        revision: 1,
+        width: w,
+        height: h,
+        background_hex: "#000000".to_string(),
+        layers: vec![retouch_layer("bg", "normal", 1.0, true), adj_case_b],
+        master_adjustment: RenderAdjustment::default(),
+        master_preset: None,
+        tone_curve: None,
+        selection: None,
+        crop: None,
+    };
+    let adj_b_out = composite_retouch_scene(&adj_b_req, &[Some(bg_teal.clone()), None])
+        .expect("S1 adj case B composites");
     let adj_b_in_sel_revealed = adj_b_out.sample_srgb_pixel(16, 16).expect("px");
     assert!(
         rec601_luma(adj_b_in_sel_revealed) - bg_luma >= 40.0,
@@ -704,6 +850,20 @@ fn s1_effect_stack_mask_reveal_and_selection_scoping_on_normal_and_adjustment_la
         adj_b_out.sample_srgb_pixel(16, 52).expect("px"),
         [40, 100, 120, 255],
         "Adjustment effect-stack MaskReveal MUST obey spec.selection and stay hidden outside selection"
+    );
+    // Non-vacuous check: verify the adjustment layer's own mask alpha baked into PSD stays 0 outside selection!
+    let adj_b_psd = build_retouch_psd_document(&adj_b_req, &[Some(bg_teal), None], None)
+        .expect("S1 adj case B psd doc");
+    let adj_layer_rgba = &adj_b_psd.layers[1].rgba8;
+    let out_sel_alpha = adj_layer_rgba[((52 * w + 16) * 4 + 3) as usize];
+    let in_sel_alpha = adj_layer_rgba[((16 * w + 16) * 4 + 3) as usize];
+    assert_eq!(
+        out_sel_alpha, 0,
+        "Adjustment layer mask alpha outside selection (16, 52) MUST remain 0"
+    );
+    assert_eq!(
+        in_sel_alpha, 255,
+        "Adjustment layer mask alpha inside selection (16, 16) MUST be restored to 255"
     );
 }
 
@@ -745,6 +905,107 @@ fn s2_transparent_edges_sharpness_vignette_and_fit_to_canvas_premultiplied() {
             garbage,
             "Sharpness must not overwrite transparent pixel RGB"
         );
+    }
+
+    // 1b. Fully opaque image: alpha-weighted unsharp mask matches unweighted 3x3 Gaussian formula bit-for-bit
+    let mut opaque_rgba = vec![0u8; (w * h * 4) as usize];
+    for y in 0..h {
+        for x in 0..w {
+            let idx = ((y * w + x) * 4) as usize;
+            let r = ((x * 7 + y * 3) % 255) as u8;
+            let g = ((x * 3 + y * 11) % 255) as u8;
+            let b = ((x * 13 + y * 5) % 255) as u8;
+            opaque_rgba[idx..idx + 4].copy_from_slice(&[r, g, b, 255]);
+        }
+    }
+    let mut opaque_canvas = LinearCanvas::from_decoded(&DecodedLayerImage {
+        width: w,
+        height: h,
+        rgba8: opaque_rgba.clone(),
+    })
+    .expect("opaque canvas");
+    opaque_canvas.apply_adjustment(&RenderAdjustment {
+        sharpness: 1.0,
+        ..RenderAdjustment::default()
+    });
+    let opaque_lin: Vec<[f32; 3]> = opaque_rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|&[r, g, b, _]| {
+            [
+                srgb_u8_to_linear(r),
+                srgb_u8_to_linear(g),
+                srgb_u8_to_linear(b),
+            ]
+        })
+        .collect();
+    for y in 0..h as usize {
+        let ym = y.saturating_sub(1);
+        let yp = (y + 1).min(h as usize - 1);
+        for x in 0..w as usize {
+            let xm = x.saturating_sub(1);
+            let xp = (x + 1).min(w as usize - 1);
+            let c11 = opaque_lin[y * w as usize + x];
+            let expected: [u8; 4] = [
+                linear_to_srgb_u8(
+                    (c11[0]
+                        + 1.5
+                            * (c11[0]
+                                - (opaque_lin[ym * w as usize + xm][0]
+                                    + 2.0 * opaque_lin[ym * w as usize + x][0]
+                                    + opaque_lin[ym * w as usize + xp][0]
+                                    + 2.0 * opaque_lin[y * w as usize + xm][0]
+                                    + 4.0 * c11[0]
+                                    + 2.0 * opaque_lin[y * w as usize + xp][0]
+                                    + opaque_lin[yp * w as usize + xm][0]
+                                    + 2.0 * opaque_lin[yp * w as usize + x][0]
+                                    + opaque_lin[yp * w as usize + xp][0])
+                                    / 16.0))
+                        .max(0.0),
+                ),
+                linear_to_srgb_u8(
+                    (c11[1]
+                        + 1.5
+                            * (c11[1]
+                                - (opaque_lin[ym * w as usize + xm][1]
+                                    + 2.0 * opaque_lin[ym * w as usize + x][1]
+                                    + opaque_lin[ym * w as usize + xp][1]
+                                    + 2.0 * opaque_lin[y * w as usize + xm][1]
+                                    + 4.0 * c11[1]
+                                    + 2.0 * opaque_lin[y * w as usize + xp][1]
+                                    + opaque_lin[yp * w as usize + xm][1]
+                                    + 2.0 * opaque_lin[yp * w as usize + x][1]
+                                    + opaque_lin[yp * w as usize + xp][1])
+                                    / 16.0))
+                        .max(0.0),
+                ),
+                linear_to_srgb_u8(
+                    (c11[2]
+                        + 1.5
+                            * (c11[2]
+                                - (opaque_lin[ym * w as usize + xm][2]
+                                    + 2.0 * opaque_lin[ym * w as usize + x][2]
+                                    + opaque_lin[ym * w as usize + xp][2]
+                                    + 2.0 * opaque_lin[y * w as usize + xm][2]
+                                    + 4.0 * c11[2]
+                                    + 2.0 * opaque_lin[y * w as usize + xp][2]
+                                    + opaque_lin[yp * w as usize + xm][2]
+                                    + 2.0 * opaque_lin[yp * w as usize + x][2]
+                                    + opaque_lin[yp * w as usize + xp][2])
+                                    / 16.0))
+                        .max(0.0),
+                ),
+                255,
+            ];
+            assert_eq!(
+                opaque_canvas
+                    .sample_srgb_pixel(x as u32, y as u32)
+                    .expect("opaque px"),
+                expected,
+                "Fully opaque unsharp mask must stay bit-exact at ({x}, {y})"
+            );
+        }
     }
 
     // 2. Semi-transparent edge: same-color semi-transparent + different-color semi-transparent
@@ -1585,26 +1846,26 @@ fn s4_multilayer_photo_export_parity_strict_psd_and_sht_reload_determinism() {
         assert_eq!(&ext.rgba()[idx..idx + 4], &[20, 180, 240, 255]);
     }
 
-    // All 18 blend modes raw 4CC + import_psd roundtrip
-    let all_18 = [
-        (BlendMode::Normal, RenderBlendMode::Normal),
-        (BlendMode::Multiply, RenderBlendMode::Multiply),
-        (BlendMode::Screen, RenderBlendMode::Screen),
-        (BlendMode::Overlay, RenderBlendMode::Overlay),
-        (BlendMode::Darken, RenderBlendMode::Darken),
-        (BlendMode::Lighten, RenderBlendMode::Lighten),
-        (BlendMode::SoftLight, RenderBlendMode::SoftLight),
-        (BlendMode::HardLight, RenderBlendMode::HardLight),
-        (BlendMode::ColorDodge, RenderBlendMode::ColorDodge),
-        (BlendMode::ColorBurn, RenderBlendMode::ColorBurn),
-        (BlendMode::LinearDodge, RenderBlendMode::LinearDodge),
-        (BlendMode::LinearBurn, RenderBlendMode::LinearBurn),
-        (BlendMode::Difference, RenderBlendMode::Difference),
-        (BlendMode::Exclusion, RenderBlendMode::Exclusion),
-        (BlendMode::Hue, RenderBlendMode::Hue),
-        (BlendMode::Saturation, RenderBlendMode::Saturation),
-        (BlendMode::Color, RenderBlendMode::Color),
-        (BlendMode::Luminosity, RenderBlendMode::Luminosity),
+    // All 18 blend modes raw 4CC (verified against independent Adobe PSD literal table) + import_psd roundtrip
+    let all_18: [(BlendMode, &[u8; 4]); 18] = [
+        (BlendMode::Normal, b"norm"),
+        (BlendMode::Multiply, b"mul "),
+        (BlendMode::Screen, b"scrn"),
+        (BlendMode::Overlay, b"over"),
+        (BlendMode::Darken, b"dark"),
+        (BlendMode::Lighten, b"lite"),
+        (BlendMode::SoftLight, b"sLit"),
+        (BlendMode::HardLight, b"hLit"),
+        (BlendMode::ColorDodge, b"div "),
+        (BlendMode::ColorBurn, b"idiv"),
+        (BlendMode::LinearDodge, b"lddg"),
+        (BlendMode::LinearBurn, b"lbrn"),
+        (BlendMode::Difference, b"diff"),
+        (BlendMode::Exclusion, b"smud"),
+        (BlendMode::Hue, b"hue "),
+        (BlendMode::Saturation, b"sat "),
+        (BlendMode::Color, b"colr"),
+        (BlendMode::Luminosity, b"lum "),
     ];
     let p18 = reopened
         .create_project(
@@ -1655,8 +1916,8 @@ fn s4_multilayer_photo_export_parity_strict_psd_and_sht_reload_determinism() {
         .export_project_psd(&p18.document.id, &p18_psd.to_string_lossy())
         .expect("18 psd");
     let p18_strict = parse_psd_strict(&fs::read(&p18_psd).expect("read 18 psd"));
-    for (idx, &(_, rm)) in all_18.iter().enumerate() {
-        assert_eq!(p18_strict.layers[idx].blend_key, *psd_blend_mode_key(rm));
+    for (idx, &(_, expected_key)) in all_18.iter().enumerate() {
+        assert_eq!(p18_strict.layers[idx].blend_key, *expected_key);
     }
     let p18_imp_proj = reopened
         .create_project(

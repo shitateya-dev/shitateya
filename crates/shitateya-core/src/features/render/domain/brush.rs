@@ -226,7 +226,19 @@ impl LayerBrushSession {
 
         let w = canvas.width();
         let h = canvas.height();
+        validate_selection_mask_size(self.selection_mask.as_ref(), w, h)?;
         let pixel_count = (w as usize) * (h as usize);
+        if self
+            .unmasked_alpha
+            .as_ref()
+            .is_some_and(|buf| buf.len() != pixel_count)
+            || self
+                .mask_coverage
+                .as_ref()
+                .is_some_and(|buf| buf.len() != pixel_count)
+        {
+            self.flush_mask_phase();
+        }
         if self.stroke_buffer.len() != pixel_count {
             self.stroke_buffer.resize(pixel_count, 0.0);
         }
@@ -338,6 +350,25 @@ fn ensure_mask_buffers<'a>(
     (unmasked, cov)
 }
 
+fn validate_selection_mask_size(
+    selection_mask: Option<&SelectionMask>,
+    width: u32,
+    height: u32,
+) -> Result<(), RenderError> {
+    if let Some(mask) = selection_mask {
+        if mask.width() != width || mask.height() != height {
+            return Err(RenderError::InvalidRequest(format!(
+                "Selection mask {}x{} does not match canvas {}x{}",
+                mask.width(),
+                mask.height(),
+                width,
+                height
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Applies a single `MaskHide` or `MaskReveal` stroke directly onto an adjustment layer's mask
 /// canvas so `MaskReveal` can restore regions hidden by earlier `MaskHide` strokes or `AlphaMask`
 /// while strictly honoring an optional feathered `SelectionMask`.
@@ -352,6 +383,7 @@ pub(crate) fn apply_mask_stroke_to_mask_canvas(
     }
     let w = mask_canvas.width();
     let h = mask_canvas.height();
+    validate_selection_mask_size(selection_mask, w, h)?;
     let pixel_count = (w as usize) * (h as usize);
     let mut stroke_buffer = vec![0.0_f32; pixel_count];
     rasterize_stroke_envelope(stroke, w, h, &mut stroke_buffer);
