@@ -114,7 +114,9 @@ import {
   resolveMulticamWaveformMsPerBin,
   useMulticamStoreState,
 } from "./multicamStore";
+import { ParticleMonitorOverlay } from "./ParticleMonitorOverlay";
 import { PreviewCacheDiagnosticsPanel } from "./PreviewCacheDiagnosticsPanel";
+import { useParticleLayerState } from "./particleStore";
 import {
   advancePlayheadMs,
   applyShuttleKey,
@@ -765,6 +767,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
   const colorCurvesState = useColorCurvesStore();
   const karaokeSnapshot = useKaraokeSubtitleStore();
   const trimPathState = useTrimPathState();
+  const particleLayerState = useParticleLayerState();
   const depthCameraState = useDepthCameraState();
   const clipKeyerState = useClipKeyerStore();
   const clipMotionTrackingState = useClipMotionTrackingStore();
@@ -2728,6 +2731,17 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
                 : "メディアを追加してタイムラインへ配置するとここに表示されます"}
             </span>
           </div>
+        )}
+
+        {/* Browser-only Particle live SVG preview (single overlay plane); desktop app renders exact behind/front depth ordering via Rust */}
+        {studio.clientMode !== "tauri" && (
+          <ParticleMonitorOverlay
+            particleLayers={particleLayerState.particleLayers}
+            playheadMs={studio.playheadMs}
+            fps={timeline.fps}
+            width={activePreset.width}
+            height={activePreset.height}
+          />
         )}
 
         {/* Browser-only Trim Path live SVG preview; desktop app bakes identical Rust output */}

@@ -21,8 +21,8 @@ use super::visibility::{
 };
 use super::{
     is_still_image_path, resolve_segment_easing, AdjustmentClip, EasingKind, KeyframeProperty,
-    KeyframeSpec, SubtitleCue, TimelineClip, TimelineSequence, TimelineTrack, TrackKind,
-    TrimPathMarkerKind, TrimPathOverlay,
+    KeyframeSpec, ParticleDensityOverride, ParticleLayer, SubtitleCue, TimelineClip,
+    TimelineSequence, TimelineTrack, TrackKind, TrimPathMarkerKind, TrimPathOverlay,
 };
 
 /// Default fixed segment window duration in milliseconds (2.0 seconds).
@@ -1082,6 +1082,15 @@ pub fn slice_sequence_for_preview_segment(
         }
     }
 
+    // Preserve exact deterministic particle phase & override timing across cached 2s segments.
+    for layer in &sequence.particle_layers {
+        if layer.enabled
+            && ranges_overlap(layer.start_ms, layer.end_ms(), seg_start_ms, clamped_end)
+        {
+            earliest_start_ms = earliest_start_ms.min(layer.start_ms);
+        }
+    }
+
     // 3. Determine shifted local origin so `local_range_start_ms` is close to 0.
     let origin_ms = earliest_start_ms.min(seg_start_ms);
     let local_range_start_ms = seg_start_ms.saturating_sub(origin_ms);
@@ -1160,6 +1169,36 @@ pub fn slice_sequence_for_preview_segment(
         .map(|tp| TrimPathOverlay {
             start_ms: tp.start_ms.saturating_sub(origin_ms),
             ..tp.clone()
+        })
+        .collect();
+
+    let sliced_particle_layers: Vec<ParticleLayer> = sequence
+        .particle_layers
+        .iter()
+        .filter(|layer| {
+            layer.enabled
+                && ranges_overlap(layer.start_ms, layer.end_ms(), seg_start_ms, clamped_end)
+        })
+        .map(|layer| ParticleLayer {
+            start_ms: layer.start_ms.saturating_sub(origin_ms),
+            density_overrides: layer
+                .density_overrides
+                .iter()
+                .filter_map(|ov| {
+                    if ov.end_ms <= origin_ms {
+                        return None;
+                    }
+                    let start_ms = ov.start_ms.saturating_sub(origin_ms);
+                    let end_ms = ov.end_ms.saturating_sub(origin_ms);
+                    (end_ms > start_ms).then(|| ParticleDensityOverride {
+                        id: ov.id.clone(),
+                        start_ms,
+                        end_ms,
+                        density: ov.density,
+                    })
+                })
+                .collect(),
+            ..layer.clone()
         })
         .collect();
 
@@ -1258,6 +1297,7 @@ pub fn slice_sequence_for_preview_segment(
         ducking_rules: Vec::new(),
         adjustment_clips: sliced_adjustments,
         trim_paths: sliced_trim_paths,
+        particle_layers: sliced_particle_layers,
         depth_camera: sliced_depth_camera,
         clip_depth_planes: sliced_depth_planes,
         audio_split_edits: Vec::new(),
@@ -1759,6 +1799,30 @@ fn compute_segment_content_hash(
                 }
             }
         }
+    }
+
+    // Enabled particle layers overlapping [seg_start_ms, seg_end_ms).
+    hasher.update_str("PARTICLE_LAYERS");
+    let mut particle_layers: Vec<&ParticleLayer> = sequence
+        .particle_layers
+        .iter()
+        .filter(|layer| {
+            layer.enabled
+                && ranges_overlap(layer.start_ms, layer.end_ms(), seg_start_ms, seg_end_ms)
+        })
+        .collect();
+    particle_layers.sort_by_key(|layer| (layer.start_ms, layer.id.as_str()));
+    for layer in particle_layers {
+        let relevant_overrides: Vec<&ParticleDensityOverride> = layer
+            .density_overrides
+            .iter()
+            .filter(|ov| ranges_overlap(ov.start_ms, ov.end_ms, seg_start_ms, seg_end_ms))
+            .collect();
+        let scoped = ParticleLayer {
+            density_overrides: relevant_overrides.into_iter().cloned().collect(),
+            ..layer.clone()
+        };
+        hasher.update_json(&scoped);
     }
 
     // Shared 2.5D depth camera & per-clip depth planes (invalidate cache whenever camera/focus/Z changes).

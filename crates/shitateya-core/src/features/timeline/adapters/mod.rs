@@ -8,6 +8,7 @@ mod frame_rate_probe;
 mod frame_renderer;
 mod image_sequence_io;
 mod motion_analyzer;
+mod particle_renderer;
 mod preview_cache_renderer;
 mod smooth_zoom_renderer;
 mod styled_transition_renderer;
