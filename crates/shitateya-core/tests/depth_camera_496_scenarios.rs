@@ -128,8 +128,8 @@ fn extract_mp4_frame_at_index(mp4_path: &Path, frame_index: u64, out_png: &Path)
             mp4_path.to_str().unwrap(),
             "-vf",
             &format!("select='eq(n,{frame_index})'"),
-            "-vsync",
-            "0",
+            "-fps_mode",
+            "passthrough",
             "-frames:v",
             "1",
             out_png.to_str().unwrap(),
@@ -500,6 +500,7 @@ fn depth_camera_496_parallax_rack_focus_reopen_and_mp4_parity() {
                 easing: EasingKind::Linear,
             },
         ],
+        eval_time_offset_ms: 0,
     };
 
     app.set_depth_camera(&pid, Some(depth_camera.clone()), "gui")
