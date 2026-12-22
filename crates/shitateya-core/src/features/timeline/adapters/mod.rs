@@ -29,7 +29,9 @@ pub use ffmpeg_exporter::FfmpegVideoExporter;
 pub use frame_rate_probe::FfprobeFrameRateProbe;
 pub use frame_renderer::{Model3dAwareTimelineFrameRenderer, RealTimelineFrameRenderer};
 pub use motion_analyzer::FfmpegMotionAnalyzer;
-pub use preview_cache_renderer::{PreviewCacheManager, PreviewCachePruneOutcome};
+pub use preview_cache_renderer::{
+    measure_current_process_rss_mb, PreviewCacheManager, PreviewCachePruneOutcome,
+};
 pub use subtitle_renderer::{resolve_subtitle_font, resolve_subtitle_font_with_weight};
 
 pub struct InMemoryTimelineRepository {

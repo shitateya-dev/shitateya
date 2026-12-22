@@ -21,6 +21,7 @@ struct ClipDecodeCacheKey {
     source_path: String,
     file_len: u64,
     mtime_nanos: u128,
+    content_hash: String,
     source_in_ms: u32,
     duration_ms: u32,
     speed_bits: u64,
@@ -39,6 +40,9 @@ impl ClipDecodeCacheKey {
             .ok()
             .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
             .map_or(0, |d| d.as_nanos());
+        let content_hash = super::preview_cache_renderer::compute_file_content_fingerprint_hex(
+            Path::new(&clip.source_path),
+        )?;
         let ramp_segments = if clip.speed_ramp.is_some() {
             speed_ramp_segments_for_output(clip.duration_ms, clip.speed, clip.speed_ramp.as_ref())
                 .into_iter()
@@ -51,6 +55,7 @@ impl ClipDecodeCacheKey {
             source_path: clip.source_path.clone(),
             file_len: meta.len(),
             mtime_nanos,
+            content_hash,
             source_in_ms: clip.source_in_ms,
             duration_ms: clip.duration_ms,
             speed_bits: clip.speed.to_bits(),
