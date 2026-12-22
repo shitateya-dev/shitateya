@@ -188,7 +188,7 @@ pub fn transform_layer_to_canvas(
 }
 
 #[inline]
-fn sample_bilinear_premultiplied(
+pub(crate) fn sample_bilinear_premultiplied(
     pixels: &[LinearRgba],
     width: u32,
     height: u32,
