@@ -1371,6 +1371,25 @@ fn feed_layer_to_fifo(
     let mut last_still_tr: Option<ClipTransform> = None;
 
     let stream_result = (|| -> Result<(), String> {
+        if is_model3d {
+            let renderer = model3d_renderer.expect("checked model3d_renderer above");
+            let spec = layer.model3d.as_ref().unwrap_or(&default_model3d_spec);
+            return stream_model3d_frames_to_writer(
+                renderer,
+                layer,
+                spec,
+                frame_count,
+                canvas_w,
+                canvas_h,
+                fps,
+                out_frame_bytes,
+                &mut scratch,
+                &mut out_buf,
+                &mut writer,
+                cancel,
+            );
+        }
+
         for frame_idx in 0..frame_count {
             if cancel.load(Ordering::SeqCst) {
                 return Ok(());
@@ -1379,58 +1398,7 @@ fn feed_layer_to_fifo(
             let local_ms = f64::from(frame_idx) * 1_000.0 / f64::from(fps.max(1));
             let tr = resolve_smooth_zoom_transform(&layer.keyframes, &layer.transform, local_ms);
 
-            if is_model3d {
-                let renderer = model3d_renderer.expect("checked model3d_renderer above");
-                let spec = layer.model3d.as_ref().unwrap_or(&default_model3d_spec);
-                let rgba = renderer
-                    .render_model3d_frame_rgba(
-                        &layer.source_path,
-                        spec,
-                        local_ms,
-                        canvas_w,
-                        canvas_h,
-                    )
-                    .map_err(|err| {
-                        format!(
-                            "3D モデル '{}' の描画に失敗しました: {err}",
-                            layer.source_path
-                        )
-                    })?;
-                if rgba.len() != out_frame_bytes {
-                    return Err(format!(
-                        "3D モデルフレームサイズ不一致: {} != {}",
-                        rgba.len(),
-                        out_frame_bytes
-                    ));
-                }
-                let is_identity = tr.crop_x.abs() <= 1e-6
-                    && tr.crop_y.abs() <= 1e-6
-                    && (tr.crop_width - 1.0).abs() <= 1e-6
-                    && (tr.crop_height - 1.0).abs() <= 1e-6
-                    && (tr.zoom - 1.0).abs() <= 1e-6
-                    && tr.pan_x.abs() <= 1e-6
-                    && tr.pan_y.abs() <= 1e-6
-                    && tr.rotation_deg.abs() <= 1e-6;
-                if is_identity {
-                    out_buf.copy_from_slice(&rgba);
-                } else {
-                    let mapping = SmoothZoomMapping::compute(
-                        canvas_w,
-                        canvas_h,
-                        canvas_w,
-                        canvas_h,
-                        layer.fit_mode,
-                        &tr,
-                    );
-                    render_smooth_zoom_rgba_into(
-                        &rgba,
-                        canvas_w,
-                        &mapping,
-                        &mut scratch,
-                        &mut out_buf,
-                    );
-                }
-            } else if let Some((ref img, opaque)) = still_img {
+            if let Some((ref img, opaque)) = still_img {
                 if last_still_tr.as_ref() != Some(&tr) {
                     if has_frame_effects {
                         let rendered =
@@ -1543,6 +1511,336 @@ fn feed_layer_to_fifo(
 
     cleanup_decoder(video_decoder);
     stream_result
+}
+
+#[cfg(unix)]
+#[derive(PartialEq)]
+struct Model3dFramePose {
+    position: [f64; 3],
+    rotation_deg: [f64; 3],
+    scale: [f64; 3],
+    camera_position: [f64; 3],
+    camera_target: [f64; 3],
+    camera_fov_y_deg: f64,
+    camera_roll_deg: f64,
+    clip_tr: ClipTransform,
+}
+
+#[cfg(unix)]
+impl Model3dFramePose {
+    fn evaluate(layer: &VideoLayerPlan, spec: &Model3dClipSpec, local_ms: f64) -> Self {
+        let tr3d = spec.evaluate_transform_at_ms(local_ms);
+        let cam3d = spec.evaluate_camera_at_ms(local_ms);
+        let clip_tr = resolve_smooth_zoom_transform(&layer.keyframes, &layer.transform, local_ms);
+        Self {
+            position: tr3d.position,
+            rotation_deg: tr3d.rotation_deg,
+            scale: tr3d.scale,
+            camera_position: cam3d.position,
+            camera_target: cam3d.target,
+            camera_fov_y_deg: cam3d.fov_y_deg,
+            camera_roll_deg: cam3d.roll_deg,
+            clip_tr,
+        }
+    }
+}
+
+#[cfg(unix)]
+fn is_identity_clip_transform(tr: &ClipTransform) -> bool {
+    tr.crop_x.abs() <= 1e-6
+        && tr.crop_y.abs() <= 1e-6
+        && (tr.crop_width - 1.0).abs() <= 1e-6
+        && (tr.crop_height - 1.0).abs() <= 1e-6
+        && (tr.zoom - 1.0).abs() <= 1e-6
+        && tr.pan_x.abs() <= 1e-6
+        && tr.pan_y.abs() <= 1e-6
+        && tr.rotation_deg.abs() <= 1e-6
+}
+
+/// Streams a 3D model clip into FFmpeg's FIFO pipe with:
+/// 1. Exact static/hold frame deduplication (unchanged 3D pose + 2D transform renders once).
+/// 2. Immediate single-frame write on frame 0 so inactive future 3D clips park on FIFO backpressure
+///    instead of allocating batch buffers or competing for CPU before FFmpeg reaches their timestamp.
+/// 3. Double-buffered pipelined multi-core batch rasterization for active animated 3D clips:
+///    rasterizes batch N+1 across CPU cores while streaming batch N into FFmpeg's FIFO.
+#[cfg(unix)]
+#[allow(clippy::too_many_arguments)]
+fn stream_model3d_frames_to_writer(
+    renderer: &dyn TimelineModel3dRendererPort,
+    layer: &VideoLayerPlan,
+    spec: &Model3dClipSpec,
+    frame_count: u32,
+    canvas_w: u32,
+    canvas_h: u32,
+    fps: u32,
+    out_frame_bytes: usize,
+    scratch: &mut SmoothZoomScratch,
+    out_buf: &mut [u8],
+    writer: &mut BufWriter<File>,
+    cancel: &AtomicBool,
+) -> Result<(), String> {
+    if frame_count == 0 {
+        let _ = writer.flush();
+        return Ok(());
+    }
+
+    let fps_f = f64::from(fps.max(1));
+    let mut frame_idx: u32;
+
+    // Step 1: Render and immediately stream the first unique run (starting at frame 0).
+    // If the clip is completely static, this single render serves the entire clip!
+    // If the clip starts later in the timeline, writing frame 0 parks this thread on the FIFO
+    // until FFmpeg reaches its timestamp, using minimal memory and zero CPU while parked.
+    {
+        if cancel.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        let local_ms = 0.0_f64;
+        let pose0 = Model3dFramePose::evaluate(layer, spec, local_ms);
+        let clip_tr0 = pose0.clip_tr.clone();
+        let mut repeat_count = 1_u32;
+        frame_idx = 1;
+        while frame_idx < frame_count {
+            let next_ms = f64::from(frame_idx) * 1_000.0 / fps_f;
+            if Model3dFramePose::evaluate(layer, spec, next_ms) == pose0 {
+                repeat_count += 1;
+                frame_idx += 1;
+            } else {
+                break;
+            }
+        }
+
+        let mut single_buf = [vec![0_u8; out_frame_bytes]];
+        renderer
+            .render_model3d_frame_batch_rgba_into(
+                &layer.source_path,
+                spec,
+                &[local_ms],
+                canvas_w,
+                canvas_h,
+                &mut single_buf,
+            )
+            .map_err(|err| {
+                format!(
+                    "3D モデル '{}' の描画に失敗しました: {err}",
+                    layer.source_path
+                )
+            })?;
+
+        write_model3d_rendered_run(
+            &single_buf[0],
+            &clip_tr0,
+            repeat_count,
+            layer.fit_mode,
+            canvas_w,
+            canvas_h,
+            out_frame_bytes,
+            scratch,
+            out_buf,
+            writer,
+            cancel,
+        )?;
+    }
+
+    if frame_idx >= frame_count {
+        let _ = writer.flush();
+        return Ok(());
+    }
+
+    // Step 2: Double-buffered pipelined batch streaming for remaining animated frames.
+    // Producer rasterizes batch N+1 across up to 8 CPU cores while consumer pipes batch N into FFmpeg.
+    let batch_limit = thread::available_parallelism()
+        .map(|n| n.get().clamp(1, 8))
+        .unwrap_or(1);
+
+    struct RenderedBatch {
+        bufs: Vec<Vec<u8>>,
+        meta: Vec<(ClipTransform, u32)>,
+        unique_count: usize,
+    }
+
+    let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<Result<RenderedBatch, String>>(1);
+    let (recycle_tx, recycle_rx) = std::sync::mpsc::sync_channel::<Vec<Vec<u8>>>(2);
+    // Seed 2 recyclable buffer pools (lazy-resized on first use).
+    let _ = recycle_tx.send(Vec::new());
+    let _ = recycle_tx.send(Vec::new());
+
+    let mut write_result: Result<(), String> = Ok(());
+
+    thread::scope(|scope| {
+        let producer = scope.spawn(move || {
+            let mut cur_idx = frame_idx;
+            let mut batch_times: Vec<f64> = Vec::with_capacity(batch_limit);
+
+            while cur_idx < frame_count {
+                if cancel.load(Ordering::SeqCst) {
+                    break;
+                }
+                let Ok(mut bufs) = recycle_rx.recv() else {
+                    break;
+                };
+                if cancel.load(Ordering::SeqCst) {
+                    break;
+                }
+
+                batch_times.clear();
+                let mut meta: Vec<(ClipTransform, u32)> = Vec::with_capacity(batch_limit);
+
+                while cur_idx < frame_count && batch_times.len() < batch_limit {
+                    let local_ms = f64::from(cur_idx) * 1_000.0 / fps_f;
+                    let pose = Model3dFramePose::evaluate(layer, spec, local_ms);
+                    let clip_tr = pose.clip_tr.clone();
+                    let mut repeat_count = 1_u32;
+                    cur_idx += 1;
+
+                    while cur_idx < frame_count {
+                        let next_ms = f64::from(cur_idx) * 1_000.0 / fps_f;
+                        if Model3dFramePose::evaluate(layer, spec, next_ms) == pose {
+                            repeat_count += 1;
+                            cur_idx += 1;
+                        } else {
+                            break;
+                        }
+                    }
+
+                    batch_times.push(local_ms);
+                    meta.push((clip_tr, repeat_count));
+                }
+
+                let unique_count = batch_times.len();
+                if bufs.len() < unique_count {
+                    bufs.resize_with(unique_count, || vec![0_u8; out_frame_bytes]);
+                }
+
+                let render_res = renderer
+                    .render_model3d_frame_batch_rgba_into(
+                        &layer.source_path,
+                        spec,
+                        &batch_times,
+                        canvas_w,
+                        canvas_h,
+                        &mut bufs[..unique_count],
+                    )
+                    .map_err(|err| {
+                        format!(
+                            "3D モデル '{}' の描画に失敗しました: {err}",
+                            layer.source_path
+                        )
+                    });
+
+                match render_res {
+                    Ok(()) => {
+                        if ready_tx
+                            .send(Ok(RenderedBatch {
+                                bufs,
+                                meta,
+                                unique_count,
+                            }))
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Err(err) => {
+                        let _ = ready_tx.send(Err(err));
+                        break;
+                    }
+                }
+            }
+            drop(ready_tx);
+        });
+
+        while let Ok(batch_res) = ready_rx.recv() {
+            match batch_res {
+                Ok(batch) => {
+                    for (slot_idx, (clip_tr, repeat_count)) in
+                        batch.meta.iter().take(batch.unique_count).enumerate()
+                    {
+                        if let Err(err) = write_model3d_rendered_run(
+                            &batch.bufs[slot_idx],
+                            clip_tr,
+                            *repeat_count,
+                            layer.fit_mode,
+                            canvas_w,
+                            canvas_h,
+                            out_frame_bytes,
+                            scratch,
+                            out_buf,
+                            writer,
+                            cancel,
+                        ) {
+                            write_result = Err(err);
+                            break;
+                        }
+                        if cancel.load(Ordering::SeqCst) {
+                            break;
+                        }
+                    }
+                    if write_result.is_err() || cancel.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    let _ = recycle_tx.send(batch.bufs);
+                }
+                Err(err) => {
+                    write_result = Err(err);
+                    break;
+                }
+            }
+        }
+
+        drop(recycle_tx);
+        drop(ready_rx);
+        let _ = producer.join();
+    });
+
+    write_result?;
+    let _ = writer.flush();
+    Ok(())
+}
+
+#[cfg(unix)]
+#[allow(clippy::too_many_arguments)]
+fn write_model3d_rendered_run(
+    rgba: &[u8],
+    clip_tr: &ClipTransform,
+    repeat_count: u32,
+    fit_mode: crate::features::timeline::domain::ClipFitMode,
+    canvas_w: u32,
+    canvas_h: u32,
+    out_frame_bytes: usize,
+    scratch: &mut SmoothZoomScratch,
+    out_buf: &mut [u8],
+    writer: &mut BufWriter<File>,
+    cancel: &AtomicBool,
+) -> Result<(), String> {
+    if rgba.len() != out_frame_bytes {
+        return Err(format!(
+            "3D モデルフレームサイズ不一致: {} != {}",
+            rgba.len(),
+            out_frame_bytes
+        ));
+    }
+    let frame_slice: &[u8] = if is_identity_clip_transform(clip_tr) {
+        rgba
+    } else {
+        let mapping =
+            SmoothZoomMapping::compute(canvas_w, canvas_h, canvas_w, canvas_h, fit_mode, clip_tr);
+        render_smooth_zoom_rgba_into(rgba, canvas_w, &mapping, scratch, out_buf);
+        out_buf
+    };
+
+    for _ in 0..repeat_count {
+        if cancel.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        if let Err(err) = writer.write_all(frame_slice) {
+            if cancel.load(Ordering::SeqCst) || err.kind() == std::io::ErrorKind::BrokenPipe {
+                return Ok(());
+            }
+            return Err(format!("ズーム映像のパイプ書き込みに失敗しました: {err}"));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(unix)]

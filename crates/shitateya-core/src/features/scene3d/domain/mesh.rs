@@ -38,17 +38,19 @@ impl MeshTexture3D {
     }
 
     /// Samples this sRGB RGBA8 texture at wrapped UV coordinates using bilinear filtering.
+    #[inline]
     pub fn sample_bilinear(&self, uv: Vec2) -> ColorRgba {
+        const INV_255: f32 = 1.0 / 255.0;
         if self.width == 0 || self.height == 0 || self.pixels.len() < 4 {
             return ColorRgba::WHITE;
         }
         let u = if uv.x.is_finite() {
-            uv.x.rem_euclid(1.0)
+            uv.x - uv.x.floor()
         } else {
             0.0
         };
         let v = if uv.y.is_finite() {
-            uv.y.rem_euclid(1.0)
+            uv.y - uv.y.floor()
         } else {
             0.0
         };
@@ -61,35 +63,53 @@ impl MeshTexture3D {
         let tx = fx_pos - x0_i as f32;
         let ty = fy_pos - y0_i as f32;
 
-        let x0 = x0_i.rem_euclid(w as isize) as usize;
-        let x1 = (x0 + 1) % w;
-        let y0 = y0_i.rem_euclid(h as isize) as usize;
-        let y1 = (y0 + 1) % h;
-
-        let fetch = |x: usize, y: usize| -> [f32; 4] {
-            let off = (y * w + x) * 4;
-            [
-                f32::from(self.pixels[off]) / 255.0,
-                f32::from(self.pixels[off + 1]) / 255.0,
-                f32::from(self.pixels[off + 2]) / 255.0,
-                f32::from(self.pixels[off + 3]) / 255.0,
-            ]
+        let x0 = if x0_i < 0 {
+            w - 1
+        } else if (x0_i as usize) >= w {
+            0
+        } else {
+            x0_i as usize
         };
+        let x1 = if x0 + 1 == w { 0 } else { x0 + 1 };
+        let y0 = if y0_i < 0 {
+            h - 1
+        } else if (y0_i as usize) >= h {
+            0
+        } else {
+            y0_i as usize
+        };
+        let y1 = if y0 + 1 == h { 0 } else { y0 + 1 };
 
-        let c00 = fetch(x0, y0);
-        let c10 = fetch(x1, y0);
-        let c01 = fetch(x0, y1);
-        let c11 = fetch(x1, y1);
-        let w00 = (1.0 - tx) * (1.0 - ty);
-        let w10 = tx * (1.0 - ty);
-        let w01 = (1.0 - tx) * ty;
-        let w11 = tx * ty;
+        let row0 = y0 * w;
+        let row1 = y1 * w;
+        let o00 = (row0 + x0) * 4;
+        let o10 = (row0 + x1) * 4;
+        let o01 = (row1 + x0) * 4;
+        let o11 = (row1 + x1) * 4;
+        let px = &self.pixels;
+
+        let w00 = (1.0 - tx) * (1.0 - ty) * INV_255;
+        let w10 = tx * (1.0 - ty) * INV_255;
+        let w01 = (1.0 - tx) * ty * INV_255;
+        let w11 = tx * ty * INV_255;
 
         ColorRgba::new(
-            c00[0] * w00 + c10[0] * w10 + c01[0] * w01 + c11[0] * w11,
-            c00[1] * w00 + c10[1] * w10 + c01[1] * w01 + c11[1] * w11,
-            c00[2] * w00 + c10[2] * w10 + c01[2] * w01 + c11[2] * w11,
-            c00[3] * w00 + c10[3] * w10 + c01[3] * w01 + c11[3] * w11,
+            f32::from(px[o00]) * w00
+                + f32::from(px[o10]) * w10
+                + f32::from(px[o01]) * w01
+                + f32::from(px[o11]) * w11,
+            f32::from(px[o00 + 1]) * w00
+                + f32::from(px[o10 + 1]) * w10
+                + f32::from(px[o01 + 1]) * w01
+                + f32::from(px[o11 + 1]) * w11,
+            f32::from(px[o00 + 2]) * w00
+                + f32::from(px[o10 + 2]) * w10
+                + f32::from(px[o01 + 2]) * w01
+                + f32::from(px[o11 + 2]) * w11,
+            f32::from(px[o00 + 3]) * w00
+                + f32::from(px[o10 + 3]) * w10
+                + f32::from(px[o01 + 3]) * w01
+                + f32::from(px[o11 + 3]) * w11,
         )
     }
 }

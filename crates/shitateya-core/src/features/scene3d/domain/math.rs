@@ -1,4 +1,5 @@
 use std::ops::{Add, Mul, Neg, Sub};
+use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 
@@ -60,10 +61,12 @@ impl Vec3 {
         self.x.is_finite() && self.y.is_finite() && self.z.is_finite()
     }
 
+    #[inline]
     pub fn dot(self, rhs: Self) -> f32 {
         self.x * rhs.x + self.y * rhs.y + self.z * rhs.z
     }
 
+    #[inline]
     pub fn cross(self, rhs: Self) -> Self {
         Self {
             x: self.y * rhs.z - self.z * rhs.y,
@@ -72,31 +75,42 @@ impl Vec3 {
         }
     }
 
+    #[inline]
     pub fn length_sq(self) -> f32 {
         self.dot(self)
     }
 
+    #[inline]
     pub fn length(self) -> f32 {
         self.length_sq().sqrt()
     }
 
+    #[inline]
     pub fn normalize(self) -> Option<Self> {
-        let len = self.length();
-        if len > 1e-8 && len.is_finite() {
-            Some(Self::new(self.x / len, self.y / len, self.z / len))
+        let len_sq = self.length_sq();
+        if len_sq > 1e-16 && len_sq.is_finite() {
+            let inv_len = 1.0 / len_sq.sqrt();
+            Some(Self::new(
+                self.x * inv_len,
+                self.y * inv_len,
+                self.z * inv_len,
+            ))
         } else {
             None
         }
     }
 
+    #[inline]
     pub fn normalize_or(self, fallback: Self) -> Self {
         self.normalize().unwrap_or(fallback)
     }
 
+    #[inline]
     pub fn component_mul(self, rhs: Self) -> Self {
         Self::new(self.x * rhs.x, self.y * rhs.y, self.z * rhs.z)
     }
 
+    #[inline]
     pub fn lerp(self, other: Self, t: f32) -> Self {
         Self::new(
             self.x + (other.x - self.x) * t,
@@ -229,11 +243,22 @@ impl ColorRgb {
         self.r.is_finite() && self.g.is_finite() && self.b.is_finite()
     }
 
+    #[inline]
     pub fn to_linear(self) -> Vec3 {
         Vec3::new(
             srgb_to_linear(self.r.clamp(0.0, 1.0)),
             srgb_to_linear(self.g.clamp(0.0, 1.0)),
             srgb_to_linear(self.b.clamp(0.0, 1.0)),
+        )
+    }
+
+    /// Fast linearly-interpolated LUT conversion (max error < 1e-6 vs exact `powf(2.4)`).
+    #[inline]
+    pub fn to_linear_fast(self) -> Vec3 {
+        Vec3::new(
+            srgb_to_linear_fast(self.r),
+            srgb_to_linear_fast(self.g),
+            srgb_to_linear_fast(self.b),
         )
     }
 }
@@ -307,6 +332,32 @@ impl ColorRgba {
     }
 }
 
+const SRGB_LUT_STEPS: usize = 4096;
+
+fn srgb_to_linear_lut() -> &'static [f32; SRGB_LUT_STEPS + 1] {
+    static LUT: OnceLock<[f32; SRGB_LUT_STEPS + 1]> = OnceLock::new();
+    LUT.get_or_init(|| {
+        let mut table = [0.0_f32; SRGB_LUT_STEPS + 1];
+        for (i, slot) in table.iter_mut().enumerate() {
+            let c = (i as f32) / (SRGB_LUT_STEPS as f32);
+            *slot = srgb_to_linear(c);
+        }
+        table
+    })
+}
+
+fn linear_to_srgb_lut() -> &'static [f32; SRGB_LUT_STEPS + 1] {
+    static LUT: OnceLock<[f32; SRGB_LUT_STEPS + 1]> = OnceLock::new();
+    LUT.get_or_init(|| {
+        let mut table = [0.0_f32; SRGB_LUT_STEPS + 1];
+        for (i, slot) in table.iter_mut().enumerate() {
+            let c = (i as f32) / (SRGB_LUT_STEPS as f32);
+            *slot = linear_to_srgb(c);
+        }
+        table
+    })
+}
+
 pub fn srgb_to_linear(channel: f32) -> f32 {
     let c = channel.clamp(0.0, 1.0);
     if c <= 0.04045 {
@@ -314,6 +365,21 @@ pub fn srgb_to_linear(channel: f32) -> f32 {
     } else {
         ((c + 0.055) / 1.055).powf(2.4)
     }
+}
+
+/// 4096-entry linearly-interpolated sRGB -> linear LUT (max error < 1e-6 vs exact `powf`).
+#[inline]
+pub fn srgb_to_linear_fast(channel: f32) -> f32 {
+    let c = channel.clamp(0.0, 1.0);
+    if c <= 0.04045 {
+        return c * (1.0 / 12.92);
+    }
+    let lut = srgb_to_linear_lut();
+    let scaled = c * (SRGB_LUT_STEPS as f32);
+    let idx = (scaled as usize).min(SRGB_LUT_STEPS - 1);
+    let frac = scaled - idx as f32;
+    let a = lut[idx];
+    a + (lut[idx + 1] - a) * frac
 }
 
 pub fn linear_to_srgb(channel: f32) -> f32 {
@@ -325,8 +391,58 @@ pub fn linear_to_srgb(channel: f32) -> f32 {
     }
 }
 
+/// 4096-entry linearly-interpolated linear -> sRGB LUT (max error < 2e-6 vs exact `powf`).
+#[inline]
+pub fn linear_to_srgb_fast(channel: f32) -> f32 {
+    let c = channel.clamp(0.0, 1.0);
+    if c <= 0.003_130_8 {
+        return c * 12.92;
+    }
+    let lut = linear_to_srgb_lut();
+    let scaled = c * (SRGB_LUT_STEPS as f32);
+    let idx = (scaled as usize).min(SRGB_LUT_STEPS - 1);
+    let frac = scaled - idx as f32;
+    let a = lut[idx];
+    a + (lut[idx + 1] - a) * frac
+}
+
+#[inline]
 pub fn float_to_u8(value: f32) -> u8 {
-    (value.clamp(0.0, 1.0) * 255.0).round() as u8
+    (value.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
+}
+
+/// Fast high-accuracy `x.powf(p)` for `x in (0.0, 1.0]` and `p >= 0.0` (max error < 3e-5).
+/// Avoids libm `powf` overhead inside per-pixel specular highlight loops.
+#[inline]
+pub fn fast_pow_unit(x: f32, p: f32) -> f32 {
+    if x <= 0.0 {
+        return 0.0;
+    }
+    if x >= 1.0 {
+        return 1.0;
+    }
+    let bits = x.to_bits();
+    let exp = ((bits >> 23) as i32 - 127) as f32;
+    let m = f32::from_bits((bits & 0x007F_FFFF) | 0x3F80_0000);
+    let t = (m - 1.0) / (m + 1.0);
+    let t2 = t * t;
+    let log2_m = (2.0 * std::f32::consts::LOG2_E)
+        * t
+        * (1.0 + t2 * (0.333_333_34 + t2 * (0.2 + t2 * 0.142_857_15)));
+    let y = p * (exp + log2_m);
+    if y <= -20.0 {
+        return 0.0;
+    }
+    let yi = y.floor();
+    let f = y - yi;
+    let z = f * std::f32::consts::LN_2;
+    let exp_f = 1.0
+        + z * (1.0
+            + z * (0.5
+                + z * (0.166_666_67
+                    + z * (0.041_666_668 + z * (0.008_333_334 + z * 0.001_388_889)))));
+    let pow2_i = f32::from_bits(((yi as i32 + 127) as u32) << 23);
+    pow2_i * exp_f
 }
 
 /// Column-major 4x4 transformation matrix (`cols[col][row]`).

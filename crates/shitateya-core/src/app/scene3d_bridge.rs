@@ -6,7 +6,9 @@ use std::collections::{BTreeMap, VecDeque};
 use std::fs;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, RwLock};
+use std::thread;
 use std::time::SystemTime;
 
 use image::{ImageFormat, RgbaImage};
@@ -19,16 +21,57 @@ use crate::features::render::domain::{DecodedLayerImage, Model3dLayerRenderSpec,
 use crate::features::scene3d::domain::{
     extract_obj_mtllibs, parse_glb_bytes_with_texture_decoder, parse_gltf_bytes_with_resolvers,
     parse_mtl_str_with_textures, parse_obj_str_with_materials_and_textures, parse_stl_bytes,
-    render_scene_frame, AlphaMode, AmbientLight, BackgroundMode, Camera3D, ColorRgb, ColorRgba,
-    DirectionalLight, LightingRig, Material3D, Mesh3D, MeshMaterial3D, MeshTexture3D, PointLight,
-    RenderSettings, Scene3D, Scene3DError, SceneObject3D, Transform3D, Vec3,
+    render_single_mesh_into, AlphaMode, AmbientLight, BackgroundMode, Camera3D, ColorRgb,
+    ColorRgba, DirectionalLight, LightingRig, Material3D, Mesh3D, MeshMaterial3D, MeshTexture3D,
+    PointLight, RasterScratch, RenderSettings, Scene3DError, SingleMeshRenderParams, Transform3D,
+    Vec3,
 };
 use crate::features::timeline::application::ports::TimelineModel3dRendererPort;
 use crate::features::timeline::domain::{Model3dClipSpec, TimelineError};
 
-const MAX_CACHED_MESHES: usize = 8;
+/// Keep enough parsed 3D meshes cached so multi-model timelines (e.g. 10+ 3D numerals) never
+/// thrash disk re-reads / glTF re-parsing across concurrent FIFO feeders.
+const MAX_CACHED_MESHES: usize = 64;
+const MAX_BATCH_PARALLEL_WORKERS: usize = 8;
 const DEFAULT_MODEL3D_DURATION_MS: u32 = 3_000;
 const DEFAULT_FALLBACK_BASE_COLOR_HEX: &str = "#dbe6f5";
+
+/// Global cap on concurrent helper worker threads spawned across overlapping 3D clip batches
+/// so multiple concurrent FIFO feeders never oversubscribe CPU cores.
+static ACTIVE_BATCH_HELPERS: AtomicUsize = AtomicUsize::new(0);
+
+struct BatchWorkerPermit {
+    extra_workers: usize,
+}
+
+impl BatchWorkerPermit {
+    fn acquire(desired_extra: usize, max_total_helpers: usize) -> Self {
+        let mut granted = 0usize;
+        while granted < desired_extra {
+            let cur = ACTIVE_BATCH_HELPERS.load(Ordering::Relaxed);
+            if cur >= max_total_helpers {
+                break;
+            }
+            if ACTIVE_BATCH_HELPERS
+                .compare_exchange_weak(cur, cur + 1, Ordering::AcqRel, Ordering::Relaxed)
+                .is_ok()
+            {
+                granted += 1;
+            }
+        }
+        Self {
+            extra_workers: granted,
+        }
+    }
+}
+
+impl Drop for BatchWorkerPermit {
+    fn drop(&mut self) {
+        if self.extra_workers > 0 {
+            ACTIVE_BATCH_HELPERS.fetch_sub(self.extra_workers, Ordering::AcqRel);
+        }
+    }
+}
 
 struct CachedMeshEntry {
     path: PathBuf,
@@ -40,7 +83,7 @@ struct CachedMeshEntry {
 /// Shared, thread-safe software 3D model rasterizer with bounded parsed-mesh LRU cache.
 #[derive(Default)]
 pub struct Scene3dRenderBridge {
-    mesh_cache: Mutex<VecDeque<CachedMeshEntry>>,
+    mesh_cache: RwLock<VecDeque<CachedMeshEntry>>,
 }
 
 impl Scene3dRenderBridge {
@@ -53,14 +96,11 @@ impl Scene3dRenderBridge {
         let file_len = meta.len();
         let modified = meta.modified().ok();
 
-        if let Ok(mut guard) = self.mesh_cache.lock() {
-            if let Some(pos) = guard.iter().position(|entry| {
+        if let Ok(guard) = self.mesh_cache.read() {
+            if let Some(entry) = guard.iter().find(|entry| {
                 entry.path == p && entry.file_len == file_len && entry.modified == modified
             }) {
-                let entry = guard.remove(pos).expect("valid index");
-                let mesh = Arc::clone(&entry.mesh);
-                guard.push_front(entry);
-                return Ok(Some(mesh));
+                return Ok(Some(Arc::clone(&entry.mesh)));
             }
         }
 
@@ -143,8 +183,12 @@ impl Scene3dRenderBridge {
         }
         .map_err(|err| err.to_string())?;
 
+        parsed.validate().map_err(|err| err.to_string())?;
         let arc_mesh = Arc::new(parsed);
-        if let Ok(mut guard) = self.mesh_cache.lock() {
+        if let Ok(mut guard) = self.mesh_cache.write() {
+            if let Some(pos) = guard.iter().position(|entry| entry.path == p) {
+                guard.remove(pos);
+            }
             guard.push_front(CachedMeshEntry {
                 path: p.to_path_buf(),
                 file_len,
@@ -156,6 +200,103 @@ impl Scene3dRenderBridge {
             }
         }
         Ok(Some(arc_mesh))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_mesh_rgba_into(
+        mesh: &Mesh3D,
+        position: [f64; 3],
+        rotation_deg: [f64; 3],
+        scale: [f64; 3],
+        camera_position: [f64; 3],
+        camera_target: [f64; 3],
+        camera_fov_y_deg: f64,
+        camera_roll_deg: f64,
+        ambient_intensity: f64,
+        key_light_direction: [f64; 3],
+        key_light_intensity: f64,
+        key_light_color_hex: &str,
+        base_color_hex: &str,
+        metallic: f64,
+        roughness: f64,
+        supersample: u8,
+        width: u32,
+        height: u32,
+        allow_internal_parallel: bool,
+        scratch: &mut RasterScratch,
+        out_pixels: &mut [u8],
+    ) -> Result<(), String> {
+        let transform = Transform3D {
+            position: to_vec3(position),
+            rotation_deg: to_vec3(rotation_deg),
+            scale: to_vec3(scale),
+        };
+        let material = Material3D {
+            base_color: parse_hex_color_rgba(base_color_hex),
+            metallic: (metallic as f32).clamp(0.0, 1.0),
+            roughness: (roughness as f32).clamp(0.0, 1.0),
+            emissive: ColorRgb::BLACK,
+            double_sided: true,
+        };
+        // Preserve native glTF / OBJ+MTL per-primitive materials, vertex colors, and textures
+        // unless the caller explicitly overrode `base_color_hex` away from the default fallback.
+        let has_explicit_color_override = !base_color_hex
+            .trim()
+            .eq_ignore_ascii_case(DEFAULT_FALLBACK_BASE_COLOR_HEX);
+        let use_mesh_materials = !has_explicit_color_override;
+
+        let key_rgb = parse_hex_color_rgb(key_light_color_hex);
+        let rim_intensity = ((key_light_intensity * 0.45) as f32).clamp(0.0, 4.0);
+
+        let camera = Camera3D {
+            position: to_vec3(camera_position),
+            target: to_vec3(camera_target),
+            up: Vec3::UNIT_Y,
+            fov_y_deg: (camera_fov_y_deg as f32).clamp(1.0, 175.0),
+            roll_deg: camera_roll_deg as f32,
+            near: 0.1,
+            far: 200.0,
+        };
+        let lighting = LightingRig {
+            ambient: AmbientLight {
+                color: ColorRgb::new(0.90, 0.94, 1.0),
+                intensity: (ambient_intensity as f32).clamp(0.0, 10.0),
+            },
+            directional_lights: vec![DirectionalLight {
+                direction: to_vec3(key_light_direction),
+                color: key_rgb,
+                intensity: (key_light_intensity as f32).clamp(0.0, 10.0),
+                enabled: true,
+            }],
+            point_lights: vec![PointLight {
+                position: Vec3::new(-2.8, 2.2, 3.2),
+                color: ColorRgb::new(0.75, 0.88, 1.0),
+                intensity: rim_intensity,
+                range: 14.0,
+                enabled: rim_intensity > 0.0,
+            }],
+        };
+
+        let settings = RenderSettings {
+            width: width.max(1),
+            height: height.max(1),
+            background: BackgroundMode::Transparent,
+            alpha_mode: AlphaMode::Straight,
+            supersample: if supersample == 2 { 2 } else { 1 },
+        };
+
+        let params = SingleMeshRenderParams {
+            mesh,
+            transform,
+            material,
+            use_mesh_materials,
+            camera: &camera,
+            lighting: &lighting,
+            settings,
+            mesh_already_validated: true,
+            allow_internal_parallel,
+        };
+        render_single_mesh_into(&params, scratch, out_pixels).map_err(|err| err.to_string())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -179,73 +320,34 @@ impl Scene3dRenderBridge {
         width: u32,
         height: u32,
     ) -> Result<Vec<u8>, String> {
-        let mut obj = SceneObject3D::new("model3d", mesh.name.clone(), mesh.clone());
-        obj.transform = Transform3D {
-            position: to_vec3(position),
-            rotation_deg: to_vec3(rotation_deg),
-            scale: to_vec3(scale),
-        };
-        obj.material = Material3D {
-            base_color: parse_hex_color_rgba(base_color_hex),
-            metallic: (metallic as f32).clamp(0.0, 1.0),
-            roughness: (roughness as f32).clamp(0.0, 1.0),
-            emissive: ColorRgb::BLACK,
-            double_sided: true,
-        };
-        // Preserve native glTF / OBJ+MTL per-primitive materials, vertex colors, and textures
-        // unless the caller explicitly overrode `base_color_hex` away from the default fallback.
-        let has_explicit_color_override = !base_color_hex
-            .trim()
-            .eq_ignore_ascii_case(DEFAULT_FALLBACK_BASE_COLOR_HEX);
-        obj.use_mesh_materials = !has_explicit_color_override;
-
-        let key_rgb = parse_hex_color_rgb(key_light_color_hex);
-        let rim_intensity = ((key_light_intensity * 0.45) as f32).clamp(0.0, 4.0);
-
-        let scene = Scene3D {
-            objects: vec![obj],
-            camera: Camera3D {
-                position: to_vec3(camera_position),
-                target: to_vec3(camera_target),
-                up: Vec3::UNIT_Y,
-                fov_y_deg: (camera_fov_y_deg as f32).clamp(1.0, 175.0),
-                roll_deg: camera_roll_deg as f32,
-                near: 0.1,
-                far: 200.0,
-            },
-            camera_keyframes: Vec::new(),
-            lighting: LightingRig {
-                ambient: AmbientLight {
-                    color: ColorRgb::new(0.90, 0.94, 1.0),
-                    intensity: (ambient_intensity as f32).clamp(0.0, 10.0),
-                },
-                directional_lights: vec![DirectionalLight {
-                    direction: to_vec3(key_light_direction),
-                    color: key_rgb,
-                    intensity: (key_light_intensity as f32).clamp(0.0, 10.0),
-                    enabled: true,
-                }],
-                point_lights: vec![PointLight {
-                    position: Vec3::new(-2.8, 2.2, 3.2),
-                    color: ColorRgb::new(0.75, 0.88, 1.0),
-                    intensity: rim_intensity,
-                    range: 14.0,
-                    enabled: rim_intensity > 0.0,
-                }],
-            },
-            duration_sec: 1.0,
-        };
-
-        let settings = RenderSettings {
-            width: width.max(1),
-            height: height.max(1),
-            background: BackgroundMode::Transparent,
-            alpha_mode: AlphaMode::Straight,
-            supersample: if supersample == 2 { 2 } else { 1 },
-        };
-
-        let buf = render_scene_frame(&scene, 0.0, &settings).map_err(|err| err.to_string())?;
-        Ok(buf.to_straight_rgba().pixels)
+        let w = width.max(1);
+        let h = height.max(1);
+        let mut out = vec![0_u8; (w as usize) * (h as usize) * 4];
+        let mut scratch = RasterScratch::default();
+        Self::render_mesh_rgba_into(
+            mesh,
+            position,
+            rotation_deg,
+            scale,
+            camera_position,
+            camera_target,
+            camera_fov_y_deg,
+            camera_roll_deg,
+            ambient_intensity,
+            key_light_direction,
+            key_light_intensity,
+            key_light_color_hex,
+            base_color_hex,
+            metallic,
+            roughness,
+            supersample,
+            w,
+            h,
+            true,
+            &mut scratch,
+            &mut out,
+        )?;
+        Ok(out)
     }
 }
 
@@ -331,6 +433,145 @@ impl TimelineModel3dRendererPort for Scene3dRenderBridge {
             height,
         )
         .map_err(TimelineError::Preview)
+    }
+
+    fn render_model3d_frame_batch_rgba_into(
+        &self,
+        source_path: &str,
+        spec: &Model3dClipSpec,
+        local_times_ms: &[f64],
+        width: u32,
+        height: u32,
+        out_frames: &mut [Vec<u8>],
+    ) -> Result<(), TimelineError> {
+        let count = local_times_ms.len().min(out_frames.len());
+        if count == 0 {
+            return Ok(());
+        }
+        let mesh = self
+            .load_mesh_cached(source_path)
+            .map_err(TimelineError::Preview)?
+            .ok_or_else(|| {
+                TimelineError::Preview(format!("3D model asset not found: '{source_path}'"))
+            })?;
+
+        let w = width.max(1);
+        let h = height.max(1);
+        let frame_bytes = (w as usize) * (h as usize) * 4;
+        for buf in &mut out_frames[..count] {
+            if buf.len() != frame_bytes {
+                buf.resize(frame_bytes, 0);
+            }
+        }
+
+        if count == 1 {
+            let t_ms = local_times_ms[0];
+            let tr = spec.evaluate_transform_at_ms(t_ms);
+            let cam = spec.evaluate_camera_at_ms(t_ms);
+            let mut scratch = RasterScratch::default();
+            return Self::render_mesh_rgba_into(
+                &mesh,
+                tr.position,
+                tr.rotation_deg,
+                tr.scale,
+                cam.position,
+                cam.target,
+                cam.fov_y_deg,
+                cam.roll_deg,
+                spec.ambient_intensity,
+                spec.key_light_direction,
+                spec.key_light_intensity,
+                &spec.key_light_color_hex,
+                &spec.base_color_hex,
+                spec.metallic,
+                spec.roughness,
+                spec.supersample,
+                w,
+                h,
+                true,
+                &mut scratch,
+                &mut out_frames[0],
+            )
+            .map_err(TimelineError::Preview);
+        }
+
+        let max_threads = thread::available_parallelism()
+            .map(|n| n.get().min(MAX_BATCH_PARALLEL_WORKERS))
+            .unwrap_or(1);
+        let desired_total = max_threads.min(count);
+        let permit = BatchWorkerPermit::acquire(desired_total.saturating_sub(1), max_threads);
+        let workers = 1 + permit.extra_workers;
+        let chunk_size = count.div_ceil(workers);
+        let mesh_ref = mesh.as_ref();
+
+        let mut first_err: Option<String> = None;
+        thread::scope(|scope| {
+            let mut handles = Vec::with_capacity(workers);
+            let mut times_rest = &local_times_ms[..count];
+            let mut frames_rest = &mut out_frames[..count];
+
+            while !times_rest.is_empty() {
+                let take = chunk_size.min(times_rest.len());
+                let (t_chunk, t_next) = times_rest.split_at(take);
+                let (f_chunk, f_next) = frames_rest.split_at_mut(take);
+                times_rest = t_next;
+                frames_rest = f_next;
+
+                handles.push(scope.spawn(move || -> Result<(), String> {
+                    let mut scratch = RasterScratch::default();
+                    for (&t_ms, dst) in t_chunk.iter().zip(f_chunk.iter_mut()) {
+                        let tr = spec.evaluate_transform_at_ms(t_ms);
+                        let cam = spec.evaluate_camera_at_ms(t_ms);
+                        Self::render_mesh_rgba_into(
+                            mesh_ref,
+                            tr.position,
+                            tr.rotation_deg,
+                            tr.scale,
+                            cam.position,
+                            cam.target,
+                            cam.fov_y_deg,
+                            cam.roll_deg,
+                            spec.ambient_intensity,
+                            spec.key_light_direction,
+                            spec.key_light_intensity,
+                            &spec.key_light_color_hex,
+                            &spec.base_color_hex,
+                            spec.metallic,
+                            spec.roughness,
+                            spec.supersample,
+                            w,
+                            h,
+                            false,
+                            &mut scratch,
+                            dst,
+                        )?;
+                    }
+                    Ok(())
+                }));
+            }
+
+            for handle in handles {
+                match handle.join() {
+                    Ok(Ok(())) => {}
+                    Ok(Err(err)) => {
+                        if first_err.is_none() {
+                            first_err = Some(err);
+                        }
+                    }
+                    Err(_) => {
+                        if first_err.is_none() {
+                            first_err = Some("3D model parallel batch worker panicked".to_string());
+                        }
+                    }
+                }
+            }
+        });
+
+        drop(permit);
+        if let Some(err) = first_err {
+            return Err(TimelineError::Preview(err));
+        }
+        Ok(())
     }
 }
 
