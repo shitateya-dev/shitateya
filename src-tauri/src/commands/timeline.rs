@@ -9,8 +9,9 @@ use shitateya_core::features::timeline::domain::{
     AudioVolumeInterpolation, AudioVolumeKeyframe, BeatDetectionOptions, ClipAudioDspSpec,
     ClipColorAdjustment, ClipPlacementMode, ClipTransform, DuckingRule, EasingKind, EffectKind,
     EffectSpec, ExportQuality, KeyframePatch, KeyframeProperty, KeyframeSpec, LoudnessPreset,
-    Model3dClipSpec, SpeedRampSegment, SpeedRampSpec, StyledTransitionSpec, SubtitleAnimation,
-    SubtitleCue, SubtitlePosition, SubtitleStyle, TimelineBlendMode, TimelineClip, TimelineMarker,
+    Model3dClipSpec, PreviewCachePlan, PreviewCacheSegmentState, PreviewCacheSegmentStatus,
+    SpeedRampSegment, SpeedRampSpec, StyledTransitionSpec, SubtitleAnimation, SubtitleCue,
+    SubtitlePosition, SubtitleStyle, TimelineBlendMode, TimelineClip, TimelineMarker,
     TimelineMarkerKind, TimelineSequence, TimelineTrack, TrackKind, TransitionKind, TransitionSpec,
     TransitionStyle, VideoEncodingSettings, VideoExportSpec,
 };
@@ -22,12 +23,14 @@ use crate::contracts::{
     AddClipEffectInput, AddClipInput, AddTimelineMarkerInput, AddTrackInput, AdjustmentClipDto,
     AppError, AppendMediaClipsInput, AudioCompressorSpecDto, AudioEchoSpecDto, AudioEqSpecDto,
     AudioMixPresetDto, AudioNoiseReductionSpecDto, AudioPanKeyframeDto, AudioReverbSpecDto,
-    AudioSplitEditDto, AudioVolumeInterpolationDto, AudioVolumeKeyframeDto, ClipAudioDspSpecDto,
-    ClipColorAdjustmentDto, ClipPlacementModeDto, ClipTransformDto, DetectAudioBeatsInput,
-    DetectAudioBeatsResultDto, DuckingRuleDto, EasingKindDto, EffectKindDto, EffectSpecDto,
-    ExportProgressEventDto, ExportSubtitlesSrtInput, ExportVideoInput, ExportVideoResultDto,
-    ImportSubtitlesSrtInput, KeyframePropertyDto, KeyframeSpecDto, Model3dCameraKeyframeDto,
-    Model3dClipSpecDto, Model3dTransformKeyframeDto, MoveTimelineClipInput,
+    AudioSplitEditDto, AudioVolumeInterpolationDto, AudioVolumeKeyframeDto,
+    CancelPreviewCacheInput, ClipAudioDspSpecDto, ClipColorAdjustmentDto, ClipPlacementModeDto,
+    ClipTransformDto, DetectAudioBeatsInput, DetectAudioBeatsResultDto, DuckingRuleDto,
+    EasingKindDto, EffectKindDto, EffectSpecDto, ExportProgressEventDto, ExportSubtitlesSrtInput,
+    ExportVideoInput, ExportVideoResultDto, ImportSubtitlesSrtInput, InspectPreviewCacheInput,
+    KeyframePropertyDto, KeyframeSpecDto, Model3dCameraKeyframeDto, Model3dClipSpecDto,
+    Model3dTransformKeyframeDto, MoveTimelineClipInput, PreparePreviewCacheInput,
+    PreviewCachePlanDto, PreviewCacheSegmentStateDto, PreviewCacheSegmentStatusDto,
     RemoveAdjustmentClipInput, RemoveAudioSplitEditInput, RemoveClipEffectInput,
     RemoveClipKeyframeInput, RemoveClipSpeedRampInput, RemoveStyledTransitionInput,
     RemoveSubtitleCueInput, RemoveTimelineClipInput, RemoveTimelineMarkerInput,
@@ -1768,5 +1771,88 @@ pub(crate) fn to_timeline_snapshot_dto(seq: TimelineSequence) -> TimelineSnapsho
                 .collect(),
         ),
         revision: seq.revision,
+    }
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn inspect_preview_cache(
+    state: State<'_, AppState>,
+    input: InspectPreviewCacheInput,
+) -> Result<PreviewCachePlanDto, AppError> {
+    let core = Arc::clone(&state.core);
+    let plan = run_blocking(move || {
+        Ok(core.inspect_preview_cache(&input.project_id, input.preview_scale.as_deref())?)
+    })
+    .await?;
+    Ok(to_preview_cache_plan_dto(plan))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn prepare_preview_cache(
+    state: State<'_, AppState>,
+    input: PreparePreviewCacheInput,
+) -> Result<PreviewCachePlanDto, AppError> {
+    let core = Arc::clone(&state.core);
+    let plan = run_blocking(move || {
+        Ok(core.prepare_preview_cache(
+            &input.project_id,
+            input.preview_scale.as_deref(),
+            input.priority_ms,
+        )?)
+    })
+    .await?;
+    Ok(to_preview_cache_plan_dto(plan))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn cancel_preview_cache(
+    state: State<'_, AppState>,
+    input: CancelPreviewCacheInput,
+) -> Result<bool, AppError> {
+    Ok(state.core.cancel_preview_cache(&input.project_id)?)
+}
+
+fn to_preview_cache_segment_state_dto(
+    state: PreviewCacheSegmentState,
+) -> PreviewCacheSegmentStateDto {
+    match state {
+        PreviewCacheSegmentState::Pending => PreviewCacheSegmentStateDto::Pending,
+        PreviewCacheSegmentState::Rendering => PreviewCacheSegmentStateDto::Rendering,
+        PreviewCacheSegmentState::Ready => PreviewCacheSegmentStateDto::Ready,
+        PreviewCacheSegmentState::Error => PreviewCacheSegmentStateDto::Error,
+    }
+}
+
+fn to_preview_cache_segment_status_dto(
+    seg: PreviewCacheSegmentStatus,
+) -> PreviewCacheSegmentStatusDto {
+    PreviewCacheSegmentStatusDto {
+        index: seg.index,
+        start_ms: seg.start_ms,
+        end_ms: seg.end_ms,
+        hash: seg.hash,
+        state: to_preview_cache_segment_state_dto(seg.state),
+        media_url: seg.media_url,
+    }
+}
+
+fn to_preview_cache_plan_dto(plan: PreviewCachePlan) -> PreviewCachePlanDto {
+    PreviewCachePlanDto {
+        project_id: plan.project_id,
+        width: plan.width,
+        height: plan.height,
+        fps: plan.fps,
+        segment_duration_ms: plan.segment_duration_ms,
+        total_duration_ms: plan.total_duration_ms,
+        ready_count: plan.ready_count,
+        total_count: plan.total_count,
+        segments: plan
+            .segments
+            .into_iter()
+            .map(to_preview_cache_segment_status_dto)
+            .collect(),
     }
 }

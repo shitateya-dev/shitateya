@@ -22,7 +22,14 @@ import {
   type SpeechSegment,
 } from "../features/timeline/autoCutSceneEngine";
 import type { CompiledMulticamTimelineClip } from "../features/timeline/multicamEngine";
-import { clearProjectMixerOverrides } from "../features/timeline/playbackEngine";
+import {
+  clearProjectMixerOverrides,
+  evaluateMonotonicPlaybackMs,
+} from "../features/timeline/playbackEngine";
+import {
+  type PreviewCachePlan,
+  previewCacheStoreActions,
+} from "../features/timeline/previewCacheStore";
 import {
   setProxyPlaybackMode,
   useProxyPlaybackMode,
@@ -2013,6 +2020,12 @@ export interface StudioStateController {
     videoBitrateKbps?: number | null;
     loudnessTargetLufs?: number | null;
   }) => Promise<ExportVideoResultDto | null>;
+  inspectPreviewCache?: (scale?: PreviewScaleOption) => Promise<PreviewCachePlan | null>;
+  preparePreviewCache?: (
+    scale?: PreviewScaleOption,
+    priorityMs?: number,
+  ) => Promise<PreviewCachePlan | null>;
+  cancelPreviewCache?: () => Promise<boolean>;
 }
 
 export function useStudioState(
@@ -2079,6 +2092,8 @@ export function useStudioState(
   const [timelineTool, setTimelineTool] = useState<TimelineToolId>("select");
   const [snapEnabled, setSnapEnabled] = useState<boolean>(true);
   const [playheadMs, setPlayheadMs] = useState<number>(0);
+  const playheadMsRef = useRef<number>(0);
+  playheadMsRef.current = playheadMs;
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [loopPlayback, setLoopPlayback] = useState<boolean>(true);
   const [timelineZoom, setTimelineZoom] = useState<number>(1);
@@ -2243,7 +2258,7 @@ export function useStudioState(
     };
   }, [client]);
 
-  // Playback animation loop
+  // Monotonic real-time 1x playback loop (exact wall-clock progression: 44.0s plays in 44.0s)
   useEffect(() => {
     if (!isPlaying || !timeline) return;
     const totalMs = timeline.totalDurationMs;
@@ -2252,20 +2267,34 @@ export function useStudioState(
       return;
     }
     let frameId = 0;
-    let lastTs = performance.now();
+    let anchorWallMs = performance.now();
+    let anchorPlayheadMs = playheadMsRef.current >= totalMs ? 0 : playheadMsRef.current;
+    let lastTickMs = anchorPlayheadMs;
 
     const tick = (now: number) => {
-      const dt = now - lastTs;
-      lastTs = now;
-      setPlayheadMs((prev) => {
-        const next = prev + dt;
-        if (next >= totalMs) {
-          if (loopPlayback) return 0;
-          setIsPlaying(false);
-          return totalMs;
-        }
-        return next;
+      if (Math.abs(playheadMsRef.current - lastTickMs) > 1) {
+        anchorWallMs = now;
+        anchorPlayheadMs = playheadMsRef.current;
+      }
+      const stepped = evaluateMonotonicPlaybackMs({
+        anchorPlayheadMs,
+        anchorWallMs,
+        nowWallMs: now,
+        rate: 1,
+        totalDurationMs: totalMs,
+        loopPlayback,
       });
+      if (stepped.reachedBoundary && !stepped.shouldStop && loopPlayback) {
+        anchorWallMs = now;
+        anchorPlayheadMs = stepped.nextMs;
+      }
+      lastTickMs = stepped.nextMs;
+      playheadMsRef.current = stepped.nextMs;
+      setPlayheadMs(stepped.nextMs);
+      if (stepped.shouldStop) {
+        setIsPlaying(false);
+        return;
+      }
       frameId = requestAnimationFrame(tick);
     };
     frameId = requestAnimationFrame(tick);
@@ -4721,6 +4750,56 @@ export function useStudioState(
     togglePresetsPanel,
   ]);
 
+  const inspectPreviewCache = useCallback(
+    async (scale?: PreviewScaleOption): Promise<PreviewCachePlan | null> => {
+      if (!project) return null;
+      const extended = client as ExtendedStudioClient;
+      if (!extended.inspectPreviewCache) return null;
+      try {
+        const plan = await extended.inspectPreviewCache({
+          projectId: project.id,
+          previewScale: scale ?? previewScale,
+        });
+        previewCacheStoreActions.setPlan(plan);
+        return plan;
+      } catch {
+        return null;
+      }
+    },
+    [client, previewScale, project],
+  );
+
+  const preparePreviewCache = useCallback(
+    async (scale?: PreviewScaleOption, priorityMs?: number): Promise<PreviewCachePlan | null> => {
+      if (!project) return null;
+      const extended = client as ExtendedStudioClient;
+      if (!extended.preparePreviewCache) return null;
+      try {
+        const plan = await extended.preparePreviewCache({
+          projectId: project.id,
+          previewScale: scale ?? previewScale,
+          priorityMs: Math.max(0, Math.round(priorityMs ?? playheadMsRef.current)),
+        });
+        previewCacheStoreActions.setPlan(plan);
+        return plan;
+      } catch {
+        return null;
+      }
+    },
+    [client, previewScale, project],
+  );
+
+  const cancelPreviewCache = useCallback(async (): Promise<boolean> => {
+    if (!project) return false;
+    const extended = client as ExtendedStudioClient;
+    if (!extended.cancelPreviewCache) return false;
+    try {
+      return await extended.cancelPreviewCache({ projectId: project.id });
+    } catch {
+      return false;
+    }
+  }, [client, project]);
+
   return {
     clientMode: client.mode,
     appInfo,
@@ -4885,5 +4964,8 @@ export function useStudioState(
     importSubtitlesSrt,
     exportSubtitlesSrt,
     exportTimelineVideo,
+    inspectPreviewCache,
+    preparePreviewCache,
+    cancelPreviewCache,
   };
 }

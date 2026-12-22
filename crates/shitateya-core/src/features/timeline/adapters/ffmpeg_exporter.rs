@@ -34,6 +34,8 @@ struct OutputFinish<'a> {
     encoding: &'a ResolvedVideoEncoding,
     /// 音の大きさをそろえる段（指定がなければ `None` で、ミックスどおり）。
     audio_chain: Option<&'a str>,
+    /// プレビューキャッシュ向けのキーフレーム間隔（通常書き出しは `None`）。
+    gop_frames: Option<u32>,
     output_path: &'a str,
 }
 
@@ -203,6 +205,7 @@ impl FfmpegVideoExporter {
         let finish = OutputFinish {
             encoding,
             audio_chain: loudness_step.audio_chain(),
+            gop_frames: None,
             output_path: &partial_str,
         };
         let (args, command_result) = run_export_ffmpeg(
@@ -243,6 +246,99 @@ impl FfmpegVideoExporter {
         })
     }
 
+    /// Renders a single video-only preview cache segment MP4 using the exact same
+    /// authoritative `TimelineRenderPlan` pipeline (including 3D model clips, smooth zoom,
+    /// adjustment clips, transitions, and burned-in subtitles) with ultrafast seek-friendly
+    /// H.264 settings (`-preset ultrafast -crf 24 -g 15 -pix_fmt yuv420p -movflags +faststart`).
+    pub fn export_preview_segment_with_model3d(
+        &self,
+        plan: &TimelineRenderPlan,
+        output_path: &Path,
+        model3d_renderer: Option<Arc<dyn TimelineModel3dRendererPort>>,
+    ) -> Result<(), TimelineError> {
+        let media_assets = plan.referenced_media_assets();
+        let mut missing_assets: Vec<ReferencedMediaAsset<'_>> = Vec::new();
+        let mut unreadable_assets: Vec<(&ReferencedMediaAsset<'_>, String)> = Vec::new();
+        for asset in &media_assets {
+            let path = Path::new(asset.source_path);
+            if !path.is_file() {
+                missing_assets.push(asset.clone());
+            } else if let Err(err) = fs::File::open(path) {
+                unreadable_assets.push((asset, err.to_string()));
+            }
+        }
+        if !missing_assets.is_empty() {
+            return Err(TimelineError::Export(format_missing_media_error(
+                &missing_assets,
+            )));
+        }
+        if !unreadable_assets.is_empty() {
+            return Err(TimelineError::Export(format_unreadable_media_error(
+                &unreadable_assets,
+            )));
+        }
+
+        let ffmpeg = resolve_media_binary(MediaBinary::Ffmpeg)
+            .map_err(|err| TimelineError::Export(err.to_string()))?;
+
+        if let Some(parent) = output_path.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent).map_err(|err| {
+                    TimelineError::Export(format!(
+                        "Failed to create preview cache directory: {err}"
+                    ))
+                })?;
+            }
+        }
+
+        let partial = PartialOutput::reserve(output_path)?;
+        let mut scratch = SubtitleScratch::default();
+        let subtitle_pngs = if plan.include_subtitles && !plan.subtitle_cues.is_empty() {
+            let overlay_dir = create_temp_overlay_dir(&plan.project_id);
+            scratch.overlay_dir = Some(overlay_dir.clone());
+            render_subtitle_cues_to_pngs(
+                &plan.subtitle_cues,
+                plan.width,
+                plan.height,
+                &overlay_dir,
+            )?
+        } else {
+            Vec::new()
+        };
+
+        let preview_settings = crate::features::timeline::domain::VideoEncodingSettings {
+            quality: crate::features::timeline::domain::ExportQuality::Draft,
+            crf: Some(24),
+            encoder_preset: Some(crate::features::timeline::domain::EncoderSpeed::Ultrafast),
+            ..Default::default()
+        };
+        let encoding = preview_settings.resolve(plan.fps.max(1), None);
+        let partial_str = partial.path().to_string_lossy().to_string();
+        let finish = OutputFinish {
+            encoding: &encoding,
+            audio_chain: None,
+            gop_frames: Some(15),
+            output_path: &partial_str,
+        };
+        let mut noop = |_progress: VideoExportProgress| {};
+        let mut progress = ProgressEmitter::new(&mut noop, plan.export_duration_ms());
+        let (_args, command_result) = run_export_ffmpeg(
+            &ffmpeg.path,
+            plan,
+            &subtitle_pngs,
+            None,
+            &finish,
+            model3d_renderer,
+            &mut progress,
+        )?;
+        drop(scratch);
+
+        check_ffmpeg_finished(command_result, &ffmpeg.path, partial.path())?;
+        partial.publish(output_path)?;
+        verify_published_output(output_path)?;
+        Ok(())
+    }
+
     /// FFmpeg arguments for `plan` (dry-run / declarative plan inspection).
     /// `subtitle_pngs` are the burned-in subtitle pictures, one per `plan.subtitle_cues`.
     pub fn build_ffmpeg_args(
@@ -253,6 +349,7 @@ impl FfmpegVideoExporter {
         let finish = OutputFinish {
             encoding,
             audio_chain: None,
+            gop_frames: None,
             output_path: &plan.output_path,
         };
         Self::build_ffmpeg_args_with_finish(plan, subtitle_pngs, &finish)
@@ -400,6 +497,16 @@ impl FfmpegVideoExporter {
         }
 
         args.extend(video_encoding_args(finish.encoding));
+        if let Some(gop) = finish.gop_frames {
+            args.extend([
+                "-g".to_string(),
+                gop.to_string(),
+                "-keyint_min".to_string(),
+                gop.to_string(),
+                "-sc_threshold".to_string(),
+                "0".to_string(),
+            ]);
+        }
 
         if audio_input_idx.is_some() {
             args.push("-c:a".to_string());
@@ -483,6 +590,16 @@ impl FfmpegVideoExporter {
         }
 
         args.extend(video_encoding_args(finish.encoding));
+        if let Some(gop) = finish.gop_frames {
+            args.extend([
+                "-g".to_string(),
+                gop.to_string(),
+                "-keyint_min".to_string(),
+                gop.to_string(),
+                "-sc_threshold".to_string(),
+                "0".to_string(),
+            ]);
+        }
 
         if plan.has_audio_output {
             args.push("-c:a".to_string());

@@ -188,28 +188,102 @@ export function advancePlayheadMs({
   };
 }
 
-export function computePreviewFrameThrottleMs(isPlaying: boolean, rate: ShuttleRate): number {
-  if (!isPlaying) return 45;
+export function computePreviewFrameThrottleMs(
+  isPlaying: boolean,
+  rate: ShuttleRate,
+  fps = 30,
+): number {
+  const safeFps = Math.max(24, Math.round(fps || 30));
+  const frameIntervalMs = Math.max(16, Math.floor(1000 / safeFps));
+  if (!isPlaying) return 33;
   const speed = Math.abs(rate);
-  if (speed >= 2) return 90;
-  if (speed <= 0.5) return 55;
-  return 66;
+  if (speed <= 0) return 33;
+  // Never cap playback below timeline frame rate (removes legacy 15fps/66ms cap).
+  return frameIntervalMs;
 }
 
 export function quantizePreviewFrameTimeMs(
   timeMs: number,
   fps: number,
   isPlaying: boolean,
-  rate: ShuttleRate,
+  _rate: ShuttleRate,
 ): number {
   const safeFps = Math.max(1, Math.round(fps || 30));
   const clamped = Math.max(0, timeMs);
+  const frameStep = 1000 / safeFps;
   if (!isPlaying) {
-    const frameStep = 1000 / safeFps;
-    return Math.round(Math.round(clamped / frameStep) * frameStep);
+    return Math.round(Math.round((clamped * safeFps) / 1000) * frameStep);
   }
-  const strideMs = computePreviewFrameThrottleMs(true, rate);
-  return Math.round(Math.floor(clamped / strideMs) * strideMs);
+  return Math.round(Math.floor((clamped * safeFps) / 1000 + 1e-6) * frameStep);
+}
+
+export interface MonotonicPlaybackClockParams {
+  readonly anchorPlayheadMs: number;
+  readonly anchorWallMs: number;
+  readonly nowWallMs: number;
+  readonly rate: ShuttleRate;
+  readonly totalDurationMs: number;
+  readonly loopPlayback: boolean;
+}
+
+/**
+ * Computes exact real-time playhead position from a monotonic wall/audio clock anchor
+ * so a 44,000 ms timeline finishes in exact 44,000 ms without per-frame delta drift.
+ */
+export function evaluateMonotonicPlaybackMs({
+  anchorPlayheadMs,
+  anchorWallMs,
+  nowWallMs,
+  rate,
+  totalDurationMs,
+  loopPlayback,
+}: MonotonicPlaybackClockParams): AdvancePlayheadResult {
+  const safeTotal = Math.max(0, totalDurationMs);
+  const clampedAnchor = Math.max(0, Math.min(safeTotal, anchorPlayheadMs));
+  if (safeTotal <= 0 || rate === 0) {
+    return {
+      nextMs: clampedAnchor,
+      reachedBoundary: safeTotal <= 0,
+      shouldStop: safeTotal <= 0,
+    };
+  }
+  const elapsedWallMs = Math.max(0, nowWallMs - anchorWallMs);
+  const rawNext = clampedAnchor + elapsedWallMs * rate;
+
+  if (rate > 0 && rawNext >= safeTotal) {
+    if (loopPlayback) {
+      return {
+        nextMs: rawNext % safeTotal,
+        reachedBoundary: true,
+        shouldStop: false,
+      };
+    }
+    return {
+      nextMs: safeTotal,
+      reachedBoundary: true,
+      shouldStop: true,
+    };
+  }
+  if (rate < 0 && rawNext <= 0) {
+    if (loopPlayback) {
+      const wrapped = ((rawNext % safeTotal) + safeTotal) % safeTotal;
+      return {
+        nextMs: wrapped === 0 ? safeTotal : wrapped,
+        reachedBoundary: true,
+        shouldStop: false,
+      };
+    }
+    return {
+      nextMs: 0,
+      reachedBoundary: true,
+      shouldStop: true,
+    };
+  }
+  return {
+    nextMs: Math.max(0, Math.min(safeTotal, rawNext)),
+    reachedBoundary: false,
+    shouldStop: false,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -408,10 +482,11 @@ export function planLookaheadFrameTimesMs({
   };
 
   if (isPlaying && rate !== 0) {
-    const strideMs = computePreviewFrameThrottleMs(true, rate);
+    const frameStepMs = 1000 / safeFps;
     const direction = rate < 0 ? -1 : 1;
+    const stepMultiplier = Math.max(1, Math.round(Math.abs(rate)));
     for (let step = 1; step <= safeCount; step += 1) {
-      pushUnique(currentQuantized + direction * step * strideMs);
+      pushUnique(currentQuantized + direction * step * stepMultiplier * frameStepMs);
     }
     return ordered;
   }
@@ -1348,6 +1423,7 @@ export interface TimelineWebAudioEngine {
   resume: () => Promise<void>;
   suspend: () => Promise<void>;
   sync: (params: TimelineWebAudioSyncParams) => void;
+  getMasterClockMs?: () => number | null;
   getStatus: () => WebAudioEngineStatus;
   dispose: () => void;
 }
@@ -1861,6 +1937,22 @@ export function createTimelineWebAudioEngine(options?: {
           stopStripSources(strip);
         }
       }
+    },
+
+    getMasterClockMs(): number | null {
+      if (
+        mode !== "web_audio" ||
+        !ctx ||
+        ctx.state !== "running" ||
+        streamRate <= 0 ||
+        streamProjectId === null
+      ) {
+        return null;
+      }
+      const now = ctx.currentTime ?? 0;
+      const elapsedSec = Math.max(0, now - streamAnchorCtxSec);
+      const currentFrame = streamAnchorFrame + elapsedSec * UNIFIED_AUDIO_SAMPLE_RATE * streamRate;
+      return (currentFrame / UNIFIED_AUDIO_SAMPLE_RATE) * 1_000;
     },
 
     getStatus(): WebAudioEngineStatus {

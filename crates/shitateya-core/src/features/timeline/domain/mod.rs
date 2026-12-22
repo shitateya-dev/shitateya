@@ -4,6 +4,7 @@ pub mod export_encoding;
 pub mod markers;
 pub mod media_sources;
 pub mod model3d;
+pub mod preview_cache;
 pub mod pro_edits;
 pub mod render_plan;
 pub mod smooth_zoom;
@@ -52,6 +53,13 @@ pub use markers::{
 pub use model3d::{
     is_model3d_path, EvaluatedModel3dCamera, EvaluatedModel3dTransform, Model3dCameraKeyframeSpec,
     Model3dClipMotionPatch, Model3dClipSpec, Model3dTransformKeyframeSpec,
+};
+pub use preview_cache::{
+    build_preview_cache_media_url, collect_visual_source_paths, is_safe_cache_identifier,
+    partition_preview_segments, resolve_preview_cache_dimensions,
+    slice_sequence_for_preview_segment, PreviewCachePlan, PreviewCachePlanner, PreviewCacheScale,
+    PreviewCacheSegmentState, PreviewCacheSegmentStatus, SlicedPreviewSegment,
+    SourceFileFingerprint, DEFAULT_PREVIEW_CACHE_MAX_BYTES, PREVIEW_CACHE_SEGMENT_DURATION_MS,
 };
 pub use pro_edits::{
     map_clip_output_to_source_ms, map_clip_output_to_source_sec, required_source_duration_ms,

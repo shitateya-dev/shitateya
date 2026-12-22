@@ -92,6 +92,9 @@ export const commands = {
 	importSubtitlesSrt: (input: ImportSubtitlesSrtInput, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("import_subtitles_srt", { input }, options),
 	exportSubtitlesSrt: (input: ExportSubtitlesSrtInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<string>("export_subtitles_srt", { input }, options),
 	renderTimelineFrame: (input: RenderTimelineFrameInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineFrameMetaDto>("render_timeline_frame", { input }, options),
+	inspectPreviewCache: (input: InspectPreviewCacheInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<PreviewCachePlanDto_Serialize>("inspect_preview_cache", { input }, options),
+	preparePreviewCache: (input: PreparePreviewCacheInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<PreviewCachePlanDto_Serialize>("prepare_preview_cache", { input }, options),
+	cancelPreviewCache: (input: CancelPreviewCacheInput, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("cancel_preview_cache", { input }, options),
 	exportVideo: (input: ExportVideoInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ExportVideoResultDto>("export_video", { input }, options),
 	upsertAdjustmentClip: (input: UpsertAdjustmentClipInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("upsert_adjustment_clip", { input }, options),
 	removeAdjustmentClip: (input: RemoveAdjustmentClipInput, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("remove_adjustment_clip", { input }, options),
@@ -753,6 +756,10 @@ export type BrushPointDto = {
 };
 
 export type BrushStrokeModeDto = "paint" | "mask_hide" | "mask_reveal";
+
+export type CancelPreviewCacheInput = {
+	projectId: string,
+};
 
 export type CanvasSelectionDto = {
 	shape: SelectionShapeDto,
@@ -1453,6 +1460,18 @@ export type ImportSubtitlesSrtInput = {
 	replaceExisting: boolean,
 };
 
+export type InspectPreviewCacheInput = InspectPreviewCacheInput_Serialize | InspectPreviewCacheInput_Deserialize;
+
+export type InspectPreviewCacheInput_Deserialize = {
+	projectId: string,
+	previewScale?: string | null,
+};
+
+export type InspectPreviewCacheInput_Serialize = {
+	projectId: string,
+	previewScale?: string | null,
+};
+
 export type InspectScene3DMeshFileInput = {
 	path: string,
 };
@@ -1681,6 +1700,20 @@ export type PhotoHistogramDto = {
 	pixelCount: number | null,
 };
 
+export type PreparePreviewCacheInput = PreparePreviewCacheInput_Serialize | PreparePreviewCacheInput_Deserialize;
+
+export type PreparePreviewCacheInput_Deserialize = {
+	projectId: string,
+	previewScale?: string | null,
+	priorityMs?: number | null,
+};
+
+export type PreparePreviewCacheInput_Serialize = {
+	projectId: string,
+	previewScale?: string | null,
+	priorityMs?: number | null,
+};
+
 export type PresetCategoryDto = "transition" | "animation" | "effect" | "color_grade" | "crop_mask" | "subtitle_style" | "audio_mix" | "macro";
 
 export type PresetColorTemplateDto = {
@@ -1817,6 +1850,54 @@ export type PresetTuningOverridesDto_Serialize = {
 	colorGradeOverride?: PresetColorTemplateDto,
 	cropMaskOverride?: PresetMaskTemplateDto_Serialize,
 	subtitleStyleOverride?: PresetSubtitleTemplateDto,
+};
+
+export type PreviewCachePlanDto = PreviewCachePlanDto_Serialize | PreviewCachePlanDto_Deserialize;
+
+export type PreviewCachePlanDto_Deserialize = {
+	projectId: string,
+	width: number,
+	height: number,
+	fps: number,
+	segmentDurationMs: number,
+	totalDurationMs: number,
+	readyCount: number,
+	totalCount: number,
+	segments: PreviewCacheSegmentStatusDto_Deserialize[],
+};
+
+export type PreviewCachePlanDto_Serialize = {
+	projectId: string,
+	width: number,
+	height: number,
+	fps: number,
+	segmentDurationMs: number,
+	totalDurationMs: number,
+	readyCount: number,
+	totalCount: number,
+	segments: PreviewCacheSegmentStatusDto_Serialize[],
+};
+
+export type PreviewCacheSegmentStateDto = "pending" | "rendering" | "ready" | "error";
+
+export type PreviewCacheSegmentStatusDto = PreviewCacheSegmentStatusDto_Serialize | PreviewCacheSegmentStatusDto_Deserialize;
+
+export type PreviewCacheSegmentStatusDto_Deserialize = {
+	index: number,
+	startMs: number,
+	endMs: number,
+	hash: string,
+	state: PreviewCacheSegmentStateDto,
+	mediaUrl?: string | null,
+};
+
+export type PreviewCacheSegmentStatusDto_Serialize = {
+	index: number,
+	startMs: number,
+	endMs: number,
+	hash: string,
+	state: PreviewCacheSegmentStateDto,
+	mediaUrl?: string | null,
 };
 
 export type PreviewMetaDto = {

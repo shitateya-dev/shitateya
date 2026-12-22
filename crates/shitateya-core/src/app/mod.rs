@@ -8,6 +8,7 @@ mod asset_library_bridge;
 mod edit_history;
 mod preflight;
 mod preset_application;
+mod preview_cache_bridge;
 mod project_assets;
 mod scene3d_bridge;
 mod scene_presets_bridge;
@@ -81,7 +82,8 @@ use crate::features::timeline::adapters::{
     resolve_subtitle_font as resolve_subtitle_font_adapter,
     resolve_subtitle_font_with_weight as resolve_subtitle_font_with_weight_adapter,
     BeatDetectionAdapter, FfmpegAudioClipDecoder, FfprobeFrameRateProbe,
-    InMemoryTimelineRepository, Model3dAwareTimelineFrameRenderer, WalkingSkeletonVideoExporter,
+    InMemoryTimelineRepository, Model3dAwareTimelineFrameRenderer, PreviewCacheManager,
+    WalkingSkeletonVideoExporter,
 };
 use crate::features::timeline::application::flows::{
     BatchClipDraft, TimelineFlows, TrackStatePatch,
@@ -202,6 +204,7 @@ pub struct ShitateyaApp {
     timeline_repo: InMemoryTimelineRepository,
     video_exporter: WalkingSkeletonVideoExporter,
     frame_renderer: Model3dAwareTimelineFrameRenderer,
+    preview_cache: PreviewCacheManager,
     frame_rate_probe: FfprobeFrameRateProbe,
     audio_decoder: Arc<FfmpegAudioClipDecoder>,
     beat_detector: BeatDetectionAdapter,
@@ -256,6 +259,19 @@ impl ShitateyaApp {
         self
     }
 
+    pub fn with_preview_cache_dir(mut self, root_dir: impl Into<PathBuf>) -> Self {
+        self.preview_cache = PreviewCacheManager::new(root_dir)
+            .with_model3d_renderer(Arc::clone(&self.scene3d_bridge) as _);
+        self
+    }
+
+    pub fn with_preview_cache_max_bytes(mut self, max_bytes: u64) -> Self {
+        self.preview_cache = PreviewCacheManager::new(self.preview_cache.root_dir().to_path_buf())
+            .with_model3d_renderer(Arc::clone(&self.scene3d_bridge) as _)
+            .with_max_bytes_per_project(max_bytes);
+        self
+    }
+
     pub fn with_preset_store(preset_store: Box<dyn PresetStorePort>) -> Self {
         Self::with_preset_stores(preset_store, Box::new(InMemoryScenePresetStore::default()))
     }
@@ -287,6 +303,8 @@ impl ShitateyaApp {
                 &scene3d_bridge,
             )
                 as _),
+            preview_cache: PreviewCacheManager::default()
+                .with_model3d_renderer(Arc::clone(&scene3d_bridge) as _),
             scene3d_bridge,
             frame_rate_probe: FfprobeFrameRateProbe,
             audio_decoder,

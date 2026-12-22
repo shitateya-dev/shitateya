@@ -1,0 +1,675 @@
+//! Parallel background Smart Render Cache adapter for 2-second H.264 preview segments.
+//!
+//! Reuses [`FfmpegVideoExporter::export_preview_segment_with_model3d`] and the authoritative
+//! [`TimelineRenderPlan`] pipeline so 9-up stacked grids, 3D clips, transitions, adjustment
+//! clips, and burned-in subtitles render identically to final export.
+
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::UNIX_EPOCH;
+
+use super::ffmpeg_exporter::FfmpegVideoExporter;
+use crate::features::timeline::application::ports::TimelineModel3dRendererPort;
+use crate::features::timeline::domain::{
+    collect_visual_source_paths, is_safe_cache_identifier, resolve_preview_cache_dimensions,
+    slice_sequence_for_preview_segment, AudioMixPreset, PreviewCachePlan, PreviewCachePlanner,
+    PreviewCacheScale, PreviewCacheSegmentState, SourceFileFingerprint, TimelineError,
+    TimelineRenderPlan, TimelineSequence, VideoExportSpec, DEFAULT_PREVIEW_CACHE_MAX_BYTES,
+    PREVIEW_CACHE_SEGMENT_DURATION_MS,
+};
+
+/// Result of enforcing disk budget / pruning orphaned preview cache files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreviewCachePruneOutcome {
+    pub removed_files: usize,
+    pub reclaimed_bytes: u64,
+    pub remaining_bytes: u64,
+}
+
+#[derive(Default)]
+struct ProjectJobState {
+    generation: Arc<AtomicU64>,
+    rendering_hashes: HashSet<String>,
+    failed_hashes: HashMap<String, String>,
+}
+
+struct SegmentRenderJob {
+    project_id: String,
+    hash: String,
+    start_ms: u32,
+    end_ms: u32,
+    output_path: PathBuf,
+}
+
+/// Manages per-project Smart Render Cache directories, parallel background workers,
+/// cancellation/superseding, and bounded disk eviction.
+pub struct PreviewCacheManager {
+    root_dir: PathBuf,
+    max_bytes_per_project: u64,
+    model3d_renderer: Option<Arc<dyn TimelineModel3dRendererPort>>,
+    jobs: Arc<Mutex<HashMap<String, ProjectJobState>>>,
+}
+
+impl Default for PreviewCacheManager {
+    fn default() -> Self {
+        Self::new(default_preview_cache_root_dir())
+    }
+}
+
+impl PreviewCacheManager {
+    pub fn new(root_dir: impl Into<PathBuf>) -> Self {
+        Self {
+            root_dir: root_dir.into(),
+            max_bytes_per_project: DEFAULT_PREVIEW_CACHE_MAX_BYTES,
+            model3d_renderer: None,
+            jobs: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    pub fn with_model3d_renderer(mut self, renderer: Arc<dyn TimelineModel3dRendererPort>) -> Self {
+        self.model3d_renderer = Some(renderer);
+        self
+    }
+
+    pub fn with_max_bytes_per_project(mut self, max_bytes: u64) -> Self {
+        self.max_bytes_per_project = max_bytes.max(1);
+        self
+    }
+
+    pub fn root_dir(&self) -> &Path {
+        &self.root_dir
+    }
+
+    pub fn project_cache_dir(&self, project_id: &str) -> Option<PathBuf> {
+        if !is_safe_cache_identifier(project_id) {
+            return None;
+        }
+        Some(self.root_dir.join(project_id))
+    }
+
+    /// Resolves a validated, existing cached MP4 segment path inside the cache root.
+    /// Rejects any invalid or path-traversal identifiers.
+    pub fn resolve_segment_file(&self, project_id: &str, hash: &str) -> Option<PathBuf> {
+        if !is_safe_cache_identifier(project_id) || !is_safe_cache_identifier(hash) {
+            return None;
+        }
+        let path = self.root_dir.join(project_id).join(format!("{hash}.mp4"));
+        match fs::metadata(&path) {
+            Ok(meta) if meta.is_file() && meta.len() > 0 => Some(path),
+            _ => None,
+        }
+    }
+
+    /// Computes the current [`PreviewCachePlan`] without spawning background work.
+    pub fn inspect_plan(
+        &self,
+        sequence: &TimelineSequence,
+        scale: PreviewCacheScale,
+        background_hex: Option<&str>,
+    ) -> PreviewCachePlan {
+        let (width, height) =
+            resolve_preview_cache_dimensions(sequence.width, sequence.height, scale);
+        let fingerprints = collect_source_fingerprints(sequence);
+        let project_dir = self.project_cache_dir(&sequence.project_id);
+        let (rendering_hashes, failed_hashes) = self.snapshot_job_status(&sequence.project_id);
+
+        PreviewCachePlanner::build_plan(
+            sequence,
+            width,
+            height,
+            background_hex,
+            PREVIEW_CACHE_SEGMENT_DURATION_MS,
+            &fingerprints,
+            |hash| {
+                if let Some(ref dir) = project_dir {
+                    let candidate = dir.join(format!("{hash}.mp4"));
+                    if fs::metadata(&candidate).is_ok_and(|m| m.is_file() && m.len() > 0) {
+                        return PreviewCacheSegmentState::Ready;
+                    }
+                }
+                if rendering_hashes.contains(hash) {
+                    PreviewCacheSegmentState::Rendering
+                } else if failed_hashes.contains_key(hash) {
+                    PreviewCacheSegmentState::Error
+                } else {
+                    PreviewCacheSegmentState::Pending
+                }
+            },
+        )
+    }
+
+    /// Cancels any in-flight background render jobs for `project_id` cleanly.
+    pub fn cancel(&self, project_id: &str) -> bool {
+        let Ok(mut guard) = self.jobs.lock() else {
+            return false;
+        };
+        if let Some(job) = guard.get_mut(project_id) {
+            job.generation.fetch_add(1, Ordering::SeqCst);
+            job.rendering_hashes.clear();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Kicks off non-blocking parallel background rendering for dirty segments prioritized
+    /// from `priority_ms` forward, superseding any stale in-flight render generation.
+    pub fn prepare_async(
+        &self,
+        sequence: TimelineSequence,
+        scale: PreviewCacheScale,
+        background_hex: Option<String>,
+        priority_ms: u32,
+    ) -> PreviewCachePlan {
+        let plan = self.inspect_plan(&sequence, scale, background_hex.as_deref());
+        let dirty_indices = PreviewCachePlanner::prioritize_dirty_indices(&plan, priority_ms);
+        let Some(project_dir) = self.project_cache_dir(&sequence.project_id) else {
+            return plan;
+        };
+
+        let active_hashes: HashSet<String> =
+            plan.segments.iter().map(|seg| seg.hash.clone()).collect();
+        if dirty_indices.is_empty() {
+            let _ = enforce_project_cache_budget(
+                &project_dir,
+                &active_hashes,
+                self.max_bytes_per_project,
+            );
+            return plan;
+        }
+
+        let (gen_arc, target_gen) =
+            self.bump_project_generation(&sequence.project_id, &dirty_indices, &plan);
+        let work_queue = Arc::new(Mutex::new(build_work_queue(
+            &plan,
+            &dirty_indices,
+            &project_dir,
+        )));
+
+        let worker_count = resolve_worker_thread_count(dirty_indices.len());
+        let sequence_arc = Arc::new(sequence);
+        let bg_arc = Arc::new(background_hex);
+        let width = plan.width;
+        let height = plan.height;
+        let jobs_ref = Arc::clone(&self.jobs);
+        let model3d = self.model3d_renderer.clone();
+        let max_bytes = self.max_bytes_per_project;
+        let active_hashes_arc = Arc::new(active_hashes);
+        let completed_workers = Arc::new(AtomicU64::new(0));
+
+        for worker_idx in 0..worker_count {
+            let queue = Arc::clone(&work_queue);
+            let seq = Arc::clone(&sequence_arc);
+            let bg = Arc::clone(&bg_arc);
+            let gen_token = Arc::clone(&gen_arc);
+            let jobs_map = Arc::clone(&jobs_ref);
+            let renderer3d = model3d.clone();
+            let dir_for_prune = project_dir.clone();
+            let active_set = Arc::clone(&active_hashes_arc);
+            let done_counter = Arc::clone(&completed_workers);
+            let total_workers = worker_count as u64;
+
+            let _ = thread::Builder::new()
+                .name(format!("shitateya-preview-cache-{worker_idx}"))
+                .spawn(move || {
+                    run_worker_loop(
+                        &queue,
+                        &seq,
+                        width,
+                        height,
+                        bg.as_deref(),
+                        &gen_token,
+                        target_gen,
+                        &jobs_map,
+                        renderer3d,
+                    );
+                    if done_counter.fetch_add(1, Ordering::AcqRel) + 1 == total_workers
+                        && gen_token.load(Ordering::SeqCst) == target_gen
+                    {
+                        let _ =
+                            enforce_project_cache_budget(&dir_for_prune, &active_set, max_bytes);
+                    }
+                });
+        }
+
+        self.inspect_plan(&sequence_arc, scale, bg_arc.as_deref())
+    }
+
+    /// Synchronously renders all dirty segments in parallel across the bounded worker pool,
+    /// enforcing the disk cache budget upon completion. Useful for deterministic scenario tests.
+    pub fn render_all_dirty_blocking(
+        &self,
+        sequence: &TimelineSequence,
+        scale: PreviewCacheScale,
+        background_hex: Option<&str>,
+        priority_ms: u32,
+    ) -> Result<PreviewCachePlan, TimelineError> {
+        let plan = self.inspect_plan(sequence, scale, background_hex);
+        let dirty_indices = PreviewCachePlanner::prioritize_dirty_indices(&plan, priority_ms);
+        let project_dir = self
+            .project_cache_dir(&sequence.project_id)
+            .ok_or_else(|| {
+                TimelineError::InvalidSpec(format!(
+                    "Invalid project_id for preview cache: {}",
+                    sequence.project_id
+                ))
+            })?;
+        let active_hashes: HashSet<String> =
+            plan.segments.iter().map(|seg| seg.hash.clone()).collect();
+
+        if !dirty_indices.is_empty() {
+            let (gen_arc, target_gen) =
+                self.bump_project_generation(&sequence.project_id, &dirty_indices, &plan);
+            let work_queue = Arc::new(Mutex::new(build_work_queue(
+                &plan,
+                &dirty_indices,
+                &project_dir,
+            )));
+            let worker_count = resolve_worker_thread_count(dirty_indices.len());
+            let seq_arc = Arc::new(sequence.clone());
+            let bg_owned = Arc::new(background_hex.map(str::to_string));
+            let width = plan.width;
+            let height = plan.height;
+
+            let mut handles = Vec::with_capacity(worker_count);
+            for worker_idx in 0..worker_count {
+                let queue = Arc::clone(&work_queue);
+                let seq = Arc::clone(&seq_arc);
+                let bg = Arc::clone(&bg_owned);
+                let gen_token = Arc::clone(&gen_arc);
+                let jobs_map = Arc::clone(&self.jobs);
+                let renderer3d = self.model3d_renderer.clone();
+                let handle = thread::Builder::new()
+                    .name(format!("shitateya-preview-cache-sync-{worker_idx}"))
+                    .spawn(move || {
+                        run_worker_loop(
+                            &queue,
+                            &seq,
+                            width,
+                            height,
+                            bg.as_deref(),
+                            &gen_token,
+                            target_gen,
+                            &jobs_map,
+                            renderer3d,
+                        );
+                    })
+                    .map_err(|err| {
+                        TimelineError::Export(format!(
+                            "プレビューキャッシュワーカーを起動できませんでした: {err}"
+                        ))
+                    })?;
+                handles.push(handle);
+            }
+            for handle in handles {
+                let _ = handle.join();
+            }
+        }
+
+        let _ =
+            enforce_project_cache_budget(&project_dir, &active_hashes, self.max_bytes_per_project);
+        Ok(self.inspect_plan(sequence, scale, background_hex))
+    }
+
+    /// Prunes orphaned `.mp4` cache files not in the active plan and enforces `max_bytes`.
+    pub fn prune_project_cache(
+        &self,
+        sequence: &TimelineSequence,
+        scale: PreviewCacheScale,
+        background_hex: Option<&str>,
+        max_bytes: u64,
+    ) -> Result<PreviewCachePruneOutcome, TimelineError> {
+        let project_dir = self
+            .project_cache_dir(&sequence.project_id)
+            .ok_or_else(|| {
+                TimelineError::InvalidSpec(format!(
+                    "Invalid project_id for preview cache: {}",
+                    sequence.project_id
+                ))
+            })?;
+        let plan = self.inspect_plan(sequence, scale, background_hex);
+        let active_hashes: HashSet<String> =
+            plan.segments.iter().map(|seg| seg.hash.clone()).collect();
+        prune_orphans_and_enforce_budget(&project_dir, &active_hashes, max_bytes)
+    }
+
+    fn snapshot_job_status(&self, project_id: &str) -> (HashSet<String>, HashMap<String, String>) {
+        let Ok(guard) = self.jobs.lock() else {
+            return (HashSet::new(), HashMap::new());
+        };
+        guard
+            .get(project_id)
+            .map(|job| (job.rendering_hashes.clone(), job.failed_hashes.clone()))
+            .unwrap_or_default()
+    }
+
+    fn bump_project_generation(
+        &self,
+        project_id: &str,
+        dirty_indices: &[usize],
+        plan: &PreviewCachePlan,
+    ) -> (Arc<AtomicU64>, u64) {
+        let Ok(mut guard) = self.jobs.lock() else {
+            return (Arc::new(AtomicU64::new(1)), 1);
+        };
+        let entry = guard.entry(project_id.to_string()).or_default();
+        let next_gen = entry.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        entry.rendering_hashes.clear();
+        for &idx in dirty_indices {
+            if let Some(seg) = plan.segments.get(idx) {
+                entry.failed_hashes.remove(&seg.hash);
+                entry.rendering_hashes.insert(seg.hash.clone());
+            }
+        }
+        (Arc::clone(&entry.generation), next_gen)
+    }
+}
+
+fn default_preview_cache_root_dir() -> PathBuf {
+    if let Ok(explicit) = std::env::var("SHITATEYA_PREVIEW_CACHE_DIR") {
+        let trimmed = explicit.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed);
+        }
+    }
+    std::env::temp_dir().join("shitateya-preview-cache")
+}
+
+fn resolve_worker_thread_count(dirty_count: usize) -> usize {
+    let cpus = thread::available_parallelism()
+        .map(std::num::NonZeroUsize::get)
+        .unwrap_or(2);
+    let max_workers = (cpus / 2).clamp(1, 4);
+    dirty_count.clamp(1, max_workers)
+}
+
+fn build_work_queue(
+    plan: &PreviewCachePlan,
+    dirty_indices: &[usize],
+    project_dir: &Path,
+) -> VecDeque<SegmentRenderJob> {
+    let mut queue = VecDeque::with_capacity(dirty_indices.len());
+    for &idx in dirty_indices {
+        if let Some(seg) = plan.segments.get(idx) {
+            queue.push_back(SegmentRenderJob {
+                project_id: plan.project_id.clone(),
+                hash: seg.hash.clone(),
+                start_ms: seg.start_ms,
+                end_ms: seg.end_ms,
+                output_path: project_dir.join(format!("{}.mp4", seg.hash)),
+            });
+        }
+    }
+    queue
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_worker_loop(
+    queue: &Arc<Mutex<VecDeque<SegmentRenderJob>>>,
+    sequence: &TimelineSequence,
+    width: u32,
+    height: u32,
+    background_hex: Option<&str>,
+    generation_token: &Arc<AtomicU64>,
+    expected_generation: u64,
+    jobs_map: &Arc<Mutex<HashMap<String, ProjectJobState>>>,
+    model3d_renderer: Option<Arc<dyn TimelineModel3dRendererPort>>,
+) {
+    loop {
+        if generation_token.load(Ordering::SeqCst) != expected_generation {
+            break;
+        }
+        let next_job = {
+            let Ok(mut guard) = queue.lock() else {
+                break;
+            };
+            guard.pop_front()
+        };
+        let Some(job) = next_job else {
+            break;
+        };
+
+        // Another worker or previous run may have already produced this exact content hash.
+        if fs::metadata(&job.output_path).is_ok_and(|m| m.is_file() && m.len() > 0) {
+            mark_job_finished(jobs_map, &job.project_id, &job.hash, Ok(()));
+            continue;
+        }
+
+        let result = render_single_segment(
+            sequence,
+            width,
+            height,
+            background_hex,
+            job.start_ms,
+            job.end_ms,
+            &job.output_path,
+            model3d_renderer.clone(),
+        );
+        mark_job_finished(jobs_map, &job.project_id, &job.hash, result);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_single_segment(
+    sequence: &TimelineSequence,
+    width: u32,
+    height: u32,
+    background_hex: Option<&str>,
+    start_ms: u32,
+    end_ms: u32,
+    output_path: &Path,
+    model3d_renderer: Option<Arc<dyn TimelineModel3dRendererPort>>,
+) -> Result<(), TimelineError> {
+    let sliced = slice_sequence_for_preview_segment(sequence, start_ms, end_ms);
+    let spec = VideoExportSpec {
+        output_path: output_path.to_string_lossy().to_string(),
+        width,
+        height,
+        fps: sequence.fps.max(1),
+        mix_preset: AudioMixPreset::FullMix,
+        include_subtitles: true,
+    };
+    let render_plan = TimelineRenderPlan::from_sequence_for_preview_segment(
+        &sliced.sequence,
+        &spec,
+        sliced.local_range_start_ms,
+        sliced.local_range_end_ms,
+        background_hex,
+    )?;
+    FfmpegVideoExporter.export_preview_segment_with_model3d(
+        &render_plan,
+        output_path,
+        model3d_renderer,
+    )
+}
+
+fn mark_job_finished(
+    jobs_map: &Arc<Mutex<HashMap<String, ProjectJobState>>>,
+    project_id: &str,
+    hash: &str,
+    result: Result<(), TimelineError>,
+) {
+    let Ok(mut guard) = jobs_map.lock() else {
+        return;
+    };
+    if let Some(entry) = guard.get_mut(project_id) {
+        entry.rendering_hashes.remove(hash);
+        match result {
+            Ok(()) => {
+                entry.failed_hashes.remove(hash);
+            }
+            Err(err) => {
+                entry
+                    .failed_hashes
+                    .insert(hash.to_string(), err.to_string());
+            }
+        }
+    }
+}
+
+fn collect_source_fingerprints(
+    sequence: &TimelineSequence,
+) -> BTreeMap<String, SourceFileFingerprint> {
+    let mut map = BTreeMap::new();
+    for path in collect_visual_source_paths(sequence) {
+        if let Ok(meta) = fs::metadata(&path) {
+            let modified_unix_ms = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_millis() as u64);
+            map.insert(
+                path.clone(),
+                SourceFileFingerprint {
+                    path,
+                    byte_len: meta.len(),
+                    modified_unix_ms,
+                },
+            );
+        }
+    }
+    map
+}
+
+struct CachedFileEntry {
+    path: PathBuf,
+    hash: String,
+    byte_len: u64,
+    modified_unix_ms: u64,
+    is_orphan: bool,
+}
+
+fn scan_project_cache_entries(
+    project_dir: &Path,
+    active_hashes: &HashSet<String>,
+) -> Vec<CachedFileEntry> {
+    let Ok(read_dir) = fs::read_dir(project_dir) else {
+        return Vec::new();
+    };
+    let mut entries = Vec::new();
+    for entry in read_dir.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if name.starts_with('.') && name.contains(".shitateya-partial-") {
+            continue;
+        }
+        let Some(hash_str) = name.strip_suffix(".mp4") else {
+            continue;
+        };
+        let hash = hash_str.to_string();
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let modified_unix_ms = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_millis() as u64);
+        let is_orphan = !active_hashes.contains(&hash);
+        entries.push(CachedFileEntry {
+            path,
+            hash,
+            byte_len: meta.len(),
+            modified_unix_ms,
+            is_orphan,
+        });
+    }
+    entries
+}
+
+/// Automatically enforces `max_bytes` after rendering by evicting oldest orphaned segments first,
+/// then oldest active segments only if active segments alone exceed `max_bytes`.
+fn enforce_project_cache_budget(
+    project_dir: &Path,
+    active_hashes: &HashSet<String>,
+    max_bytes: u64,
+) -> Result<PreviewCachePruneOutcome, TimelineError> {
+    let mut entries = scan_project_cache_entries(project_dir, active_hashes);
+    let mut total_bytes: u64 = entries.iter().map(|e| e.byte_len).sum();
+    if total_bytes <= max_bytes {
+        return Ok(PreviewCachePruneOutcome {
+            removed_files: 0,
+            reclaimed_bytes: 0,
+            remaining_bytes: total_bytes,
+        });
+    }
+
+    // Evict orphans oldest-first, then active files oldest-first only if still over budget.
+    entries.sort_by_key(|e| (!e.is_orphan, e.modified_unix_ms, e.hash.clone()));
+
+    let mut removed_files = 0_usize;
+    let mut reclaimed_bytes = 0_u64;
+    for entry in entries {
+        if total_bytes <= max_bytes {
+            break;
+        }
+        if fs::remove_file(&entry.path).is_ok() {
+            removed_files += 1;
+            reclaimed_bytes = reclaimed_bytes.saturating_add(entry.byte_len);
+            total_bytes = total_bytes.saturating_sub(entry.byte_len);
+        }
+    }
+
+    Ok(PreviewCachePruneOutcome {
+        removed_files,
+        reclaimed_bytes,
+        remaining_bytes: total_bytes,
+    })
+}
+
+/// Explicitly prunes ALL orphaned segment MP4 files (hashes not in `active_hashes`)
+/// and then enforces `max_bytes` LRU eviction if remaining active files still exceed budget.
+fn prune_orphans_and_enforce_budget(
+    project_dir: &Path,
+    active_hashes: &HashSet<String>,
+    max_bytes: u64,
+) -> Result<PreviewCachePruneOutcome, TimelineError> {
+    let mut entries = scan_project_cache_entries(project_dir, active_hashes);
+    let mut total_bytes: u64 = entries.iter().map(|e| e.byte_len).sum();
+    let mut removed_files = 0_usize;
+    let mut reclaimed_bytes = 0_u64;
+
+    // 1. Always prune orphaned cache files.
+    let mut remaining_active = Vec::new();
+    for entry in entries.drain(..) {
+        if entry.is_orphan {
+            if fs::remove_file(&entry.path).is_ok() {
+                removed_files += 1;
+                reclaimed_bytes = reclaimed_bytes.saturating_add(entry.byte_len);
+                total_bytes = total_bytes.saturating_sub(entry.byte_len);
+            }
+        } else {
+            remaining_active.push(entry);
+        }
+    }
+
+    // 2. If active segments still exceed `max_bytes`, evict oldest-mtime active files (LRU).
+    if total_bytes > max_bytes {
+        remaining_active.sort_by_key(|e| (e.modified_unix_ms, e.hash.clone()));
+        for entry in remaining_active {
+            if total_bytes <= max_bytes {
+                break;
+            }
+            if fs::remove_file(&entry.path).is_ok() {
+                removed_files += 1;
+                reclaimed_bytes = reclaimed_bytes.saturating_add(entry.byte_len);
+                total_bytes = total_bytes.saturating_sub(entry.byte_len);
+            }
+        }
+    }
+
+    Ok(PreviewCachePruneOutcome {
+        removed_files,
+        reclaimed_bytes,
+        remaining_bytes: total_bytes,
+    })
+}

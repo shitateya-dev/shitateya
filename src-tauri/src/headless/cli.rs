@@ -374,11 +374,26 @@ fn run_cli_apply(app: &ShitateyaApp, executor: &ShitateyaMcpExecutor<'_>, args: 
         }
     };
 
-    if let Value::Object(ref mut map) = payload {
-        map.insert(
-            "project_path".to_string(),
-            Value::String(project_path.clone()),
-        );
+    let accepts_project_path = executor
+        .app
+        .list_mcp_tools()
+        .into_iter()
+        .find(|tool| tool.name == *operation)
+        .and_then(|tool| {
+            tool.input_schema
+                .get("properties")
+                .and_then(Value::as_object)
+                .map(|props| props.contains_key("project_path"))
+        })
+        .unwrap_or(true);
+
+    if accepts_project_path {
+        if let Value::Object(ref mut map) = payload {
+            map.insert(
+                "project_path".to_string(),
+                Value::String(project_path.clone()),
+            );
+        }
     }
 
     execute_cli_tool(executor, operation, payload)
