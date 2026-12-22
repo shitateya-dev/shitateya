@@ -59,6 +59,7 @@ pub use pro_edits::{
     SpeedRampSegment, SpeedRampSpec, StyledTransitionSpec, TransitionStyle, MAX_ADJUSTMENT_ZOOM,
     MAX_SPEED_MULTIPLIER, MAX_TRANSITION_DURATION_MS, MIN_ADJUSTMENT_ZOOM, MIN_SPEED_MULTIPLIER,
 };
+pub(crate) use render_plan::build_video_cfr_retime_filter;
 pub use render_plan::{
     audio_clip_source_duration_ms, build_clip_audio_decode_filter, format_missing_media_error,
     format_unreadable_media_error, subtitle_overlay_duration_sec, AudioClipPlan, AudioTrackPlan,
@@ -1394,17 +1395,90 @@ impl TimelineSequence {
             .collect()
     }
 
+    /// Returns `true` when `track_id` produces audible audio under `preset` — either as an
+    /// audible audio track (`AudioBgm` / `AudioAmbient` / `AudioSfx`) or as a renderable,
+    /// unmuted, solo-compatible `Video` track whose clips carry embedded audio.
+    pub fn is_track_audible_for_ducking(&self, track_id: &str, preset: AudioMixPreset) -> bool {
+        let any_solo = self
+            .tracks
+            .iter()
+            .any(|t| (t.kind.is_audio() || t.kind == TrackKind::Video) && t.solo);
+        let Some(track) = self.tracks.iter().find(|t| t.id == track_id) else {
+            return false;
+        };
+        if track.kind.is_audio() {
+            if track.muted || (any_solo && !track.solo) {
+                return false;
+            }
+            return match preset {
+                AudioMixPreset::FullMix => true,
+                AudioMixPreset::MusicOnly => track.kind == TrackKind::AudioBgm,
+                AudioMixPreset::VoiceOnly => track.kind == TrackKind::AudioAmbient,
+            };
+        }
+        if track.kind == TrackKind::Video {
+            if preset == AudioMixPreset::MusicOnly {
+                return false;
+            }
+            return is_visual_track_renderable(track) && (!any_solo || track.solo);
+        }
+        false
+    }
+
+    /// Returns `(start_ms, end_ms)` timeline intervals of audible clips on `track_id`
+    /// that can trigger ducking. For `TrackKind::Video`, excludes still images, 3D models,
+    /// and muted clips so only video clips carrying embedded (or split-edit) audio trigger ducking.
+    pub fn ducking_trigger_intervals(&self, track_id: &str) -> Vec<(u32, u32)> {
+        let Some(track) = self.tracks.iter().find(|t| t.id == track_id) else {
+            return Vec::new();
+        };
+        let mut intervals = Vec::new();
+        if track.kind.is_audio() {
+            for clip in track.clips.iter().filter(|c| !c.muted && c.duration_ms > 0) {
+                intervals.push((clip.start_ms, clip.end_ms()));
+            }
+        } else if track.kind == TrackKind::Video {
+            for clip in track.clips.iter().filter(|c| !c.muted && c.duration_ms > 0) {
+                if let Some(edit) = self.audio_split_edit_for_clip(&clip.id) {
+                    if edit.muted {
+                        continue;
+                    }
+                    let source_path = edit
+                        .audio_source_path
+                        .as_deref()
+                        .unwrap_or(&clip.source_path);
+                    if is_still_image_path(source_path) || is_model3d_path(source_path) {
+                        continue;
+                    }
+                    let window = edit.resolve_audio_window(clip);
+                    if window.duration_ms > 0 {
+                        intervals.push((
+                            window.start_ms,
+                            window.start_ms.saturating_add(window.duration_ms),
+                        ));
+                    }
+                } else if !is_still_image_path(&clip.source_path)
+                    && !is_model3d_path(&clip.source_path)
+                    && self.clip_model3d(&clip.id).is_none()
+                {
+                    intervals.push((clip.start_ms, clip.end_ms()));
+                }
+            }
+        }
+        intervals.sort_by_key(|&(start, end)| (start, end));
+        intervals
+    }
+
     pub fn active_ducking_rules(&self, preset: AudioMixPreset) -> Vec<&DuckingRule> {
         if preset != AudioMixPreset::FullMix {
             return Vec::new();
         }
-        let audible = self.audible_track_ids(preset);
         self.ducking_rules
             .iter()
             .filter(|rule| {
                 rule.enabled
-                    && audible.contains(&rule.trigger_track_id)
-                    && audible.contains(&rule.target_track_id)
+                    && self.is_track_audible_for_ducking(&rule.trigger_track_id, preset)
+                    && self.is_track_audible_for_ducking(&rule.target_track_id, preset)
             })
             .collect()
     }
@@ -1417,8 +1491,7 @@ impl TimelineSequence {
         time_ms: u32,
         preset: AudioMixPreset,
     ) -> Option<f64> {
-        let audible = self.audible_track_ids(preset);
-        if !audible.iter().any(|id| id == track_id) {
+        if !self.is_track_audible_for_ducking(track_id, preset) {
             return None;
         }
         let track = self.tracks.iter().find(|t| t.id == track_id)?;
@@ -1429,16 +1502,12 @@ impl TimelineSequence {
             if rule.target_track_id != track_id {
                 continue;
             }
-            let Some(trigger_track) = self.tracks.iter().find(|t| t.id == rule.trigger_track_id)
-            else {
-                continue;
-            };
-            for clip in trigger_track.clips.iter().filter(|c| !c.muted) {
+            for (start_ms, end_ms) in self.ducking_trigger_intervals(&rule.trigger_track_id) {
                 let window = DuckingWindow {
                     rule_id: rule.id.clone(),
-                    trigger_track_id: trigger_track.id.clone(),
-                    start_ms: clip.start_ms,
-                    end_ms: clip.end_ms(),
+                    trigger_track_id: rule.trigger_track_id.clone(),
+                    start_ms,
+                    end_ms,
                     attenuation_db: rule.attenuation_db,
                     attack_ms: rule.attack_ms,
                     release_ms: rule.release_ms,
@@ -2402,7 +2471,7 @@ fn new_track(id: &str, name: &str, kind: TrackKind) -> TimelineTrack {
     }
 }
 
-fn is_still_image_path(path: &str) -> bool {
+pub(crate) fn is_still_image_path(path: &str) -> bool {
     path.rsplit('.')
         .next()
         .is_some_and(|ext| DEFAULT_STILL_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()))

@@ -13,15 +13,14 @@ use super::visibility::{
     visual_clip_visible_end_ms,
 };
 use super::{
-    fit_target_box, is_model3d_path, required_source_duration_ms, resolve_clip_fit_mode,
-    speed_ramp_segments_for_output, AdjustmentClip, AudioMixPreset, ClipAudioDspSpec,
-    ClipColorAdjustment, ClipFitMode, ClipTransform, EasingKind, EffectKind, EffectSpec,
-    KeyframeProperty, KeyframeSpec, Model3dClipSpec, SpeedRampSpec, StyledTransitionSpec,
-    TimelineBlendMode, TimelineError, TimelineSequence, TrackKind, TransitionKind, TransitionSpec,
-    TransitionStyle, VideoExportSpec,
+    fit_target_box, is_model3d_path, is_still_image_path, required_source_duration_ms,
+    resolve_clip_fit_mode, speed_ramp_segments_for_output, AdjustmentClip, AudioMixPreset,
+    ClipAudioDspSpec, ClipColorAdjustment, ClipFitMode, ClipTransform, EasingKind, EffectKind,
+    EffectSpec, KeyframeProperty, KeyframeSpec, Model3dClipSpec, SpeedRampSpec,
+    StyledTransitionSpec, TimelineBlendMode, TimelineError, TimelineSequence, TrackKind,
+    TransitionKind, TransitionSpec, TransitionStyle, VideoExportSpec,
 };
 
-const STILL_IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff"];
 /// Extra source-read headroom (ms) added to FFmpeg `-t` input windows for speed-ramped
 /// streams so codec frame/packet boundaries never truncate the final segment early.
 const SPEED_RAMP_INPUT_READ_MARGIN_MS: u32 = 250;
@@ -748,30 +747,7 @@ pub(crate) fn collect_audio_tracks(
             .collect();
         clips.sort_by_key(|clip| clip.start_ms);
 
-        let mut ducking_windows = Vec::new();
-        for rule in active_rules {
-            if rule.target_track_id != track.id {
-                continue;
-            }
-            if let Some(trigger_track) = sequence
-                .tracks
-                .iter()
-                .find(|candidate| candidate.id == rule.trigger_track_id)
-            {
-                for trigger_clip in trigger_track.clips.iter().filter(|clip| !clip.muted) {
-                    ducking_windows.push(DuckingWindow {
-                        rule_id: rule.id.clone(),
-                        trigger_track_id: trigger_track.id.clone(),
-                        start_ms: trigger_clip.start_ms,
-                        end_ms: trigger_clip.end_ms(),
-                        attenuation_db: rule.attenuation_db,
-                        attack_ms: rule.attack_ms,
-                        release_ms: rule.release_ms,
-                    });
-                }
-            }
-        }
-        ducking_windows.sort_by_key(|window| window.start_ms);
+        let ducking_windows = collect_ducking_windows_for_track(sequence, &track.id, active_rules);
 
         plans.push(AudioTrackPlan {
             track_id: track.id.clone(),
@@ -831,6 +807,8 @@ pub(crate) fn collect_audio_tracks(
                 continue;
             }
             clips.sort_by_key(|clip| clip.start_ms);
+            let ducking_windows =
+                collect_ducking_windows_for_track(sequence, &track.id, active_rules);
             plans.push(AudioTrackPlan {
                 track_id: track.id.clone(),
                 kind: track.kind,
@@ -838,7 +816,7 @@ pub(crate) fn collect_audio_tracks(
                 gain_db: track.gain_db,
                 pan: track.pan,
                 clips,
-                ducking_windows: Vec::new(),
+                ducking_windows,
             });
         }
     }
@@ -911,6 +889,51 @@ pub(crate) fn collect_audio_tracks(
     }
 
     plans
+}
+
+fn collect_ducking_windows_for_track(
+    sequence: &TimelineSequence,
+    target_track_id: &str,
+    active_rules: &[&super::DuckingRule],
+) -> Vec<DuckingWindow> {
+    let mut ducking_windows = Vec::new();
+    for rule in active_rules {
+        if rule.target_track_id != target_track_id {
+            continue;
+        }
+        for (start_ms, end_ms) in sequence.ducking_trigger_intervals(&rule.trigger_track_id) {
+            ducking_windows.push(DuckingWindow {
+                rule_id: rule.id.clone(),
+                trigger_track_id: rule.trigger_track_id.clone(),
+                start_ms,
+                end_ms,
+                attenuation_db: rule.attenuation_db,
+                attack_ms: rule.attack_ms,
+                release_ms: rule.release_ms,
+            });
+        }
+    }
+    ducking_windows.sort_by_key(|window| window.start_ms);
+    ducking_windows
+}
+
+/// Shared FFmpeg CFR retiming filter chain for video clips (used by both the main
+/// export filter graph and the smooth-zoom rawvideo decoder).
+///
+/// Uses `fps={fps}:start_time=0:round=up:eof_action=pass` so both CFR and smartphone
+/// VFR streams (`29.964 fps` / `30000/1001`) pick the exact same source frame (last
+/// decoded frame with `PTS <= t`) as `RealTimelineFrameRenderer` preview stills.
+pub(crate) fn build_video_cfr_retime_filter(fps: u32, speed: f64, duration_ms: u32) -> String {
+    let dur_sec = f64::from(duration_ms) / 1_000.0;
+    if (speed - 1.0).abs() > 1e-3 {
+        format!(
+            "settb=1/1000000,setpts=PTS/{speed:.4},fps={fps}:start_time=0:round=up:eof_action=pass,setpts=(PTS-STARTPTS),trim=duration={dur_sec:.3}"
+        )
+    } else {
+        format!(
+            "fps={fps}:start_time=0:round=up:eof_action=pass,setpts=(PTS-STARTPTS),trim=duration={dur_sec:.3}"
+        )
+    }
 }
 
 /// Length of the looped still picture that carries one cue's subtitle into
@@ -1075,12 +1098,10 @@ fn build_filter_graph(
                         ramp,
                     )
                 } else {
-                    let mut base = format!("[{input_idx}:v]fps={fps},setpts=(PTS-STARTPTS)");
-                    if (layer.speed - 1.0).abs() > 1e-3 {
-                        base.push_str(&format!("/{:.4}", layer.speed));
-                    }
-                    base.push_str(&format!(",trim=duration={dur_sec:.3}"));
-                    base
+                    format!(
+                        "[{input_idx}:v]{}",
+                        build_video_cfr_retime_filter(fps, layer.speed, layer.duration_ms)
+                    )
                 }
             } else {
                 format!("[{input_idx}:v]fps={fps},setpts=(PTS-STARTPTS),trim=duration={dur_sec:.3}")
@@ -1943,12 +1964,6 @@ fn normalize_canvas_background_ffmpeg_color(raw: Option<&str>) -> String {
     }
 }
 
-fn is_still_image_path(path: &str) -> bool {
-    path.rsplit('.')
-        .next()
-        .is_some_and(|ext| STILL_IMAGE_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()))
-}
-
 fn cover_rotation_target_box(
     fit_mode: ClipFitMode,
     canvas_w: u32,
@@ -2054,7 +2069,8 @@ fn build_video_speed_ramp_prefix(
     let segments = speed_ramp_segments_for_output(duration_ms, constant_speed, Some(ramp));
     let Some(last) = segments.last() else {
         return format!(
-            "[{input_idx}:v]fps={fps},setpts=(PTS-STARTPTS),trim=duration={dur_sec:.3}"
+            "[{input_idx}:v]{}",
+            build_video_cfr_retime_filter(fps, constant_speed, duration_ms)
         );
     };
 

@@ -71,19 +71,29 @@ impl AudioMixPlan {
         ms_to_frames(self.total_duration_ms.max(1_000))
     }
 
-    /// Returns clips whose timeline span overlaps `[start_frame, start_frame + frame_count)`.
+    /// Returns clips whose active timeline span (including any natural spatial
+    /// reverb/echo ring-out tail) overlaps `[start_frame, start_frame + frame_count)`.
     pub fn clips_overlapping_window(
         &self,
         start_frame: u64,
         frame_count: usize,
     ) -> Vec<&AudioClipPlan> {
         let end_frame = start_frame.saturating_add(frame_count as u64);
+        let total_frames = self.total_frames();
         let mut overlapping = Vec::new();
         for track in &self.tracks {
             for clip in &track.clips {
                 let clip_start = ms_to_frames(clip.start_ms);
-                let clip_end = clip_start.saturating_add(ms_to_frames(clip.duration_ms));
-                if clip_start < end_frame && start_frame < clip_end {
+                let clip_body_end = clip_start.saturating_add(ms_to_frames(clip.duration_ms));
+                let tail_frames = ms_to_frames(clip.audio_dsp.spatial_tail_extension_ms());
+                let clip_active_end = if tail_frames > 0 {
+                    clip_body_end
+                        .saturating_add(tail_frames)
+                        .min(total_frames.max(clip_body_end))
+                } else {
+                    clip_body_end
+                };
+                if clip_start < end_frame && start_frame < clip_active_end {
                     overlapping.push(clip);
                 }
             }
@@ -312,8 +322,16 @@ pub fn mix_audio_window(
             let clip_start = ms_to_frames(clip.start_ms);
             let clip_dur_frames = ms_to_frames(clip.duration_ms);
             let clip_end = clip_start.saturating_add(clip_dur_frames);
+            let tail_frames = ms_to_frames(clip.audio_dsp.spatial_tail_extension_ms());
+            let clip_max_end = if tail_frames > 0 {
+                clip_end
+                    .saturating_add(tail_frames)
+                    .min(total_frames.max(clip_end))
+            } else {
+                clip_end
+            };
 
-            if clip_start >= window_end || clip_end <= start_frame {
+            if clip_start >= window_end || clip_max_end <= start_frame {
                 continue;
             }
             let Some(decoded) = decoded_clips.get(&clip.clip_id) else {
@@ -324,9 +342,21 @@ pub fn mix_audio_window(
                 continue;
             }
 
-            let effective_clip_end = clip_start.saturating_add(clip_dur_frames.min(decoded_frames));
+            let usable_frames_u64 = clip_dur_frames.min(decoded_frames);
+            let effective_clip_end = clip_start.saturating_add(usable_frames_u64);
+            let effective_tail_end = if tail_frames > 0 {
+                effective_clip_end
+                    .saturating_add(tail_frames)
+                    .min(total_frames.max(effective_clip_end))
+            } else {
+                effective_clip_end
+            };
+            let actual_tail_frames = effective_tail_end.saturating_sub(effective_clip_end);
+            let tail_fade_frames = ms_to_frames(15).min(actual_tail_frames);
+            let tail_fade_start_pos = actual_tail_frames.saturating_sub(tail_fade_frames);
+
             let mix_start = start_frame.max(clip_start);
-            let mix_end = window_end.min(effective_clip_end);
+            let mix_end = window_end.min(effective_tail_end);
             if mix_start >= mix_end {
                 continue;
             }
@@ -370,7 +400,7 @@ pub fn mix_audio_window(
             let has_xfades = xfade_in_frames > 0 || xfade_out_frames > 0;
             let has_volume_kfs = !clip.audio_dsp.volume_keyframes.is_empty();
             let has_pan_kfs = !clip.audio_dsp.pan_keyframes.is_empty();
-            let usable_frames = clip_dur_frames.min(decoded_frames) as usize;
+            let usable_frames = usable_frames_u64 as usize;
             let pitched_storage = if clip.audio_dsp.has_pitch_shift() {
                 Some(pitch_shift_stereo_pcm(
                     &decoded.samples[..usable_frames * AUDIO_CHANNELS],
@@ -382,31 +412,78 @@ pub fn mix_audio_window(
             };
             let src_samples: &[f32] = pitched_storage.as_deref().unwrap_or(&decoded.samples);
 
+            let eval_fade_envelope = |local_frame: u64| -> f64 {
+                let mut env = 1.0;
+                if has_fades {
+                    if fade_in_frames > 0 && local_frame < fade_in_frames {
+                        env *= local_frame as f64 / fade_in_frames as f64;
+                    }
+                    if fade_out_frames > 0 && local_frame >= fade_out_start_frame {
+                        let into_out = local_frame - fade_out_start_frame;
+                        if into_out >= fade_out_frames {
+                            env = 0.0;
+                        } else {
+                            env *= 1.0 - (into_out as f64 / fade_out_frames as f64);
+                        }
+                    }
+                }
+                if has_xfades {
+                    if xfade_in_frames > 0 && local_frame < xfade_in_frames {
+                        env *= equal_power_fade_in(local_frame as f64 / xfade_in_frames as f64);
+                    }
+                    if xfade_out_frames > 0 && local_frame >= xfade_out_start_frame {
+                        let into_out = local_frame - xfade_out_start_frame;
+                        if into_out >= xfade_out_frames {
+                            env = 0.0;
+                        } else {
+                            env *= equal_power_fade_out(into_out as f64 / xfade_out_frames as f64);
+                        }
+                    }
+                }
+                env
+            };
+
             // Advance stateful DSP (noise reduction, 3-band EQ + HPF, compressor + limiter,
             // stereo echo, stereo reverb) from local frame 0 through `mix_start - clip_start`
-            // so windowed preview chunks are bit-identical to full-clip export rendering.
+            // so windowed preview chunks are bit-identical to full-clip export rendering,
+            // including during reverb/echo tail ring-out past the trimmed clip end.
             let mut dsp_processor = if clip.audio_dsp.has_stateful_dsp() {
                 let mut proc = ClipAudioDspProcessor::new(&clip.audio_dsp, AUDIO_SAMPLE_RATE);
+                let has_spatial = proc.has_spatial_dsp();
                 let warmup_end = mix_start - clip_start;
                 for local_frame in 0..warmup_end {
-                    let src_idx = (local_frame as usize) * AUDIO_CHANNELS;
-                    let _ = proc.process_stereo_frame(
-                        f64::from(src_samples[src_idx]),
-                        f64::from(src_samples[src_idx + 1]),
-                    );
+                    if local_frame < usable_frames_u64 {
+                        let src_idx = (local_frame as usize) * AUDIO_CHANNELS;
+                        let in_l = f64::from(src_samples[src_idx]);
+                        let in_r = f64::from(src_samples[src_idx + 1]);
+                        if has_spatial {
+                            let (pl, pr) = proc.process_pre_spatial_frame(in_l, in_r);
+                            let fade_env = eval_fade_envelope(local_frame);
+                            let _ = proc.process_spatial_frame(pl * fade_env, pr * fade_env);
+                        } else {
+                            let _ = proc.process_stereo_frame(in_l, in_r);
+                        }
+                    } else if has_spatial {
+                        let _ = proc.process_spatial_frame(0.0, 0.0);
+                    }
                 }
                 Some(proc)
             } else {
                 None
             };
+            let has_spatial_dsp = dsp_processor
+                .as_ref()
+                .is_some_and(ClipAudioDspProcessor::has_spatial_dsp);
             let enforce_post_fader_limiter = dsp_processor
                 .as_ref()
                 .is_some_and(ClipAudioDspProcessor::has_brickwall_limiter);
 
             for global_frame in mix_start..mix_end {
                 let local_frame = global_frame - clip_start;
+                let in_tail = local_frame >= usable_frames_u64;
+                let clamped_local_frame = local_frame.min(usable_frames_u64);
                 let local_sec = if has_volume_kfs || has_pan_kfs {
-                    local_frame as f64 / f64::from(AUDIO_SAMPLE_RATE)
+                    clamped_local_frame as f64 / f64::from(AUDIO_SAMPLE_RATE)
                 } else {
                     0.0
                 };
@@ -415,31 +492,15 @@ pub fn mix_audio_window(
                     gain *=
                         evaluate_volume_keyframes_gain(&clip.audio_dsp.volume_keyframes, local_sec);
                 }
-                if has_fades {
-                    if fade_in_frames > 0 && local_frame < fade_in_frames {
-                        gain *= local_frame as f64 / fade_in_frames as f64;
-                    }
-                    if fade_out_frames > 0 && local_frame >= fade_out_start_frame {
-                        let into_out = local_frame - fade_out_start_frame;
-                        if into_out >= fade_out_frames {
-                            gain = 0.0;
-                        } else {
-                            gain *= 1.0 - (into_out as f64 / fade_out_frames as f64);
-                        }
+                if in_tail && tail_fade_frames > 0 {
+                    let tail_pos = local_frame - usable_frames_u64;
+                    if tail_pos >= tail_fade_start_pos {
+                        let into_tail_fade = tail_pos - tail_fade_start_pos;
+                        gain *= (1.0 - (into_tail_fade as f64 / tail_fade_frames as f64)).max(0.0);
                     }
                 }
-                if has_xfades {
-                    if xfade_in_frames > 0 && local_frame < xfade_in_frames {
-                        gain *= equal_power_fade_in(local_frame as f64 / xfade_in_frames as f64);
-                    }
-                    if xfade_out_frames > 0 && local_frame >= xfade_out_start_frame {
-                        let into_out = local_frame - xfade_out_start_frame;
-                        if into_out >= xfade_out_frames {
-                            gain = 0.0;
-                        } else {
-                            gain *= equal_power_fade_out(into_out as f64 / xfade_out_frames as f64);
-                        }
-                    }
+                if !has_spatial_dsp {
+                    gain *= eval_fade_envelope(local_frame);
                 }
                 let (pan_l, pan_r) = if has_pan_kfs {
                     constant_power_pan_gains(evaluate_pan_keyframes(
@@ -449,13 +510,24 @@ pub fn mix_audio_window(
                 } else {
                     (1.0, 1.0)
                 };
-                let src_idx = (local_frame as usize) * AUDIO_CHANNELS;
                 let out_idx = ((global_frame - start_frame) as usize) * AUDIO_CHANNELS;
                 if let Some(ref mut proc) = dsp_processor {
-                    let (pl, pr) = proc.process_stereo_frame(
-                        f64::from(src_samples[src_idx]),
-                        f64::from(src_samples[src_idx + 1]),
-                    );
+                    let (pl, pr) = if in_tail {
+                        proc.process_spatial_frame(0.0, 0.0)
+                    } else {
+                        let src_idx = (local_frame as usize) * AUDIO_CHANNELS;
+                        let in_l = f64::from(src_samples[src_idx]);
+                        let in_r = f64::from(src_samples[src_idx + 1]);
+                        if has_spatial_dsp {
+                            // Apply clip fades prior to spatial DSP so reverb/echo tails ring out
+                            // naturally even when a clip fades out at its trimmed boundary.
+                            let (pre_l, pre_r) = proc.process_pre_spatial_frame(in_l, in_r);
+                            let fade_env = eval_fade_envelope(local_frame);
+                            proc.process_spatial_frame(pre_l * fade_env, pre_r * fade_env)
+                        } else {
+                            proc.process_stereo_frame(in_l, in_r)
+                        }
+                    };
                     let mut sl = pl * gain * pan_l;
                     let mut sr = pr * gain * pan_r;
                     if enforce_post_fader_limiter {
@@ -464,11 +536,13 @@ pub fn mix_audio_window(
                     track_buf[out_idx] += sl as f32;
                     track_buf[out_idx + 1] += sr as f32;
                 } else if has_pan_kfs {
+                    let src_idx = (local_frame as usize) * AUDIO_CHANNELS;
                     let sl = f64::from(src_samples[src_idx]) * gain * pan_l;
                     let sr = f64::from(src_samples[src_idx + 1]) * gain * pan_r;
                     track_buf[out_idx] += sl as f32;
                     track_buf[out_idx + 1] += sr as f32;
                 } else {
+                    let src_idx = (local_frame as usize) * AUDIO_CHANNELS;
                     let gain_f32 = gain as f32;
                     track_buf[out_idx] += src_samples[src_idx] * gain_f32;
                     track_buf[out_idx + 1] += src_samples[src_idx + 1] * gain_f32;
