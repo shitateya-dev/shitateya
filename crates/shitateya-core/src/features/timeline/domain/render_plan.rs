@@ -13,6 +13,7 @@ use super::transitions::{
     resolve_incoming_transition, styled_motion_blur_sigma, styled_transition_fade_duration_sec,
     whip_zoom_amount, IncomingTransition, TrackClipTransitionInput,
 };
+use super::trim_path::{trim_paths_active_frame_span, TrimPathMarkerKind, TrimPathOverlay};
 use super::visibility::{
     collect_renderable_visual_clips, is_subtitle_track_renderable, is_visual_track_renderable,
     visual_clip_visible_end_ms,
@@ -31,6 +32,10 @@ use super::{
 /// Extra source-read headroom (ms) added to FFmpeg `-t` input windows for speed-ramped
 /// streams so codec frame/packet boundaries never truncate the final segment early.
 const SPEED_RAMP_INPUT_READ_MARGIN_MS: u32 = 250;
+
+fn default_trim_path_scale() -> f64 {
+    1.0
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct VideoLayerPlan {
@@ -330,6 +335,10 @@ pub struct TimelineRenderPlan {
     pub master_voice_cleanup: Option<VoiceCleanupSpec>,
     #[serde(default)]
     pub adjustment_clips: Vec<AdjustmentClip>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub trim_paths: Vec<TrimPathOverlay>,
+    #[serde(default = "default_trim_path_scale")]
+    pub trim_path_scale: f64,
     pub subtitle_cues: Vec<SubtitleCue>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub custom_luts: BTreeMap<String, CustomLutEntry>,
@@ -428,6 +437,17 @@ impl TimelineRenderPlan {
             .filter(|adj| adj.enabled && !adj.is_neutral())
             .cloned()
             .collect();
+        let trim_paths: Vec<TrimPathOverlay> = sequence
+            .trim_paths
+            .iter()
+            .filter(|tp| tp.enabled && tp.anchors.len() >= 2 && tp.duration_ms > 0)
+            .cloned()
+            .collect();
+        let trim_path_scale = {
+            let sx = f64::from(spec.width.max(2)) / f64::from(sequence.width.max(2));
+            let sy = f64::from(spec.height.max(2)) / f64::from(sequence.height.max(2));
+            ((sx + sy) * 0.5).clamp(1e-3, 16.0)
+        };
         let subtitle_cues = if spec.include_subtitles {
             collect_subtitle_cues(sequence)
         } else {
@@ -524,6 +544,8 @@ impl TimelineRenderPlan {
             audio_tracks,
             master_voice_cleanup,
             adjustment_clips,
+            trim_paths,
+            trim_path_scale,
             subtitle_cues,
             custom_luts: sequence.custom_luts.clone(),
             inputs: built.inputs,
@@ -684,8 +706,21 @@ impl TimelineRenderPlan {
         smooth_zoom_layers: &[usize],
         cue_input_indices: &[usize],
     ) -> String {
-        let (graph, _) =
-            self.build_video_filter_parts_with_overrides(smooth_zoom_layers, cue_input_indices);
+        self.build_video_filter_complex_with_trim_paths(smooth_zoom_layers, cue_input_indices, None)
+    }
+
+    /// スムーズズーム・パスのトリミング・字幕焼き込みを反映した映像のみの `filter_complex`（`[vout]` まで）。
+    pub fn build_video_filter_complex_with_trim_paths(
+        &self,
+        smooth_zoom_layers: &[usize],
+        cue_input_indices: &[usize],
+        trim_path_input_idx: Option<usize>,
+    ) -> String {
+        let (graph, _) = self.build_video_filter_parts_with_overrides(
+            smooth_zoom_layers,
+            cue_input_indices,
+            trim_path_input_idx,
+        );
         graph.join(";")
     }
 
@@ -701,8 +736,11 @@ impl TimelineRenderPlan {
         {
             return self.filter_complex.clone();
         }
-        let (mut graph, audio_filters) =
-            self.build_video_filter_parts_with_overrides(smooth_zoom_layers, cue_input_indices);
+        let (mut graph, audio_filters) = self.build_video_filter_parts_with_overrides(
+            smooth_zoom_layers,
+            cue_input_indices,
+            None,
+        );
         graph.extend(audio_filters);
         graph.join(";")
     }
@@ -711,6 +749,7 @@ impl TimelineRenderPlan {
         &self,
         smooth_zoom_layers: &[usize],
         cue_input_indices: &[usize],
+        trim_path_input_idx: Option<usize>,
     ) -> (Vec<String>, Vec<String>) {
         let (mut graph, mut current_label, audio_filters) = if smooth_zoom_layers.is_empty() {
             (
@@ -740,6 +779,25 @@ impl TimelineRenderPlan {
                 built.audio_filters,
             )
         };
+
+        if let (Some(trim_idx), Some((min_start_frame, max_end_frame))) = (
+            trim_path_input_idx,
+            trim_paths_active_frame_span(&self.trim_paths, self.fps),
+        ) {
+            let fps_f = f64::from(self.fps.max(1));
+            let start_sec = (min_start_frame as f64) / fps_f;
+            let end_sec = (max_end_frame as f64) / fps_f;
+            let half_frame = 0.5 / fps_f;
+            let enable_start = (start_sec - half_frame).max(0.0);
+            let enable_end = (end_sec - half_frame).max(enable_start);
+            graph.push(format!(
+                "[{trim_idx}:v]format=rgba,setpts=PTS+{start_sec:.6}/TB[trim_path_ov]"
+            ));
+            graph.push(format!(
+                "[{current_label}][trim_path_ov]overlay=x=0:y=0:enable='gte(t,{enable_start:.6})*lt(t,{enable_end:.6})':eof_action=pass:shortest=0[v_trim_path]"
+            ));
+            current_label = "v_trim_path".to_string();
+        }
 
         if !self.subtitle_cues.is_empty() && !cue_input_indices.is_empty() {
             for (idx, (cue, &input_idx)) in self
@@ -818,6 +876,15 @@ impl TimelineRenderPlan {
         }
         for input in &self.inputs {
             push_unique("", "", &input.source_path);
+        }
+        for tp in &self.trim_paths {
+            if tp.enabled && tp.marker.kind == TrimPathMarkerKind::Image {
+                if let Some(ref path) = tp.marker.image_path {
+                    if !path.trim().is_empty() {
+                        push_unique(&tp.id, &tp.name, path);
+                    }
+                }
+            }
         }
         assets
     }

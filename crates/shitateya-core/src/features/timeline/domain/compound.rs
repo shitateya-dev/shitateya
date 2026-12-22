@@ -1629,6 +1629,7 @@ impl TimelineSequence {
             tracks: Vec::with_capacity(self.tracks.len() + self.compound_definitions.len() * 2),
             ducking_rules: self.ducking_rules.clone(),
             adjustment_clips: self.adjustment_clips.clone(),
+            trim_paths: self.trim_paths.clone(),
             audio_split_edits: self.audio_split_edits.clone(),
             speed_ramps: self.speed_ramps.clone(),
             styled_transitions: self.styled_transitions.clone(),

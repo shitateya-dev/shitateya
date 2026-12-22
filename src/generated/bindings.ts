@@ -125,6 +125,8 @@ export const commands = {
 	exportTimelineVideoVariants: (input: ExportTimelineVideoVariantsInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ExportedVideoVariantResultDto[]>("export_timeline_video_variants", { input }, options),
 	upsertAdjustmentClip: (input: UpsertAdjustmentClipInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("upsert_adjustment_clip", { input }, options),
 	removeAdjustmentClip: (input: RemoveAdjustmentClipInput, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("remove_adjustment_clip", { input }, options),
+	upsertTrimPath: (input: UpsertTrimPathInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("upsert_trim_path", { input }, options),
+	removeTrimPath: (input: RemoveTrimPathInput, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("remove_trim_path", { input }, options),
 	setAudioSplitEdit: (input: SetAudioSplitEditInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("set_audio_split_edit", { input }, options),
 	removeAudioSplitEdit: (input: RemoveAudioSplitEditInput, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("remove_audio_split_edit", { input }, options),
 	setClipSpeedRamp: (input: SetClipSpeedRampInput, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("set_clip_speed_ramp", { input }, options),
@@ -2937,6 +2939,11 @@ export type RemoveTimelineMarkerInput = {
 	markerId: string,
 };
 
+export type RemoveTrimPathInput = {
+	projectId: string,
+	trimPathId: string,
+};
+
 export type RenameLayerInput = {
 	projectId: string,
 	layerId: string,
@@ -3852,6 +3859,7 @@ export type TimelineSnapshotDto_Deserialize = {
 	tracks: TimelineTrackDto_Deserialize[],
 	duckingRules: DuckingRuleDto[],
 	adjustmentClips?: AdjustmentClipDto_Deserialize[] | null,
+	trimPaths?: TrimPathOverlayDto_Deserialize[] | null,
 	audioSplitEdits?: AudioSplitEditDto_Deserialize[] | null,
 	speedRamps?: SpeedRampSpecDto[] | null,
 	styledTransitions?: StyledTransitionSpecDto_Deserialize[] | null,
@@ -3875,6 +3883,7 @@ export type TimelineSnapshotDto_Serialize = {
 	tracks: TimelineTrackDto_Serialize[],
 	duckingRules: DuckingRuleDto[],
 	adjustmentClips?: AdjustmentClipDto_Serialize[],
+	trimPaths?: TrimPathOverlayDto_Serialize[],
 	audioSplitEdits?: AudioSplitEditDto_Serialize[],
 	speedRamps?: SpeedRampSpecDto[],
 	styledTransitions?: StyledTransitionSpecDto_Serialize[],
@@ -3966,6 +3975,104 @@ export type TransitionSpecDto = {
 };
 
 export type TransitionStyleDto = "cross_dissolve" | "dip_black" | "white_flash" | "whip_zoom_in" | "whip_zoom_out" | "spin" | "blur_dissolve" | "light_leak" | "glitch_rgb" | "film_burn" | "angled_wipe";
+
+export type TrimPathAnchorDto = TrimPathAnchorDto_Serialize | TrimPathAnchorDto_Deserialize;
+
+export type TrimPathAnchorDto_Deserialize = {
+	x: number | null,
+	y: number | null,
+	handleInX?: number | null,
+	handleInY?: number | null,
+	handleOutX?: number | null,
+	handleOutY?: number | null,
+};
+
+export type TrimPathAnchorDto_Serialize = {
+	x: number | null,
+	y: number | null,
+	handleInX?: number | null,
+	handleInY?: number | null,
+	handleOutX?: number | null,
+	handleOutY?: number | null,
+};
+
+export type TrimPathLineCapDto = "round" | "butt" | "square";
+
+export type TrimPathLineJoinDto = "round" | "miter" | "bevel";
+
+export type TrimPathMarkerKindDto = "none" | "arrow" | "pin" | "circle" | "image";
+
+export type TrimPathMarkerSpecDto = TrimPathMarkerSpecDto_Serialize | TrimPathMarkerSpecDto_Deserialize;
+
+export type TrimPathMarkerSpecDto_Deserialize = {
+	kind: TrimPathMarkerKindDto,
+	sizePx: number | null,
+	colorHex: string,
+	borderColorHex?: string | null,
+	imagePath?: string | null,
+	orientToPath: boolean,
+	rotationOffsetDeg: number | null,
+	visibleAtStart: boolean,
+};
+
+export type TrimPathMarkerSpecDto_Serialize = {
+	kind: TrimPathMarkerKindDto,
+	sizePx: number | null,
+	colorHex: string,
+	borderColorHex?: string,
+	imagePath?: string,
+	orientToPath: boolean,
+	rotationOffsetDeg: number | null,
+	visibleAtStart: boolean,
+};
+
+export type TrimPathOverlayDto = TrimPathOverlayDto_Serialize | TrimPathOverlayDto_Deserialize;
+
+export type TrimPathOverlayDto_Deserialize = {
+	id: string,
+	name: string,
+	enabled: boolean,
+	startMs: number,
+	durationMs: number,
+	drawDurationMs?: number | null,
+	trimStartPct: number | null,
+	trimEndPct: number | null,
+	easing: EasingKindDto,
+	anchors: TrimPathAnchorDto_Deserialize[],
+	closed: boolean,
+	strokeColorHex: string,
+	strokeWidthPx: number | null,
+	lineCap: TrimPathLineCapDto,
+	lineJoin: TrimPathLineJoinDto,
+	opacity: number | null,
+	dashed: boolean,
+	dashLengthPx: number | null,
+	dashGapPx: number | null,
+	marker: TrimPathMarkerSpecDto_Deserialize,
+};
+
+export type TrimPathOverlayDto_Serialize = {
+	id: string,
+	name: string,
+	enabled: boolean,
+	startMs: number,
+	durationMs: number,
+	drawDurationMs?: number,
+	trimStartPct: number | null,
+	trimEndPct: number | null,
+	easing: EasingKindDto,
+	anchors: TrimPathAnchorDto_Serialize[],
+	closed: boolean,
+	strokeColorHex: string,
+	strokeWidthPx: number | null,
+	lineCap: TrimPathLineCapDto,
+	lineJoin: TrimPathLineJoinDto,
+	opacity: number | null,
+	dashed: boolean,
+	dashLengthPx: number | null,
+	dashGapPx: number | null,
+	marker: TrimPathMarkerSpecDto_Serialize,
+};
 
 export type TrimTimelineClipInput = TrimTimelineClipInput_Serialize | TrimTimelineClipInput_Deserialize;
 
@@ -4308,6 +4415,18 @@ export type UpsertSubtitleCueInput_Serialize = {
 	projectId: string,
 	trackId: string,
 	cue: SubtitleCueDto_Serialize,
+};
+
+export type UpsertTrimPathInput = UpsertTrimPathInput_Serialize | UpsertTrimPathInput_Deserialize;
+
+export type UpsertTrimPathInput_Deserialize = {
+	projectId: string,
+	trimPath: TrimPathOverlayDto_Deserialize,
+};
+
+export type UpsertTrimPathInput_Serialize = {
+	projectId: string,
+	trimPath: TrimPathOverlayDto_Serialize,
 };
 
 export type Vec3Dto = {
