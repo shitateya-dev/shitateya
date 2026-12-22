@@ -26,7 +26,9 @@ pub use parsers::{
     parse_obj_str_with_materials_and_textures, parse_stl_bytes,
 };
 pub use rasterizer::{
-    composite_rgba_over, render_scene_frame, render_scene_over_background, RgbaImageBuffer,
+    composite_rgba_over, render_scene_frame, render_scene_frame_with_scratch,
+    render_scene_over_background, render_single_mesh_into, RasterScratch, RgbaImageBuffer,
+    SingleMeshRenderParams,
 };
 pub use scene::{
     validate_camera, AlphaMode, AmbientLight, BackgroundMode, DirectionalLight, LightingRig,

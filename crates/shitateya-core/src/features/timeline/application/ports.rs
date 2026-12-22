@@ -75,6 +75,23 @@ pub trait TimelineModel3dRendererPort: Send + Sync {
         width: u32,
         height: u32,
     ) -> Result<Vec<u8>, TimelineError>;
+
+    /// Renders a batch of timestamps for the same 3D clip directly into caller-provided RGBA8
+    /// buffers, resolving the mesh once and parallelizing frames across CPU workers.
+    fn render_model3d_frame_batch_rgba_into(
+        &self,
+        source_path: &str,
+        spec: &Model3dClipSpec,
+        local_times_ms: &[f64],
+        width: u32,
+        height: u32,
+        out_frames: &mut [Vec<u8>],
+    ) -> Result<(), TimelineError> {
+        for (&t_ms, dst) in local_times_ms.iter().zip(out_frames.iter_mut()) {
+            *dst = self.render_model3d_frame_rgba(source_path, spec, t_ms, width, height)?;
+        }
+        Ok(())
+    }
 }
 
 pub trait BeatDetectionPort: Send + Sync {

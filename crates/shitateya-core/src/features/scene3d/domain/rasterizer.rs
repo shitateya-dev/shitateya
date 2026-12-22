@@ -1,15 +1,53 @@
+use std::thread;
+
 use serde::{Deserialize, Serialize};
 
 use crate::features::scene3d::domain::animation::{
-    evaluate_camera_at_time, evaluate_transform_at_time,
+    evaluate_camera_at_time, evaluate_transform_at_time, Camera3D, Transform3D,
 };
 use crate::features::scene3d::domain::math::{
-    float_to_u8, linear_to_srgb, transform_normal, ColorRgba, Vec2, Vec3, Vec4,
+    fast_pow_unit, float_to_u8, linear_to_srgb_fast, transform_normal, ColorRgba, Vec2, Vec3, Vec4,
 };
-use crate::features::scene3d::domain::mesh::{AlphaMode3D, MeshTexture3D};
+use crate::features::scene3d::domain::mesh::{AlphaMode3D, Mesh3D, MeshTexture3D};
 use crate::features::scene3d::domain::scene::{
-    AlphaMode, BackgroundMode, LightingRig, Material3D, RenderSettings, Scene3D, Scene3DError,
+    validate_camera, AlphaMode, BackgroundMode, LightingRig, Material3D, RenderSettings, Scene3D,
+    Scene3DError,
 };
+
+/// Number of output pixel rows per L2-cache-resident rasterization strip.
+/// At `ss=2` and 1080px width (`rw=2160`), 32 output rows = 64 supersampled rows:
+/// depth + tri_id buffers total ~1.1 MB, staying completely L2-cache resident.
+const STRIP_OUT_ROWS: u32 = 32;
+/// Maximum threads used for internal single-frame row-band parallelism.
+const MAX_INTERNAL_PARALLEL_THREADS: usize = 8;
+/// Sentinel value in `tri_id_buf` indicating uncovered background subpixel.
+const EMPTY_TRI_ID: u32 = u32::MAX;
+
+/// Reusable per-worker scratch buffers for zero-allocation multi-frame 3D software rasterization.
+#[derive(Default)]
+pub struct RasterScratch {
+    color_buf: Vec<[f32; 4]>,
+    depth_buf: Vec<f32>,
+    tri_id_buf: Vec<u32>,
+    transformed_verts: Vec<ClipVertex>,
+}
+
+/// Zero-copy single-mesh render request used by bridge/export callers that already own a cached
+/// `&Mesh3D` and want to render directly into a reusable RGBA8 frame buffer without cloning.
+pub struct SingleMeshRenderParams<'a> {
+    pub mesh: &'a Mesh3D,
+    pub transform: Transform3D,
+    pub material: Material3D,
+    pub use_mesh_materials: bool,
+    pub camera: &'a Camera3D,
+    pub lighting: &'a LightingRig,
+    pub settings: RenderSettings,
+    /// When `true`, assumes `mesh.validate()` was already verified when loaded into cache.
+    pub mesh_already_validated: bool,
+    /// When `true`, enables internal row-band multithreading for large single frames.
+    /// Set to `false` when callers already parallelize across frames.
+    pub allow_internal_parallel: bool,
+}
 
 /// Pure RGBA8 image buffer owned by the 3D domain layer (no external image-crate dependency).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -138,9 +176,10 @@ impl RgbaImageBuffer {
         {
             let a = f32::from(src[3]) / 255.0;
             if a > 1e-5 {
-                dst[0] = float_to_u8((f32::from(src[0]) / 255.0) / a);
-                dst[1] = float_to_u8((f32::from(src[1]) / 255.0) / a);
-                dst[2] = float_to_u8((f32::from(src[2]) / 255.0) / a);
+                let inv_a = 1.0 / (255.0 * a);
+                dst[0] = float_to_u8(f32::from(src[0]) * inv_a);
+                dst[1] = float_to_u8(f32::from(src[1]) * inv_a);
+                dst[2] = float_to_u8(f32::from(src[2]) * inv_a);
                 dst[3] = src[3];
             } else {
                 dst.copy_from_slice(&[0, 0, 0, 0]);
@@ -165,6 +204,7 @@ struct ClipVertex {
 }
 
 impl ClipVertex {
+    #[inline]
     fn lerp(self, other: Self, t: f32) -> Self {
         Self {
             clip: self.clip.lerp(other.clip, t),
@@ -201,19 +241,98 @@ struct ResolvedTriangleMaterial<'a> {
     apply_vertex_color: bool,
 }
 
-impl ResolvedTriangleMaterial<'_> {
-    fn is_translucent(&self) -> bool {
-        // Per glTF 2.0 §3.9.4: only `BLEND` renders in the translucent pass;
-        // `OPAQUE` and `MASK` always render in the opaque z-write pass regardless
-        // of `baseColorFactor[3]` or `baseColorTexture` alpha.
-        matches!(self.alpha_mode, AlphaMode3D::Blend)
+#[derive(Debug, Clone, Copy)]
+struct PreparedDirectionalLight {
+    light_dir: Vec3,
+    radiance: Vec3,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct PreparedPointLight {
+    position: Vec3,
+    inv_range_sq_4: f32,
+    radiance_base: Vec3,
+}
+
+struct PreparedLighting {
+    ambient_linear: Vec3,
+    directional: Vec<PreparedDirectionalLight>,
+    point: Vec<PreparedPointLight>,
+}
+
+impl PreparedLighting {
+    fn from_rig(lighting: &LightingRig) -> Self {
+        let ambient_linear = lighting.ambient.color.to_linear() * lighting.ambient.intensity;
+        let directional = lighting
+            .directional_lights
+            .iter()
+            .filter(|l| l.enabled && l.intensity > 0.0)
+            .map(|l| PreparedDirectionalLight {
+                light_dir: (-l.direction).normalize_or(Vec3::UNIT_Z),
+                radiance: l.color.to_linear() * l.intensity,
+            })
+            .collect();
+        let point = lighting
+            .point_lights
+            .iter()
+            .filter(|l| l.enabled && l.intensity > 0.0)
+            .map(|l| {
+                let r = l.range.max(0.01);
+                PreparedPointLight {
+                    position: l.position,
+                    inv_range_sq_4: 4.0 / (r * r),
+                    radiance_base: l.color.to_linear() * l.intensity,
+                }
+            })
+            .collect();
+        Self {
+            ambient_linear,
+            directional,
+            point,
+        }
     }
 }
 
-struct QueuedTranslucentTriangle<'a> {
-    tri: [ScreenVertex; 3],
-    view_depth: f32,
+struct PreparedTriangle<'a> {
+    a: ScreenVertex,
+    b: ScreenVertex,
+    c: ScreenVertex,
+    inv_area: f32,
+    is_backface: bool,
+    min_x: i32,
+    max_x: i32,
+    min_y: i32,
+    max_y: i32,
+    dw0_dx: f32,
+    dw0_dy: f32,
+    dw1_dx: f32,
+    dw1_dy: f32,
+    dw2_dx: f32,
+    dw2_dy: f32,
+    ddepth_dx: f32,
     resolved: ResolvedTriangleMaterial<'a>,
+    base_albedo: Vec3,
+    base_alpha: f32,
+    metallic: f32,
+    one_minus_metallic: f32,
+    roughness: f32,
+    shininess: f32,
+    spec_energy: f32,
+    spec_cutoff: f32,
+    ambient_scale: f32,
+    metal_fill_coeff: f32,
+    base_f0: Vec3,
+    base_ambient_lit: Vec3,
+    has_per_pixel_albedo: bool,
+    has_any_texture: bool,
+    view_depth: f32,
+}
+
+struct RenderObjectInput<'a> {
+    mesh: &'a Mesh3D,
+    transform: Transform3D,
+    material: Material3D,
+    use_mesh_materials: bool,
 }
 
 /// Renders a 3D scene at `time_sec` using a pure-Rust software Z-buffer triangle rasterizer.
@@ -227,6 +346,18 @@ pub fn render_scene_frame(
     time_sec: f64,
     settings: &RenderSettings,
 ) -> Result<RgbaImageBuffer, Scene3DError> {
+    let mut scratch = RasterScratch::default();
+    render_scene_frame_with_scratch(scene, time_sec, settings, &mut scratch, true)
+}
+
+/// Renders a 3D scene reusing `scratch` buffers across frames.
+pub fn render_scene_frame_with_scratch(
+    scene: &Scene3D,
+    time_sec: f64,
+    settings: &RenderSettings,
+    scratch: &mut RasterScratch,
+    allow_internal_parallel: bool,
+) -> Result<RgbaImageBuffer, Scene3DError> {
     if !time_sec.is_finite() || time_sec < 0.0 {
         return Err(Scene3DError::InvalidConfig(format!(
             "render time_sec ({time_sec}) must be finite and >= 0"
@@ -235,50 +366,164 @@ pub fn render_scene_frame(
     scene.validate()?;
     settings.validate()?;
 
-    let ss = u32::from(settings.supersample);
-    let rw = settings.width * ss;
-    let rh = settings.height * ss;
-    let pixel_count = (rw as usize) * (rh as usize);
-
-    // Internal accumulation buffer stores premultiplied linear-ish sRGB RGBA in [0.0, 1.0].
-    let mut color_buf = vec![[0.0_f32; 4]; pixel_count];
-    let mut depth_buf = vec![f32::INFINITY; pixel_count];
-
-    fill_background(&mut color_buf, rw, rh, settings.background);
-
     let camera = evaluate_camera_at_time(&scene.camera, &scene.camera_keyframes, time_sec);
-    let aspect = rw as f32 / rh as f32;
-    let view_proj = camera
-        .projection_matrix(aspect)
-        .mul_mat4(camera.view_matrix());
-    let eye_world = camera.position;
-
-    let mut translucent_queue: Vec<QueuedTranslucentTriangle<'_>> = Vec::new();
-
-    // Pass 1: Render opaque & alpha-masked triangles with z-write enabled; queue translucent triangles.
+    let mut objects = Vec::with_capacity(scene.objects.len());
     for obj in &scene.objects {
         if !obj.visible {
             continue;
         }
         let transform = evaluate_transform_at_time(&obj.transform, &obj.keyframes, time_sec);
-        let model_mat = transform.to_matrix();
+        objects.push(RenderObjectInput {
+            mesh: &obj.mesh,
+            transform,
+            material: obj.material,
+            use_mesh_materials: obj.use_mesh_materials,
+        });
+    }
+
+    let expected = (settings.width as usize) * (settings.height as usize) * 4;
+    let mut out_pixels = vec![0_u8; expected];
+    render_objects_into_rgba(
+        &objects,
+        &camera,
+        &scene.lighting,
+        *settings,
+        scratch,
+        allow_internal_parallel,
+        true,
+        &mut out_pixels,
+    );
+    RgbaImageBuffer::from_raw_rgba(
+        settings.width,
+        settings.height,
+        out_pixels,
+        settings.alpha_mode,
+    )
+}
+
+/// Zero-copy single-mesh render directly into a caller-supplied RGBA8 output slice
+/// (`settings.width * settings.height * 4` bytes).
+pub fn render_single_mesh_into(
+    params: &SingleMeshRenderParams<'_>,
+    scratch: &mut RasterScratch,
+    out_pixels: &mut [u8],
+) -> Result<(), Scene3DError> {
+    params.settings.validate()?;
+    validate_camera(params.camera)?;
+    params.lighting.validate()?;
+    params.material.validate()?;
+    if !params.transform.is_finite() {
+        return Err(Scene3DError::InvalidConfig(
+            "object transform contains non-finite values".to_string(),
+        ));
+    }
+    if !params.mesh_already_validated {
+        params.mesh.validate()?;
+    }
+
+    let expected = (params.settings.width as usize) * (params.settings.height as usize) * 4;
+    if out_pixels.len() != expected {
+        return Err(Scene3DError::InvalidConfig(format!(
+            "RGBA output slice length ({}) does not match {}x{}x4 ({expected})",
+            out_pixels.len(),
+            params.settings.width,
+            params.settings.height
+        )));
+    }
+
+    let objects = [RenderObjectInput {
+        mesh: params.mesh,
+        transform: params.transform,
+        material: params.material,
+        use_mesh_materials: params.use_mesh_materials,
+    }];
+    render_objects_into_rgba(
+        &objects,
+        params.camera,
+        params.lighting,
+        params.settings,
+        scratch,
+        params.allow_internal_parallel,
+        false,
+        out_pixels,
+    );
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_objects_into_rgba(
+    objects: &[RenderObjectInput<'_>],
+    camera: &Camera3D,
+    lighting_rig: &LightingRig,
+    settings: RenderSettings,
+    scratch: &mut RasterScratch,
+    allow_internal_parallel: bool,
+    out_already_zeroed: bool,
+    out_pixels: &mut [u8],
+) {
+    let ss = u32::from(settings.supersample);
+    let rw = settings.width * ss;
+    let rh = settings.height * ss;
+
+    let aspect = rw as f32 / rh as f32;
+    let view_proj = camera
+        .projection_matrix(aspect)
+        .mul_mat4(camera.view_matrix());
+    let eye_world = camera.position;
+    let lighting = PreparedLighting::from_rig(lighting_rig);
+
+    let mut opaque_tris: Vec<PreparedTriangle<'_>> = Vec::new();
+    let mut masked_tris: Vec<PreparedTriangle<'_>> = Vec::new();
+    let mut translucent_tris: Vec<PreparedTriangle<'_>> = Vec::new();
+
+    let mut union_min_x = i32::MAX;
+    let mut union_min_y = i32::MAX;
+    let mut union_max_x = i32::MIN;
+    let mut union_max_y = i32::MIN;
+
+    // Geometry stage: transform unique vertices once per object, stack-clip, cull, and build
+    // prepared triangle lists + tight screen-space bounding box.
+    for obj in objects {
+        let model_mat = obj.transform.to_matrix();
         let mvp = view_proj.mul_mat4(model_mat);
         let normal_mat = model_mat.normal_matrix_3x3();
-
         let apply_vertex_color = obj.use_mesh_materials && obj.mesh.has_vertex_colors;
 
-        for (tri_idx, tri) in obj.mesh.indices.as_chunks::<3>().0.iter().enumerate() {
-            let v0 = obj.mesh.vertices[tri[0] as usize];
-            let v1 = obj.mesh.vertices[tri[1] as usize];
-            let v2 = obj.mesh.vertices[tri[2] as usize];
+        scratch.transformed_verts.clear();
+        scratch.transformed_verts.reserve(obj.mesh.vertices.len());
+        for v in &obj.mesh.vertices {
+            scratch.transformed_verts.push(ClipVertex {
+                clip: mvp.mul_vec4(Vec4::from_vec3(v.position, 1.0)),
+                world_pos: model_mat.transform_point(v.position),
+                world_normal: transform_normal(&normal_mat, v.normal),
+                uv: v.uv,
+                color: v.color,
+            });
+        }
 
-            let tri_mat_idx = if obj.use_mesh_materials {
-                obj.mesh.triangle_materials.get(tri_idx).copied().flatten()
-            } else {
-                None
-            };
-            let resolved = match tri_mat_idx.and_then(|idx| obj.mesh.materials.get(idx as usize)) {
-                Some(mesh_mat) => {
+        let mut fallback_mat = obj.material;
+        if apply_vertex_color {
+            fallback_mat.base_color = ColorRgba::WHITE;
+        }
+        let fallback_alpha_mode = if fallback_mat.base_color.a < 0.99 {
+            AlphaMode3D::Blend
+        } else {
+            AlphaMode3D::Opaque
+        };
+        let fallback_resolved = ResolvedTriangleMaterial {
+            material: fallback_mat,
+            alpha_mode: fallback_alpha_mode,
+            emissive_linear: fallback_mat.emissive.to_linear(),
+            base_color_texture: None,
+            emissive_texture: None,
+            apply_vertex_color,
+        };
+
+        let resolved_mesh_mats: Vec<ResolvedTriangleMaterial<'_>> = if obj.use_mesh_materials {
+            obj.mesh
+                .materials
+                .iter()
+                .map(|mesh_mat| {
                     let ef = mesh_mat.emissive_factor;
                     let emissive_linear = if ef[0] > 0.0 || ef[1] > 0.0 || ef[2] > 0.0 {
                         Vec3::new(ef[0], ef[1], ef[2])
@@ -303,109 +548,946 @@ pub fn render_scene_frame(
                             .and_then(|tex_idx| obj.mesh.textures.get(tex_idx as usize)),
                         apply_vertex_color,
                     }
-                }
-                None => {
-                    let mut fallback = obj.material;
-                    if apply_vertex_color {
-                        fallback.base_color = ColorRgba::WHITE;
-                    }
-                    let alpha_mode = if fallback.base_color.a < 0.99 {
-                        AlphaMode3D::Blend
-                    } else {
-                        AlphaMode3D::Opaque
-                    };
-                    ResolvedTriangleMaterial {
-                        material: fallback,
-                        alpha_mode,
-                        emissive_linear: fallback.emissive.to_linear(),
-                        base_color_texture: None,
-                        emissive_texture: None,
-                        apply_vertex_color,
-                    }
-                }
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+
+        let tris = obj.mesh.indices.as_chunks::<3>().0;
+        let rw_f = rw as f32;
+        let rh_f = rh as f32;
+
+        for (tri_idx, tri) in tris.iter().enumerate() {
+            let c0 = scratch.transformed_verts[tri[0] as usize];
+            let c1 = scratch.transformed_verts[tri[1] as usize];
+            let c2 = scratch.transformed_verts[tri[2] as usize];
+
+            if (c0.clip.z < 0.0 || c0.clip.w <= 1e-5)
+                && (c1.clip.z < 0.0 || c1.clip.w <= 1e-5)
+                && (c2.clip.z < 0.0 || c2.clip.w <= 1e-5)
+            {
+                continue;
+            }
+
+            let resolved = if obj.use_mesh_materials {
+                obj.mesh
+                    .triangle_materials
+                    .get(tri_idx)
+                    .copied()
+                    .flatten()
+                    .and_then(|idx| resolved_mesh_mats.get(idx as usize).copied())
+                    .unwrap_or(fallback_resolved)
+            } else {
+                fallback_resolved
             };
 
-            let c0 = ClipVertex {
-                clip: mvp.mul_vec4(Vec4::from_vec3(v0.position, 1.0)),
-                world_pos: model_mat.transform_point(v0.position),
-                world_normal: transform_normal(&normal_mat, v0.normal),
-                uv: v0.uv,
-                color: v0.color,
-            };
-            let c1 = ClipVertex {
-                clip: mvp.mul_vec4(Vec4::from_vec3(v1.position, 1.0)),
-                world_pos: model_mat.transform_point(v1.position),
-                world_normal: transform_normal(&normal_mat, v1.normal),
-                uv: v1.uv,
-                color: v1.color,
-            };
-            let c2 = ClipVertex {
-                clip: mvp.mul_vec4(Vec4::from_vec3(v2.position, 1.0)),
-                world_pos: model_mat.transform_point(v2.position),
-                world_normal: transform_normal(&normal_mat, v2.normal),
-                uv: v2.uv,
-                color: v2.color,
+            let all_inside_near = c0.clip.z >= 0.0
+                && c0.clip.w > 1e-5
+                && c1.clip.z >= 0.0
+                && c1.clip.w > 1e-5
+                && c2.clip.z >= 0.0
+                && c2.clip.w > 1e-5;
+
+            let (clipped_tris, clipped_count) = if all_inside_near {
+                ([[c0, c1, c2], [c0, c1, c2]], 1usize)
+            } else {
+                clip_triangle_near_plane_stack([c0, c1, c2])
             };
 
-            let is_translucent = resolved.is_translucent();
-            let clipped = clip_triangle_near_plane([c0, c1, c2]);
-            for clipped_tri in clipped {
-                let s0 = project_to_screen(clipped_tri[0], rw as f32, rh as f32);
-                let s1 = project_to_screen(clipped_tri[1], rw as f32, rh as f32);
-                let s2 = project_to_screen(clipped_tri[2], rw as f32, rh as f32);
-                if is_translucent {
-                    // `clip.w == -view_z` in right-handed perspective projection, so `1 / inv_w`
-                    // is the positive linear view-space depth from the camera.
-                    let view_depth = ((1.0 / s0.inv_w) + (1.0 / s1.inv_w) + (1.0 / s2.inv_w)) / 3.0;
-                    translucent_queue.push(QueuedTranslucentTriangle {
-                        tri: [s0, s1, s2],
-                        view_depth,
-                        resolved,
-                    });
-                } else {
-                    rasterize_triangle(
-                        [s0, s1, s2],
-                        &resolved,
-                        false,
-                        &scene.lighting,
-                        eye_world,
-                        rw,
-                        rh,
-                        &mut color_buf,
-                        &mut depth_buf,
-                    );
+            for clipped_tri in &clipped_tris[..clipped_count] {
+                let s0 = project_to_screen(clipped_tri[0], rw_f, rh_f);
+                let s1 = project_to_screen(clipped_tri[1], rw_f, rh_f);
+                let s2 = project_to_screen(clipped_tri[2], rw_f, rh_f);
+
+                if let Some(prepared) = prepare_triangle([s0, s1, s2], resolved, &lighting, rw, rh)
+                {
+                    union_min_x = union_min_x.min(prepared.min_x);
+                    union_min_y = union_min_y.min(prepared.min_y);
+                    union_max_x = union_max_x.max(prepared.max_x);
+                    union_max_y = union_max_y.max(prepared.max_y);
+                    match resolved.alpha_mode {
+                        AlphaMode3D::Opaque => opaque_tris.push(prepared),
+                        AlphaMode3D::Mask(_) => masked_tris.push(prepared),
+                        AlphaMode3D::Blend => translucent_tris.push(prepared),
+                    }
                 }
             }
         }
     }
 
-    // Pass 2: Sort translucent triangles back-to-front by view-space depth and alpha-composite
-    // with depth testing against opaque geometry and z-write disabled.
-    if !translucent_queue.is_empty() {
-        translucent_queue.sort_by(|a, b| b.view_depth.total_cmp(&a.view_depth));
-        for item in &translucent_queue {
-            rasterize_triangle(
-                item.tri,
-                &item.resolved,
-                true,
-                &scene.lighting,
-                eye_world,
-                rw,
-                rh,
-                &mut color_buf,
-                &mut depth_buf,
-            );
+    let is_transparent_bg = matches!(settings.background, BackgroundMode::Transparent);
+    if is_transparent_bg {
+        if !out_already_zeroed {
+            out_pixels.fill(0);
+        }
+        if opaque_tris.is_empty() && masked_tris.is_empty() && translucent_tris.is_empty() {
+            return;
         }
     }
 
-    let final_premul = if ss == 2 {
-        downsample_2x2(&color_buf, settings.width, settings.height)
+    if !translucent_tris.is_empty() {
+        translucent_tris.sort_by(|a, b| b.view_depth.total_cmp(&a.view_depth));
+    }
+
+    let (out_x0, out_x1, out_y0, out_y1) = if is_transparent_bg {
+        let ox0 = ((union_min_x.max(0) as u32) / ss).min(settings.width);
+        let oy0 = ((union_min_y.max(0) as u32) / ss).min(settings.height);
+        let ox1 = (((union_max_x.max(0) as u32) / ss) + 1).min(settings.width);
+        let oy1 = (((union_max_y.max(0) as u32) / ss) + 1).min(settings.height);
+        if ox0 >= ox1 || oy0 >= oy1 {
+            return;
+        }
+        (ox0, ox1, oy0, oy1)
     } else {
-        color_buf
+        (0, settings.width, 0, settings.height)
     };
 
-    let pixels = pack_rgba8(&final_premul, settings.alpha_mode);
-    RgbaImageBuffer::from_raw_rgba(settings.width, settings.height, pixels, settings.alpha_mode)
+    let tile_out_h = out_y1 - out_y0;
+    let total_tris = opaque_tris.len() + masked_tris.len() + translucent_tris.len();
+    let parallel_threads = if allow_internal_parallel && tile_out_h >= 64 && total_tris >= 8 {
+        thread::available_parallelism()
+            .map(|n| n.get().min(MAX_INTERNAL_PARALLEL_THREADS))
+            .unwrap_or(1)
+            .min((tile_out_h / STRIP_OUT_ROWS).max(1) as usize)
+    } else {
+        1
+    };
+
+    if parallel_threads <= 1 {
+        let out_row_bytes = (settings.width as usize) * 4;
+        render_band_in_strips(
+            &opaque_tris,
+            &masked_tris,
+            &translucent_tris,
+            &lighting,
+            eye_world,
+            settings,
+            out_x0,
+            out_x1,
+            out_y0,
+            out_y1,
+            out_y0,
+            &mut scratch.color_buf,
+            &mut scratch.depth_buf,
+            &mut scratch.tri_id_buf,
+            &mut out_pixels[(out_y0 as usize) * out_row_bytes..(out_y1 as usize) * out_row_bytes],
+        );
+    } else {
+        let out_row_bytes = (settings.width as usize) * 4;
+        let rows_per_band = tile_out_h.div_ceil(parallel_threads as u32);
+        let active_slice =
+            &mut out_pixels[(out_y0 as usize) * out_row_bytes..(out_y1 as usize) * out_row_bytes];
+
+        let opaque_ref = &opaque_tris;
+        let masked_ref = &masked_tris;
+        let translucent_ref = &translucent_tris;
+        let lighting_ref = &lighting;
+
+        thread::scope(|scope| {
+            let mut remaining = active_slice;
+            let mut cur_y = out_y0;
+            while cur_y < out_y1 && !remaining.is_empty() {
+                let band_h = rows_per_band.min(out_y1 - cur_y);
+                let band_bytes = (band_h as usize) * out_row_bytes;
+                let (band_slice, rest) = remaining.split_at_mut(band_bytes);
+                let band_y0 = cur_y;
+                let band_y1 = cur_y + band_h;
+                cur_y = band_y1;
+                remaining = rest;
+
+                scope.spawn(move || {
+                    let mut local_color = Vec::new();
+                    let mut local_depth = Vec::new();
+                    let mut local_tri_id = Vec::new();
+                    render_band_in_strips(
+                        opaque_ref,
+                        masked_ref,
+                        translucent_ref,
+                        lighting_ref,
+                        eye_world,
+                        settings,
+                        out_x0,
+                        out_x1,
+                        band_y0,
+                        band_y1,
+                        band_y0,
+                        &mut local_color,
+                        &mut local_depth,
+                        &mut local_tri_id,
+                        band_slice,
+                    );
+                });
+            }
+        });
+    }
+}
+
+/// Renders output rows `[band_y0, band_y1)` in L2-cache-resident horizontal strips using:
+/// - Pass 1: Depth + Triangle-ID rasterization for all opaque triangles (zero overdraw shading!).
+/// - Pass 2: Deferred opaque shading with 4x MSAA fast path for interior untextured 2x2 blocks
+///   and full 4-subpixel shading on silhouette/crease edges & textured triangles.
+/// - Pass 3 (when needed): Alpha-masked and back-to-front translucent passes.
+#[allow(clippy::too_many_arguments)]
+fn render_band_in_strips(
+    opaque_tris: &[PreparedTriangle<'_>],
+    masked_tris: &[PreparedTriangle<'_>],
+    translucent_tris: &[PreparedTriangle<'_>],
+    lighting: &PreparedLighting,
+    eye_world: Vec3,
+    settings: RenderSettings,
+    out_x0: u32,
+    out_x1: u32,
+    band_y0: u32,
+    band_y1: u32,
+    band_slice_base_y: u32,
+    color_buf: &mut Vec<[f32; 4]>,
+    depth_buf: &mut Vec<f32>,
+    tri_id_buf: &mut Vec<u32>,
+    band_out_pixels: &mut [u8],
+) {
+    let ss = u32::from(settings.supersample);
+    let rh_total = settings.height * ss;
+    let tile_out_w = out_x1 - out_x0;
+    let tile_rw = tile_out_w * ss;
+    let tile_ox = (out_x0 * ss) as i32;
+    let out_w = settings.width as usize;
+
+    let max_strip_rows_out = STRIP_OUT_ROWS.min(band_y1 - band_y0);
+    let max_strip_pixels = (tile_rw as usize) * ((max_strip_rows_out * ss) as usize);
+    if depth_buf.len() < max_strip_pixels {
+        depth_buf.resize(max_strip_pixels, f32::INFINITY);
+    }
+    if tri_id_buf.len() < max_strip_pixels {
+        tri_id_buf.resize(max_strip_pixels, EMPTY_TRI_ID);
+    }
+
+    let mut strip_out_y0 = band_y0;
+    let num_strips = (band_y1 - band_y0).div_ceil(STRIP_OUT_ROWS) as usize;
+    let mut opaque_bins: Vec<Vec<u32>> = vec![Vec::new(); num_strips];
+    let band_sy0 = (band_y0 * ss) as i32;
+    let strip_ss_rows = (STRIP_OUT_ROWS * ss) as i32;
+
+    for (tri_idx, tri) in opaque_tris.iter().enumerate() {
+        if tri.max_y < band_sy0 || tri.min_y >= (band_y1 * ss) as i32 {
+            continue;
+        }
+        let s0 = ((tri.min_y - band_sy0).max(0) / strip_ss_rows) as usize;
+        let s1 = (((tri.max_y - band_sy0).max(0) / strip_ss_rows) as usize).min(num_strips - 1);
+        for bin in &mut opaque_bins[s0..=s1] {
+            bin.push(tri_idx as u32);
+        }
+    }
+
+    let mut strip_idx = 0usize;
+    while strip_out_y0 < band_y1 {
+        let strip_out_y1 = (strip_out_y0 + STRIP_OUT_ROWS).min(band_y1);
+        let strip_out_h = strip_out_y1 - strip_out_y0;
+        let strip_sy0 = (strip_out_y0 * ss) as i32;
+        let strip_sy1 = (strip_out_y1 * ss) as i32;
+        let strip_rh = strip_out_h * ss;
+        let strip_pixels = (tile_rw as usize) * (strip_rh as usize);
+
+        let depth_slice = &mut depth_buf[..strip_pixels];
+        let tri_id_slice = &mut tri_id_buf[..strip_pixels];
+        depth_slice.fill(f32::INFINITY);
+        tri_id_slice.fill(EMPTY_TRI_ID);
+
+        // Pass 1: Depth + Triangle-ID only for opaque triangles binned into this strip.
+        for &tri_id in &opaque_bins[strip_idx] {
+            let tri = &opaque_tris[tri_id as usize];
+            rasterize_opaque_depth_id_in_strip(
+                tri,
+                tri_id,
+                tile_ox,
+                tile_rw as usize,
+                strip_sy0,
+                strip_sy1,
+                depth_slice,
+                tri_id_slice,
+            );
+        }
+
+        let strip_has_post_opaque = masked_tris
+            .iter()
+            .any(|t| t.max_y >= strip_sy0 && t.min_y < strip_sy1)
+            || translucent_tris
+                .iter()
+                .any(|t| t.max_y >= strip_sy0 && t.min_y < strip_sy1);
+
+        let strip_rel_y0 = (strip_out_y0 - band_slice_base_y) as usize;
+
+        if !strip_has_post_opaque {
+            // Fast path (99% of scenes): shade visible opaque pixels directly into RGBA8 output
+            // with 4x MSAA interior optimization and zero `color_buf` memory traffic!
+            resolve_opaque_strip_direct_to_rgba8(
+                opaque_tris,
+                tri_id_slice,
+                depth_slice,
+                lighting,
+                eye_world,
+                settings,
+                tile_ox,
+                strip_sy0,
+                rh_total,
+                tile_out_w as usize,
+                strip_out_h as usize,
+                out_x0 as usize,
+                strip_rel_y0,
+                out_w,
+                band_out_pixels,
+            );
+        } else {
+            // General path (alpha-masked or translucent triangles present in this strip):
+            // resolve opaque pixels into `color_buf`, composite masked/translucent passes on top,
+            // then fused downsample + pack into RGBA8.
+            if color_buf.len() < max_strip_pixels {
+                color_buf.resize(max_strip_pixels, [0.0_f32; 4]);
+            }
+            let color_slice = &mut color_buf[..strip_pixels];
+            fill_background_strip(
+                color_slice,
+                tile_rw,
+                strip_sy0 as u32,
+                strip_rh,
+                rh_total,
+                settings.background,
+            );
+            resolve_opaque_strip_into_color_buf(
+                opaque_tris,
+                tri_id_slice,
+                lighting,
+                eye_world,
+                ss,
+                tile_ox,
+                strip_sy0,
+                tile_out_w as usize,
+                strip_out_h as usize,
+                color_slice,
+            );
+
+            for tri in masked_tris {
+                if tri.max_y < strip_sy0 || tri.min_y >= strip_sy1 {
+                    continue;
+                }
+                rasterize_prepared_triangle_in_strip(
+                    tri,
+                    false,
+                    lighting,
+                    eye_world,
+                    tile_ox,
+                    tile_rw as usize,
+                    strip_sy0,
+                    strip_sy1,
+                    color_slice,
+                    depth_slice,
+                );
+            }
+
+            for tri in translucent_tris {
+                if tri.max_y < strip_sy0 || tri.min_y >= strip_sy1 {
+                    continue;
+                }
+                rasterize_prepared_triangle_in_strip(
+                    tri,
+                    true,
+                    lighting,
+                    eye_world,
+                    tile_ox,
+                    tile_rw as usize,
+                    strip_sy0,
+                    strip_sy1,
+                    color_slice,
+                    depth_slice,
+                );
+            }
+
+            downsample_and_pack_strip(
+                color_slice,
+                ss,
+                tile_out_w as usize,
+                strip_out_h as usize,
+                out_x0 as usize,
+                strip_rel_y0,
+                out_w,
+                settings.alpha_mode,
+                matches!(settings.background, BackgroundMode::Transparent),
+                band_out_pixels,
+            );
+        }
+
+        strip_out_y0 = strip_out_y1;
+        strip_idx += 1;
+    }
+}
+
+/// Ultra-tight Pass 1 depth + triangle-ID rasterizer for opaque triangles.
+/// Performs only incremental edge/depth stepping with zero shading or attribute math.
+#[allow(clippy::too_many_arguments)]
+fn rasterize_opaque_depth_id_in_strip(
+    tri: &PreparedTriangle<'_>,
+    tri_id: u32,
+    tile_ox: i32,
+    tile_rw: usize,
+    strip_sy0: i32,
+    strip_sy1: i32,
+    depth_buf: &mut [f32],
+    tri_id_buf: &mut [u32],
+) {
+    let y_start = tri.min_y.max(strip_sy0);
+    let y_end = tri.max_y.min(strip_sy1 - 1);
+    if y_start > y_end {
+        return;
+    }
+
+    let a = &tri.a;
+    let b = &tri.b;
+    let c = &tri.c;
+    let inv_area = tri.inv_area;
+    let max_off_i = tri.max_x - tri.min_x;
+    let max_off_f = max_off_i as f32;
+
+    let start_sample_x = tri.min_x as f32 + 0.5;
+    let start_sample_y = y_start as f32 + 0.5;
+    let mut w0_row = edge_fn(b.sx, b.sy, c.sx, c.sy, start_sample_x, start_sample_y);
+    let mut w1_row = edge_fn(c.sx, c.sy, a.sx, a.sy, start_sample_x, start_sample_y);
+    let mut w2_row = edge_fn(a.sx, a.sy, b.sx, b.sy, start_sample_x, start_sample_y);
+
+    for py in y_start..=y_end {
+        let mut lo = 0.0_f32;
+        let mut hi = max_off_f;
+        let mut row_empty = false;
+
+        for (w_val, dw) in [
+            (w0_row, tri.dw0_dx),
+            (w1_row, tri.dw1_dx),
+            (w2_row, tri.dw2_dx),
+        ] {
+            if dw > 1e-12 {
+                let t = (-1e-5 - w_val) / dw;
+                if t > lo {
+                    lo = t;
+                }
+            } else if dw < -1e-12 {
+                let t = (-1e-5 - w_val) / dw;
+                if t < hi {
+                    hi = t;
+                }
+            } else if w_val < -1e-5 {
+                row_empty = true;
+                break;
+            }
+        }
+
+        if !row_empty && lo <= hi {
+            let off_start = (lo.floor() as i32).max(0);
+            let off_end = (hi.ceil() as i32).min(max_off_i);
+
+            if off_start <= off_end {
+                let local_row_offset = ((py - strip_sy0) as usize) * tile_rw;
+                let off_f = off_start as f32;
+                let mut w0 = w0_row + tri.dw0_dx * off_f;
+                let mut w1 = w1_row + tri.dw1_dx * off_f;
+                let mut w2 = w2_row + tri.dw2_dx * off_f;
+                let mut depth = (w0 * a.sz + w1 * b.sz + w2 * c.sz) * inv_area;
+                let idx_start = local_row_offset + ((tri.min_x + off_start - tile_ox) as usize);
+                let idx_end = idx_start + ((off_end - off_start) as usize);
+
+                for idx in idx_start..=idx_end {
+                    if w0 >= -1e-5
+                        && w1 >= -1e-5
+                        && w2 >= -1e-5
+                        && (0.0..=1.0).contains(&depth)
+                        && depth < depth_buf[idx]
+                    {
+                        depth_buf[idx] = depth;
+                        tri_id_buf[idx] = tri_id;
+                    }
+                    w0 += tri.dw0_dx;
+                    w1 += tri.dw1_dx;
+                    w2 += tri.dw2_dx;
+                    depth += tri.ddepth_dx;
+                }
+            }
+        }
+
+        w0_row += tri.dw0_dy;
+        w1_row += tri.dw1_dy;
+        w2_row += tri.dw2_dy;
+    }
+}
+
+/// Shades an opaque triangle at supersampled coordinate `(sample_x, sample_y)` and returns
+/// sRGB `[0.0, 1.0]` RGB.
+#[inline]
+fn shade_opaque_triangle_at(
+    tri: &PreparedTriangle<'_>,
+    sample_x: f32,
+    sample_y: f32,
+    lighting: &PreparedLighting,
+    eye_world: Vec3,
+) -> Vec3 {
+    let a = &tri.a;
+    let b = &tri.b;
+    let c = &tri.c;
+    let inv_area = tri.inv_area;
+    let l0 = edge_fn(b.sx, b.sy, c.sx, c.sy, sample_x, sample_y) * inv_area;
+    let l1 = edge_fn(c.sx, c.sy, a.sx, a.sy, sample_x, sample_y) * inv_area;
+    let l2 = edge_fn(a.sx, a.sy, b.sx, b.sy, sample_x, sample_y) * inv_area;
+
+    let inv_w = (l0 * a.inv_w + l1 * b.inv_w + l2 * c.inv_w).max(1e-7);
+    let w = 1.0 / inv_w;
+
+    let world_pos = Vec3::new(
+        (a.world_pos_over_w.x * l0 + b.world_pos_over_w.x * l1 + c.world_pos_over_w.x * l2) * w,
+        (a.world_pos_over_w.y * l0 + b.world_pos_over_w.y * l1 + c.world_pos_over_w.y * l2) * w,
+        (a.world_pos_over_w.z * l0 + b.world_pos_over_w.z * l1 + c.world_pos_over_w.z * l2) * w,
+    );
+    let mut world_normal = Vec3::new(
+        (a.world_normal_over_w.x * l0
+            + b.world_normal_over_w.x * l1
+            + c.world_normal_over_w.x * l2)
+            * w,
+        (a.world_normal_over_w.y * l0
+            + b.world_normal_over_w.y * l1
+            + c.world_normal_over_w.y * l2)
+            * w,
+        (a.world_normal_over_w.z * l0
+            + b.world_normal_over_w.z * l1
+            + c.world_normal_over_w.z * l2)
+            * w,
+    )
+    .normalize_or(Vec3::UNIT_Z);
+    if tri.is_backface {
+        world_normal = -world_normal;
+    }
+
+    let mut albedo = tri.base_albedo;
+    let uv = if tri.has_any_texture {
+        Vec2::new(
+            (a.uv_over_w.x * l0 + b.uv_over_w.x * l1 + c.uv_over_w.x * l2) * w,
+            (a.uv_over_w.y * l0 + b.uv_over_w.y * l1 + c.uv_over_w.y * l2) * w,
+        )
+    } else {
+        Vec2::ZERO
+    };
+    if let Some(tex) = tri.resolved.base_color_texture {
+        let sample = tex.sample_bilinear(uv);
+        albedo = albedo.component_mul(sample.rgb().to_linear_fast());
+    }
+    if tri.resolved.apply_vertex_color {
+        let vcol = ColorRgba::new(
+            ((a.color_over_w[0] * l0 + b.color_over_w[0] * l1 + c.color_over_w[0] * l2) * w)
+                .clamp(0.0, 1.0),
+            ((a.color_over_w[1] * l0 + b.color_over_w[1] * l1 + c.color_over_w[1] * l2) * w)
+                .clamp(0.0, 1.0),
+            ((a.color_over_w[2] * l0 + b.color_over_w[2] * l1 + c.color_over_w[2] * l2) * w)
+                .clamp(0.0, 1.0),
+            1.0,
+        );
+        albedo = albedo.component_mul(vcol.rgb().to_linear_fast());
+    }
+
+    let emissive_linear = if let Some(em_tex) = tri.resolved.emissive_texture {
+        let sample = em_tex.sample_bilinear(uv);
+        tri.resolved
+            .emissive_linear
+            .component_mul(sample.rgb().to_linear_fast())
+    } else {
+        tri.resolved.emissive_linear
+    };
+
+    let view_dir = (eye_world - world_pos).normalize_or(Vec3::UNIT_Z);
+    shade_prepared_fragment(
+        world_pos,
+        world_normal,
+        view_dir,
+        albedo,
+        tri,
+        emissive_linear,
+        0.0,
+        lighting,
+    )
+}
+
+#[inline]
+fn background_premul_at_sy(mode: BackgroundMode, sy: u32, total_rh: u32) -> [f32; 4] {
+    match mode {
+        BackgroundMode::Transparent => [0.0, 0.0, 0.0, 0.0],
+        BackgroundMode::Solid { color } => premul_color(color),
+        BackgroundMode::VerticalGradient { top, bottom } => {
+            let denom = (total_rh.saturating_sub(1)).max(1) as f32;
+            let t = sy as f32 / denom;
+            premul_color(top.lerp(bottom, t))
+        }
+    }
+}
+
+/// Pass 2 fast path: resolves visible opaque `tri_id_buf` directly to RGBA8 output without
+/// touching `color_buf`, applying 4x MSAA single-center shading on interior untextured blocks
+/// and full 4-subpixel shading on silhouette/crease edges & textured surfaces.
+#[allow(clippy::too_many_arguments)]
+fn resolve_opaque_strip_direct_to_rgba8(
+    opaque_tris: &[PreparedTriangle<'_>],
+    tri_id_buf: &[u32],
+    depth_buf: &[f32],
+    lighting: &PreparedLighting,
+    eye_world: Vec3,
+    settings: RenderSettings,
+    tile_ox: i32,
+    strip_sy0: i32,
+    total_rh: u32,
+    tile_out_w: usize,
+    strip_out_h: usize,
+    out_x0: usize,
+    strip_rel_y0: usize,
+    out_w: usize,
+    band_out_pixels: &mut [u8],
+) {
+    let ss = u32::from(settings.supersample);
+    let is_transparent = matches!(settings.background, BackgroundMode::Transparent);
+    let alpha_mode = settings.alpha_mode;
+
+    if ss == 2 {
+        let src_w = tile_out_w * 2;
+        for ly in 0..strip_out_h {
+            let row0 = (ly * 2) * src_w;
+            let row1 = row0 + src_w;
+            let gy0 = strip_sy0 + (ly * 2) as i32;
+            let bg0 = background_premul_at_sy(settings.background, gy0 as u32, total_rh);
+            let bg1 = background_premul_at_sy(settings.background, (gy0 + 1) as u32, total_rh);
+            let bg_avg = [
+                (bg0[0] + bg1[0]) * 0.5,
+                (bg0[1] + bg1[1]) * 0.5,
+                (bg0[2] + bg1[2]) * 0.5,
+                (bg0[3] + bg1[3]) * 0.5,
+            ];
+            let mut bg_avg_u8 = [0_u8; 4];
+            if !is_transparent {
+                pack_pixel_rgba8(
+                    bg_avg[0],
+                    bg_avg[1],
+                    bg_avg[2],
+                    bg_avg[3],
+                    alpha_mode,
+                    &mut bg_avg_u8,
+                );
+            }
+            let dst_row = ((strip_rel_y0 + ly) * out_w + out_x0) * 4;
+
+            for lx in 0..tile_out_w {
+                let sx = lx * 2;
+                let id00 = tri_id_buf[row0 + sx];
+                let id10 = tri_id_buf[row0 + sx + 1];
+                let id01 = tri_id_buf[row1 + sx];
+                let id11 = tri_id_buf[row1 + sx + 1];
+
+                let dst = &mut band_out_pixels[dst_row + lx * 4..dst_row + lx * 4 + 4];
+
+                if id00 == EMPTY_TRI_ID
+                    && id10 == EMPTY_TRI_ID
+                    && id01 == EMPTY_TRI_ID
+                    && id11 == EMPTY_TRI_ID
+                {
+                    if !is_transparent {
+                        dst.copy_from_slice(&bg_avg_u8);
+                    }
+                    continue;
+                }
+
+                let gx0 = tile_ox + sx as i32;
+
+                // 4x MSAA fast path: all 4 subpixels belong to the same untextured opaque triangle.
+                if id00 != EMPTY_TRI_ID && id00 == id10 && id00 == id01 && id00 == id11 {
+                    let tri = &opaque_tris[id00 as usize];
+                    if !tri.has_any_texture {
+                        let rgb = shade_opaque_triangle_at(
+                            tri,
+                            gx0 as f32 + 1.0,
+                            gy0 as f32 + 1.0,
+                            lighting,
+                            eye_world,
+                        );
+                        dst[0] = float_to_u8(rgb.x);
+                        dst[1] = float_to_u8(rgb.y);
+                        dst[2] = float_to_u8(rgb.z);
+                        dst[3] = 255;
+                        continue;
+                    }
+                }
+
+                // Interior smooth-mesh seam fast path: all 4 subpixels are opaque, depth-continuous,
+                // untextured, and share identical material & smooth facing (no silhouette or crease).
+                if id00 != EMPTY_TRI_ID
+                    && id10 != EMPTY_TRI_ID
+                    && id01 != EMPTY_TRI_ID
+                    && id11 != EMPTY_TRI_ID
+                {
+                    let d00 = depth_buf[row0 + sx];
+                    let d10 = depth_buf[row0 + sx + 1];
+                    let d01 = depth_buf[row1 + sx];
+                    let d11 = depth_buf[row1 + sx + 1];
+                    let d_min = d00.min(d10).min(d01).min(d11);
+                    let d_max = d00.max(d10).max(d01).max(d11);
+                    if d_max - d_min < 0.0008 {
+                        let t0 = &opaque_tris[id00 as usize];
+                        let t1 = &opaque_tris[id10 as usize];
+                        let t2 = &opaque_tris[id01 as usize];
+                        let t3 = &opaque_tris[id11 as usize];
+                        if !t0.has_per_pixel_albedo
+                            && !t0.has_any_texture
+                            && t0.base_albedo == t1.base_albedo
+                            && t0.base_albedo == t2.base_albedo
+                            && t0.base_albedo == t3.base_albedo
+                            && t0.metallic == t1.metallic
+                            && t0.metallic == t2.metallic
+                            && t0.metallic == t3.metallic
+                            && t0.roughness == t1.roughness
+                            && t0.roughness == t2.roughness
+                            && t0.roughness == t3.roughness
+                            && t0.is_backface == t1.is_backface
+                            && t0.is_backface == t2.is_backface
+                            && t0.is_backface == t3.is_backface
+                        {
+                            // Verify smooth normal continuity across adjacent triangles (skip sharp creases).
+                            let n0 = t0.a.world_normal_over_w;
+                            let n1 = t1.a.world_normal_over_w;
+                            let n2 = t2.a.world_normal_over_w;
+                            let n3 = t3.a.world_normal_over_w;
+                            let dot_ok = n0.dot(n1)
+                                > 0.96 * (n0.length_sq() * n1.length_sq()).sqrt()
+                                && n0.dot(n2) > 0.96 * (n0.length_sq() * n2.length_sq()).sqrt()
+                                && n0.dot(n3) > 0.96 * (n0.length_sq() * n3.length_sq()).sqrt();
+                            if dot_ok {
+                                let rgb = shade_opaque_triangle_at(
+                                    t0,
+                                    gx0 as f32 + 0.5,
+                                    gy0 as f32 + 0.5,
+                                    lighting,
+                                    eye_world,
+                                );
+                                dst[0] = float_to_u8(rgb.x);
+                                dst[1] = float_to_u8(rgb.y);
+                                dst[2] = float_to_u8(rgb.z);
+                                dst[3] = 255;
+                                continue;
+                            }
+                        }
+                    }
+                }
+
+                // Edge, crease, or textured pixel: shade all 4 subpixels accurately.
+                let c00 = if id00 == EMPTY_TRI_ID {
+                    bg0
+                } else {
+                    let rgb = shade_opaque_triangle_at(
+                        &opaque_tris[id00 as usize],
+                        gx0 as f32 + 0.5,
+                        gy0 as f32 + 0.5,
+                        lighting,
+                        eye_world,
+                    );
+                    [rgb.x, rgb.y, rgb.z, 1.0]
+                };
+                let c10 = if id10 == EMPTY_TRI_ID {
+                    bg0
+                } else {
+                    let rgb = shade_opaque_triangle_at(
+                        &opaque_tris[id10 as usize],
+                        gx0 as f32 + 1.5,
+                        gy0 as f32 + 0.5,
+                        lighting,
+                        eye_world,
+                    );
+                    [rgb.x, rgb.y, rgb.z, 1.0]
+                };
+                let c01 = if id01 == EMPTY_TRI_ID {
+                    bg1
+                } else {
+                    let rgb = shade_opaque_triangle_at(
+                        &opaque_tris[id01 as usize],
+                        gx0 as f32 + 0.5,
+                        gy0 as f32 + 1.5,
+                        lighting,
+                        eye_world,
+                    );
+                    [rgb.x, rgb.y, rgb.z, 1.0]
+                };
+                let c11 = if id11 == EMPTY_TRI_ID {
+                    bg1
+                } else {
+                    let rgb = shade_opaque_triangle_at(
+                        &opaque_tris[id11 as usize],
+                        gx0 as f32 + 1.5,
+                        gy0 as f32 + 1.5,
+                        lighting,
+                        eye_world,
+                    );
+                    [rgb.x, rgb.y, rgb.z, 1.0]
+                };
+
+                let pr = (c00[0] + c10[0] + c01[0] + c11[0]) * 0.25;
+                let pg = (c00[1] + c10[1] + c01[1] + c11[1]) * 0.25;
+                let pb = (c00[2] + c10[2] + c01[2] + c11[2]) * 0.25;
+                let a = (c00[3] + c10[3] + c01[3] + c11[3]) * 0.25;
+                pack_pixel_rgba8(pr, pg, pb, a, alpha_mode, dst);
+            }
+        }
+    } else {
+        for ly in 0..strip_out_h {
+            let row = ly * tile_out_w;
+            let gy = strip_sy0 + ly as i32;
+            let mut bg_u8 = [0_u8; 4];
+            if !is_transparent {
+                let bg = background_premul_at_sy(settings.background, gy as u32, total_rh);
+                pack_pixel_rgba8(bg[0], bg[1], bg[2], bg[3], alpha_mode, &mut bg_u8);
+            }
+            let dst_row = ((strip_rel_y0 + ly) * out_w + out_x0) * 4;
+
+            for lx in 0..tile_out_w {
+                let id = tri_id_buf[row + lx];
+                let dst = &mut band_out_pixels[dst_row + lx * 4..dst_row + lx * 4 + 4];
+                if id == EMPTY_TRI_ID {
+                    if !is_transparent {
+                        dst.copy_from_slice(&bg_u8);
+                    }
+                    continue;
+                }
+                let gx = tile_ox + lx as i32;
+                let rgb = shade_opaque_triangle_at(
+                    &opaque_tris[id as usize],
+                    gx as f32 + 0.5,
+                    gy as f32 + 0.5,
+                    lighting,
+                    eye_world,
+                );
+                dst[0] = float_to_u8(rgb.x);
+                dst[1] = float_to_u8(rgb.y);
+                dst[2] = float_to_u8(rgb.z);
+                dst[3] = 255;
+            }
+        }
+    }
+}
+
+/// Resolves visible opaque pixels from `tri_id_buf` into `color_buf` before masked/translucent passes.
+#[allow(clippy::too_many_arguments)]
+fn resolve_opaque_strip_into_color_buf(
+    opaque_tris: &[PreparedTriangle<'_>],
+    tri_id_buf: &[u32],
+    lighting: &PreparedLighting,
+    eye_world: Vec3,
+    ss: u32,
+    tile_ox: i32,
+    strip_sy0: i32,
+    tile_out_w: usize,
+    strip_out_h: usize,
+    color_buf: &mut [[f32; 4]],
+) {
+    if ss == 2 {
+        let src_w = tile_out_w * 2;
+        for ly in 0..strip_out_h {
+            let row0 = (ly * 2) * src_w;
+            let row1 = row0 + src_w;
+            let gy0 = strip_sy0 + (ly * 2) as i32;
+            for lx in 0..tile_out_w {
+                let sx = lx * 2;
+                let id00 = tri_id_buf[row0 + sx];
+                let id10 = tri_id_buf[row0 + sx + 1];
+                let id01 = tri_id_buf[row1 + sx];
+                let id11 = tri_id_buf[row1 + sx + 1];
+
+                if id00 == EMPTY_TRI_ID
+                    && id10 == EMPTY_TRI_ID
+                    && id01 == EMPTY_TRI_ID
+                    && id11 == EMPTY_TRI_ID
+                {
+                    continue;
+                }
+
+                let gx0 = tile_ox + sx as i32;
+                if id00 != EMPTY_TRI_ID && id00 == id10 && id00 == id01 && id00 == id11 {
+                    let tri = &opaque_tris[id00 as usize];
+                    if !tri.has_any_texture {
+                        let rgb = shade_opaque_triangle_at(
+                            tri,
+                            gx0 as f32 + 1.0,
+                            gy0 as f32 + 1.0,
+                            lighting,
+                            eye_world,
+                        );
+                        let px = [rgb.x, rgb.y, rgb.z, 1.0];
+                        color_buf[row0 + sx] = px;
+                        color_buf[row0 + sx + 1] = px;
+                        color_buf[row1 + sx] = px;
+                        color_buf[row1 + sx + 1] = px;
+                        continue;
+                    }
+                }
+
+                if id00 != EMPTY_TRI_ID {
+                    let rgb = shade_opaque_triangle_at(
+                        &opaque_tris[id00 as usize],
+                        gx0 as f32 + 0.5,
+                        gy0 as f32 + 0.5,
+                        lighting,
+                        eye_world,
+                    );
+                    color_buf[row0 + sx] = [rgb.x, rgb.y, rgb.z, 1.0];
+                }
+                if id10 != EMPTY_TRI_ID {
+                    let rgb = shade_opaque_triangle_at(
+                        &opaque_tris[id10 as usize],
+                        gx0 as f32 + 1.5,
+                        gy0 as f32 + 0.5,
+                        lighting,
+                        eye_world,
+                    );
+                    color_buf[row0 + sx + 1] = [rgb.x, rgb.y, rgb.z, 1.0];
+                }
+                if id01 != EMPTY_TRI_ID {
+                    let rgb = shade_opaque_triangle_at(
+                        &opaque_tris[id01 as usize],
+                        gx0 as f32 + 0.5,
+                        gy0 as f32 + 1.5,
+                        lighting,
+                        eye_world,
+                    );
+                    color_buf[row1 + sx] = [rgb.x, rgb.y, rgb.z, 1.0];
+                }
+                if id11 != EMPTY_TRI_ID {
+                    let rgb = shade_opaque_triangle_at(
+                        &opaque_tris[id11 as usize],
+                        gx0 as f32 + 1.5,
+                        gy0 as f32 + 1.5,
+                        lighting,
+                        eye_world,
+                    );
+                    color_buf[row1 + sx + 1] = [rgb.x, rgb.y, rgb.z, 1.0];
+                }
+            }
+        }
+    } else {
+        for ly in 0..strip_out_h {
+            let row = ly * tile_out_w;
+            let gy = strip_sy0 + ly as i32;
+            for lx in 0..tile_out_w {
+                let id = tri_id_buf[row + lx];
+                if id == EMPTY_TRI_ID {
+                    continue;
+                }
+                let gx = tile_ox + lx as i32;
+                let rgb = shade_opaque_triangle_at(
+                    &opaque_tris[id as usize],
+                    gx as f32 + 0.5,
+                    gy as f32 + 0.5,
+                    lighting,
+                    eye_world,
+                );
+                color_buf[row + lx] = [rgb.x, rgb.y, rgb.z, 1.0];
+            }
+        }
+    }
 }
 
 /// Composites a foreground RGBA8 image (typically a transparent 3D render) over a
@@ -432,6 +1514,10 @@ pub fn composite_rgba_over(
         .zip(foreground.pixels.as_chunks::<4>().0.iter())
         .zip(out.as_chunks_mut::<4>().0.iter_mut())
     {
+        if fg[3] == 0 {
+            dst.copy_from_slice(bg);
+            continue;
+        }
         let (bg_r, bg_g, bg_b, bg_a) = to_premultiplied_f32(bg, background.alpha_mode);
         let (fg_r, fg_g, fg_b, fg_a) = to_premultiplied_f32(fg, foreground.alpha_mode);
 
@@ -450,9 +1536,10 @@ pub fn composite_rgba_over(
             }
             AlphaMode::Straight => {
                 if out_a > 1e-5 {
-                    dst[0] = float_to_u8(out_pr / out_a);
-                    dst[1] = float_to_u8(out_pg / out_a);
-                    dst[2] = float_to_u8(out_pb / out_a);
+                    let inv_out_a = 1.0 / out_a;
+                    dst[0] = float_to_u8(out_pr * inv_out_a);
+                    dst[1] = float_to_u8(out_pg * inv_out_a);
+                    dst[2] = float_to_u8(out_pb * inv_out_a);
                     dst[3] = float_to_u8(out_a);
                 } else {
                     dst.copy_from_slice(&[0, 0, 0, 0]);
@@ -483,25 +1570,37 @@ pub fn render_scene_over_background(
     composite_rgba_over(background, &rendered_3d)
 }
 
-fn fill_background(buf: &mut [[f32; 4]], width: u32, height: u32, mode: BackgroundMode) {
+fn fill_background_strip(
+    buf: &mut [[f32; 4]],
+    tile_rw: u32,
+    strip_sy0: u32,
+    strip_rh: u32,
+    total_rh: u32,
+    mode: BackgroundMode,
+) {
     match mode {
-        BackgroundMode::Transparent => {}
+        BackgroundMode::Transparent => {
+            buf.fill([0.0_f32; 4]);
+        }
         BackgroundMode::Solid { color } => {
             let premul = premul_color(color);
             buf.fill(premul);
         }
         BackgroundMode::VerticalGradient { top, bottom } => {
-            let denom = (height.saturating_sub(1)).max(1) as f32;
-            for y in 0..height {
-                let t = y as f32 / denom;
+            let denom = (total_rh.saturating_sub(1)).max(1) as f32;
+            let row_w = tile_rw as usize;
+            for local_y in 0..strip_rh {
+                let global_y = strip_sy0 + local_y;
+                let t = global_y as f32 / denom;
                 let premul = premul_color(top.lerp(bottom, t));
-                let row_start = (y as usize) * (width as usize);
-                buf[row_start..row_start + width as usize].fill(premul);
+                let row_start = (local_y as usize) * row_w;
+                buf[row_start..row_start + row_w].fill(premul);
             }
         }
     }
 }
 
+#[inline]
 fn premul_color(color: ColorRgba) -> [f32; 4] {
     let a = color.a.clamp(0.0, 1.0);
     [
@@ -512,9 +1611,11 @@ fn premul_color(color: ColorRgba) -> [f32; 4] {
     ]
 }
 
-/// Clips a triangle against the near plane `z_clip >= 0.0` (with `w_clip > 0`) in clip space.
-fn clip_triangle_near_plane(tri: [ClipVertex; 3]) -> Vec<[ClipVertex; 3]> {
-    let mut poly: Vec<ClipVertex> = Vec::with_capacity(4);
+/// Zero-allocation stack near-plane clipper against `z_clip >= 0.0` (with `w_clip > 0`).
+#[inline]
+fn clip_triangle_near_plane_stack(tri: [ClipVertex; 3]) -> ([[ClipVertex; 3]; 2], usize) {
+    let mut poly = [tri[0]; 4];
+    let mut len = 0usize;
     let inside = |v: &ClipVertex| v.clip.z >= 0.0 && v.clip.w > 1e-5;
 
     for i in 0..3 {
@@ -523,25 +1624,34 @@ fn clip_triangle_near_plane(tri: [ClipVertex; 3]) -> Vec<[ClipVertex; 3]> {
         let cur_in = inside(&cur);
         let next_in = inside(&next);
 
-        if cur_in {
-            poly.push(cur);
+        if cur_in && len < 4 {
+            poly[len] = cur;
+            len += 1;
         }
-        if cur_in != next_in {
+        if cur_in != next_in && len < 4 {
             let denom = cur.clip.z - next.clip.z;
             if denom.abs() > 1e-7 {
                 let t = (cur.clip.z / denom).clamp(0.0, 1.0);
-                poly.push(cur.lerp(next, t));
+                poly[len] = cur.lerp(next, t);
+                len += 1;
             }
         }
     }
 
-    match poly.len() {
-        3 => vec![[poly[0], poly[1], poly[2]]],
-        4 => vec![[poly[0], poly[1], poly[2]], [poly[0], poly[2], poly[3]]],
-        _ => Vec::new(),
+    match len {
+        3 => (
+            [[poly[0], poly[1], poly[2]], [poly[0], poly[1], poly[2]]],
+            1,
+        ),
+        4 => (
+            [[poly[0], poly[1], poly[2]], [poly[0], poly[2], poly[3]]],
+            2,
+        ),
+        _ => ([[tri[0], tri[1], tri[2]], [tri[0], tri[1], tri[2]]], 0),
     }
 }
 
+#[inline]
 fn project_to_screen(v: ClipVertex, width: f32, height: f32) -> ScreenVertex {
     let inv_w = 1.0 / v.clip.w.max(1e-5);
     let ndc_x = v.clip.x * inv_w;
@@ -564,37 +1674,31 @@ fn project_to_screen(v: ClipVertex, width: f32, height: f32) -> ScreenVertex {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn rasterize_triangle(
+#[inline]
+fn prepare_triangle<'a>(
     tri: [ScreenVertex; 3],
-    resolved: &ResolvedTriangleMaterial<'_>,
-    is_translucent_pass: bool,
-    lighting: &LightingRig,
-    eye_world: Vec3,
+    resolved: ResolvedTriangleMaterial<'a>,
+    lighting: &PreparedLighting,
     width: u32,
     height: u32,
-    color_buf: &mut [[f32; 4]],
-    depth_buf: &mut [f32],
-) {
-    let material = &resolved.material;
-    let base_color_texture = resolved.base_color_texture;
-    let emissive_texture = resolved.emissive_texture;
-    let apply_vertex_color = resolved.apply_vertex_color;
-
+) -> Option<PreparedTriangle<'a>> {
     let [v0, v1, v2] = tri;
-    // Screen coordinates have +Y downward, and `edge_fn(a, b, p) = (p - a) x (b - a)`.
-    // Therefore CCW front-facing triangles in world/NDC space produce `area > 0.0`.
     let area = edge_fn(v0.sx, v0.sy, v1.sx, v1.sy, v2.sx, v2.sy);
     if area.abs() < 1e-5 {
-        return;
+        return None;
     }
 
     let is_backface = area < 0.0;
-    if is_backface && !material.double_sided {
-        return;
+    if is_backface && !resolved.material.double_sided {
+        return None;
     }
 
-    // Reorder winding so `signed_area` is always positive for unified edge tests.
+    let min_z = v0.sz.min(v1.sz).min(v2.sz);
+    let max_z = v0.sz.max(v1.sz).max(v2.sz);
+    if max_z < 0.0 || min_z > 1.0 {
+        return None;
+    }
+
     let (a, b, c, inv_area) = if area > 0.0 {
         (v0, v1, v2, 1.0 / area)
     } else {
@@ -607,356 +1711,540 @@ fn rasterize_triangle(
     let max_y = a.sy.max(b.sy).max(c.sy).ceil().min((height as f32) - 1.0) as i32;
 
     if min_x > max_x || min_y > max_y {
-        return;
+        return None;
     }
 
     let base_alpha = if matches!(resolved.alpha_mode, AlphaMode3D::Opaque) {
         1.0
     } else {
-        material.base_color.a.clamp(0.0, 1.0)
+        resolved.material.base_color.a.clamp(0.0, 1.0)
     };
     if base_alpha <= 0.0 {
+        return None;
+    }
+
+    let base_albedo = resolved.material.base_color.rgb().to_linear_fast();
+    let metallic = resolved.material.metallic.clamp(0.0, 1.0);
+    let one_minus_metallic = 1.0 - metallic;
+    let roughness = resolved.material.roughness.clamp(0.04, 1.0);
+    let shininess = 4.0 + (1.0 - roughness) * (1.0 - roughness) * 124.0;
+    let spec_energy = ((shininess + 2.0) * 0.125) * (1.0 - roughness * 0.65);
+    let spec_cutoff = (1e-4_f32 / spec_energy.max(1e-4)).powf(1.0 / shininess);
+    let ambient_scale = 1.0 - 0.35 * metallic;
+    let metal_fill_coeff = metallic * 0.45;
+    let base_f0 = Vec3::new(0.04, 0.04, 0.04).lerp(base_albedo, metallic);
+    let base_ambient_lit = base_albedo.component_mul(lighting.ambient_linear) * ambient_scale;
+    let has_any_texture =
+        resolved.base_color_texture.is_some() || resolved.emissive_texture.is_some();
+    let has_per_pixel_albedo = resolved.base_color_texture.is_some() || resolved.apply_vertex_color;
+
+    let dw0_dx = c.sy - b.sy;
+    let dw0_dy = b.sx - c.sx;
+    let dw1_dx = a.sy - c.sy;
+    let dw1_dy = c.sx - a.sx;
+    let dw2_dx = b.sy - a.sy;
+    let dw2_dy = a.sx - b.sx;
+    let ddepth_dx = (dw0_dx * a.sz + dw1_dx * b.sz + dw2_dx * c.sz) * inv_area;
+    let view_depth = ((1.0 / v0.inv_w) + (1.0 / v1.inv_w) + (1.0 / v2.inv_w)) * (1.0 / 3.0);
+
+    Some(PreparedTriangle {
+        a,
+        b,
+        c,
+        inv_area,
+        is_backface,
+        min_x,
+        max_x,
+        min_y,
+        max_y,
+        dw0_dx,
+        dw0_dy,
+        dw1_dx,
+        dw1_dy,
+        dw2_dx,
+        dw2_dy,
+        ddepth_dx,
+        resolved,
+        base_albedo,
+        base_alpha,
+        metallic,
+        one_minus_metallic,
+        roughness,
+        shininess,
+        spec_energy,
+        spec_cutoff,
+        ambient_scale,
+        metal_fill_coeff,
+        base_f0,
+        base_ambient_lit,
+        has_per_pixel_albedo,
+        has_any_texture,
+        view_depth,
+    })
+}
+
+/// Forward rasterizer used for alpha-masked (`MASK`) and translucent (`BLEND`) triangles.
+#[allow(clippy::too_many_arguments)]
+fn rasterize_prepared_triangle_in_strip(
+    tri: &PreparedTriangle<'_>,
+    is_translucent_pass: bool,
+    lighting: &PreparedLighting,
+    eye_world: Vec3,
+    tile_ox: i32,
+    tile_rw: usize,
+    strip_sy0: i32,
+    strip_sy1: i32,
+    color_buf: &mut [[f32; 4]],
+    depth_buf: &mut [f32],
+) {
+    let y_start = tri.min_y.max(strip_sy0);
+    let y_end = tri.max_y.min(strip_sy1 - 1);
+    if y_start > y_end {
         return;
     }
-    let base_albedo = material.base_color.rgb().to_linear();
 
-    for py in min_y..=max_y {
-        let sample_y = py as f32 + 0.5;
-        let row_offset = (py as usize) * (width as usize);
+    let a = &tri.a;
+    let b = &tri.b;
+    let c = &tri.c;
+    let inv_area = tri.inv_area;
+    let max_off_i = tri.max_x - tri.min_x;
+    let max_off_f = max_off_i as f32;
 
-        for px in min_x..=max_x {
-            let sample_x = px as f32 + 0.5;
-            let w0 = edge_fn(b.sx, b.sy, c.sx, c.sy, sample_x, sample_y);
-            let w1 = edge_fn(c.sx, c.sy, a.sx, a.sy, sample_x, sample_y);
-            let w2 = edge_fn(a.sx, a.sy, b.sx, b.sy, sample_x, sample_y);
+    let start_sample_x = tri.min_x as f32 + 0.5;
+    let start_sample_y = y_start as f32 + 0.5;
+    let mut w0_row = edge_fn(b.sx, b.sy, c.sx, c.sy, start_sample_x, start_sample_y);
+    let mut w1_row = edge_fn(c.sx, c.sy, a.sx, a.sy, start_sample_x, start_sample_y);
+    let mut w2_row = edge_fn(a.sx, a.sy, b.sx, b.sy, start_sample_x, start_sample_y);
 
-            if w0 < -1e-5 || w1 < -1e-5 || w2 < -1e-5 {
-                continue;
-            }
+    let compute_fresnel = is_translucent_pass && tri.metallic < 0.5;
 
-            let l0 = w0 * inv_area;
-            let l1 = w1 * inv_area;
-            let l2 = w2 * inv_area;
+    for py in y_start..=y_end {
+        let mut lo = 0.0_f32;
+        let mut hi = max_off_f;
+        let mut row_empty = false;
 
-            let depth = l0 * a.sz + l1 * b.sz + l2 * c.sz;
-            if !(0.0..=1.0).contains(&depth) {
-                continue;
-            }
-
-            let idx = row_offset + (px as usize);
-            if depth >= depth_buf[idx] {
-                continue;
-            }
-
-            let inv_w = l0 * a.inv_w + l1 * b.inv_w + l2 * c.inv_w;
-            if inv_w <= 1e-7 {
-                continue;
-            }
-            let w = 1.0 / inv_w;
-
-            let world_pos =
-                (a.world_pos_over_w * l0 + b.world_pos_over_w * l1 + c.world_pos_over_w * l2) * w;
-            let mut world_normal = (a.world_normal_over_w * l0
-                + b.world_normal_over_w * l1
-                + c.world_normal_over_w * l2)
-                * w;
-            world_normal = world_normal.normalize_or(Vec3::UNIT_Z);
-            if is_backface {
-                world_normal = -world_normal;
-            }
-
-            let mut albedo = base_albedo;
-            let mut alpha = base_alpha;
-            let uv = if base_color_texture.is_some() || emissive_texture.is_some() {
-                Some(Vec2::new(
-                    (a.uv_over_w.x * l0 + b.uv_over_w.x * l1 + c.uv_over_w.x * l2) * w,
-                    (a.uv_over_w.y * l0 + b.uv_over_w.y * l1 + c.uv_over_w.y * l2) * w,
-                ))
-            } else {
-                None
-            };
-            if let Some(tex) = base_color_texture {
-                let sample = tex.sample_bilinear(uv.expect("uv computed for base_color_texture"));
-                albedo = albedo.component_mul(sample.rgb().to_linear());
-                alpha *= sample.a.clamp(0.0, 1.0);
-            }
-            if apply_vertex_color {
-                let vcol = ColorRgba::new(
-                    ((a.color_over_w[0] * l0 + b.color_over_w[0] * l1 + c.color_over_w[0] * l2)
-                        * w)
-                        .clamp(0.0, 1.0),
-                    ((a.color_over_w[1] * l0 + b.color_over_w[1] * l1 + c.color_over_w[1] * l2)
-                        * w)
-                        .clamp(0.0, 1.0),
-                    ((a.color_over_w[2] * l0 + b.color_over_w[2] * l1 + c.color_over_w[2] * l2)
-                        * w)
-                        .clamp(0.0, 1.0),
-                    ((a.color_over_w[3] * l0 + b.color_over_w[3] * l1 + c.color_over_w[3] * l2)
-                        * w)
-                        .clamp(0.0, 1.0),
-                );
-                albedo = albedo.component_mul(vcol.rgb().to_linear());
-                alpha *= vcol.a;
-            }
-
-            match resolved.alpha_mode {
-                AlphaMode3D::Opaque => {
-                    // Per glTF 2.0 §3.9.4: `OPAQUE` ignores alpha from `baseColorFactor`,
-                    // `baseColorTexture`, and `COLOR_0` and always writes full opacity + depth.
-                    alpha = 1.0;
+        for (w_val, dw) in [
+            (w0_row, tri.dw0_dx),
+            (w1_row, tri.dw1_dx),
+            (w2_row, tri.dw2_dx),
+        ] {
+            if dw > 1e-12 {
+                let t = (-1e-5 - w_val) / dw;
+                if t > lo {
+                    lo = t;
                 }
-                AlphaMode3D::Mask(cutoff) => {
-                    if alpha < cutoff {
-                        continue;
-                    }
-                    alpha = 1.0;
+            } else if dw < -1e-12 {
+                let t = (-1e-5 - w_val) / dw;
+                if t < hi {
+                    hi = t;
                 }
-                AlphaMode3D::Blend => {}
-            }
-
-            if alpha <= 0.0 {
-                continue;
-            }
-
-            let emissive_linear = if let Some(em_tex) = emissive_texture {
-                let sample = em_tex.sample_bilinear(uv.expect("uv computed for emissive_texture"));
-                resolved
-                    .emissive_linear
-                    .component_mul(sample.rgb().to_linear())
-            } else {
-                resolved.emissive_linear
-            };
-
-            let fresnel_glass = if is_translucent_pass && material.metallic < 0.5 {
-                let view_dir = (eye_world - world_pos).normalize_or(Vec3::UNIT_Z);
-                let n_dot_v = world_normal.dot(view_dir).abs().clamp(0.0, 1.0);
-                0.04 + 0.96 * (1.0 - n_dot_v).powi(5)
-            } else {
-                0.0
-            };
-
-            let shaded_rgb = shade_fragment_with_albedo(
-                world_pos,
-                world_normal,
-                eye_world,
-                albedo,
-                material,
-                emissive_linear,
-                fresnel_glass,
-                lighting,
-            );
-
-            let effective_alpha = if is_translucent_pass {
-                (alpha + fresnel_glass * 0.16 * (1.0 - alpha)).clamp(0.0, 0.98)
-            } else {
-                alpha
-            };
-
-            let src_premul = [
-                shaded_rgb.x * effective_alpha,
-                shaded_rgb.y * effective_alpha,
-                shaded_rgb.z * effective_alpha,
-                effective_alpha,
-            ];
-
-            if !is_translucent_pass && effective_alpha >= 0.999 {
-                depth_buf[idx] = depth;
-                color_buf[idx] = src_premul;
-            } else {
-                let dst = color_buf[idx];
-                let inv_a = 1.0 - effective_alpha;
-                color_buf[idx] = [
-                    src_premul[0] + dst[0] * inv_a,
-                    src_premul[1] + dst[1] * inv_a,
-                    src_premul[2] + dst[2] * inv_a,
-                    effective_alpha + dst[3] * inv_a,
-                ];
+            } else if w_val < -1e-5 {
+                row_empty = true;
+                break;
             }
         }
+
+        if !row_empty && lo <= hi {
+            let off_start = (lo.floor() as i32).max(0);
+            let off_end = (hi.ceil() as i32).min(max_off_i);
+
+            if off_start <= off_end {
+                let local_row_offset = ((py - strip_sy0) as usize) * tile_rw;
+                let off_f = off_start as f32;
+                let mut w0 = w0_row + tri.dw0_dx * off_f;
+                let mut w1 = w1_row + tri.dw1_dx * off_f;
+                let mut w2 = w2_row + tri.dw2_dx * off_f;
+
+                for off in off_start..=off_end {
+                    if w0 >= -1e-5 && w1 >= -1e-5 && w2 >= -1e-5 {
+                        let l0 = w0 * inv_area;
+                        let l1 = w1 * inv_area;
+                        let l2 = w2 * inv_area;
+
+                        let depth = l0 * a.sz + l1 * b.sz + l2 * c.sz;
+                        if (0.0..=1.0).contains(&depth) {
+                            let lx = (tri.min_x + off - tile_ox) as usize;
+                            let idx = local_row_offset + lx;
+                            if depth < depth_buf[idx] {
+                                let inv_w = l0 * a.inv_w + l1 * b.inv_w + l2 * c.inv_w;
+                                if inv_w > 1e-7 {
+                                    let w = 1.0 / inv_w;
+
+                                    let world_pos = Vec3::new(
+                                        (a.world_pos_over_w.x * l0
+                                            + b.world_pos_over_w.x * l1
+                                            + c.world_pos_over_w.x * l2)
+                                            * w,
+                                        (a.world_pos_over_w.y * l0
+                                            + b.world_pos_over_w.y * l1
+                                            + c.world_pos_over_w.y * l2)
+                                            * w,
+                                        (a.world_pos_over_w.z * l0
+                                            + b.world_pos_over_w.z * l1
+                                            + c.world_pos_over_w.z * l2)
+                                            * w,
+                                    );
+                                    let mut world_normal = Vec3::new(
+                                        (a.world_normal_over_w.x * l0
+                                            + b.world_normal_over_w.x * l1
+                                            + c.world_normal_over_w.x * l2)
+                                            * w,
+                                        (a.world_normal_over_w.y * l0
+                                            + b.world_normal_over_w.y * l1
+                                            + c.world_normal_over_w.y * l2)
+                                            * w,
+                                        (a.world_normal_over_w.z * l0
+                                            + b.world_normal_over_w.z * l1
+                                            + c.world_normal_over_w.z * l2)
+                                            * w,
+                                    )
+                                    .normalize_or(Vec3::UNIT_Z);
+                                    if tri.is_backface {
+                                        world_normal = -world_normal;
+                                    }
+
+                                    let uv = if tri.has_any_texture {
+                                        Vec2::new(
+                                            (a.uv_over_w.x * l0
+                                                + b.uv_over_w.x * l1
+                                                + c.uv_over_w.x * l2)
+                                                * w,
+                                            (a.uv_over_w.y * l0
+                                                + b.uv_over_w.y * l1
+                                                + c.uv_over_w.y * l2)
+                                                * w,
+                                        )
+                                    } else {
+                                        Vec2::ZERO
+                                    };
+
+                                    let mut albedo = tri.base_albedo;
+                                    let mut alpha = tri.base_alpha;
+                                    if let Some(tex) = tri.resolved.base_color_texture {
+                                        let sample = tex.sample_bilinear(uv);
+                                        albedo =
+                                            albedo.component_mul(sample.rgb().to_linear_fast());
+                                        alpha *= sample.a.clamp(0.0, 1.0);
+                                    }
+                                    if tri.resolved.apply_vertex_color {
+                                        let vcol = ColorRgba::new(
+                                            ((a.color_over_w[0] * l0
+                                                + b.color_over_w[0] * l1
+                                                + c.color_over_w[0] * l2)
+                                                * w)
+                                                .clamp(0.0, 1.0),
+                                            ((a.color_over_w[1] * l0
+                                                + b.color_over_w[1] * l1
+                                                + c.color_over_w[1] * l2)
+                                                * w)
+                                                .clamp(0.0, 1.0),
+                                            ((a.color_over_w[2] * l0
+                                                + b.color_over_w[2] * l1
+                                                + c.color_over_w[2] * l2)
+                                                * w)
+                                                .clamp(0.0, 1.0),
+                                            ((a.color_over_w[3] * l0
+                                                + b.color_over_w[3] * l1
+                                                + c.color_over_w[3] * l2)
+                                                * w)
+                                                .clamp(0.0, 1.0),
+                                        );
+                                        albedo = albedo.component_mul(vcol.rgb().to_linear_fast());
+                                        alpha *= vcol.a;
+                                    }
+
+                                    let passed_alpha = match tri.resolved.alpha_mode {
+                                        AlphaMode3D::Opaque => {
+                                            alpha = 1.0;
+                                            true
+                                        }
+                                        AlphaMode3D::Mask(cutoff) => {
+                                            if alpha < cutoff {
+                                                false
+                                            } else {
+                                                alpha = 1.0;
+                                                true
+                                            }
+                                        }
+                                        AlphaMode3D::Blend => alpha > 0.0,
+                                    };
+
+                                    if passed_alpha {
+                                        let emissive_linear =
+                                            if let Some(em_tex) = tri.resolved.emissive_texture {
+                                                let sample = em_tex.sample_bilinear(uv);
+                                                tri.resolved
+                                                    .emissive_linear
+                                                    .component_mul(sample.rgb().to_linear_fast())
+                                            } else {
+                                                tri.resolved.emissive_linear
+                                            };
+
+                                        let view_dir =
+                                            (eye_world - world_pos).normalize_or(Vec3::UNIT_Z);
+                                        let fresnel_glass = if compute_fresnel {
+                                            let n_dot_v =
+                                                world_normal.dot(view_dir).abs().clamp(0.0, 1.0);
+                                            let om = 1.0 - n_dot_v;
+                                            let om2 = om * om;
+                                            0.04 + 0.96 * om2 * om2 * om
+                                        } else {
+                                            0.0
+                                        };
+
+                                        let shaded_rgb = shade_prepared_fragment(
+                                            world_pos,
+                                            world_normal,
+                                            view_dir,
+                                            albedo,
+                                            tri,
+                                            emissive_linear,
+                                            fresnel_glass,
+                                            lighting,
+                                        );
+
+                                        let effective_alpha = if is_translucent_pass {
+                                            (alpha + fresnel_glass * 0.16 * (1.0 - alpha))
+                                                .clamp(0.0, 0.98)
+                                        } else {
+                                            alpha
+                                        };
+
+                                        let src_premul = [
+                                            shaded_rgb.x * effective_alpha,
+                                            shaded_rgb.y * effective_alpha,
+                                            shaded_rgb.z * effective_alpha,
+                                            effective_alpha,
+                                        ];
+
+                                        if !is_translucent_pass && effective_alpha >= 0.999 {
+                                            depth_buf[idx] = depth;
+                                            color_buf[idx] = src_premul;
+                                        } else {
+                                            let dst = color_buf[idx];
+                                            let inv_a = 1.0 - effective_alpha;
+                                            color_buf[idx] = [
+                                                src_premul[0] + dst[0] * inv_a,
+                                                src_premul[1] + dst[1] * inv_a,
+                                                src_premul[2] + dst[2] * inv_a,
+                                                effective_alpha + dst[3] * inv_a,
+                                            ];
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    w0 += tri.dw0_dx;
+                    w1 += tri.dw1_dx;
+                    w2 += tri.dw2_dx;
+                }
+            }
+        }
+
+        w0_row += tri.dw0_dy;
+        w1_row += tri.dw1_dy;
+        w2_row += tri.dw2_dy;
     }
 }
 
+#[inline]
 fn edge_fn(ax: f32, ay: f32, bx: f32, by: f32, px: f32, py: f32) -> f32 {
     (px - ax) * (by - ay) - (py - ay) * (bx - ax)
 }
 
-/// Evaluates Blinn-Phong + metallic-roughness PBR-inspired direct + ambient illumination,
-/// adding subtle Fresnel glass reflection and unattenuated linear emissive emission.
+#[inline]
 #[allow(clippy::too_many_arguments)]
-fn shade_fragment_with_albedo(
+fn shade_prepared_fragment(
     world_pos: Vec3,
     normal: Vec3,
-    eye_world: Vec3,
+    view_dir: Vec3,
     albedo: Vec3,
-    material: &Material3D,
+    tri: &PreparedTriangle<'_>,
     emissive_linear: Vec3,
     fresnel_glass: f32,
-    lighting: &LightingRig,
+    lighting: &PreparedLighting,
 ) -> Vec3 {
-    let metallic = material.metallic.clamp(0.0, 1.0);
-    let roughness = material.roughness.clamp(0.04, 1.0);
+    let (f0, mut lit_rgb) = if tri.has_per_pixel_albedo {
+        let f0 = Vec3::new(0.04, 0.04, 0.04).lerp(albedo, tri.metallic);
+        let amb = albedo.component_mul(lighting.ambient_linear) * tri.ambient_scale;
+        (f0, amb)
+    } else {
+        (tri.base_f0, tri.base_ambient_lit)
+    };
 
-    let view_dir = (eye_world - world_pos).normalize_or(Vec3::UNIT_Z);
-    let f0 = Vec3::new(0.04, 0.04, 0.04).lerp(albedo, metallic);
-    let shininess = 4.0 + (1.0 - roughness).powi(2) * 124.0;
-    let spec_energy = ((shininess + 2.0) / 8.0) * (1.0 - roughness * 0.65);
-
-    let ambient_color = lighting.ambient.color.to_linear() * lighting.ambient.intensity;
-    let mut lit_rgb = albedo.component_mul(ambient_color) * (1.0 - 0.35 * metallic);
-
-    // Subtle Fresnel specular rim reflection on translucent dielectric glass surfaces.
     if fresnel_glass > 0.0 {
-        let glass_refl = fresnel_glass * 0.22 * (1.0 - roughness * 0.5);
+        let glass_refl = fresnel_glass * 0.22 * (1.0 - tri.roughness * 0.5);
         lit_rgb = lit_rgb + Vec3::new(0.88, 0.94, 1.0) * glass_refl;
     }
 
-    // Directional lights (`direction` is ray travel direction; surface->light is `-direction`).
-    for light in &lighting.directional_lights {
-        if !light.enabled || light.intensity <= 0.0 {
+    for light in &lighting.directional {
+        let n_dot_l = normal.dot(light.light_dir);
+        if n_dot_l <= 0.0 {
             continue;
         }
-        let light_dir = (-light.direction).normalize_or(Vec3::UNIT_Z);
-        let radiance = light.color.to_linear() * light.intensity;
         lit_rgb = lit_rgb
-            + accumulate_light(
+            + accumulate_prepared_light(
                 normal,
                 view_dir,
-                light_dir,
-                radiance,
+                light.light_dir,
+                light.radiance,
+                n_dot_l,
                 albedo,
                 f0,
-                metallic,
-                shininess,
-                spec_energy,
+                tri,
             );
     }
 
-    // Point lights with smooth range falloff.
-    for light in &lighting.point_lights {
-        if !light.enabled || light.intensity <= 0.0 {
-            continue;
-        }
+    for light in &lighting.point {
         let to_light = light.position - world_pos;
         let dist_sq = to_light.length_sq();
-        let dist = dist_sq.sqrt();
-        if dist <= 1e-6 {
+        if dist_sq <= 1e-12 {
             continue;
         }
-        let light_dir = to_light * (1.0 / dist);
-        let range_norm = dist / light.range.max(0.01);
-        let attenuation = 1.0 / (1.0 + range_norm * range_norm * 4.0);
-        let radiance = light.color.to_linear() * (light.intensity * attenuation);
+        let inv_dist = 1.0 / dist_sq.sqrt();
+        let light_dir = to_light * inv_dist;
+        let n_dot_l = normal.dot(light_dir);
+        if n_dot_l <= 0.0 {
+            continue;
+        }
+        let attenuation = 1.0 / (1.0 + dist_sq * light.inv_range_sq_4);
+        let radiance = light.radiance_base * attenuation;
         lit_rgb = lit_rgb
-            + accumulate_light(
-                normal,
-                view_dir,
-                light_dir,
-                radiance,
-                albedo,
-                f0,
-                metallic,
-                shininess,
-                spec_energy,
+            + accumulate_prepared_light(
+                normal, view_dir, light_dir, radiance, n_dot_l, albedo, f0, tri,
             );
     }
 
-    // Gentle highlight compression on lit reflections; self-illuminated emissive is added
-    // unattenuated so LED/neon materials glow vividly even on shadowed faces or dark ambient.
-    let mapped_lit = Vec3::new(
-        lit_rgb.x / (1.0 + 0.35 * lit_rgb.x),
-        lit_rgb.y / (1.0 + 0.35 * lit_rgb.y),
-        lit_rgb.z / (1.0 + 0.35 * lit_rgb.z),
-    );
-    let total_linear = Vec3::new(
-        (mapped_lit.x + emissive_linear.x).clamp(0.0, 1.0),
-        (mapped_lit.y + emissive_linear.y).clamp(0.0, 1.0),
-        (mapped_lit.z + emissive_linear.z).clamp(0.0, 1.0),
-    );
+    let mapped_x = lit_rgb.x / (1.0 + 0.35 * lit_rgb.x);
+    let mapped_y = lit_rgb.y / (1.0 + 0.35 * lit_rgb.y);
+    let mapped_z = lit_rgb.z / (1.0 + 0.35 * lit_rgb.z);
+
     Vec3::new(
-        linear_to_srgb(total_linear.x),
-        linear_to_srgb(total_linear.y),
-        linear_to_srgb(total_linear.z),
+        linear_to_srgb_fast(mapped_x + emissive_linear.x),
+        linear_to_srgb_fast(mapped_y + emissive_linear.y),
+        linear_to_srgb_fast(mapped_z + emissive_linear.z),
     )
 }
 
+#[inline]
 #[allow(clippy::too_many_arguments)]
-fn accumulate_light(
+fn accumulate_prepared_light(
     normal: Vec3,
     view_dir: Vec3,
     light_dir: Vec3,
     radiance: Vec3,
+    n_dot_l: f32,
     albedo: Vec3,
     f0: Vec3,
-    metallic: f32,
-    shininess: f32,
-    spec_energy: f32,
+    tri: &PreparedTriangle<'_>,
 ) -> Vec3 {
-    let n_dot_l = normal.dot(light_dir).max(0.0);
-    if n_dot_l <= 0.0 {
-        return Vec3::ZERO;
-    }
-    let diffuse = albedo * ((1.0 - metallic) * n_dot_l);
+    let diffuse = albedo * (tri.one_minus_metallic * n_dot_l);
     let half_vec = (light_dir + view_dir).normalize_or(normal);
-    let n_dot_h = normal.dot(half_vec).max(0.0);
-    let spec_factor = n_dot_h.powf(shininess) * spec_energy * n_dot_l;
-    // Broad studio reflection fill keeps high-metallic surfaces (e.g. gold) vivid without an IBL cubemap.
-    let metal_fill = metallic * 0.45 * n_dot_l;
+    let n_dot_h = normal.dot(half_vec);
+    let spec_factor = if n_dot_h >= tri.spec_cutoff {
+        fast_pow_unit(n_dot_h, tri.shininess) * tri.spec_energy * n_dot_l
+    } else {
+        0.0
+    };
+    let metal_fill = tri.metal_fill_coeff * n_dot_l;
     let specular = f0 * (spec_factor + metal_fill);
     (diffuse + specular).component_mul(radiance)
 }
 
-fn downsample_2x2(src: &[[f32; 4]], width: u32, height: u32) -> Vec<[f32; 4]> {
-    let src_w = (width * 2) as usize;
-    let mut out = vec![[0.0_f32; 4]; (width as usize) * (height as usize)];
-
-    for y in 0..height as usize {
-        for x in 0..width as usize {
-            let s00 = src[(y * 2) * src_w + (x * 2)];
-            let s10 = src[(y * 2) * src_w + (x * 2 + 1)];
-            let s01 = src[(y * 2 + 1) * src_w + (x * 2)];
-            let s11 = src[(y * 2 + 1) * src_w + (x * 2 + 1)];
-            out[y * (width as usize) + x] = [
-                (s00[0] + s10[0] + s01[0] + s11[0]) * 0.25,
-                (s00[1] + s10[1] + s01[1] + s11[1]) * 0.25,
-                (s00[2] + s10[2] + s01[2] + s11[2]) * 0.25,
-                (s00[3] + s10[3] + s01[3] + s11[3]) * 0.25,
-            ];
-        }
-    }
-    out
-}
-
-fn pack_rgba8(premul_pixels: &[[f32; 4]], alpha_mode: AlphaMode) -> Vec<u8> {
-    let mut out = Vec::with_capacity(premul_pixels.len() * 4);
-    for &[pr, pg, pb, a] in premul_pixels {
-        let clamped_a = a.clamp(0.0, 1.0);
-        match alpha_mode {
-            AlphaMode::Premultiplied => {
-                out.push(float_to_u8(pr));
-                out.push(float_to_u8(pg));
-                out.push(float_to_u8(pb));
-                out.push(float_to_u8(clamped_a));
-            }
-            AlphaMode::Straight => {
-                if clamped_a > 1e-5 {
-                    out.push(float_to_u8(pr / clamped_a));
-                    out.push(float_to_u8(pg / clamped_a));
-                    out.push(float_to_u8(pb / clamped_a));
-                    out.push(float_to_u8(clamped_a));
-                } else {
-                    out.extend_from_slice(&[0, 0, 0, 0]);
+#[allow(clippy::too_many_arguments)]
+fn downsample_and_pack_strip(
+    src: &[[f32; 4]],
+    ss: u32,
+    tile_out_w: usize,
+    strip_out_h: usize,
+    out_x0: usize,
+    strip_rel_y0: usize,
+    out_w: usize,
+    alpha_mode: AlphaMode,
+    out_is_zeroed: bool,
+    band_out_pixels: &mut [u8],
+) {
+    if ss == 2 {
+        let src_w = tile_out_w * 2;
+        for ly in 0..strip_out_h {
+            let src_row0 = (ly * 2) * src_w;
+            let src_row1 = src_row0 + src_w;
+            let dst_row = ((strip_rel_y0 + ly) * out_w + out_x0) * 4;
+            for lx in 0..tile_out_w {
+                let sx = lx * 2;
+                let s00 = src[src_row0 + sx];
+                let s10 = src[src_row0 + sx + 1];
+                let s01 = src[src_row1 + sx];
+                let s11 = src[src_row1 + sx + 1];
+                let a = (s00[3] + s10[3] + s01[3] + s11[3]) * 0.25;
+                let dst = &mut band_out_pixels[dst_row + lx * 4..dst_row + lx * 4 + 4];
+                if a <= 1e-5 {
+                    if !out_is_zeroed {
+                        dst.copy_from_slice(&[0, 0, 0, 0]);
+                    }
+                    continue;
                 }
+                let pr = (s00[0] + s10[0] + s01[0] + s11[0]) * 0.25;
+                let pg = (s00[1] + s10[1] + s01[1] + s11[1]) * 0.25;
+                let pb = (s00[2] + s10[2] + s01[2] + s11[2]) * 0.25;
+                pack_pixel_rgba8(pr, pg, pb, a, alpha_mode, dst);
+            }
+        }
+    } else {
+        for ly in 0..strip_out_h {
+            let src_row = ly * tile_out_w;
+            let dst_row = ((strip_rel_y0 + ly) * out_w + out_x0) * 4;
+            for lx in 0..tile_out_w {
+                let [pr, pg, pb, a] = src[src_row + lx];
+                let dst = &mut band_out_pixels[dst_row + lx * 4..dst_row + lx * 4 + 4];
+                if a <= 1e-5 {
+                    if !out_is_zeroed {
+                        dst.copy_from_slice(&[0, 0, 0, 0]);
+                    }
+                    continue;
+                }
+                pack_pixel_rgba8(pr, pg, pb, a, alpha_mode, dst);
             }
         }
     }
-    out
 }
 
+#[inline]
+fn pack_pixel_rgba8(pr: f32, pg: f32, pb: f32, a: f32, alpha_mode: AlphaMode, dst: &mut [u8]) {
+    let clamped_a = a.clamp(0.0, 1.0);
+    match alpha_mode {
+        AlphaMode::Premultiplied => {
+            dst[0] = float_to_u8(pr);
+            dst[1] = float_to_u8(pg);
+            dst[2] = float_to_u8(pb);
+            dst[3] = float_to_u8(clamped_a);
+        }
+        AlphaMode::Straight => {
+            if clamped_a > 1e-5 {
+                let inv_a = 1.0 / clamped_a;
+                dst[0] = float_to_u8(pr * inv_a);
+                dst[1] = float_to_u8(pg * inv_a);
+                dst[2] = float_to_u8(pb * inv_a);
+                dst[3] = float_to_u8(clamped_a);
+            } else {
+                dst[0] = 0;
+                dst[1] = 0;
+                dst[2] = 0;
+                dst[3] = 0;
+            }
+        }
+    }
+}
+
+#[inline]
 fn to_premultiplied_f32(px: &[u8; 4], mode: AlphaMode) -> (f32, f32, f32, f32) {
-    let r = f32::from(px[0]) / 255.0;
-    let g = f32::from(px[1]) / 255.0;
-    let b = f32::from(px[2]) / 255.0;
-    let a = f32::from(px[3]) / 255.0;
+    const INV_255: f32 = 1.0 / 255.0;
+    let r = f32::from(px[0]) * INV_255;
+    let g = f32::from(px[1]) * INV_255;
+    let b = f32::from(px[2]) * INV_255;
+    let a = f32::from(px[3]) * INV_255;
     match mode {
         AlphaMode::Premultiplied => (r, g, b, a),
         AlphaMode::Straight => (r * a, g * a, b * a, a),
