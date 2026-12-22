@@ -37,6 +37,7 @@ import {
 } from "../bible";
 import { AssetComparisonPanel } from "./AssetComparisonPanel";
 import { AssetStyleBiblePanel } from "./AssetStyleBiblePanel";
+import { AudioAssetPreviewBar } from "./AudioAssetPreviewBar";
 import {
   ASSET_KIND_META,
   type AssetLibraryKindFilter,
@@ -572,6 +573,28 @@ export function SharedAssetLibraryModal({
     }
   };
 
+  const handleBatchImportToCurrentProject = async (
+    entriesToImport: readonly AssetLibraryEntryDto_Serialize[],
+  ) => {
+    if (entriesToImport.length < 2) return;
+    const batch = await assetLibraryActions.importEntriesToProject({
+      projectId,
+      projectName,
+      entryIds: entriesToImport.map((item) => item.id),
+    });
+    if (batch.succeeded.length === 0) return;
+
+    const latestWithSnapshot = [...batch.succeeded].reverse().find((res) => res.snapshot);
+    if (latestWithSnapshot?.snapshot && studio.syncProjectSnapshot) {
+      studio.syncProjectSnapshot(
+        latestWithSnapshot.snapshot,
+        `共有ライブラリーから ${batch.succeeded.length} 件を取り込みました`,
+      );
+    } else {
+      await studio.addMediaAssetsFromPaths(batch.succeeded.map((res) => res.importedPath));
+    }
+  };
+
   const handleConfirmDelete = async (entryId: string) => {
     const ok = await assetLibraryActions.deleteEntry(entryId);
     if (ok) {
@@ -893,7 +916,7 @@ export function SharedAssetLibraryModal({
                             ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] ring-1 ring-inset ring-[var(--accent-focus)]"
                             : isPicked
                               ? "border-[var(--accent-focus)]/80 bg-[var(--bg-surface)] ring-1 ring-inset ring-[var(--accent-focus)]/45"
-                              : "border-[var(--border-default)] bg-[var(--bg-panel)] hover:border-[#4b5263] hover:bg-[var(--bg-surface)]"
+                              : "border-[var(--border-default)] bg-[var(--bg-panel)] hover:border-[var(--accent-focus)]/60 hover:bg-[var(--bg-surface)]"
                         }`}
                       >
                         {/* Thumbnail Stage (Clickable for Detail) */}
@@ -901,7 +924,7 @@ export function SharedAssetLibraryModal({
                           type="button"
                           onClick={() => handleSelectCard(entry.id)}
                           aria-label={`${entry.title}の詳細を表示`}
-                          className="relative block aspect-[16/11] w-full overflow-hidden border-b border-[var(--border-subtle)] bg-[#111318] text-left"
+                          className="relative block aspect-[16/11] w-full overflow-hidden border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-left"
                         >
                           <img
                             src={resolveThumbSrc(entry)}
@@ -924,8 +947,8 @@ export function SharedAssetLibraryModal({
                           </span>
 
                           {/* Star Rating Badge */}
-                          <span className="absolute right-1.5 top-1.5 inline-flex items-center gap-0.5 rounded-[3px] border border-[#785c24] bg-black/75 px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-[#fbbf24]">
-                            <Star className="h-2.5 w-2.5 fill-[#fbbf24] text-[#fbbf24]" />
+                          <span className="absolute right-1.5 top-1.5 inline-flex items-center gap-0.5 rounded-[3px] border border-[var(--tone-amber-border)] bg-[var(--bg-surface)]/95 px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-[var(--tone-amber-fg)]">
+                            <Star className="h-2.5 w-2.5 fill-current" />
                             <span>{entry.recipe.rating}</span>
                           </span>
 
@@ -933,7 +956,7 @@ export function SharedAssetLibraryModal({
                           {pickOrder !== null && (
                             <span
                               data-testid={`asset-library-pick-badge-${entry.id}`}
-                              className="absolute bottom-1.5 left-1.5 rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-1.5 py-0.5 text-[9.5px] font-bold tabular-nums text-white shadow-sm"
+                              className="absolute bottom-1.5 left-1.5 rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-1.5 py-0.5 text-[9.5px] font-bold tabular-nums text-[var(--accent-on-solid)] shadow-sm"
                             >
                               選択 #{pickOrder}
                             </span>
@@ -941,7 +964,7 @@ export function SharedAssetLibraryModal({
 
                           {/* 3D Polycount / Format Badge */}
                           {geoBadge && (
-                            <span className="absolute bottom-1.5 right-1.5 rounded-[3px] border border-white/15 bg-black/78 px-1.5 py-0.5 font-mono text-[9.5px] tabular-nums text-[#e5e7eb]">
+                            <span className="absolute bottom-1.5 right-1.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)]/95 px-1.5 py-0.5 font-mono text-[9.5px] tabular-nums text-[var(--text-primary)]">
                               {geoBadge}
                             </span>
                           )}
@@ -954,7 +977,7 @@ export function SharedAssetLibraryModal({
                               title="お手本/比較に選択"
                               className={`mt-0.5 flex h-[16px] w-[16px] shrink-0 cursor-pointer items-center justify-center rounded-[3px] border transition-colors focus-within:ring-2 focus-within:ring-[var(--accent-focus)] ${
                                 isPicked
-                                  ? "border-[var(--accent-focus)] bg-[var(--accent-focus)] text-white"
+                                  ? "border-[var(--accent-focus)] bg-[var(--accent-focus)] text-[var(--accent-on-solid)]"
                                   : "border-[var(--border-default)] bg-[var(--bg-canvas)] text-transparent hover:border-[var(--accent-focus)]"
                               }`}
                             >
@@ -995,7 +1018,7 @@ export function SharedAssetLibraryModal({
                                 </span>
                               ))}
                               {entry.recipe.script && (
-                                <span className="inline-flex items-center gap-0.5 rounded-[3px] border border-[#34517a] bg-[#17263a] px-1.5 py-0.5 text-[9.5px] font-medium text-[#8bc2ff]">
+                                <span className="inline-flex items-center gap-0.5 rounded-[3px] border border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] px-1.5 py-0.5 text-[9.5px] font-medium text-[var(--tone-blue-fg)]">
                                   <Code2 className="h-2.5 w-2.5" />
                                   <span>レシピ</span>
                                 </span>
@@ -1034,6 +1057,18 @@ export function SharedAssetLibraryModal({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-1.5">
+                  {pickedEntries.length >= 2 && (
+                    <button
+                      type="button"
+                      data-testid="asset-library-batch-import-btn"
+                      disabled={state.mutating}
+                      onClick={() => void handleBatchImportToCurrentProject(pickedEntries)}
+                      className="flex h-[26px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[4px] bg-[var(--accent-focus)] px-2.5 text-[11px] font-semibold text-[var(--accent-on-solid)] shadow-sm transition-colors hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-45"
+                    >
+                      <Download className="h-3 w-3 shrink-0" strokeWidth={2.1} />
+                      <span>選択した {pickedEntries.length} 件をまとめて取り込む</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     data-testid="asset-library-open-compare-btn"
@@ -1041,7 +1076,7 @@ export function SharedAssetLibraryModal({
                     onClick={() => assetLibraryActions.openCompareMode()}
                     className={`flex h-[26px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[4px] border px-2.5 text-[11px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
                       state.inspectorMode === "compare" && !state.registerFormOpen
-                        ? "border-[var(--accent-focus)] bg-[var(--accent-focus)] text-white"
+                        ? "border-[var(--accent-focus)] bg-[var(--accent-focus)] text-[var(--accent-on-solid)]"
                         : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                     }`}
                   >
@@ -1055,7 +1090,7 @@ export function SharedAssetLibraryModal({
                     onClick={() => assetLibraryActions.openStyleBibleMode()}
                     className={`flex h-[26px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[4px] border px-2.5 text-[11px] font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
                       state.inspectorMode === "style_bible" && !state.registerFormOpen
-                        ? "border-[var(--accent-focus)] bg-[var(--accent-focus)] text-white"
+                        ? "border-[var(--accent-focus)] bg-[var(--accent-focus)] text-[var(--accent-on-solid)]"
                         : "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)] hover:bg-[var(--accent-focus)]/25"
                     }`}
                   >
@@ -1123,7 +1158,7 @@ export function SharedAssetLibraryModal({
                   <Scale className="h-3 w-3 shrink-0" />
                   <span>2 件比較</span>
                   {pickedEntries.length >= 2 && (
-                    <span className="rounded-full bg-[var(--accent-focus)] px-1.5 text-[9.5px] font-semibold tabular-nums text-white">
+                    <span className="rounded-full bg-[var(--accent-focus)] px-1.5 text-[9.5px] font-semibold tabular-nums text-[var(--accent-on-solid)]">
                       2
                     </span>
                   )}
@@ -1307,7 +1342,7 @@ export function SharedAssetLibraryModal({
                             <Star
                               className={`h-3.5 w-3.5 ${
                                 star <= registerDraft.rating
-                                  ? "fill-[#fbbf24] text-[#fbbf24]"
+                                  ? "fill-[var(--status-warn)] text-[var(--status-warn)]"
                                   : "text-[var(--text-muted)]"
                               }`}
                             />
@@ -1416,7 +1451,7 @@ export function SharedAssetLibraryModal({
                         setRegisterDraft((prev) => ({ ...prev, script: event.target.value }))
                       }
                       placeholder={"import trimesh\n# モデル生成スクリプトを貼り付け"}
-                      className="w-full resize-none rounded-[4px] border border-[var(--border-default)] bg-[#101217] p-2.5 font-mono text-[11px] leading-relaxed text-[#d7e2f2] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
+                      className="w-full resize-none rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-2.5 font-mono text-[11px] leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
                     />
                   </label>
                 </div>
@@ -1439,7 +1474,7 @@ export function SharedAssetLibraryModal({
                       !registerDraft.sourcePath.trim()
                     }
                     onClick={() => void handleRegisterSubmit()}
-                    className="flex h-[30px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[4px] bg-[var(--accent-focus)] px-3.5 text-[11.5px] font-semibold text-white transition-colors hover:bg-[#5b98ff] disabled:cursor-not-allowed disabled:opacity-45"
+                    className="flex h-[30px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[4px] bg-[var(--accent-focus)] px-3.5 text-[11.5px] font-semibold text-[var(--accent-on-solid)] transition-colors hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-45"
                   >
                     <Plus className="h-3.5 w-3.5" strokeWidth={2} />
                     <span>共有ライブラリーへ保存</span>
@@ -1500,7 +1535,7 @@ export function SharedAssetLibraryModal({
                 >
                   {/* Top Identity & Preview */}
                   <div className="flex gap-3 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-2.5">
-                    <div className="h-[96px] w-[124px] shrink-0 overflow-hidden rounded-[4px] border border-[var(--border-subtle)] bg-[#111318]">
+                    <div className="h-[96px] w-[124px] shrink-0 overflow-hidden rounded-[4px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)]">
                       <img
                         src={resolveThumbSrc(selectedEntry)}
                         alt={selectedEntry.title}
@@ -1533,13 +1568,13 @@ export function SharedAssetLibraryModal({
                             <span>{ASSET_KIND_META[selectedEntry.kind].labelJa}</span>
                           </span>
                         </div>
-                        <div className="mt-1 flex items-center gap-1 text-[#fbbf24]">
+                        <div className="mt-1 flex items-center gap-1 text-[var(--status-warn)]">
                           {[1, 2, 3, 4, 5].map((star) => (
                             <Star
                               key={star}
                               className={`h-3 w-3 ${
                                 star <= selectedEntry.recipe.rating
-                                  ? "fill-[#fbbf24] text-[#fbbf24]"
+                                  ? "fill-[var(--status-warn)] text-[var(--status-warn)]"
                                   : "text-[var(--text-muted)]"
                               }`}
                             />
@@ -1561,6 +1596,14 @@ export function SharedAssetLibraryModal({
                       </div>
                     </div>
                   </div>
+
+                  {/* Audio Asset Preview Player (shown only for audio entries) */}
+                  {selectedEntry.kind === "audio" && (
+                    <AudioAssetPreviewBar
+                      entry={selectedEntry}
+                      active={open && !state.registerFormOpen && state.inspectorMode === "detail"}
+                    />
+                  )}
 
                   {/* Referencing World Bible Entries (Reverse Lookup by immutable assetId) */}
                   {(() => {
@@ -1648,10 +1691,13 @@ export function SharedAssetLibraryModal({
                     >
                       <div className="mb-2 flex items-center justify-between">
                         <span className="flex items-center gap-1.5 text-[11px] font-semibold text-[var(--text-primary)]">
-                          <Box className="h-3.5 w-3.5 text-[#fbbf24]" strokeWidth={1.7} />
+                          <Box
+                            className="h-3.5 w-3.5 text-[var(--tone-amber-fg)]"
+                            strokeWidth={1.7}
+                          />
                           <span>3D ジオメトリ仕様</span>
                         </span>
-                        <span className="rounded-[3px] border border-[#6e5628] bg-[#2e2412] px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase text-[#fbbf24]">
+                        <span className="rounded-[3px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase text-[var(--tone-amber-fg)]">
                           {selectedEntry.geometry.format}
                         </span>
                       </div>
@@ -1723,7 +1769,7 @@ export function SharedAssetLibraryModal({
                             data-testid="asset-library-edit-save-btn"
                             disabled={state.mutating}
                             onClick={() => void handleSaveEdit()}
-                            className="h-[22px] whitespace-nowrap rounded-[3px] bg-[var(--accent-focus)] px-2.5 text-[10.5px] font-semibold text-white hover:bg-[#5b98ff] disabled:opacity-45"
+                            className="h-[22px] whitespace-nowrap rounded-[3px] bg-[var(--accent-focus)] px-2.5 text-[10.5px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110 disabled:opacity-45"
                           >
                             保存
                           </button>
@@ -1922,8 +1968,10 @@ export function SharedAssetLibraryModal({
                   {/* Delete Entry (Inline Confirm) */}
                   <div className="flex items-center justify-end pt-1">
                     {confirmDeleteId === selectedEntry.id ? (
-                      <div className="flex items-center gap-1.5 rounded-[4px] border border-[#6e3030] bg-[#2c1717] px-2.5 py-1 text-[11px]">
-                        <span className="text-[#f4b0b0]">この項目を削除しますか？</span>
+                      <div className="flex items-center gap-1.5 rounded-[4px] border border-[var(--btn-danger-border)] bg-[var(--toast-error-bg)] px-2.5 py-1 text-[11px]">
+                        <span className="text-[var(--btn-danger-fg)]">
+                          この項目を削除しますか？
+                        </span>
                         <button
                           type="button"
                           onClick={() => setConfirmDeleteId(null)}
@@ -1935,7 +1983,7 @@ export function SharedAssetLibraryModal({
                           type="button"
                           data-testid="asset-library-delete-confirm-btn"
                           onClick={() => void handleConfirmDelete(selectedEntry.id)}
-                          className="rounded-[3px] bg-[var(--status-danger)] px-2 py-0.5 text-[10.5px] font-semibold text-white hover:opacity-90"
+                          className="rounded-[3px] bg-[var(--status-danger)] px-2 py-0.5 text-[10.5px] font-semibold text-[var(--status-danger-on-solid)] hover:opacity-90"
                         >
                           削除を確定
                         </button>
@@ -1945,7 +1993,7 @@ export function SharedAssetLibraryModal({
                         type="button"
                         data-testid="asset-library-delete-btn"
                         onClick={() => setConfirmDeleteId(selectedEntry.id)}
-                        className="flex items-center gap-1 rounded-[3px] px-2 py-1 text-[10.5px] text-[var(--text-muted)] hover:bg-[#2c1717] hover:text-[#f29b9b]"
+                        className="flex items-center gap-1 rounded-[3px] px-2 py-1 text-[10.5px] text-[var(--text-muted)] hover:bg-[var(--btn-danger-bg)] hover:text-[var(--btn-danger-fg)]"
                       >
                         <Trash2 className="h-3 w-3" />
                         <span>ライブラリーから削除</span>
@@ -1970,7 +2018,7 @@ export function SharedAssetLibraryModal({
                     data-testid="asset-library-import-btn"
                     disabled={state.mutating}
                     onClick={() => void handleImportToCurrentProject(selectedEntry)}
-                    className="flex h-[32px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[4px] bg-[var(--accent-focus)] px-3.5 text-[12px] font-semibold text-white shadow-sm transition-colors hover:bg-[#5c99ff] disabled:cursor-not-allowed disabled:opacity-45"
+                    className="flex h-[32px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[4px] bg-[var(--accent-focus)] px-3.5 text-[12px] font-semibold text-[var(--accent-on-solid)] shadow-sm transition-colors hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-45"
                   >
                     <Download className="h-3.5 w-3.5 shrink-0" strokeWidth={2} />
                     <span>この作品へ取り込む</span>
