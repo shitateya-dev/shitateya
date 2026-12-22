@@ -16,11 +16,11 @@ import {
   bezierHandlesToEasingKind,
   clampKeyframePropertyValue,
   clampKeyframeTimeMs,
-  detectSplinePresetId,
-  easingKindToBezierHandles,
+  detectKeyframePresetId,
   getKeyframePropertyColor,
   getKeyframePropertyMeta,
   getSplinePresetById,
+  isHoldEasing,
   type KeyframeBezierHandles,
   keyframeCurveStoreActions,
   SPLINE_CURVE_PRESETS,
@@ -96,14 +96,21 @@ export function KeyframeInspectorTab({ studio, selectedClip }: KeyframeInspector
   const handleAddKeyframe = () => {
     const preset = getSplinePresetById(presetId);
     const id = `kf_${property}_${clipLocalMs}_${Date.now().toString(36).slice(-3)}`;
-    keyframeCurveStoreActions.setKeyframeHandles(selectedClip.id, id, preset.handles);
+    const nextEasing: EasingKindDto = isHoldEasing(preset.easing)
+      ? "hold"
+      : bezierHandlesToEasingKind(preset.handles);
+    if (isHoldEasing(preset.easing)) {
+      keyframeCurveStoreActions.clearKeyframeHandles(selectedClip.id, id);
+    } else {
+      keyframeCurveStoreActions.setKeyframeHandles(selectedClip.id, id, preset.handles);
+    }
     setSelectedKeyframeId(id);
     void studio.upsertClipKeyframe({
       id,
       property,
       timeMs: clipLocalMs,
       value: clampKeyframePropertyValue(property, draftValue),
-      easing: bezierHandlesToEasingKind(preset.handles),
+      easing: nextEasing,
     });
   };
 
@@ -143,9 +150,14 @@ export function KeyframeInspectorTab({ studio, selectedClip }: KeyframeInspector
 
   const handleApplySplinePreset = (keyframeId: string, nextPresetId: SplinePresetId) => {
     const preset = getSplinePresetById(nextPresetId);
-    keyframeCurveStoreActions.setKeyframeHandles(selectedClip.id, keyframeId, preset.handles);
     const target = selectedClip.keyframes.find((kf) => kf.id === keyframeId);
     if (!target) return;
+    if (isHoldEasing(preset.easing)) {
+      keyframeCurveStoreActions.clearKeyframeHandles(selectedClip.id, keyframeId);
+      handleDirectKeyframeUpdate({ ...target, easing: "hold" });
+      return;
+    }
+    keyframeCurveStoreActions.setKeyframeHandles(selectedClip.id, keyframeId, preset.handles);
     handleDirectKeyframeUpdate({ ...target, easing: bezierHandlesToEasingKind(preset.handles) });
   };
 
@@ -283,8 +295,8 @@ export function KeyframeInspectorTab({ studio, selectedClip }: KeyframeInspector
             const meta = getKeyframePropertyMeta(kf.property);
             const rowColor = getKeyframePropertyColor(kf.property);
             const isSelected = kf.id === selectedKeyframeId;
-            const kfHandles = customHandlesById[kf.id] ?? easingKindToBezierHandles(kf.easing);
-            const detectedPreset = detectSplinePresetId(kfHandles);
+            const isHold = isHoldEasing(kf.easing);
+            const detectedPreset = detectKeyframePresetId(kf, customHandlesById[kf.id]);
             const currentValue = kf.value ?? meta.defaultValue;
             const precision = meta.step >= 1 ? 0 : 2;
 
@@ -315,6 +327,11 @@ export function KeyframeInspectorTab({ studio, selectedClip }: KeyframeInspector
                     <span className="text-[9px] text-[var(--text-muted)] tabular-nums">
                       +{formatRulerLabel(kf.timeMs)}
                     </span>
+                    {isHold && (
+                      <span className="shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)]/50 bg-[var(--accent-tint)] px-1 py-0 text-[8px] font-semibold text-[var(--text-primary)]">
+                        停止
+                      </span>
+                    )}
                   </button>
 
                   <div className="flex shrink-0 items-center gap-0.5">
