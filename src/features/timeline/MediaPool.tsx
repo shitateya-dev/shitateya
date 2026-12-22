@@ -82,27 +82,33 @@ export type MediaPoolSortDirection = AssetSortDirection;
 const MEDIA_KIND_BADGE_META: Record<MediaAssetKind, { label: string; className: string }> = {
   video: {
     label: "動画",
-    className: "border-[#63a8eb]/55 bg-[#63a8eb]/15 text-[#93c5fd]",
+    className:
+      "border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]",
   },
   photo: {
     label: "写真",
-    className: "border-[#ab87e3]/55 bg-[#ab87e3]/15 text-[#d8b4fe]",
+    className:
+      "border-[var(--tone-purple-border)] bg-[var(--tone-purple-bg)] text-[var(--tone-purple-fg)]",
   },
   composite: {
     label: "合成",
-    className: "border-[#c4a7ff]/55 bg-[#7c4dff]/20 text-[#e9d5ff]",
+    className:
+      "border-[var(--tone-purple-border)] bg-[var(--tone-purple-bg-strong)] text-[var(--tone-purple-fg)]",
   },
   audio: {
     label: "音声",
-    className: "border-[#59bf8f]/55 bg-[#59bf8f]/15 text-[#86efac]",
+    className:
+      "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]",
   },
   model3d: {
     label: "3D",
-    className: "border-[#f59e0b]/55 bg-[#f59e0b]/15 text-[#fcd34d]",
+    className:
+      "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]",
   },
   transition: {
     label: "切替",
-    className: "border-[#4b8df8]/55 bg-[#4b8df8]/15 text-[#93c5fd]",
+    className:
+      "border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]",
   },
 };
 
@@ -792,7 +798,7 @@ export function MediaPool({
                             data-testid={`media-usage-badge-${item.id}`}
                             className={`rounded-[2px] border px-1 py-[0.5px] text-[8px] font-medium leading-tight ${
                               usageCount > 0
-                                ? "border-[#3fb97a]/50 bg-[#3fb97a]/15 text-[#86efac]"
+                                ? "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
                                 : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-muted)]"
                             }`}
                           >
@@ -802,7 +808,7 @@ export function MediaPool({
                         {isMissing && (
                           <span
                             data-testid={`media-missing-badge-${item.id}`}
-                            className="rounded-[2px] border border-[var(--status-danger)]/55 bg-[var(--status-danger)]/15 px-1 py-[0.5px] text-[8px] font-semibold leading-tight text-[#fca5a5]"
+                            className="rounded-[2px] border border-[var(--status-danger)]/55 bg-[var(--status-danger)]/15 px-1 py-[0.5px] text-[8px] font-semibold leading-tight text-[var(--status-danger)]"
                           >
                             リンク切れ
                           </span>

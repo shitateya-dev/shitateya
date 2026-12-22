@@ -549,7 +549,7 @@ export function TimelineInspector({
           <button
             type="button"
             onClick={() => studio.setExportModalOpen(true)}
-            className="flex h-[20px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] bg-[var(--accent-focus)] px-2 text-[10px] font-semibold text-[#111318] hover:brightness-110"
+            className="flex h-[20px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] bg-[var(--accent-focus)] px-2 text-[10px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110"
           >
             <Download className="h-3 w-3 shrink-0" />
             <span>MP4 書き出し</span>

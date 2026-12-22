@@ -302,7 +302,7 @@ export function StoryboardWorkspace({
             {syncing ? (
               <Loader2 className="h-3 w-3 animate-spin" />
             ) : session.lastSyncedAtIso ? (
-              <CheckCircle2 className="h-3 w-3 text-[#59bf8f]" />
+              <CheckCircle2 className="h-3 w-3 text-[var(--status-ok)]" />
             ) : (
               <Send className="h-3 w-3 text-[var(--accent-focus)]" />
             )}
@@ -314,7 +314,7 @@ export function StoryboardWorkspace({
               type="button"
               data-testid="storyboard-open-timeline-btn"
               onClick={onOpenTimelineWorkspace}
-              className="flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[#2e7d57] bg-[#173626] px-2 text-[10px] font-medium text-[#7fe6b3] hover:bg-[#1f4833]"
+              className="flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg-strong)] px-2 text-[10px] font-medium text-[var(--tone-emerald-fg)] hover:bg-[var(--tone-emerald-bg-hover)]"
             >
               <Film className="h-3 w-3" />
               <span>タイムラインで確認</span>

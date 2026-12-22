@@ -162,8 +162,8 @@ export function StoryboardCutStrip({
                   <span
                     className={`shrink-0 rounded-[2px] px-1 py-0 text-[9px] font-semibold ${
                       visual.isFinalMedia
-                        ? "bg-[#173626] text-[#6ce0a8]"
-                        : "bg-[#242936] text-[#aeb7c9]"
+                        ? "bg-[var(--tone-emerald-bg-strong)] text-[var(--tone-emerald-fg)]"
+                        : "border border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)]"
                     }`}
                   >
                     {visual.isFinalMedia ? "本番" : "仮絵"}
@@ -181,7 +181,7 @@ export function StoryboardCutStrip({
                     </span>
                   )}
                   {cut.storyContext?.isFlashback && (
-                    <span className="shrink-0 rounded-[2px] bg-[#45341b] px-1 py-0 text-[9px] font-semibold text-[#f0c975]">
+                    <span className="shrink-0 rounded-[2px] bg-[var(--tone-amber-bg-strong)] px-1 py-0 text-[9px] font-semibold text-[var(--tone-amber-fg)]">
                       回想
                     </span>
                   )}
@@ -325,7 +325,7 @@ export function StoryboardCutStrip({
 
                 <div className="flex items-center justify-between gap-1 pt-0.5 text-[9px]">
                   {cut.audioAttachment ? (
-                    <span className="inline-flex min-w-0 items-center gap-1 truncate rounded-[2px] bg-[#182e24] px-1.5 py-0.5 text-[#7ed6aa]">
+                    <span className="inline-flex min-w-0 items-center gap-1 truncate rounded-[2px] bg-[var(--tone-emerald-bg-strong)] px-1.5 py-0.5 text-[var(--tone-emerald-fg)]">
                       <Volume2 className="h-2.5 w-2.5 shrink-0" />
                       <span className="truncate">{cut.audioAttachment.label}</span>
                     </span>
@@ -355,7 +355,7 @@ export function StoryboardCutStrip({
                       </span>
                     </button>
                   ) : cut.storyContext ? (
-                    <span className="inline-flex max-w-[104px] shrink-0 items-center gap-0.5 truncate rounded-[2px] bg-[#242c3c] px-1 py-0.5 text-[#9bc0f7]">
+                    <span className="inline-flex max-w-[104px] shrink-0 items-center gap-0.5 truncate rounded-[2px] bg-[var(--tone-blue-bg)] px-1 py-0.5 text-[var(--tone-blue-fg)]">
                       <Clock className="h-2.5 w-2.5 shrink-0" />
                       <span className="truncate">{cut.storyContext.storyTimeLabel}</span>
                     </span>
