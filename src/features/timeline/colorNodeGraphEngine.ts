@@ -38,6 +38,7 @@ export interface ColorNodeGraphSpec {
   readonly nodes: readonly ColorPipelineNode[];
   readonly selectedNodeId: string | null;
   readonly activeTemplateId: ColorNodeTemplateId | null;
+  readonly allBypassed?: boolean;
 }
 
 export interface ColorNodeTemplatePreset {
@@ -102,6 +103,7 @@ export interface ColorNodePipelineSummary {
   readonly totalCount: number;
   readonly activeCount: number;
   readonly bypassedCount: number;
+  readonly allBypassed: boolean;
   readonly hasCustomSerial: boolean;
   readonly primaryBypassed: boolean;
   readonly hslBypassed: boolean;
@@ -360,6 +362,7 @@ export function applyNodeTreeTemplate(templateId: ColorNodeTemplateId): ColorNod
     nodes,
     selectedNodeId: nodes[0]?.id ?? null,
     activeTemplateId: preset.id,
+    allBypassed: false,
   };
 }
 
@@ -377,6 +380,7 @@ export function cloneColorNodeGraph(graph: ColorNodeGraphSpec): ColorNodeGraphSp
     })),
     selectedNodeId: graph.selectedNodeId,
     activeTemplateId: graph.activeTemplateId,
+    allBypassed: Boolean(graph.allBypassed),
   };
 }
 
@@ -452,6 +456,7 @@ export function normalizeColorNodeGraph(raw: unknown): ColorNodeGraphSpec {
     nodes: finalNodes,
     selectedNodeId,
     activeTemplateId,
+    allBypassed: Boolean(obj.allBypassed),
   };
 }
 
@@ -655,6 +660,22 @@ export function resetNode(graph: ColorNodeGraphSpec, nodeId: string): ColorNodeG
   };
 }
 
+export function setAllNodesBypassed(
+  graph: ColorNodeGraphSpec,
+  allBypassed: boolean,
+): ColorNodeGraphSpec {
+  const nextFlag = Boolean(allBypassed);
+  if (Boolean(graph.allBypassed) === nextFlag) return graph;
+  return {
+    ...graph,
+    allBypassed: nextFlag,
+  };
+}
+
+export function toggleAllNodesBypassed(graph: ColorNodeGraphSpec): ColorNodeGraphSpec {
+  return setAllNodesBypassed(graph, !graph.allBypassed);
+}
+
 export function summarizeColorNodePipeline(graph: ColorNodeGraphSpec): ColorNodePipelineSummary {
   let bypassedCount = 0;
   let hasCustomSerial = false;
@@ -662,6 +683,7 @@ export function summarizeColorNodePipeline(graph: ColorNodeGraphSpec): ColorNode
   let hslBypassed = false;
   let powerWindowBypassed = false;
   let lutBypassed = false;
+  const allBypassed = Boolean(graph.allBypassed);
 
   for (const node of graph.nodes) {
     if (node.bypassed) bypassedCount += 1;
@@ -674,17 +696,19 @@ export function summarizeColorNodePipeline(graph: ColorNodeGraphSpec): ColorNode
 
   return {
     totalCount: graph.nodes.length,
-    activeCount: graph.nodes.length - bypassedCount,
-    bypassedCount,
+    activeCount: allBypassed ? 0 : graph.nodes.length - bypassedCount,
+    bypassedCount: allBypassed ? graph.nodes.length : bypassedCount,
+    allBypassed,
     hasCustomSerial,
-    primaryBypassed,
-    hslBypassed,
-    powerWindowBypassed,
-    lutBypassed,
+    primaryBypassed: allBypassed || primaryBypassed,
+    hslBypassed: allBypassed || hslBypassed,
+    powerWindowBypassed: allBypassed || powerWindowBypassed,
+    lutBypassed: allBypassed || lutBypassed,
   };
 }
 
 export function isColorNodeGraphDefault(graph: ColorNodeGraphSpec): boolean {
+  if (graph.allBypassed) return false;
   if (graph.topology !== "serial") return false;
   if (graph.activeTemplateId !== "standard_4node") return false;
   if (graph.nodes.length !== 4) return false;
@@ -693,7 +717,7 @@ export function isColorNodeGraphDefault(graph: ColorNodeGraphSpec): boolean {
 
 /**
  * Evaluates the effective primary + custom serial ClipColorAdjustmentDto
- * taking per-node bypass states into account cleanly and non-destructively.
+ * taking per-node bypass states and global all-bypass state into account non-destructively.
  */
 export function evaluateEffectiveGradeWithNodeGraph(
   baseGrade: ClipColorAdjustmentDto | null | undefined,
@@ -711,6 +735,18 @@ export function evaluateEffectiveGradeWithNodeGraph(
 
   if (!graph) {
     return safeBase;
+  }
+
+  if (graph.allBypassed) {
+    return {
+      exposure: 0,
+      contrast: 0,
+      highlights: 0,
+      shadows: 0,
+      saturation: 0,
+      temperature: 0,
+      tint: 0,
+    };
   }
 
   const primaryNode = graph.nodes.find((n) => n.kind === "primary");

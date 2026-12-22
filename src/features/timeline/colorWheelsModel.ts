@@ -20,6 +20,9 @@ export interface ThreeWayColorWheels {
   gain: ColorWheelVector;
 }
 
+import { type ColorCurvesSpec, normalizeColorCurvesSpec } from "./colorCurvesEngine";
+import { type ColorNodeGraphSpec, cloneColorNodeGraph } from "./colorNodeGraphEngine";
+
 export interface ColorGradeClipboard {
   sourceClipId: string;
   sourceClipName: string;
@@ -27,6 +30,8 @@ export interface ColorGradeClipboard {
   wheels: ThreeWayColorWheels;
   lutGrading?: LutGradingState;
   colorMatch?: ColorMatchWipeState;
+  nodeGraph?: ColorNodeGraphSpec;
+  colorCurves?: ColorCurvesSpec;
   copiedAtMs: number;
 }
 
@@ -133,6 +138,8 @@ export function createColorGradeClipboard(
   wheels?: ThreeWayColorWheels,
   lutGrading?: LutGradingState,
   colorMatch?: ColorMatchWipeState,
+  nodeGraph?: ColorNodeGraphSpec,
+  colorCurves?: ColorCurvesSpec,
 ): ColorGradeClipboard {
   const clonedAdjustment: ClipColorAdjustmentDto = {
     exposure: adjustment.exposure ?? 0,
@@ -144,6 +151,11 @@ export function createColorGradeClipboard(
     tint: adjustment.tint ?? 0,
   };
   const resolvedWheels = wheels ?? deriveWheelsFromClipAdjustment(clonedAdjustment);
+  // Normalize allBypassed to false on copy so pasting never silently disables the target clip.
+  const clonedNodeGraph = nodeGraph
+    ? { ...cloneColorNodeGraph(nodeGraph), allBypassed: false }
+    : undefined;
+  const clonedColorCurves = colorCurves ? normalizeColorCurvesSpec(colorCurves) : undefined;
   return {
     sourceClipId,
     sourceClipName,
@@ -157,6 +169,8 @@ export function createColorGradeClipboard(
     ...(colorMatch
       ? { colorMatch: { ...colorMatch, whiteBalance: { ...colorMatch.whiteBalance } } }
       : {}),
+    ...(clonedNodeGraph ? { nodeGraph: clonedNodeGraph } : {}),
+    ...(clonedColorCurves ? { colorCurves: clonedColorCurves } : {}),
     copiedAtMs: Date.now(),
   };
 }
