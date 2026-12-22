@@ -544,7 +544,7 @@ export function SpeechAutoCapSection({
             disabled={!canGenerate || busy}
             data-testid="speech-autocap-generate-btn"
             onClick={onGenerate}
-            className="flex h-[26px] w-full items-center justify-center gap-1.5 rounded-[2px] bg-[var(--accent-focus)] px-2 text-[10px] font-medium text-[#111318] hover:brightness-110 disabled:opacity-40"
+            className="flex h-[26px] w-full items-center justify-center gap-1.5 rounded-[2px] bg-[var(--accent-focus)] px-2 text-[10px] font-medium text-[var(--accent-on-solid)] hover:brightness-110 disabled:opacity-40"
           >
             <Wand2 className="h-3 w-3" />
             <span>字幕を一括生成してタイムラインへ配置</span>
@@ -1554,7 +1554,7 @@ export function SubtitleInspectorTab({
                     onClick={() =>
                       void handleImportSubtitleText(srtBuffer, undefined, replaceOnImport)
                     }
-                    className="h-[22px] rounded-[2px] bg-[var(--accent-focus)] px-2 text-[10px] font-medium text-[#111318] hover:brightness-110 disabled:opacity-40"
+                    className="h-[22px] rounded-[2px] bg-[var(--accent-focus)] px-2 text-[10px] font-medium text-[var(--accent-on-solid)] hover:brightness-110 disabled:opacity-40"
                   >
                     SRT を読み込む
                   </button>
@@ -1765,7 +1765,7 @@ export function SubtitleInspectorTab({
                     disabled={cues.length === 0 || batchBusy}
                     onClick={() => void handleApplyStyleToAll()}
                     title="現在の書体・サイズ・色・縁取り・背景帯・配置・アニメーションを全字幕へ統一適用"
-                    className="flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] bg-[var(--accent-focus)] px-2 text-[10px] font-medium text-[#111318] hover:brightness-110 disabled:opacity-40"
+                    className="flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] bg-[var(--accent-focus)] px-2 text-[10px] font-medium text-[var(--accent-on-solid)] hover:brightness-110 disabled:opacity-40"
                   >
                     <Paintbrush className="h-3 w-3 shrink-0" />
                     <span>このスタイルを全字幕へ一括適用</span>

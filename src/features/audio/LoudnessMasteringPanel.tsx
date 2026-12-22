@@ -248,23 +248,23 @@ export function LoudnessMasteringPanel({
       data-ab-mode={abCompareMode}
       data-meter-active={isMeterActive ? "true" : "false"}
       data-clipping={effectiveAnalysis.isClipping ? "true" : "false"}
-      className={`shrink-0 overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[#17191d] text-[var(--text-primary)] ${className}`}
+      className={`shrink-0 overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] ${className}`}
     >
       {/* Top Strip: Title + Delivery Standard Selector + Action Controls */}
       <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1">
         <div className="flex min-w-0 items-center gap-1.5">
-          <Activity className="h-3 w-3 shrink-0 text-[#3fb97a]" />
+          <Activity className="h-3 w-3 shrink-0 text-[var(--status-ok)]" />
           <span className="text-[10px] font-semibold tracking-[0.04em] text-[var(--text-primary)]">
             ラウドネス計器・マスタリング
           </span>
-          <span className="hidden rounded-[2px] border border-[var(--border-subtle)] bg-[#121418] px-1.5 py-[1px] font-timecode text-[9px] text-[var(--text-muted)] sm:inline">
+          <span className="hidden rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-1.5 py-[1px] font-timecode text-[9px] text-[var(--text-muted)] sm:inline">
             放送規格 BS.1770-4 · {displayTargetLabel}
           </span>
           {effectiveAnalysis.isClipping && (
             <span
               role="alert"
               data-testid="loudness-clip-warning"
-              className="flex items-center gap-1 rounded-[2px] bg-[#e05a5a] px-1.5 py-[1px] text-[9px] font-bold text-[#141518]"
+              className="flex items-center gap-1 rounded-[2px] bg-[var(--status-danger)] px-1.5 py-[1px] text-[9px] font-bold text-[var(--status-danger-on-solid)]"
             >
               <AlertTriangle className="h-2.5 w-2.5" />
               <span>
@@ -275,7 +275,7 @@ export function LoudnessMasteringPanel({
           {!effectiveAnalysis.isClipping && isWithinTarget && (
             <span
               data-testid="loudness-target-ok"
-              className="rounded-[2px] bg-[#3fb97a]/20 px-1.5 py-[1px] text-[9px] font-semibold text-[#3fb97a]"
+              className="rounded-[2px] bg-[#3fb97a]/20 px-1.5 py-[1px] text-[9px] font-semibold text-[var(--status-ok)]"
             >
               基準内
             </span>
@@ -286,7 +286,7 @@ export function LoudnessMasteringPanel({
         <div className="flex flex-wrap items-center gap-1">
           <fieldset
             aria-label="配信ラウドネス基準"
-            className="m-0 flex items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[#121418] p-0.5"
+            className="m-0 flex items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-subbar)] p-0.5"
           >
             {LOUDNESS_STANDARDS.map((std) => {
               const active = std.id === standard.id;
@@ -300,7 +300,7 @@ export function LoudnessMasteringPanel({
                   onClick={() => onSelectStandard(std.id)}
                   className={`h-[18px] whitespace-nowrap rounded-[2px] px-1.5 text-[9px] font-semibold transition-colors ${
                     active
-                      ? "bg-[var(--accent-focus)] text-[#0d0f14]"
+                      ? "bg-[var(--accent-focus)] text-[var(--accent-on-solid)]"
                       : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                   }`}
                 >
@@ -333,7 +333,7 @@ export function LoudnessMasteringPanel({
         {/* Left: Live Segmented Meter Bar + M/S/I/LRA/TP Readouts */}
         <div className="flex flex-col gap-1.5 lg:col-span-6">
           {/* Segmented Horizontal Loudness Bar with Target Reference Line */}
-          <div className="rounded-[2px] border border-[var(--border-subtle)] bg-[#101216] px-2 py-1.5">
+          <div className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-2 py-1.5">
             <div className="mb-1 flex items-center justify-between text-[9px]">
               <span className="font-semibold text-[var(--text-secondary)]">
                 出力ラウドネス計 (LUFS)
@@ -352,7 +352,7 @@ export function LoudnessMasteringPanel({
               aria-label={`リアルタイム ラウドネス計器 ${formatLoudnessReadout(effectiveAnalysis.momentaryLufs, "LUFS")}`}
               data-testid="loudness-segmented-bar"
               data-lit-segments={litSegments}
-              className="relative flex h-[16px] w-full items-stretch gap-[2px] rounded-[1px] bg-[#0a0c0f] p-[2px]"
+              className="relative flex h-[16px] w-full items-stretch gap-[2px] rounded-[1px] bg-[var(--meter-well-bg)] p-[2px]"
             >
               {METER_SEGMENT_INDICES.map((segIdx) => {
                 const isLit = segIdx < litSegments;
@@ -389,7 +389,7 @@ export function LoudnessMasteringPanel({
                 <span
                   aria-hidden="true"
                   title={`総合 (I): ${formatLoudnessReadout(effectiveAnalysis.integratedLufs, "LUFS")}`}
-                  className="pointer-events-none absolute top-1/2 h-[6px] w-[6px] -translate-x-1/2 -translate-y-1/2 rounded-full border border-[#0d0f14] bg-[#3fb97a]"
+                  className="pointer-events-none absolute top-1/2 h-[6px] w-[6px] -translate-x-1/2 -translate-y-1/2 rounded-full border border-[var(--border-default)] bg-[#3fb97a]"
                   style={{ left: `${(integratedRatio * 100).toFixed(1)}%` }}
                 />
               )}
@@ -433,7 +433,7 @@ export function LoudnessMasteringPanel({
 
           {/* Numeric Readout Strip: M / S / I / LRA / True Peak */}
           <div className="grid grid-cols-5 gap-1">
-            <div className="rounded-[2px] border border-[var(--border-subtle)] bg-[#121418] px-1.5 py-1 text-center">
+            <div className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-1.5 py-1 text-center">
               <div className="text-[8px] font-semibold text-[var(--text-muted)]">瞬間 (M)</div>
               <div
                 data-testid="loudness-readout-momentary"
@@ -446,7 +446,7 @@ export function LoudnessMasteringPanel({
               <div className="text-[7.5px] text-[var(--text-muted)]">LUFS</div>
             </div>
 
-            <div className="rounded-[2px] border border-[var(--border-subtle)] bg-[#121418] px-1.5 py-1 text-center">
+            <div className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-1.5 py-1 text-center">
               <div className="text-[8px] font-semibold text-[var(--text-muted)]">短期 (S)</div>
               <div
                 data-testid="loudness-readout-short-term"
@@ -459,7 +459,7 @@ export function LoudnessMasteringPanel({
               <div className="text-[7.5px] text-[var(--text-muted)]">LUFS</div>
             </div>
 
-            <div className="rounded-[2px] border border-[var(--border-subtle)] bg-[#121418] px-1.5 py-1 text-center">
+            <div className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-1.5 py-1 text-center">
               <div className="text-[8px] font-semibold text-[var(--text-muted)]">総合 (I)</div>
               <div
                 data-testid="loudness-readout-integrated"
@@ -467,7 +467,7 @@ export function LoudnessMasteringPanel({
                   !isMeterActive
                     ? "text-[var(--text-muted)]"
                     : isWithinTarget
-                      ? "text-[#3fb97a]"
+                      ? "text-[var(--status-ok)]"
                       : "text-[var(--accent-focus)]"
                 }`}
               >
@@ -480,7 +480,7 @@ export function LoudnessMasteringPanel({
               </div>
             </div>
 
-            <div className="rounded-[2px] border border-[var(--border-subtle)] bg-[#121418] px-1.5 py-1 text-center">
+            <div className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-1.5 py-1 text-center">
               <div className="text-[8px] font-semibold text-[var(--text-muted)]">音量幅 (LRA)</div>
               <div
                 data-testid="loudness-readout-lra"
@@ -496,8 +496,8 @@ export function LoudnessMasteringPanel({
             <div
               className={`rounded-[2px] border px-1.5 py-1 text-center ${
                 effectiveAnalysis.isClipping
-                  ? "border-[#e05a5a] bg-[#361c1c]"
-                  : "border-[var(--border-subtle)] bg-[#121418]"
+                  ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)]"
+                  : "border-[var(--border-subtle)] bg-[var(--bg-subbar)]"
               }`}
             >
               <div className="text-[8px] font-semibold text-[var(--text-muted)]">
@@ -509,7 +509,7 @@ export function LoudnessMasteringPanel({
                   !isMeterActive
                     ? "text-[var(--text-muted)]"
                     : effectiveAnalysis.isClipping
-                      ? "text-[#ff7878]"
+                      ? "text-[var(--btn-danger-fg)]"
                       : "text-[var(--text-primary)]"
                 }`}
               >
@@ -551,7 +551,7 @@ export function LoudnessMasteringPanel({
                     className={`flex h-[24px] items-center justify-between gap-1 rounded-[2px] border px-2 text-left text-[9.5px] font-medium transition-colors ${
                       active
                         ? "border-[var(--accent-focus)] bg-[var(--accent-focus)]/20 font-semibold text-[var(--accent-focus)]"
-                        : "border-[var(--border-default)] bg-[#14161a] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                        : "border-[var(--border-default)] bg-[var(--bg-subbar)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                     }`}
                   >
                     <span className="truncate">{preset.labelJa}</span>
@@ -562,7 +562,7 @@ export function LoudnessMasteringPanel({
           </div>
 
           {/* A/B Compare + Auto Loudness Normalize Action Bar */}
-          <div className="flex flex-col gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[#121418] px-2 py-1.5">
+          <div className="flex flex-col gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-2 py-1.5">
             <div className="flex flex-wrap items-center justify-between gap-1.5">
               <button
                 type="button"
@@ -572,7 +572,7 @@ export function LoudnessMasteringPanel({
                 onClick={onToggleAbCompare}
                 className={`flex h-[24px] items-center gap-1 rounded-[2px] border px-2 text-[10px] font-semibold transition-colors ${
                   isOriginalMode
-                    ? "border-[#d9a441] bg-[#d9a441] text-[#141518]"
+                    ? "border-[var(--status-warn)] bg-[var(--status-warn)] text-[var(--status-warn-on-solid)]"
                     : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                 }`}
               >
@@ -586,7 +586,7 @@ export function LoudnessMasteringPanel({
                 {lastNormalizeDeltaDb !== null && (
                   <span
                     data-testid="loudness-normalize-delta"
-                    className="flex items-center gap-1 rounded-[2px] border border-[#2a4a3b] bg-[#14231c] px-1.5 py-0.5 font-timecode text-[9.5px] font-semibold text-[#7ed9ac]"
+                    className="flex items-center gap-1 rounded-[2px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-1.5 py-0.5 font-timecode text-[9.5px] font-semibold text-[var(--tone-emerald-fg)]"
                   >
                     <Sliders className="h-2.5 w-2.5" />
                     <span>
@@ -607,7 +607,7 @@ export function LoudnessMasteringPanel({
                       : `停止中のため基準テスト音で目標 ${standard.targetLufs.toFixed(1)} LUFS へ仮正規化します（実素材の精密調整は「試聴再生」または再生中に実行）`
                   }
                   onClick={handleClickAutoNormalize}
-                  className="flex h-[24px] items-center gap-1 rounded-[2px] bg-[var(--accent-focus)] px-2.5 text-[10px] font-semibold text-[#0d0f14] transition-all hover:brightness-110"
+                  className="flex h-[24px] items-center gap-1 rounded-[2px] bg-[var(--accent-focus)] px-2.5 text-[10px] font-semibold text-[var(--accent-on-solid)] transition-all hover:brightness-110"
                 >
                   <Wand2 className="h-3 w-3 shrink-0" />
                   <span>目標音圧へ自動正規化</span>

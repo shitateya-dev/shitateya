@@ -2097,7 +2097,7 @@ export function PhotoInspector({
               disabled={!project}
               data-testid="photo-inspector-open-sns-batch-btn"
               onClick={() => setSnsBatchModalOpen(true)}
-              className="flex w-full items-center justify-center gap-1.5 rounded-[3px] bg-[var(--accent-focus)] px-2.5 py-1.5 text-[11px] font-semibold text-[#111318] hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-45"
+              className="flex w-full items-center justify-center gap-1.5 rounded-[3px] bg-[var(--accent-focus)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-45"
             >
               <LayoutGrid className="h-3.5 w-3.5 shrink-0" />
               <span>SNS 一括展開・書き出しを開く</span>

@@ -781,7 +781,7 @@ export function SharedAssetLibraryModal({
                         onClick={() => assetLibraryActions.setMinRating(opt.value)}
                         className={`h-[24px] shrink-0 whitespace-nowrap rounded-[3px] border px-2 text-[10px] font-medium transition-colors ${
                           active
-                            ? "border-[#b5872b] bg-[#362911] text-[#fbbf24]"
+                            ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
                             : "border-[var(--border-default)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                         }`}
                       >
@@ -1809,15 +1809,15 @@ export function SharedAssetLibraryModal({
                   {/* AI Reference Recipe Card */}
                   <div
                     data-testid="asset-library-recipe-card"
-                    className="rounded-[6px] border border-[#2f4970] bg-[#161e2b] p-2.5"
+                    className="rounded-[6px] border border-[var(--tone-blue-border)] bg-[var(--bg-panel)] p-2.5"
                   >
                     <div className="mb-2 flex flex-wrap items-center justify-between gap-1.5">
                       <div className="flex items-center gap-1.5">
                         <Sparkles
-                          className="h-3.5 w-3.5 shrink-0 text-[#60a5fa]"
+                          className="h-3.5 w-3.5 shrink-0 text-[var(--tone-blue-fg)]"
                           strokeWidth={1.8}
                         />
-                        <span className="text-[11px] font-semibold text-[#dbeafe]">
+                        <span className="text-[11px] font-semibold text-[var(--tone-blue-fg)]">
                           AI再現レシピ（生成スクリプト／プロンプト）
                         </span>
                       </div>
@@ -1827,10 +1827,10 @@ export function SharedAssetLibraryModal({
                             type="button"
                             data-testid="asset-library-copy-script-btn"
                             onClick={() => void handleCopyScriptOnly(selectedEntry)}
-                            className="flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[3px] border border-[#36527c] bg-[#1d2a3d] px-2 text-[10.5px] font-medium text-[#bfdbfe] hover:bg-[#243651]"
+                            className="flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] px-2 text-[10.5px] font-medium text-[var(--tone-blue-fg)] hover:bg-[var(--tone-blue-bg-hover)]"
                           >
                             {copiedMode === "script" ? (
-                              <Check className="h-3 w-3 text-[#6ee7b7]" />
+                              <Check className="h-3 w-3 text-[var(--status-ok)]" />
                             ) : (
                               <Code2 className="h-3 w-3" />
                             )}
@@ -1843,10 +1843,10 @@ export function SharedAssetLibraryModal({
                           type="button"
                           data-testid="asset-library-copy-handoff-btn"
                           onClick={() => void handleCopyHandoff(selectedEntry)}
-                          className="flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[3px] bg-[#2f6fe4] px-2.5 text-[10.5px] font-semibold text-white hover:bg-[#3f7ef0]"
+                          className="flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[3px] bg-[var(--accent-focus)] px-2.5 text-[10.5px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110"
                         >
                           {copiedMode === "handoff" ? (
-                            <Check className="h-3 w-3 text-[#d1fae5]" />
+                            <Check className="h-3 w-3" />
                           ) : (
                             <Copy className="h-3 w-3" />
                           )}
@@ -1858,35 +1858,35 @@ export function SharedAssetLibraryModal({
                     </div>
 
                     {selectedEntry.recipe.prompt && (
-                      <div className="mb-2 rounded-[4px] border border-[#283c59] bg-[#111722] p-2">
-                        <div className="mb-0.5 text-[9.5px] font-semibold uppercase tracking-wide text-[#7da7dc]">
+                      <div className="mb-2 rounded-[4px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2">
+                        <div className="mb-0.5 text-[9.5px] font-semibold uppercase tracking-wide text-[var(--tone-blue-fg)]">
                           AI プロンプト控え
                         </div>
-                        <p className="select-text text-[11px] leading-relaxed text-[#d7e3f5]">
+                        <p className="select-text text-[11px] leading-relaxed text-[var(--text-primary)]">
                           {selectedEntry.recipe.prompt}
                         </p>
                       </div>
                     )}
 
                     {selectedEntry.recipe.script ? (
-                      <div className="overflow-hidden rounded-[4px] border border-[#283c59] bg-[#0d1118]">
-                        <div className="flex items-center justify-between border-b border-[#1f2c40] bg-[#121926] px-2.5 py-1 text-[10px] text-[#8eb2e0]">
+                      <div className="overflow-hidden rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-canvas)]">
+                        <div className="flex items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-2.5 py-1 text-[10px] text-[var(--tone-blue-fg)]">
                           <span className="font-mono uppercase">
                             {selectedEntry.recipe.language || "python"}
                           </span>
-                          <span className="text-[9.5px] text-[var(--text-muted)]">
+                          <span className="text-[9.5px] text-[var(--text-secondary)]">
                             そのまま AI へ渡して同品質モデルを生成可能
                           </span>
                         </div>
                         <pre
                           data-testid="asset-library-recipe-script"
-                          className="max-h-[168px] select-text overflow-auto p-2.5 font-mono text-[10.5px] leading-relaxed text-[#d9e5f7]"
+                          className="max-h-[168px] select-text overflow-auto p-2.5 font-mono text-[10.5px] leading-relaxed text-[var(--text-primary)]"
                         >
                           <code>{selectedEntry.recipe.script}</code>
                         </pre>
                       </div>
                     ) : (
-                      <div className="rounded-[4px] border border-dashed border-[#2b3f5e] bg-[#111722]/70 px-2.5 py-2 text-[10.5px] text-[#8aa4c7]">
+                      <div className="rounded-[4px] border border-dashed border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-2 text-[10.5px] text-[var(--text-secondary)]">
                         生成スクリプトは未登録です。「レシピ一式をコピー」でテイスト要約・品質メモ・プロンプトをまとめて
                         AI へ引き継げます。
                       </div>

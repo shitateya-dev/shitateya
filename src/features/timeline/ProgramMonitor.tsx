@@ -2599,13 +2599,13 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
             data-testid="monitor-empty-state"
             className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-1.5 px-4 text-center"
           >
-            <Film className="h-6 w-6 text-[var(--text-muted)]/60" strokeWidth={1.4} />
-            <span className="text-[11px] font-medium text-[var(--text-secondary)]">
+            <Film className="h-6 w-6 text-[var(--canvas-hud-muted)]" strokeWidth={1.4} />
+            <span className="text-[11px] font-medium text-[var(--canvas-hud-fg)]">
               {hasAnyClips
                 ? "現在のプレイヘッド位置に映像クリップはありません"
                 : "タイムラインが空です"}
             </span>
-            <span className="text-[10px] text-[var(--text-muted)]">
+            <span className="text-[10px] text-[var(--canvas-hud-muted)]">
               {hasAnyClips
                 ? `${formatTimecode(studio.playheadMs, timeline.fps)} · クリップのある位置へ移動して再生`
                 : "メディアを追加してタイムラインへ配置するとここに表示されます"}

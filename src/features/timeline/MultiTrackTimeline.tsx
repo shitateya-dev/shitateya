@@ -3570,14 +3570,14 @@ export function MultiTrackTimeline({
               isCompactToolbar ? "gap-0.5 px-1 text-[9.5px]" : "gap-1 px-1.5 text-[10px]"
             } ${
               activeSelectedGap
-                ? "border-[#38bdf8] bg-[#38bdf8]/15 text-[var(--text-primary)]"
+                ? "border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] text-[var(--tone-cyan-fg)]"
                 : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)]"
             }`}
           >
-            <ChevronsLeft className="h-3 w-3 shrink-0 text-[#38bdf8]" />
+            <ChevronsLeft className="h-3 w-3 shrink-0 text-[var(--tone-cyan-fg)]" />
             <span>{isCompactToolbar ? "隙間詰め" : "ギャップ詰め"}</span>
             {allTimelineGaps.length > 0 && (
-              <span className="rounded-[2px] bg-[var(--bg-surface)] px-1 text-[9px] text-[#38bdf8] tabular-nums">
+              <span className="rounded-[2px] bg-[var(--bg-surface)] px-1 text-[9px] text-[var(--tone-cyan-fg)] tabular-nums">
                 {allTimelineGaps.length}
               </span>
             )}
