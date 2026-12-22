@@ -23,8 +23,7 @@ use shitateya_core::features::timeline::domain::{
 };
 
 use super::args::{
-    opt_array, opt_bool, opt_f64, opt_object, opt_str, opt_u32, project_bundle_response,
-    required_str,
+    opt_array, opt_bool, opt_f64, opt_object, opt_str, project_bundle_response, required_str,
 };
 use super::ShitateyaMcpExecutor;
 
@@ -102,7 +101,8 @@ impl ShitateyaMcpExecutor<'_> {
         let preserve_visual_position = opt_bool(args, "preserve_visual_position")?.unwrap_or(true);
         let unparent_preserving_pose = opt_bool(args, "unparent_preserving_pose")?.unwrap_or(false);
         let preserve_visual_pose_arg = opt_bool(args, "preserve_visual_pose")?;
-        let at_time_ms = opt_u32(args, "at_time_ms")?.unwrap_or(clip.start_ms);
+        let at_time_ms =
+            opt_u32_ja(args, "at_time_ms", "set_clip_parent_anchor")?.unwrap_or(clip.start_ms);
 
         if unparent_preserving_pose && preserve_visual_pose_arg == Some(false) {
             return Err(AgentBridgeError::InvalidRequest(
@@ -262,17 +262,20 @@ impl ShitateyaMcpExecutor<'_> {
                         )
                     })?
                     .to_string();
-                let start_ms = opt_u32(args, "start_ms")?.ok_or_else(|| {
-                    AgentBridgeError::InvalidRequest(
-                        "新規のパスのトリミング作成時は 'start_ms' を指定してください".to_string(),
-                    )
-                })?;
-                let duration_ms = opt_u32(args, "duration_ms")?.ok_or_else(|| {
-                    AgentBridgeError::InvalidRequest(
-                        "新規のパスのトリミング作成時は 'duration_ms' を指定してください"
-                            .to_string(),
-                    )
-                })?;
+                let start_ms =
+                    opt_u32_ja(args, "start_ms", "upsert_trim_path")?.ok_or_else(|| {
+                        AgentBridgeError::InvalidRequest(
+                            "新規のパスのトリミング作成時は 'start_ms' を指定してください"
+                                .to_string(),
+                        )
+                    })?;
+                let duration_ms =
+                    opt_u32_ja(args, "duration_ms", "upsert_trim_path")?.ok_or_else(|| {
+                        AgentBridgeError::InvalidRequest(
+                            "新規のパスのトリミング作成時は 'duration_ms' を指定してください"
+                                .to_string(),
+                        )
+                    })?;
                 let anchor_values = opt_array(args, "anchors")?.ok_or_else(|| {
                     AgentBridgeError::InvalidRequest(
                         "新規のパスのトリミング作成時は 2 点以上の 'anchors' を指定してください"
@@ -316,10 +319,10 @@ impl ShitateyaMcpExecutor<'_> {
         if let Some(enabled) = opt_bool(args, "enabled")? {
             overlay.enabled = enabled;
         }
-        if let Some(start_ms) = opt_u32(args, "start_ms")? {
+        if let Some(start_ms) = opt_u32_ja(args, "start_ms", "upsert_trim_path")? {
             overlay.start_ms = start_ms;
         }
-        if let Some(duration_ms) = opt_u32(args, "duration_ms")? {
+        if let Some(duration_ms) = opt_u32_ja(args, "duration_ms", "upsert_trim_path")? {
             overlay.duration_ms = duration_ms;
         }
         if overlay.duration_ms == 0 {
@@ -370,7 +373,9 @@ impl ShitateyaMcpExecutor<'_> {
             )));
         }
 
-        if args.contains_key("easing") || args.contains_key("bezier") {
+        if args.get("easing").is_some_and(|v| !v.is_null())
+            || args.get("bezier").is_some_and(|v| !v.is_null())
+        {
             overlay.easing = parse_easing_ja(args, "upsert_trim_path")?;
         }
 
@@ -879,7 +884,8 @@ impl ShitateyaMcpExecutor<'_> {
         };
         let start_number =
             opt_u64_ja(args, "start_number", "export_timeline_png_sequence")?.unwrap_or(1);
-        let pad_width_u32 = opt_u32(args, "pad_width")?.unwrap_or(4);
+        let pad_width_u32 =
+            opt_u32_ja(args, "pad_width", "export_timeline_png_sequence")?.unwrap_or(4);
         if pad_width_u32 > 12 {
             return Err(AgentBridgeError::InvalidRequest(format!(
                 "'pad_width'（{pad_width_u32}）は 0〜12 の範囲で指定してください"
@@ -887,8 +893,8 @@ impl ShitateyaMcpExecutor<'_> {
         }
         let pad_width = pad_width_u32 as usize;
 
-        let width = opt_u32(args, "width")?;
-        let height = opt_u32(args, "height")?;
+        let width = opt_u32_ja(args, "width", "export_timeline_png_sequence")?;
+        let height = opt_u32_ja(args, "height", "export_timeline_png_sequence")?;
         match (width, height) {
             (Some(_), None) | (None, Some(_)) => {
                 return Err(AgentBridgeError::InvalidRequest(
@@ -928,7 +934,7 @@ impl ShitateyaMcpExecutor<'_> {
                     ));
                 }
                 if !trimmed.eq_ignore_ascii_case("transparent") {
-                    validate_hex_color_rgb_or_full_ja("background_hex", trimmed)?;
+                    validate_trim_path_hex_ja("background_hex", trimmed)?;
                 }
                 Some(trimmed.to_string())
             }
@@ -997,14 +1003,13 @@ fn same_file_path(existing: &str, candidate: &str, project_path: &str) -> bool {
     }
     let resolve = |raw: &str| {
         let p = Path::new(raw);
-        let joined = if p.is_absolute() {
-            p.to_path_buf()
-        } else {
-            Path::new(project_path)
-                .parent()
-                .unwrap_or_else(|| Path::new("."))
-                .join(p)
-        };
+        if p.is_absolute() || p.is_file() {
+            return std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        }
+        let joined = Path::new(project_path)
+            .parent()
+            .unwrap_or_else(|| Path::new("."))
+            .join(p);
         std::fs::canonicalize(&joined).unwrap_or(joined)
     };
     resolve(existing) == resolve(candidate)
@@ -1090,6 +1095,27 @@ fn ensure_video_clip_ja<'a>(
         )));
     }
     Ok((track, clip))
+}
+
+fn opt_u32_ja(
+    map: &Map<String, Value>,
+    key: &str,
+    context: &str,
+) -> Result<Option<u32>, AgentBridgeError> {
+    match map.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(val) => match val.as_u64() {
+            Some(n) => u32::try_from(n).map(Some).map_err(|_| {
+                AgentBridgeError::InvalidRequest(format!(
+                    "{context} の '{key}' は 0〜{} の整数で指定してください（受け取った値: {n}）",
+                    u32::MAX
+                ))
+            }),
+            None => Err(AgentBridgeError::InvalidRequest(format!(
+                "{context} の '{key}' は 0 以上の整数で指定してください（受け取った値: {val}）"
+            ))),
+        },
+    }
 }
 
 fn opt_u64_ja(
@@ -1188,21 +1214,6 @@ fn validate_trim_path_hex_ja(field: &str, raw: &str) -> Result<(), AgentBridgeEr
     if !matches!(digits.len(), 6 | 8) || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(AgentBridgeError::InvalidRequest(format!(
             "'{field}'（'{raw}'）は #RRGGBB / #RRGGBBAA 形式で指定してください（3 桁 #RGB は不可）"
-        )));
-    }
-    Ok(())
-}
-
-fn validate_hex_color_rgb_or_full_ja(field: &str, raw: &str) -> Result<(), AgentBridgeError> {
-    let trimmed = raw.trim();
-    let Some(digits) = trimmed.strip_prefix('#') else {
-        return Err(AgentBridgeError::InvalidRequest(format!(
-            "'{field}'（'{raw}'）は '#' で始まる #RGB / #RRGGBB / #RRGGBBAA 形式で指定してください"
-        )));
-    };
-    if !matches!(digits.len(), 3 | 6 | 8) || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err(AgentBridgeError::InvalidRequest(format!(
-            "'{field}'（'{raw}'）は #RGB / #RRGGBB / #RRGGBBAA 形式で指定してください"
         )));
     }
     Ok(())
@@ -1569,6 +1580,18 @@ fn parse_clip_transform_ja(patch: &Map<String, Value>) -> Result<ClipTransform, 
     check_range_ja("transform.crop_y", tr.crop_y, 0.0, 1.0, "")?;
     check_range_ja("transform.crop_width", tr.crop_width, 0.01, 1.0, "")?;
     check_range_ja("transform.crop_height", tr.crop_height, 0.01, 1.0, "")?;
+    if tr.crop_x + tr.crop_width > 1.0 + 1e-6 {
+        return Err(AgentBridgeError::InvalidRequest(format!(
+            "transform の 'crop_x + crop_width'（{:.3}）は 1.0 以下にしてください",
+            tr.crop_x + tr.crop_width
+        )));
+    }
+    if tr.crop_y + tr.crop_height > 1.0 + 1e-6 {
+        return Err(AgentBridgeError::InvalidRequest(format!(
+            "transform の 'crop_y + crop_height'（{:.3}）は 1.0 以下にしてください",
+            tr.crop_y + tr.crop_height
+        )));
+    }
     check_range_ja("transform.zoom", tr.zoom, 0.1, 10.0, "")?;
     check_range_ja("transform.pan_x", tr.pan_x, -4.0, 4.0, "")?;
     check_range_ja("transform.pan_y", tr.pan_y, -4.0, 4.0, "")?;

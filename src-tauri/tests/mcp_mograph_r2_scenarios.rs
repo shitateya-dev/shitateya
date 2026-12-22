@@ -704,6 +704,15 @@ fn scenario_1_parent_anchor_hierarchy_parity_and_idempotency() {
         "preserve_visual_pose": false,
     })
     .to_string();
+    let child_before_detach = mcp
+        .call_ok("inspect_project", json!({ "project_path": project_path }))["timeline"]["tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|t| t["clips"].as_array().unwrap().iter())
+        .find(|c| c["id"] == "child_clip")
+        .unwrap()["transform"]
+        .clone();
     let (code, _, stderr) = run_cli(&[
         "cli",
         "apply",
@@ -714,6 +723,19 @@ fn scenario_1_parent_anchor_hierarchy_parity_and_idempotency() {
     assert_eq!(
         code, 0,
         "CLI detach (preserve_visual_pose=false) failed: {stderr}"
+    );
+    let child_after_detach = mcp
+        .call_ok("inspect_project", json!({ "project_path": project_path }))["timeline"]["tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|t| t["clips"].as_array().unwrap().iter())
+        .find(|c| c["id"] == "child_clip")
+        .unwrap()["transform"]
+        .clone();
+    assert_eq!(
+        child_after_detach, child_before_detach,
+        "preserve_visual_pose=false での解除はローカル変形を焼き込まないこと"
     );
 
     // Simultaneous valid anchor + valid parent applies atomically validated (2 Undo steps max)
@@ -945,6 +967,20 @@ fn scenario_2_trim_path_curved_bezier_marker_image_and_parity() {
         yellow_px > 50,
         "カスタム画像マーカーが実描画されること: yellow_px={yellow_px}"
     );
+    let mp4_marker = dir.path("trim_path_marker.mp4");
+    mcp.call_ok(
+        "export_video",
+        json!({
+            "project_path": project_path,
+            "output_path": mp4_marker.to_string_lossy(),
+            "quality": "draft",
+        }),
+    );
+    let mp4_marker_frame = extract_mp4_frame_at_sec(&mp4_marker, 1.0);
+    assert!(
+        count_color_match(&mp4_marker_frame, [255, 220, 0], 45) > 30,
+        "MP4 書き出しでもカスタム画像マーカーが実描画されること"
+    );
 
     // Remove trim path + Undo/Redo + missing ID candidate hint
     mcp.call_ok(
@@ -964,6 +1000,16 @@ fn scenario_2_trim_path_curved_bezier_marker_image_and_parity() {
             .len(),
         1
     );
+    mcp.call_ok("redo_project", json!({ "project_path": project_path }));
+    assert_eq!(
+        mcp.call_ok("get_mograph_state", json!({ "project_path": project_path }))["trim_paths"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0,
+        "redo_project で削除状態が再適用されること"
+    );
+    mcp.call_ok("undo_project", json!({ "project_path": project_path }));
     let err_missing = mcp.call_err(
         "remove_trim_path",
         json!({ "project_path": project_path, "trim_path_id": "tp_rout" }),
@@ -1259,6 +1305,14 @@ fn scenario_3_image_sequence_natural_sort_gap_replace_and_export() {
         reloaded["clip_image_sequences"]["seq_dir_clip"]["missing_indices"],
         json!([3, 4, 5, 6, 7, 8])
     );
+    let paths_spec = &reloaded["clip_image_sequences"]["seq_paths_clip"];
+    assert_eq!(paths_spec["start_number"], json!(1));
+    assert_eq!(paths_spec["end_number"], json!(10));
+    assert_eq!(
+        paths_spec["missing_indices"],
+        json!([3, 4, 5, 6, 7, 8, 9]),
+        "CLI paths 読込でも桁跨ぎ自然順ソートと欠番検出が維持されること"
+    );
 }
 
 #[test]
@@ -1270,14 +1324,18 @@ fn scenario_4_strict_japanese_validation_non_destructive_mcp_and_cli() {
     let unnumbered_png = dir.path("abc.png");
     let empty_dir = dir.path("empty_dir");
     let dup_dir = dir.path("dup_dir");
+    let valid_seq_dir = dir.path("valid_seq_dir");
     let wav = dir.path("a.wav");
     fs::create_dir_all(&empty_dir).unwrap();
     fs::create_dir_all(&dup_dir).unwrap();
+    fs::create_dir_all(&valid_seq_dir).unwrap();
     fs::write(&bad_txt, "not a png").unwrap();
     write_solid_png(&bg_png, 160, 90, [20, 20, 30, 255]);
     write_solid_png(&unnumbered_png, 160, 90, [20, 20, 30, 255]);
     write_solid_png(&dup_dir.join("cel_1.png"), 64, 64, [255, 0, 0, 255]);
     write_solid_png(&dup_dir.join("cel_01.png"), 64, 64, [0, 255, 0, 255]);
+    write_solid_png(&valid_seq_dir.join("f_1.png"), 64, 64, [255, 0, 0, 255]);
+    write_solid_png(&valid_seq_dir.join("f_3.png"), 64, 64, [0, 0, 255, 255]);
     write_silent_wav(&wav, 0.5);
 
     let app = ShitateyaApp::with_in_memory_presets();
@@ -1311,6 +1369,19 @@ fn scenario_4_strict_japanese_validation_non_destructive_mcp_and_cli() {
             "trim_start_pct": 0.2,
             "trim_end_pct": 0.8,
             "anchors": [{"x": 0.1, "y": 0.5}, {"x": 0.9, "y": 0.5}],
+        }),
+    );
+    mcp.call_ok(
+        "import_image_sequence",
+        json!({
+            "project_path": project_path,
+            "track_id": "v2",
+            "clip_id": "seq_val",
+            "name": "SeqVal",
+            "dir_path": valid_seq_dir.to_string_lossy(),
+            "gap_policy": "leave_blank",
+            "start_frame": 0,
+            "placement_mode": "exact",
         }),
     );
 
@@ -1472,7 +1543,7 @@ fn scenario_4_strict_japanese_validation_non_destructive_mcp_and_cli() {
             json!({ "project_path": project_path, "track_id": "v1", "clip_id": "c2", "name": "C", "paths": [bg_png.to_string_lossy()], "gap_policy": "warp" }),
             "invalid gap policy",
         ),
-        // update_image_sequence
+        // update_image_sequence (hit real branches on real sequence clip `seq_val`!)
         (
             "update_image_sequence",
             json!({ "project_path": project_path, "clip_id": "vid1", "gap_policy": "leave_blank" }),
@@ -1480,13 +1551,44 @@ fn scenario_4_strict_japanese_validation_non_destructive_mcp_and_cli() {
         ),
         (
             "update_image_sequence",
-            json!({ "project_path": project_path, "clip_id": "vid1" }),
+            json!({ "project_path": project_path, "clip_id": "seq_val" }),
             "no update fields",
         ),
         (
             "update_image_sequence",
-            json!({ "project_path": project_path, "clip_id": "vid1", "replace_frame_number": 2 }),
+            json!({ "project_path": project_path, "clip_id": "seq_val", "replace_frame_number": 2 }),
             "partial replace args",
+        ),
+        (
+            "update_image_sequence",
+            json!({ "project_path": project_path, "clip_id": "seq_val", "replace_frame_number": 99, "replace_frame_path": bg_png.to_string_lossy() }),
+            "replace frame out of range",
+        ),
+        (
+            "update_image_sequence",
+            json!({ "project_path": project_path, "clip_id": "seq_val", "replace_frame_number": 2, "replace_frame_path": "/nonexistent/fix.png" }),
+            "replace frame missing file",
+        ),
+        (
+            "update_image_sequence",
+            json!({ "project_path": project_path, "clip_id": "seq_val", "gap_policy": "warp" }),
+            "update invalid gap policy",
+        ),
+        (
+            "update_image_sequence",
+            json!({ "project_path": project_path, "clip_id": "seq_val", "gap_policy": "substitute_path", "substitute_path": "/nonexistent/sub.png" }),
+            "update missing substitute_path",
+        ),
+        (
+            "update_image_sequence",
+            json!({ "project_path": project_path, "clip_id": "seq_val", "gap_policy": "substitute_path", "substitute_path": null }),
+            "update substitute_path null with gap",
+        ),
+        // u32 overflow (> u32::MAX) must return Japanese error (no English parameter leak!)
+        (
+            "upsert_trim_path",
+            json!({ "project_path": project_path, "id": "tp_existing", "start_ms": 5_000_000_000u64 }),
+            "u32 overflow start_ms",
         ),
         // export_timeline_png_sequence
         (
@@ -1534,11 +1636,32 @@ fn scenario_4_strict_japanese_validation_non_destructive_mcp_and_cli() {
             json!({ "project_path": project_path, "output_dir": dir.path_str("o"), "transparent_background": false, "background_hex": "nothex" }),
             "bad background_hex",
         ),
+        (
+            "export_timeline_png_sequence",
+            json!({ "project_path": project_path, "output_dir": dir.path_str("o"), "transparent_background": false, "background_hex": "#fff" }),
+            "3-digit background_hex rejected",
+        ),
     ];
 
     for (tool, args, label) in cases {
         let err = mcp.call_err(tool, args);
         assert_japanese_error_no_english_leak(&err, label);
+        match label {
+            "non-sequence clip" => assert!(err.contains("連番PNG素材ではありません"), "{err}"),
+            "no update fields" => assert!(err.contains("少なくとも 1 つ指定"), "{err}"),
+            "partial replace args" => assert!(err.contains("両方"), "{err}"),
+            "replace frame out of range" => assert!(err.contains("連番範囲"), "{err}"),
+            "replace frame missing file" => assert!(err.contains("見つかりません"), "{err}"),
+            "update invalid gap policy" => assert!(err.contains("gap_policy"), "{err}"),
+            "update missing substitute_path" => assert!(err.contains("見つかりません"), "{err}"),
+            "update substitute_path null with gap" => {
+                assert!(err.contains("substitute_path"), "{err}")
+            }
+            "3-digit background_hex rejected" => {
+                assert!(err.contains("3 桁 #RGB は不可"), "{err}")
+            }
+            _ => {}
+        }
     }
 
     // Also verify missing .sht on get_mograph_state returns error

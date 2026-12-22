@@ -2285,7 +2285,7 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
                     "start_frame": { "type": "integer", "description": "Optional inclusive start timeline frame index" },
                     "end_frame": { "type": "integer", "description": "Optional exclusive end timeline frame index" },
                     "transparent_background": { "type": "boolean", "default": true },
-                    "background_hex": { "type": "string", "description": "Background hex color (#RGB/#RRGGBB/#RRGGBBAA) when transparent_background=false" }
+                    "background_hex": { "type": "string", "description": "Background hex color (#RRGGBB or #RRGGBBAA; 3-digit #RGB is rejected) when transparent_background=false" }
                 }
             }),
         ),
