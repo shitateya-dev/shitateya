@@ -15,10 +15,13 @@ pub use math::{
 };
 pub use mesh::{
     create_cube_mesh, create_cylinder_mesh, create_extruded_text_mesh, create_plane_mesh,
-    create_primitive_mesh, create_sphere_mesh, create_torus_mesh, Mesh3D, PrimitiveKind,
-    Text3DConfig, Vertex3D,
+    create_primitive_mesh, create_sphere_mesh, create_torus_mesh, Mesh3D, MeshMaterial3D,
+    MeshTexture3D, PrimitiveKind, Text3DConfig, Vertex3D,
 };
-pub use parsers::{parse_glb_bytes, parse_obj_bytes, parse_obj_str};
+pub use parsers::{
+    extract_obj_mtllibs, parse_glb_bytes, parse_glb_bytes_with_texture_decoder, parse_mtl_str,
+    parse_obj_bytes, parse_obj_bytes_with_materials, parse_obj_str, parse_obj_str_with_materials,
+};
 pub use rasterizer::{
     composite_rgba_over, render_scene_frame, render_scene_over_background, RgbaImageBuffer,
 };

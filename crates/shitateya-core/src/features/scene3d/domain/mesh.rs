@@ -2,15 +2,168 @@ use std::f32::consts::TAU;
 
 use serde::{Deserialize, Serialize};
 
-use crate::features::scene3d::domain::math::{Vec2, Vec3};
+use crate::features::scene3d::domain::math::{ColorRgb, ColorRgba, Vec2, Vec3};
 use crate::features::scene3d::domain::scene::Scene3DError;
 
-/// Single 3D mesh vertex with position, surface normal, and UV coordinate.
+fn default_vertex_color() -> ColorRgba {
+    ColorRgba::WHITE
+}
+
+/// Embedded RGBA8 texture image in sRGB straight-alpha space (pure domain type).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MeshTexture3D {
+    pub width: u32,
+    pub height: u32,
+    /// Straight-alpha sRGB RGBA8 pixels (`width * height * 4` bytes).
+    pub pixels: Vec<u8>,
+}
+
+impl MeshTexture3D {
+    pub fn validate(&self) -> Result<(), Scene3DError> {
+        let expected = (self.width as usize)
+            .checked_mul(self.height as usize)
+            .and_then(|n| n.checked_mul(4))
+            .ok_or_else(|| {
+                Scene3DError::InvalidConfig("mesh texture dimensions overflow".to_string())
+            })?;
+        if self.width == 0 || self.height == 0 || self.pixels.len() != expected {
+            return Err(Scene3DError::InvalidConfig(format!(
+                "mesh texture pixel buffer ({}) does not match {}x{}x4 ({expected})",
+                self.pixels.len(),
+                self.width,
+                self.height
+            )));
+        }
+        Ok(())
+    }
+
+    /// Samples this sRGB RGBA8 texture at wrapped UV coordinates using bilinear filtering.
+    pub fn sample_bilinear(&self, uv: Vec2) -> ColorRgba {
+        if self.width == 0 || self.height == 0 || self.pixels.len() < 4 {
+            return ColorRgba::WHITE;
+        }
+        let u = if uv.x.is_finite() {
+            uv.x.rem_euclid(1.0)
+        } else {
+            0.0
+        };
+        let v = if uv.y.is_finite() {
+            uv.y.rem_euclid(1.0)
+        } else {
+            0.0
+        };
+        let w = self.width as usize;
+        let h = self.height as usize;
+        let fx_pos = u * (w as f32) - 0.5;
+        let fy_pos = v * (h as f32) - 0.5;
+        let x0_i = fx_pos.floor() as isize;
+        let y0_i = fy_pos.floor() as isize;
+        let tx = fx_pos - x0_i as f32;
+        let ty = fy_pos - y0_i as f32;
+
+        let x0 = x0_i.rem_euclid(w as isize) as usize;
+        let x1 = (x0 + 1) % w;
+        let y0 = y0_i.rem_euclid(h as isize) as usize;
+        let y1 = (y0 + 1) % h;
+
+        let fetch = |x: usize, y: usize| -> [f32; 4] {
+            let off = (y * w + x) * 4;
+            [
+                f32::from(self.pixels[off]) / 255.0,
+                f32::from(self.pixels[off + 1]) / 255.0,
+                f32::from(self.pixels[off + 2]) / 255.0,
+                f32::from(self.pixels[off + 3]) / 255.0,
+            ]
+        };
+
+        let c00 = fetch(x0, y0);
+        let c10 = fetch(x1, y0);
+        let c01 = fetch(x0, y1);
+        let c11 = fetch(x1, y1);
+        let w00 = (1.0 - tx) * (1.0 - ty);
+        let w10 = tx * (1.0 - ty);
+        let w01 = (1.0 - tx) * ty;
+        let w11 = tx * ty;
+
+        ColorRgba::new(
+            c00[0] * w00 + c10[0] * w10 + c01[0] * w01 + c11[0] * w11,
+            c00[1] * w00 + c10[1] * w10 + c01[1] * w01 + c11[1] * w11,
+            c00[2] * w00 + c10[2] * w10 + c01[2] * w01 + c11[2] * w11,
+            c00[3] * w00 + c10[3] * w10 + c01[3] * w01 + c11[3] * w11,
+        )
+    }
+}
+
+/// Native per-primitive / per-face material parsed from glTF 2.0 (`.glb`) or `.obj`/`.mtl`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct MeshMaterial3D {
+    pub base_color: ColorRgba,
+    pub metallic: f32,
+    pub roughness: f32,
+    pub emissive: ColorRgb,
+    pub double_sided: bool,
+    /// Optional index into `Mesh3D::textures` for the sRGB base-color texture map.
+    #[serde(default)]
+    pub base_color_texture: Option<u32>,
+}
+
+impl Default for MeshMaterial3D {
+    fn default() -> Self {
+        Self {
+            base_color: ColorRgba::WHITE,
+            metallic: 0.20,
+            roughness: 0.45,
+            emissive: ColorRgb::BLACK,
+            double_sided: true,
+            base_color_texture: None,
+        }
+    }
+}
+
+impl MeshMaterial3D {
+    pub fn validate(&self, texture_count: usize) -> Result<(), Scene3DError> {
+        if !self.base_color.is_finite() || !self.emissive.is_finite() {
+            return Err(Scene3DError::InvalidConfig(
+                "mesh material colors must be finite".to_string(),
+            ));
+        }
+        if !(0.0..=1.0).contains(&self.base_color.a) {
+            return Err(Scene3DError::InvalidConfig(format!(
+                "mesh material alpha ({}) must be within [0.0, 1.0]",
+                self.base_color.a
+            )));
+        }
+        if !self.metallic.is_finite() || !(0.0..=1.0).contains(&self.metallic) {
+            return Err(Scene3DError::InvalidConfig(format!(
+                "mesh material metallic ({}) must be within [0.0, 1.0]",
+                self.metallic
+            )));
+        }
+        if !self.roughness.is_finite() || !(0.0..=1.0).contains(&self.roughness) {
+            return Err(Scene3DError::InvalidConfig(format!(
+                "mesh material roughness ({}) must be within [0.0, 1.0]",
+                self.roughness
+            )));
+        }
+        if let Some(tex_idx) = self.base_color_texture {
+            if (tex_idx as usize) >= texture_count {
+                return Err(Scene3DError::InvalidConfig(format!(
+                    "mesh material base_color_texture index {tex_idx} out of bounds (textures={texture_count})"
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Single 3D mesh vertex with position, surface normal, UV coordinate, and optional vertex color.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Vertex3D {
     pub position: Vec3,
     pub normal: Vec3,
     pub uv: Vec2,
+    #[serde(default = "default_vertex_color")]
+    pub color: ColorRgba,
 }
 
 impl Vertex3D {
@@ -19,16 +172,34 @@ impl Vertex3D {
             position,
             normal,
             uv,
+            color: ColorRgba::WHITE,
+        }
+    }
+
+    pub const fn with_color(position: Vec3, normal: Vec3, uv: Vec2, color: ColorRgba) -> Self {
+        Self {
+            position,
+            normal,
+            uv,
+            color,
         }
     }
 }
 
-/// Indexed triangle mesh in local object space.
+/// Indexed triangle mesh in local object space, with optional native per-primitive materials and textures.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Mesh3D {
     pub name: String,
     pub vertices: Vec<Vertex3D>,
     pub indices: Vec<u32>,
+    #[serde(default)]
+    pub materials: Vec<MeshMaterial3D>,
+    #[serde(default)]
+    pub triangle_materials: Vec<Option<u32>>,
+    #[serde(default)]
+    pub textures: Vec<MeshTexture3D>,
+    #[serde(default)]
+    pub has_vertex_colors: bool,
 }
 
 impl Mesh3D {
@@ -37,7 +208,15 @@ impl Mesh3D {
             name: name.into(),
             vertices,
             indices,
+            materials: Vec::new(),
+            triangle_materials: Vec::new(),
+            textures: Vec::new(),
+            has_vertex_colors: false,
         }
+    }
+
+    pub fn has_native_materials(&self) -> bool {
+        !self.materials.is_empty() || self.has_vertex_colors
     }
 
     pub fn triangle_count(&self) -> usize {
@@ -60,7 +239,7 @@ impl Mesh3D {
         }
         let vcount = self.vertices.len();
         for (idx, v) in self.vertices.iter().enumerate() {
-            if !v.position.is_finite() || !v.normal.is_finite() {
+            if !v.position.is_finite() || !v.normal.is_finite() || !v.color.is_finite() {
                 return Err(Scene3DError::InvalidConfig(format!(
                     "mesh '{}' vertex #{idx} contains non-finite coordinates",
                     self.name
@@ -73,6 +252,33 @@ impl Mesh3D {
                     "mesh '{}' index {i} out of bounds (vertices={vcount})",
                     self.name
                 )));
+            }
+        }
+        for tex in &self.textures {
+            tex.validate()?;
+        }
+        for mat in &self.materials {
+            mat.validate(self.textures.len())?;
+        }
+        if !self.triangle_materials.is_empty()
+            && self.triangle_materials.len() != self.triangle_count()
+        {
+            return Err(Scene3DError::InvalidConfig(format!(
+                "mesh '{}' triangle_materials length ({}) must match triangle_count ({})",
+                self.name,
+                self.triangle_materials.len(),
+                self.triangle_count()
+            )));
+        }
+        for (tri_idx, mat_opt) in self.triangle_materials.iter().enumerate() {
+            if let Some(mat_idx) = *mat_opt {
+                if (mat_idx as usize) >= self.materials.len() {
+                    return Err(Scene3DError::InvalidConfig(format!(
+                        "mesh '{}' triangle #{tri_idx} material index {mat_idx} out of bounds (materials={})",
+                        self.name,
+                        self.materials.len()
+                    )));
+                }
             }
         }
         Ok(())
@@ -110,12 +316,17 @@ impl Mesh3D {
                 position: (v.position - center) * scale,
                 normal: v.normal,
                 uv: v.uv,
+                color: v.color,
             })
             .collect();
         Self {
             name: self.name.clone(),
             vertices,
             indices: self.indices.clone(),
+            materials: self.materials.clone(),
+            triangle_materials: self.triangle_materials.clone(),
+            textures: self.textures.clone(),
+            has_vertex_colors: self.has_vertex_colors,
         }
     }
 

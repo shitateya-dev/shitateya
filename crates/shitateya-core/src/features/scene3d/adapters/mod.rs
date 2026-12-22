@@ -50,6 +50,12 @@ impl Scene3DAssetPort for FsScene3DAssetAdapter {
         RgbaImageBuffer::from_raw_rgba(width, height, img.into_raw(), AlphaMode::Straight)
     }
 
+    fn decode_image_bytes(&self, bytes: &[u8]) -> Option<RgbaImageBuffer> {
+        let img = image::load_from_memory(bytes).ok()?.to_rgba8();
+        let (width, height) = img.dimensions();
+        RgbaImageBuffer::from_raw_rgba(width, height, img.into_raw(), AlphaMode::Straight).ok()
+    }
+
     fn write_png(&self, path: &str, buffer: &RgbaImageBuffer) -> Result<(), Scene3DError> {
         let out_path = Path::new(path);
         if let Some(parent) = out_path.parent() {

@@ -1,11 +1,15 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::features::scene3d::application::ports::{
     Scene3DAssetPort, Scene3DVideoExportPort, VideoEncodeRequest, VideoExportFormat,
 };
 use crate::features::scene3d::domain::{
-    parse_glb_bytes, parse_obj_bytes, render_scene_frame, render_scene_over_background, Material3D,
-    Mesh3D, RenderSettings, RgbaImageBuffer, Scene3D, Scene3DError, SceneObject3D, Transform3D,
+    extract_obj_mtllibs, parse_glb_bytes_with_texture_decoder, parse_mtl_str,
+    parse_obj_str_with_materials, render_scene_frame, render_scene_over_background, Material3D,
+    Mesh3D, MeshMaterial3D, MeshTexture3D, RenderSettings, RgbaImageBuffer, Scene3D, Scene3DError,
+    SceneObject3D, Transform3D,
 };
 
 /// Result metadata for a rendered single 3D PNG frame.
@@ -66,9 +70,39 @@ impl<'a> Scene3DFlows<'a> {
         let label = extract_file_stem(trimmed);
 
         if lower.ends_with(".obj") {
-            parse_obj_bytes(&bytes, &label)
+            let source = std::str::from_utf8(&bytes).map_err(|err| {
+                Scene3DError::ParseError(format!("OBJ file is not valid UTF-8: {err}"))
+            })?;
+            let mut mtl_materials: BTreeMap<String, MeshMaterial3D> = BTreeMap::new();
+            let parent_dir = trimmed
+                .rfind(['/', '\\'])
+                .map(|idx| &trimmed[..idx])
+                .unwrap_or("");
+            for mtl_rel in extract_obj_mtllibs(source) {
+                let mtl_path = if parent_dir.is_empty() {
+                    mtl_rel
+                } else {
+                    format!("{parent_dir}/{mtl_rel}")
+                };
+                if let Ok(mtl_bytes) = self.assets.read_bytes(&mtl_path) {
+                    if let Ok(mtl_str) = std::str::from_utf8(&mtl_bytes) {
+                        mtl_materials.extend(parse_mtl_str(mtl_str));
+                    }
+                }
+            }
+            parse_obj_str_with_materials(source, &label, &mtl_materials)
         } else if lower.ends_with(".glb") {
-            parse_glb_bytes(&bytes, &label)
+            parse_glb_bytes_with_texture_decoder(&bytes, &label, |img_bytes| {
+                let decoded = self
+                    .assets
+                    .decode_image_bytes(img_bytes)?
+                    .to_straight_rgba();
+                Some(MeshTexture3D {
+                    width: decoded.width,
+                    height: decoded.height,
+                    pixels: decoded.pixels,
+                })
+            })
         } else {
             Err(Scene3DError::ParseError(format!(
                 "unsupported 3D model extension for '{trimmed}' (supported: .obj, .glb)"

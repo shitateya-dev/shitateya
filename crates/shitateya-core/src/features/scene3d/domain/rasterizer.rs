@@ -4,8 +4,9 @@ use crate::features::scene3d::domain::animation::{
     evaluate_camera_at_time, evaluate_transform_at_time,
 };
 use crate::features::scene3d::domain::math::{
-    float_to_u8, linear_to_srgb, transform_normal, ColorRgba, Vec3, Vec4,
+    float_to_u8, linear_to_srgb, transform_normal, ColorRgba, Vec2, Vec3, Vec4,
 };
+use crate::features::scene3d::domain::mesh::MeshTexture3D;
 use crate::features::scene3d::domain::scene::{
     AlphaMode, BackgroundMode, LightingRig, Material3D, RenderSettings, Scene3D, Scene3DError,
 };
@@ -159,6 +160,8 @@ struct ClipVertex {
     clip: Vec4,
     world_pos: Vec3,
     world_normal: Vec3,
+    uv: Vec2,
+    color: ColorRgba,
 }
 
 impl ClipVertex {
@@ -167,6 +170,11 @@ impl ClipVertex {
             clip: self.clip.lerp(other.clip, t),
             world_pos: self.world_pos.lerp(other.world_pos, t),
             world_normal: self.world_normal.lerp(other.world_normal, t),
+            uv: Vec2::new(
+                self.uv.x + (other.uv.x - self.uv.x) * t,
+                self.uv.y + (other.uv.y - self.uv.y) * t,
+            ),
+            color: self.color.lerp(other.color, t),
         }
     }
 }
@@ -179,6 +187,8 @@ struct ScreenVertex {
     inv_w: f32,
     world_pos_over_w: Vec3,
     world_normal_over_w: Vec3,
+    uv_over_w: Vec2,
+    color_over_w: [f32; 4],
 }
 
 /// Renders a 3D scene at `time_sec` using a pure-Rust software Z-buffer triangle rasterizer.
@@ -226,25 +236,61 @@ pub fn render_scene_frame(
         let mvp = view_proj.mul_mat4(model_mat);
         let normal_mat = model_mat.normal_matrix_3x3();
 
-        for tri in obj.mesh.indices.as_chunks::<3>().0 {
+        let apply_vertex_color = obj.use_mesh_materials && obj.mesh.has_vertex_colors;
+
+        for (tri_idx, tri) in obj.mesh.indices.as_chunks::<3>().0.iter().enumerate() {
             let v0 = obj.mesh.vertices[tri[0] as usize];
             let v1 = obj.mesh.vertices[tri[1] as usize];
             let v2 = obj.mesh.vertices[tri[2] as usize];
+
+            let tri_mat_idx = if obj.use_mesh_materials {
+                obj.mesh.triangle_materials.get(tri_idx).copied().flatten()
+            } else {
+                None
+            };
+            let (effective_material, effective_texture) =
+                match tri_mat_idx.and_then(|idx| obj.mesh.materials.get(idx as usize)) {
+                    Some(mesh_mat) => (
+                        Material3D {
+                            base_color: mesh_mat.base_color,
+                            metallic: mesh_mat.metallic,
+                            roughness: mesh_mat.roughness,
+                            emissive: mesh_mat.emissive,
+                            double_sided: mesh_mat.double_sided,
+                        },
+                        mesh_mat
+                            .base_color_texture
+                            .and_then(|tex_idx| obj.mesh.textures.get(tex_idx as usize)),
+                    ),
+                    None => {
+                        let mut fallback = obj.material;
+                        if apply_vertex_color {
+                            fallback.base_color = ColorRgba::WHITE;
+                        }
+                        (fallback, None)
+                    }
+                };
 
             let c0 = ClipVertex {
                 clip: mvp.mul_vec4(Vec4::from_vec3(v0.position, 1.0)),
                 world_pos: model_mat.transform_point(v0.position),
                 world_normal: transform_normal(&normal_mat, v0.normal),
+                uv: v0.uv,
+                color: v0.color,
             };
             let c1 = ClipVertex {
                 clip: mvp.mul_vec4(Vec4::from_vec3(v1.position, 1.0)),
                 world_pos: model_mat.transform_point(v1.position),
                 world_normal: transform_normal(&normal_mat, v1.normal),
+                uv: v1.uv,
+                color: v1.color,
             };
             let c2 = ClipVertex {
                 clip: mvp.mul_vec4(Vec4::from_vec3(v2.position, 1.0)),
                 world_pos: model_mat.transform_point(v2.position),
                 world_normal: transform_normal(&normal_mat, v2.normal),
+                uv: v2.uv,
+                color: v2.color,
             };
 
             let clipped = clip_triangle_near_plane([c0, c1, c2]);
@@ -254,7 +300,9 @@ pub fn render_scene_frame(
                 let s2 = project_to_screen(clipped_tri[2], rw as f32, rh as f32);
                 rasterize_triangle(
                     [s0, s1, s2],
-                    &obj.material,
+                    &effective_material,
+                    effective_texture,
+                    apply_vertex_color,
                     &scene.lighting,
                     eye_world,
                     rw,
@@ -422,6 +470,13 @@ fn project_to_screen(v: ClipVertex, width: f32, height: f32) -> ScreenVertex {
         inv_w,
         world_pos_over_w: v.world_pos * inv_w,
         world_normal_over_w: v.world_normal * inv_w,
+        uv_over_w: Vec2::new(v.uv.x * inv_w, v.uv.y * inv_w),
+        color_over_w: [
+            v.color.r * inv_w,
+            v.color.g * inv_w,
+            v.color.b * inv_w,
+            v.color.a * inv_w,
+        ],
     }
 }
 
@@ -429,6 +484,8 @@ fn project_to_screen(v: ClipVertex, width: f32, height: f32) -> ScreenVertex {
 fn rasterize_triangle(
     tri: [ScreenVertex; 3],
     material: &Material3D,
+    base_color_texture: Option<&MeshTexture3D>,
+    apply_vertex_color: bool,
     lighting: &LightingRig,
     eye_world: Vec3,
     width: u32,
@@ -465,10 +522,11 @@ fn rasterize_triangle(
         return;
     }
 
-    let alpha = material.base_color.a.clamp(0.0, 1.0);
-    if alpha <= 0.0 {
+    let base_alpha = material.base_color.a.clamp(0.0, 1.0);
+    if base_alpha <= 0.0 {
         return;
     }
+    let base_albedo = material.base_color.rgb().to_linear();
 
     for py in min_y..=max_y {
         let sample_y = py as f32 + 0.5;
@@ -515,7 +573,47 @@ fn rasterize_triangle(
                 world_normal = -world_normal;
             }
 
-            let shaded_rgb = shade_fragment(world_pos, world_normal, eye_world, material, lighting);
+            let mut albedo = base_albedo;
+            let mut alpha = base_alpha;
+            if let Some(tex) = base_color_texture {
+                let uv = Vec2::new(
+                    (a.uv_over_w.x * l0 + b.uv_over_w.x * l1 + c.uv_over_w.x * l2) * w,
+                    (a.uv_over_w.y * l0 + b.uv_over_w.y * l1 + c.uv_over_w.y * l2) * w,
+                );
+                let sample = tex.sample_bilinear(uv);
+                albedo = albedo.component_mul(sample.rgb().to_linear());
+                alpha *= sample.a.clamp(0.0, 1.0);
+            }
+            if apply_vertex_color {
+                let vcol = ColorRgba::new(
+                    ((a.color_over_w[0] * l0 + b.color_over_w[0] * l1 + c.color_over_w[0] * l2)
+                        * w)
+                        .clamp(0.0, 1.0),
+                    ((a.color_over_w[1] * l0 + b.color_over_w[1] * l1 + c.color_over_w[1] * l2)
+                        * w)
+                        .clamp(0.0, 1.0),
+                    ((a.color_over_w[2] * l0 + b.color_over_w[2] * l1 + c.color_over_w[2] * l2)
+                        * w)
+                        .clamp(0.0, 1.0),
+                    ((a.color_over_w[3] * l0 + b.color_over_w[3] * l1 + c.color_over_w[3] * l2)
+                        * w)
+                        .clamp(0.0, 1.0),
+                );
+                albedo = albedo.component_mul(vcol.rgb().to_linear());
+                alpha *= vcol.a;
+            }
+            if alpha <= 0.0 {
+                continue;
+            }
+
+            let shaded_rgb = shade_fragment_with_albedo(
+                world_pos,
+                world_normal,
+                eye_world,
+                albedo,
+                material,
+                lighting,
+            );
             let src_premul = [
                 shaded_rgb.x * alpha,
                 shaded_rgb.y * alpha,
@@ -545,14 +643,14 @@ fn edge_fn(ax: f32, ay: f32, bx: f32, by: f32, px: f32, py: f32) -> f32 {
 }
 
 /// Evaluates Blinn-Phong + metallic-roughness PBR-inspired direct + ambient illumination.
-fn shade_fragment(
+fn shade_fragment_with_albedo(
     world_pos: Vec3,
     normal: Vec3,
     eye_world: Vec3,
+    albedo: Vec3,
     material: &Material3D,
     lighting: &LightingRig,
 ) -> Vec3 {
-    let albedo = material.base_color.rgb().to_linear();
     let emissive = material.emissive.to_linear();
     let metallic = material.metallic.clamp(0.0, 1.0);
     let roughness = material.roughness.clamp(0.04, 1.0);
@@ -563,7 +661,7 @@ fn shade_fragment(
     let spec_energy = ((shininess + 2.0) / 8.0) * (1.0 - roughness * 0.65);
 
     let ambient_color = lighting.ambient.color.to_linear() * lighting.ambient.intensity;
-    let mut linear_rgb = albedo.component_mul(ambient_color) * (1.0 - 0.55 * metallic) + emissive;
+    let mut linear_rgb = albedo.component_mul(ambient_color) * (1.0 - 0.35 * metallic) + emissive;
 
     // Directional lights (`direction` is ray travel direction; surface->light is `-direction`).
     for light in &lighting.directional_lights {
@@ -648,7 +746,9 @@ fn accumulate_light(
     let half_vec = (light_dir + view_dir).normalize_or(normal);
     let n_dot_h = normal.dot(half_vec).max(0.0);
     let spec_factor = n_dot_h.powf(shininess) * spec_energy * n_dot_l;
-    let specular = f0 * spec_factor;
+    // Broad studio reflection fill keeps high-metallic surfaces (e.g. gold) vivid without an IBL cubemap.
+    let metal_fill = metallic * 0.45 * n_dot_l;
+    let specular = f0 * (spec_factor + metal_fill);
     (diffuse + specular).component_mul(radiance)
 }
 
