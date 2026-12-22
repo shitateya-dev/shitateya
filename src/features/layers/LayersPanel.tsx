@@ -1024,7 +1024,7 @@ export function LayersPanel({
               onClick={handleCreateLayerGroup}
               title="新規レイヤーグループを作成（＋グループ）"
               aria-label="レイヤーグループを作成"
-              className="flex h-5 w-[18px] items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:border disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+              className="border border-transparent flex h-5 w-[18px] items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               <FolderPlus className="h-3 w-3 text-[#e0a84f]" />
               <span className="sr-only">＋グループ</span>
@@ -1035,7 +1035,7 @@ export function LayersPanel({
               onClick={() => selectedLayer && void studio.moveLayerOrder(selectedLayer.id, "up")}
               title="選択レイヤーを前面へ移動"
               aria-label="レイヤーを上へ"
-              className="flex h-5 w-[18px] items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:border disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+              className="border border-transparent flex h-5 w-[18px] items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               <ArrowUp className="h-3 w-3" />
             </button>
@@ -1045,7 +1045,7 @@ export function LayersPanel({
               onClick={() => selectedLayer && void studio.moveLayerOrder(selectedLayer.id, "down")}
               title="選択レイヤーを背面へ移動"
               aria-label="レイヤーを下へ"
-              className="flex h-5 w-[18px] items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:border disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+              className="border border-transparent flex h-5 w-[18px] items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               <ArrowDown className="h-3 w-3" />
             </button>
@@ -1057,7 +1057,7 @@ export function LayersPanel({
               }
               title="選択レイヤーを複製"
               aria-label="レイヤーを複製"
-              className="flex h-5 w-[18px] items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:border disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+              className="border border-transparent flex h-5 w-[18px] items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               <Copy className="h-3 w-3" />
             </button>
@@ -1071,7 +1071,7 @@ export function LayersPanel({
                 selectedLayer?.locked ? "ロック中のレイヤーは削除できません" : "選択レイヤーを削除"
               }
               aria-label="レイヤーを削除"
-              className="flex h-5 w-[18px] items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--status-danger)] disabled:border disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+              className="border border-transparent flex h-5 w-[18px] items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--status-danger)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               <Trash2 className="h-3 w-3" />
             </button>
@@ -1789,7 +1789,7 @@ export function LayersPanel({
                         if (!project || clipDisabled) return;
                         layerGroupActions.toggleClippingMask(project.id, layer.id);
                       }}
-                      className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-[2px] text-[11px] font-bold leading-none transition-colors disabled:border disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
+                      className={`border border-transparent flex h-5 w-5 shrink-0 items-center justify-center rounded-[2px] text-[11px] font-bold leading-none transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                         item.clippedToBelow
                           ? "bg-[var(--tone-cyan-bg)] text-[var(--tone-cyan-fg)] ring-1 ring-inset ring-[var(--tone-cyan-border)]"
                           : "text-[var(--text-muted)] hover:bg-[var(--bg-active)] hover:text-[var(--text-primary)]"
@@ -1916,7 +1916,7 @@ export function LayersPanel({
                   setContextMenu(null);
                   beginInlineRename(ctxLayer);
                 }}
-                className="flex w-full items-center justify-between px-2.5 py-1.5 text-left hover:bg-[var(--bg-hover)] disabled:border disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                className="flex w-full items-center justify-between px-2.5 py-1.5 text-left hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 <span>名前を変更</span>
                 <span className="font-mono text-[10px] text-[var(--text-muted)]">
@@ -1947,7 +1947,7 @@ export function LayersPanel({
                     layerGroupActions.toggleClippingMask(project.id, ctxLayer.id);
                   }
                 }}
-                className="flex w-full items-center justify-between px-2.5 py-1.5 text-left hover:bg-[var(--bg-hover)] disabled:border disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                className="flex w-full items-center justify-between px-2.5 py-1.5 text-left hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 <span>{ctxIsClipped ? "型抜き（クリッピング）解除" : "下のレイヤーで型抜き"}</span>
                 <span className="font-mono text-[10px] text-[var(--text-muted)]">↳</span>
@@ -2036,7 +2036,7 @@ export function LayersPanel({
                     void executeRemoveLayer(studio, ctxLayer, onRemoveLayer);
                   }
                 }}
-                className="flex w-full items-center justify-between px-2.5 py-1.5 text-left text-[var(--status-danger)] hover:bg-[var(--bg-hover)] disabled:border disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                className="flex w-full items-center justify-between px-2.5 py-1.5 text-left text-[var(--status-danger)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 <span>レイヤーを削除</span>
                 <span className="font-mono text-[10px] text-[var(--text-muted)]">Del</span>

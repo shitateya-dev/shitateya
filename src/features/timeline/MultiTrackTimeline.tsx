@@ -4176,7 +4176,7 @@ export function MultiTrackTimeline({
                   : "前のマーカーなし"
               }
               aria-label="前のマーカーへ移動"
-              className={`flex h-full items-center justify-center text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
+              className={`border border-transparent flex h-full items-center justify-center text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                 isCompactToolbar ? "w-[15px]" : "w-[18px]"
               }`}
             >
@@ -4194,7 +4194,7 @@ export function MultiTrackTimeline({
                   : "次のマーカーなし"
               }
               aria-label="次のマーカーへ移動"
-              className={`flex h-full items-center justify-center text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
+              className={`border border-transparent flex h-full items-center justify-center text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                 isCompactToolbar ? "w-[15px]" : "w-[18px]"
               }`}
             >
@@ -5119,7 +5119,7 @@ export function MultiTrackTimeline({
                               className="pointer-events-none absolute bottom-[3px] top-[3px] z-30 flex items-center gap-1.5 overflow-hidden rounded-[2px] border border-dashed border-cyan-300 bg-cyan-400/20 px-2 text-[10px] font-semibold text-cyan-100 shadow-[0_0_10px_rgba(34,211,238,0.4)]"
                             >
                               <span className="truncate">{laneDropPreview.label}</span>
-                              <span className="shrink-0 rounded-[2px] bg-[#0e1b24]/85 px-1 text-[8.5px] text-cyan-200 tabular-nums">
+                              <span className="shrink-0 rounded-[2px] bg-[#0e1b24]/85 px-1 text-[10px] text-cyan-200 tabular-nums">
                                 {formatRulerLabel(laneDropPreview.startMs)}
                               </span>
                             </div>
@@ -6061,7 +6061,7 @@ export function MultiTrackTimeline({
                   >
                     <span>{floatingProTrimHud.hudLabel}</span>
                     {floatingProTrimHud.clamped && (
-                      <span className="ml-1.5 rounded-[2px] bg-[#f59e0b]/25 px-1 text-[8.5px] text-[#fcd34d]">
+                      <span className="ml-1.5 rounded-[2px] bg-[#f59e0b]/25 px-1 text-[10px] text-[#fcd34d]">
                         上限
                       </span>
                     )}
@@ -6146,7 +6146,7 @@ export function MultiTrackTimeline({
                       }
                       setClipContextMenu(null);
                     }}
-                    className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                    className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                   >
                     <ArrowLeftToLine className="h-3.5 w-3.5 text-[var(--tone-amber-fg)]" />
                     <span>前半を現在位置へ詰めてカット (Q)</span>
@@ -6162,7 +6162,7 @@ export function MultiTrackTimeline({
                       }
                       setClipContextMenu(null);
                     }}
-                    className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                    className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                   >
                     <ArrowRightToLine className="h-3.5 w-3.5 text-[var(--tone-amber-fg)]" />
                     <span>後半を現在位置へ詰めてカット (W)</span>
@@ -6197,7 +6197,7 @@ export function MultiTrackTimeline({
                       }
                       setClipContextMenu(null);
                     }}
-                    className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[var(--tone-amber-fg)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                    className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[var(--tone-amber-fg)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                   >
                     <Ungroup className="h-3.5 w-3.5 text-[var(--tone-amber-fg)]" />
                     <span>複合クリップを展開（分解）</span>
@@ -6216,7 +6216,7 @@ export function MultiTrackTimeline({
                     }
                     setClipContextMenu(null);
                   }}
-                  className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[var(--tone-purple-fg)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                  className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[var(--tone-purple-fg)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                 >
                   <Layers className="h-3.5 w-3.5 text-[var(--tone-purple-icon)]" />
                   <span>選択クリップを複合クリップ化 ({effectiveSelectedClips.length})</span>
@@ -6243,7 +6243,7 @@ export function MultiTrackTimeline({
                   }
                   setClipContextMenu(null);
                 }}
-                className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 {clipContextMenu.muted ? (
                   <>
@@ -6268,7 +6268,7 @@ export function MultiTrackTimeline({
                   }
                   setClipContextMenu(null);
                 }}
-                className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[var(--status-danger)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[var(--status-danger)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 <Trash2 className="h-3.5 w-3.5" />
                 <span>クリップを削除</span>

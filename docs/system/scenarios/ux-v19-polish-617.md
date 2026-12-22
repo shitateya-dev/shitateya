@@ -48,7 +48,7 @@
   - `TrackMatteStudioModal` / `ExportModal` / `SequenceTimebasePopover` はすべて `onCloseRef` を用いて最新のクローズ関数を `registerModalEscapeHandler` に渡し、`open=false` またはアンマウント時に解除する。`ExportModal` のみ実行中保護のため `isExportRunningRef` も参照し、`open=true` の間は登録を維持する。
 - **文字サイズ監査の範囲（除外対象を明記）**:
   - **対象（`10px` 以上に統一）**: `TrackMatteStudioModal` / `ExportModal` / `RenderQueuePanel` / `SequenceTimebasePopover` / `MultiTrackTimeline`（ツールバー・トラックヘッダー・クリップ操作バッジ・ステータス札）/ `FairlightRackPanel`（ツールバー・バンド選択・フィルタ・プリセット操作）/ `FairlightMixerConsole`（ツールバー・M/S/操作ボタン・ラベル）/ `Scene3DStudioPanel`（ツールバー・シーンツリー・照明ピル・キーフレーム操作ボタン）/ `PhotoViewport`（スマート吸着・ガイド見出し・オーバーレイ操作バッジ）/ `PhotoOptionBar`（ショートカット表示チップ）/ `LayersPanel`（フィルタ・種別・マスク・件数バッジ）。
-  - **除外（幾何目盛り・狭い 18px 枠内等）**: `PhotoViewport` ルーラー目盛り（`photo-ruler-*` / 原点 `px`）、SVG グラフ・スペクトラム・フェーダー目盛りの `<text>` 軸数値（`text-[7.5px]`〜`text-[8px]`）、および極めて狭い `7px` 高さのオーディオフェード小ハンドル装飾（`MultiTrackTimeline` 内の `h-[7px]` オーバーレイ）は幾何レイアウト破綻を避けるため除外する。
+  - **除外（幾何目盛り・狭い 18px 枠内等）**: `PhotoViewport` ルーラー原点 `px`（`18px` 枠内）、`FairlightMixerConsole` 狭幅メーター目盛り（`L/R`・フェーダー dB 目盛り・`PK`/`LUFS`）、`FairlightRackPanel` 狭幅 `w-7` 内 `GR` メーター数値、SVG グラフ・スペクトラムの `<text>` 軸数値（`text-[7.5px]`〜`text-[8px]`）、および極めて狭い `7px` 高さのオーディオフェード小ハンドル装飾（`MultiTrackTimeline` 内の `h-[7px]` オーバーレイ）は幾何レイアウト破綻を避けるため除外する。
 - **並行 PR 非干渉**:
   - `#588`・`#614`・`#616` の変更ファイル（特に `src/app/useStudioShortcuts.ts`・`src/App.tsx`）には一切触れない。
 

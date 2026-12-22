@@ -879,7 +879,7 @@ export function PhotoOptionBar({
                   type="button"
                   disabled={proState.draftPenPath.anchors.length < 3}
                   onClick={() => photoProActions.commitPenPath()}
-                  className="flex h-[20px] items-center gap-0.5 rounded-[2px] bg-[var(--accent-focus)] px-1.5 text-[10px] font-medium text-[var(--accent-on-solid)] disabled:cursor-not-allowed disabled:border disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                  className="border border-transparent flex h-[20px] items-center gap-0.5 rounded-[2px] bg-[var(--accent-focus)] px-1.5 text-[10px] font-medium text-[var(--accent-on-solid)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                 >
                   <Check className="h-2.5 w-2.5" />
                   <span>パス確定</span>

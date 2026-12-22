@@ -603,7 +603,7 @@ function TrackStripCard({
       {/* Output Bus selector + DSP Bypass */}
       <div className="flex flex-col gap-1 border-b border-[var(--border-subtle)] px-1.5 py-1.5">
         <label className="flex flex-col gap-0.5">
-          <span className="text-[8px] font-semibold tracking-[0.04em] text-[var(--text-muted)]">
+          <span className="text-[10px] font-semibold tracking-[0.04em] text-[var(--text-muted)]">
             出力先
           </span>
           <select
@@ -640,7 +640,7 @@ function TrackStripCard({
 
       {/* FX Sends (Reverb / Delay) */}
       <div className="flex flex-col gap-1 border-b border-[var(--border-subtle)] px-1.5 py-1.5">
-        <div className="flex items-center justify-between text-[8px] text-[var(--text-muted)]">
+        <div className="flex items-center justify-between text-[10px] text-[var(--text-muted)]">
           <span>REV</span>
           <span className="font-timecode text-[var(--text-secondary)]">
             {Math.round(track.fxSends.reverb * 100)}%
@@ -657,7 +657,7 @@ function TrackStripCard({
           onChange={(e) => onReverbSendChange(Number(e.target.value) / 100)}
           className="st-range h-[10px] w-full"
         />
-        <div className="flex items-center justify-between text-[8px] text-[var(--text-muted)]">
+        <div className="flex items-center justify-between text-[10px] text-[var(--text-muted)]">
           <span>DLY</span>
           <span className="font-timecode text-[var(--text-secondary)]">
             {Math.round(track.fxSends.delay * 100)}%
@@ -817,7 +817,7 @@ function BusStripCard({
         <span className="font-timecode text-[10px] font-bold text-[var(--text-primary)]">
           {bus.name}
         </span>
-        <span className="rounded-[2px] bg-[var(--bg-subbar)] px-1 text-[8px] font-semibold text-[var(--text-secondary)]">
+        <span className="rounded-[2px] bg-[var(--bg-subbar)] px-1 text-[10px] font-semibold text-[var(--text-secondary)]">
           {isMaster ? "MAIN" : `${evaluated.routedTrackIds.length}ch`}
         </span>
       </button>
@@ -826,7 +826,7 @@ function BusStripCard({
       <div className="flex flex-col gap-1 border-b border-[var(--border-subtle)] px-1.5 py-1.5">
         <div className="flex items-center justify-between text-[10px] text-[var(--text-muted)]">
           <span>{bus.labelJa}バス</span>
-          <span className="font-timecode text-[8px] text-[var(--text-secondary)]">
+          <span className="font-timecode text-[10px] text-[var(--text-secondary)]">
             {isMaster ? "OUT 1-2" : "→ MST"}
           </span>
         </div>
@@ -857,7 +857,7 @@ function BusStripCard({
         ) : !isMaster && duckingTargetHint?.enabled ? (
           <div
             data-testid={`mixer-bus-ducking-standby-${bus.id}`}
-            className="rounded-[2px] border border-[var(--accent-focus)]/45 bg-[var(--accent-tint)] px-1 py-0.5 text-center font-timecode text-[8px] font-semibold text-[var(--accent-focus)]"
+            className="rounded-[2px] border border-[var(--accent-focus)]/45 bg-[var(--accent-tint)] px-1 py-0.5 text-center font-timecode text-[10px] font-semibold text-[var(--accent-focus)]"
           >
             DUCK 待機 (-{duckingTargetHint.maxReductionDb}dB)
           </div>
@@ -1177,7 +1177,7 @@ function SidechainDuckingStrip({
 
       {/* Live Attenuation Meter Bar */}
       <div className="mt-auto border-t border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-2 py-1.5">
-        <div className="mb-1 flex items-center justify-between text-[8px] text-[var(--text-muted)]">
+        <div className="mb-1 flex items-center justify-between text-[10px] text-[var(--text-muted)]">
           <span>減衰メーター</span>
           <span className="font-timecode">
             {ducking.attackMs}/{ducking.releaseMs}ms
@@ -1351,7 +1351,7 @@ export function FairlightMixerConsole({
                 }
                 aria-label="音声スタジオの操作を元に戻す"
                 onClick={onUndo}
-                className="flex h-[18px] items-center gap-0.5 rounded-[2px] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:border disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                className="border border-transparent flex h-[18px] items-center gap-0.5 rounded-[2px] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 <Undo2 className="h-2.5 w-2.5" />
                 <span>戻す</span>
@@ -1367,7 +1367,7 @@ export function FairlightMixerConsole({
                 }
                 aria-label="音声スタジオの操作をやり直す"
                 onClick={onRedo}
-                className="flex h-[18px] items-center gap-0.5 rounded-[2px] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:border disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                className="border border-transparent flex h-[18px] items-center gap-0.5 rounded-[2px] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 <Redo2 className="h-2.5 w-2.5" />
                 <span>やり直す</span>
@@ -1592,7 +1592,7 @@ export function FairlightMixerConsole({
             {mixerState.buses.master.dimmed && (
               <span
                 data-testid="mixer-master-dim-badge"
-                className="rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1 text-[8px] font-bold text-[var(--tone-amber-fg)]"
+                className="rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1 text-[10px] font-bold text-[var(--tone-amber-fg)]"
               >
                 -20dB
               </span>

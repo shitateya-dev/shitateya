@@ -1806,7 +1806,7 @@ export function Scene3DStudioPanel({
                     disabled={obj.locked}
                     onClick={() => scene3dActions.removeObject(obj.id)}
                     aria-label={`${obj.name} を削除`}
-                    className="rounded-[2px] p-0.5 text-[var(--text-secondary)] hover:bg-[var(--btn-danger-bg)] hover:text-[var(--btn-danger-fg)] disabled:border disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                    className="border border-transparent rounded-[2px] p-0.5 text-[var(--text-secondary)] hover:bg-[var(--btn-danger-bg)] hover:text-[var(--btn-danger-fg)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                   >
                     <Trash2 className="h-3 w-3" />
                   </button>
@@ -3111,7 +3111,7 @@ export function Scene3DStudioPanel({
                   </div>
                   <div className="grid grid-cols-2 gap-1 text-[10px]">
                     <div className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-1">
-                      <div className="text-[8.5px] text-[var(--text-muted)]">頂点数 / 三角形</div>
+                      <div className="text-[10px] text-[var(--text-muted)]">頂点数 / 三角形</div>
                       <div
                         data-testid="scene3d-diag-polycount"
                         className="font-mono font-semibold tabular-nums text-[var(--text-primary)]"
@@ -3121,7 +3121,7 @@ export function Scene3DStudioPanel({
                       </div>
                     </div>
                     <div className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-1">
-                      <div className="text-[8.5px] text-[var(--text-muted)]">寸法比 (W:H:D)</div>
+                      <div className="text-[10px] text-[var(--text-muted)]">寸法比 (W:H:D)</div>
                       <div
                         data-testid="scene3d-diag-aspect"
                         className="truncate font-mono font-semibold tabular-nums text-[var(--text-primary)]"
@@ -3152,7 +3152,7 @@ export function Scene3DStudioPanel({
                     {meshDiagnostics.degenerateTriangleCount > 0 && (
                       <span
                         data-testid="scene3d-diag-degenerate-warning"
-                        className="shrink-0 rounded-[2px] bg-[var(--btn-danger-bg)] px-1 py-0.5 font-mono text-[8.5px] text-[var(--btn-danger-fg)]"
+                        className="shrink-0 rounded-[2px] bg-[var(--btn-danger-bg)] px-1 py-0.5 font-mono text-[10px] text-[var(--btn-danger-fg)]"
                       >
                         縮退 {meshDiagnostics.degenerateTriangleCount}
                       </span>
@@ -3208,7 +3208,7 @@ export function Scene3DStudioPanel({
                       data-testid="scene3d-fourview-preview-img"
                       className="aspect-video w-full rounded-[2px] border border-[var(--border-subtle)] bg-[#0e1015] object-contain"
                     />
-                    <div className="flex items-center justify-between gap-1 text-[8.5px] text-[var(--text-secondary)]">
+                    <div className="flex items-center justify-between gap-1 text-[10px] text-[var(--text-secondary)]">
                       <span className="truncate font-mono">{lastFourViewSheet.fileName}</span>
                       <a
                         href={lastFourViewSheet.dataUrl}
@@ -3396,7 +3396,7 @@ export function Scene3DStudioPanel({
                 title="前のキーフレームへ移動"
                 aria-label="前のキーフレームへ移動"
                 onClick={() => scene3dActions.jumpToPrevKeyframe()}
-                className="flex h-[20px] items-center rounded-[2px] px-1 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:border disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                className="border border-transparent flex h-[20px] items-center rounded-[2px] px-1 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 <ChevronLeft className="h-3 w-3" />
                 <span>前キー</span>
@@ -3408,7 +3408,7 @@ export function Scene3DStudioPanel({
                 title="次のキーフレームへ移動"
                 aria-label="次のキーフレームへ移動"
                 onClick={() => scene3dActions.jumpToNextKeyframe()}
-                className="flex h-[20px] items-center rounded-[2px] px-1 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:border disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                className="border border-transparent flex h-[20px] items-center rounded-[2px] px-1 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 <span>次キー</span>
                 <ChevronRight className="h-3 w-3" />
@@ -3427,7 +3427,7 @@ export function Scene3DStudioPanel({
                 title="現在時刻のキーフレーム（カメラ／選択オブジェクト）を削除"
                 aria-label="現在時刻のキーフレームを削除"
                 onClick={() => scene3dActions.removeKeyframesAtCurrentTime()}
-                className="flex h-[20px] items-center gap-0.5 rounded-[2px] px-1 text-[10px] text-[var(--btn-danger-fg)] hover:bg-[var(--btn-danger-bg)] disabled:border disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                className="border border-transparent flex h-[20px] items-center gap-0.5 rounded-[2px] px-1 text-[10px] text-[var(--btn-danger-fg)] hover:bg-[var(--btn-danger-bg)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 <Trash2 className="h-2.5 w-2.5" />
                 <span>削除</span>

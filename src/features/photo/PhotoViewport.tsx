@@ -3967,8 +3967,8 @@ export function PhotoViewport({
                 />
                 {isBeingDragged && (
                   <span
-                    className={`pointer-events-none absolute whitespace-nowrap rounded-[2px] px-1.5 py-0.5 text-[9px] font-semibold tabular-nums shadow ${
-                      overRuler ? "bg-[#ef4444] text-white" : "bg-[#06b6d4] text-[#0b1120]"
+                    className={`pointer-events-none absolute whitespace-nowrap rounded-[2px] px-1.5 py-0.5 text-[10px] font-semibold tabular-nums shadow ${
+                      overRuler ? "bg-[#b91c1c] text-white" : "bg-[#06b6d4] text-[#0b1120]"
                     } ${isHorizontal ? "left-2 -top-5" : "left-2 top-2"}`}
                   >
                     {overRuler
@@ -4001,9 +4001,9 @@ export function PhotoViewport({
               }
             >
               <span
-                className={`absolute whitespace-nowrap rounded-[2px] px-1.5 py-0.5 text-[9px] font-semibold tabular-nums shadow ${
+                className={`absolute whitespace-nowrap rounded-[2px] px-1.5 py-0.5 text-[10px] font-semibold tabular-nums shadow ${
                   draggingGuide.overRuler
-                    ? "bg-[#ef4444] text-white"
+                    ? "bg-[#b91c1c] text-white"
                     : "bg-[#06b6d4] text-[#0b1120]"
                 } ${draggingGuide.axis === "h" ? "left-2 -top-5" : "left-2 top-2"}`}
               >
@@ -4159,7 +4159,7 @@ export function PhotoViewport({
                           data-viewport-control="true"
                           disabled={retryingPreview}
                           onClick={() => void handleRetryPreview()}
-                          className="flex h-[28px] items-center gap-1.5 rounded-[3px] bg-[var(--accent-focus)] px-3 text-[11px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110 disabled:border disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                          className="border border-transparent flex h-[28px] items-center gap-1.5 rounded-[3px] bg-[var(--accent-focus)] px-3 text-[11px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                         >
                           <RefreshCw
                             className={`h-3.5 w-3.5 ${retryingPreview ? "animate-spin" : ""}`}
@@ -5185,7 +5185,7 @@ export function PhotoViewport({
                       >
                         <span
                           aria-hidden="true"
-                          className="pointer-events-none absolute -top-4 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-[2px] bg-[#11141a]/90 px-1 py-0 font-mono text-[8.5px] leading-tight text-white shadow"
+                          className="pointer-events-none absolute -top-4 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-[2px] bg-[#11141a]/90 px-1 py-0 font-mono text-[10px] leading-tight text-white shadow"
                         >
                           {index + 1}
                         </span>

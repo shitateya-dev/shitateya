@@ -724,7 +724,7 @@ export function RenderQueuePanel({
                     data-testid="render-queue-start-btn"
                     disabled={isRunning || totals.queuedCount === 0}
                     onClick={onStartBatch}
-                    className="inline-flex items-center gap-1 rounded-[3px] bg-[var(--accent-focus)] px-3 py-1 text-[11px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110 disabled:cursor-not-allowed disabled:border disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                    className="border border-transparent inline-flex items-center gap-1 rounded-[3px] bg-[var(--accent-focus)] px-3 py-1 text-[11px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                   >
                     <Play className="h-3 w-3 fill-current" />
                     <span>{isRunning ? "バッチ書き出し中..." : "すべて書き出し開始"}</span>

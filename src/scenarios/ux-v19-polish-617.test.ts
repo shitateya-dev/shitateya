@@ -10,7 +10,7 @@ import {
   registerModalEscapeHandler,
 } from "../app/useStudioShortcuts";
 import type { StudioStateController } from "../app/useStudioState";
-import { BAND_DEFAULT_PALETTE } from "../features/audio/audioDspTypes";
+import { BAND_DEFAULT_PALETTE, createDefaultFairlightChain } from "../features/audio/audioDspTypes";
 import { FairlightRackPanel } from "../features/audio/FairlightRackPanel";
 import { SequenceTimebasePopover } from "../features/timeline/SequenceTimebasePopover";
 import { TrackMatteStudioModal } from "../features/timeline/TrackMatteStudioModal";
@@ -59,6 +59,10 @@ function compositeHex(fgHex: string, bgHex: string, alpha: number): string {
   return `#${ch(0)}${ch(2)}${ch(4)}`;
 }
 
+function readRepoFile(relPath: string): string {
+  return readFileSync(resolve(process.cwd(), relPath), "utf8");
+}
+
 function makeMinimalTimeline(): TimelineSnapshotDto_Serialize {
   return {
     projectId: "proj-617",
@@ -103,6 +107,20 @@ function makeMinimalStudio(): StudioStateController {
   } as unknown as StudioStateController;
 }
 
+const SCOPED_UI_FILES = [
+  "src/features/topbar/ExportModal.tsx",
+  "src/features/topbar/RenderQueuePanel.tsx",
+  "src/features/timeline/TrackMatteStudioModal.tsx",
+  "src/features/timeline/SequenceTimebasePopover.tsx",
+  "src/features/timeline/MultiTrackTimeline.tsx",
+  "src/features/audio/FairlightRackPanel.tsx",
+  "src/features/audio/FairlightMixerConsole.tsx",
+  "src/features/scene3d/Scene3DStudioPanel.tsx",
+  "src/features/photo/PhotoViewport.tsx",
+  "src/features/photo/PhotoOptionBar.tsx",
+  "src/features/layers/LayersPanel.tsx",
+] as const;
+
 describe("Issue #617: 日常編集・書き出し・型抜き画面の視認性とモーダル開閉統一", () => {
   afterEach(() => {
     trackMatteStoreActions.closeStudioModal();
@@ -111,7 +129,7 @@ describe("Issue #617: 日常編集・書き出し・型抜き画面の視認性�
     }
   });
 
-  it("TrackMatteStudioModal は未定義 CSS 変数を使わず bg-black/65 と標準枠線で裏画面から分離する", () => {
+  it("TrackMatteStudioModal は背景透過・枠線フォールバックを解消し、背景閉じと共通 Escape スタックへ接続する", () => {
     trackMatteStoreActions.openStudioModal(null);
     const html = renderToStaticMarkup(
       createElement(TrackMatteStudioModal, {
@@ -124,9 +142,16 @@ describe("Issue #617: 日常編集・書き出し・型抜き画面の視認性�
     expect(html).toContain("border-[var(--border-default)]");
     expect(html).not.toContain("var(--bg-overlay)");
     expect(html).not.toContain("var(--border-strong)");
+
+    const src = readRepoFile("src/features/timeline/TrackMatteStudioModal.tsx");
+    expect(src).toContain("registerModalEscapeHandler");
+    expect(src).toContain("onCloseRef");
+    expect(src).toContain("onMouseDown");
+    expect(src).toContain("e.target === e.currentTarget");
+    expect(src).not.toContain('window.addEventListener("keydown"');
   });
 
-  it("ExportModal のレンダリング出力に 10px 未満のバッジがなく無効ボタンが高コントラスト設計になっている", () => {
+  it("ExportModal は 10px 未満バッジ・低コントラスト無効・レイアウト揺れを含まず、実行中保護付きで開閉統一する", () => {
     const html = renderToStaticMarkup(
       createElement(ExportModal, {
         studio: makeMinimalStudio(),
@@ -141,6 +166,13 @@ describe("Issue #617: 日常編集・書き出し・型抜き画面の視認性�
     expect(html).toContain("disabled:text-[var(--select-fg-disabled)]");
     expect(html).toContain("disabled:bg-[var(--select-bg-disabled)]");
     expect(html).not.toMatch(/text-\[(?:[789](?:\.\d+)?px)\]/);
+
+    const src = readRepoFile("src/features/topbar/ExportModal.tsx");
+    expect(src).toContain("registerModalEscapeHandler");
+    expect(src).toContain("isExportRunningRef");
+    expect(src).toContain("onCloseRef");
+    expect(src).toContain("if (isExportRunningRef.current) return;");
+    expect(src).toContain("e.target === e.currentTarget && !isExportRunningRef.current");
   });
 
   it("RenderQueuePanel のジョブ行・一括命名バーが 10px 以上で高コントラスト無効状態を使う", () => {
@@ -168,10 +200,10 @@ describe("Issue #617: 日常編集・書き出し・型抜き画面の視認性�
     expect(html).toContain("複製");
     expect(html).toContain("disabled:opacity-100");
     expect(html).not.toMatch(/text-\[(?:[789](?:\.\d+)?px)\]/);
-    expect(html).not.toMatch(/disabled:opacity-(?:25|30|35|40|45|50)/);
+    expect(html).not.toMatch(/disabled:opacity-(?:25|30|35|40|45|50|55|60)/);
   });
 
-  it("SequenceTimebasePopover はモーダルより背面 (z-[45]) に描画され、10px 未満文字を含まない", () => {
+  it("SequenceTimebasePopover はモーダルより背面 (z-[45]) に描画され、上層モーダル表示中は外クリック無視・Escape スタック参加する", () => {
     const html = renderToStaticMarkup(
       createElement(SequenceTimebasePopover, {
         timeline: makeMinimalTimeline(),
@@ -183,36 +215,116 @@ describe("Issue #617: 日常編集・書き出し・型抜き画面の視認性�
     expect(html).toContain("z-[45]");
     expect(html).not.toContain("z-[120]");
     expect(html).not.toMatch(/text-\[(?:[789](?:\.\d+)?px)\]/);
+
+    const src = readRepoFile("src/features/timeline/SequenceTimebasePopover.tsx");
+    expect(src).toContain("registerModalEscapeHandler");
+    expect(src).toContain("onCloseRef");
+    expect(src).toContain('document.querySelector(\'[role="dialog"][aria-modal="true"]\')');
+    expect(src).not.toContain('window.addEventListener("keydown"');
   });
 
-  it("FairlightRackPanel の選択中 EQ バンド見出しは生パレット色ではなくテーマ追従文字色を使い、無効ボタンは 4.5:1 以上の配色トークンを使う", () => {
-    const html = renderToStaticMarkup(
-      createElement(FairlightRackPanel, {
-        targetLabel: "マスターバス (Master Bus)",
-      }),
-    );
+  it("FairlightRackPanel の選択中 EQ バンド見出しは通常・全体バイパス双方で二重減光せず 4.5:1 以上を保つ", () => {
+    for (const bypassed of [false, true]) {
+      const chain = createDefaultFairlightChain();
+      chain.enabled = !bypassed;
+      const html = renderToStaticMarkup(
+        createElement(FairlightRackPanel, {
+          targetLabel: "マスターバス (Master Bus)",
+          chain,
+        }),
+      );
 
-    expect(html).toContain('data-testid="fairlight-rack-undo-btn"');
-    expect(html).toContain('data-testid="fairlight-dsp-paste-btn"');
-    expect(html).toContain('data-testid="fairlight-custom-preset-apply-btn"');
-    expect(html).toContain("disabled:opacity-100");
-    expect(html).toContain("disabled:text-[var(--select-fg-disabled)]");
+      expect(html).toContain('data-testid="fairlight-rack-undo-btn"');
+      expect(html).toContain('data-testid="fairlight-dsp-paste-btn"');
+      expect(html).toContain('data-testid="fairlight-custom-preset-apply-btn"');
+      expect(html).toContain("disabled:opacity-100");
+      expect(html).toContain("disabled:text-[var(--select-fg-disabled)]");
 
-    // 選択中 EQ バンド見出し（バンド 1〜6）がカラー丸印＋ text-[var(--text-primary)] であり、文字自体に生パレット色が当たっていないこと
-    const headerMatch = html.match(/バンド \d+（[A-Z-]+）/);
-    expect(headerMatch).not.toBeNull();
-    const headerIdx = html.indexOf(headerMatch?.[0] ?? "");
-    expect(headerIdx).toBeGreaterThan(-1);
-    const headerSnippet = html.slice(Math.max(0, headerIdx - 260), headerIdx + 40);
-    for (const hex of BAND_DEFAULT_PALETTE) {
-      expect(headerSnippet.toLowerCase()).not.toContain(`style="color:${hex.toLowerCase()}"`);
+      const headerMatch = html.match(/バンド \d+（[A-Z-]+）/);
+      expect(headerMatch).not.toBeNull();
+      const headerIdx = html.indexOf(headerMatch?.[0] ?? "");
+      const headerSnippet = html.slice(Math.max(0, headerIdx - 260), headerIdx + 40);
+      for (const hex of BAND_DEFAULT_PALETTE) {
+        expect(headerSnippet.toLowerCase()).not.toContain(`style="color:${hex.toLowerCase()}"`);
+      }
+      expect(headerSnippet).toContain("text-[var(--text-primary)]");
+      expect(headerSnippet).toContain("rounded-full");
+
+      if (bypassed) {
+        // 全体バイパス時に内側へさらに opacity-80 が二重適用されないこと
+        const bandGridStart = html.lastIndexOf('class="grid grid-cols-1 gap-2 p-2', headerIdx);
+        expect(bandGridStart).toBeGreaterThan(-1);
+        const bandGridTag = html.slice(bandGridStart, bandGridStart + 100);
+        expect(bandGridTag).not.toContain("opacity-80");
+      }
     }
-    expect(headerSnippet).toContain("text-[var(--text-primary)]");
-    expect(headerSnippet).toContain("rounded-full");
+
+    const src = readRepoFile("src/features/audio/FairlightRackPanel.tsx");
+    expect(src).toContain('!chainBypassed && eqBypassed ? "opacity-80" : ""');
   });
 
-  it("テーマ配色トークン（無効ボタン・EQ 見出し・バイパス時・写真吸着見出し）が Dark / Light 双方で 4.5:1 以上を満たす", () => {
-    const themeCss = readFileSync(resolve(process.cwd(), "src/styles/theme.css"), "utf8");
+  it("全対象 11 ファイルに低透過無効クラス・disabled:border ずれ・非除外の極小文字が残らない", () => {
+    const allowedSmallLine = (rel: string, line: string): boolean => {
+      if (rel === "src/features/photo/PhotoViewport.tsx") {
+        return line.includes("h-[18px] w-[18px]") || line.includes("photo-ruler");
+      }
+      if (rel === "src/features/timeline/MultiTrackTimeline.tsx") {
+        return line.includes("h-[7px]");
+      }
+      if (rel === "src/features/audio/FairlightRackPanel.tsx") {
+        // 狭幅 w-7 内 GR メーター数値のみ除外
+        return line.includes("font-timecode text-[8px]");
+      }
+      if (rel === "src/features/audio/FairlightMixerConsole.tsx") {
+        // 狭幅メーター目盛り（L/R・フェーダー目盛り・PK/LUFS）のみ除外
+        return (
+          line.includes("justify-between px-[1px] text-[8px]") ||
+          line.includes("w-[18px] select-none font-timecode text-[8px]") ||
+          line.includes("font-timecode text-[8px] text-[var(--text-muted)]")
+        );
+      }
+      return false;
+    };
+
+    const violations: string[] = [];
+    for (const rel of SCOPED_UI_FILES) {
+      const lines = readRepoFile(rel).split(/\r?\n/);
+      lines.forEach((line, idx) => {
+        if (/disabled:opacity-(?:25|30|35|40|45|50|55|60)\b/.test(line)) {
+          violations.push(`${rel}:${idx + 1} low-opacity disabled`);
+        }
+        if (/\bdisabled:border\s/.test(line)) {
+          violations.push(`${rel}:${idx + 1} layout-shifting disabled:border`);
+        }
+        if (/\btext-\[(?:8|8\.5|9|9\.5)px\]/.test(line) && !allowedSmallLine(rel, line)) {
+          violations.push(`${rel}:${idx + 1} sub-10px non-excluded text: ${line.trim()}`);
+        }
+      });
+    }
+    expect(violations).toEqual([]);
+  });
+
+  it("実装から抽出した配色トークン（無効ボタン・EQ 見出し・全体バイパス・写真吸着見出し）が Dark / Light 双方で 4.5:1 以上を満たす", () => {
+    const themeCss = readRepoFile("src/styles/theme.css");
+    const photoSrc = readRepoFile("src/features/photo/PhotoViewport.tsx");
+
+    // PhotoViewport.tsx の実装クラスから実際の吸着・ガイド配色を抽出して検査
+    const snapMatch = photoSrc.match(/bg-\[(#[0-9a-fA-F]{6})\][^"]*text-(white|#[0-9a-fA-F]{6})/);
+    expect(snapMatch).not.toBeNull();
+    const snapBg = snapMatch?.[1] ?? "";
+    const snapFg = snapMatch?.[2] === "white" ? "#ffffff" : (snapMatch?.[2] ?? "");
+    expect(
+      contrastRatioHex(snapFg, snapBg),
+      "PhotoViewport smart snap badge",
+    ).toBeGreaterThanOrEqual(4.5);
+
+    const guideMatch = photoSrc.match(/bg-\[(#0ea5e9)\][^"]*text-\[(#[0-9a-fA-F]{6})\]/);
+    expect(guideMatch).not.toBeNull();
+    expect(
+      contrastRatioHex(guideMatch?.[2] ?? "", guideMatch?.[1] ?? ""),
+      "PhotoViewport smart guide badge",
+    ).toBeGreaterThanOrEqual(4.5);
+
     const darkBlock = /:root\s*\{([\s\S]*?)\n\}/;
     const lightBlock = /\[data-theme="light"\]\s*\{([\s\S]*?)\n\}/;
 
@@ -233,16 +345,17 @@ describe("Issue #617: 日常編集・書き出し・型抜き画面の視認性�
         contrastRatioHex(textPrimary, bgPanel),
         `${name} EQ band header`,
       ).toBeGreaterThanOrEqual(4.5);
-      const bypassedFg = compositeHex(textPrimary, bgPanel, 0.8);
+      const eqBypassFg = compositeHex(textPrimary, bgPanel, 0.8);
       expect(
-        contrastRatioHex(bypassedFg, bgPanel),
-        `${name} bypassed EQ header`,
+        contrastRatioHex(eqBypassFg, bgPanel),
+        `${name} EQ-only bypass header`,
+      ).toBeGreaterThanOrEqual(4.5);
+      const chainBypassFg = compositeHex(textPrimary, bgPanel, 0.65);
+      expect(
+        contrastRatioHex(chainBypassFg, bgPanel),
+        `${name} chain bypass header`,
       ).toBeGreaterThanOrEqual(4.5);
     }
-
-    // 写真画面のスマート吸着見出し (#a21caf + 白) とスマートガイド見出し (#0ea5e9 + #0b1120)
-    expect(contrastRatioHex("#ffffff", "#a21caf")).toBeGreaterThanOrEqual(4.5);
-    expect(contrastRatioHex("#0b1120", "#0ea5e9")).toBeGreaterThanOrEqual(4.5);
   });
 
   it("registerModalEscapeHandler の後入れ先出しスタックと isStudioBlockingModalOpen が正しく連動する", () => {

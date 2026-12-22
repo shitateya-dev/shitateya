@@ -511,11 +511,11 @@ function ModuleHeader({
         aria-label={toggleLabel}
         aria-pressed={enabled}
         onClick={onToggle}
-        className={`flex h-[18px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] px-1.5 text-[10px] font-semibold transition-colors ${
+        className={`border border-transparent flex h-[18px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] px-1.5 text-[10px] font-semibold transition-colors ${
           enabled
             ? "bg-[var(--accent-focus)]/20 text-[var(--accent-focus)] ring-1 ring-inset ring-[var(--accent-focus)]/60"
             : "border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-        } disabled:border disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100`}
+        } disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100`}
       >
         <Power className="h-2.5 w-2.5 shrink-0" />
         <span>{enabled ? "有効" : "無効"}</span>
@@ -1854,7 +1854,7 @@ export function FairlightRackPanel({
                     setAudioOpsMessage("直前の操作を元に戻しました");
                   }
                 }}
-                className="flex h-[20px] items-center gap-0.5 whitespace-nowrap rounded-[2px] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:border disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                className="border border-transparent flex h-[20px] items-center gap-0.5 whitespace-nowrap rounded-[2px] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 <Undo2 className="h-2.5 w-2.5 shrink-0" />
                 <span>戻す</span>
@@ -1874,7 +1874,7 @@ export function FairlightRackPanel({
                     setAudioOpsMessage("操作をやり直しました");
                   }
                 }}
-                className="flex h-[20px] items-center gap-0.5 whitespace-nowrap rounded-[2px] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:border disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                className="border border-transparent flex h-[20px] items-center gap-0.5 whitespace-nowrap rounded-[2px] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 <Redo2 className="h-2.5 w-2.5 shrink-0" />
                 <span>やり直す</span>
@@ -2703,7 +2703,7 @@ export function FairlightRackPanel({
                                 { immediate: true },
                               );
                             }}
-                            className={`shrink-0 whitespace-nowrap rounded-[2px] px-1 text-[8px] font-semibold ${
+                            className={`shrink-0 whitespace-nowrap rounded-[2px] px-1 text-[10px] font-semibold ${
                               bandEffectivelyActive
                                 ? "bg-[var(--status-ok)]/20 text-[var(--status-ok)]"
                                 : band.enabled && eqBypassed
@@ -2740,7 +2740,7 @@ export function FairlightRackPanel({
                 {/* Selected Band Precision Controls (Filter Type, Frequency, Gain, Q numeric & slider) */}
                 <div
                   className={`grid grid-cols-1 gap-2 p-2 sm:grid-cols-2 lg:grid-cols-4 ${
-                    eqBypassed ? "opacity-80" : ""
+                    !chainBypassed && eqBypassed ? "opacity-80" : ""
                   }`}
                 >
                   <div className="flex flex-col justify-between gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-1.5">
