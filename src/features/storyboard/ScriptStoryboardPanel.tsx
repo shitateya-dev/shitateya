@@ -729,10 +729,14 @@ export function ScriptStoryboardPanel({
                                       >
                                         <button
                                           type="button"
+                                          data-testid={`script-beat-jump-cut-${beat.beatId}-${ref.cutId}`}
+                                          title={`割当済みカット ${ref.cutCode} へ移動`}
+                                          aria-label={`割当済みカット ${ref.cutCode} へ移動`}
                                           onClick={() => onSelectCut(ref.cutId)}
-                                          className="hover:text-[var(--accent-focus)]"
+                                          className="inline-flex items-center gap-0.5 hover:text-[var(--accent-focus)]"
                                         >
-                                          {ref.cutCode}
+                                          <ArrowRight className="h-2.5 w-2.5 text-[var(--accent-focus)]" />
+                                          <span>{ref.cutCode}へ移動</span>
                                         </button>
                                         {ref.dialogueApproved && (
                                           <Lock className="h-2.5 w-2.5 text-[var(--status-warn)]" />
@@ -846,24 +850,49 @@ export function ScriptStoryboardPanel({
                                   <Plus className="h-2.5 w-2.5 text-[var(--accent-focus)]" />
                                   <span>新規カット</span>
                                 </button>
-                                {selectedCut && (
-                                  <button
-                                    type="button"
-                                    data-testid={`script-beat-assign-selected-${beat.beatId}`}
-                                    title={`選択中カット ${selectedCut.cutCode} へ割り当て`}
-                                    onClick={() =>
-                                      onAssignBeatsToExistingCut(
-                                        selectedCut.cutId,
-                                        scene.sceneId,
-                                        [beat.beatId],
-                                        bibleEntries,
-                                      )
+                                {selectedCut &&
+                                  (() => {
+                                    const alreadyAssignedToSelected = assignedCuts.some(
+                                      (ref) => ref.cutId === selectedCut.cutId,
+                                    );
+                                    if (alreadyAssignedToSelected) {
+                                      return (
+                                        <button
+                                          type="button"
+                                          disabled
+                                          data-testid={`script-beat-assign-selected-${beat.beatId}`}
+                                          title={`すでに選択中カット ${selectedCut.cutCode} へ割り当て済みです（二重割当防止）`}
+                                          className="flex h-[20px] cursor-not-allowed items-center gap-0.5 rounded-[2px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-1.5 text-[9px] font-semibold text-[var(--tone-emerald-fg)] opacity-90"
+                                        >
+                                          <Check className="h-2.5 w-2.5" />
+                                          <span>{selectedCut.cutCode} 割当済</span>
+                                        </button>
+                                      );
                                     }
-                                    className="h-[20px] rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 text-[9px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                                  >
-                                    {selectedCut.cutCode}へ
-                                  </button>
-                                )}
+                                    const hasOtherCutAssignment = assignedCuts.length > 0;
+                                    const actionLabel = hasOtherCutAssignment
+                                      ? `${selectedCut.cutCode}へ追加割当`
+                                      : `${selectedCut.cutCode}へ割当`;
+                                    return (
+                                      <button
+                                        type="button"
+                                        data-testid={`script-beat-assign-selected-${beat.beatId}`}
+                                        title={`現在選択中のカット ${selectedCut.cutCode} へ割り当て（割当済みカットへの移動は左の移動ボタンを使用）`}
+                                        onClick={() =>
+                                          onAssignBeatsToExistingCut(
+                                            selectedCut.cutId,
+                                            scene.sceneId,
+                                            [beat.beatId],
+                                            bibleEntries,
+                                          )
+                                        }
+                                        className="flex h-[20px] items-center gap-0.5 rounded-[2px] border border-[var(--accent-focus)]/60 bg-[var(--tone-blue-bg)] px-1.5 text-[9px] font-semibold text-[var(--tone-blue-fg)] hover:brightness-110"
+                                      >
+                                        <Plus className="h-2.5 w-2.5" />
+                                        <span>{actionLabel}</span>
+                                      </button>
+                                    );
+                                  })()}
                               </div>
                             )}
                           </div>
