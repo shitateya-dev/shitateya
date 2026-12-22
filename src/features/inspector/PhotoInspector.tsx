@@ -33,12 +33,14 @@ import {
 } from "../color/LutBrowserPanel";
 import { type ParsedLut, resolveActiveLut } from "../color/lutCubeEngine";
 import { BlendIfPanel } from "../photo/BlendIfPanel";
+import { BoneDeformEvalPanel } from "../photo/BoneDeformEvalPanel";
 import {
   type BlendIfConfig,
   createDefaultBlendIfConfig,
   hasActiveBlendIf,
   resetBlendIfConfig,
 } from "../photo/blendIfEngine";
+import { resolveProjectBoneDeformEval, useBoneDeformEvalState } from "../photo/boneDeformEvalStore";
 import { CropStraightenPanel } from "../photo/CropStraightenPanel";
 import {
   type CropStraightenConfig,
@@ -354,6 +356,7 @@ export interface PhotoInspectorProps {
   initialSemanticPaintOpen?: boolean;
   initialOnionSkinOpen?: boolean;
   initialOnionSkinTab?: OnionSkinPanelTab;
+  initialBoneDeformOpen?: boolean;
   initialSnsBatchOpen?: boolean;
   initialMagicWandOpen?: boolean;
   initialLiquifyOpen?: boolean;
@@ -449,6 +452,7 @@ export function PhotoInspector({
   initialSemanticPaintOpen,
   initialOnionSkinOpen,
   initialOnionSkinTab,
+  initialBoneDeformOpen,
   initialSnsBatchOpen,
   initialMagicWandOpen,
   initialLiquifyOpen,
@@ -488,6 +492,7 @@ export function PhotoInspector({
   const detailDehazeState = usePhotoDetailDehazeState();
   const semanticPaintState = useSemanticPaintState();
   const onionSkinState = useOnionSkinState();
+  const boneDeformState = useBoneDeformEvalState();
   const compareEyedropperState = usePhotoCompareEyedropperState();
   const isAllOpenInitial = initialOpenSection === "all";
   const normalizedInitialSection = normalizePhotoInspectorSectionId(initialOpenSection);
@@ -534,6 +539,7 @@ export function PhotoInspector({
   const [detailDehazeOpen, setDetailDehazeOpen] = useState(initialDetailDehazeOpen ?? false);
   const [semanticPaintOpen, setSemanticPaintOpen] = useState(initialSemanticPaintOpen ?? false);
   const [onionSkinOpen, setOnionSkinOpen] = useState(initialOnionSkinOpen ?? false);
+  const [boneDeformOpen, setBoneDeformOpen] = useState(initialBoneDeformOpen ?? false);
   const [snsBatchSectionOpen, setSnsBatchSectionOpen] = useState(false);
   const [snsBatchModalOpen, setSnsBatchModalOpen] = useState(Boolean(initialSnsBatchOpen));
   const [magicWandOpen, setMagicWandOpen] = useState(
@@ -2020,6 +2026,41 @@ export function PhotoInspector({
             disabled={!project}
             initialTab={initialOnionSkinTab}
           />
+        </details>
+
+        {/* 切り絵ボーン・重み付きメッシュ変形評価（Issue #501・初期折りたたみ <details>） */}
+        <details
+          data-testid="photo-inspector-bone-deform-section"
+          open={boneDeformOpen}
+          onToggle={(e) => setBoneDeformOpen(e.currentTarget.open)}
+          className="border-b border-[var(--border-subtle)]"
+        >
+          <summary
+            data-testid="photo-bone-deform-summary"
+            className="flex h-[28px] cursor-pointer list-none items-center justify-between gap-1 bg-[var(--bg-surface)] px-2.5 text-[11px] font-semibold tracking-[0.03em] text-[var(--text-secondary)] select-none hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] [&::-webkit-details-marker]:hidden"
+          >
+            <span className="flex min-w-0 items-center gap-1">
+              {boneDeformOpen ? (
+                <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+              ) : (
+                <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+              )}
+              <span className="truncate whitespace-nowrap">切り絵ボーン・メッシュ変形評価</span>
+              {(() => {
+                const projBone = resolveProjectBoneDeformEval(boneDeformState, project?.id ?? null);
+                if (projBone.actualReuseCount <= 0) return null;
+                return (
+                  <span
+                    data-testid="photo-bone-deform-badge"
+                    className="shrink-0 whitespace-nowrap rounded-[2px] bg-[var(--bg-panel)] px-1 font-mono text-[9px] text-[var(--text-muted)] tabular-nums"
+                  >
+                    再利用 {projBone.actualReuseCount}回
+                  </span>
+                );
+              })()}
+            </span>
+          </summary>
+          <BoneDeformEvalPanel projectId={project?.id ?? null} disabled={!project} />
         </details>
 
         {/* SNS マルチサイズ一括展開・書き出し（初期折りたたみ <details>） */}
