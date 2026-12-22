@@ -5,6 +5,13 @@ import {
   reconcileClientProductionContext,
 } from "../features/project/seriesProductionModel";
 import {
+  computeCompensatedAnchorState,
+  computeReparentOrUnparentBakedState,
+  detectParentCycleInTimeline,
+  MAX_ANCHOR_COORD,
+  MIN_ANCHOR_COORD,
+} from "../features/timeline/parentAnchorMath";
+import {
   resolveVisibleVisualClipsAt,
   resolveVisibleVisualClipsAtFrame,
 } from "../features/timeline/playbackEngine";
@@ -118,10 +125,12 @@ import {
   type SaveProjectInput,
   type SetAudioMixPresetInput,
   type SetClipAdvancedColorInput_Deserialize,
+  type SetClipAnchorInput_Deserialize,
   type SetClipAudioMixInput,
   type SetClipBlendModeInput,
   type SetClipKeyerInput_Deserialize,
   type SetClipMotionTrackingInput_Deserialize,
+  type SetClipParentInput_Deserialize,
   type SetClipSceneSettingsInput_Deserialize,
   type SetCompoundInstanceMetadataInput_Deserialize,
   type SetDefaultKaraokeSubtitleInput_Deserialize,
@@ -202,6 +211,8 @@ export interface ExtendedStudioClient extends StudioClient {
   setClipAudioMix?: (input: SetClipAudioMixInput) => Promise<TimelineSnapshotDto_Serialize>;
   setClipMuted?: (input: SetClipMutedInput) => Promise<TimelineSnapshotDto_Serialize>;
   setClipBlendMode?: (input: SetClipBlendModeInput) => Promise<TimelineSnapshotDto_Serialize>;
+  setClipAnchor?: (input: SetClipAnchorInput_Deserialize) => Promise<TimelineSnapshotDto_Serialize>;
+  setClipParent?: (input: SetClipParentInput_Deserialize) => Promise<TimelineSnapshotDto_Serialize>;
   setClipAdvancedColor?: (
     input: SetClipAdvancedColorInput_Deserialize,
   ) => Promise<TimelineSnapshotDto_Serialize>;
@@ -2297,6 +2308,9 @@ export function createBrowserStudioClient(options?: {
           ? (deepClone(input.clip.motionTracking) as unknown as ClipMotionTrackingSpecDto_Serialize)
           : undefined,
         compoundClipId: input.clip.compoundClipId ?? undefined,
+        anchorX: input.clip.anchorX ?? undefined,
+        anchorY: input.clip.anchorY ?? undefined,
+        parentClipId: input.clip.parentClipId ?? undefined,
         sceneSettingRefs: input.clip.sceneSettingRefs
           ? {
               characterIds: [...(input.clip.sceneSettingRefs.characterIds ?? [])],
@@ -2708,6 +2722,153 @@ export function createBrowserStudioClient(options?: {
         throw new Error(`Blend mode applies to video track clips only: ${input.clipId}`);
       }
       targetClip.blendMode = input.blendMode;
+      tl.revision += 1;
+      return deepClone(tl);
+    },
+
+    async setClipAnchor(
+      input: SetClipAnchorInput_Deserialize,
+    ): Promise<TimelineSnapshotDto_Serialize> {
+      const record = requireRecord(input.projectId);
+      const tl = record.timeline;
+      const anchorX = input.anchorX ?? Number.NaN;
+      const anchorY = input.anchorY ?? Number.NaN;
+      if (
+        !Number.isFinite(anchorX) ||
+        anchorX < MIN_ANCHOR_COORD ||
+        anchorX > MAX_ANCHOR_COORD ||
+        !Number.isFinite(anchorY) ||
+        anchorY < MIN_ANCHOR_COORD ||
+        anchorY > MAX_ANCHOR_COORD
+      ) {
+        throw new Error(
+          `支点座標は ${MIN_ANCHOR_COORD} 〜 ${MAX_ANCHOR_COORD} の範囲で指定してください`,
+        );
+      }
+      let ownerTrack: TimelineTrackDto_Serialize | undefined;
+      let targetClip: TimelineClipDto_Serialize | undefined;
+      for (const track of tl.tracks) {
+        const found = track.clips.find((clip) => clip.id === input.clipId);
+        if (found) {
+          ownerTrack = track;
+          targetClip = found;
+          break;
+        }
+      }
+      if (!ownerTrack || !targetClip) {
+        throw new Error(`Clip not found: ${input.clipId}`);
+      }
+      if (ownerTrack.kind !== "video") {
+        throw new Error(
+          `支点（アンカーポイント）は映像トラックのクリップにのみ設定できます（${input.clipId}）`,
+        );
+      }
+
+      record.undoStack.push({
+        snapshot: deepClone(record.snapshot),
+        timeline: deepClone(record.timeline),
+      });
+      if (record.undoStack.length > 50) record.undoStack.shift();
+      record.redoStack = [];
+      record.snapshot.canUndo = record.undoStack.length > 0;
+      record.snapshot.canRedo = false;
+
+      if (input.preserveVisualPosition) {
+        const baked = computeCompensatedAnchorState(
+          tl,
+          targetClip,
+          anchorX,
+          anchorY,
+          input.atTimeMs ?? targetClip.startMs,
+        );
+        targetClip.transform = baked.transform;
+        targetClip.keyframes = baked.keyframes;
+      }
+      if (Math.abs(anchorX) <= 1e-6 && Math.abs(anchorY) <= 1e-6) {
+        delete targetClip.anchorX;
+        delete targetClip.anchorY;
+      } else {
+        targetClip.anchorX = anchorX;
+        targetClip.anchorY = anchorY;
+      }
+      tl.revision += 1;
+      return deepClone(tl);
+    },
+
+    async setClipParent(
+      input: SetClipParentInput_Deserialize,
+    ): Promise<TimelineSnapshotDto_Serialize> {
+      const record = requireRecord(input.projectId);
+      const tl = record.timeline;
+      let ownerTrack: TimelineTrackDto_Serialize | undefined;
+      let targetClip: TimelineClipDto_Serialize | undefined;
+      for (const track of tl.tracks) {
+        const found = track.clips.find((clip) => clip.id === input.clipId);
+        if (found) {
+          ownerTrack = track;
+          targetClip = found;
+          break;
+        }
+      }
+      if (!ownerTrack || !targetClip) {
+        throw new Error(`Clip not found: ${input.clipId}`);
+      }
+      if (ownerTrack.kind !== "video") {
+        throw new Error(`親子連動は映像トラックのクリップにのみ設定できます（${input.clipId}）`);
+      }
+
+      const normalizedParent = input.parentClipId?.trim() || null;
+      if (normalizedParent) {
+        let parentTrack: TimelineTrackDto_Serialize | undefined;
+        for (const track of tl.tracks) {
+          if (track.clips.some((clip) => clip.id === normalizedParent)) {
+            parentTrack = track;
+            break;
+          }
+        }
+        if (!parentTrack) {
+          throw new Error(`親クリップ '${normalizedParent}' が見つかりません`);
+        }
+        if (parentTrack.kind !== "video") {
+          throw new Error(
+            `親クリップには映像トラックのクリップを指定してください（'${normalizedParent}'）`,
+          );
+        }
+        const cycleErr = detectParentCycleInTimeline(tl, input.clipId, normalizedParent);
+        if (cycleErr) {
+          throw new Error(cycleErr);
+        }
+      }
+
+      if ((targetClip.parentClipId ?? null) === normalizedParent) {
+        return deepClone(tl);
+      }
+
+      record.undoStack.push({
+        snapshot: deepClone(record.snapshot),
+        timeline: deepClone(record.timeline),
+      });
+      if (record.undoStack.length > 50) record.undoStack.shift();
+      record.redoStack = [];
+      record.snapshot.canUndo = record.undoStack.length > 0;
+      record.snapshot.canRedo = false;
+
+      if (input.preserveVisualPose ?? true) {
+        const baked = computeReparentOrUnparentBakedState(
+          tl,
+          targetClip,
+          normalizedParent,
+          input.atTimeMs ?? 0,
+        );
+        targetClip.transform = baked.transform;
+        targetClip.keyframes = baked.keyframes;
+      }
+
+      if (normalizedParent) {
+        targetClip.parentClipId = normalizedParent;
+      } else {
+        delete targetClip.parentClipId;
+      }
       tl.revision += 1;
       return deepClone(tl);
     },
@@ -4568,6 +4729,8 @@ export function createTauriStudioClient(
     updateClipAdjustment: (input) => tauriCommands.updateClipAdjustment(input),
     setClipTransition: (input) => tauriCommands.setClipTransition(input),
     setClipBlendMode: (input) => tauriCommands.setClipBlendMode(input),
+    setClipAnchor: (input) => tauriCommands.setClipAnchor(input),
+    setClipParent: (input) => tauriCommands.setClipParent(input),
     setClipAdvancedColor: (input) => tauriCommands.setClipAdvancedColor(input),
     setClipKeyer: (input) => tauriCommands.setClipKeyer(input),
     setClipMotionTracking: (input) => tauriCommands.setClipMotionTracking(input),

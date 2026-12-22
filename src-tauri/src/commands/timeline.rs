@@ -9,11 +9,11 @@ use shitateya_core::features::timeline::domain::{
     AudioVolumeInterpolation, AudioVolumeKeyframe, BeatDetectionOptions, CameraMotionSampleSpec,
     ClipAdvancedColorSpec, ClipAudioDspSpec, ClipColorAdjustment, ClipKeyerSpec, ClipLutSpec,
     ClipMotionTrackSpec, ClipMotionTrackingSpec, ClipPlacementMode, ClipSceneSettingRefs,
-    ClipStabilizationSpec, ClipTransform, ColorCurvePoint, ColorCurvesSpec, ColorNodeGraphSpec,
-    ColorNodeKind, ColorNodeTopology, ColorPipelineNode, CompoundClipDefinition,
-    CompoundClipSelectionRef, CompoundInstanceMeta, CreateCompoundClipSpec, CustomLutEntry,
-    DuckingRule, DuplicateCompoundIndependentSpec, EasingKind, EffectKind, EffectSpec,
-    ExportQuality, FilmGrainSize, FilmLookSpec, HslQualifierGrade, HslQualifierSpec,
+    ClipStabilizationSpec, ClipTransform, ClipTransformHierarchySpec, ColorCurvePoint,
+    ColorCurvesSpec, ColorNodeGraphSpec, ColorNodeKind, ColorNodeTopology, ColorPipelineNode,
+    CompoundClipDefinition, CompoundClipSelectionRef, CompoundInstanceMeta, CreateCompoundClipSpec,
+    CustomLutEntry, DuckingRule, DuplicateCompoundIndependentSpec, EasingKind, EffectKind,
+    EffectSpec, ExportQuality, FilmGrainSize, FilmLookSpec, HslQualifierGrade, HslQualifierSpec,
     HumRemovalMode, KaraokeMode, KaraokeSubtitleSpec, KeyerMode, KeyframePatch, KeyframeProperty,
     KeyframeSpec, LoudnessPreset, LumaKeyMode, Model3dClipSpec, Model3dEnvironmentPreset,
     MotionTrackAnalysisOptions, MotionTrackAttachmentSpec, MotionTrackManualOverrideSpec,
@@ -64,20 +64,20 @@ use crate::contracts::{
     RemoveClipKeyframeInput, RemoveClipSpeedRampInput, RemoveStyledTransitionInput,
     RemoveSubtitleCueInput, RemoveTimelineClipInput, RemoveTimelineMarkerInput,
     RemoveTrimPathInput, RenderTimelineFrameInput, SerialCustomGradeDeltaDto,
-    SetAudioMixPresetInput, SetAudioSplitEditInput, SetClipAdvancedColorInput,
+    SetAudioMixPresetInput, SetAudioSplitEditInput, SetClipAdvancedColorInput, SetClipAnchorInput,
     SetClipAudioMixInput, SetClipBlendModeInput, SetClipKeyerInput, SetClipMotionTrackingInput,
-    SetClipSceneSettingsInput, SetClipSpeedRampInput, SetCompoundInstanceMetadataInput,
-    SetDefaultKaraokeSubtitleInput, SetStyledTransitionInput, SetSubtitleKaraokeInput,
-    SetTrackAudioMixInput, SetTrackStateInput, SetTrackVoiceCleanupInput, SetTransitionInput,
-    SnapToNearestMarkerInput, SnapToNearestMarkerResultDto, SpeedRampSegmentDto, SpeedRampSpecDto,
-    SplitTimelineClipInput, SplitTimelineClipResultDto, StabilizationModeDto,
-    StabilizationSmoothingKernelDto, StyledTransitionSpecDto, SubtitleAnimationDto, SubtitleCueDto,
-    SubtitlePositionDto, SubtitleStyleDto, TimelineBlendModeDto, TimelineClipDto,
-    TimelineFrameMetaDto, TimelineMarkerDto, TimelineMarkerKindDto, TimelineSnapshotDto,
-    TimelineTrackDto, TrackKindDto, TrackPointSpecDto, TrackingFollowTargetKindDto,
-    TrackingRegionSpecDto, TransitionKindDto, TransitionSpecDto, TransitionStyleDto,
-    TrimPathAnchorDto, TrimPathLineCapDto, TrimPathLineJoinDto, TrimPathMarkerKindDto,
-    TrimPathMarkerSpecDto, TrimPathOverlayDto, TrimTimelineClipInput,
+    SetClipParentInput, SetClipSceneSettingsInput, SetClipSpeedRampInput,
+    SetCompoundInstanceMetadataInput, SetDefaultKaraokeSubtitleInput, SetStyledTransitionInput,
+    SetSubtitleKaraokeInput, SetTrackAudioMixInput, SetTrackStateInput, SetTrackVoiceCleanupInput,
+    SetTransitionInput, SnapToNearestMarkerInput, SnapToNearestMarkerResultDto,
+    SpeedRampSegmentDto, SpeedRampSpecDto, SplitTimelineClipInput, SplitTimelineClipResultDto,
+    StabilizationModeDto, StabilizationSmoothingKernelDto, StyledTransitionSpecDto,
+    SubtitleAnimationDto, SubtitleCueDto, SubtitlePositionDto, SubtitleStyleDto,
+    TimelineBlendModeDto, TimelineClipDto, TimelineFrameMetaDto, TimelineMarkerDto,
+    TimelineMarkerKindDto, TimelineSnapshotDto, TimelineTrackDto, TrackKindDto, TrackPointSpecDto,
+    TrackingFollowTargetKindDto, TrackingRegionSpecDto, TransitionKindDto, TransitionSpecDto,
+    TransitionStyleDto, TrimPathAnchorDto, TrimPathLineCapDto, TrimPathLineJoinDto,
+    TrimPathMarkerKindDto, TrimPathMarkerSpecDto, TrimPathOverlayDto, TrimTimelineClipInput,
     UnlinkCompoundClipInstanceInput, UnlinkCompoundClipInstanceResultDto,
     UpdateClipAdjustmentInput, UpdateClipKeyframeInput, UpdateClipTransformInput,
     UpdateCompoundNestedClipInput, UpsertAdjustmentClipInput, UpsertClipKeyframeInput,
@@ -237,6 +237,13 @@ pub fn add_timeline_clip(
         .map_or(ClipPlacementMode::Append, from_placement_mode_dto);
     let requested_blend = input.clip.blend_mode.map(from_blend_mode_dto);
     let requested_dsp = input.clip.audio_dsp.clone().map(from_clip_audio_dsp_dto);
+    let requested_anchor = match (input.clip.anchor_x, input.clip.anchor_y) {
+        (Some(ax), Some(ay)) => Some((ax, ay)),
+        (Some(ax), None) => Some((ax, 0.0)),
+        (None, Some(ay)) => Some((0.0, ay)),
+        (None, None) => None,
+    };
+    let requested_parent = input.clip.parent_clip_id.clone();
     let clip_id = input.clip.id.clone();
     let mut seq = state.core.add_timeline_clip(
         &input.project_id,
@@ -257,6 +264,31 @@ pub fn add_timeline_clip(
             seq = state
                 .core
                 .set_clip_audio_dsp(&input.project_id, &clip_id, dsp, "gui")?;
+        }
+    }
+    if let Some((ax, ay)) = requested_anchor {
+        if ax.abs() > 1e-6 || ay.abs() > 1e-6 {
+            seq = state.core.set_clip_anchor(
+                &input.project_id,
+                &clip_id,
+                ax,
+                ay,
+                false,
+                None,
+                "gui",
+            )?;
+        }
+    }
+    if let Some(parent_id) = requested_parent {
+        if !parent_id.trim().is_empty() {
+            seq = state.core.set_clip_parent(
+                &input.project_id,
+                &clip_id,
+                Some(parent_id),
+                false,
+                0,
+                "gui",
+            )?;
         }
     }
     Ok(to_timeline_snapshot_dto(seq))
@@ -429,6 +461,41 @@ pub fn set_clip_blend_mode(
         &input.project_id,
         &input.clip_id,
         from_blend_mode_dto(input.blend_mode),
+        "gui",
+    )?;
+    Ok(to_timeline_snapshot_dto(seq))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn set_clip_anchor(
+    state: State<'_, AppState>,
+    input: SetClipAnchorInput,
+) -> Result<TimelineSnapshotDto, AppError> {
+    let seq = state.core.set_clip_anchor(
+        &input.project_id,
+        &input.clip_id,
+        input.anchor_x,
+        input.anchor_y,
+        input.preserve_visual_position.unwrap_or(false),
+        input.at_time_ms,
+        "gui",
+    )?;
+    Ok(to_timeline_snapshot_dto(seq))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn set_clip_parent(
+    state: State<'_, AppState>,
+    input: SetClipParentInput,
+) -> Result<TimelineSnapshotDto, AppError> {
+    let seq = state.core.set_clip_parent(
+        &input.project_id,
+        &input.clip_id,
+        input.parent_clip_id,
+        input.preserve_visual_pose.unwrap_or(true),
+        input.at_time_ms.unwrap_or(0),
         "gui",
     )?;
     Ok(to_timeline_snapshot_dto(seq))
@@ -2513,6 +2580,7 @@ fn to_clip_dto(
     keyers_map: &BTreeMap<String, ClipKeyerSpec>,
     motion_tracking_map: &BTreeMap<String, ClipMotionTrackingSpec>,
     scene_settings_map: &BTreeMap<String, ClipSceneSettingRefs>,
+    hierarchy_map: &BTreeMap<String, ClipTransformHierarchySpec>,
 ) -> TimelineClipDto {
     let blend_mode = blend_modes.get(&clip.id).copied().unwrap_or_default();
     let audio_dsp = audio_dsp_map
@@ -2537,6 +2605,14 @@ fn to_clip_dto(
         .get(&clip.id)
         .filter(|refs| !refs.is_empty())
         .map(to_clip_scene_setting_refs_dto);
+    let hierarchy = hierarchy_map.get(&clip.id);
+    let anchor_x = hierarchy
+        .filter(|h| h.anchor_x.abs() > 1e-6 || h.anchor_y.abs() > 1e-6)
+        .map(|h| h.anchor_x);
+    let anchor_y = hierarchy
+        .filter(|h| h.anchor_x.abs() > 1e-6 || h.anchor_y.abs() > 1e-6)
+        .map(|h| h.anchor_y);
+    let parent_clip_id = hierarchy.and_then(|h| h.parent_clip_id.clone());
     TimelineClipDto {
         id: clip.id,
         name: clip.name,
@@ -2565,6 +2641,9 @@ fn to_clip_dto(
         motion_tracking,
         compound_clip_id,
         scene_setting_refs,
+        anchor_x,
+        anchor_y,
+        parent_clip_id,
     }
 }
 
@@ -2612,6 +2691,7 @@ fn to_compound_definition_dto(def: CompoundClipDefinition) -> CompoundClipDefini
     let keyers_map = def.clip_keyers;
     let motion_tracking_map = def.clip_motion_tracking;
     let scene_settings_map = def.clip_scene_settings;
+    let empty_hierarchy_map: BTreeMap<String, ClipTransformHierarchySpec> = BTreeMap::new();
     CompoundClipDefinitionDto {
         id: def.id,
         name: def.name,
@@ -2629,6 +2709,7 @@ fn to_compound_definition_dto(def: CompoundClipDefinition) -> CompoundClipDefini
                     &keyers_map,
                     &motion_tracking_map,
                     &scene_settings_map,
+                    &empty_hierarchy_map,
                 )
             })
             .collect(),
@@ -2670,6 +2751,7 @@ fn to_track_dto(
     keyers_map: &BTreeMap<String, ClipKeyerSpec>,
     motion_tracking_map: &BTreeMap<String, ClipMotionTrackingSpec>,
     scene_settings_map: &BTreeMap<String, ClipSceneSettingRefs>,
+    hierarchy_map: &BTreeMap<String, ClipTransformHierarchySpec>,
 ) -> TimelineTrackDto {
     TimelineTrackDto {
         id: track.id,
@@ -2694,6 +2776,7 @@ fn to_track_dto(
                     keyers_map,
                     motion_tracking_map,
                     scene_settings_map,
+                    hierarchy_map,
                 )
             })
             .collect(),
@@ -3104,6 +3187,7 @@ pub(crate) fn to_timeline_snapshot_dto(seq: TimelineSequence) -> TimelineSnapsho
     let keyers_map = seq.clip_keyers;
     let motion_tracking_map = seq.clip_motion_tracking;
     let scene_settings_map = seq.clip_scene_settings;
+    let hierarchy_map = seq.clip_transform_hierarchy;
     let compound_definitions: BTreeMap<String, CompoundClipDefinitionDto> = seq
         .compound_definitions
         .into_iter()
@@ -3150,6 +3234,7 @@ pub(crate) fn to_timeline_snapshot_dto(seq: TimelineSequence) -> TimelineSnapsho
                     &keyers_map,
                     &motion_tracking_map,
                     &scene_settings_map,
+                    &hierarchy_map,
                 )
             })
             .collect(),

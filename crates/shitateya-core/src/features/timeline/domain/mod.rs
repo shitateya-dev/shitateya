@@ -18,6 +18,7 @@ pub mod render_plan;
 pub mod smooth_zoom;
 pub mod subtitle_wrap;
 pub mod subtitles;
+pub mod transform_hierarchy;
 pub mod transitions;
 pub mod trim_path;
 pub mod visibility;
@@ -157,6 +158,14 @@ pub use subtitles::{
     SubtitleShift, SubtitleStyle, DEFAULT_SUBTITLE_FONT_WEIGHT, DEFAULT_TYPEWRITER_REVEAL_RATIO,
     MAX_SUBTITLE_FONT_WEIGHT, MAX_SUBTITLE_LETTER_SPACING, MIN_SUBTITLE_FONT_WEIGHT,
     MIN_SUBTITLE_LETTER_SPACING,
+};
+pub use transform_hierarchy::{
+    bake_reparent_transform_at_ms, bake_unparent_transform_at_ms,
+    compensate_anchor_change_preserving_visual, detect_parent_cycle,
+    evaluate_ancestors_world_matrix_at_ms, evaluate_world_transform_at_ms, validate_anchor_coords,
+    world_to_local, Affine2D, BakedHierarchyTransform, ClipTransformHierarchySpec,
+    ResolvedClipHierarchy, ResolvedHierarchyAncestor, WorldTransformEvaluation, MAX_ANCHOR_COORD,
+    MIN_ANCHOR_COORD,
 };
 pub use transitions::{
     angled_wipe_mask_alpha, dip_to_color_channel, ffmpeg_angled_wipe_alpha_expr,
@@ -1425,6 +1434,9 @@ pub struct TimelineSequence {
     /// Per-clip Video Stabilization, 2D Motion Tracking & Overlay Pin specifications persisted inside `.sht`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub clip_motion_tracking: BTreeMap<String, ClipMotionTrackingSpec>,
+    /// Per-clip Anchor Point (pivot) and parent-child 2D transform hierarchy persisted inside `.sht`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub clip_transform_hierarchy: BTreeMap<String, ClipTransformHierarchySpec>,
     /// Optional per-clip scene setting references (characters, location, costume) persisted inside `.sht`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub clip_scene_settings: BTreeMap<String, ClipSceneSettingRefs>,
@@ -1477,6 +1489,7 @@ impl TimelineSequence {
             clip_advanced_color: BTreeMap::new(),
             clip_keyers: BTreeMap::new(),
             clip_motion_tracking: BTreeMap::new(),
+            clip_transform_hierarchy: BTreeMap::new(),
             clip_scene_settings: BTreeMap::new(),
             custom_luts: BTreeMap::new(),
             default_karaoke_subtitle: None,
@@ -2027,6 +2040,316 @@ impl TimelineSequence {
 
     pub fn clip_motion_tracking(&self, clip_id: &str) -> Option<&ClipMotionTrackingSpec> {
         self.clip_motion_tracking.get(clip_id)
+    }
+
+    /// Returns the persisted anchor point & parent-child hierarchy spec for `clip_id`.
+    pub fn clip_transform_hierarchy(&self, clip_id: &str) -> ClipTransformHierarchySpec {
+        self.clip_transform_hierarchy
+            .get(clip_id)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    pub fn clip_anchor(&self, clip_id: &str) -> (f64, f64) {
+        self.clip_transform_hierarchy
+            .get(clip_id)
+            .map_or((0.0, 0.0), |spec| (spec.anchor_x, spec.anchor_y))
+    }
+
+    pub fn clip_parent_id(&self, clip_id: &str) -> Option<&str> {
+        self.clip_transform_hierarchy
+            .get(clip_id)
+            .and_then(|spec| spec.parent_clip_id.as_deref())
+    }
+
+    /// Collects resolved ancestors from root down to `clip_id` (inclusive of `clip_id` when
+    /// `include_self` is true), guarding against broken cycles or missing clips.
+    fn collect_hierarchy_ancestors(
+        &self,
+        start_parent_id: &str,
+        guard_child_id: Option<&str>,
+    ) -> Vec<ResolvedHierarchyAncestor> {
+        let mut chain_bottom_up = Vec::new();
+        let mut visited = std::collections::BTreeSet::new();
+        if let Some(child_id) = guard_child_id {
+            visited.insert(child_id.to_string());
+        }
+        let mut cursor = Some(start_parent_id.to_string());
+        while let Some(pid) = cursor {
+            if !visited.insert(pid.clone()) {
+                break;
+            }
+            let Some((_, pclip)) = self.find_clip(&pid) else {
+                break;
+            };
+            let (ax, ay) = self.clip_anchor(&pid);
+            chain_bottom_up.push(ResolvedHierarchyAncestor {
+                clip_id: pclip.id.clone(),
+                start_ms: pclip.start_ms,
+                duration_ms: pclip.duration_ms,
+                transform: pclip.transform.clone(),
+                keyframes: pclip.keyframes.clone(),
+                anchor_x: ax,
+                anchor_y: ay,
+            });
+            cursor = self.clip_parent_id(&pid).map(str::to_string);
+        }
+        chain_bottom_up.reverse();
+        chain_bottom_up
+    }
+
+    /// Resolves a clip's anchor point and full ancestor chain (root -> immediate parent).
+    /// Returns `None` for legacy center-anchored root clips so existing fast paths stay untouched.
+    pub fn resolve_clip_hierarchy(&self, clip_id: &str) -> Option<ResolvedClipHierarchy> {
+        let spec = self.clip_transform_hierarchy.get(clip_id)?;
+        let ancestors = spec
+            .parent_clip_id
+            .as_deref()
+            .map(|pid| self.collect_hierarchy_ancestors(pid, Some(clip_id)))
+            .unwrap_or_default();
+        let resolved = ResolvedClipHierarchy {
+            anchor_x: spec.anchor_x,
+            anchor_y: spec.anchor_y,
+            ancestors,
+        };
+        resolved.is_active().then_some(resolved)
+    }
+
+    /// Evaluates a clip's composed world transform and pixel anchor at `timeline_time_ms`.
+    pub fn evaluate_clip_world_transform_at_ms(
+        &self,
+        clip_id: &str,
+        timeline_time_ms: f64,
+        canvas_w: u32,
+        canvas_h: u32,
+    ) -> Option<WorldTransformEvaluation> {
+        let (_, clip) = self.find_clip(clip_id)?;
+        let local_ms =
+            (timeline_time_ms - f64::from(clip.start_ms)).clamp(0.0, f64::from(clip.duration_ms));
+        let local_tr = resolve_smooth_zoom_transform_with_fps(
+            &clip.keyframes,
+            &clip.transform,
+            local_ms,
+            self.fps,
+        );
+        let hierarchy = self
+            .resolve_clip_hierarchy(clip_id)
+            .unwrap_or(ResolvedClipHierarchy {
+                anchor_x: 0.0,
+                anchor_y: 0.0,
+                ancestors: Vec::new(),
+            });
+        Some(evaluate_world_transform_at_ms(
+            &local_tr,
+            &hierarchy,
+            timeline_time_ms,
+            canvas_w,
+            canvas_h,
+            self.fps,
+        ))
+    }
+
+    /// Updates a video clip's anchor point (pivot). When `preserve_visual_position` is `true`,
+    /// compensates local `pan_x` / `pan_y` (and position keyframes) so the clip stays visually in place.
+    pub fn set_clip_anchor(
+        &mut self,
+        clip_id: &str,
+        anchor_x: f64,
+        anchor_y: f64,
+        preserve_visual_position: bool,
+        at_time_ms: Option<u32>,
+    ) -> Result<(), TimelineError> {
+        validate_anchor_coords(anchor_x, anchor_y)?;
+        let (track, clip) = self
+            .find_clip(clip_id)
+            .ok_or_else(|| TimelineError::ClipNotFound(clip_id.to_string()))?;
+        if track.kind != TrackKind::Video {
+            return Err(TimelineError::InvalidSpec(format!(
+                "支点（アンカーポイント）は映像トラックのクリップにのみ設定できます（クリップ '{clip_id}'）"
+            )));
+        }
+        let prev = self.clip_transform_hierarchy(clip_id);
+        let baked = if preserve_visual_position {
+            let t_ms = f64::from(at_time_ms.unwrap_or(clip.start_ms));
+            Some(compensate_anchor_change_preserving_visual(
+                clip.start_ms,
+                clip.duration_ms,
+                &clip.transform,
+                &clip.keyframes,
+                prev.anchor_x,
+                prev.anchor_y,
+                anchor_x,
+                anchor_y,
+                t_ms,
+                self.width,
+                self.height,
+                self.fps,
+            )?)
+        } else {
+            None
+        };
+
+        let next = ClipTransformHierarchySpec {
+            anchor_x,
+            anchor_y,
+            parent_clip_id: prev.parent_clip_id,
+        };
+        next.validate()?;
+
+        if let Some(baked) = baked {
+            if let Some(target_clip) = self
+                .tracks
+                .iter_mut()
+                .flat_map(|t| t.clips.iter_mut())
+                .find(|c| c.id == clip_id)
+            {
+                target_clip.transform = baked.transform;
+                target_clip.keyframes = baked.keyframes;
+            }
+        }
+        if next.is_default() {
+            self.clip_transform_hierarchy.remove(clip_id);
+        } else {
+            self.clip_transform_hierarchy
+                .insert(clip_id.to_string(), next);
+        }
+        Ok(())
+    }
+
+    /// Assigns or clears the parent clip of `clip_id`.
+    ///
+    /// - Rejects self-parenting (`A -> A`) and any cycle (`A -> B -> A`, multi-hop cycles)
+    ///   with a Japanese reason without mutating any existing state.
+    /// - When `preserve_visual_pose` is `true`, converts local transform & keyframes at
+    ///   `at_time_ms` so the clip's on-screen position, scale, and rotation do not jump.
+    pub fn set_clip_parent(
+        &mut self,
+        clip_id: &str,
+        parent_clip_id: Option<String>,
+        preserve_visual_pose: bool,
+        at_time_ms: u32,
+    ) -> Result<(), TimelineError> {
+        let normalized_parent = parent_clip_id
+            .map(|id| id.trim().to_string())
+            .filter(|id| !id.is_empty());
+
+        let (child_track, child_clip) = self
+            .find_clip(clip_id)
+            .ok_or_else(|| TimelineError::ClipNotFound(clip_id.to_string()))?;
+        if child_track.kind != TrackKind::Video {
+            return Err(TimelineError::InvalidSpec(format!(
+                "親子連動は映像トラックのクリップにのみ設定できます（クリップ '{clip_id}'）"
+            )));
+        }
+        let child_start_ms = child_clip.start_ms;
+        let child_duration_ms = child_clip.duration_ms;
+        let child_transform = child_clip.transform.clone();
+        let child_keyframes = child_clip.keyframes.clone();
+
+        if let Some(ref pid) = normalized_parent {
+            let (parent_track, _) = self.find_clip(pid).ok_or_else(|| {
+                TimelineError::ClipNotFound(format!("親クリップ '{pid}' が見つかりません"))
+            })?;
+            if parent_track.kind != TrackKind::Video {
+                return Err(TimelineError::InvalidSpec(format!(
+                    "親クリップには映像トラックのクリップを指定してください（'{pid}'）"
+                )));
+            }
+            detect_parent_cycle(clip_id, pid, |id| self.clip_parent_id(id))?;
+        }
+
+        let current_spec = self.clip_transform_hierarchy(clip_id);
+        if current_spec.parent_clip_id == normalized_parent {
+            return Ok(());
+        }
+
+        let current_hierarchy =
+            self.resolve_clip_hierarchy(clip_id)
+                .unwrap_or(ResolvedClipHierarchy {
+                    anchor_x: current_spec.anchor_x,
+                    anchor_y: current_spec.anchor_y,
+                    ancestors: Vec::new(),
+                });
+
+        let baked = if preserve_visual_pose {
+            let t_ms = f64::from(at_time_ms);
+            match normalized_parent.as_deref() {
+                None => Some(bake_unparent_transform_at_ms(
+                    child_start_ms,
+                    child_duration_ms,
+                    &child_transform,
+                    &child_keyframes,
+                    &current_hierarchy,
+                    t_ms,
+                    self.width,
+                    self.height,
+                    self.fps,
+                )?),
+                Some(pid) => {
+                    let new_parent_ancestors = self.collect_hierarchy_ancestors(pid, Some(clip_id));
+                    Some(bake_reparent_transform_at_ms(
+                        child_start_ms,
+                        child_duration_ms,
+                        &child_transform,
+                        &child_keyframes,
+                        &current_hierarchy,
+                        &new_parent_ancestors,
+                        t_ms,
+                        self.width,
+                        self.height,
+                        self.fps,
+                    )?)
+                }
+            }
+        } else {
+            None
+        };
+
+        let next_spec = ClipTransformHierarchySpec {
+            anchor_x: current_spec.anchor_x,
+            anchor_y: current_spec.anchor_y,
+            parent_clip_id: normalized_parent,
+        };
+        next_spec.validate()?;
+
+        if let Some(baked) = baked {
+            if let Some(target_clip) = self
+                .tracks
+                .iter_mut()
+                .flat_map(|t| t.clips.iter_mut())
+                .find(|c| c.id == clip_id)
+            {
+                target_clip.transform = baked.transform;
+                target_clip.keyframes = baked.keyframes;
+            }
+        }
+        if next_spec.is_default() {
+            self.clip_transform_hierarchy.remove(clip_id);
+        } else {
+            self.clip_transform_hierarchy
+                .insert(clip_id.to_string(), next_spec);
+        }
+        Ok(())
+    }
+
+    /// Detaches `clip_id` from its parent while preserving its exact on-screen pose at `at_time_ms`.
+    pub fn unparent_clip_preserving_pose(
+        &mut self,
+        clip_id: &str,
+        at_time_ms: u32,
+    ) -> Result<(), TimelineError> {
+        self.set_clip_parent(clip_id, None, true, at_time_ms)
+    }
+
+    /// Validates all persisted anchor & parent-child hierarchy entries against invalid ranges and cycles.
+    pub fn validate_transform_hierarchy(&self) -> Result<(), TimelineError> {
+        for (clip_id, spec) in &self.clip_transform_hierarchy {
+            spec.validate()?;
+            if let Some(ref pid) = spec.parent_clip_id {
+                detect_parent_cycle(clip_id, pid, |id| self.clip_parent_id(id))?;
+            }
+        }
+        Ok(())
     }
 
     /// Resolves any active motion-track pin targeting `clip_id`, either via explicit `pin`
@@ -3103,6 +3426,10 @@ impl TimelineSequence {
             self.clip_motion_tracking
                 .insert(candidate_right_id.clone(), mt);
         }
+        if let Some(hierarchy) = self.clip_transform_hierarchy.get(clip_id).cloned() {
+            self.clip_transform_hierarchy
+                .insert(candidate_right_id.clone(), hierarchy);
+        }
         if let Some(settings) = self.clip_scene_settings.get(clip_id).cloned() {
             self.clip_scene_settings
                 .insert(candidate_right_id.clone(), settings);
@@ -3138,6 +3465,26 @@ impl TimelineSequence {
         self.clip_advanced_color.remove(clip_id);
         self.clip_keyers.remove(clip_id);
         self.clip_motion_tracking.remove(clip_id);
+        self.clip_transform_hierarchy.remove(clip_id);
+        let orphaned_children: Vec<String> = self
+            .clip_transform_hierarchy
+            .iter()
+            .filter_map(|(child_id, spec)| {
+                (spec.parent_clip_id.as_deref() == Some(clip_id)).then_some(child_id.clone())
+            })
+            .collect();
+        for child_id in orphaned_children {
+            if let Some(spec) = self.clip_transform_hierarchy.get_mut(&child_id) {
+                spec.parent_clip_id = None;
+            }
+            if self
+                .clip_transform_hierarchy
+                .get(&child_id)
+                .is_some_and(ClipTransformHierarchySpec::is_default)
+            {
+                self.clip_transform_hierarchy.remove(&child_id);
+            }
+        }
         self.clip_scene_settings.remove(clip_id);
         self.compound_instance_metadata.remove(clip_id);
         if let Some(cid) = removed_compound_id {
@@ -3333,17 +3680,32 @@ impl TimelineSequence {
         let resolved_pin = self.resolve_track_pin_for_clip(&clip.id);
         let has_motion_tracking =
             active_stab.is_some() || active_mosaic_track.is_some() || resolved_pin.is_some();
+        let resolved_hierarchy = self.resolve_clip_hierarchy(&clip.id);
+        let has_transform_hierarchy = resolved_hierarchy.is_some();
 
-        let mut evaluated_transform = if has_motion_tracking || clip.has_hold_keyframe() {
-            resolve_smooth_zoom_transform_with_fps(
-                &clip.keyframes,
-                &clip.transform,
-                local_time_ms_f64,
+        let mut evaluated_transform =
+            if has_motion_tracking || has_transform_hierarchy || clip.has_hold_keyframe() {
+                resolve_smooth_zoom_transform_with_fps(
+                    &clip.keyframes,
+                    &clip.transform,
+                    local_time_ms_f64,
+                    self.fps,
+                )
+            } else {
+                clip.evaluate_transform_at(transform_local_ms)
+            };
+        if let Some(ref hierarchy) = resolved_hierarchy {
+            let timeline_time_ms = f64::from(clip.start_ms) + local_time_ms_f64;
+            evaluated_transform = evaluate_world_transform_at_ms(
+                &evaluated_transform,
+                hierarchy,
+                timeline_time_ms,
+                out_width,
+                out_height,
                 self.fps,
             )
-        } else {
-            clip.evaluate_transform_at(transform_local_ms)
-        };
+            .world_transform;
+        }
         if let Some(stab) = active_stab {
             evaluated_transform =
                 evaluate_stabilization_transform(&evaluated_transform, stab, local_time_ms_f64);
@@ -3425,7 +3787,8 @@ impl TimelineSequence {
             && !is_slide_transition;
         let uses_keyer_full_canvas =
             keyer.as_ref().is_some_and(ClipKeyerSpec::is_active) && !is_slide_transition;
-        let uses_motion_full_canvas = has_motion_tracking && !is_slide_transition;
+        let uses_motion_full_canvas =
+            (has_motion_tracking || has_transform_hierarchy) && !is_slide_transition;
         let uses_keyframed_blur_full_canvas = has_keyframed_blur && !is_slide_transition;
         ActiveFrameLayer {
             track_id: track.id.clone(),

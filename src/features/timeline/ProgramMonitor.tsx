@@ -2654,6 +2654,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
           frameWidth={activePreset.width}
           frameHeight={activePreset.height}
           playheadMs={studio.playheadMs}
+          timeline={studio.timeline}
           selectedClip={selectedVisualClip}
           activeSubtitleCues={effectiveSubtitleCues}
           selectedSubtitleCueId={studio.selectedSubtitleCueId}

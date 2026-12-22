@@ -14,7 +14,7 @@ import {
 } from "./assetLibraryClient";
 import type { StyleBibleFormat } from "./assetLibraryStyleBible";
 
-export type AssetLibraryInspectorMode = "detail" | "compare" | "style_bible";
+export type AssetLibraryInspectorMode = "detail" | "compare" | "style_bible" | "style_consistency";
 
 export const MAX_STYLE_BIBLE_REFERENCES = 5;
 
@@ -172,7 +172,8 @@ export const assetLibraryActions = {
         const validIds = new Set(entries.map((item) => item.id));
         const nextPicked = prev.pickedEntryIds.filter((id) => validIds.has(id));
         const nextMode =
-          nextPicked.length === 0 && prev.inspectorMode !== "detail"
+          nextPicked.length === 0 &&
+          (prev.inspectorMode === "compare" || prev.inspectorMode === "style_bible")
             ? "detail"
             : prev.inspectorMode;
         return {
@@ -272,7 +273,10 @@ export const assetLibraryActions = {
         return {
           ...prev,
           pickedEntryIds: nextPicked,
-          inspectorMode: nextPicked.length === 0 ? "detail" : prev.inspectorMode,
+          inspectorMode:
+            nextPicked.length === 0 && prev.inspectorMode !== "style_consistency"
+              ? "detail"
+              : prev.inspectorMode,
         };
       }
       if (prev.pickedEntryIds.length >= MAX_STYLE_BIBLE_REFERENCES) {
@@ -304,7 +308,10 @@ export const assetLibraryActions = {
       return {
         ...prev,
         pickedEntryIds: deduped,
-        inspectorMode: deduped.length === 0 ? "detail" : prev.inspectorMode,
+        inspectorMode:
+          deduped.length === 0 && prev.inspectorMode !== "style_consistency"
+            ? "detail"
+            : prev.inspectorMode,
       };
     });
   },
@@ -347,6 +354,14 @@ export const assetLibraryActions = {
     setState((prev) => ({
       ...prev,
       inspectorMode: "style_bible",
+      registerFormOpen: false,
+    }));
+  },
+
+  openStyleConsistencyMode(): void {
+    setState((prev) => ({
+      ...prev,
+      inspectorMode: "style_consistency",
       registerFormOpen: false,
     }));
   },
@@ -471,7 +486,10 @@ export const assetLibraryActions = {
           entries: remaining,
           selectedEntryId: nextSelected,
           pickedEntryIds: nextPicked,
-          inspectorMode: nextPicked.length === 0 ? "detail" : prev.inspectorMode,
+          inspectorMode:
+            nextPicked.length === 0 && prev.inspectorMode !== "style_consistency"
+              ? "detail"
+              : prev.inspectorMode,
           mutating: false,
           error: null,
           statusBanner: {
