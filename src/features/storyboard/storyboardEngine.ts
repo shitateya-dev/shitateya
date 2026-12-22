@@ -17,6 +17,13 @@ import {
   resolveActiveCutVersion,
   type StoryboardSharedReferenceMaster,
 } from "./cutReviewEngine";
+import {
+  cloneStoryboardScriptLink,
+  normalizeScriptDocument,
+  normalizeStoryboardScriptLink,
+  type ScriptDocument,
+  type StoryboardScriptLink,
+} from "./scriptStoryboardEngine";
 
 export const MIN_STORYBOARD_CUT_DURATION_MS = 300;
 export const MAX_STORYBOARD_CUT_DURATION_MS = 600_000;
@@ -74,6 +81,8 @@ export interface StoryboardCut {
   audioAttachment: StoryboardAudioAttachment | null;
   /** Optional script & worldbuilding reference. Null means picture-first (no script required). */
   storyContext: StoryboardStoryContext | null;
+  /** Optional link to structured script scene & beats (Issue #513). */
+  scriptLink?: StoryboardScriptLink | null;
   /** Per-cut take/version history (v1, v2, ...) isolated per immutable cutId. */
   versions: CutVersionTake[];
   activeVersionId: string;
@@ -130,6 +139,7 @@ export interface CreateStoryboardCutInput {
   directionNotes?: string;
   audioAttachment?: StoryboardAudioAttachment | null;
   storyContext?: StoryboardStoryContext | null;
+  scriptLink?: StoryboardScriptLink | null;
   versions?: CutVersionTake[];
   activeVersionId?: string;
   approvedVersionId?: string | null;
@@ -150,6 +160,7 @@ export interface StoryboardDocumentSnapshot {
   lastSyncedAtIso: string | null;
   annotations?: CutReviewAnnotation[];
   sharedReferenceMaster?: StoryboardSharedReferenceMaster;
+  scriptDocument?: ScriptDocument | null;
 }
 
 export interface StoryboardTimelineSyncClipPlan {
@@ -320,6 +331,7 @@ export function cloneStoryboardCut(cut: StoryboardCut): StoryboardCut {
           characters: cut.storyContext.characters.map((ch) => ({ ...ch })),
         }
       : null,
+    scriptLink: cloneStoryboardScriptLink(cut.scriptLink),
     versions: (cut.versions ?? []).map(cloneCutVersionTake),
   };
 }
@@ -439,6 +451,7 @@ export function createStoryboardCut(
         }
       : null,
     storyContext: clonedStoryContext,
+    scriptLink: cloneStoryboardScriptLink(input.scriptLink),
     versions,
     activeVersionId,
     approvedVersionId,
@@ -563,6 +576,20 @@ export function createDefaultStoryboardCuts(): StoryboardCut[] {
         offsetMs: 0,
       },
       storyContext: c001StoryContext,
+      scriptLink: {
+        scriptId: "script_default_main",
+        sceneId: "scene_default_s01",
+        beatIds: ["beat_default_s01_01", "beat_default_s01_02"],
+        syncedRevision: 1,
+        dialogueApproved: true,
+        customDirectionNoteProtected: true,
+        syncedDialogueText: "新しい朝が、静かに始まる。",
+        syncedActionText: "カーテン越しに朝日が差し込む。アオイが時計を見て静かに立ち上がる。",
+        syncedLocationName: "主人公の自室（窓辺）",
+        syncedTimeOfDay: "朝",
+        initialScriptDirectionNotes: "",
+        lastReviewedRevision: 1,
+      },
       versions: [
         {
           versionId: "ver_cut_opening_001_v1",
@@ -600,6 +627,20 @@ export function createDefaultStoryboardCuts(): StoryboardCut[] {
         offsetMs: 200,
       },
       storyContext: c002V2StoryContext,
+      scriptLink: {
+        scriptId: "script_default_main",
+        sceneId: "scene_default_s02",
+        beatIds: ["beat_default_s02_01", "beat_default_s02_02"],
+        syncedRevision: 1,
+        dialogueApproved: false,
+        customDirectionNoteProtected: true,
+        syncedDialogueText: "今日こそ、あの約束を果たす番だ。",
+        syncedActionText: "鍵を握りしめ、扉を開けてまっすぐ前を見据える。",
+        syncedLocationName: "アパート玄関前",
+        syncedTimeOfDay: "朝",
+        initialScriptDirectionNotes: "",
+        lastReviewedRevision: 1,
+      },
       versions: [
         {
           versionId: "ver_cut_closeup_002_v1",
@@ -656,6 +697,20 @@ export function createDefaultStoryboardCuts(): StoryboardCut[] {
         offsetMs: 0,
       },
       storyContext: c003StoryContext,
+      scriptLink: {
+        scriptId: "script_default_main",
+        sceneId: "scene_default_s03",
+        beatIds: ["beat_default_s03_01", "beat_default_s03_02"],
+        syncedRevision: 1,
+        dialogueApproved: true,
+        customDirectionNoteProtected: true,
+        syncedDialogueText: "またここで会おう、絶対に。",
+        syncedActionText: "3年前の夏。学生服の二人が夕日の前で指切りをする。",
+        syncedLocationName: "海辺の防波堤",
+        syncedTimeOfDay: "3年前の夏（回想）",
+        initialScriptDirectionNotes: "",
+        lastReviewedRevision: 1,
+      },
       versions: [
         {
           versionId: "ver_cut_flashback_003_v1",
@@ -777,6 +832,24 @@ export function updateStoryboardCut(
               }
             : null
           : cloned.storyContext,
+      scriptLink: (() => {
+        const baseLink =
+          patch.scriptLink !== undefined
+            ? cloneStoryboardScriptLink(patch.scriptLink)
+            : cloned.scriptLink;
+        if (!baseLink) return baseLink;
+        if (patch.directionNotes !== undefined) {
+          const nextNotes = patch.directionNotes.trim();
+          const baseline = baseLink.initialScriptDirectionNotes?.trim() ?? "";
+          if (nextNotes.length > 0 && nextNotes !== baseline) {
+            return {
+              ...baseLink,
+              customDirectionNoteProtected: true,
+            };
+          }
+        }
+        return baseLink;
+      })(),
       versions:
         patch.versions !== undefined ? patch.versions.map(cloneCutVersionTake) : cloned.versions,
     };
@@ -1276,6 +1349,7 @@ export function normalizeStoryboardDocument(raw: unknown): StoryboardDocumentSna
           }
         : null,
       storyContext: normalizedStoryContext,
+      scriptLink: normalizeStoryboardScriptLink(rec.scriptLink),
       versions: versionBundle.versions,
       activeVersionId,
       approvedVersionId,
@@ -1302,5 +1376,7 @@ export function normalizeStoryboardDocument(raw: unknown): StoryboardDocumentSna
     sharedReferenceMaster: obj.sharedReferenceMaster
       ? normalizeSharedReferenceMaster(obj.sharedReferenceMaster)
       : createDefaultSharedReferenceMaster(),
+    scriptDocument:
+      obj.scriptDocument !== undefined ? normalizeScriptDocument(obj.scriptDocument) : undefined,
   };
 }
