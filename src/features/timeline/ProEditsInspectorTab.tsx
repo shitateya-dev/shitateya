@@ -12,7 +12,7 @@ import {
   Shuffle,
   Trash2,
 } from "lucide-react";
-import { useState } from "react";
+import { type DragEvent, useState } from "react";
 import { PrecisionSlider } from "../../app/PrecisionSlider";
 import { formatRulerLabel } from "../../app/timecode";
 import type { StudioStateController } from "../../app/useStudioState";
@@ -34,6 +34,7 @@ import {
   type TransitionStyleId,
   useProEditsState,
 } from "./proEditsStore";
+import { clearActiveTimelineDragSession, writePresetDragPayload } from "./timelineDirectDnd";
 
 export interface ProEditsInspectorTabProps {
   studio: StudioStateController;
@@ -129,6 +130,7 @@ export function ProEditsInspectorTab({ studio, selectedClip }: ProEditsInspector
   const [jlCutOpen, setJlCutOpen] = useState(true);
   const [speedRampOpen, setSpeedRampOpen] = useState(true);
   const [markersOpen, setMarkersOpen] = useState(true);
+  const [draggingTransitionId, setDraggingTransitionId] = useState<TransitionStyleId | null>(null);
 
   const timeline = studio.timeline;
 
@@ -318,18 +320,49 @@ export function ProEditsInspectorTab({ studio, selectedClip }: ProEditsInspector
             >
               {TRANSITION_STYLE_CATALOG.map((item) => {
                 const selected = activeTransitionStyle === item.id;
+                const isDraggingThis = draggingTransitionId === item.id;
                 return (
                   <button
                     key={item.id}
                     type="button"
+                    draggable={true}
                     aria-pressed={selected}
-                    disabled={!selectedClip}
+                    aria-disabled={!selectedClip}
                     data-testid={`transition-style-${item.id}`}
-                    onClick={() => handleSelectTransitionStyle(item.id)}
-                    className={`truncate rounded-[2px] border px-1.5 py-1 text-left text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
-                      selected
-                        ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
-                        : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    data-transition-draggable="true"
+                    title={
+                      selectedClip
+                        ? `${item.label}（クリックで適用／タイムラインのクリップへドラッグ＆ドロップでも適用可能）`
+                        : `${item.label}（タイムラインのクリップへドラッグ＆ドロップして直接適用）`
+                    }
+                    onClick={() => {
+                      if (selectedClip) {
+                        handleSelectTransitionStyle(item.id);
+                      }
+                    }}
+                    onDragStart={(e: DragEvent<HTMLButtonElement>) => {
+                      setDraggingTransitionId(item.id);
+                      writePresetDragPayload(e.dataTransfer, {
+                        presetId: `transition_style:${item.id}`,
+                        category: "transition",
+                        name: item.label,
+                        transitionStyle: item.id,
+                        transitionKind: item.legacyKind,
+                        durationMs: item.defaultDurationMs,
+                      });
+                    }}
+                    onDragEnd={() => {
+                      setDraggingTransitionId(null);
+                      clearActiveTimelineDragSession();
+                    }}
+                    className={`cursor-grab truncate rounded-[2px] border px-1.5 py-1 text-left text-[10px] font-medium transition-colors active:cursor-grabbing ${
+                      isDraggingThis
+                        ? "border-cyan-400 bg-cyan-500/20 text-cyan-100"
+                        : selected
+                          ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                          : selectedClip
+                            ? "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                            : "border-[var(--border-default)] bg-[var(--bg-surface)]/75 text-[var(--text-secondary)] hover:border-cyan-400/60 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                     }`}
                   >
                     {item.label}

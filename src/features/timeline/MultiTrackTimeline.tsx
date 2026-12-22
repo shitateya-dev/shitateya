@@ -25,6 +25,7 @@ import {
 } from "lucide-react";
 import {
   type PointerEvent,
+  type DragEvent as ReactDragEvent,
   type MouseEvent as ReactMouseEvent,
   useEffect,
   useMemo,
@@ -32,9 +33,11 @@ import {
   useState,
 } from "react";
 import {
+  DEFAULT_CLIP_TRANSFORM,
   formatTimelineBlendModeLabel,
   formatTrackDisplayName,
   type ProjectAspectPresetId,
+  ZERO_CLIP_ADJUSTMENT,
 } from "../../app/studioTypes";
 import {
   computeDuckingGainAtMs,
@@ -54,6 +57,8 @@ import type {
   TimelineSnapshotDto_Serialize,
   TimelineTrackDto_Serialize,
 } from "../../generated/bindings";
+import { findPresetInState } from "../presets/presetStore";
+import { recoveryStoreActions } from "../recovery/recoveryStore";
 import { AudioMixerPanel, persistClipAudioMix } from "./AudioMixerPanel";
 import { CompoundSequenceBar } from "./CompoundSequenceBar";
 import { getClipColorTagMeta } from "./clipAttributesTagsEngine";
@@ -95,6 +100,7 @@ import {
   collectTimelineSnapPoints,
   computeSpeedRampSummary,
   findTransitionStyleMeta,
+  mapTransitionStyleToLegacyKind,
   proEditsStoreActions,
   resolveAudioSplitWindow,
   summarizeAdjustmentEffects,
@@ -116,6 +122,23 @@ import {
   TRIM_EDIT_MODE_OPTIONS,
   type TrimEditMode,
 } from "./proTrimEngine";
+import {
+  clearActiveTimelineDragSession,
+  computeDropTimeMs,
+  DEFAULT_DROP_SNAP_THRESHOLD_PX,
+  hasMediaAssetDragType,
+  hasOsFileDragType,
+  hasPresetDragType,
+  isAssetKindCompatibleWithTrackKind,
+  isPresetCompatibleWithTrackKind,
+  type MediaAssetDragPayload,
+  type PresetDragPayload,
+  readMediaAssetDragPayload,
+  readPresetDragPayload,
+  resolveTargetTrackForVerticalDrag,
+  type TrackRowRect,
+  VERTICAL_TRACK_DRAG_THRESHOLD_PX,
+} from "./timelineDirectDnd";
 import {
   buildWaveformSvgGeometry,
   type ClipRef,
@@ -372,12 +395,34 @@ interface TrackPalette {
   selected: string;
 }
 
+interface TrackDropPreview {
+  trackId: string;
+  startMs: number;
+  guideX: number;
+  durationMs: number;
+  label: string;
+  compatible: boolean;
+  sourceKind: "media-asset" | "os-file";
+  incompatibilityReason?: string;
+}
+
+interface ClipPresetDropTarget {
+  trackId: string;
+  clipId: string;
+  presetName: string;
+  category: string;
+  compatible: boolean;
+}
+
 type ClipDragInteraction =
   | {
       kind: "move";
       fromTrackId: string;
       toTrackId: string;
+      hoveredTrackId: string;
+      isTargetCompatible: boolean;
       clipId: string;
+      clipName: string;
       origStartMs: number;
       origDurationMs: number;
       startClientX: number;
@@ -714,8 +759,14 @@ export function MultiTrackTimeline({
   initialTrimPreviewDeltaMs = null,
 }: MultiTrackTimelineProps) {
   const lanesRef = useRef<HTMLDivElement>(null);
+  const trackRowRefs = useRef<Map<string, HTMLElement>>(new Map());
+  const pointerCapturedRef = useRef(false);
   const scrubbingRef = useRef(false);
   const [dragState, setDragState] = useState<ClipDragInteraction | null>(null);
+  const [trackDropPreview, setTrackDropPreview] = useState<TrackDropPreview | null>(null);
+  const [clipPresetDropTarget, setClipPresetDropTarget] = useState<ClipPresetDropTarget | null>(
+    null,
+  );
   const [trimMode, setTrimMode] = useState<TrimEditMode>(initialTrimMode);
   const [lastTrimFeedback, setLastTrimFeedback] = useState<{
     mode: TrimEditMode;
@@ -1356,6 +1407,30 @@ export function MultiTrackTimeline({
     },
   };
 
+  const windowPointerHandlersRef = useRef<{
+    onMove: (clientX: number, clientY: number) => void;
+    onUp: () => void;
+  }>({
+    onMove: () => {},
+    onUp: () => {},
+  });
+
+  useEffect(() => {
+    if (!dragState || pointerCapturedRef.current) return;
+    const onPointerMove = (event: globalThis.PointerEvent) => {
+      windowPointerHandlersRef.current.onMove(event.clientX, event.clientY);
+    };
+    const onPointerUp = () => {
+      windowPointerHandlersRef.current.onUp();
+    };
+    window.addEventListener("pointermove", onPointerMove);
+    window.addEventListener("pointerup", onPointerUp);
+    return () => {
+      window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("pointerup", onPointerUp);
+    };
+  }, [dragState]);
+
   // Bind M (color marker at playhead), I (In point), O (Out point), Alt+X (clear I/O),
   // Shift+Delete (ripple delete), and R/Y/U/T/V (DaVinci Pro Trim Edit Modes)
   useEffect(() => {
@@ -1540,21 +1615,388 @@ export function MultiTrackTimeline({
     }
   };
 
-  const resolveCompatibleTrackByDeltaY = (fromTrackId: string, deltaY: number): string => {
-    const fromIdx = orderedTracks.findIndex((t) => t.id === fromTrackId);
-    if (fromIdx < 0) return fromTrackId;
-    const fromTrack = orderedTracks[fromIdx];
-    const rowShift = Math.round(deltaY / trackRowHeight);
-    const targetIdx = Math.max(0, Math.min(orderedTracks.length - 1, fromIdx + rowShift));
-    const candidate = orderedTracks[targetIdx];
-    if (
-      candidate &&
-      candidate.kind !== "subtitle" &&
-      (candidate.kind === "video") === (fromTrack.kind === "video")
-    ) {
-      return candidate.id;
+  const collectTrackRowRects = (): TrackRowRect[] => {
+    const fallbackTopBase =
+      (lanesRef.current?.getBoundingClientRect().top ?? 0) +
+      22 +
+      (hasAdjustmentClips ? adjustmentRowHeight : 0);
+    return orderedTracks.map((track, idx) => {
+      const el = trackRowRefs.current.get(track.id);
+      const rect = el?.getBoundingClientRect();
+      if (rect && rect.height > 0) {
+        return {
+          trackId: track.id,
+          trackKind: track.kind,
+          top: rect.top,
+          bottom: rect.bottom,
+        };
+      }
+      const top = fallbackTopBase + idx * trackRowHeight;
+      return {
+        trackId: track.id,
+        trackKind: track.kind,
+        top,
+        bottom: top + trackRowHeight,
+      };
+    });
+  };
+
+  const resolveVerticalTrackMove = (fromTrackId: string, clientY: number, startClientY: number) => {
+    const fromTrack = orderedTracks.find((t) => t.id === fromTrackId);
+    if (!fromTrack) {
+      return {
+        targetTrackId: fromTrackId,
+        hoveredTrackId: fromTrackId,
+        isCrossTrack: false,
+        compatible: true,
+      };
     }
-    return fromTrackId;
+    return resolveTargetTrackForVerticalDrag(clientY, collectTrackRowRects(), fromTrack.kind, {
+      sourceTrackId: fromTrackId,
+      startPointerY: startClientY,
+      verticalThresholdPx: VERTICAL_TRACK_DRAG_THRESHOLD_PX,
+    });
+  };
+
+  const dispatchDropMediaAsset = async (
+    payload: MediaAssetDragPayload,
+    track: TimelineTrackDto_Serialize,
+    startMs: number,
+  ) => {
+    if (!shouldRouteMutationsToStore || !activeContext) {
+      if (studio.dropMediaAssetToTimeline) {
+        await studio.dropMediaAssetToTimeline({
+          assetId: payload.assetId,
+          kind: payload.kind,
+          name: payload.name,
+          durationMs: payload.durationMs,
+          sourcePath: payload.sourcePath,
+          trackId: track.id,
+          startMs,
+        });
+      } else {
+        await studio.appendMediaClipsToTimeline([payload.assetId], "exact", {
+          trackId: track.id,
+          startMs,
+        });
+      }
+      return;
+    }
+
+    const newClipId = `dnd_${payload.assetId}_${Date.now().toString(36)}`;
+    const matchedAsset = studio.mediaAssets.find((item) => item.id === payload.assetId);
+    const newClip: TimelineClipDto_Serialize = {
+      id: newClipId,
+      name: payload.name,
+      sourcePath: payload.sourcePath ?? matchedAsset?.path ?? `local://${payload.name}`,
+      startMs: Math.max(0, Math.round(startMs)),
+      durationMs: Math.max(100, Math.round(payload.durationMs || 5000)),
+      sourceInMs: 0,
+      transform: { ...DEFAULT_CLIP_TRANSFORM },
+      adjustment: { ...ZERO_CLIP_ADJUSTMENT },
+      transitionIn: null,
+      keyframes: [],
+      effects: [],
+      volumeDb: 0,
+      muted: false,
+    };
+    compoundSequenceStoreActions.hydrate(
+      updateSequenceTracks(getCompoundSequenceState(), activeContext.sequence.id, (tracks) =>
+        tracks.map((itemTrack) =>
+          itemTrack.id === track.id
+            ? {
+                ...itemTrack,
+                clips: [...itemTrack.clips, newClip].sort((a, b) => a.startMs - b.startMs),
+              }
+            : itemTrack,
+        ),
+      ),
+    );
+    studio.selectClip(track.id, newClipId);
+  };
+
+  const applyDroppedPresetToClip = async (
+    payload: PresetDragPayload,
+    track: TimelineTrackDto_Serialize,
+    clip: TimelineClipDto_Serialize,
+  ) => {
+    studio.selectClip(track.id, clip.id);
+    const isDirectTransitionCard =
+      payload.presetId.startsWith("transition_style:") || payload.presetId.startsWith("preset_tr_");
+
+    if (payload.transitionStyle && isDirectTransitionCard) {
+      const meta = findTransitionStyleMeta(payload.transitionStyle);
+      const durationMs = Math.max(50, Math.round(payload.durationMs ?? meta.defaultDurationMs));
+      proEditsStoreActions.setStyledTransition(clip.id, {
+        clipId: clip.id,
+        style: payload.transitionStyle,
+        durationMs,
+        intensity: 1.0,
+        colorHex: meta.supportsColor ? (meta.defaultColorHex ?? "#ffffff") : null,
+        angleDeg: meta.supportsAngle ? (meta.defaultAngleDeg ?? 35) : null,
+      });
+      const legacyKind =
+        payload.transitionKind ?? mapTransitionStyleToLegacyKind(payload.transitionStyle);
+      if (studio.setClipTransitionForTarget) {
+        await studio.setClipTransitionForTarget(track.id, clip.id, {
+          kind: legacyKind,
+          durationMs,
+        });
+      } else {
+        await studio.setSelectedClipTransition({
+          kind: legacyKind,
+          durationMs,
+        });
+      }
+      recoveryStoreActions.pushToast({
+        severity: "success",
+        title: `トランジションを適用しました: ${payload.name}`,
+        message: `${clip.name} (${formatTrackDisplayName(track)}) に適用`,
+        autoDismissMs: 3200,
+      });
+      return;
+    }
+
+    const creativePreset = findPresetInState(payload.presetId);
+    if (creativePreset) {
+      if (creativePreset.category === "transition" && payload.transitionStyle) {
+        const meta = findTransitionStyleMeta(payload.transitionStyle);
+        const durationMs = Math.max(
+          50,
+          Math.round(creativePreset.duration_ms ?? payload.durationMs ?? meta.defaultDurationMs),
+        );
+        proEditsStoreActions.setStyledTransition(clip.id, {
+          clipId: clip.id,
+          style: payload.transitionStyle,
+          durationMs,
+          intensity: 1.0,
+          colorHex: meta.supportsColor ? (meta.defaultColorHex ?? "#ffffff") : null,
+          angleDeg: meta.supportsAngle ? (meta.defaultAngleDeg ?? 35) : null,
+        });
+      }
+      await studio.applyCreativePreset?.(creativePreset, {
+        trackId: track.id,
+        clipId: clip.id,
+      });
+      recoveryStoreActions.pushToast({
+        severity: "success",
+        title: `プリセットを適用しました: ${creativePreset.name}`,
+        message: `${clip.name} (${formatTrackDisplayName(track)}) に適用`,
+        autoDismissMs: 3200,
+      });
+      return;
+    }
+
+    if (payload.transitionStyle) {
+      const meta = findTransitionStyleMeta(payload.transitionStyle);
+      const durationMs = Math.max(50, Math.round(payload.durationMs ?? meta.defaultDurationMs));
+      proEditsStoreActions.setStyledTransition(clip.id, {
+        clipId: clip.id,
+        style: payload.transitionStyle,
+        durationMs,
+        intensity: 1.0,
+        colorHex: meta.supportsColor ? (meta.defaultColorHex ?? "#ffffff") : null,
+        angleDeg: meta.supportsAngle ? (meta.defaultAngleDeg ?? 35) : null,
+      });
+      await studio.setClipTransitionForTarget?.(track.id, clip.id, {
+        kind: payload.transitionKind ?? mapTransitionStyleToLegacyKind(payload.transitionStyle),
+        durationMs,
+      });
+      recoveryStoreActions.pushToast({
+        severity: "success",
+        title: `トランジションを適用しました: ${payload.name}`,
+        message: `${clip.name} に適用`,
+        autoDismissMs: 3200,
+      });
+    }
+  };
+
+  const computeLaneDropPosition = (clientX: number, laneEl: HTMLElement) => {
+    const scrollContainer = lanesRef.current;
+    const laneRect = scrollContainer
+      ? scrollContainer.getBoundingClientRect()
+      : laneEl.getBoundingClientRect();
+    const scrollLeft = scrollContainer ? scrollContainer.scrollLeft : 0;
+    const snapTargets = studio.snapEnabled ? snapPointsMs() : [];
+    return computeDropTimeMs(
+      clientX,
+      laneRect,
+      pxPerSecond,
+      scrollLeft,
+      snapTargets,
+      studio.snapEnabled ? DEFAULT_DROP_SNAP_THRESHOLD_PX : 0,
+    );
+  };
+
+  const handleTrackLaneDragOver = (
+    e: ReactDragEvent<HTMLElement>,
+    track: TimelineTrackDto_Serialize,
+  ) => {
+    const isMediaDrag = hasMediaAssetDragType(e.dataTransfer);
+    const isOsFileDrag = hasOsFileDragType(e.dataTransfer);
+    if (!isMediaDrag && !isOsFileDrag) {
+      return;
+    }
+    e.preventDefault();
+    const dropCalc = computeLaneDropPosition(e.clientX, e.currentTarget);
+
+    if (isMediaDrag) {
+      const payload = readMediaAssetDragPayload(e.dataTransfer);
+      const compatible = payload
+        ? isAssetKindCompatibleWithTrackKind(payload.kind, track.kind)
+        : track.kind !== "subtitle";
+      e.dataTransfer.dropEffect = compatible ? "copy" : "none";
+      setClipPresetDropTarget(null);
+      setTrackDropPreview({
+        trackId: track.id,
+        startMs: dropCalc.startMs,
+        guideX: dropCalc.guideX,
+        durationMs: payload?.durationMs ?? 5000,
+        label: payload?.name ?? "メディア素材",
+        compatible,
+        sourceKind: "media-asset",
+        incompatibilityReason: compatible
+          ? undefined
+          : track.kind === "subtitle"
+            ? "字幕トラックには配置できません"
+            : track.kind === "video"
+              ? "音声素材は音声トラックへ配置してください"
+              : "映像・画像素材は映像トラックへ配置してください",
+      });
+      return;
+    }
+
+    e.dataTransfer.dropEffect = "copy";
+    setClipPresetDropTarget(null);
+    setTrackDropPreview({
+      trackId: track.id,
+      startMs: dropCalc.startMs,
+      guideX: dropCalc.guideX,
+      durationMs: 5000,
+      label: "OSファイルを配置",
+      compatible: true,
+      sourceKind: "os-file",
+    });
+  };
+
+  const handleTrackLaneDragLeave = (e: ReactDragEvent<HTMLElement>, trackId: string) => {
+    if (e.currentTarget.contains(e.relatedTarget as Node | null)) {
+      return;
+    }
+    setTrackDropPreview((prev) => (prev?.trackId === trackId ? null : prev));
+  };
+
+  const handleTrackLaneDrop = (
+    e: ReactDragEvent<HTMLElement>,
+    track: TimelineTrackDto_Serialize,
+  ) => {
+    const mediaPayload = readMediaAssetDragPayload(e.dataTransfer);
+    const droppedFiles = e.dataTransfer.files;
+    const isPresetOnly =
+      !mediaPayload &&
+      (!droppedFiles || droppedFiles.length === 0) &&
+      hasPresetDragType(e.dataTransfer);
+
+    if (isPresetOnly) {
+      e.preventDefault();
+      setTrackDropPreview(null);
+      setClipPresetDropTarget(null);
+      clearActiveTimelineDragSession();
+      recoveryStoreActions.pushToast({
+        severity: "info",
+        title: "クリップ上へドロップしてください",
+        message: "プリセット・トランジションは配置済みクリップの上へドロップして適用します",
+        autoDismissMs: 3000,
+      });
+      return;
+    }
+
+    if (!mediaPayload && (!droppedFiles || droppedFiles.length === 0)) {
+      return;
+    }
+
+    e.preventDefault();
+    const dropCalc = computeLaneDropPosition(e.clientX, e.currentTarget);
+    setTrackDropPreview(null);
+    setClipPresetDropTarget(null);
+    clearActiveTimelineDragSession();
+
+    if (mediaPayload) {
+      if (!isAssetKindCompatibleWithTrackKind(mediaPayload.kind, track.kind)) {
+        recoveryStoreActions.pushToast({
+          severity: "warning",
+          title: "トラック種別が一致しません",
+          message: `「${mediaPayload.name}」は ${formatTrackDisplayName(track)} に配置できません`,
+          autoDismissMs: 3200,
+        });
+        return;
+      }
+      void dispatchDropMediaAsset(mediaPayload, track, dropCalc.startMs);
+      return;
+    }
+
+    if (droppedFiles && droppedFiles.length > 0) {
+      void studio.dropOsFilesToTimeline?.(droppedFiles, track.id, dropCalc.startMs);
+    }
+  };
+
+  const handleClipPresetDragOver = (
+    e: ReactDragEvent<HTMLElement>,
+    track: TimelineTrackDto_Serialize,
+    clip: TimelineClipDto_Serialize,
+  ) => {
+    if (!hasPresetDragType(e.dataTransfer)) {
+      return;
+    }
+    e.preventDefault();
+    e.stopPropagation();
+    const payload = readPresetDragPayload(e.dataTransfer);
+    const compatible = payload
+      ? isPresetCompatibleWithTrackKind(payload.category, track.kind)
+      : track.kind === "video";
+    e.dataTransfer.dropEffect = compatible ? "copy" : "none";
+    setTrackDropPreview(null);
+    setClipPresetDropTarget({
+      trackId: track.id,
+      clipId: clip.id,
+      presetName: payload?.name ?? "プリセット",
+      category: payload?.category ?? "effect_look",
+      compatible,
+    });
+  };
+
+  const handleClipPresetDragLeave = (e: ReactDragEvent<HTMLElement>, clipId: string) => {
+    if (e.currentTarget.contains(e.relatedTarget as Node | null)) {
+      return;
+    }
+    setClipPresetDropTarget((prev) => (prev?.clipId === clipId ? null : prev));
+  };
+
+  const handleClipPresetDrop = (
+    e: ReactDragEvent<HTMLElement>,
+    track: TimelineTrackDto_Serialize,
+    clip: TimelineClipDto_Serialize,
+  ) => {
+    const payload = readPresetDragPayload(e.dataTransfer);
+    if (!payload) {
+      return;
+    }
+    e.preventDefault();
+    e.stopPropagation();
+    setClipPresetDropTarget(null);
+    setTrackDropPreview(null);
+    clearActiveTimelineDragSession();
+
+    if (!isPresetCompatibleWithTrackKind(payload.category, track.kind)) {
+      recoveryStoreActions.pushToast({
+        severity: "warning",
+        title: "このクリップには適用できません",
+        message: `「${payload.name}」は ${formatTrackDisplayName(track)} のクリップには非対応です`,
+        autoDismissMs: 3200,
+      });
+      return;
+    }
+    void applyDroppedPresetToClip(payload, track, clip);
   };
 
   const resolveMediaSourceDurationMs = (sourcePath: string): number | undefined => {
@@ -1811,12 +2253,22 @@ export function MultiTrackTimeline({
 
     timelineEditingStoreActions.setSelectedClips([clickedRef]);
     studio.selectClip(track.id, clip.id);
-    e.currentTarget.setPointerCapture(e.pointerId);
+    let captured = false;
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+      captured = true;
+    } catch {
+      captured = false;
+    }
+    pointerCapturedRef.current = captured;
     setDragState({
       kind: "move",
       fromTrackId: track.id,
       toTrackId: track.id,
+      hoveredTrackId: track.id,
+      isTargetCompatible: true,
       clipId: clip.id,
+      clipName: clip.name,
       origStartMs: clip.startMs,
       origDurationMs: clip.durationMs,
       startClientX: e.clientX,
@@ -2119,9 +2571,9 @@ export function MultiTrackTimeline({
     });
   };
 
-  const handleClipPointerMove = (e: PointerEvent<HTMLButtonElement>) => {
+  const handleClipPointerMoveCoords = (clientX: number, clientY: number) => {
     if (!dragState) return;
-    const dx = e.clientX - dragState.startClientX;
+    const dx = clientX - dragState.startClientX;
     const deltaMs = pxToMs(dx);
 
     if (dragState.kind === "keyframe-move") {
@@ -2181,18 +2633,25 @@ export function MultiTrackTimeline({
     }
 
     if (dragState.kind === "move") {
-      const dy = e.clientY - dragState.startClientY;
-      const moved = dragState.moved || Math.abs(dx) > 3 || Math.abs(dy) > 8;
+      const dy = clientY - dragState.startClientY;
+      const moved =
+        dragState.moved || Math.abs(dx) > 3 || Math.abs(dy) >= VERTICAL_TRACK_DRAG_THRESHOLD_PX;
       const rawStart = Math.max(0, dragState.origStartMs + deltaMs);
       const { snappedMs, guideMs } = applyMagneticSnap(
         rawStart,
         dragState.origDurationMs,
         dragState.clipId,
       );
-      const toTrackId = resolveCompatibleTrackByDeltaY(dragState.fromTrackId, dy);
+      const verticalResolution = resolveVerticalTrackMove(
+        dragState.fromTrackId,
+        clientY,
+        dragState.startClientY,
+      );
       setDragState({
         ...dragState,
-        toTrackId,
+        toTrackId: verticalResolution.targetTrackId ?? dragState.fromTrackId,
+        hoveredTrackId: verticalResolution.hoveredTrackId ?? dragState.fromTrackId,
+        isTargetCompatible: verticalResolution.compatible,
         currentStartMs: snappedMs,
         snapGuideMs: guideMs,
         moved,
@@ -2353,11 +2812,13 @@ export function MultiTrackTimeline({
     }
   };
 
-  const handleClipPointerUp = (e: PointerEvent<HTMLButtonElement>) => {
+  const handleClipPointerMove = (e: PointerEvent<HTMLButtonElement>) => {
+    handleClipPointerMoveCoords(e.clientX, e.clientY);
+  };
+
+  const commitActiveClipPointerUp = () => {
     if (!dragState) return;
-    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-      e.currentTarget.releasePointerCapture(e.pointerId);
-    }
+    pointerCapturedRef.current = false;
     const active = dragState;
     setDragState(null);
 
@@ -2518,6 +2979,19 @@ export function MultiTrackTimeline({
         endMs: active.currentEndMs,
       });
     }
+  };
+
+  const handleClipPointerUp = (e: PointerEvent<HTMLButtonElement>) => {
+    if (!dragState) return;
+    if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    commitActiveClipPointerUp();
+  };
+
+  windowPointerHandlersRef.current = {
+    onMove: handleClipPointerMoveCoords,
+    onUp: commitActiveClipPointerUp,
   };
 
   const rulerStepSec = studio.timelineZoom >= 2 ? 1 : studio.timelineZoom >= 1 ? 2 : 5;
@@ -3701,23 +4175,138 @@ export function MultiTrackTimeline({
                     track.kind === "audio_bgm" ||
                     track.kind === "audio_ambient" ||
                     track.kind === "audio_sfx";
-                  const isDropTarget =
+                  const isCrossTrackDropTarget =
                     dragState?.kind === "move" &&
                     dragState.moved &&
                     dragState.toTrackId === track.id &&
                     dragState.fromTrackId !== track.id;
+                  const isCrossTrackIncompatibleHover =
+                    dragState?.kind === "move" &&
+                    dragState.moved &&
+                    !dragState.isTargetCompatible &&
+                    dragState.hoveredTrackId === track.id;
+                  const laneDropPreview =
+                    trackDropPreview && trackDropPreview.trackId === track.id
+                      ? trackDropPreview
+                      : null;
+                  const isExternalCompatibleDrop = Boolean(laneDropPreview?.compatible);
+                  const isExternalIncompatibleDrop = Boolean(
+                    laneDropPreview && !laneDropPreview.compatible,
+                  );
+                  const hoveredPresetClipInLane =
+                    clipPresetDropTarget && clipPresetDropTarget.trackId === track.id
+                      ? (track.clips.find((c) => c.id === clipPresetDropTarget.clipId) ?? null)
+                      : null;
                   const trackGaps = detectTrackGaps(track);
 
                   return (
-                    <div
+                    <section
                       key={track.id}
+                      aria-label={`${formatTrackDisplayName(track)} トラックレーン`}
+                      ref={(el) => {
+                        if (el) {
+                          trackRowRefs.current.set(track.id, el);
+                        } else {
+                          trackRowRefs.current.delete(track.id);
+                        }
+                      }}
+                      data-testid={`timeline-track-lane-${track.id}`}
+                      data-track-id={track.id}
+                      data-track-kind={track.kind}
+                      data-drop-state={
+                        isExternalCompatibleDrop || isCrossTrackDropTarget
+                          ? "compatible"
+                          : isExternalIncompatibleDrop || isCrossTrackIncompatibleHover
+                            ? "incompatible"
+                            : undefined
+                      }
+                      onDragOver={(e) => handleTrackLaneDragOver(e, track)}
+                      onDragLeave={(e) => handleTrackLaneDragLeave(e, track.id)}
+                      onDrop={(e) => handleTrackLaneDrop(e, track)}
                       style={{ height: `${trackRowHeight}px` }}
-                      className={`relative border-b border-[var(--border-subtle)] ${
+                      className={`relative border-b border-[var(--border-subtle)] transition-colors ${
                         idx === firstAudioIndex ? "border-t-2 border-t-[var(--border-default)]" : ""
                       } ${track.muted || !track.visible || excludedByPreset ? "opacity-45" : ""} ${
-                        isDropTarget ? "bg-[var(--accent-tint)]/40" : ""
+                        isExternalCompatibleDrop || isCrossTrackDropTarget
+                          ? "bg-cyan-500/15 ring-1 ring-inset ring-cyan-400/85"
+                          : isExternalIncompatibleDrop || isCrossTrackIncompatibleHover
+                            ? "bg-rose-500/15 ring-1 ring-inset ring-rose-500/80"
+                            : ""
                       }`}
                     >
+                      {/* Cross-Track Vertical Clip Drag Ghost Preview */}
+                      {isCrossTrackDropTarget && dragState?.kind === "move" && (
+                        <div
+                          data-testid={`cross-track-ghost-${track.id}`}
+                          style={{
+                            left: `${msToPx(dragState.currentStartMs)}px`,
+                            width: `${Math.max(36, msToPx(dragState.origDurationMs))}px`,
+                          }}
+                          className="pointer-events-none absolute bottom-[3px] top-[3px] z-30 flex items-center gap-1 overflow-hidden rounded-[2px] border border-dashed border-cyan-300 bg-cyan-400/20 px-2 text-[10px] font-semibold text-cyan-100 shadow-[0_0_10px_rgba(34,211,238,0.45)]"
+                        >
+                          <span className="truncate">
+                            {dragState.clipName} → {formatTrackDisplayName(track, true)}
+                          </span>
+                        </div>
+                      )}
+
+                      {/* MediaPool / OS File Direct Drop Ghost Bar & Snap Guide */}
+                      {laneDropPreview && (
+                        <>
+                          <div
+                            data-testid={`track-drop-indicator-${track.id}`}
+                            style={{ left: `${laneDropPreview.guideX}px` }}
+                            className={`pointer-events-none absolute bottom-0 top-0 z-40 w-[2px] ${
+                              laneDropPreview.compatible
+                                ? "bg-cyan-400 shadow-[0_0_8px_rgba(34,211,238,0.9)]"
+                                : "bg-rose-500"
+                            }`}
+                          />
+                          {laneDropPreview.compatible ? (
+                            <div
+                              data-testid={`track-drop-ghost-${track.id}`}
+                              style={{
+                                left: `${laneDropPreview.guideX}px`,
+                                width: `${Math.max(48, msToPx(laneDropPreview.durationMs))}px`,
+                              }}
+                              className="pointer-events-none absolute bottom-[3px] top-[3px] z-30 flex items-center gap-1.5 overflow-hidden rounded-[2px] border border-dashed border-cyan-300 bg-cyan-400/20 px-2 text-[10px] font-semibold text-cyan-100 shadow-[0_0_10px_rgba(34,211,238,0.4)]"
+                            >
+                              <span className="truncate">{laneDropPreview.label}</span>
+                              <span className="shrink-0 rounded-[2px] bg-[#0e1b24]/85 px-1 text-[8.5px] text-cyan-200 tabular-nums">
+                                {formatRulerLabel(laneDropPreview.startMs)}
+                              </span>
+                            </div>
+                          ) : (
+                            <div
+                              data-testid={`track-drop-incompatible-${track.id}`}
+                              style={{ left: `${Math.max(8, laneDropPreview.guideX + 6)}px` }}
+                              className="pointer-events-none absolute top-1/2 z-40 -translate-y-1/2 whitespace-nowrap rounded-[3px] border border-rose-400/80 bg-[#2b1218]/95 px-2 py-0.5 text-[9.5px] font-semibold text-rose-200 shadow-md"
+                            >
+                              {laneDropPreview.incompatibilityReason ??
+                                "このトラックには配置できません"}
+                            </div>
+                          )}
+                        </>
+                      )}
+
+                      {/* Preset / Transition Direct Drop Floating Tooltip (Unclipped) */}
+                      {clipPresetDropTarget && hoveredPresetClipInLane && (
+                        <div
+                          data-testid={`clip-preset-drop-tooltip-${clipPresetDropTarget.clipId}`}
+                          style={{
+                            left: `${Math.max(4, msToPx(hoveredPresetClipInLane.startMs))}px`,
+                          }}
+                          className={`pointer-events-none absolute top-[1px] z-40 whitespace-nowrap rounded-[3px] border px-2 py-0.5 text-[9.5px] font-semibold shadow-lg ${
+                            clipPresetDropTarget.compatible
+                              ? "border-cyan-300 bg-[#0b2330]/95 text-cyan-100 shadow-[0_0_10px_rgba(34,211,238,0.55)]"
+                              : "border-rose-400 bg-[#2b1218]/95 text-rose-100"
+                          }`}
+                        >
+                          {clipPresetDropTarget.compatible
+                            ? `ドロップして適用: ${clipPresetDropTarget.presetName}`
+                            : `適用不可: ${clipPresetDropTarget.presetName}`}
+                        </div>
+                      )}
                       {/* Clickable Track Gaps (Select & Close Gap) */}
                       {trackGaps.map((gap) => {
                         const isGapSelected = activeSelectedGap?.id === gap.id;
@@ -3942,39 +4531,56 @@ export function MultiTrackTimeline({
                             ? (activeContext.sequence.compoundClips[compoundId] ?? null)
                             : null;
 
+                        const isPresetDropHovered =
+                          clipPresetDropTarget?.trackId === track.id &&
+                          clipPresetDropTarget?.clipId === clip.id;
+
                         return (
-                          <div
+                          <article
                             key={clip.id}
+                            aria-label={`${clip.name} クリップ`}
                             data-clip-id={clip.id}
                             data-compound-clip-id={compoundSpec ? compoundSpec.id : undefined}
                             data-clip-muted={isClipMuted ? "true" : "false"}
                             data-clip-color-tag={clipColorTagId}
                             data-color-filter-dimmed={isDimmedByColorFilter ? "true" : undefined}
+                            data-preset-drop-hover={isPresetDropHovered ? "true" : undefined}
                             data-multi-selected={
                               effectiveSelectedClips.length > 1 && isMultiSelected
                                 ? "true"
                                 : undefined
                             }
+                            onDragOver={(e) => handleClipPresetDragOver(e, track, clip)}
+                            onDragLeave={(e) => handleClipPresetDragLeave(e, clip.id)}
+                            onDrop={(e) => handleClipPresetDrop(e, track, clip)}
                             style={{
                               left: `${leftPx}px`,
                               width: `${widthPx}px`,
                               backgroundColor: palette.bg,
-                              borderColor: isSelected
-                                ? palette.selected
-                                : isClipMuted
-                                  ? "rgba(248, 113, 113, 0.72)"
-                                  : "var(--border-default)",
+                              borderColor: isPresetDropHovered
+                                ? clipPresetDropTarget?.compatible
+                                  ? "#22d3ee"
+                                  : "#f43f5e"
+                                : isSelected
+                                  ? palette.selected
+                                  : isClipMuted
+                                    ? "rgba(248, 113, 113, 0.72)"
+                                    : "var(--border-default)",
                             }}
                             className={`group absolute bottom-[3px] top-[3px] overflow-hidden rounded-[2px] border text-left select-none transition-opacity ${
                               isDimmedByColorFilter ? "opacity-35" : ""
                             } ${
-                              isProTrimAffected
-                                ? "z-30 shadow-lg ring-1 ring-[#f59e0b]"
-                                : isDraggingThis
-                                  ? "z-30 shadow-lg ring-1 ring-[var(--accent-focus)]"
-                                  : effectiveSelectedClips.length > 1 && isMultiSelected
-                                    ? "z-20 ring-1 ring-[#38bdf8]"
-                                    : "z-10"
+                              isPresetDropHovered
+                                ? clipPresetDropTarget?.compatible
+                                  ? "z-30 ring-2 ring-cyan-400 shadow-[0_0_12px_rgba(34,211,238,0.65)]"
+                                  : "z-30 ring-2 ring-rose-500"
+                                : isProTrimAffected
+                                  ? "z-30 shadow-lg ring-1 ring-[#f59e0b]"
+                                  : isDraggingThis
+                                    ? "z-30 shadow-lg ring-1 ring-[var(--accent-focus)]"
+                                    : effectiveSelectedClips.length > 1 && isMultiSelected
+                                      ? "z-20 ring-1 ring-[#38bdf8]"
+                                      : "z-10"
                             }`}
                           >
                             {/* Main Clip Body Interactive Button */}
@@ -4423,7 +5029,7 @@ export function MultiTrackTimeline({
                                 </button>
                               </>
                             )}
-                          </div>
+                          </article>
                         );
                       })}
 
@@ -4547,7 +5153,7 @@ export function MultiTrackTimeline({
                             </div>
                           );
                         })}
-                    </div>
+                    </section>
                   );
                 })}
 

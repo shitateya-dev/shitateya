@@ -13,7 +13,7 @@ import {
   type PresetEffectTemplate,
   type PresetKeyframeTemplate,
 } from "../features/presets/presetCatalog";
-import { getRecoveryState } from "../features/recovery/recoveryStore";
+import { getRecoveryState, recoveryStoreActions } from "../features/recovery/recoveryStore";
 import {
   type DetectedSceneCut,
   planBatchSceneSplits,
@@ -35,6 +35,11 @@ import {
   type ThreePointEditMode,
   type ThreePointEditSource,
 } from "../features/timeline/sourceMonitorEngine";
+import {
+  classifyDroppedFileKind,
+  isAssetKindCompatibleWithTrackKind,
+  resolveBestTrackForAssetKind,
+} from "../features/timeline/timelineDirectDnd";
 import type {
   AgentBridgeStatusDto_Serialize,
   AgentSyncEventDto,
@@ -61,6 +66,7 @@ import type {
   LayerEffectEntryDto,
   LayerKindDto,
   MediaAssetDto_Serialize,
+  MediaAssetKindDto,
   ProjectSnapshotDto_Serialize,
   ShapeLayerSpecDto_Serialize,
   SubtitleAnimationDto,
@@ -88,6 +94,7 @@ import {
   type HistogramBuckets,
   inferAspectPresetFromCanvas,
   type LayoutDensity,
+  type MediaAssetKind,
   type MediaPoolItem,
   type PhotoToolId,
   PROJECT_ASPECT_PRESETS,
@@ -99,7 +106,7 @@ import {
   ZERO_CLIP_ADJUSTMENT,
   ZERO_COLOR_ADJUSTMENT,
 } from "./studioTypes";
-import { stepTimecodeByFrames } from "./timecode";
+import { formatRulerLabel, stepTimecodeByFrames } from "./timecode";
 
 const DEFAULT_APP_INFO: AppInfoDto = {
   name: "Shitateya",
@@ -1262,6 +1269,226 @@ export async function executeBatchSceneSplitsOnClient(params: {
   };
 }
 
+export interface DropMediaAssetOnClientResult {
+  readonly timeline: TimelineSnapshotDto_Serialize;
+  readonly trackId: string;
+  readonly trackName: string;
+  readonly placedClip: TimelineClipDto_Serialize;
+}
+
+export interface DropOsFilePlacement {
+  readonly trackId: string;
+  readonly trackName: string;
+  readonly clip: TimelineClipDto_Serialize;
+  readonly autoRouted: boolean;
+}
+
+export interface DropOsFilesOnClientResult {
+  readonly project: ProjectSnapshotDto_Serialize;
+  readonly timeline: TimelineSnapshotDto_Serialize;
+  readonly placements: readonly DropOsFilePlacement[];
+}
+
+function allocateUniqueTimelineClipId(
+  timeline: TimelineSnapshotDto_Serialize,
+  prefix: string,
+): string {
+  const used = new Set<string>();
+  for (const track of timeline.tracks) {
+    for (const clip of track.clips) {
+      used.add(clip.id);
+    }
+  }
+  const cleanPrefix = prefix.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 28) || "clip";
+  let candidate = `${cleanPrefix}_${Date.now().toString(36)}`;
+  let suffix = 2;
+  while (used.has(candidate)) {
+    candidate = `${cleanPrefix}_${Date.now().toString(36)}_${suffix}`;
+    suffix += 1;
+  }
+  return candidate;
+}
+
+/**
+ * メディアプールの素材を、指定されたトラックの指定時刻へ直接ドロップ配置する純粋クライアントワークフロー。
+ */
+export async function executeDropMediaAssetOnClient(params: {
+  readonly client: StudioClient;
+  readonly project: ProjectSnapshotDto_Serialize;
+  readonly timeline: TimelineSnapshotDto_Serialize;
+  readonly assetId: string;
+  readonly kind: MediaAssetKind | MediaAssetKindDto | "subtitle";
+  readonly name: string;
+  readonly durationMs: number;
+  readonly sourcePath?: string;
+  readonly trackId: string;
+  readonly startMs: number;
+}): Promise<DropMediaAssetOnClientResult | null> {
+  const {
+    client,
+    project,
+    timeline,
+    assetId,
+    kind,
+    name,
+    durationMs,
+    sourcePath,
+    trackId,
+    startMs,
+  } = params;
+  const targetTrack = timeline.tracks.find((track) => track.id === trackId);
+  if (!targetTrack) return null;
+  if (!isAssetKindCompatibleWithTrackKind(kind, targetTrack.kind)) {
+    return null;
+  }
+  if (targetTrack.kind === "subtitle") {
+    return null;
+  }
+
+  const asset = project.mediaPool.find((item) => item.id === assetId);
+  const resolvedName = name.trim() || asset?.name || "Clip";
+  const resolvedSourcePath = sourcePath?.trim() || asset?.path || `local://${resolvedName}`;
+  const resolvedDurationMs = Math.max(
+    100,
+    Math.round(durationMs || asset?.durationMs || (kind === "audio" ? 10000 : 5000)),
+  );
+  const resolvedStartMs = Math.max(0, Math.round(startMs));
+  const clipId = allocateUniqueTimelineClipId(timeline, `dnd_${assetId}`);
+
+  const updatedTimeline = await client.addTimelineClip({
+    projectId: project.id,
+    trackId: targetTrack.id,
+    placementMode: "exact",
+    clip: {
+      id: clipId,
+      name: resolvedName,
+      sourcePath: resolvedSourcePath,
+      startMs: resolvedStartMs,
+      durationMs: resolvedDurationMs,
+      sourceInMs: 0,
+      transform: { ...DEFAULT_CLIP_TRANSFORM },
+      adjustment: { ...ZERO_CLIP_ADJUSTMENT },
+      transitionIn: null,
+      keyframes: [],
+      effects: [],
+      volumeDb: 0,
+      muted: false,
+    },
+  });
+
+  const updatedTrack = updatedTimeline.tracks.find((track) => track.id === targetTrack.id);
+  const placedClip = updatedTrack?.clips.find((clip) => clip.id === clipId);
+  if (!placedClip) return null;
+
+  return {
+    timeline: updatedTimeline,
+    trackId: targetTrack.id,
+    trackName: formatTrackDisplayName(targetTrack),
+    placedClip,
+  };
+}
+
+/**
+ * OS から直接ドロップされたファイル群をメディアプールへ取り込み、
+ * 指定トラック（種別不一致時は対応トラックへ自動振り分け）の指定時刻へ即座に配置する。
+ */
+export async function executeDropOsFilesOnClient(params: {
+  readonly client: StudioClient;
+  readonly project: ProjectSnapshotDto_Serialize;
+  readonly timeline: TimelineSnapshotDto_Serialize;
+  readonly files: readonly {
+    readonly name: string;
+    readonly type?: string;
+    readonly path: string;
+  }[];
+  readonly preferredTrackId: string;
+  readonly startMs: number;
+}): Promise<DropOsFilesOnClientResult | null> {
+  const { client, project, timeline, files, preferredTrackId, startMs } = params;
+  if (files.length === 0) return null;
+
+  const paths = files.map((file) => file.path);
+  const importRes = await client.addMediaAssets({
+    projectId: project.id,
+    paths,
+  });
+
+  let latestTimeline = timeline;
+  const placements: DropOsFilePlacement[] = [];
+  const nextCursorByTrack = new Map<string, number>();
+
+  for (let idx = 0; idx < files.length; idx += 1) {
+    const fileInfo = files[idx];
+    const importedAsset =
+      importRes.addedAssets.find((asset) => asset.path === fileInfo.path) ??
+      importRes.project.mediaPool.find((asset) => asset.path === fileInfo.path) ??
+      importRes.addedAssets[idx];
+    const fileKind = classifyDroppedFileKind(fileInfo.name, fileInfo.type);
+    if (fileKind === "subtitle") {
+      continue;
+    }
+    const classifiedKind = importedAsset?.kind ?? fileKind;
+
+    const resolved = resolveBestTrackForAssetKind(
+      latestTimeline.tracks,
+      classifiedKind,
+      preferredTrackId,
+    );
+    if (!resolved || resolved.track.kind === "subtitle") {
+      continue;
+    }
+
+    const cursorMs = nextCursorByTrack.get(resolved.track.id) ?? Math.max(0, Math.round(startMs));
+    const durationMs = Math.max(
+      100,
+      Math.round(importedAsset?.durationMs ?? (classifiedKind === "audio" ? 10000 : 5000)),
+    );
+    const clipId = allocateUniqueTimelineClipId(
+      latestTimeline,
+      `osdrop_${importedAsset?.id ?? idx + 1}`,
+    );
+
+    latestTimeline = await client.addTimelineClip({
+      projectId: project.id,
+      trackId: resolved.track.id,
+      placementMode: "exact",
+      clip: {
+        id: clipId,
+        name: importedAsset?.name ?? fileInfo.name,
+        sourcePath: importedAsset?.path ?? fileInfo.path,
+        startMs: cursorMs,
+        durationMs,
+        sourceInMs: 0,
+        transform: { ...DEFAULT_CLIP_TRANSFORM },
+        adjustment: { ...ZERO_CLIP_ADJUSTMENT },
+        transitionIn: null,
+        keyframes: [],
+        effects: [],
+        volumeDb: 0,
+        muted: false,
+      },
+    });
+
+    const placedTrack = latestTimeline.tracks.find((track) => track.id === resolved.track.id);
+    const placedClip = placedTrack?.clips.find((clip) => clip.id === clipId);
+    if (placedClip) {
+      placements.push({
+        trackId: resolved.track.id,
+        trackName: formatTrackDisplayName(resolved.track),
+        clip: placedClip,
+        autoRouted: resolved.autoRouted,
+      });
+      nextCursorByTrack.set(resolved.track.id, placedClip.startMs + placedClip.durationMs);
+    }
+  }
+
+  return {
+    project: importRes.project,
+    timeline: latestTimeline,
+    placements,
+  };
+}
+
 export async function executePhotoPsdExport(
   client: StudioClient,
   projectId: string,
@@ -1491,7 +1718,10 @@ export interface StudioStateController {
   presetsPanelOpen?: boolean;
   setPresetsPanelOpen?: (open: boolean) => void;
   togglePresetsPanel?: () => void;
-  applyCreativePreset?: (preset: CreativePreset) => Promise<void>;
+  applyCreativePreset?: (
+    preset: CreativePreset,
+    target?: { trackId: string; clipId: string },
+  ) => Promise<void>;
   setTrackAudioMix?: (trackId: string, gainDb: number, pan: number) => Promise<void>;
   setClipAudioMix?: (
     clipId: string,
@@ -1659,6 +1889,25 @@ export interface StudioStateController {
     assetIds: string[],
     placementMode: ClipPlacementModeDto,
     options?: { trackId?: string | null; startMs?: number | null },
+  ) => Promise<void>;
+  dropMediaAssetToTimeline?: (params: {
+    assetId: string;
+    kind: MediaAssetKind | MediaAssetKindDto | "subtitle";
+    name: string;
+    durationMs: number;
+    sourcePath?: string;
+    trackId: string;
+    startMs: number;
+  }) => Promise<TimelineClipDto_Serialize | null>;
+  dropOsFilesToTimeline?: (
+    files: FileList | File[],
+    preferredTrackId: string,
+    startMs: number,
+  ) => Promise<number>;
+  setClipTransitionForTarget?: (
+    trackId: string,
+    clipId: string,
+    transition: TransitionSpecDto | null,
   ) => Promise<void>;
   commitMulticamClips?: (
     clips: readonly CompiledMulticamTimelineClip[],
@@ -3078,6 +3327,126 @@ export function useStudioState(
     ],
   );
 
+  const dropMediaAssetToTimeline = useCallback(
+    async (params: {
+      assetId: string;
+      kind: MediaAssetKind | MediaAssetKindDto | "subtitle";
+      name: string;
+      durationMs: number;
+      sourcePath?: string;
+      trackId: string;
+      startMs: number;
+    }): Promise<TimelineClipDto_Serialize | null> => {
+      if (!project || !timeline) return null;
+      const result = await runAction(() =>
+        executeDropMediaAssetOnClient({
+          client,
+          project,
+          timeline,
+          ...params,
+        }),
+      );
+      if (!result) return null;
+      setTimeline(result.timeline);
+      setSelectedTrackId(result.trackId);
+      setSelectedClipId(result.placedClip.id);
+      setIsDirty(true);
+      setStatusMessage(
+        `${result.trackName} (${formatRulerLabel(result.placedClip.startMs)}) へ配置: ${result.placedClip.name}`,
+      );
+      return result.placedClip;
+    },
+    [client, project, runAction, timeline],
+  );
+
+  const dropOsFilesToTimeline = useCallback(
+    async (
+      files: FileList | File[],
+      preferredTrackId: string,
+      startMs: number,
+    ): Promise<number> => {
+      if (!project || !timeline) return 0;
+      const list = Array.from(files);
+      if (list.length === 0) return 0;
+
+      const fileEntries: { name: string; type?: string; path: string }[] = [];
+      for (const file of list) {
+        const virtualPath = `local://${file.name}`;
+        fileEntries.push({ name: file.name, type: file.type, path: virtualPath });
+        if (file.type.startsWith("image/") && typeof FileReader !== "undefined") {
+          const reader = new FileReader();
+          reader.onload = () => {
+            if (typeof reader.result === "string") {
+              registerBrowserImage(virtualPath, reader.result);
+            }
+          };
+          reader.readAsDataURL(file);
+        } else if (
+          (file.type.startsWith("audio/") || file.type.startsWith("video/")) &&
+          typeof URL !== "undefined" &&
+          typeof URL.createObjectURL === "function"
+        ) {
+          registerBrowserMediaBlobUrl(virtualPath, URL.createObjectURL(file));
+        }
+      }
+
+      const result = await runAction(() =>
+        executeDropOsFilesOnClient({
+          client,
+          project,
+          timeline,
+          files: fileEntries,
+          preferredTrackId,
+          startMs,
+        }),
+      );
+      if (!result) return 0;
+
+      setProject(result.project);
+      setTimeline(result.timeline);
+      setIsDirty(true);
+
+      const lastPlacement = result.placements[result.placements.length - 1];
+      if (lastPlacement) {
+        setSelectedTrackId(lastPlacement.trackId);
+        setSelectedClipId(lastPlacement.clip.id);
+      }
+
+      const autoRoutedPlacements = result.placements.filter((item) => item.autoRouted);
+      if (result.placements.length === 1) {
+        const only = result.placements[0];
+        const summary = only.autoRouted
+          ? `トラック種別に合わせて ${only.trackName} (${formatRulerLabel(only.clip.startMs)}) へ自動配置しました: ${only.clip.name}`
+          : `${only.trackName} (${formatRulerLabel(only.clip.startMs)}) へ直接配置しました: ${only.clip.name}`;
+        setStatusMessage(summary);
+        recoveryStoreActions.pushToast({
+          severity: only.autoRouted ? "info" : "success",
+          title: only.autoRouted
+            ? "対応トラックへ自動振り分けして配置しました"
+            : "OSファイルをタイムラインへ配置しました",
+          message: `${only.clip.name} → ${only.trackName} (${formatRulerLabel(only.clip.startMs)})`,
+          autoDismissMs: 3600,
+        });
+      } else if (result.placements.length > 1) {
+        const autoNote =
+          autoRoutedPlacements.length > 0
+            ? `（うち ${autoRoutedPlacements.length} 件を対応トラックへ自動振り分け）`
+            : "";
+        setStatusMessage(
+          `${result.placements.length} 件のファイルをタイムラインへ配置しました${autoNote}`,
+        );
+        recoveryStoreActions.pushToast({
+          severity: autoRoutedPlacements.length > 0 ? "info" : "success",
+          title: `${result.placements.length} 件のファイルを配置しました`,
+          message: `メディアプール取り込み＋配置完了${autoNote}`,
+          autoDismissMs: 3600,
+        });
+      }
+      return result.placements.length;
+    },
+    [client, project, registerBrowserImage, runAction, timeline],
+  );
+
   const commitMulticamClips = useCallback(
     async (
       clips: readonly CompiledMulticamTimelineClip[],
@@ -3534,6 +3903,27 @@ export function useStudioState(
       });
       if (updated) {
         setTimeline(updated);
+        setIsDirty(true);
+      }
+    },
+    [client, project, runAction],
+  );
+
+  const setClipTransitionForTarget = useCallback(
+    async (trackId: string, clipId: string, transition: TransitionSpecDto | null) => {
+      if (!project) return;
+      const updated = await runAction(() =>
+        client.setClipTransition({
+          projectId: project.id,
+          trackId,
+          clipId,
+          transition,
+        }),
+      );
+      if (updated) {
+        setTimeline(updated);
+        setSelectedTrackId(trackId);
+        setSelectedClipId(clipId);
         setIsDirty(true);
       }
     },
@@ -4055,16 +4445,18 @@ export function useStudioState(
   );
 
   const applyCreativePreset = useCallback(
-    async (preset: CreativePreset) => {
+    async (preset: CreativePreset, target?: { trackId: string; clipId: string }) => {
       if (!project) return;
+      const effectiveTrackId = target?.trackId ?? selectedTrackId;
+      const effectiveClipId = target?.clipId ?? selectedClipId;
       const result = await runAction(() =>
         applyCreativePresetToStudio(preset, {
           client: client as ExtendedStudioClient,
           project,
           timeline,
           workspace,
-          selectedTrackId,
-          selectedClipId,
+          selectedTrackId: effectiveTrackId,
+          selectedClipId: effectiveClipId,
           selectedSubtitleCueId,
           playheadMs,
         }),
@@ -4275,6 +4667,9 @@ export function useStudioState(
     exportPhotoPsd,
     addMediaItemToTimeline,
     appendMediaClipsToTimeline,
+    dropMediaAssetToTimeline,
+    dropOsFilesToTimeline,
+    setClipTransitionForTarget,
     commitMulticamClips,
     applyThreePointEdit,
     applySilenceRippleCut,
