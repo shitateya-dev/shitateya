@@ -29,6 +29,8 @@ import {
   buildStyleBibleCitationsForSamples,
   findBibleEntriesBySampleAssetId,
   getWorldBibleScopeLabel,
+  useBibleVersionState,
+  useShotCastingState,
   useWorldBibleState,
   WORLD_BIBLE_KIND_META,
   type WorldBibleContext,
@@ -52,6 +54,7 @@ import {
   useAssetLibraryState,
 } from "./assetLibraryStore";
 import { extractTopLibraryTags, filterLibraryEntries } from "./assetLibraryStyleBible";
+import { StyleConsistencyPanel } from "./StyleConsistencyPanel";
 
 export interface SharedAssetLibraryModalProps {
   open: boolean;
@@ -222,6 +225,8 @@ export function SharedAssetLibraryModal({
 }: SharedAssetLibraryModalProps) {
   const state = useAssetLibraryState();
   const bibleState = useWorldBibleState();
+  const bibleVersionState = useBibleVersionState();
+  const shotCastingState = useShotCastingState();
   const [editing, setEditing] = useState(false);
   const [editDraft, setEditDraft] = useState<EditDraft | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -390,6 +395,8 @@ export function SharedAssetLibraryModal({
     (state.onlyWithScript ? 1 : 0);
 
   const isWideInspector = !state.registerFormOpen && state.inspectorMode !== "detail";
+  const isConsistencyInspector =
+    !state.registerFormOpen && state.inspectorMode === "style_consistency";
 
   if (!open) {
     return null;
@@ -655,10 +662,10 @@ export function SharedAssetLibraryModal({
             data-testid="asset-library-status-banner"
             className={`flex shrink-0 items-center justify-between gap-2 border-b px-3.5 py-1.5 text-[11px] ${
               state.statusBanner.tone === "success"
-                ? "border-[#2a5c42] bg-[#162d22] text-[#8ce6b5]"
+                ? "border-[var(--tone-emerald-border)] bg-[var(--toast-success-bg)] text-[var(--tone-emerald-fg)]"
                 : state.statusBanner.tone === "error"
-                  ? "border-[#6b2f2f] bg-[#2e1818] text-[#f4a2a2]"
-                  : "border-[#2b4569] bg-[#182536] text-[#9ec8fb]"
+                  ? "border-[var(--btn-danger-border)] bg-[var(--toast-error-bg)] text-[var(--btn-danger-fg)]"
+                  : "border-[var(--tone-blue-border)] bg-[var(--toast-info-bg)] text-[var(--tone-blue-fg)]"
             }`}
           >
             <div className="flex min-w-0 items-center gap-1.5">
@@ -1068,11 +1075,15 @@ export function SharedAssetLibraryModal({
             )}
           </section>
 
-          {/* Right Pane: Register Form OR Mode Switcher (Detail / 2-Asset Compare / Unified Style Bible) */}
+          {/* Right Pane: Register Form OR Mode Switcher (Detail / 2-Asset Compare / Unified Style Bible / Style Consistency) */}
           <aside
-            aria-label="素材詳細・比較・統一スタイルバイブル"
+            aria-label="素材詳細・比較・統一スタイルバイブル・見本統一評価"
             className={`flex shrink-0 flex-col overflow-hidden bg-[var(--bg-surface)] transition-[width] duration-150 ${
-              isWideInspector ? "w-[580px] xl:w-[680px]" : "w-[448px] xl:w-[520px]"
+              isConsistencyInspector
+                ? "w-[640px] xl:w-[760px]"
+                : isWideInspector
+                  ? "w-[580px] xl:w-[680px]"
+                  : "w-[448px] xl:w-[520px]"
             }`}
           >
             {!state.registerFormOpen && (
@@ -1080,7 +1091,7 @@ export function SharedAssetLibraryModal({
                 data-testid="asset-library-inspector-tabs"
                 role="tablist"
                 aria-label="右ペイン表示モード"
-                className="flex shrink-0 items-center gap-1 border-b border-[var(--border-default)] bg-[var(--bg-panel)] px-3 py-1.5"
+                className="flex shrink-0 flex-wrap items-center gap-1 border-b border-[var(--border-default)] bg-[var(--bg-panel)] px-3 py-1.5"
               >
                 <button
                   type="button"
@@ -1132,10 +1143,25 @@ export function SharedAssetLibraryModal({
                   <BookOpen className="h-3 w-3 shrink-0" />
                   <span>統一スタイルバイブル</span>
                   {pickedEntries.length >= 2 && (
-                    <span className="rounded-full bg-[var(--accent-focus)] px-1.5 text-[9.5px] font-semibold tabular-nums text-white">
+                    <span className="rounded-full bg-[var(--accent-focus)] px-1.5 text-[9.5px] font-semibold tabular-nums text-[var(--accent-on-solid)]">
                       {pickedEntries.length}
                     </span>
                   )}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={state.inspectorMode === "style_consistency"}
+                  data-testid="asset-library-mode-style-consistency"
+                  onClick={() => assetLibraryActions.openStyleConsistencyMode()}
+                  className={`flex h-[26px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[4px] px-2.5 text-[11px] font-medium transition-colors ${
+                    state.inspectorMode === "style_consistency"
+                      ? "bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
+                      : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  <Sparkles className="h-3 w-3 shrink-0" />
+                  <span>見本統一・評価</span>
                 </button>
               </div>
             )}
@@ -1452,6 +1478,16 @@ export function SharedAssetLibraryModal({
                 onCopyBible={(markdown, count) => void handleCopyStyleBible(markdown, count)}
                 onQuickPickTopThree={() => handleQuickPickVisible(3)}
                 onOpenBibleEntry={onOpenBibleEntry}
+              />
+            ) : state.inspectorMode === "style_consistency" ? (
+              <StyleConsistencyPanel
+                bibleEntries={bibleState.entries}
+                bibleVersionDoc={bibleVersionState.document}
+                castingDoc={shotCastingState.document}
+                bibleContext={activeBibleContext}
+                onCopyText={(text) => {
+                  void copyTextSafe(text);
+                }}
               />
             ) : selectedEntry ? (
               <div
