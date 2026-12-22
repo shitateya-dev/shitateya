@@ -223,9 +223,9 @@ impl SceneSlotSpec {
                 )));
             }
         }
-        if self.start_offset_ms >= scene_duration_ms && self.duration_ms.is_none() {
+        if self.start_offset_ms >= scene_duration_ms {
             return Err(PresetError::InvalidSpec(format!(
-                "SceneSlotSpec '{}' start_offset_ms ({}) must be less than default_duration_ms ({scene_duration_ms}) when duration_ms is omitted",
+                "SceneSlotSpec '{}' start_offset_ms ({}) must be less than default_duration_ms ({scene_duration_ms})",
                 self.slot_key, self.start_offset_ms
             )));
         }

@@ -5,7 +5,7 @@ use super::PresetError;
 const MIN_Y_CONTROL: f64 = -4.0;
 const MAX_Y_CONTROL: f64 = 4.0;
 const NEWTON_ITERATIONS: usize = 8;
-const BISECTION_ITERATIONS: usize = 48;
+const BISECTION_ITERATIONS: usize = 60;
 const SOLVE_EPSILON: f64 = 1e-10;
 const DERIVATIVE_EPSILON: f64 = 1e-9;
 
@@ -153,13 +153,15 @@ impl CubicBezierCurve {
     }
 
     fn solve_curve_parameter(&self, target_x: f64) -> f64 {
+        let edge_dist = target_x.min(1.0 - target_x);
+        let tol = SOLVE_EPSILON.min(edge_dist * 1e-6).max(1e-15);
         let mut lo = 0.0_f64;
         let mut hi = 1.0_f64;
         let mut u = target_x;
 
         for _ in 0..NEWTON_ITERATIONS {
             let err = self.sample_x(u) - target_x;
-            if err.abs() < SOLVE_EPSILON {
+            if err.abs() < tol {
                 return u;
             }
             if err < 0.0 {
@@ -181,7 +183,7 @@ impl CubicBezierCurve {
 
         for _ in 0..BISECTION_ITERATIONS {
             let err = self.sample_x(u) - target_x;
-            if err.abs() < SOLVE_EPSILON || (hi - lo) < 1e-12 {
+            if err.abs() < tol || (hi - lo) < 1e-14 {
                 break;
             }
             if err < 0.0 {

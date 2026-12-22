@@ -894,6 +894,11 @@ pub fn validate_preset_id(id: &str) -> Result<(), PresetError> {
             "Preset id must not contain path traversal segments ('..')".to_string(),
         ));
     }
+    if id.starts_with('.') || id.ends_with('.') {
+        return Err(PresetError::InvalidSpec(
+            "Preset id must not start or end with '.'".to_string(),
+        ));
+    }
     if !id
         .chars()
         .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' || ch == '.')

@@ -409,9 +409,9 @@ pub trait ProjectAssetImportPort: Send + Sync {
 /// Validates an asset library entry ID against path traversal and unsafe characters.
 pub fn validate_entry_id(id: &str) -> Result<(), AssetLibraryError> {
     let trimmed = id.trim();
-    if trimmed.is_empty() || trimmed.len() > 80 {
+    if trimmed.is_empty() || trimmed != id || trimmed.len() > 80 {
         return Err(AssetLibraryError::InvalidSpec(format!(
-            "asset library entry id '{id}' must be 1..=80 characters"
+            "asset library entry id '{id}' must be 1..=80 characters without leading/trailing whitespace"
         )));
     }
     if !trimmed

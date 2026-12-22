@@ -121,7 +121,9 @@ fn draw_film_strip_frame(
 
     match edge {
         FilmStripEdge::TopBottom => {
-            let bar_h = ((f64::from(h) * bar_ratio).round() as u32).clamp(6, h / 2);
+            let max_bar_h = (h / 2).max(1);
+            let min_bar_h = if max_bar_h >= 6 { 6 } else { 1 };
+            let bar_h = ((f64::from(h) * bar_ratio).round() as u32).clamp(min_bar_h, max_bar_h);
             let bottom_y = h.saturating_sub(bar_h);
 
             // Top & bottom opaque 35mm film strips
@@ -146,38 +148,44 @@ fn draw_film_strip_frame(
             // Constrain height relative to pitch-derived width (and vice versa) so perforations
             // stay crisply proportioned on both 16:9 landscape and 9:16 portrait canvases.
             let pitch = f64::from(w) / f64::from(holes);
-            let raw_w = (pitch * 0.46).clamp(3.0, pitch * 0.80);
-            let raw_h = (f64::from(bar_h) * 0.48).clamp(3.0, f64::from(bar_h) * 0.82);
-            let hole_w = raw_w.min(raw_h * 1.50).clamp(3.0, pitch * 0.80);
-            let hole_h = raw_h.min(hole_w * 0.95).clamp(3.0, f64::from(bar_h) * 0.82);
-            let corner_r = (hole_w.min(hole_h) * 0.22).max(1.0);
-            let top_center_y = f64::from(bar_h) * 0.48;
-            let bottom_center_y = f64::from(bottom_y) + f64::from(bar_h) * 0.52;
+            let max_hole_w = pitch * 0.80;
+            let max_hole_h = f64::from(bar_h) * 0.82;
+            if max_hole_w >= 3.0 && max_hole_h >= 3.0 {
+                let raw_w = (pitch * 0.46).clamp(3.0, max_hole_w);
+                let raw_h = (f64::from(bar_h) * 0.48).clamp(3.0, max_hole_h);
+                let hole_w = raw_w.min(raw_h * 1.50).clamp(3.0, max_hole_w);
+                let hole_h = raw_h.min(hole_w * 0.95).clamp(3.0, max_hole_h);
+                let corner_r = (hole_w.min(hole_h) * 0.22).max(1.0);
+                let top_center_y = f64::from(bar_h) * 0.48;
+                let bottom_center_y = f64::from(bottom_y) + f64::from(bar_h) * 0.52;
 
-            for idx in 0..holes {
-                let cx = (f64::from(idx) + 0.5) * pitch;
-                fill_rounded_rect_replace(
-                    canvas,
-                    cx - hole_w * 0.5,
-                    top_center_y - hole_h * 0.5,
-                    hole_w,
-                    hole_h,
-                    corner_r,
-                    hole_color,
-                );
-                fill_rounded_rect_replace(
-                    canvas,
-                    cx - hole_w * 0.5,
-                    bottom_center_y - hole_h * 0.5,
-                    hole_w,
-                    hole_h,
-                    corner_r,
-                    hole_color,
-                );
+                for idx in 0..holes {
+                    let cx = (f64::from(idx) + 0.5) * pitch;
+                    fill_rounded_rect_replace(
+                        canvas,
+                        cx - hole_w * 0.5,
+                        top_center_y - hole_h * 0.5,
+                        hole_w,
+                        hole_h,
+                        corner_r,
+                        hole_color,
+                    );
+                    fill_rounded_rect_replace(
+                        canvas,
+                        cx - hole_w * 0.5,
+                        bottom_center_y - hole_h * 0.5,
+                        hole_w,
+                        hole_h,
+                        corner_r,
+                        hole_color,
+                    );
+                }
             }
         }
         FilmStripEdge::LeftRight => {
-            let bar_w = ((f64::from(w) * bar_ratio).round() as u32).clamp(6, w / 2);
+            let max_bar_w = (w / 2).max(1);
+            let min_bar_w = if max_bar_w >= 6 { 6 } else { 1 };
+            let bar_w = ((f64::from(w) * bar_ratio).round() as u32).clamp(min_bar_w, max_bar_w);
             let right_x = w.saturating_sub(bar_w);
 
             fill_rect_over(canvas, 0, 0, bar_w, h, frame_color);
@@ -197,34 +205,38 @@ fn draw_film_strip_frame(
             }
 
             let pitch = f64::from(h) / f64::from(holes);
-            let raw_h = (pitch * 0.46).clamp(3.0, pitch * 0.80);
-            let raw_w = (f64::from(bar_w) * 0.48).clamp(3.0, f64::from(bar_w) * 0.82);
-            let hole_h = raw_h.min(raw_w * 1.50).clamp(3.0, pitch * 0.80);
-            let hole_w = raw_w.min(hole_h * 0.95).clamp(3.0, f64::from(bar_w) * 0.82);
-            let corner_r = (hole_w.min(hole_h) * 0.22).max(1.0);
-            let left_center_x = f64::from(bar_w) * 0.48;
-            let right_center_x = f64::from(right_x) + f64::from(bar_w) * 0.52;
+            let max_hole_h = pitch * 0.80;
+            let max_hole_w = f64::from(bar_w) * 0.82;
+            if max_hole_h >= 3.0 && max_hole_w >= 3.0 {
+                let raw_h = (pitch * 0.46).clamp(3.0, max_hole_h);
+                let raw_w = (f64::from(bar_w) * 0.48).clamp(3.0, max_hole_w);
+                let hole_h = raw_h.min(raw_w * 1.50).clamp(3.0, max_hole_h);
+                let hole_w = raw_w.min(hole_h * 0.95).clamp(3.0, max_hole_w);
+                let corner_r = (hole_w.min(hole_h) * 0.22).max(1.0);
+                let left_center_x = f64::from(bar_w) * 0.48;
+                let right_center_x = f64::from(right_x) + f64::from(bar_w) * 0.52;
 
-            for idx in 0..holes {
-                let cy = (f64::from(idx) + 0.5) * pitch;
-                fill_rounded_rect_replace(
-                    canvas,
-                    left_center_x - hole_w * 0.5,
-                    cy - hole_h * 0.5,
-                    hole_w,
-                    hole_h,
-                    corner_r,
-                    hole_color,
-                );
-                fill_rounded_rect_replace(
-                    canvas,
-                    right_center_x - hole_w * 0.5,
-                    cy - hole_h * 0.5,
-                    hole_w,
-                    hole_h,
-                    corner_r,
-                    hole_color,
-                );
+                for idx in 0..holes {
+                    let cy = (f64::from(idx) + 0.5) * pitch;
+                    fill_rounded_rect_replace(
+                        canvas,
+                        left_center_x - hole_w * 0.5,
+                        cy - hole_h * 0.5,
+                        hole_w,
+                        hole_h,
+                        corner_r,
+                        hole_color,
+                    );
+                    fill_rounded_rect_replace(
+                        canvas,
+                        right_center_x - hole_w * 0.5,
+                        cy - hole_h * 0.5,
+                        hole_w,
+                        hole_h,
+                        corner_r,
+                        hole_color,
+                    );
+                }
             }
         }
     }
