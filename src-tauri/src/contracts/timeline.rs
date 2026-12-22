@@ -941,6 +941,9 @@ pub struct TimelineClipDto {
     pub scene_setting_refs: Option<ClipSceneSettingRefsDto>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
+    pub image_sequence: Option<ImageSequenceClipSpecDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
     pub anchor_x: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
@@ -948,6 +951,39 @@ pub struct TimelineClipDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub parent_clip_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum ImageSequenceGapPolicyDto {
+    #[default]
+    LeaveBlank,
+    HoldPrevious,
+    SubstitutePath,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageSequenceFrameEntryDto {
+    pub number: u32,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageSequenceClipSpecDto {
+    pub prefix: String,
+    pub pad_width: u32,
+    pub start_number: u32,
+    pub end_number: u32,
+    pub total_slots: u32,
+    pub frames: Vec<ImageSequenceFrameEntryDto>,
+    #[serde(default)]
+    pub missing_indices: Vec<u32>,
+    pub gap_policy: ImageSequenceGapPolicyDto,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub substitute_path: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, Type)]
@@ -1981,6 +2017,51 @@ pub struct MotionTrackAttachmentSpecDto {
     pub lock_y: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum MotionTrackOverrideModeDto {
+    #[default]
+    RelativeOffset,
+    AbsoluteOffset,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct MotionTrackOverrideKeyframeSpecDto {
+    pub time_ms: f64,
+    pub offset_x: f64,
+    pub offset_y: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct MotionTrackManualOverrideSpecDto {
+    pub id: String,
+    pub start_ms: f64,
+    pub end_ms: f64,
+    pub offset_x: f64,
+    pub offset_y: f64,
+    #[serde(default)]
+    #[specta(optional)]
+    pub mode: MotionTrackOverrideModeDto,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[specta(optional)]
+    pub keyframes: Vec<MotionTrackOverrideKeyframeSpecDto>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub feather_ms: f64,
+    #[serde(default = "default_override_enabled")]
+    #[specta(optional)]
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[specta(optional)]
+    pub label: String,
+}
+
+fn default_override_enabled() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ClipMotionTrackSpecDto {
@@ -1993,6 +2074,9 @@ pub struct ClipMotionTrackSpecDto {
     pub attachment: MotionTrackAttachmentSpecDto,
     #[serde(default)]
     pub bypassed: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[specta(optional)]
+    pub manual_overrides: Vec<MotionTrackManualOverrideSpecDto>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
@@ -2269,4 +2353,100 @@ pub struct SetCompoundInstanceMetadataInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub meta: Option<CompoundInstanceMetaDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportImageSequenceClipInput {
+    pub project_id: String,
+    pub track_id: String,
+    pub clip_id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub dir_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub paths: Option<Vec<String>>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub gap_policy: Option<ImageSequenceGapPolicyDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub substitute_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub start_frame: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub placement_mode: Option<ClipPlacementModeDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub transform: Option<ClipTransformDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SetClipImageSequenceGapPolicyInput {
+    pub project_id: String,
+    pub clip_id: String,
+    pub gap_policy: ImageSequenceGapPolicyDto,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub substitute_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ReplaceClipImageSequenceFrameInput {
+    pub project_id: String,
+    pub clip_id: String,
+    pub frame_number: u32,
+    pub new_path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportTimelinePngSequenceInput {
+    pub project_id: String,
+    pub output_dir: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub prefix: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub start_number: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub pad_width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub height: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub start_frame: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub end_frame: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub transparent_background: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub background_hex: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PngSequenceExportOutcomeDto {
+    pub output_dir: String,
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    pub start_number: u32,
+    pub frame_count: u32,
+    pub exported_paths: Vec<String>,
 }

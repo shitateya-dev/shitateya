@@ -68,6 +68,26 @@ type DragTarget =
 const SVG_WIDTH = 320;
 const SVG_HEIGHT = 176;
 
+function resolveChannelReadoutColorVar(channelId: string): string {
+  switch (channelId) {
+    case "zoom":
+      return "var(--tone-blue-fg)";
+    case "pan_x":
+    case "opacity":
+      return "var(--tone-amber-fg)";
+    case "pan_y":
+      return "var(--tone-emerald-fg)";
+    case "rotation":
+      return "var(--tone-purple-fg)";
+    case "crop":
+      return "var(--badge-bonus-fg)";
+    case "blur_radius":
+      return "var(--tone-cyan-fg)";
+    default:
+      return "var(--tone-blue-fg)";
+  }
+}
+
 export function KeyframeGraphEditor({
   clip,
   property,
@@ -95,6 +115,7 @@ export function KeyframeGraphEditor({
   const propMeta = getKeyframePropertyMeta(property);
   const activeChannel = resolveGraphChannelForProperty(property);
   const accentColor = getKeyframePropertyColor(property);
+  const readoutColorVar = resolveChannelReadoutColorVar(activeChannel.id);
   const precision = propMeta.step >= 1 ? 0 : 2;
 
   const baseNodes = useMemo(
@@ -342,11 +363,11 @@ export function KeyframeGraphEditor({
       {/* Header: Title + Live Value Readout */}
       <div className="flex items-center justify-between gap-1.5 text-[10px]">
         <span className="flex items-center gap-1 font-semibold text-[var(--text-primary)]">
-          <Activity className="h-3 w-3" style={{ color: accentColor }} />
+          <Activity className="h-3 w-3" style={{ color: readoutColorVar }} />
           スプライングラフ
         </span>
-        <div className="flex items-center gap-1.5 tabular-nums text-[var(--text-muted)]">
-          <span style={{ color: accentColor }} className="font-semibold">
+        <div className="flex items-center gap-1.5 tabular-nums text-[var(--text-secondary)]">
+          <span style={{ color: readoutColorVar }} className="font-semibold">
             {evaluatedNow.value.toFixed(precision)}
             {propMeta.unit}
           </span>
@@ -710,9 +731,12 @@ export function KeyframeGraphEditor({
         </svg>
 
         {nodes.length < 2 && (
-          <div className="flex items-center justify-between border-t border-[var(--border-subtle)] bg-[#15181e]/95 px-2 py-1 text-[9px] text-[var(--text-muted)]">
+          <div
+            data-testid="keyframe-graph-hint-bar"
+            className="flex items-center justify-between border-t border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-2 py-1 text-[9px] text-[var(--text-secondary)]"
+          >
             <span className="flex items-center gap-1">
-              <Diamond className="h-2.5 w-2.5 text-[#f0c05a]" />
+              <Diamond className="h-2.5 w-2.5 text-[var(--status-warn)]" />
               {nodes.length === 0
                 ? `${propMeta.label}に2点以上打つとスプライン曲線を編集できます`
                 : "もう1点追加するとベジェハンドルで緩急を調整できます"}

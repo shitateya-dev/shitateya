@@ -39,6 +39,12 @@ import { applyKeyerToImageData, type KeyerConfig } from "../keying/keyerMath";
 import { recoveryStoreActions } from "../recovery/recoveryStore";
 import { useClipMotionTrackingStore } from "../tracking/clipMotionTrackingStore";
 import {
+  evaluateTrackedPositionWithOverrides,
+  type MotionTrackManualOverride,
+  normalizeManualOverride,
+  type TrackPoint,
+} from "../tracking/motionTrackingMath";
+import {
   compositeTracksWithScopedAdjustments,
   listAllVideoTrackIds,
   mergeEffectiveAdjustmentClips,
@@ -2046,6 +2052,54 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
           const appliedZoom = mtStore.lastStabilizationResult?.appliedZoom ?? 1;
           tr.zoom = Math.max(0.1, Math.min(10, tr.zoom * appliedZoom));
         }
+        const evaluateTrackPointWithOverrides = (
+          srcTrack: NonNullable<
+            NonNullable<TimelineClipDto_Serialize["motionTracking"]>["motionTrack"]
+          >,
+          srcClipId: string,
+          localMsEval: number,
+        ): TrackPoint | null => {
+          const storeEntry = clipMotionTrackingState.byClipId[srcClipId];
+          const points: TrackPoint[] = srcTrack.points.map((p) => {
+            const conf = p.confidence ?? 1;
+            return {
+              frameIndex: p.frameIndex,
+              timeMs: p.timeMs ?? 0,
+              x: p.x ?? 0,
+              y: p.y ?? 0,
+              centerX: p.centerX ?? 0,
+              centerY: p.centerY ?? 0,
+              dx: p.dx ?? 0,
+              dy: p.dy ?? 0,
+              confidence: conf,
+              sad: Math.max(0, 1 - conf),
+              ncc: conf,
+              lost: Boolean(p.lost),
+            };
+          });
+          const overrides: readonly MotionTrackManualOverride[] = storeEntry
+            ? storeEntry.manualOverrides
+            : (srcTrack.manualOverrides ?? []).map((ov) =>
+                normalizeManualOverride({
+                  id: ov.id,
+                  startMs: ov.startMs ?? 0,
+                  endMs: ov.endMs ?? 0,
+                  offsetX: ov.offsetX ?? 0,
+                  offsetY: ov.offsetY ?? 0,
+                  mode: ov.mode === "absolute_offset" ? "absolute_offset" : "relative_offset",
+                  keyframes: (ov.keyframes ?? []).map((kf) => ({
+                    timeMs: kf.timeMs ?? 0,
+                    offsetX: kf.offsetX ?? 0,
+                    offsetY: kf.offsetY ?? 0,
+                  })),
+                  featherMs: ov.featherMs ?? 0,
+                  enabled: ov.enabled ?? true,
+                  label: ov.label ?? "",
+                }),
+              );
+          return evaluateTrackedPositionWithOverrides(points, overrides, localMsEval);
+        };
+
         const activePin = mtSpec?.pin ?? mtStore?.pin ?? null;
         if (activePin?.sourceClipId) {
           const srcClip = timeline.tracks
@@ -2054,15 +2108,15 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
           const srcTrack = srcClip?.motionTracking?.motionTrack;
           if (srcClip && srcTrack?.enabled && !srcTrack.bypassed && srcTrack.points.length > 0) {
             const srcLocalMs = Math.max(0, studio.playheadMs - srcClip.startMs);
-            const pt =
-              srcTrack.points.find((p) => (p.timeMs ?? 0) >= srcLocalMs) ??
-              srcTrack.points[srcTrack.points.length - 1];
-            const refW = Math.max(16, srcTrack.refWidth || renderW);
-            const refH = Math.max(16, srcTrack.refHeight || renderH);
-            const dx = (activePin.lockX ? 0 : (pt.dx ?? 0)) + (activePin.offsetX ?? 0);
-            const dy = (activePin.lockY ? 0 : (pt.dy ?? 0)) + (activePin.offsetY ?? 0);
-            tr.panX = Math.max(-2, Math.min(2, tr.panX + dx / refW));
-            tr.panY = Math.max(-2, Math.min(2, tr.panY + dy / refH));
+            const pt = evaluateTrackPointWithOverrides(srcTrack, srcClip.id, srcLocalMs);
+            if (pt) {
+              const refW = Math.max(16, srcTrack.refWidth || renderW);
+              const refH = Math.max(16, srcTrack.refHeight || renderH);
+              const dx = (activePin.lockX ? 0 : pt.dx) + (activePin.offsetX ?? 0);
+              const dy = (activePin.lockY ? 0 : pt.dy) + (activePin.offsetY ?? 0);
+              tr.panX = Math.max(-2, Math.min(2, tr.panX + dx / refW));
+              tr.panY = Math.max(-2, Math.min(2, tr.panY + dy / refH));
+            }
           }
         }
         const activeMosaicTrack =
@@ -2156,56 +2210,60 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
                 imgData.data.set(keyed.data);
               }
               if (activeMosaicTrack) {
-                const pts = activeMosaicTrack.points;
-                const pt = pts.find((p) => (p.timeMs ?? 0) >= localMs) ?? pts[pts.length - 1];
-                const refW = Math.max(16, activeMosaicTrack.refWidth || renderW);
-                const refH = Math.max(16, activeMosaicTrack.refHeight || renderH);
-                const sx = renderW / refW;
-                const sy = renderH / refH;
-                const att = activeMosaicTrack.attachment;
-                const cx = ((pt.centerX ?? 0) + (att.offsetX ?? 0)) * sx;
-                const cy = ((pt.centerY ?? 0) + (att.offsetY ?? 0)) * sy;
-                const bw =
-                  (activeMosaicTrack.region.width ?? 64) * (att.scaleMultiplier ?? 1.15) * sx;
-                const bh =
-                  (activeMosaicTrack.region.height ?? 64) * (att.scaleMultiplier ?? 1.15) * sy;
-                const x0 = Math.max(0, Math.floor(cx - bw * 0.5));
-                const y0 = Math.max(0, Math.floor(cy - bh * 0.5));
-                const x1 = Math.min(renderW, Math.ceil(cx + bw * 0.5));
-                const y1 = Math.min(renderH, Math.ceil(cy + bh * 0.5));
-                const block = Math.max(2, Math.round((att.mosaicBlockPx ?? 12) * Math.min(sx, sy)));
-                const buf = imgData.data;
-                for (let by = y0; by < y1; by += block) {
-                  const byEnd = Math.min(by + block, y1);
-                  for (let bx = x0; bx < x1; bx += block) {
-                    const bxEnd = Math.min(bx + block, x1);
-                    let sr = 0;
-                    let sg = 0;
-                    let sb = 0;
-                    let sa = 0;
-                    let cnt = 0;
-                    for (let y = by; y < byEnd; y += 1) {
-                      for (let x = bx; x < bxEnd; x += 1) {
-                        const idx = (y * renderW + x) * 4;
-                        sr += buf[idx];
-                        sg += buf[idx + 1];
-                        sb += buf[idx + 2];
-                        sa += buf[idx + 3];
-                        cnt += 1;
-                      }
-                    }
-                    if (cnt > 0) {
-                      const r = Math.round(sr / cnt);
-                      const g = Math.round(sg / cnt);
-                      const b = Math.round(sb / cnt);
-                      const a = Math.round(sa / cnt);
+                const pt = evaluateTrackPointWithOverrides(activeMosaicTrack, clip.id, localMs);
+                if (pt) {
+                  const refW = Math.max(16, activeMosaicTrack.refWidth || renderW);
+                  const refH = Math.max(16, activeMosaicTrack.refHeight || renderH);
+                  const sx = renderW / refW;
+                  const sy = renderH / refH;
+                  const att = activeMosaicTrack.attachment;
+                  const cx = (pt.centerX + (att.offsetX ?? 0)) * sx;
+                  const cy = (pt.centerY + (att.offsetY ?? 0)) * sy;
+                  const bw =
+                    (activeMosaicTrack.region.width ?? 64) * (att.scaleMultiplier ?? 1.15) * sx;
+                  const bh =
+                    (activeMosaicTrack.region.height ?? 64) * (att.scaleMultiplier ?? 1.15) * sy;
+                  const x0 = Math.max(0, Math.floor(cx - bw * 0.5));
+                  const y0 = Math.max(0, Math.floor(cy - bh * 0.5));
+                  const x1 = Math.min(renderW, Math.ceil(cx + bw * 0.5));
+                  const y1 = Math.min(renderH, Math.ceil(cy + bh * 0.5));
+                  const block = Math.max(
+                    2,
+                    Math.round((att.mosaicBlockPx ?? 12) * Math.min(sx, sy)),
+                  );
+                  const buf = imgData.data;
+                  for (let by = y0; by < y1; by += block) {
+                    const byEnd = Math.min(by + block, y1);
+                    for (let bx = x0; bx < x1; bx += block) {
+                      const bxEnd = Math.min(bx + block, x1);
+                      let sr = 0;
+                      let sg = 0;
+                      let sb = 0;
+                      let sa = 0;
+                      let cnt = 0;
                       for (let y = by; y < byEnd; y += 1) {
                         for (let x = bx; x < bxEnd; x += 1) {
                           const idx = (y * renderW + x) * 4;
-                          buf[idx] = r;
-                          buf[idx + 1] = g;
-                          buf[idx + 2] = b;
-                          buf[idx + 3] = a;
+                          sr += buf[idx];
+                          sg += buf[idx + 1];
+                          sb += buf[idx + 2];
+                          sa += buf[idx + 3];
+                          cnt += 1;
+                        }
+                      }
+                      if (cnt > 0) {
+                        const r = Math.round(sr / cnt);
+                        const g = Math.round(sg / cnt);
+                        const b = Math.round(sb / cnt);
+                        const a = Math.round(sa / cnt);
+                        for (let y = by; y < byEnd; y += 1) {
+                          for (let x = bx; x < bxEnd; x += 1) {
+                            const idx = (y * renderW + x) * 4;
+                            buf[idx] = r;
+                            buf[idx + 1] = g;
+                            buf[idx + 2] = b;
+                            buf[idx + 3] = a;
+                          }
                         }
                       }
                     }
@@ -2541,13 +2599,13 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
             data-testid="monitor-empty-state"
             className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-1.5 px-4 text-center"
           >
-            <Film className="h-6 w-6 text-[var(--text-muted)]/60" strokeWidth={1.4} />
-            <span className="text-[11px] font-medium text-[var(--text-secondary)]">
+            <Film className="h-6 w-6 text-[var(--canvas-hud-muted)]" strokeWidth={1.4} />
+            <span className="text-[11px] font-medium text-[var(--canvas-hud-fg)]">
               {hasAnyClips
                 ? "現在のプレイヘッド位置に映像クリップはありません"
                 : "タイムラインが空です"}
             </span>
-            <span className="text-[10px] text-[var(--text-muted)]">
+            <span className="text-[10px] text-[var(--canvas-hud-muted)]">
               {hasAnyClips
                 ? `${formatTimecode(studio.playheadMs, timeline.fps)} · クリップのある位置へ移動して再生`
                 : "メディアを追加してタイムラインへ配置するとここに表示されます"}

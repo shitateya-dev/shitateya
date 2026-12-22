@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use super::advanced_color::{ClipAdvancedColorSpec, CustomLutEntry};
+use super::image_sequence::ImageSequenceClipSpec;
 use super::keying::ClipKeyerSpec;
 use super::motion_tracking::{ClipMotionTrackSpec, ClipStabilizationSpec, ResolvedTrackPin};
 use super::rational_time::RationalFps;
@@ -91,6 +92,8 @@ pub struct VideoLayerPlan {
     pub source_fps: Option<RationalFps>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub blur_effect_disabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_sequence: Option<ImageSequenceClipSpec>,
 }
 
 impl VideoLayerPlan {
@@ -113,6 +116,11 @@ impl VideoLayerPlan {
             .max(1);
         Some((sf, sf.saturating_add(df)))
     }
+    /// このレイヤーが透過 PNG 連番クリップかを返す。
+    pub fn is_image_sequence(&self) -> bool {
+        self.image_sequence.is_some()
+    }
+
     /// このレイヤーが 3D モデル（`.glb`/`.obj`）のソフトウェアレンダリング対象かを返す。
     pub fn is_model3d(&self) -> bool {
         self.model3d.is_some() || is_model3d_path(&self.source_path)
@@ -663,6 +671,7 @@ impl TimelineRenderPlan {
             .filter_map(|(idx, layer)| {
                 (layer.uses_smooth_zoom()
                     || layer.is_model3d()
+                    || layer.is_image_sequence()
                     || layer.has_advanced_color_grade()
                     || layer.has_active_keyer()
                     || layer.has_motion_tracking_or_stabilization()
@@ -930,6 +939,11 @@ impl TimelineRenderPlan {
 
         for layer in &self.video_layers {
             push_unique(&layer.clip_id, &layer.clip_name, &layer.source_path);
+            if let Some(ref seq) = layer.image_sequence {
+                for path in seq.required_render_paths() {
+                    push_unique(&layer.clip_id, &layer.clip_name, path);
+                }
+            }
         }
         for track in &self.audio_tracks {
             for clip in &track.clips {
@@ -1047,13 +1061,14 @@ pub(crate) fn collect_video_layers(
             .clip_model3d(&clip.id)
             .cloned()
             .or_else(|| is_model3d_path(&clip.source_path).then(Model3dClipSpec::default));
+        let image_sequence = sequence.clip_image_sequence(&clip.id).cloned();
         layers.push(VideoLayerPlan {
             track_id: track.id.clone(),
             track_order,
             clip_id: clip.id.clone(),
             clip_name: clip.name.clone(),
             source_path: clip.source_path.clone(),
-            is_still_image: is_still_image_path(&clip.source_path),
+            is_still_image: is_still_image_path(&clip.source_path) || image_sequence.is_some(),
             start_ms: clip.start_ms,
             duration_ms: clip.duration_ms,
             source_in_ms: clip.source_in_ms,
@@ -1101,6 +1116,7 @@ pub(crate) fn collect_video_layers(
             },
             source_fps: sequence.clip_source_fps(&clip.id),
             blur_effect_disabled: clip.is_blur_effect_explicitly_disabled(),
+            image_sequence,
         });
     }
 
@@ -1183,6 +1199,7 @@ pub(crate) fn collect_audio_tracks(
                         && !is_still_image_path(&clip.source_path)
                         && !is_model3d_path(&clip.source_path)
                         && sequence.clip_model3d(&clip.id).is_none()
+                        && sequence.clip_image_sequence(&clip.id).is_none()
                         && sequence.audio_split_edit_for_clip(&clip.id).is_none()
                 })
                 .map(|clip| {

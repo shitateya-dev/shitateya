@@ -292,6 +292,7 @@ export interface InbetweenEvalStudioModalProps {
   readonly open: boolean;
   readonly projectId: string | null;
   readonly onClose: () => void;
+  readonly initialRightTab?: StudioRightTab;
 }
 
 type StudioRightTab = "frame" | "costume" | "report";
@@ -320,11 +321,12 @@ export function InbetweenEvalStudioModal({
   open,
   projectId,
   onClose,
+  initialRightTab = "frame",
 }: InbetweenEvalStudioModalProps) {
   const storeState = useInbetweenEvalState();
   const projectState = resolveProjectInbetweenEval(storeState, projectId);
   const activeScene: InbetweenSceneState = projectState.scenes[projectState.activeMotionKind];
-  const [rightTab, setRightTab] = useState<StudioRightTab>("frame");
+  const [rightTab, setRightTab] = useState<StudioRightTab>(initialRightTab);
   const [copiedReport, setCopiedReport] = useState(false);
 
   const comparison = useMemo(
@@ -1013,7 +1015,7 @@ export function InbetweenEvalStudioModal({
                 {/* 条件 4 検証サマリー */}
                 <div className="flex flex-col gap-1.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-2.5 text-[10.5px]">
                   <div className="font-semibold text-[var(--text-primary)]">
-                    固定原画・採用設定版（#509）・衣装整合性の検証結果
+                    固定原画・採用設定版・衣装整合性の検証結果
                   </div>
                   <div className="flex items-center justify-between border-b border-[var(--border-subtle)] py-1">
                     <span className="text-[var(--text-secondary)]">参照する設定記事</span>
@@ -1022,7 +1024,7 @@ export function InbetweenEvalStudioModal({
                     </span>
                   </div>
                   <div className="flex items-center justify-between border-b border-[var(--border-subtle)] py-1">
-                    <span className="text-[var(--text-secondary)]">採用設定版（#509）</span>
+                    <span className="text-[var(--text-secondary)]">採用設定版</span>
                     <span className="font-medium text-[var(--tone-emerald-fg)]">
                       {invariants.adoptedBibleVersionLabel}
                     </span>

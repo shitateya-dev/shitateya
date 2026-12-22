@@ -23,9 +23,10 @@ use serde::{Deserialize, Serialize};
 
 use super::advanced_color::ClipAdvancedColorSpec;
 use super::audio_dsp::ClipAudioDspSpec;
+use super::image_sequence::ImageSequenceClipSpec;
 use super::keying::ClipKeyerSpec;
 use super::model3d::Model3dClipSpec;
-use super::motion_tracking::ClipMotionTrackingSpec;
+use super::motion_tracking::{ClipMotionTrackingSpec, MotionTrackPinSpec};
 use super::pro_edits::{AdjustmentClip, AudioSplitEdit, SpeedRampSpec, StyledTransitionSpec};
 use super::visibility::is_visual_track_renderable;
 use super::{
@@ -371,6 +372,8 @@ pub struct CompoundClipDefinition {
     pub clip_motion_tracking: BTreeMap<String, ClipMotionTrackingSpec>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub clip_scene_settings: BTreeMap<String, ClipSceneSettingRefs>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub clip_image_sequences: BTreeMap<String, ImageSequenceClipSpec>,
     #[serde(default = "default_compound_revision")]
     pub revision: u32,
 }
@@ -448,6 +451,9 @@ impl CompoundClipDefinition {
             spec.validate()?;
         }
         for spec in self.clip_motion_tracking.values() {
+            spec.validate()?;
+        }
+        for spec in self.clip_image_sequences.values() {
             spec.validate()?;
         }
         Ok(())
@@ -1233,6 +1239,7 @@ impl TimelineSequence {
             clip_keyers: BTreeMap::new(),
             clip_motion_tracking: BTreeMap::new(),
             clip_scene_settings: BTreeMap::new(),
+            clip_image_sequences: BTreeMap::new(),
             revision: 1,
         };
 
@@ -1260,6 +1267,9 @@ impl TimelineSequence {
             }
             if let Some(v) = self.clip_scene_settings.remove(cid) {
                 def.clip_scene_settings.insert(cid.clone(), v);
+            }
+            if let Some(v) = self.clip_image_sequences.remove(cid) {
+                def.clip_image_sequences.insert(cid.clone(), v);
             }
         }
 
@@ -1560,6 +1570,9 @@ impl TimelineSequence {
             if let Some(v) = def.clip_motion_tracking.get(old_id).cloned() {
                 self.clip_motion_tracking.insert(new_id.clone(), v);
             }
+            if let Some(v) = def.clip_image_sequences.get(old_id).cloned() {
+                self.clip_image_sequences.insert(new_id.clone(), v);
+            }
             if let Some(v) = def.clip_scene_settings.get(old_id).cloned() {
                 let merged = proxy_scene_override
                     .as_ref()
@@ -1643,6 +1656,7 @@ impl TimelineSequence {
             clip_motion_tracking: self.clip_motion_tracking.clone(),
             clip_transform_hierarchy: self.clip_transform_hierarchy.clone(),
             clip_scene_settings: self.clip_scene_settings.clone(),
+            clip_image_sequences: self.clip_image_sequences.clone(),
             custom_luts: self.custom_luts.clone(),
             default_karaoke_subtitle: self.default_karaoke_subtitle.clone(),
             track_voice_cleanup: self.track_voice_cleanup.clone(),
@@ -1693,6 +1707,9 @@ impl TimelineSequence {
                     .start_frame
                     .unwrap_or_else(|| Self::frame_index_for_time_ms(host.start_ms, self.fps));
                 let host_audio_gain_db = host.effective_audio_gain_db();
+                let host_pin = self
+                    .resolve_track_pin_for_clip(&host.id)
+                    .map(|resolved| resolved.pin);
                 let parent_visual_ok = is_visual_track_renderable(parent_track);
                 let mut first_video_handled = false;
 
@@ -1719,6 +1736,7 @@ impl TimelineSequence {
                             &child.id,
                             &flat_clip.id,
                             self.clip_scene_settings.get(&host.id),
+                            host_pin.as_ref(),
                         );
                         expanded_clips.push(flat_clip);
                     }
@@ -2108,6 +2126,7 @@ impl TimelineSequence {
             clip_keyers: BTreeMap::new(),
             clip_motion_tracking: BTreeMap::new(),
             clip_scene_settings: BTreeMap::new(),
+            clip_image_sequences: BTreeMap::new(),
             revision: 1,
         };
 
@@ -2132,6 +2151,9 @@ impl TimelineSequence {
             }
             if let Some(v) = source_def.clip_motion_tracking.get(old_id) {
                 def.clip_motion_tracking.insert(new_id.clone(), v.clone());
+            }
+            if let Some(v) = source_def.clip_image_sequences.get(old_id) {
+                def.clip_image_sequences.insert(new_id.clone(), v.clone());
             }
             if let Some(v) = source_def.clip_scene_settings.get(old_id) {
                 let merged = scene_override.map_or_else(|| v.clone(), |ovr| v.merge_override(ovr));
@@ -2341,6 +2363,7 @@ fn copy_nested_side_tables(
     child_id: &str,
     flat_clip_id: &str,
     host_scene_override: Option<&ClipSceneSettingRefs>,
+    host_pin: Option<&MotionTrackPinSpec>,
 ) {
     if let Some(&blend) = def.clip_blend_modes.get(child_id) {
         flat.clip_blend_modes
@@ -2369,6 +2392,19 @@ fn copy_nested_side_tables(
     if let Some(mt) = def.clip_motion_tracking.get(child_id) {
         flat.clip_motion_tracking
             .insert(flat_clip_id.to_string(), mt.clone());
+    }
+    if let Some(seq_spec) = def.clip_image_sequences.get(child_id) {
+        flat.clip_image_sequences
+            .insert(flat_clip_id.to_string(), seq_spec.clone());
+    }
+    if let Some(pin) = host_pin {
+        let entry = flat
+            .clip_motion_tracking
+            .entry(flat_clip_id.to_string())
+            .or_default();
+        if entry.pin.is_none() {
+            entry.pin = Some(pin.clone());
+        }
     }
     if let Some(settings) = def.clip_scene_settings.get(child_id) {
         let merged = host_scene_override

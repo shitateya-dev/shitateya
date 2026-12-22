@@ -191,21 +191,27 @@ export function EffectsInspectorTab({
       ? initialMotionTrackingTab
       : activeMotionState.activeTab;
 
+  const activeOverrideCount = activeMotionState.manualOverrides.filter((ov) => ov.enabled).length;
+
   const hasMotionActivity =
-    activeMotionState.bakedKeyframeCount > 0 || activeMotionState.stabilizationApplied;
+    activeMotionState.bakedKeyframeCount > 0 ||
+    activeMotionState.stabilizationApplied ||
+    activeOverrideCount > 0;
 
   const motionStatusBadge =
     activeMotionState.bakedKeyframeCount > 0 && activeMotionState.stabilizationApplied
       ? "KF+補正"
       : activeMotionState.bakedKeyframeCount > 0
         ? `KF ${activeMotionState.bakedKeyframeCount}`
-        : activeMotionState.stabilizationApplied && activeMotionState.stabilization.enabled
-          ? `補正 ${(activeMotionState.lastStabilizationResult?.appliedZoom ?? 1).toFixed(2)}x`
-          : activeMotionTab === "stabilization"
-            ? activeMotionState.stabilization.enabled
-              ? "手ブレ補正"
-              : "OFF"
-            : "追従";
+        : activeOverrideCount > 0 && activeMotionTab === "tracking"
+          ? `手動補正 ${activeOverrideCount}区間`
+          : activeMotionState.stabilizationApplied && activeMotionState.stabilization.enabled
+            ? `補正 ${(activeMotionState.lastStabilizationResult?.appliedZoom ?? 1).toFixed(2)}x`
+            : activeMotionTab === "stabilization"
+              ? activeMotionState.stabilization.enabled
+                ? "手ブレ補正"
+                : "OFF"
+              : "追従";
 
   const persistClipMotionTracking = async (
     nextState: ReturnType<typeof clipMotionTrackingActions.getClipState>,
@@ -377,9 +383,13 @@ export function EffectsInspectorTab({
     }
   };
 
+  const safePlayheadMs =
+    typeof studio.playheadMs === "number" && Number.isFinite(studio.playheadMs)
+      ? studio.playheadMs
+      : selectedClip.startMs;
   const clipLocalMs = Math.max(
     0,
-    Math.min(selectedClip.durationMs, Math.round(studio.playheadMs - selectedClip.startMs)),
+    Math.min(selectedClip.durationMs, Math.round(safePlayheadMs - selectedClip.startMs)),
   );
   const blurKeyframes = selectedClip.keyframes
     .filter((kf) => kf.property === "blur_radius")
@@ -600,6 +610,19 @@ export function EffectsInspectorTab({
                   void persistClipMotionTracking(updated);
                 }
               }}
+              manualOverrides={activeMotionState.manualOverrides}
+              clipDurationMs={selectedClip.durationMs}
+              currentLocalTimeMs={clipLocalMs}
+              onManualOverridesChange={(nextOverrides) => {
+                const updated = clipMotionTrackingActions.setClipManualOverrides(
+                  selectedClip.id,
+                  nextOverrides,
+                  canvasSize,
+                );
+                if (updated.lastTrackResult && updated.lastTrackResult.points.length > 0) {
+                  void persistClipMotionTracking(updated);
+                }
+              }}
               onTrackingComplete={(result) => {
                 const updated = clipMotionTrackingActions.recordClipTrackingResult(
                   selectedClip.id,
@@ -770,7 +793,7 @@ export function EffectsInspectorTab({
                   >
                     <div className="flex items-center justify-between gap-1 text-[10px]">
                       <span className="flex items-center gap-1 font-medium text-[var(--text-secondary)]">
-                        <Diamond className="h-2.5 w-2.5 text-[#38bdf8]" />
+                        <Diamond className="h-2.5 w-2.5 text-[var(--tone-cyan-fg)]" />
                         <span>ぼかし強度の時間変化</span>
                       </span>
                       <span
@@ -808,9 +831,9 @@ export function EffectsInspectorTab({
                               : (effect.intensity ?? spec.defaultIntensity),
                           )
                         }
-                        className="flex h-[22px] shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[#38bdf8]/60 bg-[#38bdf8]/15 px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[#38bdf8]/25 disabled:opacity-50"
+                        className="flex h-[22px] shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] px-1.5 text-[10px] font-medium text-[var(--tone-cyan-fg)] hover:bg-[var(--tone-cyan-bg-hover)] disabled:opacity-50"
                       >
-                        <Diamond className="h-2.5 w-2.5 text-[#38bdf8]" />
+                        <Diamond className="h-2.5 w-2.5 text-[var(--tone-cyan-fg)]" />
                         <span>打つ</span>
                       </button>
                       {onOpenBlurKeyframeGraph && (
@@ -820,7 +843,7 @@ export function EffectsInspectorTab({
                           onClick={onOpenBlurKeyframeGraph}
                           className="flex h-[22px] shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                         >
-                          <Activity className="h-2.5 w-2.5 text-[#38bdf8]" />
+                          <Activity className="h-2.5 w-2.5 text-[var(--tone-cyan-fg)]" />
                           <span>グラフ</span>
                         </button>
                       )}
@@ -840,7 +863,7 @@ export function EffectsInspectorTab({
                               className="flex items-center gap-1 hover:text-[var(--text-primary)]"
                             >
                               <span>+{formatRulerLabel(kf.timeMs)}</span>
-                              <span className="font-semibold text-[#38bdf8]">
+                              <span className="font-semibold text-[var(--tone-cyan-fg)]">
                                 {(kf.value ?? 0).toFixed(1)}px
                               </span>
                               {isHoldEasing(kf.easing) && (

@@ -843,7 +843,7 @@ export function CanvasSizeModal({
               data-testid="canvas-size-apply-button"
               disabled={busy}
               onClick={() => void handleApply()}
-              className="whitespace-nowrap rounded-[3px] bg-[var(--accent-focus)] px-3.5 py-1 text-[11px] font-medium text-[#111318] hover:brightness-110 disabled:opacity-50"
+              className="whitespace-nowrap rounded-[3px] bg-[var(--accent-focus)] px-3.5 py-1 text-[11px] font-medium text-[var(--accent-on-solid)] hover:brightness-110 disabled:opacity-50"
             >
               {busy ? "適用中..." : "サイズを適用"}
             </button>

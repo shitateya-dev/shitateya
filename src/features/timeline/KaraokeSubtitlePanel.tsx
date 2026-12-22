@@ -563,7 +563,7 @@ export function KaraokeSubtitlePanel({
             disabled={busy || cueCount === 0}
             data-testid="karaoke-apply-all-btn"
             onClick={onApplyToAll}
-            className="flex h-[24px] items-center justify-center gap-1 whitespace-nowrap rounded-[2px] bg-[var(--accent-focus)] px-1.5 text-[10px] font-medium text-[#111318] hover:brightness-110 disabled:opacity-40"
+            className="flex h-[24px] items-center justify-center gap-1 whitespace-nowrap rounded-[2px] bg-[var(--accent-focus)] px-1.5 text-[10px] font-medium text-[var(--accent-on-solid)] hover:brightness-110 disabled:opacity-40"
           >
             <Layers className="h-3 w-3 shrink-0" />
             <span>全字幕へ一括適用</span>

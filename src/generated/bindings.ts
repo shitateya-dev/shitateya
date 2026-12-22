@@ -129,6 +129,10 @@ export const commands = {
 	removeAdjustmentClip: (input: RemoveAdjustmentClipInput, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("remove_adjustment_clip", { input }, options),
 	upsertTrimPath: (input: UpsertTrimPathInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("upsert_trim_path", { input }, options),
 	removeTrimPath: (input: RemoveTrimPathInput, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("remove_trim_path", { input }, options),
+	importImageSequenceClip: (input: ImportImageSequenceClipInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("import_image_sequence_clip", { input }, options),
+	setClipImageSequenceGapPolicy: (input: SetClipImageSequenceGapPolicyInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("set_clip_image_sequence_gap_policy", { input }, options),
+	replaceClipImageSequenceFrame: (input: ReplaceClipImageSequenceFrameInput, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("replace_clip_image_sequence_frame", { input }, options),
+	exportTimelinePngSequence: (input: ExportTimelinePngSequenceInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<PngSequenceExportOutcomeDto>("export_timeline_png_sequence", { input }, options),
 	setAudioSplitEdit: (input: SetAudioSplitEditInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("set_audio_split_edit", { input }, options),
 	removeAudioSplitEdit: (input: RemoveAudioSplitEditInput, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("remove_audio_split_edit", { input }, options),
 	setClipSpeedRamp: (input: SetClipSpeedRampInput, options?: InvokeOptions) => __TAURI_INVOKE<TimelineSnapshotDto_Serialize>("set_clip_speed_ramp", { input }, options),
@@ -1079,6 +1083,7 @@ export type ClipMotionTrackSpecDto_Deserialize = {
 	points?: TrackPointSpecDto_Deserialize[],
 	attachment: MotionTrackAttachmentSpecDto_Deserialize,
 	bypassed?: boolean,
+	manualOverrides?: MotionTrackManualOverrideSpecDto_Deserialize[],
 };
 
 export type ClipMotionTrackSpecDto_Serialize = {
@@ -1089,6 +1094,7 @@ export type ClipMotionTrackSpecDto_Serialize = {
 	points: TrackPointSpecDto_Serialize[],
 	attachment: MotionTrackAttachmentSpecDto_Serialize,
 	bypassed: boolean,
+	manualOverrides?: MotionTrackManualOverrideSpecDto_Serialize[],
 };
 
 export type ClipMotionTrackingSpecDto = ClipMotionTrackingSpecDto_Serialize | ClipMotionTrackingSpecDto_Deserialize;
@@ -1856,6 +1862,36 @@ export type ExportSubtitlesSrtInput_Serialize = {
 	trackId: string | null,
 };
 
+export type ExportTimelinePngSequenceInput = ExportTimelinePngSequenceInput_Serialize | ExportTimelinePngSequenceInput_Deserialize;
+
+export type ExportTimelinePngSequenceInput_Deserialize = {
+	projectId: string,
+	outputDir: string,
+	prefix?: string | null,
+	startNumber?: number | null,
+	padWidth?: number | null,
+	width?: number | null,
+	height?: number | null,
+	startFrame?: number | null,
+	endFrame?: number | null,
+	transparentBackground?: boolean | null,
+	backgroundHex?: string | null,
+};
+
+export type ExportTimelinePngSequenceInput_Serialize = {
+	projectId: string,
+	outputDir: string,
+	prefix?: string,
+	startNumber?: number,
+	padWidth?: number,
+	width?: number,
+	height?: number,
+	startFrame?: number,
+	endFrame?: number,
+	transparentBackground?: boolean,
+	backgroundHex?: string,
+};
+
 export type ExportTimelineVideoVariantsInput = ExportTimelineVideoVariantsInput_Serialize | ExportTimelineVideoVariantsInput_Deserialize;
 
 export type ExportTimelineVideoVariantsInput_Deserialize = {
@@ -2047,6 +2083,69 @@ export type HslQualifierSpecDto = {
 export type HumRemovalModeDto = "off" | "50hz_east_jp" | "60hz_west_jp";
 
 export type ImageExportFormatDto = "png" | "jpeg" | "webp";
+
+export type ImageSequenceClipSpecDto = ImageSequenceClipSpecDto_Serialize | ImageSequenceClipSpecDto_Deserialize;
+
+export type ImageSequenceClipSpecDto_Deserialize = {
+	prefix: string,
+	padWidth: number,
+	startNumber: number,
+	endNumber: number,
+	totalSlots: number,
+	frames: ImageSequenceFrameEntryDto[],
+	missingIndices?: number[],
+	gapPolicy: ImageSequenceGapPolicyDto,
+	substitutePath?: string | null,
+};
+
+export type ImageSequenceClipSpecDto_Serialize = {
+	prefix: string,
+	padWidth: number,
+	startNumber: number,
+	endNumber: number,
+	totalSlots: number,
+	frames: ImageSequenceFrameEntryDto[],
+	missingIndices: number[],
+	gapPolicy: ImageSequenceGapPolicyDto,
+	substitutePath?: string,
+};
+
+export type ImageSequenceFrameEntryDto = {
+	number: number,
+	path: string,
+};
+
+export type ImageSequenceGapPolicyDto = "leave_blank" | "hold_previous" | "substitute_path";
+
+export type ImportImageSequenceClipInput = ImportImageSequenceClipInput_Serialize | ImportImageSequenceClipInput_Deserialize;
+
+export type ImportImageSequenceClipInput_Deserialize = {
+	projectId: string,
+	trackId: string,
+	clipId: string,
+	name: string,
+	dirPath?: string | null,
+	paths?: string[] | null,
+	gapPolicy?: ImageSequenceGapPolicyDto | null,
+	substitutePath?: string | null,
+	startFrame?: number | null,
+	placementMode?: ClipPlacementModeDto | null,
+	transform?: ClipTransformDto | null,
+};
+
+export type ImportImageSequenceClipInput_Serialize = {
+	projectId: string,
+	trackId: string,
+	clipId: string,
+	name: string,
+	dirPath?: string,
+	paths?: string[],
+	gapPolicy?: ImageSequenceGapPolicyDto | null,
+	substitutePath?: string,
+	startFrame?: number,
+	placementMode?: ClipPlacementModeDto,
+	transform?: ClipTransformDto,
+};
 
 export type ImportLibraryAssetResultDto = ImportLibraryAssetResultDto_Serialize | ImportLibraryAssetResultDto_Deserialize;
 
@@ -2397,6 +2496,42 @@ export type MotionTrackAttachmentSpecDto_Serialize = {
 	lockY: boolean,
 };
 
+export type MotionTrackManualOverrideSpecDto = MotionTrackManualOverrideSpecDto_Serialize | MotionTrackManualOverrideSpecDto_Deserialize;
+
+export type MotionTrackManualOverrideSpecDto_Deserialize = {
+	id: string,
+	startMs: number | null,
+	endMs: number | null,
+	offsetX: number | null,
+	offsetY: number | null,
+	mode?: MotionTrackOverrideModeDto,
+	keyframes?: MotionTrackOverrideKeyframeSpecDto[],
+	featherMs?: number | null,
+	enabled?: boolean,
+	label?: string,
+};
+
+export type MotionTrackManualOverrideSpecDto_Serialize = {
+	id: string,
+	startMs: number | null,
+	endMs: number | null,
+	offsetX: number | null,
+	offsetY: number | null,
+	mode?: MotionTrackOverrideModeDto,
+	keyframes?: MotionTrackOverrideKeyframeSpecDto[],
+	featherMs?: number | null,
+	enabled?: boolean,
+	label?: string,
+};
+
+export type MotionTrackOverrideKeyframeSpecDto = {
+	timeMs: number | null,
+	offsetX: number | null,
+	offsetY: number | null,
+};
+
+export type MotionTrackOverrideModeDto = "relative_offset" | "absolute_offset";
+
 export type MotionTrackPinSpecDto = {
 	sourceClipId: string,
 	offsetX: number | null,
@@ -2476,6 +2611,16 @@ export type PlaceCompoundClipReferenceResultDto_Serialize = {
 	timeline: TimelineSnapshotDto_Serialize,
 	clipId: string,
 	compoundId: string,
+};
+
+export type PngSequenceExportOutcomeDto = {
+	outputDir: string,
+	width: number,
+	height: number,
+	fps: number,
+	startNumber: number,
+	frameCount: number,
+	exportedPaths: string[],
 };
 
 export type PowerWindowGradeDto = {
@@ -3019,6 +3164,13 @@ export type ReorderSeriesEpisodesInput = {
 	orderedEpisodeIds: string[],
 };
 
+export type ReplaceClipImageSequenceFrameInput = {
+	projectId: string,
+	clipId: string,
+	frameNumber: number,
+	newPath: string,
+};
+
 export type ResolveNewProjectSavePathInput = ResolveNewProjectSavePathInput_Serialize | ResolveNewProjectSavePathInput_Deserialize;
 
 export type ResolveNewProjectSavePathInput_Deserialize = {
@@ -3346,6 +3498,22 @@ export type SetClipBlendModeInput = {
 	projectId: string,
 	clipId: string,
 	blendMode: TimelineBlendModeDto,
+};
+
+export type SetClipImageSequenceGapPolicyInput = SetClipImageSequenceGapPolicyInput_Serialize | SetClipImageSequenceGapPolicyInput_Deserialize;
+
+export type SetClipImageSequenceGapPolicyInput_Deserialize = {
+	projectId: string,
+	clipId: string,
+	gapPolicy: ImageSequenceGapPolicyDto,
+	substitutePath?: string | null,
+};
+
+export type SetClipImageSequenceGapPolicyInput_Serialize = {
+	projectId: string,
+	clipId: string,
+	gapPolicy: ImageSequenceGapPolicyDto,
+	substitutePath?: string,
 };
 
 export type SetClipKeyerInput = SetClipKeyerInput_Serialize | SetClipKeyerInput_Deserialize;
@@ -3804,6 +3972,7 @@ export type TimelineClipDto_Deserialize = {
 	motionTracking?: ClipMotionTrackingSpecDto_Deserialize | null,
 	compoundClipId?: string | null,
 	sceneSettingRefs?: ClipSceneSettingRefsDto_Deserialize | null,
+	imageSequence?: ImageSequenceClipSpecDto_Deserialize | null,
 	anchorX?: number | null,
 	anchorY?: number | null,
 	parentClipId?: string | null,
@@ -3839,6 +4008,7 @@ export type TimelineClipDto_Serialize = {
 	motionTracking?: ClipMotionTrackingSpecDto_Serialize,
 	compoundClipId?: string,
 	sceneSettingRefs?: ClipSceneSettingRefsDto_Serialize,
+	imageSequence?: ImageSequenceClipSpecDto_Serialize,
 	anchorX?: number | null,
 	anchorY?: number | null,
 	parentClipId?: string,
