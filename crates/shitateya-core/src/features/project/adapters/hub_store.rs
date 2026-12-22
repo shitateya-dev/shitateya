@@ -403,12 +403,13 @@ impl ProjectHubStorePort for FsProjectHubStore {
             std::process::id()
         ));
 
-        fs::write(&tmp_path, json).map_err(|err| {
-            ProjectError::Storage(format!(
+        if let Err(err) = fs::write(&tmp_path, json) {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(ProjectError::Storage(format!(
                 "Failed to write temp project hub config '{}': {err}",
                 tmp_path.display()
-            ))
-        })?;
+            )));
+        }
         if let Err(err) = fs::rename(&tmp_path, &target) {
             let _ = fs::remove_file(&tmp_path);
             return Err(ProjectError::Storage(format!(

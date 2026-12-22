@@ -546,6 +546,16 @@ impl<'a> ProjectFlows<'a> {
                 .iter_mut()
                 .find(|item| item.id == layer_id)
                 .ok_or_else(|| ProjectError::LayerNotFound(layer_id.to_string()))?;
+            let has_non_lock_edit = patch.name.is_some()
+                || patch.visible.is_some()
+                || patch.opacity.is_some()
+                || patch.blend_mode.is_some()
+                || patch.adjustment.is_some();
+            if layer.locked && (has_non_lock_edit || patch.locked != Some(false)) {
+                return Err(ProjectError::InvalidSpec(format!(
+                    "Layer '{layer_id}' is locked and cannot be updated"
+                )));
+            }
             if let Some(name) = patch.name {
                 layer.name = name;
             }

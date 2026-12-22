@@ -320,6 +320,9 @@ impl<'a> AssetLinkFlows<'a> {
                 .to_string_lossy()
                 .into_owned();
             if taken_targets.contains(&target) {
+                if self.files.is_file(&target) && self.files.same_content(source, &target)? {
+                    return Ok((target, true));
+                }
                 continue;
             }
             if !self.files.is_file(&target) {

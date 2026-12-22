@@ -485,6 +485,7 @@ pub fn extract_mtl_texture_uris(bytes: &[u8]) -> Vec<String> {
 pub fn safe_relative_companion_subpath(raw_uri: &str) -> Option<String> {
     let trimmed = raw_uri.trim();
     if trimmed.is_empty()
+        || trimmed.contains('\0')
         || (trimmed.len() >= 5 && trimmed[..5].eq_ignore_ascii_case("data:"))
         || trimmed.contains("://")
         || !is_relative_reference(trimmed)
@@ -492,6 +493,9 @@ pub fn safe_relative_companion_subpath(raw_uri: &str) -> Option<String> {
         return None;
     }
     let decoded = percent_decode_uri_string(trimmed);
+    if decoded.contains('\0') {
+        return None;
+    }
     let normalized = normalize_lexically(Path::new(&decoded.replace('\\', "/")));
     let mut segments = Vec::new();
     for comp in normalized.components() {

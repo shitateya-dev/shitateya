@@ -126,12 +126,12 @@ impl AssetFileStorePort for LocalAssetFileStore {
                     pending.push(path);
                 } else if let Ok(meta) = fs::metadata(&path) {
                     if meta.is_file() {
-                        found.push((path.to_string_lossy().into_owned(), meta.len()));
                         if found.len() >= limit {
                             return Err(ProjectError::InvalidSpec(format!(
                                 "Search folder '{dir}' has more than {limit} files; choose a narrower folder"
                             )));
                         }
+                        found.push((path.to_string_lossy().into_owned(), meta.len()));
                     }
                 }
             }
