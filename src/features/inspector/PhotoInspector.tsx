@@ -89,11 +89,23 @@ import {
   type MagicWandPreviewSample,
   resetMagicWandConfig,
 } from "../photo/magicWandRefineEngine";
+import { PhotoDetailDehazePanel } from "../photo/PhotoDetailDehazePanel";
 import {
   photoCompareEyedropperActions,
   undoLastToneEyedropperSample,
   usePhotoCompareEyedropperState,
 } from "../photo/photoCompareEyedropperStore";
+import {
+  hasActivePhotoDetailDehaze,
+  hasNonZeroPhotoDetailParams,
+  type PhotoDetailPresetId,
+} from "../photo/photoDetailDehazeEngine";
+import {
+  type PhotoDetailDehazeParamsPatch,
+  photoDetailDehazeActions,
+  resolveLayerPhotoDetailDehaze,
+  usePhotoDetailDehazeState,
+} from "../photo/photoDetailDehazeStore";
 import {
   isDefaultMagicWandConfig,
   photoProActions,
@@ -285,6 +297,7 @@ export interface PhotoInspectorProps {
   initialTextWarpTelopOpen?: boolean;
   initialRetouchHealOpen?: boolean;
   initialDodgeBurnOpen?: boolean;
+  initialDetailDehazeOpen?: boolean;
   initialMagicWandOpen?: boolean;
   initialLiquifyOpen?: boolean;
   initialCropStraightenOpen?: boolean;
@@ -366,6 +379,7 @@ export function PhotoInspector({
   initialTextWarpTelopOpen,
   initialRetouchHealOpen,
   initialDodgeBurnOpen,
+  initialDetailDehazeOpen,
   initialMagicWandOpen,
   initialLiquifyOpen,
   initialCropStraightenOpen,
@@ -395,6 +409,7 @@ export function PhotoInspector({
   const textWarpTelopState = useTextWarpTelopState();
   const retouchHealState = useRetouchHealState();
   const dodgeBurnState = useDodgeBurnState();
+  const detailDehazeState = usePhotoDetailDehazeState();
   const compareEyedropperState = usePhotoCompareEyedropperState();
   const isAllOpenInitial = initialOpenSection === "all";
   const normalizedInitialSection = normalizePhotoInspectorSectionId(initialOpenSection);
@@ -438,6 +453,7 @@ export function PhotoInspector({
   const [textWarpTelopOpen, setTextWarpTelopOpen] = useState(initialTextWarpTelopOpen ?? false);
   const [retouchHealOpen, setRetouchHealOpen] = useState(initialRetouchHealOpen ?? false);
   const [dodgeBurnOpen, setDodgeBurnOpen] = useState(initialDodgeBurnOpen ?? false);
+  const [detailDehazeOpen, setDetailDehazeOpen] = useState(initialDetailDehazeOpen ?? false);
   const [magicWandOpen, setMagicWandOpen] = useState(
     initialMagicWandOpen ?? (isAllOpenInitial || normalizedInitialSection === "magicWand"),
   );
@@ -1273,6 +1289,43 @@ export function PhotoInspector({
     dodgeBurnActions.clearStrokes(activeRetouchLayerId, project?.id ?? null);
   };
 
+  const activeDetailDehaze = useMemo(
+    () =>
+      resolveLayerPhotoDetailDehaze(detailDehazeState, activeRetouchLayerId, project?.id ?? null),
+    [detailDehazeState, activeRetouchLayerId, project?.id],
+  );
+  const detailDehazeHasParams = hasNonZeroPhotoDetailParams(activeDetailDehaze);
+  const detailDehazeModified = hasActivePhotoDetailDehaze(activeDetailDehaze);
+
+  const handleDetailDehazeUpdateParams = (patch: PhotoDetailDehazeParamsPatch) => {
+    if (!activeRetouchLayerId) return;
+    photoDetailDehazeActions.updateParams(activeRetouchLayerId, patch, project?.id ?? null);
+  };
+
+  const handleDetailDehazeApplyPreset = (presetId: PhotoDetailPresetId) => {
+    if (!activeRetouchLayerId) return;
+    photoDetailDehazeActions.applyPreset(activeRetouchLayerId, presetId, project?.id ?? null);
+  };
+
+  const handleDetailDehazeToggleEnabled = () => {
+    if (!activeRetouchLayerId) return;
+    photoDetailDehazeActions.toggleEnabled(activeRetouchLayerId, project?.id ?? null);
+  };
+
+  const handleDetailDehazeToggleShowBefore = (showBefore: boolean) => {
+    if (!activeRetouchLayerId) return;
+    photoDetailDehazeActions.setShowBeforeOriginal(
+      activeRetouchLayerId,
+      showBefore,
+      project?.id ?? null,
+    );
+  };
+
+  const handleDetailDehazeReset = () => {
+    if (!activeRetouchLayerId) return;
+    photoDetailDehazeActions.reset(activeRetouchLayerId, project?.id ?? null);
+  };
+
   const handleToggleMagicWandSeedPick = () => {
     if (!project || layers.length === 0) return;
     photoProActions.toggleMagicWandSeedPickActive();
@@ -1562,6 +1615,59 @@ export function PhotoInspector({
             onToggleShowBeforeOriginal={handleDodgeBurnToggleShowBefore}
             onUndoLastStroke={handleDodgeBurnUndoStroke}
             onClearStrokes={handleDodgeBurnClearStrokes}
+          />
+        </details>
+
+        {/* 明瞭度・かすみ除去・シャープ・ノイズ低減（初期折りたたみ <details>） */}
+        <details
+          data-testid="photo-inspector-detail-dehaze-section"
+          open={detailDehazeOpen}
+          onToggle={(e) => setDetailDehazeOpen(e.currentTarget.open)}
+          className="border-b border-[var(--border-subtle)]"
+        >
+          <summary
+            data-testid="photo-detail-dehaze-summary"
+            className="flex h-[28px] cursor-pointer list-none items-center justify-between gap-1 bg-[var(--bg-surface)] px-2.5 text-[11px] font-semibold tracking-[0.03em] text-[var(--text-secondary)] select-none hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] [&::-webkit-details-marker]:hidden"
+          >
+            <span className="flex min-w-0 items-center gap-1">
+              {detailDehazeOpen ? (
+                <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+              ) : (
+                <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+              )}
+              <span className="truncate whitespace-nowrap">
+                明瞭度・かすみ除去・シャープ・ノイズ低減
+              </span>
+              {(!activeDetailDehaze.enabled || detailDehazeHasParams) && (
+                <span
+                  data-testid="photo-detail-dehaze-badge"
+                  className="shrink-0 whitespace-nowrap rounded-[2px] bg-[var(--bg-panel)] px-1 font-mono text-[9px] text-[var(--text-muted)] tabular-nums"
+                >
+                  {activeDetailDehaze.showBeforeOriginal
+                    ? "比較中"
+                    : !activeDetailDehaze.enabled
+                      ? "一時無効"
+                      : "適用中"}
+                </span>
+              )}
+            </span>
+            {detailDehazeModified && (
+              <span
+                aria-hidden="true"
+                data-testid="photo-detail-dehaze-modified-dot"
+                className="inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent-focus)]"
+              />
+            )}
+          </summary>
+          <PhotoDetailDehazePanel
+            spec={activeDetailDehaze}
+            layerName={selectedLayer?.name}
+            disabled={!project || !activeRetouchLayerId}
+            onUpdateParams={handleDetailDehazeUpdateParams}
+            onApplyPreset={handleDetailDehazeApplyPreset}
+            onToggleEnabled={handleDetailDehazeToggleEnabled}
+            onToggleShowBeforeOriginal={handleDetailDehazeToggleShowBefore}
+            onReset={handleDetailDehazeReset}
           />
         </details>
 
