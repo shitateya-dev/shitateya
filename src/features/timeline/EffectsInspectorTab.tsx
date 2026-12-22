@@ -770,7 +770,7 @@ export function EffectsInspectorTab({
                   >
                     <div className="flex items-center justify-between gap-1 text-[10px]">
                       <span className="flex items-center gap-1 font-medium text-[var(--text-secondary)]">
-                        <Diamond className="h-2.5 w-2.5 text-[#38bdf8]" />
+                        <Diamond className="h-2.5 w-2.5 text-[var(--tone-cyan-fg)]" />
                         <span>ぼかし強度の時間変化</span>
                       </span>
                       <span
@@ -808,9 +808,9 @@ export function EffectsInspectorTab({
                               : (effect.intensity ?? spec.defaultIntensity),
                           )
                         }
-                        className="flex h-[22px] shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[#38bdf8]/60 bg-[#38bdf8]/15 px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[#38bdf8]/25 disabled:opacity-50"
+                        className="flex h-[22px] shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] px-1.5 text-[10px] font-medium text-[var(--tone-cyan-fg)] hover:bg-[var(--tone-cyan-bg-hover)] disabled:opacity-50"
                       >
-                        <Diamond className="h-2.5 w-2.5 text-[#38bdf8]" />
+                        <Diamond className="h-2.5 w-2.5 text-[var(--tone-cyan-fg)]" />
                         <span>打つ</span>
                       </button>
                       {onOpenBlurKeyframeGraph && (
@@ -820,7 +820,7 @@ export function EffectsInspectorTab({
                           onClick={onOpenBlurKeyframeGraph}
                           className="flex h-[22px] shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                         >
-                          <Activity className="h-2.5 w-2.5 text-[#38bdf8]" />
+                          <Activity className="h-2.5 w-2.5 text-[var(--tone-cyan-fg)]" />
                           <span>グラフ</span>
                         </button>
                       )}
@@ -840,7 +840,7 @@ export function EffectsInspectorTab({
                               className="flex items-center gap-1 hover:text-[var(--text-primary)]"
                             >
                               <span>+{formatRulerLabel(kf.timeMs)}</span>
-                              <span className="font-semibold text-[#38bdf8]">
+                              <span className="font-semibold text-[var(--tone-cyan-fg)]">
                                 {(kf.value ?? 0).toFixed(1)}px
                               </span>
                               {isHoldEasing(kf.easing) && (
