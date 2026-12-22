@@ -32,7 +32,11 @@ export interface AudioAutomationEnvelopePanelProps {
   durationMs: number;
   volumeEnabled: boolean;
   volumePoints: readonly AudioAutomationPoint[];
-  onVolumeChange: (nextPoints: AudioAutomationPoint[], enabled: boolean) => void;
+  onVolumeChange: (
+    nextPoints: AudioAutomationPoint[],
+    enabled: boolean,
+    meta?: { immediate?: boolean },
+  ) => void;
   panLane?: AutomationLane;
   onPanLaneChange?: (nextLane: AutomationLane) => void;
   speechRanges?: readonly AudioSpeechRange[];
@@ -273,7 +277,7 @@ export function AudioAutomationEnvelopePanel({
     if (created) {
       setSelectedPointId(created.id);
     }
-    onVolumeChange(nextPoints, true);
+    onVolumeChange(nextPoints, true, { immediate: true });
   };
 
   const handlePointPointerDown = (e: ReactPointerEvent<SVGGElement>, pointId: string) => {
@@ -290,7 +294,7 @@ export function AudioAutomationEnvelopePanel({
     const rect = svgRef.current.getBoundingClientRect();
     const coords = computeAutomationPointFromPointer(e.clientX, e.clientY, rect, safeDurationMs);
     const nextPoints = moveAutomationPoint(normalizedVolumePoints, pointId, coords, safeDurationMs);
-    onVolumeChange(nextPoints, true);
+    onVolumeChange(nextPoints, true, { immediate: false });
   };
 
   const handleSvgPointerUp = (e: ReactPointerEvent<SVGSVGElement>) => {
@@ -299,6 +303,7 @@ export function AudioAutomationEnvelopePanel({
       if (e.currentTarget.hasPointerCapture(e.pointerId)) {
         e.currentTarget.releasePointerCapture(e.pointerId);
       }
+      onVolumeChange(normalizedVolumePoints, true, { immediate: true });
     }
   };
 
@@ -319,7 +324,7 @@ export function AudioAutomationEnvelopePanel({
     if (added) {
       setSelectedPointId(added.id);
     }
-    onVolumeChange(nextPoints, true);
+    onVolumeChange(nextPoints, true, { immediate: true });
   };
 
   const handleUpdateSelectedPoint = (patch: { timeMs?: number; gainDb?: number }) => {
@@ -330,14 +335,14 @@ export function AudioAutomationEnvelopePanel({
       patch,
       safeDurationMs,
     );
-    onVolumeChange(nextPoints, true);
+    onVolumeChange(nextPoints, true, { immediate: true });
   };
 
   const handleDeleteSelectedPoint = () => {
     if (disabled || !selectedPoint || normalizedVolumePoints.length <= 1) return;
     const nextPoints = removeAutomationPoint(normalizedVolumePoints, selectedPoint.id);
     setSelectedPointId(nextPoints[0]?.id ?? null);
-    onVolumeChange(nextPoints, volumeEnabled);
+    onVolumeChange(nextPoints, volumeEnabled, { immediate: true });
   };
 
   const handleApplyPreset = (presetId: AudioAutomationCurvePresetId) => {
@@ -351,7 +356,7 @@ export function AudioAutomationEnvelopePanel({
           : "声クリップ未配置のためサンプル声区間から生成しました"
         : null,
     );
-    onVolumeChange(nextPoints, presetId !== "flat_reset");
+    onVolumeChange(nextPoints, presetId !== "flat_reset", { immediate: true });
   };
 
   const handleGenerateAutoDucking = () => {
@@ -366,7 +371,7 @@ export function AudioAutomationEnvelopePanel({
         ? `タイムラインの声区間 (${speechRanges.length}件) から自動ダッキング生成済み`
         : "声クリップ未配置のためサンプル声区間から生成しました",
     );
-    onVolumeChange(nextPoints, true);
+    onVolumeChange(nextPoints, true, { immediate: true });
   };
 
   const activeLaneEnabled = laneMode === "volume" ? volumeEnabled : effectivePanLane.enabled;
@@ -401,7 +406,7 @@ export function AudioAutomationEnvelopePanel({
               role="tab"
               aria-selected={laneMode === "volume"}
               onClick={() => setLaneMode("volume")}
-              className={`rounded-[2px] px-1.5 py-0 text-[9px] font-semibold ${
+              className={`whitespace-nowrap rounded-[2px] px-1.5 py-0 text-[9px] font-semibold ${
                 laneMode === "volume"
                   ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
                   : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
@@ -414,7 +419,7 @@ export function AudioAutomationEnvelopePanel({
               role="tab"
               aria-selected={laneMode === "pan"}
               onClick={() => setLaneMode("pan")}
-              className={`rounded-[2px] px-1.5 py-0 text-[9px] font-semibold ${
+              className={`whitespace-nowrap rounded-[2px] px-1.5 py-0 text-[9px] font-semibold ${
                 laneMode === "pan"
                   ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
                   : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
@@ -440,7 +445,7 @@ export function AudioAutomationEnvelopePanel({
             disabled={disabled}
             onClick={() => {
               if (laneMode === "volume") {
-                onVolumeChange(normalizedVolumePoints, !volumeEnabled);
+                onVolumeChange(normalizedVolumePoints, !volumeEnabled, { immediate: true });
               } else {
                 onPanLaneChange?.({
                   ...effectivePanLane,
@@ -448,7 +453,7 @@ export function AudioAutomationEnvelopePanel({
                 });
               }
             }}
-            className={`flex h-[18px] items-center gap-1 rounded-[2px] px-1.5 text-[9px] font-semibold ${
+            className={`flex h-[18px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] px-1.5 text-[9px] font-semibold ${
               activeLaneEnabled
                 ? "bg-[var(--accent-focus)]/20 text-[var(--accent-focus)] ring-1 ring-inset ring-[var(--accent-focus)]/60"
                 : "border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-muted)]"
@@ -720,7 +725,7 @@ export function AudioAutomationEnvelopePanel({
                   data-testid="automation-point-add-btn"
                   disabled={disabled}
                   onClick={handleAddMidpoint}
-                  className="flex h-[20px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[9.5px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                  className="flex h-[20px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[9.5px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
                 >
                   <Plus className="h-2.5 w-2.5" />
                   <span>点を追加</span>
@@ -730,7 +735,7 @@ export function AudioAutomationEnvelopePanel({
                   data-testid="automation-point-delete-btn"
                   disabled={disabled || !selectedPoint || normalizedVolumePoints.length <= 1}
                   onClick={handleDeleteSelectedPoint}
-                  className="flex h-[20px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[9.5px] font-medium text-[var(--text-secondary)] hover:border-[#e05a5a]/60 hover:text-[#e05a5a] disabled:opacity-40"
+                  className="flex h-[20px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[9.5px] font-medium text-[var(--text-secondary)] hover:border-[#e05a5a]/60 hover:text-[#e05a5a] disabled:opacity-40"
                 >
                   <Trash2 className="h-2.5 w-2.5" />
                   <span>選択点を削除</span>
@@ -785,7 +790,7 @@ export function AudioAutomationEnvelopePanel({
                   data-testid="audio-auto-ducking-generate-btn"
                   disabled={disabled}
                   onClick={handleGenerateAutoDucking}
-                  className="flex h-[22px] items-center gap-1 rounded-[2px] bg-[#3fb97a] px-2 text-[10px] font-semibold text-[#0d0f14] transition-colors hover:brightness-110 disabled:opacity-40"
+                  className="flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] bg-[#3fb97a] px-2 text-[10px] font-semibold text-[#0d0f14] transition-colors hover:brightness-110 disabled:opacity-40"
                 >
                   <Wand2 className="h-3 w-3" />
                   <span>声区間から自動ダッキング生成</span>

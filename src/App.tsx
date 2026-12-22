@@ -34,6 +34,17 @@ import {
   type FairlightAudioChain,
 } from "./features/audio/audioDspTypes";
 import { FairlightRackPanel } from "./features/audio/FairlightRackPanel";
+import {
+  type BoundBackendAudioClip,
+  clipDspToFairlightRackState,
+  createDefaultFairlightCrossfade,
+  type FairlightCrossfadeState,
+  fairlightStateToClipAudioMixPatch,
+  listAudioBearingTimelineClips,
+  resolveBoundBackendAudioClip,
+  serializeClipAudioDspSnapshot,
+  serializeSetClipAudioMixPayload,
+} from "./features/audio/fairlightBackendBridge";
 import type { FairlightMixerState } from "./features/audio/fairlightMixerModel";
 import {
   computeFairlightMixerTimelineDiff,
@@ -530,14 +541,17 @@ export function resolveAudioStudioTargets(
   timeline: TimelineSnapshotDto_Serialize | null,
   selectedTrackId: string | null,
   selectedClipId: string | null,
+  mediaAssets: readonly import("./generated/bindings").MediaAssetDto_Serialize[] = [],
 ): AudioTargetOption[] {
   const targets: AudioTargetOption[] = [];
+  const addedClipIds = new Set<string>();
   const totalDurationMs = resolveAutomationDurationMs(timeline?.totalDurationMs);
 
   if (timeline && selectedTrackId && selectedClipId) {
     const selTrack = timeline.tracks.find((track) => track.id === selectedTrackId);
     const selClip = selTrack?.clips.find((clip) => clip.id === selectedClipId);
     if (selTrack && selClip) {
+      addedClipIds.add(selClip.id);
       targets.push({
         id: `clip:${selClip.id}`,
         label: `クリップ: ${selClip.name} (${selTrack.name})`,
@@ -552,6 +566,21 @@ export function resolveAudioStudioTargets(
   }
 
   if (timeline) {
+    for (const entry of listAudioBearingTimelineClips(timeline, mediaAssets)) {
+      if (addedClipIds.has(entry.clip.id)) continue;
+      addedClipIds.add(entry.clip.id);
+      targets.push({
+        id: `clip:${entry.clip.id}`,
+        label: `クリップ: ${entry.displayName} (${entry.track.name})`,
+        durationMs:
+          entry.clip.durationMs > 0
+            ? Math.max(1_000, Math.round(entry.clip.durationMs))
+            : totalDurationMs,
+        trackId: entry.track.id,
+        clipId: entry.clip.id,
+      });
+    }
+
     for (const track of timeline.tracks) {
       if (
         track.kind === "audio_bgm" ||
@@ -901,7 +930,13 @@ export function App({
   );
   const [hasCustomProjectSettings, setHasCustomProjectSettings] = useState(false);
   const audioChainsByTarget = fairlightSession.audioChainsByTarget;
-  const [selectedAudioTargetId, setSelectedAudioTargetId] = useState<string>("master");
+  const [selectedAudioTargetId, setSelectedAudioTargetId] = useState<string | null>(null);
+  const [clipSyncInFlight, setClipSyncInFlight] = useState(false);
+  const prevSelectedTimelineClipIdRef = useRef<string | null>(studio.selectedClipId);
+  const lastSyncedClipDspKeyRef = useRef<Map<string, string>>(new Map());
+  const activeBoundClipIdRef = useRef<string | null>(null);
+  const pendingClipSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingClipSyncTaskRef = useRef<(() => void) | null>(null);
 
   const historyStore = useMemo(
     () => externalHistoryStore ?? createHistoryStore<StudioHistorySnapshot>(),
@@ -963,14 +998,57 @@ export function App({
   }, [studio]);
 
   const audioTargets = useMemo(
-    () => resolveAudioStudioTargets(studio.timeline, studio.selectedTrackId, studio.selectedClipId),
-    [studio.selectedClipId, studio.selectedTrackId, studio.timeline],
+    () =>
+      resolveAudioStudioTargets(
+        studio.timeline,
+        studio.selectedTrackId,
+        studio.selectedClipId,
+        studio.mediaAssets,
+      ),
+    [studio.mediaAssets, studio.selectedClipId, studio.selectedTrackId, studio.timeline],
   );
 
+  // Follow timeline clip selection automatically when the user picks a clip in Timeline
+  useEffect(() => {
+    if (studio.selectedClipId === prevSelectedTimelineClipIdRef.current) return;
+    prevSelectedTimelineClipIdRef.current = studio.selectedClipId;
+    if (studio.selectedClipId) {
+      setSelectedAudioTargetId(`clip:${studio.selectedClipId}`);
+    }
+  }, [studio.selectedClipId]);
+
   const activeAudioTarget = useMemo(() => {
-    const matched = audioTargets.find((target) => target.id === selectedAudioTargetId);
-    return matched ?? audioTargets[0];
+    if (selectedAudioTargetId) {
+      const matched = audioTargets.find((target) => target.id === selectedAudioTargetId);
+      if (matched) return matched;
+    }
+    const firstClipTarget = audioTargets.find((target) => Boolean(target.clipId));
+    if (firstClipTarget) return firstClipTarget;
+    return audioTargets.find((target) => target.id === "master") ?? audioTargets[0];
   }, [audioTargets, selectedAudioTargetId]);
+
+  const boundBackendClip = useMemo(
+    () =>
+      resolveBoundBackendAudioClip(
+        studio.timeline,
+        activeAudioTarget.id,
+        studio.selectedTrackId,
+        studio.selectedClipId,
+        studio.mediaAssets,
+      ),
+    [
+      activeAudioTarget.id,
+      studio.mediaAssets,
+      studio.selectedClipId,
+      studio.selectedTrackId,
+      studio.timeline,
+    ],
+  );
+
+  const boundBackendClipKey = useMemo(
+    () => (boundBackendClip ? serializeClipAudioDspSnapshot(boundBackendClip.clip) : null),
+    [boundBackendClip],
+  );
 
   const activeAudioChain = useMemo(
     () => audioChainsByTarget[activeAudioTarget.id] ?? createDefaultFairlightChain(),
@@ -978,6 +1056,174 @@ export function App({
   );
 
   const activeVolumeAutomation = fairlightSession.volumeAutomationByTarget[activeAudioTarget.id];
+  const activeClipCrossfade =
+    fairlightSession.clipCrossfadeByTarget[activeAudioTarget.id] ??
+    createDefaultFairlightCrossfade();
+
+  const boundClipSyncStatus = useMemo(
+    () =>
+      boundBackendClip
+        ? {
+            mode: (clipSyncInFlight ? "syncing" : "synced") as "syncing" | "synced",
+            clipId: boundBackendClip.clip.id,
+            clipName: boundBackendClip.displayName,
+            trackName: boundBackendClip.track.name,
+          }
+        : { mode: "local" as const },
+    [boundBackendClip, clipSyncInFlight],
+  );
+
+  const cancelPendingClipSync = useCallback(() => {
+    if (pendingClipSyncTimerRef.current !== null) {
+      clearTimeout(pendingClipSyncTimerRef.current);
+      pendingClipSyncTimerRef.current = null;
+    }
+    pendingClipSyncTaskRef.current = null;
+  }, []);
+
+  const flushPendingClipSync = useCallback(() => {
+    if (pendingClipSyncTimerRef.current !== null) {
+      clearTimeout(pendingClipSyncTimerRef.current);
+      pendingClipSyncTimerRef.current = null;
+    }
+    const task = pendingClipSyncTaskRef.current;
+    pendingClipSyncTaskRef.current = null;
+    if (task) {
+      task();
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      flushPendingClipSync();
+    };
+  }, [flushPendingClipSync]);
+
+  // Reset backend sync tracking cleanly when switching projects
+  const prevClipSyncProjectIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (activeProjectId === prevClipSyncProjectIdRef.current) return;
+    prevClipSyncProjectIdRef.current = activeProjectId;
+    cancelPendingClipSync();
+    lastSyncedClipDspKeyRef.current.clear();
+    activeBoundClipIdRef.current = null;
+  }, [activeProjectId, cancelPendingClipSync]);
+
+  // Backend / AI Agent -> Fairlight GUI live hydration (guarded by canonical serialized key)
+  useEffect(() => {
+    if (!boundBackendClip || !boundBackendClipKey) {
+      if (activeBoundClipIdRef.current !== null) {
+        flushPendingClipSync();
+        activeBoundClipIdRef.current = null;
+      }
+      return;
+    }
+
+    const clipId = boundBackendClip.clip.id;
+    const switchedClip = activeBoundClipIdRef.current !== clipId;
+    const lastKey = lastSyncedClipDspKeyRef.current.get(clipId);
+
+    if (switchedClip) {
+      flushPendingClipSync();
+      activeBoundClipIdRef.current = clipId;
+    }
+
+    if (!switchedClip && lastKey === boundBackendClipKey) {
+      return;
+    }
+
+    if (!switchedClip) {
+      // External backend / AI agent update supersedes any stale local debounced write
+      cancelPendingClipSync();
+    }
+
+    const currentSession = fairlightStudioActions.getSession(activeProjectId);
+    const hydrated = clipDspToFairlightRackState(
+      boundBackendClip.clip.audioDsp,
+      boundBackendClip.clip.durationMs,
+      {
+        baseChain: currentSession.audioChainsByTarget[activeAudioTarget.id],
+        baseAutomation: currentSession.volumeAutomationByTarget[activeAudioTarget.id],
+        clipAudioGainDb: boundBackendClip.clip.audioGainDb,
+      },
+    );
+    lastSyncedClipDspKeyRef.current.set(clipId, boundBackendClipKey);
+    fairlightStudioActions.hydrateTargetFromClipDsp(
+      activeProjectId,
+      activeAudioTarget.id,
+      hydrated,
+    );
+  }, [
+    activeAudioTarget.id,
+    activeProjectId,
+    boundBackendClip,
+    boundBackendClipKey,
+    cancelPendingClipSync,
+    flushPendingClipSync,
+  ]);
+
+  const scheduleClipDspPersist = useCallback(
+    (
+      targetBound: BoundBackendAudioClip | null,
+      nextChain: FairlightAudioChain,
+      nextAutomation: { enabled: boolean; points: AudioAutomationPoint[] } | null | undefined,
+      nextCrossfade: FairlightCrossfadeState,
+      immediate: boolean,
+    ) => {
+      if (!targetBound || !studio.project?.id || !studio.setClipAudioMix) {
+        return;
+      }
+      const payload = fairlightStateToClipAudioMixPatch(
+        { chain: nextChain, crossfade: nextCrossfade },
+        nextAutomation,
+        {
+          projectId: studio.project.id,
+          clip: targetBound.clip,
+        },
+      );
+      const canonicalKey = serializeSetClipAudioMixPayload(payload, targetBound.clip.durationMs);
+      if (lastSyncedClipDspKeyRef.current.get(targetBound.clip.id) === canonicalKey) {
+        return;
+      }
+
+      const execute = () => {
+        lastSyncedClipDspKeyRef.current.set(targetBound.clip.id, canonicalKey);
+        setClipSyncInFlight(true);
+        void studio
+          .setClipAudioMix?.(
+            payload.clipId,
+            payload.audioGainDb ?? 0,
+            payload.fadeInMs,
+            payload.fadeOutMs,
+            {
+              volumeKeyframes: payload.volumeKeyframes,
+              eq: payload.eq,
+              compressor: payload.compressor,
+              noiseReduction: payload.noiseReduction,
+              crossfadeInMs: payload.crossfadeInMs,
+              crossfadeOutMs: payload.crossfadeOutMs,
+            },
+          )
+          .finally(() => {
+            setClipSyncInFlight(false);
+          });
+      };
+
+      cancelPendingClipSync();
+      if (immediate) {
+        execute();
+      } else {
+        pendingClipSyncTaskRef.current = execute;
+        pendingClipSyncTimerRef.current = setTimeout(() => {
+          pendingClipSyncTimerRef.current = null;
+          const task = pendingClipSyncTaskRef.current;
+          pendingClipSyncTaskRef.current = null;
+          task?.();
+        }, 120);
+      }
+    },
+    [cancelPendingClipSync, studio],
+  );
 
   const timelineSpeechRanges = useMemo(
     () => extractSpeechRangesFromTimeline(studio.timeline, activeAudioTarget.trackId ?? null),
@@ -1250,7 +1496,7 @@ export function App({
   }, [studio]);
 
   const handleAudioChainChange = useCallback(
-    (nextChain: FairlightAudioChain) => {
+    (nextChain: FairlightAudioChain, meta?: { immediate?: boolean }) => {
       const targetId = activeAudioTarget.id;
       const targetLabel = activeAudioTarget.label;
       const updatedSession = fairlightStudioActions.setAudioChain(
@@ -1259,6 +1505,16 @@ export function App({
         nextChain,
       );
       const nextMap = updatedSession.audioChainsByTarget;
+      const nextAuto = updatedSession.volumeAutomationByTarget[targetId];
+      const nextCrossfade =
+        updatedSession.clipCrossfadeByTarget[targetId] ?? createDefaultFairlightCrossfade();
+      scheduleClipDspPersist(
+        boundBackendClip,
+        nextChain,
+        nextAuto,
+        nextCrossfade,
+        Boolean(meta?.immediate),
+      );
       const presetMeta = nextChain.activePresetId
         ? FAIRLIGHT_PRESETS.find((item) => item.id === nextChain.activePresetId)
         : null;
@@ -1281,13 +1537,15 @@ export function App({
       activeAudioTarget.id,
       activeAudioTarget.label,
       activeProjectId,
+      boundBackendClip,
       buildHistorySnapshot,
       historyStore,
+      scheduleClipDspPersist,
     ],
   );
 
   const handleVolumeAutomationPointsChange = useCallback(
-    (nextPoints: AudioAutomationPoint[], enabled: boolean) => {
+    (nextPoints: AudioAutomationPoint[], enabled: boolean, meta?: { immediate?: boolean }) => {
       const targetId = activeAudioTarget.id;
       const targetLabel = activeAudioTarget.label;
       const updatedSession = fairlightStudioActions.setVolumeAutomationCurve(
@@ -1295,6 +1553,18 @@ export function App({
         targetId,
         nextPoints,
         { enabled },
+      );
+      const nextChain =
+        updatedSession.audioChainsByTarget[targetId] ?? createDefaultFairlightChain();
+      const nextAuto = updatedSession.volumeAutomationByTarget[targetId];
+      const nextCrossfade =
+        updatedSession.clipCrossfadeByTarget[targetId] ?? createDefaultFairlightCrossfade();
+      scheduleClipDspPersist(
+        boundBackendClip,
+        nextChain,
+        nextAuto,
+        nextCrossfade,
+        meta?.immediate ?? true,
       );
       historyStore.pushEntry({
         label: "音量オートメーション調整",
@@ -1312,9 +1582,33 @@ export function App({
       activeAudioTarget.id,
       activeAudioTarget.label,
       activeProjectId,
+      boundBackendClip,
       buildHistorySnapshot,
       historyStore,
+      scheduleClipDspPersist,
     ],
+  );
+
+  const handleClipCrossfadeChange = useCallback(
+    (nextCrossfade: FairlightCrossfadeState, meta?: { immediate?: boolean }) => {
+      const targetId = activeAudioTarget.id;
+      const updatedSession = fairlightStudioActions.setClipCrossfade(
+        activeProjectId,
+        targetId,
+        nextCrossfade,
+      );
+      const nextChain =
+        updatedSession.audioChainsByTarget[targetId] ?? createDefaultFairlightChain();
+      const nextAuto = updatedSession.volumeAutomationByTarget[targetId];
+      scheduleClipDspPersist(
+        boundBackendClip,
+        nextChain,
+        nextAuto,
+        nextCrossfade,
+        Boolean(meta?.immediate),
+      );
+    },
+    [activeAudioTarget.id, activeProjectId, boundBackendClip, scheduleClipDspPersist],
   );
 
   const handleDuckingCurveOptionsChange = useCallback(
@@ -1344,6 +1638,12 @@ export function App({
         presetId,
         targetId,
       );
+      const nextChain =
+        updatedSession.audioChainsByTarget[targetId] ?? createDefaultFairlightChain();
+      const nextAuto = updatedSession.volumeAutomationByTarget[targetId];
+      const nextCrossfade =
+        updatedSession.clipCrossfadeByTarget[targetId] ?? createDefaultFairlightCrossfade();
+      scheduleClipDspPersist(boundBackendClip, nextChain, nextAuto, nextCrossfade, true);
       const presetMeta = FAIRLIGHT_MASTERING_PRESETS.find((item) => item.id === presetId);
       historyStore.pushEntry({
         label: `Fairlight マスタリング: ${presetMeta?.labelJa ?? presetId}`,
@@ -1360,14 +1660,25 @@ export function App({
       activeAudioTarget.id,
       activeAudioTarget.label,
       activeProjectId,
+      boundBackendClip,
       buildHistorySnapshot,
       historyStore,
+      scheduleClipDspPersist,
     ],
   );
 
   const handleToggleMasteringAbCompare = useCallback(() => {
-    fairlightStudioActions.toggleMasteringAbCompare(activeProjectId, activeAudioTarget.id);
-  }, [activeAudioTarget.id, activeProjectId]);
+    const targetId = activeAudioTarget.id;
+    const updatedSession = fairlightStudioActions.toggleMasteringAbCompare(
+      activeProjectId,
+      targetId,
+    );
+    const nextChain = updatedSession.audioChainsByTarget[targetId] ?? createDefaultFairlightChain();
+    const nextAuto = updatedSession.volumeAutomationByTarget[targetId];
+    const nextCrossfade =
+      updatedSession.clipCrossfadeByTarget[targetId] ?? createDefaultFairlightCrossfade();
+    scheduleClipDspPersist(boundBackendClip, nextChain, nextAuto, nextCrossfade, true);
+  }, [activeAudioTarget.id, activeProjectId, boundBackendClip, scheduleClipDspPersist]);
 
   const handleAutoLoudnessNormalize = useCallback(
     (measurement: LoudnessAnalysisResult) => {
@@ -1381,6 +1692,12 @@ export function App({
           truePeakDbtp: measurement.truePeakDbtp,
         },
       );
+      const nextChain =
+        updatedSession.audioChainsByTarget[targetId] ?? createDefaultFairlightChain();
+      const nextAuto = updatedSession.volumeAutomationByTarget[targetId];
+      const nextCrossfade =
+        updatedSession.clipCrossfadeByTarget[targetId] ?? createDefaultFairlightCrossfade();
+      scheduleClipDspPersist(boundBackendClip, nextChain, nextAuto, nextCrossfade, true);
       if (targetId === "master") {
         setMixerMasterVolumeDb(updatedSession.mixerState.buses.master.gainDb);
       } else {
@@ -1404,8 +1721,10 @@ export function App({
       activeAudioTarget.id,
       activeAudioTarget.label,
       activeProjectId,
+      boundBackendClip,
       buildHistorySnapshot,
       historyStore,
+      scheduleClipDspPersist,
     ],
   );
 
@@ -2233,6 +2552,9 @@ export function App({
               targetOptions={audioTargets}
               selectedTargetId={activeAudioTarget.id}
               onSelectTargetId={setSelectedAudioTargetId}
+              boundClipSyncStatus={boundClipSyncStatus}
+              clipCrossfade={activeClipCrossfade}
+              onClipCrossfadeChange={handleClipCrossfadeChange}
               sampleRateLabel={`${(projectSettings.audioSampleRateHz / 1000).toFixed(1)} kHz`}
               mixPresetLabel={audioMixPresetLabel(studio.timeline?.activeMixPreset ?? "full_mix")}
               durationMs={activeAudioTarget.durationMs}
