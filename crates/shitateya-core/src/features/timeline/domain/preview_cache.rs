@@ -337,6 +337,11 @@ pub fn collect_visual_source_paths(sequence: &TimelineSequence) -> Vec<String> {
         if !entry.clip.source_path.trim().is_empty() {
             unique.insert(entry.clip.source_path.clone());
         }
+        if let Some(seq_spec) = sequence.clip_image_sequence(&entry.clip.id) {
+            for path in seq_spec.all_referenced_paths() {
+                unique.insert(path.to_string());
+            }
+        }
     }
     for tp in &sequence.trim_paths {
         if tp.enabled && tp.marker.kind == TrimPathMarkerKind::Image {
@@ -672,6 +677,13 @@ pub fn slice_sequence_for_preview_segment(
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
 
+    let sliced_image_sequences = sequence
+        .clip_image_sequences
+        .iter()
+        .filter(|(clip_id, _)| prepared_clips.contains_key(*clip_id))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+
     let mut motion_tracking_clip_ids: BTreeSet<String> = prepared_clips.keys().cloned().collect();
     for clip_id in prepared_clips.keys() {
         if let Some(resolved) = sequence.resolve_track_pin_for_clip(clip_id) {
@@ -731,6 +743,7 @@ pub fn slice_sequence_for_preview_segment(
         clip_transform_hierarchy: sliced_transform_hierarchy,
         clip_track_mattes: sliced_track_mattes,
         clip_scene_settings: BTreeMap::new(),
+        clip_image_sequences: sliced_image_sequences,
         custom_luts: sequence.custom_luts.clone(),
         default_karaoke_subtitle: sequence.default_karaoke_subtitle.clone(),
         track_voice_cleanup: BTreeMap::new(),
@@ -1125,6 +1138,20 @@ fn compute_segment_content_hash(
         hasher.update_json(&sequence.clip_keyer(&clip.id));
         hasher.update_json(&sequence.clip_motion_tracking(&clip.id));
         hasher.update_json(&sequence.resolve_track_pin_for_clip(&clip.id));
+        if let Some(seq_spec) = sequence.clip_image_sequence(&clip.id) {
+            hasher.update_str("IMG_SEQ");
+            hasher.update_json(seq_spec);
+            for seq_path in seq_spec.all_referenced_paths() {
+                if let Some(fp) = fingerprints.get(seq_path) {
+                    hasher.update_str(&fp.path);
+                    hasher.update_u64(fp.byte_len);
+                    hasher.update_u64(fp.modified_unix_ms);
+                } else {
+                    hasher.update_str(seq_path);
+                    hasher.update_str("NO_SEQ_FP");
+                }
+            }
+        }
         hasher.update_json(&sequence.clip_transform_hierarchy(&clip.id));
         hasher.update_json(&sequence.resolve_clip_hierarchy(&clip.id));
         hasher.update_json(&sequence.clip_track_matte(&clip.id));

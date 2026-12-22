@@ -328,6 +328,305 @@ export interface ResolvedWorldStageMapView {
 
 export const GRAPH_NODE_WIDTH = 186;
 export const GRAPH_NODE_HEIGHT = 68;
+export const GRAPH_LABEL_PILL_HEIGHT = 24;
+
+export interface WorldGraphPillMetrics {
+  readonly labelText: string;
+  readonly fullPillText: string;
+  readonly width: number;
+  readonly height: number;
+}
+
+export interface WorldGraphEdgeLayout {
+  readonly relationId: string;
+  readonly pathD: string;
+  readonly controlX: number;
+  readonly controlY: number;
+  readonly labelX: number;
+  readonly labelY: number;
+  readonly pillX: number;
+  readonly pillY: number;
+  readonly pillWidth: number;
+  readonly pillHeight: number;
+  readonly fullPillText: string;
+}
+
+interface BoxRect {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+function truncateGraphPillLabel(text: string, maxChars: number): string {
+  const clean = text.trim();
+  if (clean.length <= maxChars) return clean;
+  return `${clean.slice(0, maxChars - 1)}…`;
+}
+
+export function computeRelationPillMetrics(
+  label: string,
+  hasEvidence: boolean,
+): WorldGraphPillMetrics {
+  const labelText = truncateGraphPillLabel(label, 14);
+  const fullPillText = hasEvidence ? `根拠付 · ${labelText}` : labelText;
+  const width = Math.max(92, Math.ceil(fullPillText.length * 11.4 + 22));
+  return {
+    labelText,
+    fullPillText,
+    width,
+    height: GRAPH_LABEL_PILL_HEIGHT,
+  };
+}
+
+function rectsIntersectWithMargin(a: BoxRect, b: BoxRect, margin = 0): boolean {
+  return (
+    a.x < b.x + b.width + margin &&
+    a.x + a.width + margin > b.x &&
+    a.y < b.y + b.height + margin &&
+    a.y + a.height + margin > b.y
+  );
+}
+
+function computeNodeBorderAnchor(
+  centerX: number,
+  centerY: number,
+  dirX: number,
+  dirY: number,
+  dist: number,
+  margin: number,
+): { readonly x: number; readonly y: number } {
+  const hw = GRAPH_NODE_WIDTH / 2 + margin;
+  const hh = GRAPH_NODE_HEIGHT / 2 + margin;
+  const scaleX = Math.abs(dirX) > 1e-6 ? hw / Math.abs(dirX) : Number.POSITIVE_INFINITY;
+  const scaleY = Math.abs(dirY) > 1e-6 ? hh / Math.abs(dirY) : Number.POSITIVE_INFINITY;
+  const inset = Math.min(dist * 0.42, Math.min(scaleX, scaleY));
+  return {
+    x: centerX + dirX * inset,
+    y: centerY + dirY * inset,
+  };
+}
+
+function evaluateQuadBezierPoint(
+  x1: number,
+  y1: number,
+  cx: number,
+  cy: number,
+  x2: number,
+  y2: number,
+  t: number,
+): { readonly x: number; readonly y: number } {
+  const mt = 1 - t;
+  return {
+    x: mt * mt * x1 + 2 * mt * t * cx + t * t * x2,
+    y: mt * mt * y1 + 2 * mt * t * cy + t * t * y2,
+  };
+}
+
+/**
+ * すべてのノードカード外接矩形および既配置の関係ラベル札との交差を避けるように、
+ * 各関係エッジの二次ベジェ曲線と説明札の配置座標を一括算出する。
+ */
+export function computeWorldGraphEdgeLayouts(
+  edges: readonly ResolvedGraphRelation[],
+  nodePositions: ReadonlyMap<string, WorldGraphNodePosition>,
+): ReadonlyMap<string, WorldGraphEdgeLayout> {
+  const layouts = new Map<string, WorldGraphEdgeLayout>();
+  const nodeObstacles: Array<BoxRect & { readonly entryId: string }> = [];
+  for (const [entryId, pos] of nodePositions) {
+    nodeObstacles.push({
+      entryId,
+      x: pos.x,
+      y: pos.y,
+      width: GRAPH_NODE_WIDTH,
+      height: GRAPH_NODE_HEIGHT,
+    });
+  }
+
+  const placedPills: BoxRect[] = [];
+  const tCandidates = [0.5, 0.42, 0.58, 0.34, 0.66, 0.26, 0.74] as const;
+
+  for (const rel of edges) {
+    const sourcePos = nodePositions.get(rel.sourceEntry.entryId);
+    const targetPos = nodePositions.get(rel.targetEntry.entryId);
+    if (!sourcePos || !targetPos) continue;
+
+    const pillMetrics = computeRelationPillMetrics(rel.edge.label, rel.evidenceEntry !== null);
+    const sx = sourcePos.x + GRAPH_NODE_WIDTH / 2;
+    const sy = sourcePos.y + GRAPH_NODE_HEIGHT / 2;
+    const tx = targetPos.x + GRAPH_NODE_WIDTH / 2;
+    const ty = targetPos.y + GRAPH_NODE_HEIGHT / 2;
+
+    const dx = tx - sx;
+    const dy = ty - sy;
+    const dist = Math.max(1, Math.hypot(dx, dy));
+    const ux = dx / dist;
+    const uy = dy / dist;
+
+    const startPt = computeNodeBorderAnchor(sx, sy, ux, uy, dist, 2);
+    const endPt = computeNodeBorderAnchor(tx, ty, -ux, -uy, dist, 6);
+    const x1 = startPt.x;
+    const y1 = startPt.y;
+    const x2 = endPt.x;
+    const y2 = endPt.y;
+
+    const midX = (x1 + x2) / 2;
+    const midY = (y1 + y2) / 2;
+    const isHorizontalRow = Math.abs(dy) < 48;
+    const nx = isHorizontalRow ? 0 : -uy;
+    const ny = isHorizontalRow ? 1 : ux;
+
+    const curveOffsets: number[] =
+      rel.pairTotal <= 1
+        ? isHorizontalRow
+          ? [96, -96, 136, -136, 180, -180, 224, -224, 272, -272, 324, -324]
+          : [0, 40, -40, 82, -82, 126, -126, 174, -174, 226, -226, 282, -282, 342, -342]
+        : (() => {
+            const base = (rel.pairIndex - (rel.pairTotal - 1) / 2) * 64;
+            return [
+              base,
+              base + 44,
+              base - 44,
+              base + 92,
+              base - 92,
+              base + 144,
+              base - 144,
+              base + 200,
+              base - 200,
+            ];
+          })();
+
+    const scoreCandidate = (cx: number, cy: number, lx: number, ly: number, offsetCost: number) => {
+      const pillX = Math.round(lx - pillMetrics.width / 2);
+      const pillY = Math.round(ly - pillMetrics.height / 2);
+      const pillRect: BoxRect = {
+        x: pillX,
+        y: pillY,
+        width: pillMetrics.width,
+        height: pillMetrics.height,
+      };
+
+      let hardNodeHits = 0;
+      let nearNodeHits = 0;
+      for (const nodeRect of nodeObstacles) {
+        if (rectsIntersectWithMargin(pillRect, nodeRect, 0)) {
+          hardNodeHits += 1;
+        } else if (rectsIntersectWithMargin(pillRect, nodeRect, 10)) {
+          nearNodeHits += 1;
+        }
+      }
+
+      let hardPillHits = 0;
+      let nearPillHits = 0;
+      for (const otherPill of placedPills) {
+        if (rectsIntersectWithMargin(pillRect, otherPill, 0)) {
+          hardPillHits += 1;
+        } else if (rectsIntersectWithMargin(pillRect, otherPill, 8)) {
+          nearPillHits += 1;
+        }
+      }
+
+      let curveCrossings = 0;
+      for (const sampleT of [0.18, 0.3, 0.42, 0.58, 0.7, 0.82]) {
+        const pt = evaluateQuadBezierPoint(x1, y1, cx, cy, x2, y2, sampleT);
+        const ptRect: BoxRect = { x: pt.x - 3, y: pt.y - 3, width: 6, height: 6 };
+        for (const nodeRect of nodeObstacles) {
+          if (
+            nodeRect.entryId === rel.sourceEntry.entryId ||
+            nodeRect.entryId === rel.targetEntry.entryId
+          ) {
+            continue;
+          }
+          if (rectsIntersectWithMargin(ptRect, nodeRect, 4)) {
+            curveCrossings += 1;
+            break;
+          }
+        }
+      }
+
+      const outOfBounds = (pillX < 16 ? 1 : 0) + (pillY < 16 ? 1 : 0);
+      const score =
+        hardNodeHits * 1_000_000 +
+        hardPillHits * 100_000 +
+        outOfBounds * 50_000 +
+        nearNodeHits * 2_000 +
+        nearPillHits * 1_000 +
+        curveCrossings * 300 +
+        offsetCost;
+
+      return {
+        cx,
+        cy,
+        lx,
+        ly,
+        pillRect,
+        hardNodeHits,
+        hardPillHits,
+        outOfBounds,
+        score,
+      };
+    };
+
+    let best: ReturnType<typeof scoreCandidate> | null = null;
+
+    for (const offset of curveOffsets) {
+      const cx = midX + nx * offset;
+      const cy = midY + ny * offset;
+      for (const t of tCandidates) {
+        const pt = evaluateQuadBezierPoint(x1, y1, cx, cy, x2, y2, t);
+        const cand = scoreCandidate(
+          cx,
+          cy,
+          pt.x,
+          pt.y,
+          Math.abs(offset) * 0.65 + Math.abs(t - 0.5) * 160,
+        );
+        if (!best || cand.score < best.score) {
+          best = cand;
+        }
+      }
+    }
+
+    // Fallback spiral search if dense manual placement caused all standard arc candidates to collide
+    if (!best || best.hardNodeHits > 0 || best.hardPillHits > 0 || best.outOfBounds > 0) {
+      for (let radius = 48; radius <= 520; radius += 36) {
+        for (let step = 0; step < 16; step += 1) {
+          const angle = (step * Math.PI * 2) / 16;
+          const lx = midX + Math.cos(angle) * radius;
+          const ly = midY + Math.sin(angle) * radius;
+          const cx = 2 * lx - 0.5 * (x1 + x2);
+          const cy = 2 * ly - 0.5 * (y1 + y2);
+          const cand = scoreCandidate(cx, cy, lx, ly, radius * 1.2);
+          if (!best || cand.score < best.score) {
+            best = cand;
+          }
+        }
+        if (best && best.hardNodeHits === 0 && best.hardPillHits === 0 && best.outOfBounds === 0) {
+          break;
+        }
+      }
+    }
+
+    if (!best) continue;
+    const chosen = best;
+    placedPills.push(chosen.pillRect);
+    layouts.set(rel.edge.relationId, {
+      relationId: rel.edge.relationId,
+      pathD: `M ${Math.round(x1)} ${Math.round(y1)} Q ${Math.round(chosen.cx)} ${Math.round(chosen.cy)} ${Math.round(x2)} ${Math.round(y2)}`,
+      controlX: Math.round(chosen.cx),
+      controlY: Math.round(chosen.cy),
+      labelX: Math.round(chosen.lx),
+      labelY: Math.round(chosen.ly),
+      pillX: chosen.pillRect.x,
+      pillY: chosen.pillRect.y,
+      pillWidth: chosen.pillRect.width,
+      pillHeight: chosen.pillRect.height,
+      fullPillText: pillMetrics.fullPillText,
+    });
+  }
+
+  return layouts;
+}
 
 let graphMapIdSeq = 0;
 
@@ -712,44 +1011,68 @@ export function computeAutoGraphPositions(
 
   const placed = new Set<string>();
   let cursorX = 72;
-  const topRowY = 90;
+  const topRowY = 92;
+  let maxClusterBottomY = topRowY + GRAPH_NODE_HEIGHT;
 
-  // 1. Place affiliated clusters first so group hulls read cleanly side-by-side
+  // 1. Place affiliated clusters first with generous corridors so group hulls and edge labels stay clear
   for (const [groupId, memberIds] of membersByGroup) {
     if (!entryIds.has(groupId)) continue;
-    const cols = Math.max(1, Math.min(2, memberIds.length));
-    const clusterWidth = cols * 230;
-    const groupCenterX = cursorX + Math.max(0, (clusterWidth - GRAPH_NODE_WIDTH) / 2);
+    const unplacedMembers = memberIds.filter((memberId) => !placed.has(memberId));
+    if (placed.has(groupId) && unplacedMembers.length === 0) continue;
 
-    positions[groupId] = { x: Math.round(groupCenterX), y: topRowY };
-    placed.add(groupId);
+    if (!placed.has(groupId)) {
+      const cols = Math.max(1, Math.min(2, memberIds.length));
+      const clusterWidth = cols * 270;
+      const groupCenterX = cursorX + Math.max(0, (clusterWidth - GRAPH_NODE_WIDTH) / 2);
 
-    memberIds.forEach((memberId, idx) => {
-      if (placed.has(memberId)) return;
-      const col = idx % cols;
-      const row = Math.floor(idx / cols);
-      positions[memberId] = {
-        x: Math.round(cursorX + col * 224),
-        y: Math.round(topRowY + 128 + row * 108),
-      };
-      placed.add(memberId);
-    });
+      positions[groupId] = { x: Math.round(groupCenterX), y: topRowY };
+      placed.add(groupId);
 
-    cursorX += Math.max(250, clusterWidth + 68);
+      unplacedMembers.forEach((memberId, idx) => {
+        const col = idx % cols;
+        const row = Math.floor(idx / cols);
+        const y = Math.round(topRowY + 148 + row * 136);
+        positions[memberId] = {
+          x: Math.round(cursorX + col * 268),
+          y,
+        };
+        placed.add(memberId);
+        maxClusterBottomY = Math.max(maxClusterBottomY, y + GRAPH_NODE_HEIGHT);
+      });
+
+      cursorX += Math.max(320, clusterWidth + 92);
+    } else {
+      // Group was already placed as a member of an upper group: arrange its sub-members cleanly in the next column
+      const parentPos = positions[groupId];
+      const subCols = Math.max(1, Math.min(2, unplacedMembers.length));
+      const subBaseX = Math.max(cursorX, parentPos.x + 280);
+      unplacedMembers.forEach((memberId, idx) => {
+        const col = idx % subCols;
+        const row = Math.floor(idx / subCols);
+        const y = Math.round(parentPos.y + row * 136);
+        positions[memberId] = {
+          x: Math.round(subBaseX + col * 268),
+          y,
+        };
+        placed.add(memberId);
+        maxClusterBottomY = Math.max(maxClusterBottomY, y + GRAPH_NODE_HEIGHT);
+      });
+      cursorX = Math.max(cursorX, subBaseX + subCols * 268 + 80);
+    }
   }
 
-  // 2. Place remaining ungrouped entries in clean columns by kind band
+  // 2. Place remaining ungrouped entries in spacious rows so curved relation labels fit cleanly between cards
   const remaining = entries.filter((e) => !placed.has(e.entryId));
   const bandCols = Math.max(2, Math.min(3, Math.ceil(Math.sqrt(Math.max(1, remaining.length)))));
   const baseStartX = placed.size > 0 ? 72 : 84;
-  const baseStartY = placed.size > 0 ? 404 : 96;
+  const baseStartY = placed.size > 0 ? Math.max(430, maxClusterBottomY + 136) : 96;
 
   remaining.forEach((entry, idx) => {
     const col = idx % bandCols;
     const row = Math.floor(idx / bandCols);
     positions[entry.entryId] = {
-      x: Math.round(baseStartX + col * 296),
-      y: Math.round(baseStartY + row * 136),
+      x: Math.round(baseStartX + col * 336),
+      y: Math.round(baseStartY + row * 168),
     };
   });
 

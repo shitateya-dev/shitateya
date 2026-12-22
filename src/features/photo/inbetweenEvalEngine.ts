@@ -2045,11 +2045,11 @@ export function buildInbetweenEvaluationReport(
       ? rejectionReasonsSummaryJa.map((item) => `- ${item}`)
       : ["- 見送り対象の動きはありません"]),
     "",
-    "## 4. 回想衣装 vs 現在衣装の整合性・固定原画・採用設定版（#509）の維持確認",
+    "## 4. 回想衣装 vs 現在衣装の整合性・固定原画・採用設定版の維持確認",
     `- 回想衣装／現在衣装の取り違え件数: ${totalCostumeMismatches} 件（${allCostumesMatched ? "合格・混同なし" : "要修正"}）`,
     `- 固定原画の維持: ${allKeyDrawingsPreserved ? "100% 維持（全シーン改変なし）" : "不整合あり"}`,
     `- 意図した止め区間の長さ維持: ${allHoldSpansPreserved ? "100% 維持（補間対象から自動除外）" : "不整合あり"}`,
-    `- 採用設定版（#509）の維持: ${allBibleVersionsPreserved ? "100% 維持" : "不整合あり"}`,
+    `- 採用設定版の維持: ${allBibleVersionsPreserved ? "100% 維持" : "不整合あり"}`,
     ...perSceneBindings.map(
       (b) =>
         `  - ${b.motionTitleJa}（${b.cutLabelJa}）: ${b.adoptedCostumeLabelJa} ／ 設定版 ${b.adoptedBibleVersionLabel} ／ 衣装取り違え ${b.costumeMismatchCount}件 ／ 固定原画 ${b.keyDrawingMatchPercent}%`,

@@ -994,7 +994,7 @@ export function SnsBatchExportModal({
                         type="button"
                         data-testid="sns-add-custom-submit"
                         onClick={handleAddCustomVariant}
-                        className="rounded-[2px] bg-[var(--accent-focus)] px-2.5 py-0.5 text-[10px] font-semibold text-[#111318] hover:brightness-110"
+                        className="rounded-[2px] bg-[var(--accent-focus)] px-2.5 py-0.5 text-[10px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110"
                       >
                         追加
                       </button>
@@ -1103,7 +1103,7 @@ export function SnsBatchExportModal({
               data-testid="sns-batch-export-btn"
               disabled={exporting || enabledVariants.length === 0}
               onClick={() => void handleRunBatchExport()}
-              className="inline-flex items-center gap-1.5 rounded-[3px] bg-[var(--accent-focus)] px-3.5 py-1.5 text-[11px] font-semibold text-[#111318] hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-45"
+              className="inline-flex items-center gap-1.5 rounded-[3px] bg-[var(--accent-focus)] px-3.5 py-1.5 text-[11px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-45"
             >
               <Download className="h-3.5 w-3.5" />
               <span className="tabular-nums">

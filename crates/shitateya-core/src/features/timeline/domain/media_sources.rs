@@ -19,6 +19,17 @@ pub enum TimelineMediaUser {
         overlay_id: String,
         name: String,
     },
+    ImageSequenceFrame {
+        track_id: String,
+        clip_id: String,
+        name: String,
+        frame_number: u64,
+    },
+    ImageSequenceSubstitute {
+        track_id: String,
+        clip_id: String,
+        name: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -99,10 +110,80 @@ impl TimelineSequence {
                     },
                 })
         });
+        let image_sequence_sources = self.tracks.iter().flat_map(|track| {
+            track.clips.iter().flat_map(move |clip| {
+                let mut entries = Vec::new();
+                if let Some(seq_spec) = self.clip_image_sequences.get(&clip.id) {
+                    for (&frame_number, path) in &seq_spec.frames {
+                        if !path.trim().is_empty() {
+                            entries.push(TimelineMediaSource {
+                                path: path.clone(),
+                                user: TimelineMediaUser::ImageSequenceFrame {
+                                    track_id: track.id.clone(),
+                                    clip_id: clip.id.clone(),
+                                    name: clip.name.clone(),
+                                    frame_number,
+                                },
+                            });
+                        }
+                    }
+                    if let Some(ref sub_path) = seq_spec.substitute_path {
+                        if !sub_path.trim().is_empty() {
+                            entries.push(TimelineMediaSource {
+                                path: sub_path.clone(),
+                                user: TimelineMediaUser::ImageSequenceSubstitute {
+                                    track_id: track.id.clone(),
+                                    clip_id: clip.id.clone(),
+                                    name: clip.name.clone(),
+                                },
+                            });
+                        }
+                    }
+                }
+                entries
+            })
+        });
+        let nested_image_sequence_sources = self.compound_definitions.values().flat_map(|def| {
+            def.tracks.iter().flat_map(move |track| {
+                track.clips.iter().flat_map(move |clip| {
+                    let mut entries = Vec::new();
+                    if let Some(seq_spec) = def.clip_image_sequences.get(&clip.id) {
+                        for (&frame_number, path) in &seq_spec.frames {
+                            if !path.trim().is_empty() {
+                                entries.push(TimelineMediaSource {
+                                    path: path.clone(),
+                                    user: TimelineMediaUser::ImageSequenceFrame {
+                                        track_id: track.id.clone(),
+                                        clip_id: clip.id.clone(),
+                                        name: clip.name.clone(),
+                                        frame_number,
+                                    },
+                                });
+                            }
+                        }
+                        if let Some(ref sub_path) = seq_spec.substitute_path {
+                            if !sub_path.trim().is_empty() {
+                                entries.push(TimelineMediaSource {
+                                    path: sub_path.clone(),
+                                    user: TimelineMediaUser::ImageSequenceSubstitute {
+                                        track_id: track.id.clone(),
+                                        clip_id: clip.id.clone(),
+                                        name: clip.name.clone(),
+                                    },
+                                });
+                            }
+                        }
+                    }
+                    entries
+                })
+            })
+        });
         clips
+            .chain(image_sequence_sources)
             .chain(separate_audio)
             .chain(trim_path_markers)
             .chain(nested_clips)
+            .chain(nested_image_sequence_sources)
             .chain(nested_separate_audio)
             .collect()
     }
@@ -148,6 +229,14 @@ impl TimelineSequence {
             if let Some(next) = tp.marker.image_path.as_ref().and_then(|p| remap.get(p)) {
                 tp.marker.image_path = Some(next.clone());
                 changed += 1;
+            }
+        }
+        for seq_spec in self.clip_image_sequences.values_mut() {
+            changed += seq_spec.remap_paths(remap);
+        }
+        for def in self.compound_definitions.values_mut() {
+            for seq_spec in def.clip_image_sequences.values_mut() {
+                changed += seq_spec.remap_paths(remap);
             }
         }
         changed

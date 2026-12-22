@@ -1896,7 +1896,7 @@ export function ExportModal({
                     data-testid="export-retry-btn"
                     disabled={isExportRunning}
                     onClick={() => void handleRunExport()}
-                    className="inline-flex h-[24px] items-center gap-1 rounded-[3px] bg-[var(--accent-focus)] px-2.5 text-[10px] font-semibold text-[#111318] hover:brightness-110 disabled:opacity-50"
+                    className="inline-flex h-[24px] items-center gap-1 rounded-[3px] bg-[var(--accent-focus)] px-2.5 text-[10px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110 disabled:opacity-50"
                   >
                     <RefreshCw className="h-3 w-3" />
                     <span>再試行</span>
@@ -2091,7 +2091,7 @@ export function ExportModal({
                     data-testid="render-queue-start-btn"
                     disabled={queueTotals.queuedCount === 0}
                     onClick={() => void handleRunRenderQueue()}
-                    className="inline-flex items-center gap-1 rounded-[3px] bg-[var(--accent-focus)] px-3.5 py-1 text-[11px] font-semibold text-[#111318] hover:brightness-110 disabled:opacity-50"
+                    className="inline-flex items-center gap-1 rounded-[3px] bg-[var(--accent-focus)] px-3.5 py-1 text-[11px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110 disabled:opacity-50"
                   >
                     <Play className="h-3 w-3 fill-current" />
                     <span>すべて書き出し開始</span>
@@ -2123,7 +2123,7 @@ export function ExportModal({
                   type="button"
                   disabled={isExportRunning}
                   onClick={() => void handleRunExport()}
-                  className="whitespace-nowrap rounded-[3px] bg-[var(--accent-focus)] px-3.5 py-1 text-[11px] font-medium text-[#111318] hover:brightness-110 disabled:opacity-50"
+                  className="whitespace-nowrap rounded-[3px] bg-[var(--accent-focus)] px-3.5 py-1 text-[11px] font-medium text-[var(--accent-on-solid)] hover:brightness-110 disabled:opacity-50"
                 >
                   {primaryActionLabel}
                 </button>

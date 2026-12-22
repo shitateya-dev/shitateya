@@ -6,6 +6,7 @@ pub mod color_pipeline;
 pub mod compound;
 pub mod cube_lut;
 pub mod export_encoding;
+pub mod image_sequence;
 pub mod karaoke;
 pub mod keying;
 pub mod markers;
@@ -103,6 +104,11 @@ pub use export_encoding::{
     FrameRateMode, FrameRatePlan, LoudnessMeasurement, LoudnessPreset, LoudnessStatus,
     LoudnessTarget, OutputLoudness, ResolvedVideoEncoding, VideoEncodingSettings,
     VideoExportProgress, VideoRateControl,
+};
+pub use image_sequence::{
+    format_sequence_filename, is_png_filename, parse_sequence_filename, GapPolicy,
+    ImageSequenceClipSpec, ParsedSequenceFilename, PngSequenceExportOutcome, PngSequenceExportSpec,
+    ResolvedSequenceFrame, MAX_IMAGE_SEQUENCE_SLOTS,
 };
 pub use markers::{
     estimate_beats_from_mono_pcm, BeatDetectionOptions, DetectedBeats, TimelineMarker,
@@ -1449,6 +1455,9 @@ pub struct TimelineSequence {
     /// Optional per-clip scene setting references (characters, location, costume) persisted inside `.sht`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub clip_scene_settings: BTreeMap<String, ClipSceneSettingRefs>,
+    /// Per-clip transparent PNG image sequence specifications persisted inside `.sht`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub clip_image_sequences: BTreeMap<String, ImageSequenceClipSpec>,
     /// Project-embedded custom `.cube` LUT library persisted inside `.sht`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub custom_luts: BTreeMap<String, CustomLutEntry>,
@@ -1501,6 +1510,7 @@ impl TimelineSequence {
             clip_transform_hierarchy: BTreeMap::new(),
             clip_track_mattes: BTreeMap::new(),
             clip_scene_settings: BTreeMap::new(),
+            clip_image_sequences: BTreeMap::new(),
             custom_luts: BTreeMap::new(),
             default_karaoke_subtitle: None,
             track_voice_cleanup: BTreeMap::new(),
@@ -1529,6 +1539,21 @@ impl TimelineSequence {
     /// Converts a positive millisecond duration into a positive integer frame count (`>= 1`).
     pub fn frame_count_for_duration_ms(duration_ms: u32, fps: u32) -> u64 {
         Self::frame_index_for_time_ms(duration_ms, fps).max(1)
+    }
+
+    /// Returns total timeline duration in integer frames, respecting explicit frame-based
+    /// ranges on video clips as well as millisecond-based elements.
+    pub fn total_frames(&self) -> u64 {
+        let fps = self.fps.max(1);
+        let max_video_frame = self
+            .tracks
+            .iter()
+            .filter(|t| t.kind == TrackKind::Video)
+            .map(|t| t.tail_frame(fps))
+            .max()
+            .unwrap_or(0);
+        let from_ms = Self::frame_index_for_time_ms(self.total_duration_ms(), fps);
+        max_video_frame.max(from_ms)
     }
 
     pub fn total_duration_ms(&self) -> u32 {
@@ -1930,6 +1955,7 @@ impl TimelineSequence {
                 } else if !is_still_image_path(&clip.source_path)
                     && !is_model3d_path(&clip.source_path)
                     && self.clip_model3d(&clip.id).is_none()
+                    && self.clip_image_sequence(&clip.id).is_none()
                 {
                     intervals.push((clip.start_ms, clip.end_ms()));
                 }
@@ -2046,6 +2072,70 @@ impl TimelineSequence {
 
     pub fn clip_keyer(&self, clip_id: &str) -> Option<&ClipKeyerSpec> {
         self.clip_keyers.get(clip_id)
+    }
+
+    pub fn clip_image_sequence(&self, clip_id: &str) -> Option<&ImageSequenceClipSpec> {
+        self.clip_image_sequences.get(clip_id)
+    }
+
+    pub fn set_clip_image_sequence(
+        &mut self,
+        clip_id: &str,
+        spec: Option<ImageSequenceClipSpec>,
+    ) -> Result<(), TimelineError> {
+        let (track, _) = self
+            .find_clip(clip_id)
+            .ok_or_else(|| TimelineError::ClipNotFound(clip_id.to_string()))?;
+        if track.kind != TrackKind::Video {
+            return Err(TimelineError::InvalidSpec(format!(
+                "Image sequence applies to video track clips only (clip '{clip_id}' is on a non-video track)"
+            )));
+        }
+        match spec {
+            Some(mut s) => {
+                s.recompute_missing_indices()?;
+                s.validate()?;
+                self.clip_image_sequences.insert(clip_id.to_string(), s);
+            }
+            None => {
+                self.clip_image_sequences.remove(clip_id);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn set_clip_image_sequence_gap_policy(
+        &mut self,
+        clip_id: &str,
+        gap_policy: GapPolicy,
+        substitute_path: Option<String>,
+    ) -> Result<(), TimelineError> {
+        let spec = self.clip_image_sequences.get_mut(clip_id).ok_or_else(|| {
+            TimelineError::InvalidSpec(format!("クリップ '{clip_id}' は連番PNG素材ではありません"))
+        })?;
+        spec.set_gap_policy(gap_policy, substitute_path)
+    }
+
+    pub fn replace_clip_image_sequence_frame(
+        &mut self,
+        clip_id: &str,
+        frame_number: u64,
+        new_path: String,
+    ) -> Result<(), TimelineError> {
+        let spec = self.clip_image_sequences.get_mut(clip_id).ok_or_else(|| {
+            TimelineError::InvalidSpec(format!("クリップ '{clip_id}' は連番PNG素材ではありません"))
+        })?;
+        spec.replace_frame(frame_number, new_path)?;
+        let first_path = spec.first_present_path().map(str::to_string);
+        if let Some(first_path) = first_path {
+            for track in &mut self.tracks {
+                if let Some(clip) = track.clips.iter_mut().find(|c| c.id == clip_id) {
+                    clip.source_path = first_path;
+                    break;
+                }
+            }
+        }
+        Ok(())
     }
 
     pub fn clip_motion_tracking(&self, clip_id: &str) -> Option<&ClipMotionTrackingSpec> {
@@ -3472,6 +3562,10 @@ impl TimelineSequence {
             self.clip_scene_settings
                 .insert(candidate_right_id.clone(), settings);
         }
+        if let Some(seq_spec) = self.clip_image_sequences.get(clip_id).cloned() {
+            self.clip_image_sequences
+                .insert(candidate_right_id.clone(), seq_spec);
+        }
         Ok(candidate_right_id)
     }
 
@@ -3527,6 +3621,7 @@ impl TimelineSequence {
             }
         }
         self.clip_scene_settings.remove(clip_id);
+        self.clip_image_sequences.remove(clip_id);
         self.compound_instance_metadata.remove(clip_id);
         if let Some(cid) = removed_compound_id {
             self.prune_unused_compound_definition(&cid);
@@ -3876,12 +3971,49 @@ impl TimelineSequence {
             .filter(|m| m.is_active())
             .cloned();
         let uses_track_matte_full_canvas = track_matte.is_some() && !is_slide_transition;
+        let (resolved_source_path, resolved_is_still, is_blank_frame, uses_image_seq_full_canvas) =
+            if let Some(seq_spec) = self.clip_image_sequence(&clip.id) {
+                let local_frame_offset = if holding_tail {
+                    exact_frame_range
+                        .map_or_else(
+                            || Self::frame_count_for_duration_ms(clip.duration_ms, self.fps),
+                            |(sf, ef)| ef.saturating_sub(sf),
+                        )
+                        .saturating_sub(1)
+                } else if let Some((sf, _)) = exact_frame_range {
+                    frame_index.saturating_sub(sf)
+                } else {
+                    Self::frame_index_for_time_ms(transform_local_ms, self.fps)
+                };
+                match seq_spec.resolve_at_timeline_frame(
+                    local_frame_offset,
+                    clip.source_in_frame,
+                    clip.source_in_ms,
+                    self.fps,
+                    clip.effective_speed(),
+                ) {
+                    ResolvedSequenceFrame::ImagePath(path) => {
+                        (path.to_string(), true, false, !is_slide_transition)
+                    }
+                    ResolvedSequenceFrame::Blank => {
+                        (String::new(), true, true, !is_slide_transition)
+                    }
+                }
+            } else {
+                (
+                    clip.source_path.clone(),
+                    is_still_image_path(&clip.source_path),
+                    false,
+                    false,
+                )
+            };
         ActiveFrameLayer {
             track_id: track.id.clone(),
             track_order: video_track_order,
             clip_id: clip.id.clone(),
-            source_path: clip.source_path.clone(),
-            is_still_image: is_still_image_path(&clip.source_path),
+            source_path: resolved_source_path,
+            is_still_image: resolved_is_still,
+            is_blank_frame,
             source_time_ms,
             source_time_sec: Some(source_time_sec),
             local_time_ms: transform_local_ms,
@@ -3896,7 +4028,8 @@ impl TimelineSequence {
                 || uses_keyer_full_canvas
                 || uses_motion_full_canvas
                 || uses_keyframed_blur_full_canvas
-                || uses_track_matte_full_canvas,
+                || uses_track_matte_full_canvas
+                || uses_image_seq_full_canvas,
             transition,
             model3d,
             advanced_color,
@@ -4154,6 +4287,10 @@ pub struct ActiveFrameLayer {
     pub clip_id: String,
     pub source_path: String,
     pub is_still_image: bool,
+    /// When `true`, this layer intentionally renders nothing (fully transparent) at this frame
+    /// (e.g. an image sequence missing frame under `GapPolicy::LeaveBlank`).
+    #[serde(default)]
+    pub is_blank_frame: bool,
     pub source_time_ms: u32,
     /// Exact rational-grid source timestamp in seconds (eliminates integer-ms rounding drift
     /// against export's `fps={fps}:start_time=0:round=up` filter without wide margin fudge).

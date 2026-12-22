@@ -32,6 +32,7 @@ import {
   type WorldBibleEntryKind,
 } from "./worldBibleEngine";
 import {
+  computeWorldGraphEdgeLayouts,
   GRAPH_NODE_HEIGHT,
   GRAPH_NODE_WIDTH,
   getContextualKindShortLabel,
@@ -68,61 +69,6 @@ const PRESET_ORDER: readonly Exclude<WorldKindPresetId, "custom">[] = [
   "worldbuilding",
   "commercial",
 ];
-
-function computeEdgeGeometry(
-  sourcePos: { readonly x: number; readonly y: number },
-  targetPos: { readonly x: number; readonly y: number },
-  pairIndex: number,
-  pairTotal: number,
-): {
-  readonly pathD: string;
-  readonly labelX: number;
-  readonly labelY: number;
-} {
-  const sx = sourcePos.x + GRAPH_NODE_WIDTH / 2;
-  const sy = sourcePos.y + GRAPH_NODE_HEIGHT / 2;
-  const tx = targetPos.x + GRAPH_NODE_WIDTH / 2;
-  const ty = targetPos.y + GRAPH_NODE_HEIGHT / 2;
-
-  const dx = tx - sx;
-  const dy = ty - sy;
-  const dist = Math.max(1, Math.hypot(dx, dy));
-  const ux = dx / dist;
-  const uy = dy / dist;
-
-  // Offset endpoints so arrowheads land cleanly near node borders
-  const startInset = Math.min(dist * 0.35, 62);
-  const endInset = Math.min(dist * 0.35, 68);
-  const x1 = sx + ux * startInset;
-  const y1 = sy + uy * startInset;
-  const x2 = tx - ux * endInset;
-  const y2 = ty - uy * endInset;
-
-  const midX = (x1 + x2) / 2;
-  const midY = (y1 + y2) / 2;
-  const perpX = -uy;
-  const perpY = ux;
-  const isHorizontalRow = Math.abs(dy) < 48;
-  let cx: number;
-  let cy: number;
-  if (isHorizontalRow && pairTotal <= 1) {
-    // Arc cleanly into the open space below same-row cards so wide Japanese labels never overlap nodes
-    cx = midX;
-    cy = midY + 58;
-  } else {
-    const curveOffset = pairTotal <= 1 ? 18 : (pairIndex - (pairTotal - 1) / 2) * 44;
-    cx = midX + perpX * curveOffset;
-    cy = midY + perpY * curveOffset;
-  }
-  const labelX = 0.25 * x1 + 0.5 * cx + 0.25 * x2;
-  const labelY = 0.25 * y1 + 0.5 * cy + 0.25 * y2;
-
-  return {
-    pathD: `M ${Math.round(x1)} ${Math.round(y1)} Q ${Math.round(cx)} ${Math.round(cy)} ${Math.round(x2)} ${Math.round(y2)}`,
-    labelX: Math.round(labelX),
-    labelY: Math.round(labelY),
-  };
-}
 
 function truncateLabel(text: string, maxChars: number): string {
   const clean = text.trim();
@@ -230,6 +176,11 @@ export function WorldGraphPanel({
     return graphView.nodes[0] ?? null;
   }, [graphState.selectedNodeEntryId, graphView.nodes, selectedRelation]);
 
+  const edgeLayouts = useMemo(
+    () => computeWorldGraphEdgeLayouts(graphView.edges, nodePosById),
+    [graphView.edges, nodePosById],
+  );
+
   const canvasBounds = useMemo(() => {
     let maxX = 920;
     let maxY = 580;
@@ -238,8 +189,12 @@ export function WorldGraphPanel({
       maxX = Math.max(maxX, pos.x + GRAPH_NODE_WIDTH + 120);
       maxY = Math.max(maxY, pos.y + GRAPH_NODE_HEIGHT + 120);
     }
+    for (const layout of edgeLayouts.values()) {
+      maxX = Math.max(maxX, layout.pillX + layout.pillWidth + 64, layout.controlX + 64);
+      maxY = Math.max(maxY, layout.pillY + layout.pillHeight + 64, layout.controlY + 64);
+    }
     return { width: maxX, height: maxY };
-  }, [graphView.nodes, nodePosById]);
+  }, [edgeLayouts, graphView.nodes, nodePosById]);
 
   const activePresetMeta =
     graphState.activePreset !== "custom" ? WORLD_KIND_PRESETS[graphState.activePreset] : null;
@@ -667,16 +622,8 @@ export function WorldGraphPanel({
 
                   {/* Directed & Bidirectional Relation Edge Lines (behind nodes) */}
                   {graphView.edges.map((rel) => {
-                    const sourcePos = nodePosById.get(rel.sourceEntry.entryId);
-                    const targetPos = nodePosById.get(rel.targetEntry.entryId);
-                    if (!sourcePos || !targetPos) return null;
-
-                    const geom = computeEdgeGeometry(
-                      sourcePos,
-                      targetPos,
-                      rel.pairIndex,
-                      rel.pairTotal,
-                    );
+                    const geom = edgeLayouts.get(rel.edge.relationId);
+                    if (!geom) return null;
                     const catMeta = WORLD_RELATION_CATEGORY_META[rel.edge.category];
                     const isSelected = selectedRelation?.edge.relationId === rel.edge.relationId;
 
@@ -778,28 +725,19 @@ export function WorldGraphPanel({
                     );
                   })}
 
-                  {/* Relation Label Pills (rendered above nodes so text is never clipped) */}
+                  {/* Relation Label Pills (obstacle-aware placement so cards and pills never overlap) */}
                   {graphView.edges.map((rel) => {
-                    const sourcePos = nodePosById.get(rel.sourceEntry.entryId);
-                    const targetPos = nodePosById.get(rel.targetEntry.entryId);
-                    if (!sourcePos || !targetPos) return null;
-
-                    const geom = computeEdgeGeometry(
-                      sourcePos,
-                      targetPos,
-                      rel.pairIndex,
-                      rel.pairTotal,
-                    );
+                    const geom = edgeLayouts.get(rel.edge.relationId);
+                    if (!geom) return null;
                     const catMeta = WORLD_RELATION_CATEGORY_META[rel.edge.category];
                     const isSelected = selectedRelation?.edge.relationId === rel.edge.relationId;
-                    const labelText = truncateLabel(rel.edge.label, 14);
-                    const fullPillText = rel.evidenceEntry ? `根拠付 · ${labelText}` : labelText;
-                    const pillWidth = Math.max(92, Math.ceil(fullPillText.length * 11.4 + 22));
 
                     return (
                       <g
                         key={`pill-${rel.edge.relationId}`}
-                        transform={`translate(${Math.round(geom.labelX - pillWidth / 2)}, ${Math.round(geom.labelY - 12)})`}
+                        data-testid={`world-graph-edge-pill-${rel.edge.relationId}`}
+                        data-graph-pill="true"
+                        transform={`translate(${geom.pillX}, ${geom.pillY})`}
                         className="cursor-pointer"
                         onPointerDown={(e) => {
                           e.stopPropagation();
@@ -807,22 +745,22 @@ export function WorldGraphPanel({
                         }}
                       >
                         <rect
-                          width={pillWidth}
-                          height="24"
+                          width={geom.pillWidth}
+                          height={geom.pillHeight}
                           rx="12"
                           fill="var(--bg-surface)"
                           stroke={isSelected ? "var(--accent-focus)" : catMeta.strokeColor}
                           strokeWidth={isSelected ? 2 : 1.25}
                         />
                         <text
-                          x={pillWidth / 2}
+                          x={geom.pillWidth / 2}
                           y="15.5"
                           textAnchor="middle"
                           fill="var(--text-primary)"
                           fontSize="10"
                           fontWeight="600"
                         >
-                          {fullPillText}
+                          {geom.fullPillText}
                         </text>
                       </g>
                     );

@@ -21,8 +21,8 @@ use crate::features::timeline::domain::{
     apply_clip_color_pipeline_rgba, apply_clip_keyer_rgba, apply_tracked_mosaic_blur_rgba,
     evaluate_stabilization_transform, evaluate_track_pin_offset, evaluate_world_transform_at_ms,
     resolve_smooth_zoom_transform_with_fps, smooth_zoom_frame_count, ClipAdvancedColorSpec,
-    ClipTransform, CustomLutEntry, Model3dClipSpec, SmoothZoomMapping, TimelineError,
-    TimelineRenderPlan, TimelineSequence, VideoLayerPlan,
+    ClipTransform, CustomLutEntry, Model3dClipSpec, ResolvedSequenceFrame, SmoothZoomMapping,
+    TimelineError, TimelineRenderPlan, TimelineSequence, VideoLayerPlan,
 };
 
 const LANCZOS_RADIUS: f64 = 3.0;
@@ -1442,6 +1442,7 @@ fn feed_layer_to_fifo(
         });
 
     let is_model3d = layer.is_model3d();
+    let is_image_sequence = layer.is_image_sequence();
     let default_model3d_spec = Model3dClipSpec::default();
     if is_model3d && model3d_renderer.is_none() {
         return Err("3D モデルクリップの書き出しには 3D レンダラーの接続が必要です".to_string());
@@ -1449,10 +1450,11 @@ fn feed_layer_to_fifo(
 
     // 素材の準備（静止画は 1 回だけ読み込み不透明判定も 1 回で済ませる）
     let mut still_img: Option<(RgbaImage, bool)> = None;
+    let mut cached_seq_img: Option<(String, RgbaImage, bool)> = None;
     let mut video_decoder: Option<(Child, u32, u32, Vec<u8>)> = None;
 
-    if is_model3d {
-        // Rendered frame-by-frame via `model3d_renderer`
+    if is_model3d || is_image_sequence {
+        // Rendered frame-by-frame via `model3d_renderer` or `ImageSequenceClipSpec`
     } else if layer.is_still_image {
         let img = image::open(&layer.source_path)
             .map_err(|err| {
@@ -1520,7 +1522,123 @@ fn feed_layer_to_fifo(
             let tr = resolve_layer_transform_with_motion(layer, local_ms, canvas_w, canvas_h, fps);
             let frame_seed = start_frame_seed.saturating_add(frame_idx as i32);
 
-            if let Some((ref img, opaque)) = still_img {
+            if let Some(ref seq_spec) = layer.image_sequence {
+                match seq_spec.resolve_at_timeline_frame(
+                    u64::from(frame_idx),
+                    layer.source_in_frame,
+                    layer.source_in_ms,
+                    fps,
+                    layer.speed,
+                ) {
+                    ResolvedSequenceFrame::Blank => {
+                        out_buf.fill(0);
+                    }
+                    ResolvedSequenceFrame::ImagePath(frame_path) => {
+                        let needs_load = cached_seq_img
+                            .as_ref()
+                            .is_none_or(|(cached_path, _, _)| cached_path != frame_path);
+                        if needs_load {
+                            let loaded = image::open(frame_path)
+                                .map_err(|err| {
+                                    format!(
+                                        "連番PNGフレーム '{frame_path}' を開けませんでした: {err}"
+                                    )
+                                })?
+                                .to_rgba8();
+                            let opaque = loaded.pixels().all(|px| px[3] == 255);
+                            cached_seq_img = Some((frame_path.to_string(), loaded, opaque));
+                        }
+                        let (_, ref img, opaque) = cached_seq_img
+                            .as_ref()
+                            .expect("cached_seq_img loaded above");
+                        if has_frame_effects {
+                            let rendered =
+                                super::frame_renderer::render_box_framed_layer_onto_full_canvas(
+                                    img,
+                                    &tr,
+                                    layer.fit_mode,
+                                    &layer.effects,
+                                    canvas_w,
+                                    canvas_h,
+                                    1.0,
+                                );
+                            out_buf.copy_from_slice(rendered.as_raw());
+                        } else if is_identity_clip_transform(&tr)
+                            && img.width() == canvas_w
+                            && img.height() == canvas_h
+                        {
+                            out_buf.copy_from_slice(img.as_raw());
+                        } else {
+                            let mapping = SmoothZoomMapping::compute(
+                                img.width(),
+                                img.height(),
+                                canvas_w,
+                                canvas_h,
+                                layer.fit_mode,
+                                &tr,
+                            );
+                            if *opaque {
+                                render_smooth_zoom_opaque_rgba_into(
+                                    img.as_raw(),
+                                    img.width(),
+                                    &mapping,
+                                    &mut scratch,
+                                    &mut out_buf,
+                                );
+                            } else {
+                                render_smooth_zoom_rgba_into(
+                                    img.as_raw(),
+                                    img.width(),
+                                    &mapping,
+                                    &mut scratch,
+                                    &mut out_buf,
+                                );
+                            }
+                        }
+                        if let Some(ref keyer) = layer.keyer {
+                            if keyer.is_active() {
+                                apply_clip_keyer_rgba(&mut out_buf, canvas_w, canvas_h, keyer);
+                            }
+                        }
+                        if apply_adv_color {
+                            apply_clip_color_pipeline_rgba(
+                                &mut out_buf,
+                                canvas_w,
+                                canvas_h,
+                                &layer.adjustment,
+                                layer.advanced_color.as_ref(),
+                                custom_luts,
+                                frame_seed,
+                                false,
+                            );
+                        }
+                        if let Some(ref track) = layer.motion_track {
+                            if track.is_mosaic_blur_active() {
+                                apply_tracked_mosaic_blur_rgba(
+                                    &mut out_buf,
+                                    canvas_w,
+                                    canvas_h,
+                                    track,
+                                    local_ms,
+                                );
+                            }
+                        }
+                        if has_keyframed_blur {
+                            let blur_sigma = layer
+                                .evaluate_blur_radius_at_ms(local_ms, fps)
+                                .unwrap_or(0.0);
+                            if blur_sigma > 0.05 {
+                                apply_gaussian_blur_rgba_in_place(
+                                    &mut out_buf,
+                                    canvas_w,
+                                    canvas_h,
+                                    blur_sigma,
+                                );
+                            }
+                        }
+                    }
+                }
+            } else if let Some((ref img, opaque)) = still_img {
                 let transform_changed = last_still_tr.as_ref() != Some(&tr);
                 if transform_changed {
                     let target_buf: &mut [u8] = if per_frame_still_post {

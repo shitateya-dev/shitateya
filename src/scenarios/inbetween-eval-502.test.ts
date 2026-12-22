@@ -430,7 +430,8 @@ describe("Issue #502 利用者シナリオ: 前後原画参照の中割り補間
     expect(report.costumeAndVersionSummary.allBibleVersionsPreserved).toBe(true);
     expect(report.formattedMarkdownJa).toContain("回想衣装／現在衣装の取り違え件数: 0 件");
     expect(report.formattedMarkdownJa).toContain("固定原画の維持: 100% 維持");
-    expect(report.formattedMarkdownJa).toContain("採用設定版（#509）の維持: 100% 維持");
+    expect(report.formattedMarkdownJa).toContain("採用設定版の維持: 100% 維持");
+    expect(report.formattedMarkdownJa).not.toContain("#509");
 
     // 6. UI 統合スモーク検証: OnionSkinPanel タブ統合・PhotoInspector・評価スタジオモーダルに
     //    日本語 UI が揃い、内部管理用の生 ID が一切露出しないこと
