@@ -118,6 +118,21 @@ import {
   useSelectionInverted,
 } from "./photoTransformHandles";
 import {
+  type CloneStampStroke,
+  clampNormalizedPoint,
+  type NormalizedPoint,
+  type RetouchStroke,
+  radiusPxToNormalized,
+  type SpotHealStroke,
+} from "./retouchHealEngine";
+import {
+  getRetouchHealState,
+  resolveLayerRetouchHeal,
+  resolveProjectRetouchHealMap,
+  retouchHealActions,
+  useRetouchHealState,
+} from "./retouchHealStore";
+import {
   type BrushStrokeRecord,
   computeSelectionFromDrag,
   createSampledColor,
@@ -481,6 +496,11 @@ export function PhotoViewport({
   const [activeCloneSourcePreview, setActiveCloneSourcePreview] = useState<CloneStampSource | null>(
     null,
   );
+  const [activeRetouchHealStroke, setActiveRetouchHealStroke] = useState<RetouchStroke | null>(
+    null,
+  );
+  const [activeRetouchClonePreview, setActiveRetouchClonePreview] =
+    useState<NormalizedPoint | null>(null);
   const [cloneHintHud, setCloneHintHud] = useState<string | null>(null);
   const cloneHintTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [draggingGuide, setDraggingGuide] = useState<{
@@ -667,6 +687,20 @@ export function PhotoViewport({
   const activeLayerTextWarpTelop = useMemo(
     () => resolveProjectTextWarpTelopMap(textWarpTelopState, projectId),
     [textWarpTelopState, projectId],
+  );
+  const retouchHealState = useRetouchHealState();
+  const activeLayerRetouchHealMap = useMemo(
+    () => resolveProjectRetouchHealMap(retouchHealState, projectId),
+    [retouchHealState, projectId],
+  );
+  const retouchTargetLayerId =
+    selectedLayer?.id ?? project?.layers[project.layers.length - 1]?.id ?? null;
+  const activeLayerRetouchHeal = useMemo(
+    () => resolveLayerRetouchHeal(retouchHealState, retouchTargetLayerId, projectId),
+    [retouchHealState, retouchTargetLayerId, projectId],
+  );
+  const isRetouchPaintInteractive = Boolean(
+    hasLayers && retouchTargetLayerId && retouchHealState.paintActive,
   );
   const activeLayerBlendIf = useMemo(
     () =>
@@ -901,6 +935,7 @@ export function PhotoViewport({
   // Clear floating brush cursor / path preview cursor when leaving relevant tools
   useEffect(() => {
     if (
+      !isRetouchPaintInteractive &&
       activeTool !== "brush" &&
       activeTool !== "mask" &&
       activeTool !== "healing" &&
@@ -911,7 +946,7 @@ export function PhotoViewport({
     if (activeTool !== "pen" && activeTool !== "polygonal_lasso") {
       setPathCursorDoc(null);
     }
-  }, [activeTool]);
+  }, [activeTool, isRetouchPaintInteractive]);
 
   // Enter / Escape / Backspace shortcuts for Pen & Lasso interactive drawing
   useEffect(() => {
@@ -1091,6 +1126,8 @@ export function PhotoViewport({
       layerBlendIf: activeLayerBlendIf,
       layerGradientPattern: activeLayerGradientPattern,
       layerTextWarpTelop: activeLayerTextWarpTelop,
+      layerRetouchHeal: activeLayerRetouchHealMap,
+      activeRetouchHealStroke,
       colorMatchWipe: activeColorMatchWipe,
       lensPerspective: activeLensPerspective,
       cropStraighten: activeCropStraighten,
@@ -1126,6 +1163,7 @@ export function PhotoViewport({
         layerBlendIf: null,
         layerGradientPattern: null,
         layerTextWarpTelop: null,
+        layerRetouchHeal: null,
         colorMatchWipe: null,
         lensPerspective: null,
         cropStraighten: null,
@@ -1153,6 +1191,8 @@ export function PhotoViewport({
     activeLayerBlendIf,
     activeLayerGradientPattern,
     activeLayerTextWarpTelop,
+    activeLayerRetouchHealMap,
+    activeRetouchHealStroke,
     activeColorMatchWipe,
     activeLensPerspective,
     activeCropStraighten,
@@ -1703,6 +1743,133 @@ export function PhotoViewport({
     cloneHintTimerRef.current = setTimeout(() => {
       setCloneHintHud(null);
     }, 1800);
+  };
+
+  const clientToNormalizedCanvasPoint = (
+    clientX: number,
+    clientY: number,
+  ): NormalizedPoint | null => {
+    const canvas = canvasRef.current;
+    const stageEl = stageRef.current;
+    const targetEl = canvas ?? stageEl;
+    if (!targetEl) return null;
+    const rect = targetEl.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    return clampNormalizedPoint({
+      x: (clientX - rect.left) / rect.width,
+      y: (clientY - rect.top) / rect.height,
+    });
+  };
+
+  const beginRetouchSpotHealDrag = (
+    startClientX: number,
+    startClientY: number,
+    layerId: string,
+  ) => {
+    if (!project) return;
+    const startPt = clientToNormalizedCanvasPoint(startClientX, startClientY);
+    if (!startPt) return;
+    const currentLayerCfg = resolveLayerRetouchHeal(getRetouchHealState(), layerId, project.id);
+    const normRadius = radiusPxToNormalized(
+      currentLayerCfg.radiusPx,
+      project.canvas.width,
+      project.canvas.height,
+    );
+    let latestStroke: SpotHealStroke = {
+      id: `retouch_heal_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      kind: "spot_heal",
+      points: [startPt],
+      radius: normRadius,
+      hardness: currentLayerCfg.hardness,
+      opacity: currentLayerCfg.opacity,
+      blendStrength: currentLayerCfg.blendStrength,
+    };
+    setActiveRetouchHealStroke(latestStroke);
+
+    const onMove = (ev: globalThis.MouseEvent) => {
+      const pt = clientToNormalizedCanvasPoint(ev.clientX, ev.clientY);
+      if (!pt) return;
+      const last = latestStroke.points[latestStroke.points.length - 1];
+      if (last && Math.hypot(pt.x - last.x, pt.y - last.y) < 0.004) return;
+      latestStroke = {
+        ...latestStroke,
+        points: [...latestStroke.points, pt],
+      };
+      setActiveRetouchHealStroke(latestStroke);
+    };
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+      setActiveRetouchHealStroke(null);
+      retouchHealActions.appendStroke(layerId, latestStroke, project.id);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
+
+  const beginRetouchCloneStampDrag = (
+    startClientX: number,
+    startClientY: number,
+    layerId: string,
+    baseSource: NormalizedPoint,
+  ) => {
+    if (!project) return;
+    const startPt = clientToNormalizedCanvasPoint(startClientX, startClientY);
+    if (!startPt) return;
+    const storeSnapshot = getRetouchHealState();
+    const currentLayerCfg = resolveLayerRetouchHeal(storeSnapshot, layerId, project.id);
+    const effectiveSource =
+      currentLayerCfg.aligned && storeSnapshot.alignedCloneDelta
+        ? clampNormalizedPoint({
+            x: startPt.x + storeSnapshot.alignedCloneDelta.dx,
+            y: startPt.y + storeSnapshot.alignedCloneDelta.dy,
+          })
+        : baseSource;
+    const normRadius = radiusPxToNormalized(
+      currentLayerCfg.radiusPx,
+      project.canvas.width,
+      project.canvas.height,
+    );
+    let latestStroke: CloneStampStroke = {
+      id: `retouch_clone_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      kind: "clone_stamp",
+      source: effectiveSource,
+      targetStart: startPt,
+      points: [startPt],
+      radius: normRadius,
+      hardness: currentLayerCfg.hardness,
+      opacity: currentLayerCfg.opacity,
+      aligned: currentLayerCfg.aligned,
+    };
+    setActiveRetouchHealStroke(latestStroke);
+    setActiveRetouchClonePreview(effectiveSource);
+
+    const onMove = (ev: globalThis.MouseEvent) => {
+      const pt = clientToNormalizedCanvasPoint(ev.clientX, ev.clientY);
+      if (!pt) return;
+      setActiveRetouchClonePreview(
+        clampNormalizedPoint({
+          x: effectiveSource.x + (pt.x - startPt.x),
+          y: effectiveSource.y + (pt.y - startPt.y),
+        }),
+      );
+      const last = latestStroke.points[latestStroke.points.length - 1];
+      if (last && Math.hypot(pt.x - last.x, pt.y - last.y) < 0.004) return;
+      latestStroke = {
+        ...latestStroke,
+        points: [...latestStroke.points, pt],
+      };
+      setActiveRetouchHealStroke(latestStroke);
+    };
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+      setActiveRetouchHealStroke(null);
+      setActiveRetouchClonePreview(null);
+      retouchHealActions.appendStroke(layerId, latestStroke, project.id);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
   };
 
   const beginHealingDrag = (startClientX: number, startClientY: number) => {
@@ -2349,12 +2516,44 @@ export function PhotoViewport({
 
     if (!hasLayers) return;
 
+    if (isRetouchPaintInteractive && retouchTargetLayerId) {
+      e.preventDefault();
+      if (activeLayerRetouchHeal.activeMode === "clone_stamp") {
+        if (retouchHealState.pickingCloneSource || e.altKey) {
+          const normPt = clientToNormalizedCanvasPoint(e.clientX, e.clientY);
+          if (normPt) {
+            retouchHealActions.setCloneSource(retouchTargetLayerId, normPt, projectId);
+            showTemporaryCloneHint(
+              `コピー基準点を設定: 横 ${Math.round(normPt.x * 100)}% / 縦 ${Math.round(normPt.y * 100)}%`,
+            );
+          }
+          return;
+        }
+        if (!activeLayerRetouchHeal.cloneSource) {
+          showTemporaryCloneHint("Alt+クリックまたは「基準点を指定」でコピー元を選択してください");
+          return;
+        }
+        beginRetouchCloneStampDrag(
+          e.clientX,
+          e.clientY,
+          retouchTargetLayerId,
+          activeLayerRetouchHeal.cloneSource,
+        );
+        return;
+      }
+      beginRetouchSpotHealDrag(e.clientX, e.clientY, retouchTargetLayerId);
+      return;
+    }
+
     if (activeToneEyedropper) {
       e.preventDefault();
       sampleToneEyedropperAt(e.clientX, e.clientY);
       return;
     }
 
+    if (isRetouchPaintInteractive) {
+      return;
+    }
     if (proState.magicWandSeedPickActive || activeTool === "magic_wand") {
       e.preventDefault();
       pickMagicWandSeedAt(e.clientX, e.clientY, e.shiftKey);
@@ -2474,6 +2673,9 @@ export function PhotoViewport({
       }
       return;
     }
+    if (isRetouchPaintInteractive) {
+      return;
+    }
     if (proState.magicWandSeedPickActive || activeTool === "magic_wand") {
       return;
     }
@@ -2499,6 +2701,7 @@ export function PhotoViewport({
     if (isPanning || !hasLayers) return;
 
     if (
+      isRetouchPaintInteractive ||
       activeTool === "brush" ||
       activeTool === "mask" ||
       activeTool === "healing" ||
@@ -2658,6 +2861,7 @@ export function PhotoViewport({
   };
 
   const isBrushLikeTool =
+    isRetouchPaintInteractive ||
     activeTool === "brush" ||
     activeTool === "mask" ||
     activeTool === "healing" ||
@@ -2804,17 +3008,23 @@ export function PhotoViewport({
       isPointNearPathOrigin(pathCursorDoc, proState.draftLasso.points[0], effectiveScale),
   );
 
+  const effectiveBrushRadiusPx = isRetouchPaintInteractive
+    ? activeLayerRetouchHeal.radiusPx
+    : proState.brushRadiusPx;
   const brushCursorDiameterPx = computeBrushCursorDiameterPx(
-    proState.brushRadiusPx,
+    effectiveBrushRadiusPx,
     displayW,
     project.canvas.width,
   );
+  const displayedRetouchCloneSource =
+    activeRetouchClonePreview ?? activeLayerRetouchHeal.cloneSource;
   const showTransformOverlay = shouldShowPhotoLayerTransformOverlay({
     hasLayers,
     hasVisibleSelectedLayer: Boolean(selectedLayer?.visible),
     activeTool,
     isSpacePanning,
-    compareBefore: isSplitCompareActive || Boolean(activeToneEyedropper),
+    compareBefore:
+      isSplitCompareActive || Boolean(activeToneEyedropper) || isRetouchPaintInteractive,
     magicWandSeedPickActive: proState.magicWandSeedPickActive,
   });
   const effectiveSelectedTransform = selectedLayer
@@ -3782,6 +3992,9 @@ export function PhotoViewport({
                       type="button"
                       aria-label={`${selectedLayer.name} をドラッグ移動`}
                       onMouseDown={(e) => {
+                        if (isRetouchPaintInteractive) {
+                          return;
+                        }
                         if (proState.magicWandSeedPickActive || activeTool === "magic_wand") {
                           e.stopPropagation();
                           e.preventDefault();
@@ -3959,15 +4172,18 @@ export function PhotoViewport({
           {isBrushLikeTool && brushCursorPos && (
             <div
               data-testid="brush-cursor-ring"
-              data-brush-radius-px={proState.brushRadiusPx}
+              data-brush-radius-px={effectiveBrushRadiusPx}
               className="pointer-events-none absolute z-30 -translate-x-1/2 -translate-y-1/2 rounded-full"
               style={{
                 left: `${brushCursorPos.x}px`,
                 top: `${brushCursorPos.y}px`,
                 width: `${brushCursorDiameterPx}px`,
                 height: `${brushCursorDiameterPx}px`,
-                border:
-                  activeTool === "mask"
+                border: isRetouchPaintInteractive
+                  ? activeLayerRetouchHeal.activeMode === "clone_stamp"
+                    ? "1.5px solid rgba(56, 189, 248, 0.95)"
+                    : "1.5px solid rgba(52, 211, 153, 0.95)"
+                  : activeTool === "mask"
                     ? proState.maskMode === "mask_hide"
                       ? "1.5px solid rgba(239, 68, 68, 0.95)"
                       : "1.5px solid rgba(248, 250, 252, 0.95)"
@@ -3980,6 +4196,56 @@ export function PhotoViewport({
               }}
             >
               <span className="absolute left-1/2 top-1/2 h-1 w-1 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white shadow-[0_0_2px_rgba(0,0,0,0.9)]" />
+            </div>
+          )}
+
+          {/* Non-Destructive Retouch Studio Clone Source Crosshair Marker */}
+          {isRetouchPaintInteractive &&
+            activeLayerRetouchHeal.activeMode === "clone_stamp" &&
+            displayedRetouchCloneSource && (
+              <div
+                role="img"
+                data-testid="retouch-clone-source-marker"
+                data-retouch-source-x={displayedRetouchCloneSource.x.toFixed(3)}
+                data-retouch-source-y={displayedRetouchCloneSource.y.toFixed(3)}
+                aria-label={`コピー基準点 横 ${Math.round(displayedRetouchCloneSource.x * 100)}% 縦 ${Math.round(displayedRetouchCloneSource.y * 100)}%`}
+                className="pointer-events-none absolute z-30 h-5 w-5 -translate-x-1/2 -translate-y-1/2"
+                style={{
+                  left: `${displayedRetouchCloneSource.x * 100}%`,
+                  top: `${displayedRetouchCloneSource.y * 100}%`,
+                }}
+              >
+                <span className="absolute inset-0 rounded-full border border-[#38bdf8] shadow-[0_0_0_1px_rgba(0,0,0,0.85)]" />
+                <span className="absolute left-1/2 top-0 bottom-0 w-[1.5px] -translate-x-1/2 bg-[#38bdf8] shadow-[0_0_2px_rgba(0,0,0,0.95)]" />
+                <span className="absolute top-1/2 left-0 right-0 h-[1.5px] -translate-y-1/2 bg-[#38bdf8] shadow-[0_0_2px_rgba(0,0,0,0.95)]" />
+              </div>
+            )}
+
+          {/* Interactive Retouch Studio Live HUD Banner */}
+          {isRetouchPaintInteractive && (
+            <div
+              data-testid="retouch-active-hud"
+              data-viewport-control="true"
+              className="absolute top-2 left-2 z-30 flex items-center gap-2 rounded-[2px] border border-[var(--accent-focus)]/80 bg-[var(--bg-canvas)]/92 px-2 py-0.5 text-[10px] font-medium text-[var(--text-primary)] shadow"
+            >
+              <span>
+                {activeLayerRetouchHeal.activeMode === "clone_stamp"
+                  ? retouchHealState.pickingCloneSource
+                    ? "コピースタンプ：基準点をクリックで指定"
+                    : (cloneHintHud ??
+                      (activeLayerRetouchHeal.cloneSource
+                        ? "コピースタンプ描画中（Alt+クリックで基準点変更）"
+                        : "Alt+クリックまたは「基準点を指定」でコピー元を選択"))
+                  : "スポット修復描画中（ドラッグでゴミ・シミを消去）"}
+              </span>
+              <button
+                type="button"
+                data-testid="retouch-hud-exit-btn"
+                onClick={() => retouchHealActions.setPaintActive(false)}
+                className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0 text-[9.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              >
+                終了
+              </button>
             </div>
           )}
 
