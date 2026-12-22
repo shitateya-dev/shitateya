@@ -105,6 +105,13 @@ import {
   type MagicWandPreviewSample,
   resetMagicWandConfig,
 } from "../photo/magicWandRefineEngine";
+import { OnionSkinPanel } from "../photo/OnionSkinPanel";
+import { type OnionSkinProjectState, resolveCurrentDrawing } from "../photo/onionSkinEngine";
+import {
+  onionSkinActions,
+  resolveProjectOnionSkin,
+  useOnionSkinState,
+} from "../photo/onionSkinStore";
 import { PenCutoutPanel } from "../photo/PenCutoutPanel";
 import { PerspectiveWarpPanel } from "../photo/PerspectiveWarpPanel";
 import { PhotoDetailDehazePanel } from "../photo/PhotoDetailDehazePanel";
@@ -345,6 +352,7 @@ export interface PhotoInspectorProps {
   initialDodgeBurnOpen?: boolean;
   initialDetailDehazeOpen?: boolean;
   initialSemanticPaintOpen?: boolean;
+  initialOnionSkinOpen?: boolean;
   initialSnsBatchOpen?: boolean;
   initialMagicWandOpen?: boolean;
   initialLiquifyOpen?: boolean;
@@ -438,6 +446,7 @@ export function PhotoInspector({
   initialDodgeBurnOpen,
   initialDetailDehazeOpen,
   initialSemanticPaintOpen,
+  initialOnionSkinOpen,
   initialSnsBatchOpen,
   initialMagicWandOpen,
   initialLiquifyOpen,
@@ -476,6 +485,7 @@ export function PhotoInspector({
   const dodgeBurnState = useDodgeBurnState();
   const detailDehazeState = usePhotoDetailDehazeState();
   const semanticPaintState = useSemanticPaintState();
+  const onionSkinState = useOnionSkinState();
   const compareEyedropperState = usePhotoCompareEyedropperState();
   const isAllOpenInitial = initialOpenSection === "all";
   const normalizedInitialSection = normalizePhotoInspectorSectionId(initialOpenSection);
@@ -521,6 +531,7 @@ export function PhotoInspector({
   const [dodgeBurnOpen, setDodgeBurnOpen] = useState(initialDodgeBurnOpen ?? false);
   const [detailDehazeOpen, setDetailDehazeOpen] = useState(initialDetailDehazeOpen ?? false);
   const [semanticPaintOpen, setSemanticPaintOpen] = useState(initialSemanticPaintOpen ?? false);
+  const [onionSkinOpen, setOnionSkinOpen] = useState(initialOnionSkinOpen ?? false);
   const [snsBatchSectionOpen, setSnsBatchSectionOpen] = useState(false);
   const [snsBatchModalOpen, setSnsBatchModalOpen] = useState(Boolean(initialSnsBatchOpen));
   const [magicWandOpen, setMagicWandOpen] = useState(
@@ -1735,6 +1746,7 @@ export function PhotoInspector({
               if (!retouchHealState.paintActive) {
                 dodgeBurnActions.setPaintActive(false);
                 semanticPaintActions.setBucketPaintActive(false);
+                onionSkinActions.setPenDrawActive(false);
               }
               retouchHealActions.togglePaintActive();
             }}
@@ -1742,6 +1754,7 @@ export function PhotoInspector({
               if (!retouchHealState.pickingCloneSource) {
                 dodgeBurnActions.setPaintActive(false);
                 semanticPaintActions.setBucketPaintActive(false);
+                onionSkinActions.setPenDrawActive(false);
               }
               retouchHealActions.setPickingCloneSource(!retouchHealState.pickingCloneSource);
             }}
@@ -1803,6 +1816,7 @@ export function PhotoInspector({
             onTogglePaintActive={() => {
               if (!dodgeBurnState.paintActive) {
                 semanticPaintActions.setBucketPaintActive(false);
+                onionSkinActions.setPenDrawActive(false);
               }
               dodgeBurnActions.togglePaintActive();
             }}
@@ -1941,6 +1955,7 @@ export function PhotoInspector({
                 bypassAdjustment: false,
                 toneCurve: proState.toneCurve,
                 semanticPaint: null,
+                onionSkin: null,
                 activeLayerId: activeRetouchLayerId,
                 strokes: proState.strokes,
                 healingPatches: proState.healingPatches,
@@ -1958,6 +1973,47 @@ export function PhotoInspector({
               }
             }}
           />
+        </details>
+
+        {/* オニオンスキン・前後の絵めくり・筆圧/線補正作画（Issue #494・初期折りたたみ <details>） */}
+        <details
+          data-testid="photo-inspector-onion-skin-section"
+          open={onionSkinOpen}
+          onToggle={(e) => setOnionSkinOpen(e.currentTarget.open)}
+          className="border-b border-[var(--border-subtle)]"
+        >
+          <summary
+            data-testid="photo-onion-skin-summary"
+            className="flex h-[28px] cursor-pointer list-none items-center justify-between gap-1 bg-[var(--bg-surface)] px-2.5 text-[11px] font-semibold tracking-[0.03em] text-[var(--text-secondary)] select-none hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] [&::-webkit-details-marker]:hidden"
+          >
+            <span className="flex min-w-0 items-center gap-1">
+              {onionSkinOpen ? (
+                <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+              ) : (
+                <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+              )}
+              <span className="truncate whitespace-nowrap">オニオンスキン・連番作画</span>
+              {(() => {
+                const projOnion: OnionSkinProjectState = resolveProjectOnionSkin(
+                  onionSkinState,
+                  project?.id ?? null,
+                );
+                const drawing = resolveCurrentDrawing(projOnion);
+                if (!projOnion.config.enabled && !onionSkinState.penDrawActive) return null;
+                return (
+                  <span
+                    data-testid="photo-onion-skin-badge"
+                    className="shrink-0 whitespace-nowrap rounded-[2px] bg-[var(--bg-panel)] px-1 font-mono text-[9px] text-[var(--text-muted)] tabular-nums"
+                  >
+                    {onionSkinState.penDrawActive
+                      ? "作画中"
+                      : `${drawing?.label ?? "透過中"} (${projOnion.currentFrameIndex + 1}/${projOnion.frames.length})`}
+                  </span>
+                );
+              })()}
+            </span>
+          </summary>
+          <OnionSkinPanel projectId={project?.id ?? null} disabled={!project} />
         </details>
 
         {/* SNS マルチサイズ一括展開・書き出し（初期折りたたみ <details>） */}
