@@ -9,6 +9,7 @@ import {
   Network,
   Plus,
   Redo2,
+  ShieldCheck,
   Undo2,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -22,13 +23,21 @@ import { BibleVersionPanel } from "./BibleVersionPanel";
 import { getAdoptionsForEntry, getEntryRevisions } from "./bibleVersionEngine";
 import { bibleVersionActions, useBibleVersionState } from "./bibleVersionStore";
 import { ShotCastingBoard } from "./ShotCastingBoard";
+import { StoryConsistencyPanel } from "./StoryConsistencyPanel";
 import { StoryTimelinePanel } from "./StoryTimelinePanel";
+import { extractTimelineCuts } from "./shotCastingEngine";
 import {
   shotCastingActions,
   useShotCastingState,
   type WorldBibleWorkspaceTab,
 } from "./shotCastingStore";
-import { getScopedStoryEvents, getScopedTemporalFacts } from "./storyTimelineEngine";
+import { getScopedConsistencyDrafts, runStoryConsistencyCheck } from "./storyConsistencyEngine";
+import { storyConsistencyActions, useStoryConsistencyState } from "./storyConsistencyStore";
+import {
+  getScopedStoryEvents,
+  getScopedTemporalFacts,
+  type StoryPointPhase,
+} from "./storyTimelineEngine";
 import { storyTimelineActions, useStoryTimelineState } from "./storyTimelineStore";
 import { WorldBibleEditor } from "./WorldBibleEditor";
 import { WorldBibleSidebar } from "./WorldBibleSidebar";
@@ -67,6 +76,7 @@ export function WorldBibleWorkspace({
   const versionState = useBibleVersionState();
   const graphMapState = useWorldGraphMapState();
   const storyTimelineState = useStoryTimelineState();
+  const consistencyState = useStoryConsistencyState();
   const libraryState = useAssetLibraryState();
 
   const {
@@ -96,6 +106,7 @@ export function WorldBibleWorkspace({
     bibleVersionActions.syncContext(syncedContext);
     worldGraphMapActions.syncContext(syncedContext);
     storyTimelineActions.syncContext(syncedContext);
+    storyConsistencyActions.syncContext(syncedContext);
   }, [
     episodeId,
     episodeNumber,
@@ -142,31 +153,37 @@ export function WorldBibleWorkspace({
       ? castingState.past.length > 0
       : activeTab === "timeline"
         ? storyTimelineState.past.length > 0
-        : activeTab === "graph" || activeTab === "map"
-          ? graphMapState.past.length > 0
-          : activeTab === "articles"
-            ? bibleState.past.length > 0
-            : false;
+        : activeTab === "consistency"
+          ? consistencyState.past.length > 0
+          : activeTab === "graph" || activeTab === "map"
+            ? graphMapState.past.length > 0
+            : activeTab === "articles"
+              ? bibleState.past.length > 0
+              : false;
   const canRedo =
     activeTab === "casting"
       ? castingState.future.length > 0
       : activeTab === "timeline"
         ? storyTimelineState.future.length > 0
-        : activeTab === "graph" || activeTab === "map"
-          ? graphMapState.future.length > 0
-          : activeTab === "articles"
-            ? bibleState.future.length > 0
-            : false;
+        : activeTab === "consistency"
+          ? consistencyState.future.length > 0
+          : activeTab === "graph" || activeTab === "map"
+            ? graphMapState.future.length > 0
+            : activeTab === "articles"
+              ? bibleState.future.length > 0
+              : false;
   const activeStatusMessage =
     activeTab === "casting"
       ? castingState.statusMessage
       : activeTab === "timeline"
         ? storyTimelineState.statusMessage
-        : activeTab === "versions"
-          ? versionState.statusMessage
-          : activeTab === "graph" || activeTab === "map"
-            ? graphMapState.statusMessage
-            : bibleState.statusMessage;
+        : activeTab === "consistency"
+          ? consistencyState.statusMessage
+          : activeTab === "versions"
+            ? versionState.statusMessage
+            : activeTab === "graph" || activeTab === "map"
+              ? graphMapState.statusMessage
+              : bibleState.statusMessage;
   const castingLayerCount = Object.keys(castingState.document.layers).length;
   const totalRevisionCount = useMemo(
     () =>
@@ -319,6 +336,36 @@ export function WorldBibleWorkspace({
     [storyTimelineState.document, storyTimelineState.scopeKey],
   );
 
+  const consistencyBadgeCount = useMemo(() => {
+    const drafts = getScopedConsistencyDrafts(consistencyState.document, consistencyState.scopeKey);
+    if (drafts.length === 0) return 0;
+    const cuts = extractTimelineCuts(
+      timeline,
+      castingState.document.manualCuts,
+      effectiveContext.projectId,
+    );
+    const result = runStoryConsistencyCheck({
+      document: consistencyState.document,
+      scopeKey: consistencyState.scopeKey,
+      context: effectiveContext,
+      visibleEntries: allVisibleEntries,
+      castingDoc: castingState.document,
+      versionDoc: versionState.document,
+      timelineDoc: storyTimelineState.document,
+      timelineCuts: cuts,
+    });
+    return result.contradictionSuspects.length;
+  }, [
+    allVisibleEntries,
+    castingState.document,
+    consistencyState.document,
+    consistencyState.scopeKey,
+    effectiveContext,
+    storyTimelineState.document,
+    timeline,
+    versionState.document,
+  ]);
+
   const selectedEntryTimelineSummary = useMemo(() => {
     if (!selectedEntry) return undefined;
     const eventCount = scopedStoryEvents.filter(
@@ -410,6 +457,29 @@ export function WorldBibleWorkspace({
       if (!sceneId) return;
       shotCastingActions.selectScope("scene", { sceneId });
       handleSwitchTab("casting");
+    },
+    [handleSwitchTab],
+  );
+
+  const handleJumpToVersionEntry = useCallback(
+    (entryId: string | null) => {
+      if (entryId) {
+        worldBibleActions.selectEntry(entryId);
+      }
+      handleSwitchTab("versions");
+    },
+    [handleSwitchTab],
+  );
+
+  const handleJumpToTimelineEvent = useCallback(
+    (eventId: string | null, phase: StoryPointPhase | null, clipId: string | null) => {
+      if (eventId) {
+        storyTimelineActions.selectEvent(eventId, phase ?? "at");
+      }
+      if (clipId) {
+        storyTimelineActions.selectCut(clipId);
+      }
+      handleSwitchTab("timeline");
     },
     [handleSwitchTab],
   );
@@ -552,6 +622,26 @@ export function WorldBibleWorkspace({
                 </span>
               )}
             </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "consistency"}
+              data-testid="world-bible-tab-consistency"
+              onClick={() => handleSwitchTab("consistency")}
+              className={`inline-flex items-center gap-1 whitespace-nowrap rounded-[2px] px-2 py-0.5 font-semibold transition-colors ${
+                activeTab === "consistency"
+                  ? "bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <ShieldCheck className="h-3 w-3" />
+              <span>整合性検査</span>
+              {consistencyBadgeCount > 0 && (
+                <span className="rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-1 text-[9px] font-bold tabular-nums text-[var(--btn-danger-fg)]">
+                  {consistencyBadgeCount}
+                </span>
+              )}
+            </button>
           </div>
 
           <span
@@ -588,9 +678,11 @@ export function WorldBibleWorkspace({
                   ? shotCastingActions.undo()
                   : activeTab === "timeline"
                     ? storyTimelineActions.undo()
-                    : activeTab === "graph" || activeTab === "map"
-                      ? worldGraphMapActions.undo()
-                      : worldBibleActions.undo()
+                    : activeTab === "consistency"
+                      ? storyConsistencyActions.undo()
+                      : activeTab === "graph" || activeTab === "map"
+                        ? worldGraphMapActions.undo()
+                        : worldBibleActions.undo()
               }
               title="変更を元に戻す"
               aria-label="設定資料を元に戻す"
@@ -607,9 +699,11 @@ export function WorldBibleWorkspace({
                   ? shotCastingActions.redo()
                   : activeTab === "timeline"
                     ? storyTimelineActions.redo()
-                    : activeTab === "graph" || activeTab === "map"
-                      ? worldGraphMapActions.redo()
-                      : worldBibleActions.redo()
+                    : activeTab === "consistency"
+                      ? storyConsistencyActions.redo()
+                      : activeTab === "graph" || activeTab === "map"
+                        ? worldGraphMapActions.redo()
+                        : worldBibleActions.redo()
               }
               title="変更をやり直す"
               aria-label="設定資料をやり直す"
@@ -693,6 +787,19 @@ export function WorldBibleWorkspace({
           context={effectiveContext}
           bibleEntries={allVisibleEntries}
           timeline={timeline}
+        />
+      ) : activeTab === "consistency" ? (
+        <StoryConsistencyPanel
+          context={effectiveContext}
+          visibleEntries={allVisibleEntries}
+          castingDocument={castingState.document}
+          versionDocument={versionState.document}
+          timelineDocument={storyTimelineState.document}
+          timeline={timeline}
+          onJumpToArticle={handleJumpToArticle}
+          onJumpToCastingCut={handleJumpToCastingCut}
+          onJumpToVersion={handleJumpToVersionEntry}
+          onJumpToTimelineEvent={handleJumpToTimelineEvent}
         />
       ) : activeTab === "versions" ? (
         <BibleVersionPanel
