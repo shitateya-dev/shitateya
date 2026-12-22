@@ -12,6 +12,14 @@ import {
   X,
 } from "lucide-react";
 import { useCallback, useMemo, useState, useSyncExternalStore } from "react";
+import { HistoryBookmarkButton, HistorySearchBar } from "./HistorySearchBar";
+import {
+  countActiveHistoryBookmarks,
+  filterHistoryEntries,
+  loadHistoryBookmarks,
+  saveHistoryBookmarks,
+  toggleHistoryBookmark,
+} from "./historyFilterEngine";
 import {
   computeUndoStackSummary,
   formatHistoryTimestamp,
@@ -112,6 +120,23 @@ export function HistoryPanel<TSnapshot = unknown>({
   const [snapshotDraftName, setSnapshotDraftName] = useState("");
   const [workspaceFilter, setWorkspaceFilter] =
     useState<HistoryWorkspaceFilter>(initialWorkspaceFilter);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [bookmarksOnly, setBookmarksOnly] = useState(false);
+  const [bookmarkedIds, setBookmarkedIds] = useState<string[]>(() => loadHistoryBookmarks());
+  const bookmarkedIdSet = useMemo(() => new Set(bookmarkedIds), [bookmarkedIds]);
+
+  const activeBookmarkCount = useMemo(
+    () => countActiveHistoryBookmarks(state.entries, bookmarkedIdSet),
+    [state.entries, bookmarkedIdSet],
+  );
+
+  const handleToggleBookmark = useCallback((entryId: string) => {
+    setBookmarkedIds((prev) => {
+      const next = toggleHistoryBookmark(prev, entryId);
+      saveHistoryBookmarks(next);
+      return next;
+    });
+  }, []);
 
   const summary = useMemo(() => computeUndoStackSummary(state), [state]);
   const resolvedWorkspace: HistoryWorkspaceKind =
@@ -133,11 +158,17 @@ export function HistoryPanel<TSnapshot = unknown>({
   const undoShortcut = shortcutPlatform === "mac" ? "⌘Z" : "Ctrl+Z";
   const redoShortcut = shortcutPlatform === "mac" ? "⇧⌘Z" : "Ctrl+Y";
 
-  const visibleEntries = useMemo(() => {
-    return state.entries
-      .map((entry, index) => ({ entry, index }))
-      .filter(({ entry }) => workspaceFilter === "all" || entry.workspace === workspaceFilter);
-  }, [state.entries, workspaceFilter]);
+  const visibleEntries = useMemo(
+    () =>
+      filterHistoryEntries({
+        entries: state.entries,
+        workspaceFilter,
+        query: searchQuery,
+        bookmarksOnly,
+        bookmarkedIds: bookmarkedIdSet,
+      }),
+    [state.entries, workspaceFilter, searchQuery, bookmarksOnly, bookmarkedIdSet],
+  );
 
   const currentStepNumber = summary.currentIndex >= 0 ? summary.currentIndex + 1 : 0;
 
@@ -450,6 +481,16 @@ export function HistoryPanel<TSnapshot = unknown>({
               })}
             </div>
 
+            <HistorySearchBar
+              query={searchQuery}
+              onQueryChange={setSearchQuery}
+              bookmarksOnly={bookmarksOnly}
+              onToggleBookmarksOnly={() => setBookmarksOnly((v) => !v)}
+              matchCount={visibleEntries.length}
+              totalCount={state.entries.length}
+              activeBookmarkCount={activeBookmarkCount}
+            />
+
             <div className="flex items-center justify-between text-[10px] text-[var(--text-muted)]">
               <span className="tabular-nums">
                 戻る可: {summary.undoCount} ／ やり直し可: {summary.redoCount}
@@ -469,11 +510,24 @@ export function HistoryPanel<TSnapshot = unknown>({
                 操作履歴はまだありません。編集を行うとここに時系列で記録されます。
               </li>
             ) : visibleEntries.length === 0 ? (
-              <li className="space-y-1.5 px-3 py-5 text-center text-[10px] text-[var(--text-muted)]">
-                <div>選択したワークスペースの操作履歴はありません</div>
+              <li
+                data-testid="history-empty-filtered"
+                className="space-y-1.5 px-3 py-5 text-center text-[10px] text-[var(--text-muted)]"
+              >
+                <div>
+                  {bookmarksOnly && activeBookmarkCount === 0
+                    ? "目印（ブックマーク）付きの操作履歴はありません"
+                    : searchQuery.trim().length > 0
+                      ? `「${searchQuery.trim()}」に一致する履歴はありません`
+                      : "選択したワークスペースの操作履歴はありません"}
+                </div>
                 <button
                   type="button"
-                  onClick={() => setWorkspaceFilter("all")}
+                  onClick={() => {
+                    setWorkspaceFilter("all");
+                    setSearchQuery("");
+                    setBookmarksOnly(false);
+                  }}
                   className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)]"
                 >
                   すべて表示
@@ -492,7 +546,8 @@ export function HistoryPanel<TSnapshot = unknown>({
                     data-history-status={status}
                     data-history-workspace={entry.workspace}
                     aria-current={isCurrent ? "step" : undefined}
-                    className={`border-b border-[var(--border-subtle)] transition-colors ${
+                    data-history-bookmarked={bookmarkedIdSet.has(entry.id) ? "true" : "false"}
+                    className={`flex items-start border-b border-[var(--border-subtle)] transition-colors ${
                       isCurrent
                         ? "border-l-2 border-l-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                         : isFuture
@@ -508,7 +563,7 @@ export function HistoryPanel<TSnapshot = unknown>({
                           ? `${entry.label} — ${entry.summary}（クリックでこの時点へ移動）`
                           : `${entry.label}（クリックでこの時点へ移動）`
                       }
-                      className="flex w-full items-start gap-1.5 px-2 py-1.5 text-left"
+                      className="flex min-w-0 flex-1 items-start gap-1.5 px-2 py-1.5 text-left"
                     >
                       <span
                         aria-hidden="true"
@@ -533,7 +588,7 @@ export function HistoryPanel<TSnapshot = unknown>({
                             <span
                               data-history-origin="agent"
                               title="AI エージェントによる操作"
-                              className="inline-flex h-[15px] shrink-0 items-center gap-0.5 rounded-[2px] border border-[var(--status-warn)]/60 bg-[#3a2f1a] px-1 text-[9px] font-semibold leading-none text-[var(--status-warn)]"
+                              className="inline-flex h-[15px] shrink-0 items-center gap-0.5 rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1 text-[9px] font-semibold leading-none text-[var(--tone-amber-fg)]"
                             >
                               <Bot className="h-2.5 w-2.5" strokeWidth={1.8} />
                               <span>AI</span>
@@ -573,6 +628,11 @@ export function HistoryPanel<TSnapshot = unknown>({
                         <span>{formatHistoryTimestamp(entry.timestampMs)}</span>
                       </span>
                     </button>
+                    <HistoryBookmarkButton
+                      bookmarked={bookmarkedIdSet.has(entry.id)}
+                      entryLabel={entry.label}
+                      onToggle={() => handleToggleBookmark(entry.id)}
+                    />
                   </li>
                 );
               })

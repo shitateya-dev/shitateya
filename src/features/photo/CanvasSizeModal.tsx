@@ -1,18 +1,30 @@
-import { AlertTriangle, ArrowLeftRight, Lock, Maximize2, Unlock, X } from "lucide-react";
+import {
+  AlertTriangle,
+  ArrowLeftRight,
+  BookmarkPlus,
+  Lock,
+  Maximize2,
+  Trash2,
+  Unlock,
+  X,
+} from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import type { StudioStateController } from "../../app/useStudioState";
 import type { LayerTransformDto, ProjectSnapshotDto_Serialize } from "../../generated/bindings";
 import {
   type AnchorGridArrowState,
   CANVAS_FILL_MODE_OPTIONS,
+  CANVAS_SCALE_SHORTCUTS,
   CANVAS_SOLID_QUICK_SWATCHES,
   type CanvasAnchor,
   type CanvasExtensionFillMode,
   type CanvasResizePlan,
   type CanvasSizePreset,
+  type CustomCanvasSizePreset,
   clampCanvasDimension,
   computeAnchorGridDirectionArrows,
   computeCanvasResizePlan,
+  computeScaledCanvasDimensions,
   computeShiftedLayerTransform,
   DEFAULT_BLUR_FIT_RADIUS_PX,
   DEFAULT_CANVAS_FILL_HEX,
@@ -20,10 +32,14 @@ import {
   formatCanvasAspectRatio,
   getCanvasAnchorFactors,
   getCanvasAnchorMeta,
+  loadCustomCanvasPresets,
   MAX_CANVAS_SIZE_PX,
   MIN_CANVAS_SIZE_PX,
   normalizeCanvasFillHex,
   PHOTO_CANVAS_SIZE_PRESETS,
+  removeCustomCanvasPreset,
+  saveCustomCanvasPresets,
+  validateAndCreateCustomCanvasPreset,
 } from "./canvasSizeEngine";
 import { executeSetLayerTransform } from "./photoLayerCommands";
 import {
@@ -117,7 +133,8 @@ function renderAnchorCellGlyph(cell: AnchorGridArrowState) {
     return <span aria-hidden="true" className="h-1 w-1 rounded-full bg-[var(--border-default)]" />;
   }
   const angleDeg = (Math.atan2(cell.dy, cell.dx) * 180) / Math.PI;
-  const strokeClass = cell.kind === "shrink" ? "text-amber-300" : "text-[var(--text-secondary)]";
+  const strokeClass =
+    cell.kind === "shrink" ? "text-[var(--tone-amber-fg)]" : "text-[var(--text-secondary)]";
   return (
     <svg
       aria-hidden="true"
@@ -175,6 +192,11 @@ export function CanvasSizeModal({
   const [fillMode, setFillMode] = useState<CanvasExtensionFillMode>(defaultFillMode);
   const [fillHex, setFillHex] = useState<string>(defaultFillHex);
   const [busy, setBusy] = useState<boolean>(false);
+  const [customPresets, setCustomPresets] = useState<CustomCanvasSizePreset[]>(() =>
+    loadCustomCanvasPresets(),
+  );
+  const [customPresetName, setCustomPresetName] = useState<string>("");
+  const [customPresetError, setCustomPresetError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -194,6 +216,8 @@ export function CanvasSizeModal({
         DEFAULT_CANVAS_FILL_HEX,
       ),
     );
+    setCustomPresets(loadCustomCanvasPresets());
+    setCustomPresetError(null);
   }, [
     open,
     project?.id,
@@ -264,13 +288,46 @@ export function CanvasSizeModal({
   const { ax, ay } = getCanvasAnchorFactors(anchor);
   const unlockedLayerCount = (project?.layers ?? []).filter((layer) => !layer.locked).length;
 
-  const handleSelectPreset = (preset: CanvasSizePreset) => {
+  const handleSelectPreset = (preset: Pick<CanvasSizePreset, "width" | "height">) => {
     setRelativeMode(false);
     setTargetWidth(preset.width);
     setTargetHeight(preset.height);
     setDeltaW(preset.width - currentWidth);
     setDeltaH(preset.height - currentHeight);
     setLockedRatio(preset.width / Math.max(1, preset.height));
+  };
+
+  const handleApplyScaleShortcut = (scalePct: number) => {
+    const scaled = computeScaledCanvasDimensions(currentWidth, currentHeight, scalePct);
+    setRelativeMode(false);
+    setTargetWidth(scaled.width);
+    setTargetHeight(scaled.height);
+    setDeltaW(scaled.width - currentWidth);
+    setDeltaH(scaled.height - currentHeight);
+    setLockedRatio(scaled.width / Math.max(1, scaled.height));
+  };
+
+  const handleSaveCustomPreset = () => {
+    const result = validateAndCreateCustomCanvasPreset(
+      customPresetName,
+      plan.targetWidth,
+      plan.targetHeight,
+      customPresets,
+    );
+    if (!result.ok) {
+      setCustomPresetError(result.error);
+      return;
+    }
+    setCustomPresets(result.nextPresets);
+    saveCustomCanvasPresets(result.nextPresets);
+    setCustomPresetName("");
+    setCustomPresetError(null);
+  };
+
+  const handleDeleteCustomPreset = (presetId: string) => {
+    const next = removeCustomCanvasPreset(customPresets, presetId);
+    setCustomPresets(next);
+    saveCustomCanvasPresets(next);
   };
 
   const handleSwitchMode = (nextRelative: boolean) => {
@@ -437,6 +494,103 @@ export function CanvasSizeModal({
                   </button>
                 );
               })}
+            </div>
+
+            {/* Scale Shortcuts & Custom Canvas Presets */}
+            <div className="mt-1.5 space-y-1.5 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-2">
+              <div className="flex flex-wrap items-center justify-between gap-1.5">
+                <div className="flex flex-wrap items-center gap-1">
+                  <span className="text-[10px] font-medium text-[var(--text-secondary)]">
+                    倍率指定:
+                  </span>
+                  {CANVAS_SCALE_SHORTCUTS.map((pct) => (
+                    <button
+                      key={pct}
+                      type="button"
+                      data-testid={`canvas-size-scale-${pct}`}
+                      onClick={() => handleApplyScaleShortcut(pct)}
+                      className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10px] font-medium text-[var(--text-primary)] tabular-nums hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)]"
+                    >
+                      {pct}%
+                    </button>
+                  ))}
+                </div>
+
+                <div className="flex min-w-0 flex-1 items-center justify-end gap-1 sm:max-w-[280px]">
+                  <input
+                    type="text"
+                    aria-label="カスタムプリセット名"
+                    data-testid="canvas-size-custom-name-input"
+                    value={customPresetName}
+                    onChange={(e) => {
+                      setCustomPresetName(e.target.value);
+                      if (customPresetError) setCustomPresetError(null);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        handleSaveCustomPreset();
+                      }
+                    }}
+                    placeholder="現在サイズを保存（例: 記事見出し）"
+                    className="h-[22px] min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--accent-focus)]"
+                  />
+                  <button
+                    type="button"
+                    data-testid="canvas-size-custom-save-btn"
+                    onClick={handleSaveCustomPreset}
+                    className="inline-flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                  >
+                    <BookmarkPlus className="h-3 w-3 text-[var(--accent-focus)]" />
+                    <span>保存</span>
+                  </button>
+                </div>
+              </div>
+
+              {customPresetError && (
+                <div
+                  data-testid="canvas-size-custom-error"
+                  role="alert"
+                  className="rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-2 py-0.5 text-[10px] text-[var(--tone-amber-fg)]"
+                >
+                  {customPresetError}
+                </div>
+              )}
+
+              {customPresets.length > 0 && (
+                <div
+                  data-testid="canvas-size-custom-list"
+                  className="flex flex-wrap items-center gap-1"
+                >
+                  {customPresets.map((preset) => (
+                    <div
+                      key={preset.id}
+                      data-testid={`canvas-size-custom-preset-${preset.id}`}
+                      className="inline-flex items-center overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)]"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => handleSelectPreset(preset)}
+                        className="flex items-center gap-1 px-1.5 py-0.5 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                      >
+                        <span className="max-w-[140px] truncate font-medium">{preset.label}</span>
+                        <span className="text-[9.5px] text-[var(--text-muted)] tabular-nums">
+                          {preset.width}×{preset.height}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        data-testid={`canvas-size-custom-delete-${preset.id}`}
+                        aria-label={`${preset.label} を削除`}
+                        onClick={() => handleDeleteCustomPreset(preset.id)}
+                        className="flex h-full items-center border-l border-[var(--border-subtle)] px-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--status-danger)]"
+                      >
+                        <Trash2 className="h-2.5 w-2.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
 
@@ -723,11 +877,11 @@ export function CanvasSizeModal({
               <div className="mt-1.5 flex items-center justify-between text-[10px] text-[var(--text-muted)]">
                 <span className="flex items-center gap-2">
                   <span className="inline-flex items-center gap-1">
-                    <span className="inline-block h-2 w-3 border border-dashed border-[#e6e8ec]" />
+                    <span className="inline-block h-2 w-3 border border-dashed border-[var(--text-secondary)]" />
                     現在
                   </span>
                   <span className="inline-flex items-center gap-1">
-                    <span className="inline-block h-2 w-3 border border-[#4b8df8]" />
+                    <span className="inline-block h-2 w-3 border border-[var(--accent-focus)]" />
                     変更後
                   </span>
                 </span>
@@ -740,9 +894,9 @@ export function CanvasSizeModal({
                 <div
                   data-testid="canvas-size-crop-warning"
                   role="alert"
-                  className="mt-1.5 flex items-start gap-1.5 rounded-[3px] border border-amber-500/40 bg-amber-500/10 px-2 py-1 text-[10px] leading-snug text-amber-200"
+                  className="mt-1.5 flex items-start gap-1.5 rounded-[3px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-2 py-1 text-[10px] leading-snug text-[var(--tone-amber-fg)]"
                 >
-                  <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0 text-amber-300" />
+                  <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0 text-[var(--tone-amber-fg)]" />
                   <span>
                     サイズ縮小により外側の領域が切り抜かれます（各レイヤーの位置は基準点に合わせて保持）
                   </span>
