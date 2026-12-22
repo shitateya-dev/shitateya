@@ -402,17 +402,6 @@ export function MonitorTransformOverlay({
         .join(" ")
     : "";
 
-  const visualFramePoints = effectiveClipBox
-    ? [
-        effectiveClipBox.visualCorners.nw,
-        effectiveClipBox.visualCorners.ne,
-        effectiveClipBox.visualCorners.se,
-        effectiveClipBox.visualCorners.sw,
-      ]
-        .map((pt) => `${pt.x},${pt.y}`)
-        .join(" ")
-    : "";
-
   return (
     <div
       ref={overlayRef}
@@ -480,34 +469,24 @@ export function MonitorTransformOverlay({
           {/* Crisp #38bdf8 Outline + Rotation Stem + Center Pivot SVG */}
           <svg
             aria-hidden="true"
+            overflow="hidden"
             viewBox={`0 0 ${stageW} ${stageH}`}
-            className="pointer-events-none absolute inset-0 z-20 h-full w-full overflow-visible"
+            className="pointer-events-none absolute inset-0 z-20 h-full w-full overflow-hidden"
           >
             {/* Dark outer halo for contrast on light footage */}
             <polygon
-              points={visualFramePoints}
+              points={polygonPoints}
               fill="none"
               stroke="rgba(0, 0, 0, 0.55)"
               strokeWidth="3"
             />
             <polygon
               data-testid="monitor-transform-bbox"
-              points={visualFramePoints}
+              points={polygonPoints}
               fill="none"
               stroke="#38bdf8"
               strokeWidth="1.5"
             />
-            {/* True geometry outline when zoomed beyond viewport */}
-            {polygonPoints !== visualFramePoints && (
-              <polygon
-                points={polygonPoints}
-                fill="none"
-                stroke="#38bdf8"
-                strokeOpacity="0.45"
-                strokeWidth="1"
-                strokeDasharray="4 3"
-              />
-            )}
             {/* Stem connecting top-center to rotation handle */}
             <line
               x1={effectiveClipBox.rotateStemAnchor.x}
@@ -567,7 +546,7 @@ export function MonitorTransformOverlay({
 
           {/* 4 Corner Scale Handles (8x8 white-filled cyan-bordered squares) */}
           {CORNER_HANDLE_META.map((handle) => {
-            const pt = effectiveClipBox.visualCorners[handle.id];
+            const pt = effectiveClipBox.corners[handle.id];
             return (
               <button
                 key={handle.id}

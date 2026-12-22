@@ -94,7 +94,7 @@ export function TimelineInspector({
   studio,
   initialTab = "clip",
   initialSubtitleView = "editor",
-  initialSpeedRampOpen = true,
+  initialSpeedRampOpen = false,
   initialAudioMixOpen = false,
   initialAttrsTagsOpen = false,
   onSpeedRampApply,

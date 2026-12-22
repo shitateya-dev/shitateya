@@ -280,7 +280,12 @@ function CompactRangeField({
 
 function renderObjectKindIcon(obj: Scene3DObject) {
   if (obj.kind === "text3d") return <Type className="h-3.5 w-3.5 text-[#e6b450]" />;
-  if (obj.kind === "imported_obj" || obj.kind === "imported_glb") {
+  if (
+    obj.kind === "imported_obj" ||
+    obj.kind === "imported_glb" ||
+    obj.kind === "imported_gltf" ||
+    obj.kind === "imported_stl"
+  ) {
     return <Layers className="h-3.5 w-3.5 text-[#6ec99b]" />;
   }
   if (obj.primitiveKind === "sphere") return <Circle className="h-3.5 w-3.5 text-[#6da4f8]" />;
@@ -561,6 +566,12 @@ export function Scene3DStudioPanel({
       if (lower.endsWith(".glb")) {
         const buffer = await file.arrayBuffer();
         scene3dActions.importGlbBytes(buffer, file.name);
+      } else if (lower.endsWith(".gltf")) {
+        const text = await file.text();
+        scene3dActions.importGltfText(text, file.name);
+      } else if (lower.endsWith(".stl")) {
+        const buffer = await file.arrayBuffer();
+        scene3dActions.importStlBytes(buffer, file.name);
       } else {
         const text = await file.text();
         scene3dActions.importObjText(text, file.name);
@@ -897,11 +908,12 @@ export function Scene3DStudioPanel({
           <button
             type="button"
             data-scene3d-import-trigger="true"
+            title="3D モデルを読み込む (.obj / .glb / .gltf / .stl)"
             onClick={() => fileInputRef.current?.click()}
             className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[#2f5746] bg-[#1d3129] px-1.5 py-0.5 text-[10px] text-[#7ed9ac] hover:bg-[#253f34]"
           >
             <Upload className="h-3 w-3 shrink-0" />
-            <span>.obj / .glb 読込</span>
+            <span>.obj/.glb/.gltf/.stl 読込</span>
           </button>
         </div>
 
@@ -1167,7 +1179,7 @@ export function Scene3DStudioPanel({
             <div className="space-y-1.5 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-2">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[10px] font-medium text-[var(--text-secondary)]">
-                  3D モデル形状チェック (.obj / .glb)
+                  3D モデル形状チェック (.obj / .glb / .gltf / .stl)
                 </span>
                 <button
                   type="button"

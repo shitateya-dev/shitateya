@@ -746,7 +746,7 @@ export function createBrowserFallbackAudio3dIpcBridge(): Audio3dIpcBridge {
     },
     async inspectScene3dMeshFile() {
       throw new Error(
-        "Rust エンジンによる .obj/.glb メッシュ検査はデスクトップ版（Tauri）で利用できます。ブラウザ版では「.obj / .glb 読込」をご利用ください。",
+        "Rust エンジンによる .obj / .glb / .gltf / .stl メッシュ検査はデスクトップ版（Tauri）で利用できます。ブラウザ版では「.obj/.glb/.gltf/.stl 読込」をご利用ください。",
       );
     },
     async renderScene3dFramePng() {

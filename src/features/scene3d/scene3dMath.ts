@@ -1980,6 +1980,11 @@ export function parseObjMesh(source: string, fallbackName = "OBJ モデル"): Me
   };
 }
 
+interface GltfBuffer {
+  uri?: string;
+  byteLength: number;
+}
+
 interface GltfBufferView {
   buffer?: number;
   byteOffset?: number;
@@ -2006,10 +2011,31 @@ interface GltfMesh {
   primitives?: GltfPrimitive[];
 }
 
+interface GltfNode {
+  name?: string;
+  mesh?: number;
+  children?: number[];
+  matrix?: number[];
+  translation?: number[];
+  rotation?: number[];
+  scale?: number[];
+}
+
+interface GltfScene {
+  nodes?: number[];
+}
+
 interface GltfDocument {
+  asset?: {
+    version?: string;
+  };
+  scene?: number;
+  scenes?: GltfScene[];
+  nodes?: GltfNode[];
   meshes?: GltfMesh[];
   accessors?: GltfAccessor[];
   bufferViews?: GltfBufferView[];
+  buffers?: GltfBuffer[];
 }
 
 const GLB_MAGIC = 0x46546c67; // "glTF"
@@ -2047,6 +2073,304 @@ function componentByteSize(componentType: number): number {
     return 4;
   }
   return 0;
+}
+
+function mat4FromQuaternion(qx: number, qy: number, qz: number, qw: number): Mat4 {
+  const len = Math.hypot(qx, qy, qz, qw);
+  const inv = len > EPSILON ? 1 / len : 1;
+  const x = qx * inv;
+  const y = qy * inv;
+  const z = qz * inv;
+  const w = len > EPSILON ? qw * inv : 1;
+
+  const xx = x * x;
+  const yy = y * y;
+  const zz = z * z;
+  const xy = x * y;
+  const xz = x * z;
+  const yz = y * z;
+  const wx = w * x;
+  const wy = w * y;
+  const wz = w * z;
+
+  return [
+    1 - 2 * (yy + zz),
+    2 * (xy + wz),
+    2 * (xz - wy),
+    0,
+    2 * (xy - wz),
+    1 - 2 * (xx + zz),
+    2 * (yz + wx),
+    0,
+    2 * (xz + wy),
+    2 * (yz - wx),
+    1 - 2 * (xx + yy),
+    0,
+    0,
+    0,
+    0,
+    1,
+  ];
+}
+
+function computeGltfNodeLocalMatrix(node: GltfNode): Mat4 {
+  if (
+    Array.isArray(node.matrix) &&
+    node.matrix.length === 16 &&
+    node.matrix.every((n) => typeof n === "number" && Number.isFinite(n))
+  ) {
+    return node.matrix as unknown as Mat4;
+  }
+  const tx = node.translation?.[0] ?? 0;
+  const ty = node.translation?.[1] ?? 0;
+  const tz = node.translation?.[2] ?? 0;
+  const qx = node.rotation?.[0] ?? 0;
+  const qy = node.rotation?.[1] ?? 0;
+  const qz = node.rotation?.[2] ?? 0;
+  const qw = node.rotation?.[3] ?? 1;
+  const sx = node.scale?.[0] ?? 1;
+  const sy = node.scale?.[1] ?? 1;
+  const sz = node.scale?.[2] ?? 1;
+
+  const t = mat4Translate({ x: tx, y: ty, z: tz });
+  const r = mat4FromQuaternion(qx, qy, qz, qw);
+  const s = mat4Scale({ x: sx, y: sy, z: sz });
+  return mat4Multiply(t, mat4Multiply(r, s));
+}
+
+function decodeBase64ToBytes(base64: string): Uint8Array {
+  const cleaned = base64.replace(/\s+/g, "");
+  if (typeof atob === "function") {
+    const binary = atob(cleaned);
+    const out = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) {
+      out[i] = binary.charCodeAt(i);
+    }
+    return out;
+  }
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  const bytes: number[] = [];
+  let buffer = 0;
+  let bits = 0;
+  for (let i = 0; i < cleaned.length; i += 1) {
+    const ch = cleaned[i];
+    if (ch === "=") break;
+    const val = alphabet.indexOf(ch);
+    if (val < 0) continue;
+    buffer = (buffer << 6) | val;
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      bytes.push((buffer >> bits) & 0xff);
+    }
+  }
+  return new Uint8Array(bytes);
+}
+
+function decodeGltfDataUri(uri: string): Uint8Array {
+  const commaIdx = uri.indexOf(",");
+  if (commaIdx < 0) {
+    throw new Error("glTF 内の data: URI バッファ形式が不正です。");
+  }
+  const meta = uri.slice(5, commaIdx);
+  const payload = uri.slice(commaIdx + 1);
+  if (/;base64$/i.test(meta) || /;base64;/i.test(meta)) {
+    try {
+      return decodeBase64ToBytes(payload);
+    } catch {
+      throw new Error("glTF 内の base64 埋め込みバッファのデコードに失敗しました。");
+    }
+  }
+  const decoded = decodeURIComponent(payload);
+  const out = new Uint8Array(decoded.length);
+  for (let i = 0; i < decoded.length; i += 1) {
+    out[i] = decoded.charCodeAt(i) & 0xff;
+  }
+  return out;
+}
+
+function extractGltfDocumentMesh(
+  doc: GltfDocument,
+  buffers: readonly (Uint8Array | null)[],
+  fallbackName: string,
+  formatLabel: "GLB" | "glTF",
+): Mesh3D {
+  const meshes = doc.meshes ?? [];
+  const accessors = doc.accessors ?? [];
+  const bufferViews = doc.bufferViews ?? [];
+  const bufferDataViews = buffers.map((buf) =>
+    buf ? new DataView(buf.buffer, buf.byteOffset, buf.byteLength) : null,
+  );
+
+  const vertices: Vec3[] = [];
+  const triangles: MeshTriangle[] = [];
+  let resolvedName = fallbackName;
+
+  const appendMeshWithMatrix = (meshIndex: number, worldMatrix: Mat4, nodeName?: string): void => {
+    const mesh = meshes[meshIndex];
+    if (!mesh) return;
+    if (resolvedName === fallbackName) {
+      if (mesh.name) {
+        resolvedName = mesh.name;
+      } else if (nodeName) {
+        resolvedName = nodeName;
+      }
+    }
+    for (const primitive of mesh.primitives ?? []) {
+      const mode = primitive.mode ?? 4;
+      if (mode !== 4 && mode !== 5 && mode !== 6) {
+        continue;
+      }
+      const posAccessorIndex = primitive.attributes?.POSITION;
+      if (posAccessorIndex === undefined) {
+        continue;
+      }
+      const posAccessor = accessors[posAccessorIndex];
+      if (
+        !posAccessor ||
+        posAccessor.bufferView === undefined ||
+        posAccessor.componentType !== GLTF_COMPONENT_FLOAT ||
+        posAccessor.type !== "VEC3"
+      ) {
+        continue;
+      }
+      const posView = bufferViews[posAccessor.bufferView];
+      if (!posView) {
+        continue;
+      }
+      const posBin = bufferDataViews[posView.buffer ?? 0];
+      if (!posBin) {
+        continue;
+      }
+
+      const vertexOffset = vertices.length;
+      const posStride = posView.byteStride ?? 12;
+      const posBase = (posView.byteOffset ?? 0) + (posAccessor.byteOffset ?? 0);
+
+      for (let i = 0; i < posAccessor.count; i += 1) {
+        const offset = posBase + i * posStride;
+        if (offset + 12 > posBin.byteLength) {
+          break;
+        }
+        const localPt: Vec3 = {
+          x: posBin.getFloat32(offset, true),
+          y: posBin.getFloat32(offset + 4, true),
+          z: posBin.getFloat32(offset + 8, true),
+        };
+        vertices.push(mat4TransformPoint(worldMatrix, localPt));
+      }
+
+      const addedVertexCount = vertices.length - vertexOffset;
+      const rawIndices: number[] = [];
+      if (primitive.indices !== undefined) {
+        const idxAccessor = accessors[primitive.indices];
+        const idxView =
+          idxAccessor && idxAccessor.bufferView !== undefined
+            ? bufferViews[idxAccessor.bufferView]
+            : undefined;
+        const idxBin = idxView ? bufferDataViews[idxView.buffer ?? 0] : null;
+        if (idxAccessor && idxView && idxBin) {
+          const elemSize = componentByteSize(idxAccessor.componentType);
+          const idxStride = idxView.byteStride ?? elemSize;
+          const idxBase = (idxView.byteOffset ?? 0) + (idxAccessor.byteOffset ?? 0);
+
+          for (let i = 0; i < idxAccessor.count; i += 1) {
+            const value = readGltfScalarIndex(
+              idxBin,
+              idxBase + i * idxStride,
+              idxAccessor.componentType,
+            );
+            if (value !== null && value < addedVertexCount) {
+              rawIndices.push(vertexOffset + value);
+            }
+          }
+        }
+      } else {
+        for (let i = 0; i < addedVertexCount; i += 1) {
+          rawIndices.push(vertexOffset + i);
+        }
+      }
+
+      if (mode === 4) {
+        for (let i = 0; i + 2 < rawIndices.length; i += 3) {
+          triangles.push([rawIndices[i], rawIndices[i + 1], rawIndices[i + 2]]);
+        }
+      } else if (mode === 5) {
+        for (let i = 0; i + 2 < rawIndices.length; i += 1) {
+          if (i % 2 === 0) {
+            triangles.push([rawIndices[i], rawIndices[i + 1], rawIndices[i + 2]]);
+          } else {
+            triangles.push([rawIndices[i + 1], rawIndices[i], rawIndices[i + 2]]);
+          }
+        }
+      } else if (mode === 6) {
+        for (let i = 1; i + 1 < rawIndices.length; i += 1) {
+          triangles.push([rawIndices[0], rawIndices[i], rawIndices[i + 1]]);
+        }
+      }
+    }
+  };
+
+  const nodes = doc.nodes ?? [];
+  const sceneIndex = doc.scene ?? 0;
+  const activeSceneNodes = doc.scenes?.[sceneIndex]?.nodes;
+  let traversedAnyNodeMesh = false;
+
+  if (nodes.length > 0) {
+    const visited = new Set<number>();
+    const visitNode = (nodeIdx: number, parentMatrix: Mat4): void => {
+      if (visited.has(nodeIdx) || nodeIdx < 0 || nodeIdx >= nodes.length) {
+        return;
+      }
+      visited.add(nodeIdx);
+      const node = nodes[nodeIdx];
+      const worldMatrix = mat4Multiply(parentMatrix, computeGltfNodeLocalMatrix(node));
+      if (node.mesh !== undefined && node.mesh >= 0 && node.mesh < meshes.length) {
+        traversedAnyNodeMesh = true;
+        appendMeshWithMatrix(node.mesh, worldMatrix, node.name);
+      }
+      for (const childIdx of node.children ?? []) {
+        visitNode(childIdx, worldMatrix);
+      }
+    };
+
+    const rootIndices =
+      Array.isArray(activeSceneNodes) && activeSceneNodes.length > 0
+        ? activeSceneNodes
+        : (() => {
+            const childSet = new Set<number>();
+            for (const n of nodes) {
+              for (const c of n.children ?? []) {
+                childSet.add(c);
+              }
+            }
+            const roots: number[] = [];
+            for (let i = 0; i < nodes.length; i += 1) {
+              if (!childSet.has(i)) roots.push(i);
+            }
+            return roots.length > 0 ? roots : nodes.map((_, idx) => idx);
+          })();
+
+    for (const rootIdx of rootIndices) {
+      visitNode(rootIdx, mat4Identity());
+    }
+  }
+
+  if (!traversedAnyNodeMesh) {
+    for (let m = 0; m < meshes.length; m += 1) {
+      appendMeshWithMatrix(m, mat4Identity());
+    }
+  }
+
+  if (vertices.length === 0 || triangles.length === 0) {
+    throw new Error(`${formatLabel} ファイル内に描画可能な三角形メッシュが見つかりませんでした。`);
+  }
+
+  return {
+    name: resolvedName,
+    vertices,
+    triangles,
+  };
 }
 
 /**
@@ -2106,104 +2430,294 @@ export function parseGlbMesh(input: ArrayBuffer | Uint8Array, fallbackName = "GL
     throw new Error("GLB 内の glTF JSON チャンクの解析に失敗しました。");
   }
 
-  const meshes = doc.meshes ?? [];
-  const accessors = doc.accessors ?? [];
-  const bufferViews = doc.bufferViews ?? [];
-  const binView = new DataView(
-    binChunkBytes.buffer,
-    binChunkBytes.byteOffset,
-    binChunkBytes.byteLength,
-  );
+  return extractGltfDocumentMesh(doc, [binChunkBytes], fallbackName, "GLB");
+}
 
+/**
+ * glTF 2.0 JSON（`.gltf`、埋め込み `data:` URI バッファ＆ノード変換対応）から頂点・三角形メッシュを抽出する。
+ * ブラウザ単体読み込みで参照できない外部 `.bin` URI が含まれる場合は案内メッセージを返す。
+ */
+export function parseGltfMesh(source: string, fallbackName = "glTF モデル"): Mesh3D {
+  let doc: GltfDocument;
+  try {
+    const parsed: unknown = JSON.parse(source.trim());
+    if (!parsed || typeof parsed !== "object") {
+      throw new Error("invalid");
+    }
+    doc = parsed as GltfDocument;
+  } catch {
+    throw new Error(
+      "glTF JSON の解析に失敗しました。有効な glTF 2.0（.gltf）ファイルを指定してください。",
+    );
+  }
+
+  const version = doc.asset?.version;
+  if (version && !version.startsWith("2.")) {
+    throw new Error(`未対応の glTF バージョン（v${version}）です。glTF 2.0 を指定してください。`);
+  }
+
+  const rawBuffers = doc.buffers ?? [];
+  const decodedBuffers: (Uint8Array | null)[] = [];
+  const externalBufferUris: string[] = [];
+
+  for (const buf of rawBuffers) {
+    const uri = buf.uri?.trim();
+    if (!uri) {
+      decodedBuffers.push(null);
+      continue;
+    }
+    if (/^data:/i.test(uri)) {
+      decodedBuffers.push(decodeGltfDataUri(uri));
+    } else {
+      externalBufferUris.push(uri);
+      decodedBuffers.push(null);
+    }
+  }
+
+  if (externalBufferUris.length > 0 && decodedBuffers.every((b) => b === null)) {
+    const previewUris = externalBufferUris.slice(0, 2).join(", ");
+    throw new Error(
+      `外部バイナリ（${previewUris}）を参照する .gltf はブラウザ単体選択では同時読み込みできません。バッファ埋め込み形式（Embedded .gltf）または単一ファイルの .glb / .obj / .stl をご利用ください。`,
+    );
+  }
+
+  return extractGltfDocumentMesh(doc, decodedBuffers, fallbackName, "glTF");
+}
+
+function appendStlTriangle(
+  vertices: Vec3[],
+  triangles: MeshTriangle[],
+  vertexMap: Map<string, number>,
+  v0: Vec3,
+  v1: Vec3,
+  v2: Vec3,
+  facetNormal?: Vec3,
+): void {
+  if (
+    !Number.isFinite(v0.x) ||
+    !Number.isFinite(v0.y) ||
+    !Number.isFinite(v0.z) ||
+    !Number.isFinite(v1.x) ||
+    !Number.isFinite(v1.y) ||
+    !Number.isFinite(v1.z) ||
+    !Number.isFinite(v2.x) ||
+    !Number.isFinite(v2.y) ||
+    !Number.isFinite(v2.z)
+  ) {
+    return;
+  }
+
+  const intern = (v: Vec3): number => {
+    const key = `${Math.round(v.x * 1e5)},${Math.round(v.y * 1e5)},${Math.round(v.z * 1e5)}`;
+    const existing = vertexMap.get(key);
+    if (existing !== undefined) {
+      return existing;
+    }
+    const idx = vertices.length;
+    vertices.push(v);
+    vertexMap.set(key, idx);
+    return idx;
+  };
+
+  let p1 = v1;
+  let p2 = v2;
+  if (
+    facetNormal &&
+    Number.isFinite(facetNormal.x) &&
+    Number.isFinite(facetNormal.y) &&
+    Number.isFinite(facetNormal.z) &&
+    lengthVec3(facetNormal) > EPSILON
+  ) {
+    const computed = crossVec3(subVec3(v1, v0), subVec3(v2, v0));
+    if (lengthVec3(computed) > EPSILON && dotVec3(computed, facetNormal) < 0) {
+      p1 = v2;
+      p2 = v1;
+    }
+  }
+
+  const i0 = intern(v0);
+  const i1 = intern(p1);
+  const i2 = intern(p2);
+  if (i0 !== i1 && i1 !== i2 && i2 !== i0) {
+    triangles.push([i0, i1, i2]);
+  }
+}
+
+function parseAsciiStlMesh(source: string, fallbackName: string): Mesh3D {
   const vertices: Vec3[] = [];
   const triangles: MeshTriangle[] = [];
-  let resolvedName = fallbackName;
+  const vertexMap = new Map<string, number>();
+  let objectName = fallbackName;
+  let currentNormal: Vec3 | undefined;
+  let facetVerts: Vec3[] = [];
 
-  for (const mesh of meshes) {
-    if (mesh.name && resolvedName === fallbackName) {
-      resolvedName = mesh.name;
+  const lines = source.split(/\r?\n/);
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const tokens = line.split(/\s+/);
+    const keyword = tokens[0]?.toLowerCase();
+
+    if (keyword === "solid" && tokens.length >= 2 && objectName === fallbackName) {
+      const candidate = tokens.slice(1).join(" ").trim();
+      if (candidate) {
+        objectName = candidate;
+      }
+      continue;
     }
-    for (const primitive of mesh.primitives ?? []) {
-      const mode = primitive.mode ?? 4;
-      if (mode !== 4) {
-        continue;
-      }
-      const posAccessorIndex = primitive.attributes?.POSITION;
-      if (posAccessorIndex === undefined) {
-        continue;
-      }
-      const posAccessor = accessors[posAccessorIndex];
-      if (
-        !posAccessor ||
-        posAccessor.bufferView === undefined ||
-        posAccessor.componentType !== GLTF_COMPONENT_FLOAT ||
-        posAccessor.type !== "VEC3"
-      ) {
-        continue;
-      }
-      const posView = bufferViews[posAccessor.bufferView];
-      if (!posView) {
-        continue;
-      }
 
-      const vertexOffset = vertices.length;
-      const posStride = posView.byteStride ?? 12;
-      const posBase = (posView.byteOffset ?? 0) + (posAccessor.byteOffset ?? 0);
-
-      for (let i = 0; i < posAccessor.count; i += 1) {
-        const offset = posBase + i * posStride;
-        if (offset + 12 > binView.byteLength) {
-          break;
-        }
-        vertices.push({
-          x: binView.getFloat32(offset, true),
-          y: binView.getFloat32(offset + 4, true),
-          z: binView.getFloat32(offset + 8, true),
-        });
-      }
-
-      const addedVertexCount = vertices.length - vertexOffset;
-      if (primitive.indices !== undefined) {
-        const idxAccessor = accessors[primitive.indices];
-        const idxView =
-          idxAccessor && idxAccessor.bufferView !== undefined
-            ? bufferViews[idxAccessor.bufferView]
-            : undefined;
-        if (idxAccessor && idxView) {
-          const elemSize = componentByteSize(idxAccessor.componentType);
-          const idxStride = idxView.byteStride ?? elemSize;
-          const idxBase = (idxView.byteOffset ?? 0) + (idxAccessor.byteOffset ?? 0);
-          const indices: number[] = [];
-
-          for (let i = 0; i < idxAccessor.count; i += 1) {
-            const value = readGltfScalarIndex(
-              binView,
-              idxBase + i * idxStride,
-              idxAccessor.componentType,
-            );
-            if (value !== null && value < addedVertexCount) {
-              indices.push(vertexOffset + value);
-            }
-          }
-          for (let i = 0; i + 2 < indices.length; i += 3) {
-            triangles.push([indices[i], indices[i + 1], indices[i + 2]]);
-          }
-        }
-      } else {
-        for (let i = 0; i + 2 < addedVertexCount; i += 3) {
-          triangles.push([vertexOffset + i, vertexOffset + i + 1, vertexOffset + i + 2]);
+    if (keyword === "facet") {
+      facetVerts = [];
+      currentNormal = undefined;
+      if (tokens[1]?.toLowerCase() === "normal" && tokens.length >= 5) {
+        const nx = Number.parseFloat(tokens[2]);
+        const ny = Number.parseFloat(tokens[3]);
+        const nz = Number.parseFloat(tokens[4]);
+        if (Number.isFinite(nx) && Number.isFinite(ny) && Number.isFinite(nz)) {
+          currentNormal = { x: nx, y: ny, z: nz };
         }
       }
+      continue;
+    }
+
+    if (keyword === "vertex" && tokens.length >= 4) {
+      const x = Number.parseFloat(tokens[1]);
+      const y = Number.parseFloat(tokens[2]);
+      const z = Number.parseFloat(tokens[3]);
+      if (Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z)) {
+        facetVerts.push({ x, y, z });
+      }
+      continue;
+    }
+
+    if (keyword === "endfacet" && facetVerts.length >= 3) {
+      for (let k = 1; k + 1 < facetVerts.length; k += 1) {
+        appendStlTriangle(
+          vertices,
+          triangles,
+          vertexMap,
+          facetVerts[0],
+          facetVerts[k],
+          facetVerts[k + 1],
+          currentNormal,
+        );
+      }
+      facetVerts = [];
+      currentNormal = undefined;
     }
   }
 
   if (vertices.length === 0 || triangles.length === 0) {
-    throw new Error("GLB ファイル内に描画可能な三角形メッシュが見つかりませんでした。");
+    throw new Error("有効な三角形メッシュを含む STL データを読み取れませんでした。");
   }
 
   return {
-    name: resolvedName,
+    name: objectName,
     vertices,
     triangles,
   };
+}
+
+function parseBinaryStlMesh(bytes: Uint8Array, fallbackName: string): Mesh3D {
+  if (bytes.byteLength < 84) {
+    throw new Error("バイナリ STL ファイルのヘッダ長が不足しています。");
+  }
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const triCount = view.getUint32(80, true);
+  if (triCount === 0 || 84 + triCount * 50 > bytes.byteLength) {
+    throw new Error("バイナリ STL の三角形データ長が一致しません。");
+  }
+
+  const vertices: Vec3[] = [];
+  const triangles: MeshTriangle[] = [];
+  const vertexMap = new Map<string, number>();
+
+  for (let i = 0; i < triCount; i += 1) {
+    const offset = 84 + i * 50;
+    const normal: Vec3 = {
+      x: view.getFloat32(offset, true),
+      y: view.getFloat32(offset + 4, true),
+      z: view.getFloat32(offset + 8, true),
+    };
+    const v0: Vec3 = {
+      x: view.getFloat32(offset + 12, true),
+      y: view.getFloat32(offset + 16, true),
+      z: view.getFloat32(offset + 20, true),
+    };
+    const v1: Vec3 = {
+      x: view.getFloat32(offset + 24, true),
+      y: view.getFloat32(offset + 28, true),
+      z: view.getFloat32(offset + 32, true),
+    };
+    const v2: Vec3 = {
+      x: view.getFloat32(offset + 36, true),
+      y: view.getFloat32(offset + 40, true),
+      z: view.getFloat32(offset + 44, true),
+    };
+    appendStlTriangle(vertices, triangles, vertexMap, v0, v1, v2, normal);
+  }
+
+  if (vertices.length === 0 || triangles.length === 0) {
+    throw new Error("有効な三角形メッシュを含む STL データを読み取れませんでした。");
+  }
+
+  return {
+    name: fallbackName,
+    vertices,
+    triangles,
+  };
+}
+
+function looksLikeAsciiStlBytes(bytes: Uint8Array): boolean {
+  const scanLen = Math.min(bytes.byteLength, 512);
+  for (let i = 0; i < scanLen; i += 1) {
+    if (bytes[i] === 0) {
+      return false;
+    }
+  }
+  const headText = new TextDecoder("utf-8").decode(bytes.subarray(0, scanLen));
+  return (
+    /^\s*solid\b/i.test(headText) && /\bfacet\b/i.test(headText) && /\bvertex\b/i.test(headText)
+  );
+}
+
+/**
+ * Binary STL（80B ヘッダ先頭が `"solid"` のケースを含む）および ASCII STL から
+ * 頂点結合済みの三角形メッシュを抽出する。
+ */
+export function parseStlMesh(
+  input: ArrayBuffer | Uint8Array | string,
+  fallbackName = "STL モデル",
+): Mesh3D {
+  if (typeof input === "string") {
+    return parseAsciiStlMesh(input, fallbackName);
+  }
+
+  const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
+  if (bytes.byteLength === 0) {
+    throw new Error("STL ファイルが空です。");
+  }
+
+  if (bytes.byteLength >= 84) {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const triCount = view.getUint32(80, true);
+    const matchesExactBinarySize = triCount > 0 && 84 + triCount * 50 === bytes.byteLength;
+    if (matchesExactBinarySize && !looksLikeAsciiStlBytes(bytes)) {
+      return parseBinaryStlMesh(bytes, fallbackName);
+    }
+  }
+
+  const text = new TextDecoder("utf-8").decode(bytes);
+  try {
+    return parseAsciiStlMesh(text, fallbackName);
+  } catch (asciiErr) {
+    if (bytes.byteLength >= 84) {
+      const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      const triCount = view.getUint32(80, true);
+      if (triCount > 0 && 84 + triCount * 50 <= bytes.byteLength) {
+        return parseBinaryStlMesh(bytes, fallbackName);
+      }
+    }
+    throw asciiErr;
+  }
 }

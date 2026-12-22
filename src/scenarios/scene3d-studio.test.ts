@@ -12,7 +12,9 @@ import {
   orbitCamera,
   panCamera,
   parseGlbMesh,
+  parseGltfMesh,
   parseObjMesh,
+  parseStlMesh,
   shadeSurfacePoint,
   zoomCamera,
 } from "../features/scene3d/scene3dMath";
@@ -179,6 +181,150 @@ describe("シナリオ: 3D 空間スタジオ（OBJ/GLB 読込・3D立体文字�
     const broken = new Uint8Array(24);
     expect(() => scene3dActions.importGlbBytes(broken, "broken.glb")).toThrow();
     expect(getScene3DState().lastError).toContain("マジックナンバー");
+  });
+
+  it("制作者が Binary STL（先頭 solid ヘッダ含む）・ASCII STL・埋め込み .gltf モデルをエラーなく読み込み、外部 .bin 参照 .gltf は分かりやすく案内される (Issue #388)", () => {
+    // 1. Binary STL（先頭 80B ヘッダが意図的に "solid " で始まる実運用エッジケース）
+    const binaryTris: ReadonlyArray<{
+      normal: readonly [number, number, number];
+      v0: readonly [number, number, number];
+      v1: readonly [number, number, number];
+      v2: readonly [number, number, number];
+    }> = [
+      { normal: [0, 0, 1], v0: [0, 0, 0], v1: [1, 0, 0], v2: [0, 1, 0] },
+      { normal: [0, 1, 0], v0: [0, 0, 0], v1: [0, 0, 1], v2: [1, 0, 0] },
+      { normal: [1, 0, 0], v0: [0, 0, 0], v1: [0, 1, 0], v2: [0, 0, 1] },
+      { normal: [1, 1, 1], v0: [1, 0, 0], v1: [0, 0, 1], v2: [0, 1, 0] },
+    ];
+    const binStl = new Uint8Array(84 + binaryTris.length * 50);
+    const headerBytes = new TextEncoder().encode("solid BinaryWithSolidPrefix");
+    binStl.set(headerBytes, 0);
+    const binView = new DataView(binStl.buffer);
+    binView.setUint32(80, binaryTris.length, true);
+    binaryTris.forEach((tri, idx) => {
+      const base = 84 + idx * 50;
+      binView.setFloat32(base + 0, tri.normal[0], true);
+      binView.setFloat32(base + 4, tri.normal[1], true);
+      binView.setFloat32(base + 8, tri.normal[2], true);
+      binView.setFloat32(base + 12, tri.v0[0], true);
+      binView.setFloat32(base + 16, tri.v0[1], true);
+      binView.setFloat32(base + 20, tri.v0[2], true);
+      binView.setFloat32(base + 24, tri.v1[0], true);
+      binView.setFloat32(base + 28, tri.v1[1], true);
+      binView.setFloat32(base + 32, tri.v1[2], true);
+      binView.setFloat32(base + 36, tri.v2[0], true);
+      binView.setFloat32(base + 40, tri.v2[1], true);
+      binView.setFloat32(base + 44, tri.v2[2], true);
+    });
+
+    const parsedBinStl = parseStlMesh(binStl, "binary_tetra");
+    expect(parsedBinStl.vertices).toHaveLength(4);
+    expect(parsedBinStl.triangles).toHaveLength(4);
+
+    const importedBinStl = scene3dActions.importStlBytes(binStl, "binary_tetra.stl");
+    expect(importedBinStl.kind).toBe("imported_stl");
+    expect(importedBinStl.sourceFileName).toBe("binary_tetra.stl");
+    expect(importedBinStl.mesh.triangles).toHaveLength(4);
+    expect(getScene3DState().lastError).toBeNull();
+    expect(getScene3DState().statusMessage).toContain("STL 読み込み完了");
+
+    // 2. ASCII STL
+    const asciiStl = [
+      "solid AsciiPrism",
+      "  facet normal 0 0 1",
+      "    outer loop",
+      "      vertex 0 0 0",
+      "      vertex 2 0 0",
+      "      vertex 0 2 0",
+      "    endloop",
+      "  endfacet",
+      "  facet normal 0 1 0",
+      "    outer loop",
+      "      vertex 0 0 0",
+      "      vertex 0 0 2",
+      "      vertex 2 0 0",
+      "    endloop",
+      "  endfacet",
+      "endsolid AsciiPrism",
+    ].join("\n");
+
+    const asciiBytes = new TextEncoder().encode(asciiStl);
+    const parsedAsciiStl = parseStlMesh(asciiBytes, "fallback");
+    expect(parsedAsciiStl.name).toBe("AsciiPrism");
+    expect(parsedAsciiStl.vertices).toHaveLength(4);
+    expect(parsedAsciiStl.triangles).toHaveLength(2);
+
+    const importedAsciiStl = scene3dActions.importStlBytes(asciiBytes, "prism.stl");
+    expect(importedAsciiStl.kind).toBe("imported_stl");
+    expect(importedAsciiStl.mesh.triangles).toHaveLength(2);
+    expect(getScene3DState().lastError).toBeNull();
+
+    // 3. Embedded .gltf JSON (data: URI buffer + node translation/scale transform)
+    const posFloat = new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1]);
+    const idxU16 = new Uint16Array([0, 1, 2, 0, 2, 3, 0, 3, 1, 1, 3, 2]);
+    const rawBuf = new Uint8Array(posFloat.byteLength + idxU16.byteLength);
+    rawBuf.set(new Uint8Array(posFloat.buffer), 0);
+    rawBuf.set(new Uint8Array(idxU16.buffer), posFloat.byteLength);
+    let binaryStr = "";
+    for (const byte of rawBuf) {
+      binaryStr += String.fromCharCode(byte);
+    }
+    const base64Buf = btoa(binaryStr);
+    const embeddedGltf = JSON.stringify({
+      asset: { version: "2.0" },
+      scene: 0,
+      scenes: [{ nodes: [0] }],
+      nodes: [{ name: "ScaledGltfNode", mesh: 0, translation: [10, 0, 0], scale: [2, 2, 2] }],
+      buffers: [
+        {
+          uri: `data:application/octet-stream;base64,${base64Buf}`,
+          byteLength: rawBuf.byteLength,
+        },
+      ],
+      bufferViews: [
+        { buffer: 0, byteOffset: 0, byteLength: posFloat.byteLength },
+        { buffer: 0, byteOffset: posFloat.byteLength, byteLength: idxU16.byteLength },
+      ],
+      accessors: [
+        { bufferView: 0, componentType: 5126, count: 4, type: "VEC3" },
+        { bufferView: 1, componentType: 5123, count: 12, type: "SCALAR" },
+      ],
+      meshes: [
+        {
+          name: "EmbeddedGltfMesh",
+          primitives: [{ attributes: { POSITION: 0 }, indices: 1, mode: 4 }],
+        },
+      ],
+    });
+
+    const parsedGltf = parseGltfMesh(embeddedGltf, "fallback");
+    expect(parsedGltf.name).toBe("EmbeddedGltfMesh");
+    expect(parsedGltf.vertices).toHaveLength(4);
+    expect(parsedGltf.triangles).toHaveLength(4);
+    // ノードの平行移動 (+10) と 2 倍スケールが頂点へ反映されていること
+    expect(parsedGltf.vertices[0].x).toBeCloseTo(10, 4);
+    expect(parsedGltf.vertices[1].x).toBeCloseTo(12, 4);
+
+    const importedGltf = scene3dActions.importGltfText(embeddedGltf, "embedded.gltf");
+    expect(importedGltf.kind).toBe("imported_gltf");
+    expect(importedGltf.sourceFileName).toBe("embedded.gltf");
+    expect(importedGltf.mesh.triangles).toHaveLength(4);
+    expect(getScene3DState().lastError).toBeNull();
+    expect(getScene3DState().statusMessage).toContain("glTF 読み込み完了");
+
+    // 4. 外部 .bin を参照する .gltf では OBJ 構文エラーではなく日本語の案内メッセージを返す
+    const externalBinGltf = JSON.stringify({
+      asset: { version: "2.0" },
+      buffers: [{ uri: "external_mesh.bin", byteLength: 64 }],
+      bufferViews: [{ buffer: 0, byteOffset: 0, byteLength: 64 }],
+      accessors: [{ bufferView: 0, componentType: 5126, count: 3, type: "VEC3" }],
+      meshes: [{ primitives: [{ attributes: { POSITION: 0 } }] }],
+    });
+    expect(() => scene3dActions.importGltfText(externalBinGltf, "external.gltf")).toThrow(
+      /Embedded \.gltf/,
+    );
+    expect(getScene3DState().lastError).toContain("external_mesh.bin");
+    expect(getScene3DState().lastError).not.toContain("OBJ データを読み取れませんでした");
   });
 
   it("制作者が 3D 立体文字を追加し、文言と押し出し厚みをリアルタイム編集できる", () => {
@@ -389,7 +535,8 @@ describe("シナリオ: 3D 空間スタジオ（OBJ/GLB 読込・3D立体文字�
     expect(html).toContain('data-scene3d-tree="true"');
     expect(html).toContain('data-scene3d-inspector="true"');
     expect(html).toContain('data-scene3d-timeline="true"');
-    expect(html).toContain(".obj / .glb 読込");
+    expect(html).toContain(".obj/.glb/.gltf/.stl 読込");
+    expect(html).toContain('accept=".obj,.glb,.gltf,.stl"');
     expect(html).toContain("3D 立体文字");
     expect(html).toContain("3D 空間変形");
     expect(html).toContain("マテリアル・質感");

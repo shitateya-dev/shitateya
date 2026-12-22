@@ -42,7 +42,9 @@ import {
   type PrimitiveKind,
   panCamera as panCameraMath,
   parseGlbMesh,
+  parseGltfMesh,
   parseObjMesh,
+  parseStlMesh,
   removeCameraKeyframe,
   removeObjectKeyframe,
   type Text3DOptions,
@@ -73,7 +75,8 @@ import {
 } from "./scene3dMotionLighting";
 import type { Scene3DRenderObject } from "./scene3dRenderer";
 
-export type Scene3DObjectKind = "primitive" | "text3d" | "imported_obj" | "imported_glb";
+export type Scene3DObjectKind =
+  "primitive" | "text3d" | "imported_obj" | "imported_glb" | "imported_gltf" | "imported_stl";
 export type Scene3DBackgroundMode = "studio" | "transparent" | "checker" | "image";
 export type Scene3DCameraPreset = "perspective" | "front" | "top" | "side" | "hero";
 
@@ -806,6 +809,90 @@ export const scene3dActions = {
       return created;
     } catch (error) {
       const message = error instanceof Error ? error.message : "GLB 読み込みに失敗しました。";
+      setState((prev) => ({ ...prev, lastError: message }));
+      throw error;
+    }
+  },
+
+  importGltfText(source: string, fileName = "model.gltf"): Scene3DObject {
+    try {
+      const baseName = fileName.replace(/\.gltf$/i, "") || "glTF モデル";
+      const parsed = parseGltfMesh(source, baseName);
+      const normalized = normalizeMeshToBounds(parsed, 2.2);
+      const id = allocateObjectId("gltf");
+      const created: Scene3DObject = {
+        id,
+        name: normalized.name,
+        kind: "imported_gltf",
+        sourceFileName: fileName,
+        visible: true,
+        locked: false,
+        mesh: normalized,
+        transform: {
+          position: { x: 0, y: 1.0, z: 0 },
+          rotationDeg: { x: 0, y: 0, z: 0 },
+          scale: { x: 1, y: 1, z: 1 },
+        },
+        material: {
+          ...DEFAULT_MATERIAL_3D,
+          baseColorHex: "#74c7b8",
+          metallic: 0.28,
+          roughness: 0.34,
+        },
+        keyframes: [],
+      };
+      setState((prev) => ({
+        ...prev,
+        objects: [...prev.objects, created],
+        selectedObjectId: created.id,
+        lastError: null,
+        statusMessage: `glTF 読み込み完了: ${created.name}（${created.mesh.triangles.length} 三角形）`,
+      }));
+      return created;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "glTF 読み込みに失敗しました。";
+      setState((prev) => ({ ...prev, lastError: message }));
+      throw error;
+    }
+  },
+
+  importStlBytes(input: ArrayBuffer | Uint8Array | string, fileName = "model.stl"): Scene3DObject {
+    try {
+      const baseName = fileName.replace(/\.stl$/i, "") || "STL モデル";
+      const parsed = parseStlMesh(input, baseName);
+      const normalized = normalizeMeshToBounds(parsed, 2.2);
+      const id = allocateObjectId("stl");
+      const created: Scene3DObject = {
+        id,
+        name: normalized.name,
+        kind: "imported_stl",
+        sourceFileName: fileName,
+        visible: true,
+        locked: false,
+        mesh: normalized,
+        transform: {
+          position: { x: 0, y: 1.0, z: 0 },
+          rotationDeg: { x: 0, y: 0, z: 0 },
+          scale: { x: 1, y: 1, z: 1 },
+        },
+        material: {
+          ...DEFAULT_MATERIAL_3D,
+          baseColorHex: "#9aa8f5",
+          metallic: 0.25,
+          roughness: 0.35,
+        },
+        keyframes: [],
+      };
+      setState((prev) => ({
+        ...prev,
+        objects: [...prev.objects, created],
+        selectedObjectId: created.id,
+        lastError: null,
+        statusMessage: `STL 読み込み完了: ${created.name}（${created.mesh.triangles.length} 三角形）`,
+      }));
+      return created;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "STL 読み込みに失敗しました。";
       setState((prev) => ({ ...prev, lastError: message }));
       throw error;
     }
