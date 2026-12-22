@@ -117,6 +117,10 @@ import {
   scene3dActions,
   subscribeScene3D,
 } from "./features/scene3d/scene3dStore";
+import {
+  adjustmentClipDtoToSpec,
+  adjustmentClipSpecToDto,
+} from "./features/timeline/adjustmentClipPreview";
 import { MediaPool } from "./features/timeline/MediaPool";
 import { MultiTrackTimeline } from "./features/timeline/MultiTrackTimeline";
 import { ProgramMonitor } from "./features/timeline/ProgramMonitor";
@@ -129,7 +133,11 @@ import {
   toggleMixerMasterMute,
   useAudioMixerState,
 } from "./features/timeline/playbackEngine";
-import { type ProEditsIpcBridge, proEditsStoreActions } from "./features/timeline/proEditsStore";
+import {
+  getProEditsState,
+  type ProEditsIpcBridge,
+  proEditsStoreActions,
+} from "./features/timeline/proEditsStore";
 import { TimelineInspector } from "./features/timeline/TimelineInspector";
 import { useTimelineEditingSession } from "./features/timeline/timelineEditingMath";
 import { ExportModal } from "./features/topbar/ExportModal";
@@ -242,6 +250,7 @@ export interface ProEditsCommandsBackend {
 export function createTauriProEditsIpcBridge(
   getProjectId: () => string | null,
   backend: ProEditsCommandsBackend = commands,
+  onTimelineUpdated?: (timeline: TimelineSnapshotDto_Serialize) => void,
 ): ProEditsIpcBridge {
   const reportBridgeError = (actionLabel: string, err: unknown) => {
     recoveryStoreActions.pushToast({
@@ -257,7 +266,7 @@ export function createTauriProEditsIpcBridge(
       const projectId = getProjectId();
       if (!projectId) return;
       try {
-        await backend.upsertAdjustmentClip({
+        const updated = await backend.upsertAdjustmentClip({
           projectId,
           adjustment: {
             id: clip.id,
@@ -288,6 +297,7 @@ export function createTauriProEditsIpcBridge(
             applyBelowTrackId: clip.applyBelowTrackId ?? null,
           },
         });
+        onTimelineUpdated?.(updated);
       } catch (err) {
         reportBridgeError("調整クリップ", err);
       }
@@ -297,7 +307,8 @@ export function createTauriProEditsIpcBridge(
       const projectId = getProjectId();
       if (!projectId) return;
       try {
-        await backend.removeAdjustmentClip({ projectId, adjustmentId });
+        const updated = await backend.removeAdjustmentClip({ projectId, adjustmentId });
+        onTimelineUpdated?.(updated);
       } catch (err) {
         reportBridgeError("調整クリップ削除", err);
       }
@@ -2211,14 +2222,26 @@ export function App({
         ? "w-[280px]"
         : "w-[256px]";
 
-  // Wire Tauri IPC persistence bridges when running inside desktop Tauri runtime
+  // Wire Tauri IPC persistence bridges when running inside desktop Tauri runtime,
+  // and keep timeline.adjustmentClips synced in browser mode as well.
+  const syncTimelineSnapshotRef = useRef(studio.syncTimelineSnapshot);
+  syncTimelineSnapshotRef.current = studio.syncTimelineSnapshot;
+  const syncAdjustmentClipsToTimelineRef = useRef(studio.syncAdjustmentClipsToTimeline);
+  syncAdjustmentClipsToTimelineRef.current = studio.syncAdjustmentClipsToTimeline;
+
   useEffect(() => {
     if (studio.clientMode === "tauri") {
       presetStoreActions.setIpcBridge(createTauriPresetIpcBridge());
       void presetStoreActions.syncFromIpcBridge();
       photoProActions.setRetouchIpcBridge(createTauriPhotoRetouchBridge());
       proEditsStoreActions.setIpcBridge(
-        createTauriProEditsIpcBridge(() => latestProjectIdRef.current),
+        createTauriProEditsIpcBridge(
+          () => latestProjectIdRef.current,
+          commands,
+          (updatedTimeline) => {
+            syncTimelineSnapshotRef.current?.(updatedTimeline);
+          },
+        ),
       );
       return () => {
         presetStoreActions.setIpcBridge(null);
@@ -2228,9 +2251,35 @@ export function App({
     }
     presetStoreActions.setIpcBridge(null);
     photoProActions.setRetouchIpcBridge(null);
-    proEditsStoreActions.setIpcBridge(null);
-    return undefined;
+    proEditsStoreActions.setIpcBridge({
+      async upsertAdjustmentClip() {
+        syncAdjustmentClipsToTimelineRef.current?.(
+          getProEditsState().adjustmentClips.map(adjustmentClipSpecToDto),
+        );
+      },
+      async removeAdjustmentClip() {
+        syncAdjustmentClipsToTimelineRef.current?.(
+          getProEditsState().adjustmentClips.map(adjustmentClipSpecToDto),
+        );
+      },
+    });
+    return () => {
+      proEditsStoreActions.setIpcBridge(null);
+    };
   }, [studio.clientMode]);
+
+  // Hydrate GUI proEditsStore adjustment clips when switching projects that already contain saved adjustmentClips
+  const lastHydratedAdjustmentProjectRef = useRef<string | null>(null);
+  useEffect(() => {
+    const projectId = studio.project?.id ?? null;
+    if (!projectId) return;
+    if (lastHydratedAdjustmentProjectRef.current === projectId) return;
+    lastHydratedAdjustmentProjectRef.current = projectId;
+    const saved = studio.timeline?.adjustmentClips ?? [];
+    if (saved.length > 0) {
+      proEditsStoreActions.hydrateAdjustmentClips(saved.map(adjustmentClipDtoToSpec));
+    }
+  }, [studio.project?.id, studio.timeline?.adjustmentClips]);
 
   // Keep Photo retouch sync context aligned with active project & selected layer
   const fallbackLayerId =

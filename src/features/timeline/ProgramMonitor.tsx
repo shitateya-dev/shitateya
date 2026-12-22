@@ -36,6 +36,11 @@ import { resolveClipActiveLut, useClipLutStore } from "../color/clipLutStore";
 import { applyLutToRgbaBuffer, type ParsedLut } from "../color/lutCubeEngine";
 import { recoveryStoreActions } from "../recovery/recoveryStore";
 import {
+  compositeTracksWithScopedAdjustments,
+  listAllVideoTrackIds,
+  mergeEffectiveAdjustmentClips,
+} from "./adjustmentClipPreview";
+import {
   applyColorCurvesToImageData,
   type ColorCurvesSpec,
   hasActiveColorCurvesEffect,
@@ -1873,6 +1878,11 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
   const visibleFrameUri = displayedFrameUri ?? tauriFrameUri;
   const useTauriFrameImage = Boolean(tauriFrameUri && visibleFrameUri) && !frameImgError;
 
+  const effectiveAdjustmentClips = useMemo(
+    () => mergeEffectiveAdjustmentClips(timeline?.adjustmentClips, proEditsState.adjustmentClips),
+    [proEditsState.adjustmentClips, timeline?.adjustmentClips],
+  );
+
   // Browser canvas preview (only when active clips exist; omits subtitles because SubtitleOverlay draws them)
   useEffect(() => {
     if (isMulticamMode || isSourceOnlyMode) return;
@@ -1890,7 +1900,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
       canvas.height = renderH;
     }
 
-    const ctx = canvas.getContext("2d");
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
     if (!ctx) return;
 
     if (activeVideoClips.length === 0) {
@@ -1946,6 +1956,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
         project,
         studio.loadedImages,
         studio.selectedClipId,
+        effectiveAdjustmentClips,
       );
       applyPowerWindowPostProcessToCanvas(canvas, activePowerWindow);
       applyHslQualifierPostProcessToCanvas(canvas, activeHslQualifier);
@@ -1955,71 +1966,89 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
       return;
     }
 
-    // Clean studio preview in browser mode (supports loaded images + full pan/zoom/rotation parity)
+    // Clean studio preview in browser mode (supports loaded images + full pan/zoom/rotation + track-scoped adjustment clips)
     ctx.fillStyle = "#111419";
     ctx.fillRect(0, 0, renderW, renderH);
 
-    for (const { track, clip } of visibleVisualClips) {
-      const effectiveClip =
-        liveTransformPreview?.clipId === clip.id
-          ? { ...clip, transform: liveTransformPreview.transform, keyframes: [] }
-          : clip;
-      const tr = evaluateClipTransformAtPlayhead(effectiveClip, studio.playheadMs);
-      const zoom = tr.zoom;
-      const panX = tr.panX;
-      const panY = tr.panY;
-      const rotationRad = (tr.rotationDeg * Math.PI) / 180;
-      const drawW = renderW * zoom;
-      const drawH = renderH * zoom;
-      const centerX = renderW * 0.5 + panX * renderW;
-      const centerY = renderH * 0.5 + panY * renderH;
-      const halfW = drawW * 0.5;
-      const halfH = drawH * 0.5;
+    const allVideoTrackIds = listAllVideoTrackIds(timeline);
+    const previewScale = renderW / Math.max(1, timeline.width || renderW);
 
-      ctx.save();
-      ctx.globalAlpha = Math.max(0.05, Math.min(1, tr.opacity));
-      ctx.translate(centerX, centerY);
-      if (Math.abs(rotationRad) > 1e-4) {
-        ctx.rotate(rotationRad);
-      }
+    compositeTracksWithScopedAdjustments(
+      canvas,
+      visibleVisualClips,
+      (targetCtx, { track, clip }) => {
+        const effectiveClip =
+          liveTransformPreview?.clipId === clip.id
+            ? { ...clip, transform: liveTransformPreview.transform, keyframes: [] }
+            : clip;
+        const tr = evaluateClipTransformAtPlayhead(effectiveClip, studio.playheadMs);
+        const zoom = tr.zoom;
+        const panX = tr.panX;
+        const panY = tr.panY;
+        const rotationRad = (tr.rotationDeg * Math.PI) / 180;
+        const drawW = renderW * zoom;
+        const drawH = renderH * zoom;
+        const centerX = renderW * 0.5 + panX * renderW;
+        const centerY = renderH * 0.5 + panY * renderH;
+        const halfW = drawW * 0.5;
+        const halfH = drawH * 0.5;
 
-      const loadedImg = studio.loadedImages.get(clip.sourcePath);
-      if (loadedImg?.complete && loadedImg.naturalWidth > 0 && loadedImg.naturalHeight > 0) {
-        ctx.beginPath();
-        ctx.rect(-halfW, -halfH, drawW, drawH);
-        ctx.clip();
-        const coverScale = Math.max(
-          drawW / loadedImg.naturalWidth,
-          drawH / loadedImg.naturalHeight,
-        );
-        const imgW = loadedImg.naturalWidth * coverScale;
-        const imgH = loadedImg.naturalHeight * coverScale;
-        ctx.drawImage(loadedImg, -imgW * 0.5, -imgH * 0.5, imgW, imgH);
-      } else {
-        const grad = ctx.createLinearGradient(-halfW, -halfH, halfW, halfH);
-        const isOverlay = track.id !== "v1";
-        grad.addColorStop(0, isOverlay ? "#2a233b" : "#1c2a3a");
-        grad.addColorStop(1, isOverlay ? "#1c1829" : "#141a24");
-        ctx.fillStyle = grad;
-        ctx.fillRect(-halfW, -halfH, drawW, drawH);
+        targetCtx.save();
+        targetCtx.globalAlpha = Math.max(0.05, Math.min(1, tr.opacity));
+        targetCtx.translate(centerX, centerY);
+        if (Math.abs(rotationRad) > 1e-4) {
+          targetCtx.rotate(rotationRad);
+        }
 
-        ctx.strokeStyle = clip.id === studio.selectedClipId ? "#4b8df8" : "#3a4150";
-        ctx.lineWidth = clip.id === studio.selectedClipId ? 2 : 1;
-        ctx.strokeRect(-halfW + 1, -halfH + 1, Math.max(2, drawW - 2), Math.max(2, drawH - 2));
+        const loadedImg = studio.loadedImages.get(clip.sourcePath);
+        if (loadedImg?.complete && loadedImg.naturalWidth > 0 && loadedImg.naturalHeight > 0) {
+          targetCtx.beginPath();
+          targetCtx.rect(-halfW, -halfH, drawW, drawH);
+          targetCtx.clip();
+          const coverScale = Math.max(
+            drawW / loadedImg.naturalWidth,
+            drawH / loadedImg.naturalHeight,
+          );
+          const imgW = loadedImg.naturalWidth * coverScale;
+          const imgH = loadedImg.naturalHeight * coverScale;
+          targetCtx.drawImage(loadedImg, -imgW * 0.5, -imgH * 0.5, imgW, imgH);
+        } else {
+          const grad = targetCtx.createLinearGradient(-halfW, -halfH, halfW, halfH);
+          const isOverlay = track.id !== "v1";
+          grad.addColorStop(0, isOverlay ? "#2a233b" : "#1c2a3a");
+          grad.addColorStop(1, isOverlay ? "#1c1829" : "#141a24");
+          targetCtx.fillStyle = grad;
+          targetCtx.fillRect(-halfW, -halfH, drawW, drawH);
 
-        ctx.fillStyle = "#e6e8ec";
-        ctx.font = `600 ${Math.max(12, Math.round(renderH * 0.045))}px system-ui, sans-serif`;
-        ctx.textAlign = "center";
-        ctx.textBaseline = "middle";
-        ctx.fillText(clip.name, 0, -8, Math.max(32, drawW - 24));
+          targetCtx.strokeStyle = clip.id === studio.selectedClipId ? "#4b8df8" : "#3a4150";
+          targetCtx.lineWidth = clip.id === studio.selectedClipId ? 2 : 1;
+          targetCtx.strokeRect(
+            -halfW + 1,
+            -halfH + 1,
+            Math.max(2, drawW - 2),
+            Math.max(2, drawH - 2),
+          );
 
-        ctx.fillStyle = "#9aa0ad";
-        ctx.font = `400 ${Math.max(10, Math.round(renderH * 0.03))}px monospace`;
-        const meta = `${track.id.toUpperCase()} · ${formatTimecode(studio.playheadMs - clip.startMs, timeline.fps)} · zoom ${(zoom * 100).toFixed(0)}%${Math.abs(tr.rotationDeg) >= 0.5 ? ` · ${tr.rotationDeg.toFixed(0)}°` : ""}`;
-        ctx.fillText(meta, 0, 16, Math.max(32, drawW - 24));
-      }
-      ctx.restore();
-    }
+          targetCtx.fillStyle = "#e6e8ec";
+          targetCtx.font = `600 ${Math.max(12, Math.round(renderH * 0.045))}px system-ui, sans-serif`;
+          targetCtx.textAlign = "center";
+          targetCtx.textBaseline = "middle";
+          targetCtx.fillText(clip.name, 0, -8, Math.max(32, drawW - 24));
+
+          targetCtx.fillStyle = "#9aa0ad";
+          targetCtx.font = `400 ${Math.max(10, Math.round(renderH * 0.03))}px monospace`;
+          const meta = `${track.id.toUpperCase()} · ${formatTimecode(studio.playheadMs - clip.startMs, timeline.fps)} · zoom ${(zoom * 100).toFixed(0)}%${Math.abs(tr.rotationDeg) >= 0.5 ? ` · ${tr.rotationDeg.toFixed(0)}°` : ""}`;
+          targetCtx.fillText(meta, 0, 16, Math.max(32, drawW - 24));
+        }
+        targetCtx.restore();
+      },
+      {
+        allVideoTrackIds,
+        adjustmentClips: effectiveAdjustmentClips,
+        playheadMs: studio.playheadMs,
+        previewScale,
+      },
+    );
 
     applyColorGradePostProcessToCanvas(canvas, activeEffectiveColorGrade);
     applyPowerWindowPostProcessToCanvas(canvas, activePowerWindow);
@@ -2038,6 +2067,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
     activePreset.width,
     activeVideoClips,
     colorNodeGraphState,
+    effectiveAdjustmentClips,
     filmLookFrameSeed,
     isMulticamMode,
     isSourceOnlyMode,

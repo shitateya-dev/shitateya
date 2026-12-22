@@ -647,11 +647,12 @@ export function MediaPool({
               </p>
               <button
                 type="button"
+                data-testid="media-pool-empty-add-button"
                 onClick={triggerAddMedia}
-                className="mt-3 flex items-center justify-center gap-1.5 rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2.5 py-1.5 text-center text-[11px] font-medium leading-snug text-[var(--text-primary)] hover:bg-[var(--accent-focus)]/25"
+                className="mt-3 inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-3 py-1.5 text-center text-[11px] font-medium leading-none text-[var(--text-primary)] hover:bg-[var(--accent-focus)]/25"
               >
                 <Plus className="h-3.5 w-3.5 shrink-0 text-[var(--accent-focus)]" />
-                <span>メディアを追加（写真・動画・音声・PSD）</span>
+                <span>メディアを追加</span>
               </button>
             </div>
           </div>
