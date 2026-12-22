@@ -18,6 +18,11 @@ import type {
 } from "../../generated/bindings";
 import { ChromaKeyPanel } from "../keying/ChromaKeyPanel";
 import {
+  clipKeyerActions,
+  resolveClipKeyerConfig,
+  useClipKeyerStore,
+} from "../keying/clipKeyerStore";
+import {
   createDefaultKeyerConfig,
   type KeyerConfig,
   normalizeHexColor,
@@ -37,13 +42,17 @@ import type {
   StabilizationConfig,
   StabilizationResult,
 } from "../tracking/motionTrackingMath";
+import { clipKeyerSpecFromDto } from "./advancedEffectsSync";
 
 export function deriveClipKeyerConfig(
   clip: TimelineClipDto_Serialize,
-  cached?: KeyerConfig,
+  cached?: KeyerConfig | null,
 ): KeyerConfig {
   if (cached) {
     return normalizeKeyerConfig(cached);
+  }
+  if (clip.keyer) {
+    return clipKeyerSpecFromDto(clip.keyer);
   }
   const existingChroma = clip.effects.find((effect) => effect.kind === "chroma_key");
   if (existingChroma) {
@@ -120,14 +129,21 @@ export function EffectsInspectorTab({
 
   const motionStoreSnapshot = useClipMotionTrackingStore();
   const activeMotionState = useClipMotionTrackingState(selectedClip, canvasSize);
+  const clipKeyerSnapshot = useClipKeyerStore();
+  const projectId = studio.project?.id ?? studio.timeline?.projectId ?? null;
+
+  const storedClipKeyer = useMemo<KeyerConfig | null>(() => {
+    if (!selectedClip) return null;
+    return resolveClipKeyerConfig(clipKeyerSnapshot, projectId, selectedClip.id);
+  }, [clipKeyerSnapshot, projectId, selectedClip]);
 
   const activeKeyerConfig = useMemo<KeyerConfig | null>(() => {
     if (!selectedClip) return null;
     if (controlledKeyerConfig) {
       return normalizeKeyerConfig(controlledKeyerConfig);
     }
-    return deriveClipKeyerConfig(selectedClip, keyerByClip[selectedClip.id]);
-  }, [selectedClip, controlledKeyerConfig, keyerByClip]);
+    return deriveClipKeyerConfig(selectedClip, keyerByClip[selectedClip.id] ?? storedClipKeyer);
+  }, [selectedClip, controlledKeyerConfig, keyerByClip, storedClipKeyer]);
 
   if (!selectedClip || !activeKeyerConfig || !activeMotionState) {
     return (
@@ -178,9 +194,10 @@ export function EffectsInspectorTab({
     onMotionTrackingStabilizationApply?.(selectedClip.id, applied.config, applied.result);
   };
 
-  const hasAppliedChromaEffect = selectedClip.effects.some(
-    (effect) => effect.kind === "chroma_key" && effect.enabled,
-  );
+  const hasAppliedChromaEffect =
+    Boolean(selectedClip.keyer?.enabled && !selectedClip.keyer.bypassed) ||
+    Boolean(storedClipKeyer?.enabled) ||
+    selectedClip.effects.some((effect) => effect.kind === "chroma_key" && effect.enabled);
 
   const handleKeyerChange = (next: KeyerConfig) => {
     const normalized = normalizeKeyerConfig(next);
@@ -189,6 +206,7 @@ export function EffectsInspectorTab({
         ...prev,
         [selectedClip.id]: normalized,
       }));
+      clipKeyerActions.setClipKeyer(projectId, selectedClip.id, normalized);
     }
     onKeyerChange?.(selectedClip.id, normalized);
   };
@@ -200,9 +218,14 @@ export function EffectsInspectorTab({
         ...prev,
         [selectedClip.id]: normalized,
       }));
+      clipKeyerActions.setClipKeyer(projectId, selectedClip.id, normalized);
     }
     onKeyerChange?.(selectedClip.id, normalized);
-    void studio.addClipEffect(buildClipKeyerEffectSpec(selectedClip, normalized));
+    if (studio.setClipKeyer) {
+      void studio.setClipKeyer(selectedClip.id, normalized);
+    } else {
+      void studio.addClipEffect(buildClipKeyerEffectSpec(selectedClip, normalized));
+    }
   };
 
   const handleAddEffect = () => {

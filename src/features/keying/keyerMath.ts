@@ -29,6 +29,8 @@ export interface KeyerConfig {
   spillSuppression: number;
   /** Matte shrink (>0 erodes foreground) / expand (<0 dilates foreground) [-1..1] */
   matteChoke: number;
+  /** Optional 2D separable blur feather radius on the alpha matte [0..1] */
+  edgeFeather?: number;
   /** Inverts the generated key matte */
   invertMatte: boolean;
   /** Luma keying mode: black background removal, white background removal, or luma band */
@@ -121,6 +123,7 @@ const REC709_CR_DIVISOR = 2 * (1 - REC709_KR); // 1.5748
 const DEFAULT_GREEN_HEX = "#00b140";
 const DEFAULT_BLUE_HEX = "#0047bb";
 const MAX_CHOKE_RADIUS_PX = 4;
+const MAX_FEATHER_RADIUS_PX = 8;
 
 export const KEY_COLOR_SWATCHES: readonly KeyColorSwatch[] = [
   { id: "broadcast_green", label: "放送グリーン", hex: "#00b140" },
@@ -225,6 +228,7 @@ export function createDefaultKeyerConfig(): KeyerConfig {
     smoothness: 0.07,
     spillSuppression: 0.65,
     matteChoke: 0,
+    edgeFeather: 0,
     invertMatte: false,
     lumaMode: "black",
     lumaLowThreshold: 0.12,
@@ -268,6 +272,7 @@ export function normalizeKeyerConfig(
     smoothness: clamp(partial.smoothness ?? base.smoothness, 0, 1),
     spillSuppression: clamp(partial.spillSuppression ?? base.spillSuppression, 0, 1),
     matteChoke: clamp(partial.matteChoke ?? base.matteChoke, -1, 1),
+    edgeFeather: clamp01(partial.edgeFeather ?? base.edgeFeather ?? 0),
     invertMatte: Boolean(partial.invertMatte ?? base.invertMatte),
     lumaMode,
     lumaLowThreshold: clamp01(partial.lumaLowThreshold ?? base.lumaLowThreshold),
@@ -284,6 +289,23 @@ export function applyKeyerPreset(current: KeyerConfig, presetId: KeyerPresetId):
     ...current,
     ...preset.patch,
   });
+}
+
+export function parseHexColorBytes(hex: string): [number, number, number] {
+  const normalized = normalizeHexColor(hex);
+  return [
+    Number.parseInt(normalized.slice(1, 3), 16),
+    Number.parseInt(normalized.slice(3, 5), 16),
+    Number.parseInt(normalized.slice(5, 7), 16),
+  ];
+}
+
+export function rgbBytesToHex(rgb: readonly [number, number, number]): string {
+  const toByte = (v: number) =>
+    Math.round(clamp(v, 0, 255))
+      .toString(16)
+      .padStart(2, "0");
+  return `#${toByte(rgb[0])}${toByte(rgb[1])}${toByte(rgb[2])}`;
 }
 
 export function parseHexColor(hex: string): [number, number, number] {
@@ -605,6 +627,96 @@ export function applyMatteChoke2D(
   return blended;
 }
 
+function boxBlurMatte2D(
+  src: Float32Array,
+  width: number,
+  height: number,
+  radius: number,
+): Float32Array {
+  if (radius <= 0 || width <= 0 || height <= 0) return src;
+  const horiz = new Float32Array(width * height);
+  const out = new Float32Array(width * height);
+
+  for (let y = 0; y < height; y += 1) {
+    const row = y * width;
+    let sum = 0;
+    const initEnd = Math.min(radius, width - 1);
+    for (let k = 0; k <= initEnd; k += 1) {
+      sum += src[row + k];
+    }
+    let count = initEnd + 1;
+    horiz[row] = sum / count;
+    for (let x = 1; x < width; x += 1) {
+      if (x + radius < width) {
+        sum += src[row + x + radius];
+        count += 1;
+      }
+      if (x > radius) {
+        sum -= src[row + x - radius - 1];
+        count -= 1;
+      }
+      horiz[row + x] = sum / Math.max(1, count);
+    }
+  }
+
+  for (let x = 0; x < width; x += 1) {
+    let sum = 0;
+    const initEnd = Math.min(radius, height - 1);
+    for (let k = 0; k <= initEnd; k += 1) {
+      sum += horiz[k * width + x];
+    }
+    let count = initEnd + 1;
+    out[x] = sum / count;
+    for (let y = 1; y < height; y += 1) {
+      if (y + radius < height) {
+        sum += horiz[(y + radius) * width + x];
+        count += 1;
+      }
+      if (y > radius) {
+        sum -= horiz[(y - radius - 1) * width + x];
+        count -= 1;
+      }
+      out[y * width + x] = sum / Math.max(1, count);
+    }
+  }
+
+  return out;
+}
+
+/**
+ * 2-pass separable box blur feathering on a `[0..1]` alpha matte buffer
+ * (matches Rust `apply_matte_feather_2d` in `keying.rs`).
+ */
+export function applyMatteFeather2D(
+  matte: Float32Array,
+  width: number,
+  height: number,
+  feather: number,
+): Float32Array {
+  const f = clamp01(feather);
+  if (f < 1e-4 || width <= 0 || height <= 0) {
+    return matte;
+  }
+  const scaledRadius = f * MAX_FEATHER_RADIUS_PX;
+  const radiusFloor = Math.floor(scaledRadius);
+  const radiusCeil = Math.max(1, Math.ceil(scaledRadius));
+  const frac = scaledRadius - radiusFloor;
+
+  const blurOnce = (buf: Float32Array, r: number): Float32Array =>
+    boxBlurMatte2D(boxBlurMatte2D(buf, width, height, r), width, height, r);
+
+  const base = radiusFloor > 0 ? blurOnce(matte, radiusFloor) : matte;
+  if (frac < 1e-4) {
+    return base;
+  }
+  const upper = blurOnce(matte, radiusCeil);
+  const blended = new Float32Array(width * height);
+  for (let i = 0; i < blended.length; i += 1) {
+    blended[i] = base[i] + (upper[i] - base[i]) * frac;
+  }
+  return blended;
+}
+
 function sampleBackgroundPixel(
   bg: KeyerBackgroundFill,
   x: number,
@@ -719,6 +831,7 @@ export function applyKeyerToImageData(
   }
 
   const chokedMatte = applyMatteChoke2D(rawMatte, width, height, norm.matteChoke);
+  const featheredMatte = applyMatteFeather2D(chokedMatte, width, height, norm.edgeFeather ?? 0);
 
   for (let i = 0; i < pixelCount; i += 1) {
     const idx = i * 4;
@@ -727,7 +840,7 @@ export function applyKeyerToImageData(
     const b = data[idx + 2] / 255;
     const srcA = data[idx + 3] / 255;
 
-    const finalMatte = norm.invertMatte ? 1 - chokedMatte[i] : chokedMatte[i];
+    const finalMatte = norm.invertMatte ? 1 - featheredMatte[i] : featheredMatte[i];
     const [outR, outG, outB] =
       norm.mode === "chroma"
         ? applySpillSuppressionToRgb([r, g, b], keyRgb, norm.spillSuppression)

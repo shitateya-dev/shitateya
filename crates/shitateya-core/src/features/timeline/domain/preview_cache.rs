@@ -606,6 +606,13 @@ pub fn slice_sequence_for_preview_segment(
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
 
+    let sliced_keyers = sequence
+        .clip_keyers
+        .iter()
+        .filter(|(clip_id, _)| prepared_clips.contains_key(*clip_id))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+
     let sliced_seq = TimelineSequence {
         project_id: sequence.project_id.clone(),
         width: sequence.width,
@@ -624,6 +631,7 @@ pub fn slice_sequence_for_preview_segment(
         clip_model3d: prepared_model3d,
         clip_scene_overlays: BTreeMap::new(),
         clip_advanced_color: sliced_advanced_color,
+        clip_keyers: sliced_keyers,
         custom_luts: sequence.custom_luts.clone(),
         default_karaoke_subtitle: sequence.default_karaoke_subtitle.clone(),
         track_voice_cleanup: BTreeMap::new(),
@@ -884,6 +892,7 @@ fn compute_segment_content_hash(
         hasher.update_json(&sequence.clip_blend_mode(&clip.id));
         hasher.update_json(&sequence.clip_model3d(&clip.id));
         hasher.update_json(&sequence.clip_advanced_color(&clip.id));
+        hasher.update_json(&sequence.clip_keyer(&clip.id));
         if let Some(lut_id) = sequence
             .clip_advanced_color(&clip.id)
             .and_then(|adv| adv.lut.as_ref())

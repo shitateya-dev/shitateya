@@ -20,6 +20,12 @@ import {
   useClipLutStore,
 } from "../color/clipLutStore";
 import {
+  type ClipKeyerStoreSnapshot,
+  getClipKeyerStoreSnapshot,
+  resolveClipKeyerConfig,
+  useClipKeyerStore,
+} from "../keying/clipKeyerStore";
+import {
   getScenePresetsState,
   type ScenePresetsStoreState,
   useScenePresetsState,
@@ -86,7 +92,8 @@ export type ExportAuditedEffectId =
   | "keyframes_3d"
   | "subtitles_standard"
   | "clip_audio_dsp_reverb_echo_pan_pitch"
-  | "scene_composition_presets";
+  | "scene_composition_presets"
+  | "chroma_luma_key";
 
 export interface EffectExportCapability {
   readonly id: ExportAuditedEffectId;
@@ -199,6 +206,12 @@ export const EFFECT_EXPORT_BACKEND_SUPPORT: Readonly<
     backendExportSupported: true,
     detailJa: BACKEND_SUPPORTED_DETAIL_JA,
   }),
+  chroma_luma_key: Object.freeze({
+    id: "chroma_luma_key",
+    labelJa: "クロマキー / ルマキー透過合成",
+    backendExportSupported: true,
+    detailJa: BACKEND_SUPPORTED_DETAIL_JA,
+  }),
 });
 
 export const EFFECT_EXPORT_AUDIT_ORDER: readonly ExportAuditedEffectId[] = Object.freeze([
@@ -209,6 +222,7 @@ export const EFFECT_EXPORT_AUDIT_ORDER: readonly ExportAuditedEffectId[] = Objec
   "color_node_graph",
   "cube_lut_powergrade",
   "color_curves",
+  "chroma_luma_key",
   "voice_cleanup",
   "basic_color",
   "vignette_effects",
@@ -228,6 +242,7 @@ export interface ExportParityAuditSnapshots {
   readonly colorCurvesSnapshot?: ColorCurvesStoreSnapshot;
   readonly voiceCleanupState?: VoiceCleanupStoreState;
   readonly scenePresetsState?: ScenePresetsStoreState;
+  readonly clipKeyerSnapshot?: ClipKeyerStoreSnapshot;
 }
 
 export interface ExportParityAuditInput extends ExportParityAuditSnapshots {
@@ -322,6 +337,7 @@ export function auditExportEffectParity(input: ExportParityAuditInput): ExportPa
     subtitles_standard: 0,
     clip_audio_dsp_reverb_echo_pan_pitch: 0,
     scene_composition_presets: 0,
+    chroma_luma_key: 0,
   };
 
   const timeline = input.timeline ?? null;
@@ -419,6 +435,17 @@ export function auditExportEffectParity(input: ExportParityAuditInput): ExportPa
 
     if (clip.effects.some((effect) => effect.enabled)) {
       counts.vignette_effects += 1;
+    }
+
+    const storeKeyer = input.clipKeyerSnapshot
+      ? resolveClipKeyerConfig(input.clipKeyerSnapshot, projectId, clip.id)
+      : null;
+    const hasKeyer =
+      Boolean(storeKeyer?.enabled) ||
+      Boolean(clip.keyer?.enabled && !clip.keyer.bypassed) ||
+      clip.effects.some((effect) => effect.kind === "chroma_key" && effect.enabled);
+    if (hasKeyer) {
+      counts.chroma_luma_key += 1;
     }
 
     if (clip.transitionIn != null || input.proEditsState?.styledTransitions[clip.id]) {
@@ -605,6 +632,7 @@ export function captureCurrentEffectStoreSnapshots(): ExportParityAuditSnapshots
     colorCurvesSnapshot: getColorCurvesStoreSnapshot(),
     voiceCleanupState: getVoiceCleanupStoreState(),
     scenePresetsState: getScenePresetsState(),
+    clipKeyerSnapshot: getClipKeyerStoreSnapshot(),
   };
 }
 
@@ -625,6 +653,7 @@ export function useExportParityAudit(
   const colorCurvesSnapshot = useColorCurvesStore();
   const voiceCleanupState = useVoiceCleanupStore();
   const scenePresetsState = useScenePresetsState();
+  const clipKeyerSnapshot = useClipKeyerStore();
 
   return useMemo(
     () =>
@@ -640,8 +669,10 @@ export function useExportParityAudit(
         colorCurvesSnapshot,
         voiceCleanupState,
         scenePresetsState,
+        clipKeyerSnapshot,
       }),
     [
+      clipKeyerSnapshot,
       clipLutState,
       colorCurvesSnapshot,
       colorNodeGraphSnapshot,

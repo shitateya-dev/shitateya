@@ -5,6 +5,7 @@ pub mod color_pipeline;
 pub mod cube_lut;
 pub mod export_encoding;
 pub mod karaoke;
+pub mod keying;
 pub mod markers;
 pub mod media_sources;
 pub mod model3d;
@@ -39,6 +40,10 @@ pub use karaoke::{
     strip_karaoke_delimiters, tokenize_subtitle_for_karaoke, EvaluatedKaraokeToken,
     KaraokeCueEvaluation, KaraokeLineEvaluation, KaraokeMode, KaraokeSubtitleSpec,
     KaraokeSweepLineGeometry, KaraokeSweepRenderPlan, KaraokeToken, KaraokeTokenPhase,
+};
+pub use keying::{
+    apply_clip_keyer_rgba, apply_clip_keyer_rgba_scaled, ClipKeyerSpec, KeyerMode, LumaKeyMode,
+    DEFAULT_KEY_COLOR_RGB,
 };
 
 pub use audio_dsp::{
@@ -1125,6 +1130,9 @@ pub struct TimelineSequence {
     /// Selective Color Curves, Power Windows, 3D/1D `.cube` LUT).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub clip_advanced_color: BTreeMap<String, ClipAdvancedColorSpec>,
+    /// Per-clip Chroma Key / Luma Key specifications persisted inside `.sht`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub clip_keyers: BTreeMap<String, ClipKeyerSpec>,
     /// Project-embedded custom `.cube` LUT library persisted inside `.sht`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub custom_luts: BTreeMap<String, CustomLutEntry>,
@@ -1165,6 +1173,7 @@ impl TimelineSequence {
             clip_model3d: BTreeMap::new(),
             clip_scene_overlays: BTreeMap::new(),
             clip_advanced_color: BTreeMap::new(),
+            clip_keyers: BTreeMap::new(),
             custom_luts: BTreeMap::new(),
             default_karaoke_subtitle: None,
             track_voice_cleanup: BTreeMap::new(),
@@ -1647,6 +1656,10 @@ impl TimelineSequence {
         self.clip_advanced_color.get(clip_id)
     }
 
+    pub fn clip_keyer(&self, clip_id: &str) -> Option<&ClipKeyerSpec> {
+        self.clip_keyers.get(clip_id)
+    }
+
     pub fn track_voice_cleanup(&self, track_id: &str) -> Option<&VoiceCleanupSpec> {
         self.track_voice_cleanup.get(track_id)
     }
@@ -1714,6 +1727,31 @@ impl TimelineSequence {
             }
             _ => {
                 self.clip_advanced_color.remove(clip_id);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn set_clip_keyer(
+        &mut self,
+        clip_id: &str,
+        spec: Option<ClipKeyerSpec>,
+    ) -> Result<(), TimelineError> {
+        let (track, _) = self
+            .find_clip(clip_id)
+            .ok_or_else(|| TimelineError::ClipNotFound(clip_id.to_string()))?;
+        if track.kind != TrackKind::Video {
+            return Err(TimelineError::InvalidSpec(format!(
+                "Chroma/Luma keyer applies to video track clips only (clip '{clip_id}' is on a non-video track)"
+            )));
+        }
+        match spec {
+            Some(s) if !s.is_default() => {
+                s.validate()?;
+                self.clip_keyers.insert(clip_id.to_string(), s);
+            }
+            _ => {
+                self.clip_keyers.remove(clip_id);
             }
         }
         Ok(())
@@ -2426,6 +2464,9 @@ impl TimelineSequence {
             self.clip_advanced_color
                 .insert(candidate_right_id.clone(), adv_color);
         }
+        if let Some(keyer) = self.clip_keyers.get(clip_id).cloned() {
+            self.clip_keyers.insert(candidate_right_id.clone(), keyer);
+        }
         Ok(candidate_right_id)
     }
 
@@ -2450,6 +2491,7 @@ impl TimelineSequence {
         self.clip_model3d.remove(clip_id);
         self.clip_scene_overlays.remove(clip_id);
         self.clip_advanced_color.remove(clip_id);
+        self.clip_keyers.remove(clip_id);
         Ok(())
     }
 
@@ -2607,13 +2649,17 @@ impl TimelineSequence {
             .cloned()
             .or_else(|| is_model3d_path(&clip.source_path).then(Model3dClipSpec::default));
         let advanced_color = self.clip_advanced_color(&clip.id).cloned();
+        let keyer = self.clip_keyer(&clip.id).cloned();
+        let is_slide_transition = matches!(
+            clip.transition_in.as_ref().map(|tr| tr.kind),
+            Some(TransitionKind::Slide)
+        );
         let uses_advanced_full_canvas = advanced_color
             .as_ref()
             .is_some_and(|adv| adv.is_active_for_mode(true))
-            && !matches!(
-                clip.transition_in.as_ref().map(|tr| tr.kind),
-                Some(TransitionKind::Slide)
-            );
+            && !is_slide_transition;
+        let uses_keyer_full_canvas =
+            keyer.as_ref().is_some_and(ClipKeyerSpec::is_active) && !is_slide_transition;
         ActiveFrameLayer {
             track_id: track.id.clone(),
             track_order: video_track_order,
@@ -2628,10 +2674,11 @@ impl TimelineSequence {
             effects: active_effects,
             fit_mode,
             blend_mode: self.clip_blend_mode(&clip.id),
-            smooth_zoom: smooth_zoom || uses_advanced_full_canvas,
+            smooth_zoom: smooth_zoom || uses_advanced_full_canvas || uses_keyer_full_canvas,
             transition,
             model3d,
             advanced_color,
+            keyer,
         }
     }
 
@@ -2896,6 +2943,8 @@ pub struct ActiveFrameLayer {
     pub model3d: Option<Model3dClipSpec>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub advanced_color: Option<ClipAdvancedColorSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keyer: Option<ClipKeyerSpec>,
 }
 
 fn default_preview_scale() -> f64 {

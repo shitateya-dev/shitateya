@@ -34,12 +34,15 @@ import type {
 } from "../../generated/bindings";
 import { resolveClipActiveLut, useClipLutStore } from "../color/clipLutStore";
 import { applyLutToRgbaBuffer, type ParsedLut } from "../color/lutCubeEngine";
+import { resolveClipKeyerConfig, useClipKeyerStore } from "../keying/clipKeyerStore";
+import { applyKeyerToImageData, type KeyerConfig } from "../keying/keyerMath";
 import { recoveryStoreActions } from "../recovery/recoveryStore";
 import {
   compositeTracksWithScopedAdjustments,
   listAllVideoTrackIds,
   mergeEffectiveAdjustmentClips,
 } from "./adjustmentClipPreview";
+import { clipKeyerSpecFromDto } from "./advancedEffectsSync";
 import {
   applyColorCurvesToImageData,
   type ColorCurvesSpec,
@@ -718,6 +721,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
   const filmLookState = useFilmLookStore();
   const colorCurvesState = useColorCurvesStore();
   const karaokeSnapshot = useKaraokeSubtitleStore();
+  const clipKeyerState = useClipKeyerStore();
   const project = studio.project;
   const timeline = studio.timeline;
   const projectId = project?.id ?? null;
@@ -1948,6 +1952,17 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
       );
     });
 
+    const resolveKeyerForClip = (clip: TimelineClipDto_Serialize): KeyerConfig | null => {
+      const stored = resolveClipKeyerConfig(clipKeyerState, project.id, clip.id);
+      if (stored) {
+        return stored.enabled ? stored : null;
+      }
+      if (clip.keyer?.enabled && !clip.keyer.bypassed) {
+        return clipKeyerSpecFromDto(clip.keyer);
+      }
+      return null;
+    };
+
     if (hasRealLoadedImage && !hasRotatedVisualClip) {
       renderTimelineFrameToCanvas(
         canvas,
@@ -1957,6 +1972,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
         studio.loadedImages,
         studio.selectedClipId,
         effectiveAdjustmentClips,
+        resolveKeyerForClip,
       );
       applyPowerWindowPostProcessToCanvas(canvas, activePowerWindow);
       applyHslQualifierPostProcessToCanvas(canvas, activeHslQualifier);
@@ -1966,7 +1982,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
       return;
     }
 
-    // Clean studio preview in browser mode (supports loaded images + full pan/zoom/rotation + track-scoped adjustment clips)
+    // Clean studio preview in browser mode (supports loaded images + full pan/zoom/rotation + keyer + track-scoped adjustment clips)
     ctx.fillStyle = "#111419";
     ctx.fillRect(0, 0, renderW, renderH);
 
@@ -1992,55 +2008,82 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
         const centerY = renderH * 0.5 + panY * renderH;
         const halfW = drawW * 0.5;
         const halfH = drawH * 0.5;
+        const activeKeyer = resolveKeyerForClip(clip);
 
-        targetCtx.save();
-        targetCtx.globalAlpha = Math.max(0.05, Math.min(1, tr.opacity));
-        targetCtx.translate(centerX, centerY);
-        if (Math.abs(rotationRad) > 1e-4) {
-          targetCtx.rotate(rotationRad);
+        const drawClipIntoContext = (clipCtx: CanvasRenderingContext2D) => {
+          clipCtx.save();
+          clipCtx.globalAlpha = Math.max(0.05, Math.min(1, tr.opacity));
+          clipCtx.translate(centerX, centerY);
+          if (Math.abs(rotationRad) > 1e-4) {
+            clipCtx.rotate(rotationRad);
+          }
+
+          const loadedImg = studio.loadedImages.get(clip.sourcePath);
+          if (loadedImg?.complete && loadedImg.naturalWidth > 0 && loadedImg.naturalHeight > 0) {
+            clipCtx.beginPath();
+            clipCtx.rect(-halfW, -halfH, drawW, drawH);
+            clipCtx.clip();
+            const coverScale = Math.max(
+              drawW / loadedImg.naturalWidth,
+              drawH / loadedImg.naturalHeight,
+            );
+            const imgW = loadedImg.naturalWidth * coverScale;
+            const imgH = loadedImg.naturalHeight * coverScale;
+            clipCtx.drawImage(loadedImg, -imgW * 0.5, -imgH * 0.5, imgW, imgH);
+          } else {
+            const grad = clipCtx.createLinearGradient(-halfW, -halfH, halfW, halfH);
+            const isOverlay = track.id !== "v1";
+            grad.addColorStop(0, isOverlay ? "#2a233b" : "#1c2a3a");
+            grad.addColorStop(1, isOverlay ? "#1c1829" : "#141a24");
+            clipCtx.fillStyle = grad;
+            clipCtx.fillRect(-halfW, -halfH, drawW, drawH);
+
+            clipCtx.strokeStyle = clip.id === studio.selectedClipId ? "#4b8df8" : "#3a4150";
+            clipCtx.lineWidth = clip.id === studio.selectedClipId ? 2 : 1;
+            clipCtx.strokeRect(
+              -halfW + 1,
+              -halfH + 1,
+              Math.max(2, drawW - 2),
+              Math.max(2, drawH - 2),
+            );
+
+            clipCtx.fillStyle = "#e6e8ec";
+            clipCtx.font = `600 ${Math.max(12, Math.round(renderH * 0.045))}px system-ui, sans-serif`;
+            clipCtx.textAlign = "center";
+            clipCtx.textBaseline = "middle";
+            clipCtx.fillText(clip.name, 0, -8, Math.max(32, drawW - 24));
+
+            clipCtx.fillStyle = "#9aa0ad";
+            clipCtx.font = `400 ${Math.max(10, Math.round(renderH * 0.03))}px monospace`;
+            const meta = `${track.id.toUpperCase()} · ${formatTimecode(studio.playheadMs - clip.startMs, timeline.fps)} · zoom ${(zoom * 100).toFixed(0)}%${Math.abs(tr.rotationDeg) >= 0.5 ? ` · ${tr.rotationDeg.toFixed(0)}°` : ""}`;
+            clipCtx.fillText(meta, 0, 16, Math.max(32, drawW - 24));
+          }
+          clipCtx.restore();
+        };
+
+        if (activeKeyer && typeof document !== "undefined") {
+          const offscreen = document.createElement("canvas");
+          offscreen.width = renderW;
+          offscreen.height = renderH;
+          const offCtx = offscreen.getContext("2d", { willReadFrequently: true });
+          if (offCtx) {
+            drawClipIntoContext(offCtx);
+            try {
+              const imgData = offCtx.getImageData(0, 0, renderW, renderH);
+              const { keyed } = applyKeyerToImageData(
+                { width: renderW, height: renderH, data: imgData.data },
+                activeKeyer,
+              );
+              imgData.data.set(keyed.data);
+              offCtx.putImageData(imgData, 0, 0);
+              targetCtx.drawImage(offscreen, 0, 0);
+              return;
+            } catch {
+              // Fallback to direct composite if tainted
+            }
+          }
         }
-
-        const loadedImg = studio.loadedImages.get(clip.sourcePath);
-        if (loadedImg?.complete && loadedImg.naturalWidth > 0 && loadedImg.naturalHeight > 0) {
-          targetCtx.beginPath();
-          targetCtx.rect(-halfW, -halfH, drawW, drawH);
-          targetCtx.clip();
-          const coverScale = Math.max(
-            drawW / loadedImg.naturalWidth,
-            drawH / loadedImg.naturalHeight,
-          );
-          const imgW = loadedImg.naturalWidth * coverScale;
-          const imgH = loadedImg.naturalHeight * coverScale;
-          targetCtx.drawImage(loadedImg, -imgW * 0.5, -imgH * 0.5, imgW, imgH);
-        } else {
-          const grad = targetCtx.createLinearGradient(-halfW, -halfH, halfW, halfH);
-          const isOverlay = track.id !== "v1";
-          grad.addColorStop(0, isOverlay ? "#2a233b" : "#1c2a3a");
-          grad.addColorStop(1, isOverlay ? "#1c1829" : "#141a24");
-          targetCtx.fillStyle = grad;
-          targetCtx.fillRect(-halfW, -halfH, drawW, drawH);
-
-          targetCtx.strokeStyle = clip.id === studio.selectedClipId ? "#4b8df8" : "#3a4150";
-          targetCtx.lineWidth = clip.id === studio.selectedClipId ? 2 : 1;
-          targetCtx.strokeRect(
-            -halfW + 1,
-            -halfH + 1,
-            Math.max(2, drawW - 2),
-            Math.max(2, drawH - 2),
-          );
-
-          targetCtx.fillStyle = "#e6e8ec";
-          targetCtx.font = `600 ${Math.max(12, Math.round(renderH * 0.045))}px system-ui, sans-serif`;
-          targetCtx.textAlign = "center";
-          targetCtx.textBaseline = "middle";
-          targetCtx.fillText(clip.name, 0, -8, Math.max(32, drawW - 24));
-
-          targetCtx.fillStyle = "#9aa0ad";
-          targetCtx.font = `400 ${Math.max(10, Math.round(renderH * 0.03))}px monospace`;
-          const meta = `${track.id.toUpperCase()} · ${formatTimecode(studio.playheadMs - clip.startMs, timeline.fps)} · zoom ${(zoom * 100).toFixed(0)}%${Math.abs(tr.rotationDeg) >= 0.5 ? ` · ${tr.rotationDeg.toFixed(0)}°` : ""}`;
-          targetCtx.fillText(meta, 0, 16, Math.max(32, drawW - 24));
-        }
-        targetCtx.restore();
+        drawClipIntoContext(targetCtx);
       },
       {
         allVideoTrackIds,
@@ -2066,6 +2109,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
     activePreset.height,
     activePreset.width,
     activeVideoClips,
+    clipKeyerState,
     colorNodeGraphState,
     effectiveAdjustmentClips,
     filmLookFrameSeed,

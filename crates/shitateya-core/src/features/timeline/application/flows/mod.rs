@@ -8,14 +8,15 @@ use crate::features::timeline::application::ports::{
 use crate::features::timeline::domain::{
     export_cues_to_srt, import_cues_from_srt, is_subtitle_track_renderable, mix_audio_window,
     AdjustmentClip, AudioMixPlan, AudioMixPreset, AudioSplitEdit, BeatDetectionOptions,
-    ClipAdvancedColorSpec, ClipAudioDspSpec, ClipColorAdjustment, ClipFitMode, ClipPlacementMode,
-    ClipPresetPatch, ClipTransform, CustomLutEntry, DecodedClipAudio, DetectedBeats, DuckingRule,
-    EffectSpec, FrameRateMode, KaraokeSubtitleSpec, KeyframePatch, KeyframeSpec,
-    Model3dClipMotionPatch, Model3dClipSpec, RenderedAudioChunk, RenderedTimelineFrame,
-    SpeedRampSpec, StyledTransitionSpec, SubtitleCue, SubtitleStyle, TimelineBlendMode,
-    TimelineClip, TimelineError, TimelineMarker, TimelineMarkerKind, TimelineRenderPlan,
-    TimelineSequence, TimelineTrack, TrackKind, TransitionSpec, VideoEncodingSettings,
-    VideoExportOutcome, VideoExportProgress, VideoExportSpec, MAX_PREVIEW_CHUNK_FRAMES,
+    ClipAdvancedColorSpec, ClipAudioDspSpec, ClipColorAdjustment, ClipFitMode, ClipKeyerSpec,
+    ClipPlacementMode, ClipPresetPatch, ClipTransform, CustomLutEntry, DecodedClipAudio,
+    DetectedBeats, DuckingRule, EffectSpec, FrameRateMode, KaraokeSubtitleSpec, KeyframePatch,
+    KeyframeSpec, Model3dClipMotionPatch, Model3dClipSpec, RenderedAudioChunk,
+    RenderedTimelineFrame, SpeedRampSpec, StyledTransitionSpec, SubtitleCue, SubtitleStyle,
+    TimelineBlendMode, TimelineClip, TimelineError, TimelineMarker, TimelineMarkerKind,
+    TimelineRenderPlan, TimelineSequence, TimelineTrack, TrackKind, TransitionSpec,
+    VideoEncodingSettings, VideoExportOutcome, VideoExportProgress, VideoExportSpec,
+    MAX_PREVIEW_CHUNK_FRAMES,
 };
 
 #[derive(Debug, Clone)]
@@ -1173,6 +1174,17 @@ impl<'a> TimelineFlows<'a> {
     ) -> Result<TimelineSequence, TimelineError> {
         self.mutate_timeline(project_id, |sequence| {
             sequence.set_clip_advanced_color(clip_id, spec)
+        })
+    }
+
+    pub fn set_clip_keyer(
+        &self,
+        project_id: &str,
+        clip_id: &str,
+        spec: Option<ClipKeyerSpec>,
+    ) -> Result<TimelineSequence, TimelineError> {
+        self.mutate_timeline(project_id, |sequence| {
+            sequence.set_clip_keyer(clip_id, spec)
         })
     }
 

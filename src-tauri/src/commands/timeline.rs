@@ -7,12 +7,12 @@ use shitateya_core::features::timeline::domain::{
     AdjustmentClip, AudioCompressorSpec, AudioEchoSpec, AudioEqSpec, AudioMixPreset,
     AudioNoiseReductionSpec, AudioPanKeyframe, AudioReverbSpec, AudioSplitEdit,
     AudioVolumeInterpolation, AudioVolumeKeyframe, BeatDetectionOptions, ClipAdvancedColorSpec,
-    ClipAudioDspSpec, ClipColorAdjustment, ClipLutSpec, ClipPlacementMode, ClipTransform,
-    ColorCurvePoint, ColorCurvesSpec, ColorNodeGraphSpec, ColorNodeKind, ColorNodeTopology,
-    ColorPipelineNode, CustomLutEntry, DuckingRule, EasingKind, EffectKind, EffectSpec,
-    ExportQuality, FilmGrainSize, FilmLookSpec, HslQualifierGrade, HslQualifierSpec,
-    HumRemovalMode, KaraokeMode, KaraokeSubtitleSpec, KeyframePatch, KeyframeProperty,
-    KeyframeSpec, LoudnessPreset, Model3dClipSpec, PowerWindowGrade, PowerWindowShape,
+    ClipAudioDspSpec, ClipColorAdjustment, ClipKeyerSpec, ClipLutSpec, ClipPlacementMode,
+    ClipTransform, ColorCurvePoint, ColorCurvesSpec, ColorNodeGraphSpec, ColorNodeKind,
+    ColorNodeTopology, ColorPipelineNode, CustomLutEntry, DuckingRule, EasingKind, EffectKind,
+    EffectSpec, ExportQuality, FilmGrainSize, FilmLookSpec, HslQualifierGrade, HslQualifierSpec,
+    HumRemovalMode, KaraokeMode, KaraokeSubtitleSpec, KeyerMode, KeyframePatch, KeyframeProperty,
+    KeyframeSpec, LoudnessPreset, LumaKeyMode, Model3dClipSpec, PowerWindowGrade, PowerWindowShape,
     PowerWindowSpec, PreviewCachePlan, PreviewCacheSegmentState, PreviewCacheSegmentStatus,
     SerialCustomGradeDelta, SpeedRampSegment, SpeedRampSpec, StyledTransitionSpec,
     SubtitleAnimation, SubtitleCue, SubtitlePosition, SubtitleStyle, TimelineBlendMode,
@@ -30,22 +30,23 @@ use crate::contracts::{
     AudioMixPresetDto, AudioNoiseReductionSpecDto, AudioPanKeyframeDto, AudioReverbSpecDto,
     AudioSplitEditDto, AudioVolumeInterpolationDto, AudioVolumeKeyframeDto,
     CancelPreviewCacheInput, ClipAdvancedColorSpecDto, ClipAudioDspSpecDto, ClipColorAdjustmentDto,
-    ClipLutSpecDto, ClipPlacementModeDto, ClipTransformDto, ColorCurvePointDto, ColorCurvesSpecDto,
-    ColorNodeGraphSpecDto, ColorNodeKindDto, ColorNodeTopologyDto, ColorPipelineNodeDto,
-    CustomLutEntryDto, DeleteCustomLutInput, DetectAudioBeatsInput, DetectAudioBeatsResultDto,
-    DuckingRuleDto, EasingKindDto, EffectKindDto, EffectSpecDto, ExportProgressEventDto,
-    ExportSubtitlesSrtInput, ExportVideoInput, ExportVideoResultDto, FilmGrainSizeDto,
-    FilmLookSpecDto, HslQualifierGradeDto, HslQualifierSpecDto, HumRemovalModeDto,
-    ImportSubtitlesSrtInput, InspectPreviewCacheInput, KaraokeModeDto, KaraokeSubtitleSpecDto,
-    KeyframePropertyDto, KeyframeSpecDto, Model3dCameraKeyframeDto, Model3dClipSpecDto,
-    Model3dTransformKeyframeDto, MoveTimelineClipInput, PowerWindowGradeDto, PowerWindowShapeDto,
-    PowerWindowSpecDto, PreparePreviewCacheInput, PreviewCachePlanDto, PreviewCacheSegmentStateDto,
+    ClipKeyerSpecDto, ClipLutSpecDto, ClipPlacementModeDto, ClipTransformDto, ColorCurvePointDto,
+    ColorCurvesSpecDto, ColorNodeGraphSpecDto, ColorNodeKindDto, ColorNodeTopologyDto,
+    ColorPipelineNodeDto, CustomLutEntryDto, DeleteCustomLutInput, DetectAudioBeatsInput,
+    DetectAudioBeatsResultDto, DuckingRuleDto, EasingKindDto, EffectKindDto, EffectSpecDto,
+    ExportProgressEventDto, ExportSubtitlesSrtInput, ExportVideoInput, ExportVideoResultDto,
+    FilmGrainSizeDto, FilmLookSpecDto, HslQualifierGradeDto, HslQualifierSpecDto,
+    HumRemovalModeDto, ImportSubtitlesSrtInput, InspectPreviewCacheInput, KaraokeModeDto,
+    KaraokeSubtitleSpecDto, KeyerModeDto, KeyframePropertyDto, KeyframeSpecDto, LumaKeyModeDto,
+    Model3dCameraKeyframeDto, Model3dClipSpecDto, Model3dTransformKeyframeDto,
+    MoveTimelineClipInput, PowerWindowGradeDto, PowerWindowShapeDto, PowerWindowSpecDto,
+    PreparePreviewCacheInput, PreviewCachePlanDto, PreviewCacheSegmentStateDto,
     PreviewCacheSegmentStatusDto, RemoveAdjustmentClipInput, RemoveAudioSplitEditInput,
     RemoveClipEffectInput, RemoveClipKeyframeInput, RemoveClipSpeedRampInput,
     RemoveStyledTransitionInput, RemoveSubtitleCueInput, RemoveTimelineClipInput,
     RemoveTimelineMarkerInput, RenderTimelineFrameInput, SerialCustomGradeDeltaDto,
     SetAudioMixPresetInput, SetAudioSplitEditInput, SetClipAdvancedColorInput,
-    SetClipAudioMixInput, SetClipBlendModeInput, SetClipSpeedRampInput,
+    SetClipAudioMixInput, SetClipBlendModeInput, SetClipKeyerInput, SetClipSpeedRampInput,
     SetDefaultKaraokeSubtitleInput, SetStyledTransitionInput, SetSubtitleKaraokeInput,
     SetTrackAudioMixInput, SetTrackStateInput, SetTrackVoiceCleanupInput, SetTransitionInput,
     SnapToNearestMarkerInput, SnapToNearestMarkerResultDto, SpeedRampSegmentDto, SpeedRampSpecDto,
@@ -413,6 +414,21 @@ pub fn set_clip_advanced_color(
         &input.project_id,
         &input.clip_id,
         input.advanced_color.map(from_clip_advanced_color_dto),
+        "gui",
+    )?;
+    Ok(to_timeline_snapshot_dto(seq))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn set_clip_keyer(
+    state: State<'_, AppState>,
+    input: SetClipKeyerInput,
+) -> Result<TimelineSnapshotDto, AppError> {
+    let seq = state.core.set_clip_keyer(
+        &input.project_id,
+        &input.clip_id,
+        input.keyer.map(from_clip_keyer_dto),
         "gui",
     )?;
     Ok(to_timeline_snapshot_dto(seq))
@@ -1849,12 +1865,65 @@ fn to_model3d_clip_spec_dto(spec: &Model3dClipSpec) -> Model3dClipSpecDto {
     }
 }
 
+fn from_clip_keyer_dto(dto: ClipKeyerSpecDto) -> ClipKeyerSpec {
+    ClipKeyerSpec {
+        enabled: dto.enabled,
+        mode: match dto.mode {
+            KeyerModeDto::Chroma => KeyerMode::Chroma,
+            KeyerModeDto::Luma => KeyerMode::Luma,
+        },
+        key_color: dto.key_color,
+        similarity: dto.similarity,
+        smoothness: dto.smoothness,
+        spill_suppression: dto.spill_suppression,
+        luma_mode: match dto.luma_mode {
+            LumaKeyModeDto::Black => LumaKeyMode::Black,
+            LumaKeyModeDto::White => LumaKeyMode::White,
+            LumaKeyModeDto::Band => LumaKeyMode::Band,
+        },
+        luma_min: dto.luma_min,
+        luma_max: dto.luma_max,
+        luma_softness: dto.luma_softness,
+        invert: dto.invert,
+        edge_choke: dto.edge_choke,
+        edge_feather: dto.edge_feather,
+        bypassed: dto.bypassed,
+    }
+}
+
+fn to_clip_keyer_dto(spec: &ClipKeyerSpec) -> ClipKeyerSpecDto {
+    ClipKeyerSpecDto {
+        enabled: spec.enabled,
+        mode: match spec.mode {
+            KeyerMode::Chroma => KeyerModeDto::Chroma,
+            KeyerMode::Luma => KeyerModeDto::Luma,
+        },
+        key_color: spec.key_color,
+        similarity: spec.similarity,
+        smoothness: spec.smoothness,
+        spill_suppression: spec.spill_suppression,
+        luma_mode: match spec.luma_mode {
+            LumaKeyMode::Black => LumaKeyModeDto::Black,
+            LumaKeyMode::White => LumaKeyModeDto::White,
+            LumaKeyMode::Band => LumaKeyModeDto::Band,
+        },
+        luma_min: spec.luma_min,
+        luma_max: spec.luma_max,
+        luma_softness: spec.luma_softness,
+        invert: spec.invert,
+        edge_choke: spec.edge_choke,
+        edge_feather: spec.edge_feather,
+        bypassed: spec.bypassed,
+    }
+}
+
 fn to_clip_dto(
     clip: TimelineClip,
     blend_modes: &BTreeMap<String, TimelineBlendMode>,
     audio_dsp_map: &BTreeMap<String, ClipAudioDspSpec>,
     model3d_map: &BTreeMap<String, Model3dClipSpec>,
     advanced_color_map: &BTreeMap<String, ClipAdvancedColorSpec>,
+    keyers_map: &BTreeMap<String, ClipKeyerSpec>,
 ) -> TimelineClipDto {
     let blend_mode = blend_modes.get(&clip.id).copied().unwrap_or_default();
     let audio_dsp = audio_dsp_map
@@ -1866,6 +1935,10 @@ fn to_clip_dto(
         .get(&clip.id)
         .filter(|spec| !spec.is_empty())
         .map(to_clip_advanced_color_dto);
+    let keyer = keyers_map
+        .get(&clip.id)
+        .filter(|spec| !spec.is_default())
+        .map(to_clip_keyer_dto);
     TimelineClipDto {
         id: clip.id,
         name: clip.name,
@@ -1887,6 +1960,7 @@ fn to_clip_dto(
         audio_dsp,
         model3d,
         advanced_color,
+        keyer,
     }
 }
 
@@ -1920,6 +1994,7 @@ fn to_track_dto(
     audio_dsp_map: &BTreeMap<String, ClipAudioDspSpec>,
     model3d_map: &BTreeMap<String, Model3dClipSpec>,
     advanced_color_map: &BTreeMap<String, ClipAdvancedColorSpec>,
+    keyers_map: &BTreeMap<String, ClipKeyerSpec>,
 ) -> TimelineTrackDto {
     TimelineTrackDto {
         id: track.id,
@@ -1941,6 +2016,7 @@ fn to_track_dto(
                     audio_dsp_map,
                     model3d_map,
                     advanced_color_map,
+                    keyers_map,
                 )
             })
             .collect(),
@@ -2206,6 +2282,7 @@ pub(crate) fn to_timeline_snapshot_dto(seq: TimelineSequence) -> TimelineSnapsho
     let audio_dsp_map = seq.clip_audio_dsp;
     let model3d_map = seq.clip_model3d;
     let advanced_color_map = seq.clip_advanced_color;
+    let keyers_map = seq.clip_keyers;
     let custom_luts: Vec<CustomLutEntryDto> = seq
         .custom_luts
         .into_values()
@@ -2239,6 +2316,7 @@ pub(crate) fn to_timeline_snapshot_dto(seq: TimelineSequence) -> TimelineSnapsho
                     &audio_dsp_map,
                     &model3d_map,
                     &advanced_color_map,
+                    &keyers_map,
                 )
             })
             .collect(),

@@ -1693,6 +1693,20 @@ impl ShitateyaApp {
         })
     }
 
+    pub fn set_clip_keyer(
+        &self,
+        project_id: &str,
+        clip_id: &str,
+        spec: Option<crate::features::timeline::domain::ClipKeyerSpec>,
+        source: &str,
+    ) -> Result<TimelineSequence, CoreError> {
+        self.record_timeline_edit(project_id, source, "Clip keyer updated", || {
+            Ok(self
+                .timeline_flows()
+                .set_clip_keyer(project_id, clip_id, spec)?)
+        })
+    }
+
     pub fn upsert_custom_lut(
         &self,
         project_id: &str,

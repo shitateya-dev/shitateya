@@ -1,6 +1,7 @@
 import type {
   ClipAdvancedColorSpecDto_Deserialize,
   ClipAdvancedColorSpecDto_Serialize,
+  ClipKeyerSpecDto,
   ClipLutSpecDto_Deserialize,
   ClipLutSpecDto_Serialize,
   ColorCurvesSpecDto_Deserialize,
@@ -24,6 +25,13 @@ import {
 } from "../color/clipLutStore";
 import type { LutGradingState } from "../color/LutBrowserPanel";
 import { type ParsedLut, parseCubeLut, serializeCubeLut } from "../color/lutCubeEngine";
+import { clipKeyerActions } from "../keying/clipKeyerStore";
+import {
+  type KeyerConfig,
+  normalizeKeyerConfig,
+  parseHexColorBytes,
+  rgbBytesToHex,
+} from "../keying/keyerMath";
 import {
   type ColorCurvesPresetId,
   type ColorCurvesSpec,
@@ -297,6 +305,45 @@ export function clipLutSpecFromDto(
   });
 }
 
+export function clipKeyerSpecToDto(config: KeyerConfig, bypassed = false): ClipKeyerSpecDto {
+  const normalized = normalizeKeyerConfig(config);
+  return {
+    enabled: normalized.enabled,
+    mode: normalized.mode,
+    keyColor: parseHexColorBytes(normalized.keyColorHex),
+    similarity: normalized.similarity,
+    smoothness: normalized.smoothness,
+    spillSuppression: normalized.spillSuppression,
+    lumaMode: normalized.lumaMode,
+    lumaMin: normalized.lumaLowThreshold,
+    lumaMax: normalized.lumaHighThreshold,
+    lumaSoftness: normalized.lumaSoftness,
+    invert: normalized.invertMatte,
+    edgeChoke: normalized.matteChoke,
+    edgeFeather: normalized.edgeFeather ?? 0,
+    bypassed,
+  };
+}
+
+export function clipKeyerSpecFromDto(dto: ClipKeyerSpecDto): KeyerConfig {
+  const [r, g, b] = dto.keyColor;
+  return normalizeKeyerConfig({
+    enabled: dto.enabled && !dto.bypassed,
+    mode: dto.mode,
+    keyColorHex: rgbBytesToHex([r, g, b]),
+    similarity: dto.similarity ?? 0.28,
+    smoothness: dto.smoothness ?? 0.07,
+    spillSuppression: dto.spillSuppression ?? 0.65,
+    lumaMode: dto.lumaMode,
+    lumaLowThreshold: dto.lumaMin ?? 0.12,
+    lumaHighThreshold: dto.lumaMax ?? 0.88,
+    lumaSoftness: dto.lumaSoftness ?? 0.08,
+    invertMatte: dto.invert,
+    matteChoke: dto.edgeChoke ?? 0,
+    edgeFeather: dto.edgeFeather ?? 0,
+  });
+}
+
 export function karaokeSubtitleSpecToDto(
   config: KaraokeSubtitleConfig,
 ): KaraokeSubtitleSpecDto_Deserialize {
@@ -458,6 +505,12 @@ export function hydrateAdvancedEffectsFromTimeline(timeline: TimelineSnapshotDto
         clipLutActions.setClipLutGrading(clip.id, clipLutSpecFromDto(adv.lut));
       } else {
         clipLutActions.resetClipLutGrading(clip.id);
+      }
+
+      if (clip.keyer) {
+        clipKeyerActions.setClipKeyer(projectId, clip.id, clipKeyerSpecFromDto(clip.keyer));
+      } else {
+        clipKeyerActions.removeClipKeyer(projectId, clip.id);
       }
     }
   }

@@ -791,6 +791,43 @@ pub struct TimelineClipDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub advanced_color: Option<ClipAdvancedColorSpecDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub keyer: Option<ClipKeyerSpecDto>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyerModeDto {
+    Chroma,
+    Luma,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum LumaKeyModeDto {
+    Black,
+    White,
+    Band,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipKeyerSpecDto {
+    pub enabled: bool,
+    pub mode: KeyerModeDto,
+    pub key_color: [u8; 3],
+    pub similarity: f64,
+    pub smoothness: f64,
+    pub spill_suppression: f64,
+    pub luma_mode: LumaKeyModeDto,
+    pub luma_min: f64,
+    pub luma_max: f64,
+    pub luma_softness: f64,
+    pub invert: bool,
+    pub edge_choke: f64,
+    pub edge_feather: f64,
+    pub bypassed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
@@ -1421,6 +1458,16 @@ pub struct SetClipAdvancedColorInput {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub advanced_color: Option<ClipAdvancedColorSpecDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SetClipKeyerInput {
+    pub project_id: String,
+    pub clip_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub keyer: Option<ClipKeyerSpecDto>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]

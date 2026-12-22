@@ -17,9 +17,9 @@ use image::RgbaImage;
 
 use crate::features::timeline::application::ports::TimelineModel3dRendererPort;
 use crate::features::timeline::domain::{
-    apply_clip_color_pipeline_rgba, resolve_smooth_zoom_transform, smooth_zoom_frame_count,
-    ClipAdvancedColorSpec, ClipTransform, CustomLutEntry, Model3dClipSpec, SmoothZoomMapping,
-    TimelineError, TimelineRenderPlan, VideoLayerPlan,
+    apply_clip_color_pipeline_rgba, apply_clip_keyer_rgba, resolve_smooth_zoom_transform,
+    smooth_zoom_frame_count, ClipAdvancedColorSpec, ClipTransform, CustomLutEntry, Model3dClipSpec,
+    SmoothZoomMapping, TimelineError, TimelineRenderPlan, VideoLayerPlan,
 };
 
 const LANCZOS_RADIUS: f64 = 3.0;
@@ -1332,7 +1332,8 @@ fn feed_layer_to_fifo(
     let out_frame_bytes = (canvas_w as usize) * (canvas_h as usize) * 4;
     let mut out_buf = vec![0u8; out_frame_bytes];
     let mut scratch = SmoothZoomScratch::default();
-    let apply_adv_color = layer.has_advanced_color_grade();
+    let apply_keyer = layer.has_active_keyer();
+    let apply_adv_color = layer.has_advanced_color_grade() || apply_keyer;
     let has_animated_grain = layer
         .advanced_color
         .as_ref()
@@ -1469,6 +1470,11 @@ fn feed_layer_to_fifo(
                             );
                         }
                     }
+                    if let Some(ref keyer) = layer.keyer {
+                        if keyer.is_active() {
+                            apply_clip_keyer_rgba(target_buf, canvas_w, canvas_h, keyer);
+                        }
+                    }
                     if apply_adv_color && !has_animated_grain {
                         apply_clip_color_pipeline_rgba(
                             &mut out_buf,
@@ -1550,6 +1556,11 @@ fn feed_layer_to_fifo(
                         &mut scratch,
                         &mut out_buf,
                     );
+                }
+                if let Some(ref keyer) = layer.keyer {
+                    if keyer.is_active() {
+                        apply_clip_keyer_rgba(&mut out_buf, canvas_w, canvas_h, keyer);
+                    }
                 }
                 if apply_adv_color {
                     apply_clip_color_pipeline_rgba(
@@ -1921,15 +1932,21 @@ fn write_model3d_rendered_run(
         out_buf
     };
 
-    if apply_adv_color {
+    let apply_keyer = layer.has_active_keyer();
+    if apply_keyer || apply_adv_color {
+        let mut keyed_base = transformed.to_vec();
+        if let Some(ref keyer) = layer.keyer {
+            if keyer.is_active() {
+                apply_clip_keyer_rgba(&mut keyed_base, canvas_w, canvas_h, keyer);
+            }
+        }
         if has_animated_grain {
-            let base = transformed.to_vec();
             let mut graded = vec![0u8; out_frame_bytes];
             for rep in 0..repeat_count {
                 if cancel.load(Ordering::SeqCst) {
                     return Ok(());
                 }
-                graded.copy_from_slice(&base);
+                graded.copy_from_slice(&keyed_base);
                 apply_clip_color_pipeline_rgba(
                     &mut graded,
                     canvas_w,
@@ -1950,22 +1967,23 @@ fn write_model3d_rendered_run(
             }
             return Ok(());
         } else {
-            let mut graded = transformed.to_vec();
-            apply_clip_color_pipeline_rgba(
-                &mut graded,
-                canvas_w,
-                canvas_h,
-                &layer.adjustment,
-                layer.advanced_color.as_ref(),
-                custom_luts,
-                run_start_frame_seed,
-                false,
-            );
+            if apply_adv_color {
+                apply_clip_color_pipeline_rgba(
+                    &mut keyed_base,
+                    canvas_w,
+                    canvas_h,
+                    &layer.adjustment,
+                    layer.advanced_color.as_ref(),
+                    custom_luts,
+                    run_start_frame_seed,
+                    false,
+                );
+            }
             for _ in 0..repeat_count {
                 if cancel.load(Ordering::SeqCst) {
                     return Ok(());
                 }
-                if let Err(err) = writer.write_all(&graded) {
+                if let Err(err) = writer.write_all(&keyed_base) {
                     if cancel.load(Ordering::SeqCst) || err.kind() == std::io::ErrorKind::BrokenPipe
                     {
                         return Ok(());

@@ -1,4 +1,5 @@
 import { mapBlendModeToCanvasOperation } from "../features/inspector/blendModeCatalog";
+import { applyKeyerToImageData, type KeyerConfig } from "../features/keying/keyerMath";
 import {
   compositeTracksWithScopedAdjustments,
   listAllVideoTrackIds,
@@ -451,6 +452,38 @@ export function renderPhotoProjectToCanvas(
   return histogram;
 }
 
+function drawClipWithOptionalKeyer(
+  targetCtx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  keyer: KeyerConfig | null | undefined,
+  drawFn: (ctx: CanvasRenderingContext2D) => void,
+): void {
+  if (!keyer?.enabled || typeof document === "undefined") {
+    drawFn(targetCtx);
+    return;
+  }
+  const offscreen = document.createElement("canvas");
+  offscreen.width = width;
+  offscreen.height = height;
+  const offCtx = offscreen.getContext("2d", { willReadFrequently: true });
+  if (!offCtx) {
+    drawFn(targetCtx);
+    return;
+  }
+  drawFn(offCtx);
+  try {
+    const imgData = offCtx.getImageData(0, 0, width, height);
+    const { keyed } = applyKeyerToImageData({ width, height, data: imgData.data }, keyer);
+    imgData.data.set(keyed.data);
+    offCtx.putImageData(imgData, 0, 0);
+    targetCtx.drawImage(offscreen, 0, 0);
+  } catch {
+    // Fallback if canvas is cross-origin tainted
+    targetCtx.drawImage(offscreen, 0, 0);
+  }
+}
+
 export function renderTimelineFrameToCanvas(
   canvas: HTMLCanvasElement,
   timeline: TimelineSnapshotDto_Serialize,
@@ -459,6 +492,7 @@ export function renderTimelineFrameToCanvas(
   loadedImages: Map<string, HTMLImageElement>,
   selectedClipId: string | null,
   adjustmentClipsOverride?: readonly AdjustmentClipSpec[] | null,
+  resolveClipKeyer?: (clip: TimelineClipDto_Serialize) => KeyerConfig | null,
 ): void {
   const ctx = canvas.getContext("2d", { willReadFrequently: true });
   if (!ctx) return;
@@ -502,35 +536,46 @@ export function renderTimelineFrameToCanvas(
         }
       }
 
-      targetCtx.save();
-      targetCtx.globalAlpha = Math.max(0, Math.min(1, baseOpacity * transAlpha));
+      const activeKeyer = resolveClipKeyer?.(activeClip) ?? null;
 
-      const drawW = w * zoom;
-      const drawH = h * zoom;
-      const dx = (w - drawW) / 2 + panX * w;
-      const dy = (h - drawH) / 2 + panY * h;
+      drawClipWithOptionalKeyer(targetCtx, w, h, activeKeyer, (clipCtx) => {
+        clipCtx.save();
+        clipCtx.globalAlpha = Math.max(0, Math.min(1, baseOpacity * transAlpha));
 
-      // Clip crop mask
-      const cx = dx + (tr.cropX ?? 0) * drawW;
-      const cy = dy + (tr.cropY ?? 0) * drawH;
-      const cw = (tr.cropWidth ?? 1) * drawW;
-      const ch = (tr.cropHeight ?? 1) * drawH;
-      targetCtx.beginPath();
-      targetCtx.rect(cx, cy, cw, ch);
-      targetCtx.clip();
+        const drawW = w * zoom;
+        const drawH = h * zoom;
+        const dx = (w - drawW) / 2 + panX * w;
+        const dy = (h - drawH) / 2 + panY * h;
 
-      targetCtx.translate(dx, dy);
-      targetCtx.scale(zoom, zoom);
+        // Clip crop mask
+        const cx = dx + (tr.cropX ?? 0) * drawW;
+        const cy = dy + (tr.cropY ?? 0) * drawH;
+        const cw = (tr.cropWidth ?? 1) * drawW;
+        const ch = (tr.cropHeight ?? 1) * drawH;
+        clipCtx.beginPath();
+        clipCtx.rect(cx, cy, cw, ch);
+        clipCtx.clip();
 
-      drawTimelineClipVisual(targetCtx, activeClip, w, h, timeSec, project, loadedImages);
+        clipCtx.translate(dx, dy);
+        clipCtx.scale(zoom, zoom);
+
+        drawTimelineClipVisual(clipCtx, activeClip, w, h, timeSec, project, loadedImages);
+        clipCtx.restore();
+      });
 
       if (activeClip.id === selectedClipId) {
+        const drawW = w * zoom;
+        const drawH = h * zoom;
+        const dx = (w - drawW) / 2 + panX * w;
+        const dy = (h - drawH) / 2 + panY * h;
+        targetCtx.save();
+        targetCtx.translate(dx, dy);
+        targetCtx.scale(zoom, zoom);
         targetCtx.strokeStyle = "#4b8df8";
         targetCtx.lineWidth = 2 / Math.max(0.25, zoom);
         targetCtx.strokeRect(2, 2, w - 4, h - 4);
+        targetCtx.restore();
       }
-
-      targetCtx.restore();
 
       if (activeClip.id === selectedClipId || !activeClipAdjustment) {
         activeClipAdjustment = activeClip.adjustment;
