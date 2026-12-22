@@ -692,6 +692,8 @@ impl ProLayerSpec {
             is_adjustment: false,
             tone_curve: None,
             brush_strokes: Vec::new(),
+            mask_disabled: false,
+            mask_inverted: false,
             selection: None,
             vector: None,
             solid_fill_hex: None,
@@ -741,6 +743,12 @@ pub struct RetouchLayerSpec {
     pub tone_curve: Option<ToneCurveSpec>,
     #[serde(default)]
     pub brush_strokes: Vec<BrushStrokeSpec>,
+    /// Temporarily disables this layer's mask without discarding mask strokes.
+    #[serde(default)]
+    pub mask_disabled: bool,
+    /// Inverts this layer's mask alpha (`1.0 - mask`) when a mask is present.
+    #[serde(default)]
+    pub mask_inverted: bool,
     #[serde(default)]
     pub selection: Option<SelectionSpec>,
     /// Text or shape content drawn in place of a raster source (`None` for raster layers).
@@ -762,6 +770,8 @@ impl From<&ProLayerSpec> for RetouchLayerSpec {
             is_adjustment: false,
             tone_curve: None,
             brush_strokes: Vec::new(),
+            mask_disabled: false,
+            mask_inverted: false,
             selection: None,
             vector: None,
             solid_fill_hex: None,

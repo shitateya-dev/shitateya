@@ -121,8 +121,14 @@ impl FsAssetLibraryStore {
         entry_id: &str,
     ) -> Result<Option<PathBuf>, AssetLibraryError> {
         let dir = self.entry_dir(entry_id)?;
-        if fs::symlink_metadata(&dir).is_err() {
+        let Ok(meta) = fs::symlink_metadata(&dir) else {
             return Ok(None);
+        };
+        if meta.file_type().is_symlink() {
+            return Err(AssetLibraryError::InvalidSpec(format!(
+                "Asset library entry directory '{}' must not be a symlink",
+                entry_id
+            )));
         }
         if !is_canonical_within(&self.entries_dir(), &dir) {
             return Err(AssetLibraryError::InvalidSpec(format!(
@@ -352,11 +358,29 @@ impl AssetLibraryPort for FsAssetLibraryStore {
         }
 
         let entry_dir = self.entry_dir(&entry.id)?;
-        if fs::symlink_metadata(&entry_dir).is_ok()
-            && !is_canonical_within(&self.entries_dir(), &entry_dir)
+        if let Ok(meta) = fs::symlink_metadata(&entry_dir) {
+            if meta.file_type().is_symlink() {
+                return Err(AssetLibraryError::InvalidSpec(format!(
+                    "Asset library entry directory '{}' must not be a symlink",
+                    entry.id
+                )));
+            }
+            if !is_canonical_within(&self.entries_dir(), &entry_dir) {
+                return Err(AssetLibraryError::InvalidSpec(format!(
+                    "Asset library entry directory '{}' escapes library root",
+                    entry.id
+                )));
+            }
+        }
+        let stored_rel = validate_safe_rel_path(&entry.stored_rel_path)?;
+        if has_symlink_component_under(&entry_dir, Path::new(ASSET_SUBDIR_NAME))
+            || has_symlink_component_under(&entry_dir, Path::new(&stored_rel))
+            || has_symlink_component_under(&entry_dir, Path::new(THUMBNAIL_FILE_NAME))
+            || has_symlink_component_under(&entry_dir, Path::new(METADATA_FILE_NAME))
+            || has_symlink_component_under(&entry_dir, Path::new(RECIPE_SCRIPT_FILE_NAME))
         {
             return Err(AssetLibraryError::InvalidSpec(format!(
-                "Asset library entry directory '{}' escapes library root",
+                "Asset library entry '{}' must not contain symlink targets",
                 entry.id
             )));
         }
@@ -368,7 +392,6 @@ impl AssetLibraryPort for FsAssetLibraryStore {
             ))
         })?;
 
-        let stored_rel = validate_safe_rel_path(&entry.stored_rel_path)?;
         let dest_asset_path = entry_dir.join(&stored_rel);
         if let Some(parent) = dest_asset_path.parent() {
             fs::create_dir_all(parent).map_err(|err| {
@@ -431,14 +454,17 @@ impl AssetLibraryPort for FsAssetLibraryStore {
                 AssetLibraryError::Storage(format!("Failed to iterate library entries: {err}"))
             })?;
             let path = item.path();
-            if !path.is_dir() || !is_canonical_within(&dir, &path) {
+            if is_symlink_path(&path) || !path.is_dir() || !is_canonical_within(&dir, &path) {
                 continue;
             }
             let Some(dir_name) = path.file_name().and_then(|n| n.to_str()) else {
                 continue;
             };
             let meta_path = path.join(METADATA_FILE_NAME);
-            if !meta_path.is_file() || !is_canonical_within(&path, &meta_path) {
+            if is_symlink_path(&meta_path)
+                || !meta_path.is_file()
+                || !is_canonical_within(&path, &meta_path)
+            {
                 continue;
             }
             if let Ok(entry) = Self::read_entry_metadata(&meta_path) {
@@ -454,6 +480,12 @@ impl AssetLibraryPort for FsAssetLibraryStore {
         let Some(entry_dir) = self.validated_existing_entry_dir(entry_id)? else {
             return Ok(None);
         };
+        if has_symlink_component_under(&entry_dir, Path::new(METADATA_FILE_NAME)) {
+            return Err(AssetLibraryError::InvalidSpec(format!(
+                "Asset library metadata for '{}' must not be a symlink",
+                entry_id
+            )));
+        }
         let meta_path = entry_dir.join(METADATA_FILE_NAME);
         if !meta_path.is_file() || !is_canonical_within(&entry_dir, &meta_path) {
             return Ok(None);
@@ -470,6 +502,14 @@ impl AssetLibraryPort for FsAssetLibraryStore {
         let Some(entry_dir) = self.validated_existing_entry_dir(&entry.id)? else {
             return Err(AssetLibraryError::NotFound(entry.id.clone()));
         };
+        if has_symlink_component_under(&entry_dir, Path::new(METADATA_FILE_NAME))
+            || has_symlink_component_under(&entry_dir, Path::new(RECIPE_SCRIPT_FILE_NAME))
+        {
+            return Err(AssetLibraryError::InvalidSpec(format!(
+                "Asset library metadata for '{}' must not be a symlink",
+                entry.id
+            )));
+        }
         let meta_path = entry_dir.join(METADATA_FILE_NAME);
         if !meta_path.is_file() || !is_canonical_within(&entry_dir, &meta_path) {
             return Err(AssetLibraryError::NotFound(entry.id.clone()));
@@ -503,6 +543,12 @@ impl AssetLibraryPort for FsAssetLibraryStore {
             )));
         };
         let safe_rel = validate_safe_rel_path(&entry.stored_rel_path)?;
+        if has_symlink_component_under(&entry_dir, Path::new(&safe_rel)) {
+            return Err(AssetLibraryError::InvalidSpec(format!(
+                "Stored asset path must not contain symlinks for '{}'",
+                entry.id
+            )));
+        }
         let full = entry_dir.join(safe_rel);
         if fs::symlink_metadata(&full).is_err() {
             return Err(AssetLibraryError::Storage(format!(
@@ -538,6 +584,9 @@ impl AssetLibraryPort for FsAssetLibraryStore {
             return Ok(None);
         };
         let safe_rel = validate_safe_rel_path(thumb_rel)?;
+        if has_symlink_component_under(&entry_dir, Path::new(&safe_rel)) {
+            return Ok(None);
+        }
         let full = entry_dir.join(safe_rel);
         if full.is_file() && is_canonical_within(&entry_dir, &full) {
             Ok(Some(full.to_string_lossy().into_owned()))
@@ -558,6 +607,12 @@ impl AssetLibraryPort for FsAssetLibraryStore {
             )));
         };
         let safe_main = validate_safe_rel_path(&entry.stored_rel_path)?;
+        if has_symlink_component_under(&entry_dir, Path::new(&safe_main)) {
+            return Err(AssetLibraryError::InvalidSpec(format!(
+                "Stored asset path must not contain symlinks for '{}'",
+                entry.id
+            )));
+        }
         let src_main = entry_dir.join(&safe_main);
         if fs::symlink_metadata(&src_main).is_err() {
             return Err(AssetLibraryError::Storage(format!(
@@ -583,6 +638,12 @@ impl AssetLibraryPort for FsAssetLibraryStore {
         let mut verified_companions = Vec::new();
         for companion_rel in &entry.companion_rel_paths {
             let safe_comp = validate_safe_rel_path(companion_rel)?;
+            if has_symlink_component_under(&entry_dir, Path::new(&safe_comp)) {
+                return Err(AssetLibraryError::InvalidSpec(format!(
+                    "Stored companion '{}' must not be a symlink in library entry '{}'",
+                    companion_rel, entry.id
+                )));
+            }
             let src_comp = entry_dir.join(&safe_comp);
             if fs::symlink_metadata(&src_comp).is_err() {
                 continue;
@@ -663,6 +724,21 @@ impl AssetLibraryPort for FsAssetLibraryStore {
 
 fn strip_asset_prefix(rel: &str) -> &str {
     rel.strip_prefix("asset/").unwrap_or(rel)
+}
+
+fn is_symlink_path(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
+}
+
+fn has_symlink_component_under(base_dir: &Path, rel_path: &Path) -> bool {
+    let mut current = base_dir.to_path_buf();
+    for component in rel_path.components() {
+        current.push(component);
+        if is_symlink_path(&current) {
+            return true;
+        }
+    }
+    false
 }
 
 fn is_canonical_within(base_dir: &Path, target: &Path) -> bool {
@@ -977,6 +1053,113 @@ mod tests {
             fs::read(obj_dir.join("textures/brass.png")).expect("read resaved tex"),
             tex_bytes
         );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_rejects_internal_symlink_entry_without_touching_target() {
+        use std::os::unix::fs::symlink;
+
+        let root = std::env::temp_dir().join(format!(
+            "shitateya_fs_store_symlink_627_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let src_file = root.join("src/sample.png");
+        fs::create_dir_all(src_file.parent().unwrap()).expect("create src dir");
+        let img = RgbaImage::from_pixel(8, 8, Rgba([10, 20, 200, 255]));
+        img.save_with_format(&src_file, ImageFormat::Png)
+            .expect("write png");
+
+        let store = FsAssetLibraryStore::with_root_dir(root.join("library"));
+        let real_entry = AssetLibraryEntry {
+            id: "real_entry".to_string(),
+            title: "正規素材".to_string(),
+            kind: AssetLibraryKind::Image,
+            original_filename: "sample.png".to_string(),
+            stored_rel_path: "asset/sample.png".to_string(),
+            companion_rel_paths: Vec::new(),
+            thumbnail_rel_path: None,
+            file_size_bytes: 0,
+            geometry: None,
+            recipe: AssetCreationRecipe::default(),
+            created_at_iso: "2026-12-23T00:00:00Z".to_string(),
+            updated_at_iso: "2026-12-23T00:00:00Z".to_string(),
+            used_in_projects: Vec::new(),
+        };
+        store
+            .save(&real_entry, &src_file.to_string_lossy(), None)
+            .expect("save real entry");
+        let real_dir = root.join("library/entries/real_entry");
+        let orig_meta = fs::read_to_string(real_dir.join("metadata.json")).expect("read meta");
+
+        let alias_dir = root.join("library/entries/alias_save_internal");
+        symlink(&real_dir, &alias_dir).expect("create internal symlink");
+        let mut forged = real_entry.clone();
+        forged.id = "alias_save_internal".to_string();
+        forged.title = "上書き試行".to_string();
+
+        assert!(
+            store
+                .save(&forged, &src_file.to_string_lossy(), None)
+                .is_err(),
+            "save must reject internal symlink entry"
+        );
+        assert_eq!(
+            fs::read_to_string(real_dir.join("metadata.json")).expect("meta unchanged"),
+            orig_meta
+        );
+        assert!(store.delete("alias_save_internal").is_err());
+        assert!(real_dir.is_dir());
+
+        // Also reject direct update/copy/resolve when files or parent dirs inside a real entry are symlinked
+        let mut inner_entry = real_entry;
+        inner_entry.id = "inner_symlink_entry".to_string();
+        inner_entry.thumbnail_rel_path = Some("thumbnail.png".to_string());
+        inner_entry.companion_rel_paths = vec!["asset/comp.mtl".to_string()];
+        store
+            .save(&inner_entry, &src_file.to_string_lossy(), None)
+            .expect("save inner_symlink_entry");
+        let inner_dir = root.join("library/entries/inner_symlink_entry");
+        let inner_asset = inner_dir.join("asset/sample.png");
+        let _ = fs::remove_file(&inner_asset);
+        symlink(inner_dir.join("metadata.json"), &inner_asset).expect("symlink asset to metadata");
+        assert!(store.resolve_entry_asset_path(&inner_entry).is_err());
+        assert!(store
+            .copy_entry_assets_to_dir(&inner_entry, &root.join("import_out").to_string_lossy())
+            .is_err());
+        assert!(store
+            .save(&inner_entry, &src_file.to_string_lossy(), None)
+            .is_err());
+
+        // Replace asset with real file, then symlink thumbnail & companion internally
+        let _ = fs::remove_file(&inner_asset);
+        fs::copy(&src_file, &inner_asset).expect("restore real asset");
+        let inner_thumb = inner_dir.join("thumbnail.png");
+        let _ = fs::remove_file(&inner_thumb);
+        symlink(inner_dir.join("metadata.json"), &inner_thumb)
+            .expect("symlink thumbnail to metadata");
+        assert!(store
+            .resolve_entry_thumbnail_path(&inner_entry)
+            .expect("thumb returns None")
+            .is_none());
+        let inner_comp = inner_dir.join("asset/comp.mtl");
+        symlink(inner_dir.join("metadata.json"), &inner_comp)
+            .expect("symlink companion to metadata");
+        assert!(store
+            .copy_entry_assets_to_dir(&inner_entry, &root.join("import_out2").to_string_lossy())
+            .is_err());
+
+        // Symlink metadata.json inside entry -> get/update must reject
+        let inner_meta = inner_dir.join("metadata.json");
+        let backup_meta = root.join("backup_meta.json");
+        fs::copy(&inner_meta, &backup_meta).expect("backup meta");
+        let _ = fs::remove_file(&inner_meta);
+        symlink(&backup_meta, &inner_meta).expect("symlink metadata");
+        assert!(store.get("inner_symlink_entry").is_err());
+        assert!(store.update(&inner_entry).is_err());
 
         let _ = fs::remove_dir_all(&root);
     }

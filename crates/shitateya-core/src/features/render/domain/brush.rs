@@ -178,6 +178,9 @@ pub(crate) struct LayerBrushSession {
     selection_mask: Option<SelectionMask>,
     unmasked_alpha: Option<Vec<f32>>,
     mask_coverage: Option<Vec<f32>>,
+    mask_disabled: bool,
+    mask_inverted: bool,
+    inverted_applied: bool,
     stroke_buffer: Vec<f32>,
 }
 
@@ -186,15 +189,18 @@ impl LayerBrushSession {
         width: u32,
         height: u32,
         selection: Option<&SelectionSpec>,
+        mask_disabled: bool,
+        mask_inverted: bool,
     ) -> Result<Self, RenderError> {
         let selection_mask = match selection {
             Some(spec) => Some(build_selection_mask(width, height, spec)?),
             None => None,
         };
-        Ok(Self::from_selection_mask(
-            selection_mask,
-            (width as usize) * (height as usize),
-        ))
+        Ok(Self {
+            mask_disabled,
+            mask_inverted,
+            ..Self::from_selection_mask(selection_mask, (width as usize) * (height as usize))
+        })
     }
 
     fn from_selection_mask(selection_mask: Option<SelectionMask>, pixel_count: usize) -> Self {
@@ -202,14 +208,30 @@ impl LayerBrushSession {
             selection_mask,
             unmasked_alpha: None,
             mask_coverage: None,
+            mask_disabled: false,
+            mask_inverted: false,
+            inverted_applied: false,
             stroke_buffer: vec![0.0_f32; pixel_count],
         }
     }
 
-    /// Commits the current mask phase into `layer_canvas.a` (already written live) and resets
+    /// Commits the current mask phase into `canvas.a` (inverting coverage at most once when
+    /// `mask_inverted` is enabled and at least one mask stroke ran in the phase) and resets
     /// tracking before a rasterizing/alpha-modifying effect (`DropShadow`, `GaussianBlur`,
-    /// `StrokeBorder`, `RoundedMask`, `AlphaMask`).
-    pub(crate) fn flush_mask_phase(&mut self) {
+    /// `StrokeBorder`, `RoundedMask`, `AlphaMask`) or final layer output.
+    pub(crate) fn flush_mask_phase(&mut self, canvas: &mut LinearCanvas) {
+        if self.mask_inverted && !self.mask_disabled && !self.inverted_applied {
+            if let Some(ref cov) = self.mask_coverage {
+                let pixels = canvas.pixels_mut();
+                if cov.len() == pixels.len() {
+                    for (px, &m) in pixels.iter_mut().zip(cov.iter()) {
+                        let eff = (1.0 - m).clamp(0.0, 1.0);
+                        px.a = (px.a * eff).clamp(0.0, 1.0);
+                    }
+                    self.inverted_applied = true;
+                }
+            }
+        }
         self.unmasked_alpha = None;
         self.mask_coverage = None;
     }
@@ -221,6 +243,14 @@ impl LayerBrushSession {
     ) -> Result<(), RenderError> {
         stroke.validate()?;
         if stroke.points.is_empty() || stroke.opacity <= 1e-6 {
+            return Ok(());
+        }
+        if self.mask_disabled
+            && matches!(
+                stroke.target,
+                BrushTarget::MaskHide | BrushTarget::MaskReveal
+            )
+        {
             return Ok(());
         }
 
@@ -237,7 +267,7 @@ impl LayerBrushSession {
                 .as_ref()
                 .is_some_and(|buf| buf.len() != pixel_count)
         {
-            self.flush_mask_phase();
+            self.flush_mask_phase(canvas);
         }
         if self.stroke_buffer.len() != pixel_count {
             self.stroke_buffer.resize(pixel_count, 0.0);
@@ -289,47 +319,83 @@ impl LayerBrushSession {
                 }
             }
             BrushTarget::MaskHide => {
-                let (unmasked, cov) = ensure_mask_buffers(
-                    canvas,
-                    &mut self.unmasked_alpha,
-                    &mut self.mask_coverage,
-                    pixel_count,
-                );
-                let pixels = canvas.pixels_mut();
-                for i in 0..pixel_count {
-                    let env = self.stroke_buffer[i];
-                    if env <= 1e-6 {
-                        continue;
+                if self.mask_inverted && !self.inverted_applied {
+                    let cov = self
+                        .mask_coverage
+                        .get_or_insert_with(|| vec![1.0_f32; pixel_count]);
+                    for i in 0..pixel_count {
+                        let env = self.stroke_buffer[i];
+                        if env <= 1e-6 {
+                            continue;
+                        }
+                        let sel = sel_values.map_or(1.0, |vals| vals[i]);
+                        let strength = (env * stroke_opacity * sel).clamp(0.0, 1.0);
+                        if strength <= 1e-6 {
+                            continue;
+                        }
+                        cov[i] = (cov[i] * (1.0 - strength)).clamp(0.0, 1.0);
                     }
-                    let sel = sel_values.map_or(1.0, |vals| vals[i]);
-                    let strength = (env * stroke_opacity * sel).clamp(0.0, 1.0);
-                    if strength <= 1e-6 {
-                        continue;
+                } else {
+                    let (unmasked, cov) = ensure_mask_buffers(
+                        canvas,
+                        &mut self.unmasked_alpha,
+                        &mut self.mask_coverage,
+                        pixel_count,
+                    );
+                    let pixels = canvas.pixels_mut();
+                    for i in 0..pixel_count {
+                        let env = self.stroke_buffer[i];
+                        if env <= 1e-6 {
+                            continue;
+                        }
+                        let sel = sel_values.map_or(1.0, |vals| vals[i]);
+                        let strength = (env * stroke_opacity * sel).clamp(0.0, 1.0);
+                        if strength <= 1e-6 {
+                            continue;
+                        }
+                        cov[i] = (cov[i] * (1.0 - strength)).clamp(0.0, 1.0);
+                        pixels[i].a = (unmasked[i] * cov[i]).clamp(0.0, 1.0);
                     }
-                    cov[i] = (cov[i] * (1.0 - strength)).clamp(0.0, 1.0);
-                    pixels[i].a = (unmasked[i] * cov[i]).clamp(0.0, 1.0);
                 }
             }
             BrushTarget::MaskReveal => {
-                let (unmasked, cov) = ensure_mask_buffers(
-                    canvas,
-                    &mut self.unmasked_alpha,
-                    &mut self.mask_coverage,
-                    pixel_count,
-                );
-                let pixels = canvas.pixels_mut();
-                for i in 0..pixel_count {
-                    let env = self.stroke_buffer[i];
-                    if env <= 1e-6 {
-                        continue;
+                if self.mask_inverted && !self.inverted_applied {
+                    let cov = self
+                        .mask_coverage
+                        .get_or_insert_with(|| vec![1.0_f32; pixel_count]);
+                    for i in 0..pixel_count {
+                        let env = self.stroke_buffer[i];
+                        if env <= 1e-6 {
+                            continue;
+                        }
+                        let sel = sel_values.map_or(1.0, |vals| vals[i]);
+                        let strength = (env * stroke_opacity * sel).clamp(0.0, 1.0);
+                        if strength <= 1e-6 {
+                            continue;
+                        }
+                        cov[i] = (cov[i] + (1.0 - cov[i]) * strength).clamp(0.0, 1.0);
                     }
-                    let sel = sel_values.map_or(1.0, |vals| vals[i]);
-                    let strength = (env * stroke_opacity * sel).clamp(0.0, 1.0);
-                    if strength <= 1e-6 {
-                        continue;
+                } else {
+                    let (unmasked, cov) = ensure_mask_buffers(
+                        canvas,
+                        &mut self.unmasked_alpha,
+                        &mut self.mask_coverage,
+                        pixel_count,
+                    );
+                    let pixels = canvas.pixels_mut();
+                    for i in 0..pixel_count {
+                        let env = self.stroke_buffer[i];
+                        if env <= 1e-6 {
+                            continue;
+                        }
+                        let sel = sel_values.map_or(1.0, |vals| vals[i]);
+                        let strength = (env * stroke_opacity * sel).clamp(0.0, 1.0);
+                        if strength <= 1e-6 {
+                            continue;
+                        }
+                        cov[i] = (cov[i] + (1.0 - cov[i]) * strength).clamp(0.0, 1.0);
+                        pixels[i].a = (unmasked[i] * cov[i]).clamp(0.0, 1.0);
                     }
-                    cov[i] = (cov[i] + (1.0 - cov[i]) * strength).clamp(0.0, 1.0);
-                    pixels[i].a = (unmasked[i] * cov[i]).clamp(0.0, 1.0);
                 }
             }
         }

@@ -30,6 +30,14 @@ pub use retouch::{
 
 pub const PROJECT_FILE_EXTENSION: &str = "sht";
 
+/// Formats a user-facing Japanese error message for corrupted, truncated, or unreadable
+/// `.sht` / `.json` project files with recovery guidance.
+pub fn format_corrupt_project_file_error(path: &str, detail: &str) -> String {
+    format!(
+        "プロジェクトファイル '{path}' を読み込めません（破損または途中切れの可能性があります。バックアップからの復元を確認してください）: {detail}"
+    )
+}
+
 #[derive(Debug, Clone, Error, PartialEq, Eq)]
 pub enum ProjectError {
     #[error("Project not found: {0}")]
@@ -365,6 +373,10 @@ pub struct Layer {
     pub model3d_spec: Option<Model3dLayerSpec>,
     #[serde(default)]
     pub brush_strokes: Vec<LayerBrushStroke>,
+    #[serde(default)]
+    pub mask_disabled: bool,
+    #[serde(default)]
+    pub mask_inverted: bool,
 }
 
 impl Layer {
@@ -391,6 +403,8 @@ impl Layer {
             fill_hex: None,
             model3d_spec: None,
             brush_strokes: Vec::new(),
+            mask_disabled: false,
+            mask_inverted: false,
         }
     }
 
@@ -987,6 +1001,18 @@ impl ProjectDocument {
     pub fn clear_layer_brush_strokes(&mut self, layer_id: &str) -> Result<(), ProjectError> {
         let layer = self.find_unlocked_layer_mut(layer_id, "cleared of brush strokes")?;
         layer.brush_strokes.clear();
+        Ok(())
+    }
+
+    pub fn set_layer_mask_options(
+        &mut self,
+        layer_id: &str,
+        disabled: bool,
+        inverted: bool,
+    ) -> Result<(), ProjectError> {
+        let layer = self.find_unlocked_layer_mut(layer_id, "updated for layer mask options")?;
+        layer.mask_disabled = disabled;
+        layer.mask_inverted = inverted;
         Ok(())
     }
 

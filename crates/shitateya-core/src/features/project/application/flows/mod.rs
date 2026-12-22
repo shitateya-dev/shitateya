@@ -666,6 +666,18 @@ impl<'a> ProjectFlows<'a> {
         self.mutate_project(project_id, |doc| doc.clear_layer_brush_strokes(layer_id))
     }
 
+    pub fn set_layer_mask_options(
+        &self,
+        project_id: &str,
+        layer_id: &str,
+        disabled: bool,
+        inverted: bool,
+    ) -> Result<ProjectSnapshot, ProjectError> {
+        self.mutate_project(project_id, |doc| {
+            doc.set_layer_mask_options(layer_id, disabled, inverted)
+        })
+    }
+
     pub fn undo(&self, project_id: &str) -> Result<ProjectSnapshot, ProjectError> {
         let mut history = self.repository.load_history(project_id)?;
         history.undo()?;
