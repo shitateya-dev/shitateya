@@ -107,6 +107,32 @@ impl<'a> TimelineFlows<'a> {
         })
     }
 
+    /// Updates resolution, exact rational delivery FPS, and Drop-Frame mode mid-edit.
+    pub fn update_timeline_settings_rational(
+        &self,
+        project_id: &str,
+        width: u32,
+        height: u32,
+        rate: crate::features::timeline::domain::RationalFps,
+        drop_frame: bool,
+    ) -> Result<TimelineSequence, TimelineError> {
+        self.mutate_timeline(project_id, |sequence| {
+            sequence.update_settings_rational(width, height, rate, drop_frame)
+        })
+    }
+
+    /// Sets or clears the original capture frame rate for a clip in a timeline sequence.
+    pub fn set_clip_source_fps(
+        &self,
+        project_id: &str,
+        clip_id: &str,
+        rate: Option<crate::features::timeline::domain::RationalFps>,
+    ) -> Result<TimelineSequence, TimelineError> {
+        self.mutate_timeline(project_id, |sequence| {
+            sequence.set_clip_source_fps(clip_id, rate)
+        })
+    }
+
     /// Replaces the stored timeline sequence after validating all clips, keyframes,
     /// effects, ducking rules, and subtitle cues.
     pub fn restore_timeline(
@@ -1258,14 +1284,17 @@ impl<'a> TimelineFlows<'a> {
                 self.highest_source_frame_rate(&plan)
             }
         };
-        let encoding = settings.resolve(spec.fps, source_fps);
-        if encoding.frame_rate.render_fps != plan.fps {
+        let encoding = settings.resolve_rational(plan.rational_fps(), source_fps);
+        let target_render_rate = encoding.frame_rate.effective_render_fps();
+        if target_render_rate != plan.rational_fps() {
             let render_spec = VideoExportSpec {
-                fps: encoding.frame_rate.render_fps,
+                fps: target_render_rate.nominal_int_fps(),
                 ..spec.clone()
             };
-            plan = sequence.build_render_plan_in_range(
+            plan = TimelineRenderPlan::from_sequence_in_range_rational(
+                sequence,
                 &render_spec,
+                Some(target_render_rate),
                 settings.range_start_ms,
                 settings.range_end_ms,
                 background_hex,

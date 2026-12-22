@@ -1648,6 +1648,10 @@ impl TimelineSequence {
             track_voice_cleanup: self.track_voice_cleanup.clone(),
             compound_definitions: BTreeMap::new(),
             compound_instance_metadata: BTreeMap::new(),
+            fps_num: self.fps_num,
+            fps_den: self.fps_den,
+            drop_frame_timecode: self.drop_frame_timecode,
+            clip_source_fps: self.clip_source_fps.clone(),
             revision: self.revision,
         };
 

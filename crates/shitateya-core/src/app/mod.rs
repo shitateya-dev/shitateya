@@ -99,10 +99,10 @@ use crate::features::timeline::domain::{
     CompoundInstanceMeta, CreateCompoundClipSpec, DetectedBeats, DuckingRule,
     DuplicateCompoundIndependentSpec, EffectSpec, ExportedVideoVariantResult, KeyframeSpec,
     Model3dClipMotionPatch, Model3dClipSpec, NestedClipPatch, PlaceCompoundReferenceSpec,
-    RenderedAudioChunk, RenderedTimelineFrame, SpeedRampSpec, StyledTransitionSpec, SubtitleCue,
-    TimelineClip, TimelineError, TimelineMarker, TimelineSequence, TrackKind, TransitionSpec,
-    VideoEncodingSettings, VideoExportOutcome, VideoExportProgress, VideoExportSpec,
-    VideoVariantTargetSpec,
+    RationalFps, RenderedAudioChunk, RenderedTimelineFrame, SpeedRampSpec, StyledTransitionSpec,
+    SubtitleCue, TimelineClip, TimelineError, TimelineMarker, TimelineSequence, TrackKind,
+    TransitionSpec, VideoEncodingSettings, VideoExportOutcome, VideoExportProgress,
+    VideoExportSpec, VideoVariantTargetSpec,
 };
 use crate::shared::font_catalog::FontResolution;
 
@@ -770,16 +770,50 @@ impl ShitateyaApp {
         source: &str,
     ) -> Result<(ProjectSnapshot, TimelineSequence), CoreError> {
         let before_timeline = self.timeline_flows().get_timeline(project_id)?;
+        let rate = if before_timeline.rational_fps().nominal_int_fps() == fps
+            && before_timeline.fps_num.is_some()
+        {
+            before_timeline.rational_fps()
+        } else {
+            RationalFps::from_integer(fps)
+        };
+        self.update_project_settings_rational(
+            project_id,
+            width,
+            height,
+            rate,
+            before_timeline.drop_frame_timecode,
+            background_hex,
+            source,
+        )
+    }
+
+    /// Updates project canvas & timeline resolution, exact rational delivery FPS
+    /// (e.g. `24000/1001`, `30000/1001`, `24/1`), Drop-Frame mode, and optional background color mid-edit.
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_project_settings_rational(
+        &self,
+        project_id: &str,
+        width: u32,
+        height: u32,
+        rate: RationalFps,
+        drop_frame: bool,
+        background_hex: Option<String>,
+        source: &str,
+    ) -> Result<(ProjectSnapshot, TimelineSequence), CoreError> {
+        let normalized = RationalFps::new(rate.num, rate.den).map_err(CoreError::Timeline)?;
+        let nominal_fps = normalized.nominal_int_fps();
+        let before_timeline = self.timeline_flows().get_timeline(project_id)?;
         let snapshot = self.project_flows().update_project_settings(
             project_id,
             width,
             height,
-            fps,
+            nominal_fps,
             background_hex,
         )?;
         let after_timeline = match self
             .timeline_flows()
-            .update_timeline_settings(project_id, width, height, fps)
+            .update_timeline_settings_rational(project_id, width, height, normalized, drop_frame)
         {
             Ok(seq) => seq,
             Err(err) => {
@@ -797,9 +831,34 @@ impl ShitateyaApp {
             project_id,
             snapshot.document.revision,
             source,
-            &format!("Project settings updated ({width}x{height} @ {fps}fps)"),
+            &format!(
+                "Project settings updated ({width}x{height} @ {})",
+                normalized.display_label()
+            ),
         )?;
         Ok((snapshot, after_timeline))
+    }
+
+    /// Records or clears the original capture frame rate for a clip on the timeline.
+    pub fn set_clip_source_fps(
+        &self,
+        project_id: &str,
+        clip_id: &str,
+        rate: Option<RationalFps>,
+        source: &str,
+    ) -> Result<TimelineSequence, CoreError> {
+        let before = self.timeline_flows().get_timeline(project_id)?;
+        let after = self
+            .timeline_flows()
+            .set_clip_source_fps(project_id, clip_id, rate)?;
+        self.edit_history
+            .record_timeline_edit(project_id, before, after.clone());
+        let label = match rate {
+            Some(r) => format!("Clip source FPS updated ({clip_id}: {})", r.display_label()),
+            None => format!("Clip source FPS cleared ({clip_id})"),
+        };
+        self.record_sync(project_id, after.revision, source, &label)?;
+        Ok(after)
     }
 
     pub fn add_media_assets(
