@@ -18,6 +18,7 @@ use shitateya_core::features::timeline::domain::{
     KeyframeSpec, LoudnessPreset, LumaKeyMode, Model3dClipSpec, Model3dEnvironmentPreset,
     MotionTrackAnalysisOptions, MotionTrackAttachmentSpec, MotionTrackManualOverrideSpec,
     MotionTrackOverrideKeyframeSpec, MotionTrackOverrideMode, MotionTrackPinSpec, NestedClipPatch,
+    ParticleDensityOverride, ParticleKind, ParticleLayer, ParticleLayerDepth,
     PlaceCompoundReferenceSpec, PowerWindowGrade, PowerWindowShape, PowerWindowSpec,
     PreviewCachePlan, PreviewCacheSegmentState, PreviewCacheSegmentStatus, SerialCustomGradeDelta,
     SpeedRampSegment, SpeedRampSpec, StabilizationAnalysisOptions, StabilizationMode,
@@ -57,33 +58,34 @@ use crate::contracts::{
     Model3dClipSpecDto, Model3dEnvironmentPresetDto, Model3dTransformKeyframeDto,
     MotionTrackAttachmentSpecDto, MotionTrackManualOverrideSpecDto,
     MotionTrackOverrideKeyframeSpecDto, MotionTrackOverrideModeDto, MotionTrackPinSpecDto,
-    MoveTimelineClipInput, PlaceCompoundClipReferenceInput, PlaceCompoundClipReferenceResultDto,
+    MoveTimelineClipInput, ParticleDensityOverrideDto, ParticleKindDto, ParticleLayerDepthDto,
+    ParticleLayerDto, PlaceCompoundClipReferenceInput, PlaceCompoundClipReferenceResultDto,
     PowerWindowGradeDto, PowerWindowShapeDto, PowerWindowSpecDto, PreparePreviewCacheInput,
     PreviewCachePlanDto, PreviewCacheSegmentStateDto, PreviewCacheSegmentStatusDto,
     RemoveAdjustmentClipInput, RemoveAudioSplitEditInput, RemoveClipEffectInput,
-    RemoveClipKeyframeInput, RemoveClipSpeedRampInput, RemoveStyledTransitionInput,
-    RemoveSubtitleCueInput, RemoveTimelineClipInput, RemoveTimelineMarkerInput,
-    RemoveTrimPathInput, RenderTimelineFrameInput, SerialCustomGradeDeltaDto,
-    SetAudioMixPresetInput, SetAudioSplitEditInput, SetClipAdvancedColorInput, SetClipAnchorInput,
-    SetClipAudioMixInput, SetClipBlendModeInput, SetClipKeyerInput, SetClipMotionTrackingInput,
-    SetClipParentInput, SetClipSceneSettingsInput, SetClipSpeedRampInput,
-    SetCompoundInstanceMetadataInput, SetDefaultKaraokeSubtitleInput, SetStyledTransitionInput,
-    SetSubtitleKaraokeInput, SetTrackAudioMixInput, SetTrackStateInput, SetTrackVoiceCleanupInput,
-    SetTransitionInput, SnapToNearestMarkerInput, SnapToNearestMarkerResultDto,
-    SpeedRampSegmentDto, SpeedRampSpecDto, SplitTimelineClipInput, SplitTimelineClipResultDto,
-    StabilizationModeDto, StabilizationSmoothingKernelDto, StyledTransitionSpecDto,
-    SubtitleAnimationDto, SubtitleCueDto, SubtitlePositionDto, SubtitleStyleDto,
-    TimelineBlendModeDto, TimelineClipDto, TimelineFrameMetaDto, TimelineMarkerDto,
-    TimelineMarkerKindDto, TimelineSnapshotDto, TimelineTrackDto, TrackKindDto, TrackPointSpecDto,
-    TrackingFollowTargetKindDto, TrackingRegionSpecDto, TransitionKindDto, TransitionSpecDto,
-    TransitionStyleDto, TrimPathAnchorDto, TrimPathLineCapDto, TrimPathLineJoinDto,
-    TrimPathMarkerKindDto, TrimPathMarkerSpecDto, TrimPathOverlayDto, TrimTimelineClipInput,
-    UnlinkCompoundClipInstanceInput, UnlinkCompoundClipInstanceResultDto,
+    RemoveClipKeyframeInput, RemoveClipSpeedRampInput, RemoveParticleLayerInput,
+    RemoveStyledTransitionInput, RemoveSubtitleCueInput, RemoveTimelineClipInput,
+    RemoveTimelineMarkerInput, RemoveTrimPathInput, RenderTimelineFrameInput,
+    SerialCustomGradeDeltaDto, SetAudioMixPresetInput, SetAudioSplitEditInput,
+    SetClipAdvancedColorInput, SetClipAnchorInput, SetClipAudioMixInput, SetClipBlendModeInput,
+    SetClipKeyerInput, SetClipMotionTrackingInput, SetClipParentInput, SetClipSceneSettingsInput,
+    SetClipSpeedRampInput, SetCompoundInstanceMetadataInput, SetDefaultKaraokeSubtitleInput,
+    SetStyledTransitionInput, SetSubtitleKaraokeInput, SetTrackAudioMixInput, SetTrackStateInput,
+    SetTrackVoiceCleanupInput, SetTransitionInput, SnapToNearestMarkerInput,
+    SnapToNearestMarkerResultDto, SpeedRampSegmentDto, SpeedRampSpecDto, SplitTimelineClipInput,
+    SplitTimelineClipResultDto, StabilizationModeDto, StabilizationSmoothingKernelDto,
+    StyledTransitionSpecDto, SubtitleAnimationDto, SubtitleCueDto, SubtitlePositionDto,
+    SubtitleStyleDto, TimelineBlendModeDto, TimelineClipDto, TimelineFrameMetaDto,
+    TimelineMarkerDto, TimelineMarkerKindDto, TimelineSnapshotDto, TimelineTrackDto, TrackKindDto,
+    TrackPointSpecDto, TrackingFollowTargetKindDto, TrackingRegionSpecDto, TransitionKindDto,
+    TransitionSpecDto, TransitionStyleDto, TrimPathAnchorDto, TrimPathLineCapDto,
+    TrimPathLineJoinDto, TrimPathMarkerKindDto, TrimPathMarkerSpecDto, TrimPathOverlayDto,
+    TrimTimelineClipInput, UnlinkCompoundClipInstanceInput, UnlinkCompoundClipInstanceResultDto,
     UpdateClipAdjustmentInput, UpdateClipKeyframeInput, UpdateClipTransformInput,
     UpdateCompoundNestedClipInput, UpsertAdjustmentClipInput, UpsertClipKeyframeInput,
     UpsertCompoundNestedSubtitleCueInput, UpsertCustomLutInput, UpsertDuckingRuleInput,
-    UpsertSubtitleCueInput, UpsertTrimPathInput, VideoAspectReframeModeDto,
-    VideoVariantTargetSpecDto, VoiceCleanupSpecDto,
+    UpsertParticleLayerInput, UpsertSubtitleCueInput, UpsertTrimPathInput,
+    VideoAspectReframeModeDto, VideoVariantTargetSpecDto, VoiceCleanupSpecDto,
 };
 
 #[tauri::command]
@@ -1135,6 +1137,33 @@ pub fn remove_trim_path(
     let seq = state
         .core
         .remove_trim_path(&input.project_id, &input.trim_path_id, "gui")?;
+    Ok(to_timeline_snapshot_dto(seq))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn upsert_particle_layer(
+    state: State<'_, AppState>,
+    input: UpsertParticleLayerInput,
+) -> Result<TimelineSnapshotDto, AppError> {
+    let seq = state.core.upsert_particle_layer(
+        &input.project_id,
+        from_particle_layer_dto(input.particle_layer),
+        "gui",
+    )?;
+    Ok(to_timeline_snapshot_dto(seq))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn remove_particle_layer(
+    state: State<'_, AppState>,
+    input: RemoveParticleLayerInput,
+) -> Result<TimelineSnapshotDto, AppError> {
+    let seq =
+        state
+            .core
+            .remove_particle_layer(&input.project_id, &input.particle_layer_id, "gui")?;
     Ok(to_timeline_snapshot_dto(seq))
 }
 
@@ -2944,6 +2973,78 @@ fn to_trim_path_marker_kind_dto(kind: TrimPathMarkerKind) -> TrimPathMarkerKindD
     }
 }
 
+fn from_particle_layer_dto(dto: ParticleLayerDto) -> ParticleLayer {
+    ParticleLayer {
+        id: dto.id,
+        name: dto.name,
+        enabled: dto.enabled,
+        kind: match dto.kind {
+            ParticleKindDto::Rain => ParticleKind::Rain,
+            ParticleKindDto::Confetti => ParticleKind::Confetti,
+        },
+        depth: match dto.depth {
+            ParticleLayerDepthDto::Behind => ParticleLayerDepth::Behind,
+            ParticleLayerDepthDto::Front => ParticleLayerDepth::Front,
+        },
+        start_ms: dto.start_ms,
+        duration_ms: dto.duration_ms,
+        seed: dto.seed,
+        density: dto.density,
+        angle_deg: dto.angle_deg,
+        wind_speed: dto.wind_speed,
+        size_px: dto.size_px,
+        speed: dto.speed,
+        opacity: dto.opacity,
+        color_hex: dto.color_hex,
+        density_overrides: dto
+            .density_overrides
+            .into_iter()
+            .map(|ov| ParticleDensityOverride {
+                id: ov.id,
+                start_ms: ov.start_ms,
+                end_ms: ov.end_ms,
+                density: ov.density,
+            })
+            .collect(),
+    }
+}
+
+fn to_particle_layer_dto(layer: ParticleLayer) -> ParticleLayerDto {
+    ParticleLayerDto {
+        id: layer.id,
+        name: layer.name,
+        enabled: layer.enabled,
+        kind: match layer.kind {
+            ParticleKind::Rain => ParticleKindDto::Rain,
+            ParticleKind::Confetti => ParticleKindDto::Confetti,
+        },
+        depth: match layer.depth {
+            ParticleLayerDepth::Behind => ParticleLayerDepthDto::Behind,
+            ParticleLayerDepth::Front => ParticleLayerDepthDto::Front,
+        },
+        start_ms: layer.start_ms,
+        duration_ms: layer.duration_ms,
+        seed: layer.seed,
+        density: layer.density,
+        angle_deg: layer.angle_deg,
+        wind_speed: layer.wind_speed,
+        size_px: layer.size_px,
+        speed: layer.speed,
+        opacity: layer.opacity,
+        color_hex: layer.color_hex,
+        density_overrides: layer
+            .density_overrides
+            .into_iter()
+            .map(|ov| ParticleDensityOverrideDto {
+                id: ov.id,
+                start_ms: ov.start_ms,
+                end_ms: ov.end_ms,
+                density: ov.density,
+            })
+            .collect(),
+    }
+}
+
 fn from_trim_path_overlay_dto(dto: TrimPathOverlayDto) -> TrimPathOverlay {
     TrimPathOverlay {
         id: dto.id,
@@ -3249,6 +3350,12 @@ pub(crate) fn to_timeline_snapshot_dto(seq: TimelineSequence) -> TimelineSnapsho
             seq.trim_paths
                 .into_iter()
                 .map(to_trim_path_overlay_dto)
+                .collect(),
+        ),
+        particle_layers: Some(
+            seq.particle_layers
+                .into_iter()
+                .map(to_particle_layer_dto)
                 .collect(),
         ),
         audio_split_edits: Some(

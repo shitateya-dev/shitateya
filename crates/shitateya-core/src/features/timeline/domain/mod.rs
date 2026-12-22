@@ -12,6 +12,7 @@ pub mod markers;
 pub mod media_sources;
 pub mod model3d;
 pub mod motion_tracking;
+pub mod particle;
 pub mod preview_cache;
 pub mod pro_edits;
 pub mod render_plan;
@@ -117,6 +118,13 @@ pub use motion_tracking::{
     MotionTrackOverrideMode, MotionTrackPinSpec, ResolvedTrackPin, StabilizationAnalysisOptions,
     StabilizationFrameOffset, StabilizationMode, StabilizationOffsetPlan,
     StabilizationSmoothingKernel, TrackPointSpec, TrackingFollowTargetKind, TrackingRegionSpec,
+};
+pub use particle::{
+    evaluate_particle_layer_at_frame, parse_particle_hex_rgba, particles_active_frame_span,
+    EvaluatedParticle, ParticleDensityOverride, ParticleKind, ParticleLayer, ParticleLayerDepth,
+    MAX_PARTICLE_ANGLE_DEG, MAX_PARTICLE_DENSITY, MAX_PARTICLE_SIZE_PX, MAX_PARTICLE_SPEED,
+    MAX_PARTICLE_WIND_SPEED, MIN_PARTICLE_ANGLE_DEG, MIN_PARTICLE_SIZE_PX, MIN_PARTICLE_SPEED,
+    MIN_PARTICLE_WIND_SPEED,
 };
 pub use preview_cache::{
     build_preview_cache_media_url, collect_visual_source_paths, is_safe_cache_identifier,
@@ -1406,6 +1414,9 @@ pub struct TimelineSequence {
     /// Non-destructive animated Trim Paths (progressive line drawing + tip-following marker) persisted in `.sht`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub trim_paths: Vec<TrimPathOverlay>,
+    /// Non-destructive deterministic Rain/Confetti particle layers persisted in `.sht`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub particle_layers: Vec<ParticleLayer>,
     #[serde(default)]
     pub audio_split_edits: Vec<AudioSplitEdit>,
     #[serde(default)]
@@ -1478,6 +1489,7 @@ impl TimelineSequence {
             ducking_rules: Vec::new(),
             adjustment_clips: Vec::new(),
             trim_paths: Vec::new(),
+            particle_layers: Vec::new(),
             audio_split_edits: Vec::new(),
             speed_ramps: Vec::new(),
             styled_transitions: Vec::new(),
@@ -1551,6 +1563,13 @@ impl TimelineSequence {
             .map(TrimPathOverlay::end_ms)
             .max()
             .unwrap_or(0);
+        let max_particle = self
+            .particle_layers
+            .iter()
+            .filter(|p| p.enabled)
+            .map(ParticleLayer::end_ms)
+            .max()
+            .unwrap_or(0);
         let max_split_audio = self
             .audio_split_edits
             .iter()
@@ -1565,6 +1584,7 @@ impl TimelineSequence {
             .max(max_subtitle)
             .max(max_adjustment)
             .max(max_trim_path)
+            .max(max_particle)
             .max(max_split_audio)
     }
 
@@ -1631,6 +1651,34 @@ impl TimelineSequence {
         if self.trim_paths.len() == before {
             return Err(TimelineError::NotFound(format!(
                 "TrimPathOverlay not found: {trim_path_id}"
+            )));
+        }
+        Ok(())
+    }
+
+    pub fn upsert_particle_layer(&mut self, layer: ParticleLayer) -> Result<(), TimelineError> {
+        layer.validate()?;
+        if let Some(existing) = self
+            .particle_layers
+            .iter_mut()
+            .find(|item| item.id == layer.id)
+        {
+            *existing = layer;
+        } else {
+            self.particle_layers.push(layer);
+        }
+        self.particle_layers
+            .sort_by_key(|item| (item.start_ms, item.id.clone()));
+        Ok(())
+    }
+
+    pub fn remove_particle_layer(&mut self, particle_layer_id: &str) -> Result<(), TimelineError> {
+        let before = self.particle_layers.len();
+        self.particle_layers
+            .retain(|item| item.id != particle_layer_id);
+        if self.particle_layers.len() == before {
+            return Err(TimelineError::NotFound(format!(
+                "ParticleLayer not found: {particle_layer_id}"
             )));
         }
         Ok(())
@@ -3575,6 +3623,17 @@ impl TimelineSequence {
             .cloned()
             .collect();
 
+        let active_particle_layers: Vec<ParticleLayer> = seq
+            .particle_layers
+            .iter()
+            .filter(|p| {
+                p.enabled
+                    && frame_index >= p.start_frame_index(seq.fps)
+                    && frame_index < p.end_frame_index(seq.fps)
+            })
+            .cloned()
+            .collect();
+
         let mut active_subtitles: Vec<SubtitleCue> = seq
             .tracks
             .iter()
@@ -3620,6 +3679,7 @@ impl TimelineSequence {
             layers: active_layers,
             adjustment_clips: active_adjustment_clips,
             trim_paths: active_trim_paths,
+            particle_layers: active_particle_layers,
             subtitles: active_subtitles,
             custom_luts: seq.custom_luts.clone(),
         }
@@ -4128,6 +4188,8 @@ pub struct TimelineFrameSpec {
     pub adjustment_clips: Vec<AdjustmentClip>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub trim_paths: Vec<TrimPathOverlay>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub particle_layers: Vec<ParticleLayer>,
     pub subtitles: Vec<SubtitleCue>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub custom_luts: BTreeMap<String, CustomLutEntry>,

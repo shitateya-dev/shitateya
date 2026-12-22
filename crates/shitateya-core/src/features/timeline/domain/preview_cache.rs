@@ -710,6 +710,7 @@ pub fn slice_sequence_for_preview_segment(
         ducking_rules: Vec::new(),
         adjustment_clips: sliced_adjustments,
         trim_paths: sliced_trim_paths,
+        particle_layers: sequence.particle_layers.clone(),
         audio_split_edits: Vec::new(),
         speed_ramps: sliced_speed_ramps,
         styled_transitions: sliced_styled_transitions,

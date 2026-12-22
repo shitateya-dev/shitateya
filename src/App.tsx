@@ -143,6 +143,7 @@ import {
 import { MediaPool } from "./features/timeline/MediaPool";
 import { MultiTrackTimeline } from "./features/timeline/MultiTrackTimeline";
 import { ProgramMonitor } from "./features/timeline/ProgramMonitor";
+import { particleLayerSpecToDto, particleStoreActions } from "./features/timeline/particleStore";
 import {
   clearMixerTrackOverride,
   getAudioMixerState,
@@ -1344,6 +1345,12 @@ export function App({
     }
   }, [studio.timeline?.trimPaths]);
 
+  useEffect(() => {
+    if (studio.timeline?.particleLayers) {
+      particleStoreActions.hydrateFromTimeline(studio.timeline.particleLayers);
+    }
+  }, [studio.timeline?.particleLayers]);
+
   const effectiveFairlightMixerState = useMemo(() => {
     if (!studio.timeline) {
       return fairlightSession.mixerState;
@@ -2355,16 +2362,53 @@ export function App({
           }
         },
       });
+      particleStoreActions.setIpcBridge({
+        async upsertParticleLayer(layer) {
+          const projectId = latestProjectIdRef.current;
+          if (!projectId) return;
+          try {
+            const updated = await commands.upsertParticleLayer({
+              projectId,
+              particleLayer: particleLayerSpecToDto(layer),
+            });
+            syncTimelineSnapshotRef.current?.(updated);
+          } catch (err) {
+            recoveryStoreActions.pushToast({
+              severity: "warning",
+              title: "パーティクル演出の同期に失敗しました",
+              message: err instanceof Error ? err.message : "バックエンドへの保存に失敗しました",
+              autoDismissMs: 5000,
+            });
+          }
+        },
+        async removeParticleLayer(particleLayerId) {
+          const projectId = latestProjectIdRef.current;
+          if (!projectId) return;
+          try {
+            const updated = await commands.removeParticleLayer({ projectId, particleLayerId });
+            syncTimelineSnapshotRef.current?.(updated);
+          } catch (err) {
+            recoveryStoreActions.pushToast({
+              severity: "warning",
+              title: "パーティクル演出の削除同期に失敗しました",
+              message: err instanceof Error ? err.message : "バックエンドへの保存に失敗しました",
+              autoDismissMs: 5000,
+            });
+          }
+        },
+      });
       return () => {
         presetStoreActions.setIpcBridge(null);
         photoProActions.setRetouchIpcBridge(null);
         proEditsStoreActions.setIpcBridge(null);
         trimPathStoreActions.setIpcBridge(null);
+        particleStoreActions.setIpcBridge(null);
       };
     }
     presetStoreActions.setIpcBridge(null);
     photoProActions.setRetouchIpcBridge(null);
     trimPathStoreActions.setIpcBridge(null);
+    particleStoreActions.setIpcBridge(null);
     proEditsStoreActions.setIpcBridge({
       async upsertAdjustmentClip() {
         syncAdjustmentClipsToTimelineRef.current?.(

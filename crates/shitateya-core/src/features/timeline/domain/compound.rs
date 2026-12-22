@@ -1630,6 +1630,7 @@ impl TimelineSequence {
             ducking_rules: self.ducking_rules.clone(),
             adjustment_clips: self.adjustment_clips.clone(),
             trim_paths: self.trim_paths.clone(),
+            particle_layers: self.particle_layers.clone(),
             audio_split_edits: self.audio_split_edits.clone(),
             speed_ramps: self.speed_ramps.clone(),
             styled_transitions: self.styled_transitions.clone(),

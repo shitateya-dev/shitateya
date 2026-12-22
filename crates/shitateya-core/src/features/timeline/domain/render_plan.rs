@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use super::advanced_color::{ClipAdvancedColorSpec, CustomLutEntry};
 use super::keying::ClipKeyerSpec;
 use super::motion_tracking::{ClipMotionTrackSpec, ClipStabilizationSpec, ResolvedTrackPin};
+use super::particle::{particles_active_frame_span, ParticleLayer, ParticleLayerDepth};
 use super::smooth_zoom::{evaluate_blur_radius_at_ms_with_fps, is_smooth_zoom_eligible};
 use super::subtitles::{SubtitleCue, SubtitleMotionPlan};
 use super::transform_hierarchy::ResolvedClipHierarchy;
@@ -349,6 +350,8 @@ pub struct TimelineRenderPlan {
     pub trim_paths: Vec<TrimPathOverlay>,
     #[serde(default = "default_trim_path_scale")]
     pub trim_path_scale: f64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub particle_layers: Vec<ParticleLayer>,
     pub subtitle_cues: Vec<SubtitleCue>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub custom_luts: BTreeMap<String, CustomLutEntry>,
@@ -453,6 +456,12 @@ impl TimelineRenderPlan {
             .filter(|tp| tp.enabled && tp.anchors.len() >= 2 && tp.duration_ms > 0)
             .cloned()
             .collect();
+        let particle_layers: Vec<ParticleLayer> = sequence
+            .particle_layers
+            .iter()
+            .filter(|p| p.enabled && p.duration_ms > 0)
+            .cloned()
+            .collect();
         let trim_path_scale = {
             let sx = f64::from(spec.width.max(2)) / f64::from(sequence.width.max(2));
             let sy = f64::from(spec.height.max(2)) / f64::from(sequence.height.max(2));
@@ -487,6 +496,7 @@ impl TimelineRenderPlan {
             &audio_tracks,
             master_voice_cleanup.as_ref(),
             &[],
+            None,
         );
 
         let audio_clip_count: usize = audio_tracks.iter().map(|t| t.clips.len()).sum();
@@ -556,6 +566,7 @@ impl TimelineRenderPlan {
             adjustment_clips,
             trim_paths,
             trim_path_scale,
+            particle_layers,
             subtitle_cues,
             custom_luts: sequence.custom_luts.clone(),
             inputs: built.inputs,
@@ -727,10 +738,31 @@ impl TimelineRenderPlan {
         cue_input_indices: &[usize],
         trim_path_input_idx: Option<usize>,
     ) -> String {
+        self.build_video_filter_complex_with_overlays(
+            smooth_zoom_layers,
+            cue_input_indices,
+            trim_path_input_idx,
+            None,
+            None,
+        )
+    }
+
+    /// スムーズズーム・決定論的パーティクル（奥／手前）・パスのトリミング・字幕焼き込みを反映した
+    /// 映像のみの `filter_complex`（`[vout]` まで）。
+    pub fn build_video_filter_complex_with_overlays(
+        &self,
+        smooth_zoom_layers: &[usize],
+        cue_input_indices: &[usize],
+        trim_path_input_idx: Option<usize>,
+        particle_behind_input_idx: Option<usize>,
+        particle_front_input_idx: Option<usize>,
+    ) -> String {
         let (graph, _) = self.build_video_filter_parts_with_overrides(
             smooth_zoom_layers,
             cue_input_indices,
             trim_path_input_idx,
+            particle_behind_input_idx,
+            particle_front_input_idx,
         );
         graph.join(";")
     }
@@ -751,6 +783,8 @@ impl TimelineRenderPlan {
             smooth_zoom_layers,
             cue_input_indices,
             None,
+            None,
+            None,
         );
         graph.extend(audio_filters);
         graph.join(";")
@@ -761,53 +795,79 @@ impl TimelineRenderPlan {
         smooth_zoom_layers: &[usize],
         cue_input_indices: &[usize],
         trim_path_input_idx: Option<usize>,
+        particle_behind_input_idx: Option<usize>,
+        particle_front_input_idx: Option<usize>,
     ) -> (Vec<String>, Vec<String>) {
-        let (mut graph, mut current_label, audio_filters) = if smooth_zoom_layers.is_empty() {
-            (
-                self.base_video_filters.clone(),
-                self.final_video_label.clone(),
-                self.audio_filters.clone(),
-            )
-        } else {
-            let built = build_filter_graph(
-                self.width,
-                self.height,
+        let behind_particle_stream = match (
+            particle_behind_input_idx,
+            particles_active_frame_span(
+                &self.particle_layers,
+                ParticleLayerDepth::Behind,
                 self.fps,
-                self.background_hex.as_deref(),
-                self.total_duration_ms,
-                self.active_range_ms(),
-                &self.all_video_track_ids,
-                &self.video_track_ids,
-                &self.video_layers,
-                &self.adjustment_clips,
-                &self.audio_tracks,
-                self.master_voice_cleanup.as_ref(),
-                smooth_zoom_layers,
-            );
-            (
-                built.base_video_filters,
-                built.final_video_label,
-                built.audio_filters,
-            )
+            ),
+        ) {
+            (Some(idx), Some((sf, ef))) => Some((idx, sf, ef)),
+            _ => None,
         };
+        let (mut graph, mut current_label, audio_filters) =
+            if smooth_zoom_layers.is_empty() && behind_particle_stream.is_none() {
+                (
+                    self.base_video_filters.clone(),
+                    self.final_video_label.clone(),
+                    self.audio_filters.clone(),
+                )
+            } else {
+                let built = build_filter_graph(
+                    self.width,
+                    self.height,
+                    self.fps,
+                    self.background_hex.as_deref(),
+                    self.total_duration_ms,
+                    self.active_range_ms(),
+                    &self.all_video_track_ids,
+                    &self.video_track_ids,
+                    &self.video_layers,
+                    &self.adjustment_clips,
+                    &self.audio_tracks,
+                    self.master_voice_cleanup.as_ref(),
+                    smooth_zoom_layers,
+                    behind_particle_stream,
+                );
+                (
+                    built.base_video_filters,
+                    built.final_video_label,
+                    built.audio_filters,
+                )
+            };
+
+        if let (Some(front_idx), Some((min_start_frame, max_end_frame))) = (
+            particle_front_input_idx,
+            particles_active_frame_span(&self.particle_layers, ParticleLayerDepth::Front, self.fps),
+        ) {
+            append_rgba_fifo_overlay_filter(
+                &mut graph,
+                &mut current_label,
+                front_idx,
+                min_start_frame,
+                max_end_frame,
+                self.fps,
+                "particles_front",
+            );
+        }
 
         if let (Some(trim_idx), Some((min_start_frame, max_end_frame))) = (
             trim_path_input_idx,
             trim_paths_active_frame_span(&self.trim_paths, self.fps),
         ) {
-            let fps_f = f64::from(self.fps.max(1));
-            let start_sec = (min_start_frame as f64) / fps_f;
-            let end_sec = (max_end_frame as f64) / fps_f;
-            let half_frame = 0.5 / fps_f;
-            let enable_start = (start_sec - half_frame).max(0.0);
-            let enable_end = (end_sec - half_frame).max(enable_start);
-            graph.push(format!(
-                "[{trim_idx}:v]format=rgba,setpts=PTS+{start_sec:.6}/TB[trim_path_ov]"
-            ));
-            graph.push(format!(
-                "[{current_label}][trim_path_ov]overlay=x=0:y=0:enable='gte(t,{enable_start:.6})*lt(t,{enable_end:.6})':eof_action=pass:shortest=0[v_trim_path]"
-            ));
-            current_label = "v_trim_path".to_string();
+            append_rgba_fifo_overlay_filter(
+                &mut graph,
+                &mut current_label,
+                trim_idx,
+                min_start_frame,
+                max_end_frame,
+                self.fps,
+                "trim_path",
+            );
         }
 
         if !self.subtitle_cues.is_empty() && !cue_input_indices.is_empty() {
@@ -1377,6 +1437,32 @@ fn clip_output_frame_span(start_ms: u32, visible_end_ms: u32, fps: u32) -> (u64,
     (start_frame, end_frame)
 }
 
+fn append_rgba_fifo_overlay_filter(
+    graph: &mut Vec<String>,
+    current_label: &mut String,
+    input_idx: usize,
+    min_start_frame: u64,
+    max_end_frame: u64,
+    fps: u32,
+    tag: &str,
+) {
+    let fps_f = f64::from(fps.max(1));
+    let start_sec = (min_start_frame as f64) / fps_f;
+    let end_sec = (max_end_frame as f64) / fps_f;
+    let half_frame = 0.5 / fps_f;
+    let enable_start = (start_sec - half_frame).max(0.0);
+    let enable_end = (end_sec - half_frame).max(enable_start);
+    let ov_label = format!("{tag}_ov");
+    let next_label = format!("v_{tag}");
+    graph.push(format!(
+        "[{input_idx}:v]format=rgba,setpts=PTS+{start_sec:.6}/TB[{ov_label}]"
+    ));
+    graph.push(format!(
+        "[{current_label}][{ov_label}]overlay=x=0:y=0:enable='gte(t,{enable_start:.6})*lt(t,{enable_end:.6})':eof_action=pass:shortest=0[{next_label}]"
+    ));
+    *current_label = next_label;
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_filter_graph(
     width: u32,
@@ -1392,6 +1478,7 @@ fn build_filter_graph(
     audio_tracks: &[AudioTrackPlan],
     master_voice_cleanup: Option<&VoiceCleanupSpec>,
     smooth_zoom_layers: &[usize],
+    behind_particle_stream: Option<(usize, u64, u64)>,
 ) -> BuiltFilterGraph {
     let max_layer_end_frame = video_layers
         .iter()
@@ -1467,6 +1554,19 @@ fn build_filter_graph(
     }
 
     let mut layer_cursor = 0usize;
+    if track_count <= 1 {
+        if let Some((behind_idx, sf, ef)) = behind_particle_stream {
+            append_rgba_fifo_overlay_filter(
+                &mut video_filters,
+                &mut current_video_label,
+                behind_idx,
+                sf,
+                ef,
+                fps,
+                "particles_behind",
+            );
+        }
+    }
     for track_order in 0..track_count {
         let isolated_for_track: Vec<(usize, &AdjustmentClip)> = isolated_adjs
             .iter()
@@ -2186,6 +2286,20 @@ fn build_filter_graph(
                     false,
                     &mut current_video_label,
                     &mut video_filters,
+                );
+            }
+        }
+
+        if track_count >= 2 && track_order == 0 {
+            if let Some((behind_idx, sf, ef)) = behind_particle_stream {
+                append_rgba_fifo_overlay_filter(
+                    &mut video_filters,
+                    &mut current_video_label,
+                    behind_idx,
+                    sf,
+                    ef,
+                    fps,
+                    "particles_behind",
                 );
             }
         }

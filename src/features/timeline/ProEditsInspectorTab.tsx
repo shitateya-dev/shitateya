@@ -19,6 +19,7 @@ import { formatRulerLabel } from "../../app/timecode";
 import type { StudioStateController } from "../../app/useStudioState";
 import type { TimelineClipDto_Serialize } from "../../generated/bindings";
 import { AutoCutScenePanel } from "./AutoCutScenePanel";
+import { ParticleLayerPanel } from "./ParticleLayerPanel";
 import {
   type AdjustmentClipSpec,
   type AdjustmentScopeMode,
@@ -287,6 +288,9 @@ export function ProEditsInspectorTab({ studio, selectedClip }: ProEditsInspector
     >
       {/* 0. Trim Paths & Tip-Following Marker (Issue #485) */}
       <TrimPathPanel studio={studio} />
+
+      {/* 0b. Deterministic Rain / Confetti Particle Layers (Issue #499) */}
+      <ParticleLayerPanel studio={studio} />
 
       {/* 1. 11-Style Transition Picker & Tuner */}
       <section data-testid="pro-transitions-section">
