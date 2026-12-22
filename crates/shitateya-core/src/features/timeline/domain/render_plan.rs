@@ -7,6 +7,7 @@ use super::keying::ClipKeyerSpec;
 use super::motion_tracking::{ClipMotionTrackSpec, ClipStabilizationSpec, ResolvedTrackPin};
 use super::smooth_zoom::is_smooth_zoom_eligible;
 use super::subtitles::{SubtitleCue, SubtitleMotionPlan};
+use super::transform_hierarchy::ResolvedClipHierarchy;
 use super::transitions::{
     ffmpeg_angled_wipe_alpha_expr, ffmpeg_slide_in_x_expr, film_burn_grain_strength,
     glitch_rgb_shifts, hex_to_colorbalance_deltas, plan_same_track_transitions,
@@ -73,6 +74,8 @@ pub struct VideoLayerPlan {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolved_track_pin: Option<ResolvedTrackPin>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_hierarchy: Option<ResolvedClipHierarchy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_frame: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_frames: Option<u64>,
@@ -128,6 +131,13 @@ impl VideoLayerPlan {
             .is_some_and(ClipStabilizationSpec::is_active)
             || self.has_active_mosaic_blur()
             || self.resolved_track_pin.is_some()
+    }
+
+    /// このレイヤーが支点（Anchor Point）または親子階層合成の対象かを返す。
+    pub fn has_transform_hierarchy(&self) -> bool {
+        self.resolved_hierarchy
+            .as_ref()
+            .is_some_and(ResolvedClipHierarchy::is_active)
     }
 
     /// このレイヤーが単一パス・サブピクセル Lanczos3 ズームの対象かを返す。
@@ -557,7 +567,8 @@ impl TimelineRenderPlan {
                     || layer.is_model3d()
                     || layer.has_advanced_color_grade()
                     || layer.has_active_keyer()
-                    || layer.has_motion_tracking_or_stabilization())
+                    || layer.has_motion_tracking_or_stabilization()
+                    || layer.has_transform_hierarchy())
                 .then_some(idx)
             })
             .collect()
@@ -928,6 +939,7 @@ pub(crate) fn collect_video_layers(
                 .filter(|tr| tr.is_mosaic_blur_active())
                 .cloned(),
             resolved_track_pin: sequence.resolve_track_pin_for_clip(&clip.id),
+            resolved_hierarchy: sequence.resolve_clip_hierarchy(&clip.id),
             start_frame: if export_fps == sequence.fps {
                 clip.start_frame
             } else {
@@ -2271,6 +2283,7 @@ fn is_guaranteed_full_canvas_opaque(layer: &VideoLayerPlan, canvas_w: u32, canva
     if layer.is_model3d()
         || layer.has_active_keyer()
         || layer.has_motion_tracking_or_stabilization()
+        || layer.has_transform_hierarchy()
     {
         return false;
     }
