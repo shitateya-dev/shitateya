@@ -115,7 +115,7 @@ function PenCutoutSlider({
           disabled={disabled}
           onChange={(e) => onChange(Number.parseFloat(e.target.value))}
           onDoubleClick={() => onChange(0)}
-          className="st-range absolute inset-0 h-full w-full"
+          className="st-range absolute inset-0 h-full w-full cursor-pointer disabled:cursor-not-allowed disabled:opacity-100"
         />
       </div>
     </div>
@@ -411,7 +411,7 @@ export function PenCutoutPanel({
               >
                 <span className="truncate">{preset.label}</span>
                 {selected && (
-                  <span className="shrink-0 rounded-[2px] bg-[var(--accent-focus)]/20 px-1 py-0 text-[10px] font-semibold text-[var(--tone-blue-fg)]">
+                  <span className="shrink-0 rounded-[2px] border border-[var(--tone-blue-border)] bg-[var(--bg-panel)] px-1 py-0 text-[10px] font-semibold text-[var(--tone-blue-fg)]">
                     選択中
                   </span>
                 )}

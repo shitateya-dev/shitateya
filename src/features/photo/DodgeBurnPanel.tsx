@@ -87,7 +87,9 @@ function CompactDodgeBurnSlider({
       <div className="relative flex h-4 items-center">
         <div className="pointer-events-none relative h-[2px] w-full bg-[var(--border-default)]">
           <span
-            className="absolute top-0 left-0 h-[2px] bg-[var(--accent-focus)]"
+            className={`absolute top-0 left-0 h-[2px] ${
+              disabled ? "bg-[var(--select-border-disabled)]" : "bg-[var(--accent-focus)]"
+            }`}
             style={{ width: `${ratio * 100}%` }}
           />
         </div>
@@ -290,7 +292,7 @@ export function DodgeBurnPanel({
           <Paintbrush className="h-3 w-3 shrink-0" strokeWidth={1.9} />
           <span>キャンバス上で描画</span>
           {paintActive && (
-            <span className="rounded-[2px] bg-[var(--bg-canvas)]/20 px-1 py-0 text-[10px] font-bold">
+            <span className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 py-0 text-[10px] font-bold text-[var(--text-primary)]">
               描画中
             </span>
           )}

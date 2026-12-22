@@ -622,7 +622,7 @@ export function SourceMonitorPanel({ studio, compactDual = false }: SourceMonito
                 <Music className="h-3.5 w-3.5 shrink-0" />
                 <span className="truncate font-medium">{source.assetName}</span>
               </div>
-              <span className="shrink-0 whitespace-nowrap font-timecode text-[10px] text-[var(--text-muted)]">
+              <span className="shrink-0 whitespace-nowrap font-timecode text-[10px] text-[var(--canvas-hud-muted)]">
                 総尺 {formatSourceDurationShort(source.durationMs)}
               </span>
             </div>
@@ -652,7 +652,7 @@ export function SourceMonitorPanel({ studio, compactDual = false }: SourceMonito
               />
             </div>
 
-            <div className="flex items-center justify-between font-timecode text-[10px] text-[var(--text-muted)]">
+            <div className="flex items-center justify-between font-timecode text-[10px] text-[var(--canvas-hud-muted)]">
               <span>IN {formatTimecode(selectionRange.startMs, fps)}</span>
               <span>OUT {formatTimecode(selectionRange.endMs, fps)}</span>
             </div>
@@ -694,15 +694,15 @@ export function SourceMonitorPanel({ studio, compactDual = false }: SourceMonito
                 ) : (
                   <Film className="h-7 w-7 text-[var(--canvas-hud-muted)]" strokeWidth={1.5} />
                 )}
-                <span className="max-w-full truncate text-[12px] font-semibold text-[var(--text-primary)]">
+                <span className="max-w-full truncate text-[12px] font-semibold text-[var(--canvas-hud-fg)]">
                   {source.assetName}
                 </span>
-                <span className="font-timecode text-[10px] text-[var(--text-secondary)]">
+                <span className="font-timecode text-[10px] text-[var(--canvas-hud-muted)]">
                   {formatTimecode(source.playheadMs, fps)} /{" "}
                   {formatTimecode(source.durationMs, fps)}
                 </span>
                 {loadedMediaItem?.resolution && (
-                  <span className="text-[10px] text-[var(--text-muted)]">
+                  <span className="text-[10px] text-[var(--canvas-hud-muted)]">
                     {loadedMediaItem.resolution}
                   </span>
                 )}
@@ -834,7 +834,7 @@ export function SourceMonitorPanel({ studio, compactDual = false }: SourceMonito
                 : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             }`}
           >
-            {!compactDual && <Play className="h-2.5 w-2.5 shrink-0 text-[var(--tone-cyan-fg)]" />}
+            {!compactDual && <Play className="h-2.5 w-2.5 shrink-0" />}
             <span>範囲再生</span>
           </button>
 
@@ -947,7 +947,7 @@ export function SourceMonitorPanel({ studio, compactDual = false }: SourceMonito
             title="現在の再生ヘッド位置へ上書き配置（後続クリップをずらさず区間を置き換える · F10）"
             className="inline-flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--tone-blue-border)] bg-[var(--accent-tint)] px-2 text-[10px] font-semibold text-[var(--text-primary)] transition-colors hover:bg-[var(--accent-focus)]/30 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
-            <ArrowDownToLine className="h-3 w-3 shrink-0 text-[var(--accent-focus)]" />
+            <ArrowDownToLine className="h-3 w-3 shrink-0" />
             <span>上書き配置 (F10)</span>
           </button>
         </div>
@@ -957,7 +957,7 @@ export function SourceMonitorPanel({ studio, compactDual = false }: SourceMonito
 }
 
 export function SourceMonitorKindIcon({ kind }: { readonly kind: SourceAssetKind }) {
-  if (kind === "audio") return <Music className="h-3 w-3 text-[#59bf8f]" />;
-  if (kind === "image") return <Layers className="h-3 w-3 text-[#ab87e3]" />;
-  return <Film className="h-3 w-3 text-[#63a8eb]" />;
+  if (kind === "audio") return <Music className="h-3 w-3 text-[var(--tone-emerald-fg)]" />;
+  if (kind === "image") return <Layers className="h-3 w-3 text-[var(--tone-purple-icon)]" />;
+  return <Film className="h-3 w-3 text-[var(--tone-blue-fg)]" />;
 }

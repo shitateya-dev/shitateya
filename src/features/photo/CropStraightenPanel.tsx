@@ -590,7 +590,7 @@ export function CropStraightenPanel({
               disabled={controlsDisabled}
               onChange={(e) => handleStraightenChange(Number.parseFloat(e.target.value))}
               onDoubleClick={handleStraightenReset}
-              className="st-range absolute inset-0 h-full w-full"
+              className="st-range absolute inset-0 h-full w-full cursor-pointer disabled:cursor-not-allowed disabled:opacity-100"
             />
           </div>
         </div>

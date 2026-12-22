@@ -624,7 +624,7 @@ export function MotionTrackingPanel({
               title={
                 activeStabConfig.enabled ? "手ブレ補正有効（クリックでバイパス）" : "バイパス中"
               }
-              className={`flex shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
+              className={`disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 flex shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
                 activeStabConfig.enabled
                   ? "border-[var(--status-ok)] bg-[var(--tone-emerald-bg)] text-[var(--status-ok)]"
                   : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
@@ -642,7 +642,7 @@ export function MotionTrackingPanel({
             onClick={handleReset}
             title="現在のタブ設定を初期値へ戻す"
             aria-label="設定をリセット"
-            className="flex h-5 w-5 shrink-0 items-center justify-center rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            className="flex h-5 w-5 shrink-0 items-center justify-center rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
             <RotateCcw className="h-3 w-3" strokeWidth={1.75} />
           </button>
@@ -662,7 +662,7 @@ export function MotionTrackingPanel({
           data-tracking-tab="tracking"
           disabled={disabled}
           onClick={() => handleSelectTab("tracking")}
-          className={`flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] px-1.5 py-1 text-[11px] font-medium transition-colors ${
+          className={`border border-transparent disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] px-1.5 py-1 text-[11px] font-medium transition-colors ${
             activeTab === "tracking"
               ? "bg-[var(--bg-active)] text-[var(--text-primary)] shadow-[inset_0_-1px_0_var(--accent-focus)]"
               : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -678,7 +678,7 @@ export function MotionTrackingPanel({
           data-tracking-tab="stabilization"
           disabled={disabled}
           onClick={() => handleSelectTab("stabilization")}
-          className={`flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] px-1.5 py-1 text-[11px] font-medium transition-colors ${
+          className={`border border-transparent disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] px-1.5 py-1 text-[11px] font-medium transition-colors ${
             activeTab === "stabilization"
               ? "bg-[var(--bg-active)] text-[var(--text-primary)] shadow-[inset_0_-1px_0_var(--accent-focus)]"
               : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -783,7 +783,7 @@ export function MotionTrackingPanel({
                     setMatchMetric(opt.id);
                     setInternalTrackResult(null);
                   }}
-                  className={`whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
+                  className={`disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
                     matchMetric === opt.id
                       ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                       : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
@@ -802,7 +802,7 @@ export function MotionTrackingPanel({
                   setSubpixelRefinement((prev) => !prev);
                   setInternalTrackResult(null);
                 }}
-                className={`whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
+                className={`disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
                   subpixelRefinement
                     ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                     : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
@@ -828,7 +828,7 @@ export function MotionTrackingPanel({
               }}
               className="flex w-full items-center justify-center gap-1.5 whitespace-nowrap rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2.5 py-1.5 text-[10px] font-semibold text-[var(--text-primary)] transition-colors hover:bg-[rgba(75,141,248,0.24)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
-              <Crosshair className="h-3 w-3 shrink-0 text-[var(--accent-focus)]" strokeWidth={2} />
+              <Crosshair className="h-3 w-3 shrink-0" strokeWidth={2} />
               <span>{analyzing ? "実映像を解析中..." : "実映像から被写体追従を解析"}</span>
             </button>
           ) : null}
@@ -840,7 +840,7 @@ export function MotionTrackingPanel({
               disabled={disabled}
               data-testid="tracking-run-backward"
               onClick={() => handleRunTrack("backward")}
-              className="flex items-center justify-center gap-0.5 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 py-1.5 text-[10px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)]"
+              className="flex items-center justify-center gap-0.5 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 py-1.5 text-[10px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               <SkipBack
                 className="h-2.5 w-2.5 shrink-0 text-[var(--accent-focus)]"
@@ -853,7 +853,7 @@ export function MotionTrackingPanel({
               disabled={disabled}
               data-testid="tracking-run-bidirectional"
               onClick={() => handleRunTrack("bidirectional")}
-              className="flex items-center justify-center gap-0.5 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 py-1.5 text-[10px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)]"
+              className="flex items-center justify-center gap-0.5 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 py-1.5 text-[10px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               <ArrowLeftRight
                 className="h-2.5 w-2.5 shrink-0 text-[var(--accent-focus)]"
@@ -866,7 +866,7 @@ export function MotionTrackingPanel({
               disabled={disabled}
               data-testid="tracking-run-forward"
               onClick={() => handleRunTrack("forward")}
-              className="flex items-center justify-center gap-0.5 whitespace-nowrap rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-1 py-1.5 text-[10px] font-semibold text-[var(--text-primary)] transition-colors hover:bg-[rgba(75,141,248,0.24)]"
+              className="flex items-center justify-center gap-0.5 whitespace-nowrap rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-1 py-1.5 text-[10px] font-semibold text-[var(--text-primary)] transition-colors hover:bg-[rgba(75,141,248,0.24)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               <SkipForward
                 className="h-2.5 w-2.5 shrink-0 text-[var(--accent-focus)]"
@@ -902,7 +902,7 @@ export function MotionTrackingPanel({
                     aria-pressed={selected}
                     title={opt.label}
                     onClick={() => handleSelectFollowTarget(opt.id)}
-                    className={`flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1 py-1 text-[10px] font-medium transition-colors ${
+                    className={`disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1 py-1 text-[10px] font-medium transition-colors ${
                       selected
                         ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                         : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -1042,7 +1042,7 @@ export function MotionTrackingPanel({
                     const val = Number(e.target.value);
                     if (Number.isFinite(val)) setDraftOverrideStartMs(Math.max(0, val));
                   }}
-                  className="h-[24px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 font-timecode text-[10px] text-[var(--text-primary)] outline-none"
+                  className="h-[24px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 font-timecode text-[10px] text-[var(--text-primary)] outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                 />
               </label>
               <label className="flex flex-col gap-0.5 text-[10px] text-[var(--text-secondary)]">
@@ -1059,7 +1059,7 @@ export function MotionTrackingPanel({
                     const val = Number(e.target.value);
                     if (Number.isFinite(val)) setDraftOverrideEndMs(Math.max(0, val));
                   }}
-                  className="h-[24px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 font-timecode text-[10px] text-[var(--text-primary)] outline-none"
+                  className="h-[24px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 font-timecode text-[10px] text-[var(--text-primary)] outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                 />
               </label>
             </div>
@@ -1071,7 +1071,7 @@ export function MotionTrackingPanel({
                 data-override-mode="relative_offset"
                 aria-pressed={draftOverrideMode === "relative_offset"}
                 onClick={() => setDraftOverrideMode("relative_offset")}
-                className={`whitespace-nowrap rounded-[2px] border px-1.5 py-1 text-[10px] font-medium transition-colors ${
+                className={`disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 whitespace-nowrap rounded-[2px] border px-1.5 py-1 text-[10px] font-medium transition-colors ${
                   draftOverrideMode === "relative_offset"
                     ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                     : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
@@ -1085,7 +1085,7 @@ export function MotionTrackingPanel({
                 data-override-mode="absolute_offset"
                 aria-pressed={draftOverrideMode === "absolute_offset"}
                 onClick={() => setDraftOverrideMode("absolute_offset")}
-                className={`whitespace-nowrap rounded-[2px] border px-1.5 py-1 text-[10px] font-medium transition-colors ${
+                className={`disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 whitespace-nowrap rounded-[2px] border px-1.5 py-1 text-[10px] font-medium transition-colors ${
                   draftOverrideMode === "absolute_offset"
                     ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                     : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
@@ -1143,7 +1143,7 @@ export function MotionTrackingPanel({
               onClick={handleAddManualOverride}
               className="flex w-full items-center justify-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 py-1 text-[10px] font-semibold text-[var(--text-primary)] transition-colors hover:bg-[var(--accent-focus)]/25 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
-              <Plus className="h-3 w-3 shrink-0 text-[var(--accent-focus)]" strokeWidth={2} />
+              <Plus className="h-3 w-3 shrink-0" strokeWidth={2} />
               <span>この区間の手動補正を追加</span>
             </button>
 
@@ -1174,7 +1174,7 @@ export function MotionTrackingPanel({
                           onClick={() =>
                             handleUpdateManualOverride(ov.id, { enabled: !ov.enabled })
                           }
-                          className={`flex h-5 items-center gap-0.5 rounded-[2px] border px-1 text-[10px] font-medium ${
+                          className={`disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 flex h-5 items-center gap-0.5 rounded-[2px] border px-1 text-[10px] font-medium ${
                             ov.enabled
                               ? "border-[var(--status-ok)] bg-[var(--bg-canvas)] text-[var(--status-ok)]"
                               : "border-[var(--border-default)] bg-[var(--bg-canvas)] text-[var(--text-secondary)]"
@@ -1193,7 +1193,7 @@ export function MotionTrackingPanel({
                           data-testid={`tracking-override-delete-${ov.id}`}
                           aria-label={`手動補正区間 ${(ov.startMs / 1000).toFixed(2)}秒〜${(ov.endMs / 1000).toFixed(2)}秒 を削除`}
                           onClick={() => handleRemoveManualOverride(ov.id)}
-                          className="flex h-5 w-5 items-center justify-center rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:bg-[var(--btn-danger-bg)] hover:text-[var(--btn-danger-fg)]"
+                          className="flex h-5 w-5 items-center justify-center rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:bg-[var(--btn-danger-bg)] hover:text-[var(--btn-danger-fg)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                         >
                           <Trash2 className="h-2.5 w-2.5" strokeWidth={2} />
                         </button>
@@ -1235,7 +1235,7 @@ export function MotionTrackingPanel({
                   disabled={disabled}
                   data-testid="tracking-clear-overrides-button"
                   onClick={handleClearManualOverrides}
-                  className="flex w-full items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--btn-danger-border)] hover:bg-[var(--btn-danger-bg)] hover:text-[var(--btn-danger-fg)]"
+                  className="flex w-full items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--btn-danger-border)] hover:bg-[var(--btn-danger-bg)] hover:text-[var(--btn-danger-fg)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                 >
                   <RotateCcw className="h-3 w-3 shrink-0" strokeWidth={1.75} />
                   <span>補正をすべて解除（元の追跡軌跡へ戻す）</span>
@@ -1346,7 +1346,7 @@ export function MotionTrackingPanel({
             disabled={disabled || trackResult.points.length === 0}
             data-testid="tracking-bake-keyframes-button"
             onClick={handleBakeKeyframes}
-            className="flex items-center justify-center gap-1.5 rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-3 py-1.5 text-[11px] font-semibold text-[var(--accent-on-solid)] transition-opacity hover:bg-[var(--tone-blue-bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+            className="flex items-center justify-center gap-1.5 rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-3 py-1.5 text-[11px] font-semibold text-[var(--accent-on-solid)] transition-colors hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 disabled:hover:brightness-100"
           >
             <KeyRound className="h-3.5 w-3.5" strokeWidth={2} />
             <span>キーフレームへ焼き付け</span>
@@ -1372,7 +1372,7 @@ export function MotionTrackingPanel({
               onClick={() => {
                 void onAnalyzeRealStabilization(activeStabConfig);
               }}
-              className="flex w-full items-center justify-center gap-1.5 rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--accent-on-solid)] transition-opacity hover:bg-[var(--tone-blue-bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+              className="flex w-full items-center justify-center gap-1.5 rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--accent-on-solid)] transition-colors hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 disabled:hover:brightness-100"
             >
               <Activity className="h-3.5 w-3.5" strokeWidth={2} />
               <span>{analyzing ? "実映像を解析中..." : "実映像を解析して手ブレ補正"}</span>
@@ -1401,7 +1401,7 @@ export function MotionTrackingPanel({
                         true,
                       )
                     }
-                    className={`whitespace-nowrap rounded-[2px] border px-1 py-1 text-[10px] font-medium transition-colors ${
+                    className={`disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 whitespace-nowrap rounded-[2px] border px-1 py-1 text-[10px] font-medium transition-colors ${
                       selected
                         ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                         : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -1428,7 +1428,7 @@ export function MotionTrackingPanel({
                     data-stab-kernel={opt.id}
                     aria-pressed={activeStabConfig.smoothingKernel === opt.id}
                     onClick={() => updateStabilization({ smoothingKernel: opt.id }, true)}
-                    className={`whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
+                    className={`disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
                       activeStabConfig.smoothingKernel === opt.id
                         ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                         : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
@@ -1487,7 +1487,7 @@ export function MotionTrackingPanel({
                     true,
                   )
                 }
-                className={`flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-1 text-[10px] font-medium transition-colors ${
+                className={`disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-1 text-[10px] font-medium transition-colors ${
                   activeStabConfig.cameraLock
                     ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                     : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
@@ -1503,7 +1503,7 @@ export function MotionTrackingPanel({
                 data-testid="stab-auto-crop-toggle"
                 aria-pressed={activeStabConfig.autoCrop}
                 onClick={() => updateStabilization({ autoCrop: !activeStabConfig.autoCrop }, true)}
-                className={`flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-1 text-[10px] font-medium transition-colors ${
+                className={`disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-1 text-[10px] font-medium transition-colors ${
                   activeStabConfig.autoCrop
                     ? "border-[var(--status-ok)] bg-[rgba(63,185,122,0.14)] text-[var(--status-ok)]"
                     : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"

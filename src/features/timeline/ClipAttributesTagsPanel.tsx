@@ -628,10 +628,12 @@ export function ClipAttributesTagsPanel({
                 title={`${tag.label} (${count}件)`}
                 disabled={!selectedClip}
                 onClick={() => handleAssignTag(tag.id)}
-                className={`relative flex h-6 w-6 shrink-0 items-center justify-center rounded-full border transition-transform disabled:cursor-not-allowed disabled:opacity-100 disabled:ring-0 disabled:border-[var(--select-border-disabled)] ${
-                  active
-                    ? "scale-105 border-[var(--text-primary)] ring-2 ring-[var(--accent-focus)]"
-                    : "border-[var(--border-default)] hover:scale-105 hover:border-[var(--text-primary)]"
+                className={`relative flex h-6 w-6 shrink-0 items-center justify-center rounded-full border transition-transform disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:opacity-100 disabled:ring-0 ${
+                  !selectedClip
+                    ? "border-[var(--select-border-disabled)]"
+                    : active
+                      ? "scale-105 border-[var(--text-primary)] ring-2 ring-[var(--accent-focus)]"
+                      : "border-[var(--border-default)] hover:scale-105 hover:border-[var(--text-primary)]"
                 }`}
                 style={{
                   backgroundColor: selectedClip ? tag.swatchHex : "var(--select-bg-disabled)",

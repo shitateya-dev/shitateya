@@ -524,7 +524,7 @@ export function KeyframeGraphEditor({
                 stroke="#222731"
                 strokeWidth="1"
               />
-              <text x={plotLeft - 4} y={tick.svgY + 3} textAnchor="end" fill="#767e8e" fontSize="8">
+              <text x={plotLeft - 4} y={tick.svgY + 3} textAnchor="end" fill="#94a3b8" fontSize="8">
                 {tick.label}
               </text>
             </g>
@@ -545,7 +545,7 @@ export function KeyframeGraphEditor({
                 x={tick.svgX}
                 y={viewport.height - 6}
                 textAnchor="middle"
-                fill="#767e8e"
+                fill="#94a3b8"
                 fontSize="8"
               >
                 {tick.label}

@@ -31,6 +31,22 @@ import {
   switchAngleAtTime,
 } from "./multicamEngine";
 
+function contrastInkForHex(hex: string): string {
+  const clean = hex.trim().replace(/^#/, "");
+  if (clean.length !== 6) return "#ffffff";
+  const lin = (c: number) => {
+    const s = c / 255;
+    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  };
+  const r = Number.parseInt(clean.slice(0, 2), 16);
+  const g = Number.parseInt(clean.slice(2, 4), 16);
+  const b = Number.parseInt(clean.slice(4, 6), 16);
+  const lum = 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+  const whiteCr = (1.0 + 0.05) / (lum + 0.05);
+  const darkCr = (lum + 0.05) / (0.0085 + 0.05);
+  return darkCr >= whiteCr ? "#0f172a" : "#ffffff";
+}
+
 export interface MulticamAssignableAsset {
   readonly id: string;
   readonly name: string;
@@ -462,7 +478,7 @@ export function MulticamSwitcherPanel({
               aria-pressed={group.audioMode === "follow_video"}
               disabled={disabled}
               onClick={() => actions.setAudioMode("follow_video")}
-              className={`inline-flex items-center gap-1 whitespace-nowrap px-1.5 py-0.5 text-[10px] transition-colors ${
+              className={`border border-transparent disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 inline-flex items-center gap-1 whitespace-nowrap px-1.5 py-0.5 text-[10px] transition-colors disabled:cursor-not-allowed disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                 group.audioMode === "follow_video"
                   ? "bg-[var(--accent-focus)]/25 font-semibold text-[var(--text-primary)]"
                   : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -477,7 +493,7 @@ export function MulticamSwitcherPanel({
               aria-pressed={group.audioMode === "lock_cam1"}
               disabled={disabled}
               onClick={() => actions.setAudioMode("lock_cam1")}
-              className={`inline-flex items-center gap-1 whitespace-nowrap border-l border-[var(--border-default)] px-1.5 py-0.5 text-[10px] transition-colors ${
+              className={`border border-transparent disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 inline-flex items-center gap-1 whitespace-nowrap border-l border-[var(--border-default)] px-1.5 py-0.5 text-[10px] transition-colors disabled:cursor-not-allowed disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                 group.audioMode === "lock_cam1"
                   ? "bg-[var(--accent-focus)]/25 font-semibold text-[var(--text-primary)]"
                   : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -501,7 +517,7 @@ export function MulticamSwitcherPanel({
             onClick={handleRunAutoSync}
             className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
-            <AudioWaveform className="h-3 w-3 shrink-0 text-[var(--accent-focus)]" />
+            <AudioWaveform className="h-3 w-3 shrink-0" />
             波形自動同期
           </button>
         </div>
@@ -597,27 +613,36 @@ export function MulticamSwitcherPanel({
                   actions.switchAngleById(angle.id);
                   setSelectedSegmentStartMs(null);
                 }}
-                className="group flex min-h-0 flex-1 flex-col justify-between gap-1 bg-[var(--bg-canvas)] px-1.5 py-1 text-left transition-colors hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] xl:p-2"
+                className="border border-transparent group flex min-h-0 flex-1 flex-col justify-between gap-1 bg-[var(--bg-canvas)] px-1.5 py-1 text-left text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 xl:p-2 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 <div className="flex items-center justify-between gap-1">
                   <div className="flex min-w-0 items-center gap-1">
                     <span
                       style={{
                         backgroundColor: isActive ? "#dc2626" : angle.colorHex,
+                        color: isActive ? "#ffffff" : contrastInkForHex(angle.colorHex),
                       }}
-                      className="inline-flex h-4 min-w-[16px] shrink-0 items-center justify-center rounded-[2px] px-1 font-mono text-[10px] font-bold text-white"
+                      className="inline-flex h-4 min-w-[16px] shrink-0 items-center justify-center rounded-[2px] px-1 font-mono text-[10px] font-bold"
                     >
                       {angle.index}
                     </span>
-                    <span className="truncate text-[10px] font-semibold text-[var(--text-primary)]">
-                      {angle.label}
-                    </span>
-                    <span className="hidden min-w-0 truncate text-[10px] text-[var(--text-secondary)] sm:inline">
+                    <span className="truncate text-[10px] font-semibold">{angle.label}</span>
+                    <span
+                      className={`hidden min-w-0 truncate text-[10px] sm:inline ${
+                        disabled
+                          ? "text-[var(--select-fg-disabled)]"
+                          : "text-[var(--text-secondary)]"
+                      }`}
+                    >
                       · {angle.assetName}
                     </span>
                   </div>
                   <div className="flex shrink-0 items-center gap-1">
-                    <span className="hidden whitespace-nowrap font-mono text-[10px] tabular-nums text-[var(--text-muted)] md:inline">
+                    <span
+                      className={`hidden whitespace-nowrap font-mono text-[10px] tabular-nums md:inline ${
+                        disabled ? "text-[var(--select-fg-disabled)]" : "text-[var(--text-muted)]"
+                      }`}
+                    >
                       素材 {formatMulticamTimecode(syncedSourceMs)}
                     </span>
                     <span
@@ -755,6 +780,7 @@ export function MulticamSwitcherPanel({
                   style={{
                     width: `${widthPercent}%`,
                     backgroundColor: segment.colorHex,
+                    color: contrastInkForHex(segment.colorHex),
                   }}
                   title={`カメラ${segment.angleIndex} ${segment.angleLabel} (${formatMulticamTimecode(
                     segment.startMs,
@@ -763,7 +789,7 @@ export function MulticamSwitcherPanel({
                     setSelectedSegmentStartMs(segment.startMs);
                     onSeekMs?.(segment.startMs);
                   }}
-                  className={`relative flex h-full min-w-[20px] items-center justify-center border-r border-[var(--meter-well-bg)] px-1 text-[10px] font-semibold text-white ${
+                  className={`relative flex h-full min-w-[20px] items-center justify-center border-r border-[var(--meter-well-bg)] px-1 text-[10px] font-semibold ${
                     isSelected ? "ring-2 ring-inset ring-[var(--text-primary)]" : ""
                   }`}
                 >
@@ -810,7 +836,7 @@ export function MulticamSwitcherPanel({
                       data-testid={`multicam-swap-segment-angle-${angle.index}`}
                       disabled={disabled || isCurrent}
                       onClick={() => actions.swapSegmentAngle(activeSegment.startMs, angle.id)}
-                      className={`whitespace-nowrap rounded-[2px] border px-1.5 py-[1px] text-[10px] font-semibold transition-colors ${
+                      className={`whitespace-nowrap rounded-[2px] border px-1.5 py-[1px] text-[10px] font-semibold transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                         isCurrent
                           ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                           : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)]"

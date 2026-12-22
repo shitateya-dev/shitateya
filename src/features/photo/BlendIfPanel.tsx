@@ -168,7 +168,7 @@ function BlendIfRangeEditor({
                   onChange(updateBlendIfRangeStop(range, stop.key, parsed));
                 }
               }}
-              className="st-range h-3 w-full"
+              className="st-range h-3 w-full cursor-pointer disabled:cursor-not-allowed disabled:opacity-100"
             />
             <span className="text-right font-mono text-[10px] text-[var(--text-primary)] tabular-nums">
               {range[stop.key]}

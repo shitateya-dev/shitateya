@@ -18,6 +18,7 @@ import { SemanticPaintPanel } from "../features/photo/SemanticPaintPanel";
 import { TextWarpTelopPanel } from "../features/photo/TextWarpTelopPanel";
 import { createDefaultTextWarpTelopConfig } from "../features/photo/textWarpTelopEngine";
 import { CLIP_COLOR_TAGS } from "../features/timeline/clipAttributesTagsEngine";
+import { DEFAULT_MULTICAM_ANGLE_COLORS } from "../features/timeline/multicamEngine";
 
 const ROOT = path.resolve(__dirname, "../..");
 
@@ -433,5 +434,63 @@ describe("Issue #641: 写真補正・塗り・クリップ管理・動き調整�
     expect(idxDisabledBg).toBeGreaterThan(-1);
     expect(idxDisabledText).toBeGreaterThan(-1);
     expect(idxDisabledOp100).toBeGreaterThan(-1);
+  });
+
+  it("Neonレビュー指摘の回帰防止: マルチカム配色・常時暗ステージ・CTAホバー・全disabled要素・バッジ合成明暗差を検証", () => {
+    // 1. DEFAULT_MULTICAM_ANGLE_COLORS + active #dc2626: 輝度切替後の前景色が WCAG AA >= 4.5:1
+    for (const hex of [...DEFAULT_MULTICAM_ANGLE_COLORS, "#dc2626"]) {
+      const bg = parseColor(hex);
+      const whiteCr = contrastRatio(parseColor("#ffffff"), bg);
+      const darkCr = contrastRatio(parseColor("#0f172a"), bg);
+      const chosenCr = Math.max(whiteCr, darkCr);
+      expect(
+        chosenCr,
+        `multicam color ${hex} best ink = ${chosenCr.toFixed(2)}:1`,
+      ).toBeGreaterThanOrEqual(4.5);
+    }
+
+    // 2. 全16ファイルで solid accent CTA に hover:bg-[var(--tone-blue-bg-hover)] を併用しない
+    for (const rel of TARGET_FILES) {
+      const src = readSrc(rel);
+      expect(src, `${rel} must not combine accent-on-solid with tone-blue-bg-hover`).not.toMatch(
+        /bg-\[var\(--accent-focus\)\][^"`\n]*text-\[var\(--accent-on-solid\)\][^"`\n]*hover:bg-\[var\(--tone-blue-bg-hover\)\]/,
+      );
+    }
+
+    // 3. MulticamSwitcherPanel の動的 hex に text-white を固定しない
+    const multicam = readSrc("src/features/timeline/MulticamSwitcherPanel.tsx");
+    expect(multicam).toContain("contrastInkForHex(angle.colorHex)");
+    expect(multicam).toContain("contrastInkForHex(segment.colorHex)");
+    expect(multicam).not.toMatch(/font-mono text-\[10px\] font-bold text-white/);
+    expect(multicam).not.toMatch(/text-\[10px\] font-semibold text-white/);
+
+    // 4. SourceMonitorPanel の常時暗ステージ内にテーマ連動 --text-* を使わない
+    const sourceMon = readSrc("src/features/timeline/SourceMonitorPanel.tsx");
+    const audioStageMatch = sourceMon.match(
+      /data-testid="source-monitor-audio-stage"[\s\S]*?<\/div>\s*<\/div>/,
+    );
+    expect(audioStageMatch).not.toBeNull();
+    expect(audioStageMatch?.[0]).not.toMatch(/text-\[var\(--text-(?:primary|secondary|muted)\)\]/);
+    const fallbackStageMatch = sourceMon.match(
+      /from-\[#17212e\][\s\S]*?loadedMediaItem\?\.resolution[\s\S]*?<\/div>/,
+    );
+    expect(fallbackStageMatch).not.toBeNull();
+    expect(fallbackStageMatch?.[0]).not.toMatch(
+      /text-\[var\(--text-(?:primary|secondary|muted)\)\]/,
+    );
+
+    // 5. 二重透過バッジ / 低コントラスト軸ラベル回帰防止
+    expect(readSrc("src/features/photo/DodgeBurnPanel.tsx")).not.toContain(
+      "bg-[var(--bg-canvas)]/20",
+    );
+    expect(readSrc("src/features/photo/PenCutoutPanel.tsx")).not.toContain(
+      "bg-[var(--accent-focus)]/20",
+    );
+    expect(readSrc("src/features/timeline/KeyframeGraphEditor.tsx")).not.toContain(
+      'fill="#767e8e"',
+    );
+    expect(readSrc("src/features/timeline/ClipAttributesTagsPanel.tsx")).toContain(
+      "text-[var(--select-fg-disabled)]",
+    );
   });
 });

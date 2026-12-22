@@ -371,7 +371,7 @@ export function TextWarpTelopPanel({
                     data-testid={`telop-outline-toggle-${stroke.id}`}
                     checked={stroke.enabled}
                     onChange={(e) => handleOutlinePatch(stroke.id, { enabled: e.target.checked })}
-                    className="h-3 w-3 accent-[var(--accent-focus)]"
+                    className="h-3 w-3 accent-[var(--accent-focus)] disabled:cursor-not-allowed disabled:opacity-100"
                   />
                   <span className="whitespace-nowrap">{stroke.label}</span>
                 </label>
@@ -386,7 +386,7 @@ export function TextWarpTelopPanel({
                     onChange={(e) =>
                       handleOutlinePatch(stroke.id, { color: e.target.value, enabled: true })
                     }
-                    className="h-4 w-5 cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-transparent p-0"
+                    className="h-4 w-5 cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-transparent p-0 disabled:cursor-not-allowed disabled:opacity-100"
                   />
                   <span className="w-7 text-right tabular-nums text-[10px] text-[var(--text-muted)]">
                     {stroke.widthPx}px
@@ -426,7 +426,7 @@ export function TextWarpTelopPanel({
                   shadow: { ...config.shadow, enabled: e.target.checked },
                 })
               }
-              className="h-3 w-3 accent-[var(--accent-focus)]"
+              className="h-3 w-3 accent-[var(--accent-focus)] disabled:cursor-not-allowed disabled:opacity-100"
             />
             <span className="whitespace-nowrap">影を落とす</span>
           </label>
@@ -445,7 +445,7 @@ export function TextWarpTelopPanel({
                   shadow: { ...config.shadow, enabled: true, color: e.target.value },
                 })
               }
-              className="h-4 w-5 cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-transparent p-0"
+              className="h-4 w-5 cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-transparent p-0 disabled:cursor-not-allowed disabled:opacity-100"
             />
             <input
               type="range"
@@ -490,7 +490,7 @@ export function TextWarpTelopPanel({
                   },
                 })
               }
-              className="h-3 w-3 accent-[var(--accent-focus)]"
+              className="h-3 w-3 accent-[var(--accent-focus)] disabled:cursor-not-allowed disabled:opacity-100"
             />
             <span className="whitespace-nowrap">文字グラデーション塗り</span>
           </label>
@@ -554,7 +554,7 @@ export function TextWarpTelopPanel({
                 aria-label={item.label}
                 value={item.color}
                 onChange={(e) => handleGradientStopColor(item.idx, e.target.value)}
-                className="h-4 w-7 cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-transparent p-0"
+                className="h-4 w-7 cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-transparent p-0 disabled:cursor-not-allowed disabled:opacity-100"
               />
             </label>
           ))}
