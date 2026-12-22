@@ -1988,11 +1988,19 @@ export interface StudioStateController {
     clipId: string,
     toTrackId: string,
     targetStartMs: number,
+    targetStartFrame?: number | null,
   ) => Promise<void>;
   trimTimelineClip: (
     trackId: string,
     clipId: string,
-    patch: { startMs?: number | null; durationMs?: number | null; sourceInMs?: number | null },
+    patch: {
+      startMs?: number | null;
+      durationMs?: number | null;
+      sourceInMs?: number | null;
+      startFrame?: number | null;
+      durationFrames?: number | null;
+      sourceInFrame?: number | null;
+    },
   ) => Promise<void>;
   splitTimelineClip: (trackId: string, clipId: string, splitAtMs: number) => Promise<void>;
   splitClipAtPlayhead: () => Promise<void>;
@@ -3982,7 +3990,13 @@ export function useStudioState(
   );
 
   const moveTimelineClip = useCallback(
-    async (fromTrackId: string, clipId: string, toTrackId: string, targetStartMs: number) => {
+    async (
+      fromTrackId: string,
+      clipId: string,
+      toTrackId: string,
+      targetStartMs: number,
+      targetStartFrame?: number | null,
+    ) => {
       if (!project) return;
       const updated = await runAction(
         () =>
@@ -3992,6 +4006,10 @@ export function useStudioState(
             clipId,
             toTrackId,
             targetStartMs: Math.max(0, Math.round(targetStartMs)),
+            targetStartFrame:
+              targetStartFrame !== undefined && targetStartFrame !== null
+                ? Math.max(0, Math.floor(targetStartFrame))
+                : undefined,
           }),
         "クリップを移動しました",
       );
@@ -4009,9 +4027,20 @@ export function useStudioState(
     async (
       trackId: string,
       clipId: string,
-      patch: { startMs?: number | null; durationMs?: number | null; sourceInMs?: number | null },
+      patch: {
+        startMs?: number | null;
+        durationMs?: number | null;
+        sourceInMs?: number | null;
+        startFrame?: number | null;
+        durationFrames?: number | null;
+        sourceInFrame?: number | null;
+      },
     ) => {
       if (!project) return;
+      const hasFramePatch =
+        patch.startFrame !== undefined ||
+        patch.durationFrames !== undefined ||
+        patch.sourceInFrame !== undefined;
       const updated = await runAction(
         () =>
           client.trimTimelineClip({
@@ -4024,12 +4053,24 @@ export function useStudioState(
                 : null,
             durationMs:
               patch.durationMs !== undefined && patch.durationMs !== null
-                ? Math.max(100, Math.round(patch.durationMs))
+                ? Math.max(hasFramePatch ? 1 : 100, Math.round(patch.durationMs))
                 : null,
             sourceInMs:
               patch.sourceInMs !== undefined && patch.sourceInMs !== null
                 ? Math.max(0, Math.round(patch.sourceInMs))
                 : null,
+            startFrame:
+              patch.startFrame !== undefined && patch.startFrame !== null
+                ? Math.max(0, Math.floor(patch.startFrame))
+                : undefined,
+            durationFrames:
+              patch.durationFrames !== undefined && patch.durationFrames !== null
+                ? Math.max(1, Math.floor(patch.durationFrames))
+                : undefined,
+            sourceInFrame:
+              patch.sourceInFrame !== undefined && patch.sourceInFrame !== null
+                ? Math.max(0, Math.floor(patch.sourceInFrame))
+                : undefined,
           }),
         "クリップをトリムしました",
       );

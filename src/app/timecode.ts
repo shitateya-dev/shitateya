@@ -4,10 +4,53 @@ import type {
   TimelineTrackDto_Serialize,
 } from "../generated/bindings";
 
+/**
+ * Converts a 0-based integer frame index into its nearest integer millisecond timestamp
+ * (`round(frameIndex * 1000 / fps)`), matching Rust `TimelineSequence::time_ms_for_frame_index`.
+ */
+export function timeMsForFrameIndex(frameIndex: number, fps: number): number {
+  const safeFps = Math.max(1, Math.round(fps || 30));
+  const clamped = Math.max(0, Math.floor(frameIndex));
+  return Math.floor((clamped * 1000 + Math.floor(safeFps / 2)) / safeFps);
+}
+
+/**
+ * Converts an integer millisecond timestamp into its nearest 0-based integer frame index
+ * (`round(timeMs * fps / 1000)`), matching Rust `TimelineSequence::frame_index_for_time_ms`.
+ * Guaranteed exact inverse of `timeMsForFrameIndex` for every `fps` in `1..=240`.
+ */
+export function frameIndexForTimeMs(timeMs: number, fps: number): number {
+  const safeFps = Math.max(1, Math.round(fps || 30));
+  const clamped = Math.max(0, Math.round(timeMs));
+  return Math.floor((clamped * safeFps + 500) / 1000);
+}
+
+/**
+ * Converts a positive millisecond duration into a positive integer frame count (`>= 1`).
+ */
+export function frameCountForDurationMs(durationMs: number, fps: number): number {
+  return Math.max(1, frameIndexForTimeMs(durationMs, fps));
+}
+
+/**
+ * Computes the synchronized millisecond duration for a frame-based span
+ * `[startFrame, startFrame + durationFrames)` so adjacent frame-based clips never overlap.
+ */
+export function durationMsForFrameSpan(
+  startFrame: number,
+  durationFrames: number,
+  fps: number,
+): number {
+  const sf = Math.max(0, Math.floor(startFrame));
+  const df = Math.max(1, Math.floor(durationFrames));
+  const startMs = timeMsForFrameIndex(sf, fps);
+  const endMs = timeMsForFrameIndex(sf + df, fps);
+  return Math.max(1, endMs - startMs);
+}
+
 export function formatTimecode(ms: number, fps: number): string {
   const safeFps = Math.max(1, Math.round(fps || 30));
-  const clamped = Math.max(0, Math.round(ms));
-  const totalFrames = Math.floor((clamped / 1000) * safeFps);
+  const totalFrames = frameIndexForTimeMs(ms, safeFps);
   const frames = totalFrames % safeFps;
   const totalSeconds = Math.floor(totalFrames / safeFps);
   const seconds = totalSeconds % 60;
@@ -36,9 +79,11 @@ export function stepTimecodeByFrames(
   fps: number,
   maxMs: number,
 ): number {
-  const frameMs = 1000 / Math.max(1, fps || 30);
-  const next = Math.round(currentMs + frameDelta * frameMs);
-  return Math.max(0, Math.min(maxMs, next));
+  const safeFps = Math.max(1, Math.round(fps || 30));
+  const currentFrame = frameIndexForTimeMs(currentMs, safeFps);
+  const nextFrame = Math.max(0, currentFrame + Math.trunc(frameDelta));
+  const nextMs = timeMsForFrameIndex(nextFrame, safeFps);
+  return Math.max(0, Math.min(maxMs, nextMs));
 }
 
 export function isTrackExcludedByMixPreset(
