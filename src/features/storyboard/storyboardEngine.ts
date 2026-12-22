@@ -3,6 +3,20 @@ import type {
   TimelineClipDto_Serialize,
   TimelineSnapshotDto_Serialize,
 } from "../../generated/bindings";
+import {
+  type CutReviewAnnotation,
+  type CutVersionTake,
+  cloneCutVersionTake,
+  createCutVersionReferenceSnapshot,
+  createDefaultSharedReferenceMaster,
+  createNextVersionLabel,
+  createRevisedBoardVariantDataUrl,
+  normalizeCutReviewAnnotations,
+  normalizeCutVersions,
+  normalizeSharedReferenceMaster,
+  resolveActiveCutVersion,
+  type StoryboardSharedReferenceMaster,
+} from "./cutReviewEngine";
 
 export const MIN_STORYBOARD_CUT_DURATION_MS = 300;
 export const MAX_STORYBOARD_CUT_DURATION_MS = 600_000;
@@ -60,6 +74,10 @@ export interface StoryboardCut {
   audioAttachment: StoryboardAudioAttachment | null;
   /** Optional script & worldbuilding reference. Null means picture-first (no script required). */
   storyContext: StoryboardStoryContext | null;
+  /** Per-cut take/version history (v1, v2, ...) isolated per immutable cutId. */
+  versions: CutVersionTake[];
+  activeVersionId: string;
+  approvedVersionId: string | null;
   linkedTimelineClipId?: string;
   linkedSubtitleCueId?: string;
   linkedAudioClipId?: string;
@@ -112,6 +130,9 @@ export interface CreateStoryboardCutInput {
   directionNotes?: string;
   audioAttachment?: StoryboardAudioAttachment | null;
   storyContext?: StoryboardStoryContext | null;
+  versions?: CutVersionTake[];
+  activeVersionId?: string;
+  approvedVersionId?: string | null;
 }
 
 export type StoryboardCutPatch = Partial<Omit<StoryboardCut, "cutId">>;
@@ -127,6 +148,8 @@ export interface StoryboardDocumentSnapshot {
   cuts: StoryboardCut[];
   selectedCutId: string | null;
   lastSyncedAtIso: string | null;
+  annotations?: CutReviewAnnotation[];
+  sharedReferenceMaster?: StoryboardSharedReferenceMaster;
 }
 
 export interface StoryboardTimelineSyncClipPlan {
@@ -297,6 +320,7 @@ export function cloneStoryboardCut(cut: StoryboardCut): StoryboardCut {
           characters: cut.storyContext.characters.map((ch) => ({ ...ch })),
         }
       : null,
+    versions: (cut.versions ?? []).map(cloneCutVersionTake),
   };
 }
 
@@ -334,6 +358,64 @@ export function createStoryboardCut(
   const roughBoardName = input.roughBoardName?.trim() || `${cutCode}_ラフコンテ.svg`;
   const finalMediaPath = input.finalMediaPath ?? null;
   const useFinalMedia = Boolean(input.useFinalMedia && finalMediaPath);
+  const clonedStoryContext = input.storyContext
+    ? {
+        ...input.storyContext,
+        characters: input.storyContext.characters.map((ch) => ({ ...ch })),
+      }
+    : null;
+
+  let versions: CutVersionTake[];
+  if (input.versions && input.versions.length > 0) {
+    versions = input.versions.map(cloneCutVersionTake);
+  } else {
+    versions = [
+      {
+        versionId: `ver_${cutId}_v1`,
+        versionLabel: "v1",
+        title: "v1 ラフ絵",
+        mediaUrl: roughBoardUrl,
+        mediaName: roughBoardName,
+        sourcePath: null,
+        assetId: null,
+        isFinalMedia: false,
+        createdAt: "2026-12-22T09:00:00.000Z",
+        summary: "初期ラフコンテ",
+        status: useFinalMedia ? "in_review" : "draft",
+        referenceSnapshot: createCutVersionReferenceSnapshot(clonedStoryContext),
+      },
+    ];
+    if (finalMediaPath) {
+      versions.push({
+        versionId: `ver_${cutId}_v2_final`,
+        versionLabel: "v2",
+        title: "v2 本番素材",
+        mediaUrl: finalMediaPath,
+        mediaName: input.finalMediaName ?? `${cutCode}_本番素材`,
+        sourcePath: finalMediaPath,
+        assetId: input.finalMediaAssetId ?? null,
+        isFinalMedia: true,
+        createdAt: "2026-12-22T09:05:00.000Z",
+        summary: "完成素材へ差し替え",
+        status: useFinalMedia ? "approved" : "in_review",
+        referenceSnapshot: createCutVersionReferenceSnapshot(clonedStoryContext),
+      });
+    }
+  }
+
+  const lastFinalVersion = [...versions].reverse().find((v) => v.isFinalMedia);
+  const activeVersionId =
+    input.activeVersionId && versions.some((v) => v.versionId === input.activeVersionId)
+      ? input.activeVersionId
+      : useFinalMedia
+        ? (lastFinalVersion?.versionId ?? versions[versions.length - 1].versionId)
+        : versions[0].versionId;
+  const approvedVersionId =
+    input.approvedVersionId !== undefined
+      ? input.approvedVersionId && versions.some((v) => v.versionId === input.approvedVersionId)
+        ? input.approvedVersionId
+        : null
+      : (versions.find((v) => v.status === "approved")?.versionId ?? null);
 
   return {
     cutId,
@@ -356,16 +438,115 @@ export function createStoryboardCut(
           offsetMs: Math.max(0, Math.round(input.audioAttachment.offsetMs || 0)),
         }
       : null,
-    storyContext: input.storyContext
-      ? {
-          ...input.storyContext,
-          characters: input.storyContext.characters.map((ch) => ({ ...ch })),
-        }
-      : null,
+    storyContext: clonedStoryContext,
+    versions,
+    activeVersionId,
+    approvedVersionId,
   };
 }
 
 export function createDefaultStoryboardCuts(): StoryboardCut[] {
+  const c001StoryContext: StoryboardStoryContext = {
+    scriptSceneId: "S-01",
+    scriptSceneLabel: "第1場 朝の部屋",
+    scriptExcerpt: "カーテン越しに朝日が差し込む。アオイが時計を見て静かに立ち上がる。",
+    storyTimeLabel: "現在・Day1 朝 07:10",
+    isFlashback: false,
+    location: "主人公の自室（窓辺）",
+    characters: [
+      {
+        id: "char_aoi_present",
+        name: "アオイ",
+        costume: "白シャツ・紺カーディガン",
+        stateNote: "出発前の落ち着いた表情",
+      },
+    ],
+  };
+
+  const c002V1StoryContext: StoryboardStoryContext = {
+    scriptSceneId: "S-02",
+    scriptSceneLabel: "第2場 玄関前",
+    scriptExcerpt: "鍵を手に取り、扉を開けて外を見る。",
+    scriptRevisionNote: "脚本 rev.1（初稿）",
+    storyTimeLabel: "現在・Day1 朝 07:25",
+    isFlashback: false,
+    location: "アパート玄関前",
+    characters: [
+      {
+        id: "char_aoi_door",
+        name: "アオイ",
+        costume: "白シャツ・紺カーディガン",
+        stateNote: "少し迷いのある目線",
+      },
+    ],
+  };
+
+  const c002V2StoryContext: StoryboardStoryContext = {
+    scriptSceneId: "S-02",
+    scriptSceneLabel: "第2場 玄関前",
+    scriptExcerpt: "鍵を握りしめ、扉を開けてまっすぐ前を見据える。",
+    scriptRevisionNote: "脚本 rev.2（決意の表現へ改訂）",
+    storyTimeLabel: "現在・Day1 朝 07:25",
+    isFlashback: false,
+    location: "アパート玄関前",
+    characters: [
+      {
+        id: "char_aoi_door",
+        name: "アオイ",
+        costume: "白シャツ・紺カーディガン・ショルダーバッグ",
+        stateNote: "決意した目線",
+      },
+    ],
+  };
+
+  const c002RoughV1Url = createRoughBoardPlaceholderDataUrl({
+    cutCode: "C-002",
+    title: "決意の表情・クローズアップ",
+    motif: "closeup",
+  });
+  const c002RevisedV2Url = createRevisedBoardVariantDataUrl({
+    cutCode: "C-002",
+    versionLabel: "v2",
+    subtitle: "表情・目線修正版",
+    motif: "closeup",
+  });
+
+  const c003StoryContext: StoryboardStoryContext = {
+    scriptSceneId: "S-03",
+    scriptSceneLabel: "第3場 夕暮れの防波堤（回想）",
+    scriptExcerpt: "3年前の夏。学生服の二人が夕日の前で指切りをする。",
+    scriptRevisionNote: "脚本改訂v2: 語尾を『絶対に』へ強調",
+    storyTimeLabel: "3年前の夏（回想）",
+    isFlashback: true,
+    location: "海辺の防波堤・夕方",
+    characters: [
+      {
+        id: "char_aoi_past",
+        name: "アオイ（3年前）",
+        costume: "夏制服・白いリボン",
+        stateNote: "髪が肩まである",
+      },
+      {
+        id: "char_ren_past",
+        name: "レン（3年前）",
+        costume: "開襟シャツ・腕時計",
+        stateNote: "笑顔で手を差し出す",
+      },
+    ],
+    continuityException: "3年前の時点のため現在のショルダーバッグと右手の傷は描かない",
+  };
+
+  const c001RoughUrl = createRoughBoardPlaceholderDataUrl({
+    cutCode: "C-001",
+    title: "朝の窓辺・導入",
+    motif: "establishing",
+  });
+  const c003RoughUrl = createRoughBoardPlaceholderDataUrl({
+    cutCode: "C-003",
+    title: "回想・3年前の約束",
+    motif: "flashback",
+  });
+
   return [
     createStoryboardCut({
       cutId: "cut_opening_001",
@@ -373,6 +554,7 @@ export function createDefaultStoryboardCuts(): StoryboardCut[] {
       title: "朝の窓辺・導入",
       durationMs: 4_000,
       motif: "establishing",
+      roughBoardUrl: c001RoughUrl,
       roughBoardName: "C-001_朝の窓辺_ラフ.svg",
       dialogue: "新しい朝が、静かに始まる。",
       directionNotes: "引きのロングからゆっくりズームイン。窓越しの光と朝の環境音をフェードイン。",
@@ -380,22 +562,28 @@ export function createDefaultStoryboardCuts(): StoryboardCut[] {
         label: "朝の環境音・鳥の声（仮SE）",
         offsetMs: 0,
       },
-      storyContext: {
-        scriptSceneId: "S-01",
-        scriptSceneLabel: "第1場 朝の部屋",
-        scriptExcerpt: "カーテン越しに朝日が差し込む。アオイが時計を見て静かに立ち上がる。",
-        storyTimeLabel: "現在・Day1 朝 07:10",
-        isFlashback: false,
-        location: "主人公の自室（窓辺）",
-        characters: [
-          {
-            id: "char_aoi_present",
-            name: "アオイ",
-            costume: "白シャツ・紺カーディガン",
-            stateNote: "出発前の落ち着いた表情",
-          },
-        ],
-      },
+      storyContext: c001StoryContext,
+      versions: [
+        {
+          versionId: "ver_cut_opening_001_v1",
+          versionLabel: "v1",
+          title: "v1 朝の窓辺ラフ（採用）",
+          mediaUrl: c001RoughUrl,
+          mediaName: "C-001_朝の窓辺_ラフ.svg",
+          sourcePath: null,
+          assetId: null,
+          isFinalMedia: false,
+          createdAt: "2026-12-22T09:00:00.000Z",
+          summary: "導入レイアウト承認済み",
+          status: "approved",
+          referenceSnapshot: createCutVersionReferenceSnapshot(c001StoryContext, {
+            settingVersionLabel: "設定 v1.0（朝の部屋・白シャツ）",
+            scriptVersionLabel: "脚本 rev.1",
+          }),
+        },
+      ],
+      activeVersionId: "ver_cut_opening_001_v1",
+      approvedVersionId: "ver_cut_opening_001_v1",
     }),
     createStoryboardCut({
       cutId: "cut_closeup_002",
@@ -403,29 +591,55 @@ export function createDefaultStoryboardCuts(): StoryboardCut[] {
       title: "決意の表情・クローズアップ",
       durationMs: 5_000,
       motif: "closeup",
-      roughBoardName: "C-002_決意の表情_ラフ.svg",
+      roughBoardUrl: c002RevisedV2Url,
+      roughBoardName: "C-002_決意の表情_v2.svg",
       dialogue: "今日こそ、あの約束を果たす番だ。",
       directionNotes: "バストアップへ切替。目線を右へ外し、ピアノBGMのメロディを合わせる。",
       audioAttachment: {
         label: "メインBGM ピアノ導入（仮音源）",
         offsetMs: 200,
       },
-      storyContext: {
-        scriptSceneId: "S-02",
-        scriptSceneLabel: "第2場 玄関前",
-        scriptExcerpt: "鍵を握りしめ、扉を開けてまっすぐ前を見据える。",
-        storyTimeLabel: "現在・Day1 朝 07:25",
-        isFlashback: false,
-        location: "アパート玄関前",
-        characters: [
-          {
-            id: "char_aoi_door",
-            name: "アオイ",
-            costume: "白シャツ・紺カーディガン・ショルダーバッグ",
-            stateNote: "決意した目線",
-          },
-        ],
-      },
+      storyContext: c002V2StoryContext,
+      versions: [
+        {
+          versionId: "ver_cut_closeup_002_v1",
+          versionLabel: "v1",
+          title: "v1 表情ラフ初稿",
+          mediaUrl: c002RoughV1Url,
+          mediaName: "C-002_決意の表情_v1_ラフ.svg",
+          sourcePath: null,
+          assetId: null,
+          isFinalMedia: false,
+          createdAt: "2026-12-22T09:05:00.000Z",
+          summary: "初稿ラフ（目線・衣装修正前）",
+          status: "changes_requested",
+          referenceSnapshot: createCutVersionReferenceSnapshot(c002V1StoryContext, {
+            settingVersionLabel: "設定 v1.0（白シャツ・カーディガン）",
+            scriptVersionLabel: "脚本 rev.1",
+            settingNote: "ショルダーバッグ追加前・迷いの表情",
+          }),
+        },
+        {
+          versionId: "ver_cut_closeup_002_v2",
+          versionLabel: "v2",
+          title: "v2 表情・目線修正版",
+          mediaUrl: c002RevisedV2Url,
+          mediaName: "C-002_決意の表情_v2.svg",
+          sourcePath: null,
+          assetId: null,
+          isFinalMedia: false,
+          createdAt: "2026-12-22T09:25:00.000Z",
+          summary: "目線を右へ強め、設定 v2.0（バッグ追加）を反映",
+          status: "in_review",
+          referenceSnapshot: createCutVersionReferenceSnapshot(c002V2StoryContext, {
+            settingVersionLabel: "設定 v2.0（ショルダーバッグ追加）",
+            scriptVersionLabel: "脚本 rev.2",
+            settingNote: "決意の目線・バッグの肩紐あり",
+          }),
+        },
+      ],
+      activeVersionId: "ver_cut_closeup_002_v2",
+      approvedVersionId: null,
     }),
     createStoryboardCut({
       cutId: "cut_flashback_003",
@@ -433,6 +647,7 @@ export function createDefaultStoryboardCuts(): StoryboardCut[] {
       title: "回想・3年前の約束",
       durationMs: 3_000,
       motif: "flashback",
+      roughBoardUrl: c003RoughUrl,
       roughBoardName: "C-003_回想の防波堤_ラフ.svg",
       dialogue: "またここで会おう、絶対に。",
       directionNotes: "回想トーン（暖色・ソフトフォーカス）。波音SEを薄く重ねて余韻を残す。",
@@ -440,30 +655,28 @@ export function createDefaultStoryboardCuts(): StoryboardCut[] {
         label: "夏の波音・回想リバーブ（仮SE）",
         offsetMs: 0,
       },
-      storyContext: {
-        scriptSceneId: "S-03",
-        scriptSceneLabel: "第3場 夕暮れの防波堤（回想）",
-        scriptExcerpt: "3年前の夏。学生服の二人が夕日の前で指切りをする。",
-        scriptRevisionNote: "脚本改訂v2: 語尾を『絶対に』へ強調",
-        storyTimeLabel: "3年前の夏（回想）",
-        isFlashback: true,
-        location: "海辺の防波堤・夕方",
-        characters: [
-          {
-            id: "char_aoi_past",
-            name: "アオイ（3年前）",
-            costume: "夏制服・白いリボン",
-            stateNote: "髪が肩まである",
-          },
-          {
-            id: "char_ren_past",
-            name: "レン（3年前）",
-            costume: "開襟シャツ・腕時計",
-            stateNote: "笑顔で手を差し出す",
-          },
-        ],
-        continuityException: "3年前の時点のため現在のショルダーバッグと右手の傷は描かない",
-      },
+      storyContext: c003StoryContext,
+      versions: [
+        {
+          versionId: "ver_cut_flashback_003_v1",
+          versionLabel: "v1",
+          title: "v1 回想ラフ（採用）",
+          mediaUrl: c003RoughUrl,
+          mediaName: "C-003_回想の防波堤_ラフ.svg",
+          sourcePath: null,
+          assetId: null,
+          isFinalMedia: false,
+          createdAt: "2026-12-22T09:10:00.000Z",
+          summary: "回想トーン・3年前の制服設定で承認済み",
+          status: "approved",
+          referenceSnapshot: createCutVersionReferenceSnapshot(c003StoryContext, {
+            settingVersionLabel: "設定 v1.0（3年前の夏・制服）",
+            scriptVersionLabel: "脚本 rev.2",
+          }),
+        },
+      ],
+      activeVersionId: "ver_cut_flashback_003_v1",
+      approvedVersionId: "ver_cut_flashback_003_v1",
     }),
   ];
 }
@@ -564,6 +777,8 @@ export function updateStoryboardCut(
               }
             : null
           : cloned.storyContext,
+      versions:
+        patch.versions !== undefined ? patch.versions.map(cloneCutVersionTake) : cloned.versions,
     };
   });
 }
@@ -600,11 +815,40 @@ export function replaceCutWithFinalMedia(
   const cleanPath = media.path.trim();
   if (!cleanPath) return cuts.map(cloneStoryboardCut);
   const cleanName = media.name.trim() || cleanPath.split(/[\\/]/).pop() || "本番素材";
-  return updateStoryboardCut(cuts, cutId, {
-    finalMediaPath: cleanPath,
-    finalMediaName: cleanName,
-    finalMediaAssetId: media.assetId ?? null,
-    useFinalMedia: true,
+  return cuts.map((cut) => {
+    const cloned = cloneStoryboardCut(cut);
+    if (cloned.cutId !== cutId) return cloned;
+
+    const versionLabel = createNextVersionLabel(cloned.versions);
+    const finalTake: CutVersionTake = {
+      versionId: `ver_${cloned.cutId}_${versionLabel}_final`,
+      versionLabel,
+      title: `${versionLabel} 本番素材 (${cleanName})`,
+      mediaUrl: cleanPath,
+      mediaName: cleanName,
+      sourcePath: cleanPath,
+      assetId: media.assetId ?? null,
+      isFinalMedia: true,
+      createdAt: new Date().toISOString(),
+      summary: `完成素材「${cleanName}」へ差し替え`,
+      status: "approved",
+      referenceSnapshot: createCutVersionReferenceSnapshot(cloned.storyContext),
+    };
+    const nextVersions = cloned.versions.map((v) =>
+      v.status === "approved" ? { ...v, status: "in_review" as const } : v,
+    );
+    nextVersions.push(finalTake);
+
+    return {
+      ...cloned,
+      finalMediaPath: cleanPath,
+      finalMediaName: cleanName,
+      finalMediaAssetId: media.assetId ?? null,
+      useFinalMedia: true,
+      versions: nextVersions,
+      activeVersionId: finalTake.versionId,
+      approvedVersionId: finalTake.versionId,
+    };
   });
 }
 
@@ -616,24 +860,52 @@ export function toggleCutMediaSource(
   const target = cuts.find((cut) => cut.cutId === cutId);
   if (!target?.finalMediaPath) return cuts.map(cloneStoryboardCut);
   const nextUseFinal = useFinal !== undefined ? useFinal : !target.useFinalMedia;
-  return updateStoryboardCut(cuts, cutId, { useFinalMedia: nextUseFinal });
+  const reversed = [...target.versions].reverse();
+  const matchingVersion = nextUseFinal
+    ? (reversed.find((v) => v.isFinalMedia) ?? target.versions[target.versions.length - 1])
+    : (reversed.find((v) => !v.isFinalMedia) ?? target.versions[0]);
+  return updateStoryboardCut(cuts, cutId, {
+    useFinalMedia: nextUseFinal,
+    activeVersionId: matchingVersion?.versionId ?? target.activeVersionId,
+  });
 }
 
 export function clearCutFinalMedia(cuts: readonly StoryboardCut[], cutId: string): StoryboardCut[] {
+  const target = cuts.find((cut) => cut.cutId === cutId);
+  const fallbackRough =
+    (target ? [...target.versions].reverse().find((v) => !v.isFinalMedia) : undefined) ??
+    target?.versions[0] ??
+    null;
   return updateStoryboardCut(cuts, cutId, {
     finalMediaPath: null,
     finalMediaName: null,
     finalMediaAssetId: null,
     useFinalMedia: false,
+    activeVersionId: fallbackRough?.versionId ?? target?.activeVersionId,
   });
 }
 
 export function resolveCutActiveVisual(cut: StoryboardCut): StoryboardActiveVisual {
+  const activeVersion = resolveActiveCutVersion(cut);
   if (cut.useFinalMedia && cut.finalMediaPath) {
+    if (activeVersion?.isFinalMedia) {
+      return {
+        url: activeVersion.mediaUrl,
+        label: activeVersion.mediaName || cut.finalMediaName || "本番素材",
+        isFinalMedia: true,
+      };
+    }
     return {
       url: cut.finalMediaPath,
       label: cut.finalMediaName || "本番素材",
       isFinalMedia: true,
+    };
+  }
+  if (activeVersion && !activeVersion.isFinalMedia) {
+    return {
+      url: activeVersion.mediaUrl,
+      label: activeVersion.mediaName || `${cut.cutCode} ${activeVersion.versionLabel}`,
+      isFinalMedia: false,
     };
   }
   return {
@@ -746,22 +1018,41 @@ export function buildStoryboardSourcePath(cut: StoryboardCut): {
   sourcePath: string;
   displayUrl: string;
   isFinalMedia: boolean;
+  versionLabel: string;
 } {
   const visual = resolveCutActiveVisual(cut);
+  const activeVersion = resolveActiveCutVersion(cut);
+  const versionLabel = activeVersion?.versionLabel ?? "v1";
+  const versionSourcePath = activeVersion?.sourcePath?.trim();
+  if (
+    versionSourcePath &&
+    !versionSourcePath.startsWith("data:") &&
+    !versionSourcePath.startsWith("blob:")
+  ) {
+    return {
+      sourcePath: versionSourcePath,
+      displayUrl: visual.url,
+      isFinalMedia: visual.isFinalMedia,
+      versionLabel,
+    };
+  }
   if (visual.isFinalMedia && !visual.url.startsWith("data:") && !visual.url.startsWith("blob:")) {
     return {
       sourcePath: visual.url,
       displayUrl: visual.url,
       isFinalMedia: true,
+      versionLabel,
     };
   }
   const safeCode = cut.cutCode.replace(/[^a-zA-Z0-9_-]/g, "_") || cut.cutId;
+  const safeVer = versionLabel.replace(/[^a-zA-Z0-9_-]/g, "_") || "v1";
   const suffix = visual.isFinalMedia ? "final" : "rough";
   const ext = visual.url.startsWith("data:image/svg+xml") ? "svg" : "png";
   return {
-    sourcePath: `local://storyboard_${safeCode}_${cut.cutId}_${suffix}.${ext}`,
+    sourcePath: `local://storyboard_${safeCode}_${cut.cutId}_${safeVer}_${suffix}.${ext}`,
     displayUrl: visual.url,
     isFinalMedia: visual.isFinalMedia,
+    versionLabel,
   };
 }
 
@@ -819,7 +1110,7 @@ export function planStoryboardTimelineSync(
       cutId: cut.cutId,
       cutCode: cut.cutCode,
       clipId,
-      name: `${cut.cutCode} ${cut.title} [${modeTag}]`,
+      name: `${cut.cutCode} ${cut.title} [${source.versionLabel}/${modeTag}]`,
       sourcePath: source.sourcePath,
       displayUrl: source.displayUrl,
       isFinalMedia: source.isFinalMedia,
@@ -928,6 +1219,36 @@ export function normalizeStoryboardDocument(raw: unknown): StoryboardDocumentSna
         ? (rec.audioAttachment as Record<string, unknown>)
         : null;
 
+    const normalizedStoryContext = normalizeStoryContext(rec.storyContext);
+    const normalizedUseFinal = Boolean(rec.useFinalMedia && finalMediaPath);
+    const versionBundle = normalizeCutVersions(
+      rec.versions,
+      {
+        cutId: rawId,
+        cutCode,
+        roughBoardUrl,
+        roughBoardName,
+        finalMediaPath,
+        finalMediaName: typeof rec.finalMediaName === "string" ? rec.finalMediaName : null,
+        finalMediaAssetId: typeof rec.finalMediaAssetId === "string" ? rec.finalMediaAssetId : null,
+        useFinalMedia: normalizedUseFinal,
+        storyContext: normalizedStoryContext,
+      },
+      normalizeStoryContext,
+    );
+    const activeVersionId =
+      typeof rec.activeVersionId === "string" &&
+      versionBundle.versions.some((v) => v.versionId === rec.activeVersionId)
+        ? rec.activeVersionId
+        : versionBundle.activeVersionId;
+    const approvedVersionId =
+      typeof rec.approvedVersionId === "string" &&
+      versionBundle.versions.some((v) => v.versionId === rec.approvedVersionId)
+        ? rec.approvedVersionId
+        : rec.approvedVersionId === null
+          ? null
+          : versionBundle.approvedVersionId;
+
     cuts.push({
       cutId: rawId,
       cutCode,
@@ -940,7 +1261,7 @@ export function normalizeStoryboardDocument(raw: unknown): StoryboardDocumentSna
       finalMediaPath,
       finalMediaName: typeof rec.finalMediaName === "string" ? rec.finalMediaName : null,
       finalMediaAssetId: typeof rec.finalMediaAssetId === "string" ? rec.finalMediaAssetId : null,
-      useFinalMedia: Boolean(rec.useFinalMedia && finalMediaPath),
+      useFinalMedia: normalizedUseFinal,
       dialogue: typeof rec.dialogue === "string" ? rec.dialogue : "",
       directionNotes: typeof rec.directionNotes === "string" ? rec.directionNotes : "",
       audioAttachment: audioRaw
@@ -954,7 +1275,10 @@ export function normalizeStoryboardDocument(raw: unknown): StoryboardDocumentSna
                 : 0,
           }
         : null,
-      storyContext: normalizeStoryContext(rec.storyContext),
+      storyContext: normalizedStoryContext,
+      versions: versionBundle.versions,
+      activeVersionId,
+      approvedVersionId,
       linkedTimelineClipId:
         typeof rec.linkedTimelineClipId === "string" ? rec.linkedTimelineClipId : undefined,
       linkedSubtitleCueId:
@@ -974,5 +1298,9 @@ export function normalizeStoryboardDocument(raw: unknown): StoryboardDocumentSna
     cuts,
     selectedCutId,
     lastSyncedAtIso: typeof obj.lastSyncedAtIso === "string" ? obj.lastSyncedAtIso : null,
+    annotations: normalizeCutReviewAnnotations(obj.annotations),
+    sharedReferenceMaster: obj.sharedReferenceMaster
+      ? normalizeSharedReferenceMaster(obj.sharedReferenceMaster)
+      : createDefaultSharedReferenceMaster(),
   };
 }
