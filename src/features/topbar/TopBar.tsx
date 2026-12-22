@@ -11,6 +11,7 @@ import {
   Image as ImageIcon,
   ImagePlus,
   Layers,
+  Library,
   Redo2,
   Save,
   Settings2,
@@ -120,6 +121,8 @@ export interface TopBarProps {
   onHistoryRedo?: () => void;
   projectSettings?: TopBarProjectSettingsSummary | null;
   onOpenProjectSettings?: () => void;
+  assetLibraryOpen?: boolean;
+  onOpenAssetLibrary?: () => void;
 }
 
 export function TopBar({
@@ -138,6 +141,8 @@ export function TopBar({
   onHistoryRedo,
   projectSettings = null,
   onOpenProjectSettings,
+  assetLibraryOpen = false,
+  onOpenAssetLibrary,
 }: TopBarProps) {
   const [newMenuOpen, setNewMenuOpen] = useState(false);
   const [fileMenuOpen, setFileMenuOpen] = useState(false);
@@ -615,6 +620,29 @@ export function TopBar({
             <span>{isCompact || isLaptop ? "3D" : "3D / Fusion"}</span>
           </button>
         </div>
+
+        <button
+          type="button"
+          data-testid="topbar-asset-library-btn"
+          data-tauri-drag-region="false"
+          aria-pressed={Boolean(assetLibraryOpen)}
+          aria-label="共有ライブラリー"
+          onClick={() => {
+            setNewMenuOpen(false);
+            setFileMenuOpen(false);
+            setSyncMenuOpen(false);
+            onOpenAssetLibrary?.();
+          }}
+          title="共有素材ライブラリー（作品横断の3Dモデル・素材・AIレシピ）"
+          className={`flex h-[28px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[3px] border px-1.5 text-[11px] font-medium transition-colors xl:px-2 ${
+            assetLibraryOpen
+              ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+              : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)]"
+          }`}
+        >
+          <Library className="h-3.5 w-3.5 shrink-0 text-[var(--accent-focus)]" strokeWidth={1.6} />
+          <span>共有ライブラリー</span>
+        </button>
 
         <button
           type="button"

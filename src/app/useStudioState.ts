@@ -1824,6 +1824,7 @@ export interface StudioStateController {
   addMediaAssetsViaDialog: () => Promise<void>;
   addMediaAssetsFromPaths: (paths: string[]) => Promise<void>;
   addMediaAssetsFromFiles: (files: FileList | File[]) => Promise<void>;
+  syncProjectSnapshot?: (snapshot: ProjectSnapshotDto_Serialize, statusLabel?: string) => void;
   removeMediaAsset: (assetId: string) => Promise<void>;
   addImageFromFile: (file: File) => Promise<void>;
   addImageFromDataUrl?: (name: string, dataUrl: string) => Promise<void>;
@@ -2469,6 +2470,17 @@ export function useStudioState(
       }
     },
     [client, project, runAction],
+  );
+
+  const syncProjectSnapshot = useCallback(
+    (snapshot: ProjectSnapshotDto_Serialize, statusLabel?: string) => {
+      setProject(snapshot);
+      setIsDirty(true);
+      if (statusLabel) {
+        setStatusMessage(statusLabel);
+      }
+    },
+    [],
   );
 
   const addMediaAssetsViaDialog = useCallback(async () => {
@@ -4645,6 +4657,7 @@ export function useStudioState(
     addMediaAssetsViaDialog,
     addMediaAssetsFromPaths,
     addMediaAssetsFromFiles,
+    syncProjectSnapshot,
     removeMediaAsset,
     addImageFromFile,
     addImageFromDataUrl,

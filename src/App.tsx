@@ -69,6 +69,7 @@ import {
 import { PhotoInspector } from "./features/inspector/PhotoInspector";
 import { RgbHistogram } from "./features/inspector/RgbHistogram";
 import { LayersPanel } from "./features/layers/LayersPanel";
+import { SharedAssetLibraryModal } from "./features/library/SharedAssetLibraryModal";
 import { dispatchClosePhotoPopovers } from "./features/photo/AlignDistributePopover";
 import type { LayerStylePresetId } from "./features/photo/layerStylesEngine";
 import { PhotoOptionBar } from "./features/photo/PhotoOptionBar";
@@ -516,6 +517,7 @@ export interface AppProps {
   initialStudioMode?: ProStudioMode;
   initialHistoryOpen?: boolean;
   initialProjectSettingsOpen?: boolean;
+  initialAssetLibraryOpen?: boolean;
   historyStore?: HistoryStore<StudioHistorySnapshot>;
 }
 
@@ -901,6 +903,7 @@ export function App({
   initialStudioMode,
   initialHistoryOpen = false,
   initialProjectSettingsOpen = false,
+  initialAssetLibraryOpen = false,
   historyStore: externalHistoryStore,
 }: AppProps) {
   const [activeStudioMode, setActiveStudioMode] = useState<ProStudioMode>(
@@ -909,9 +912,11 @@ export function App({
   const [projectSettingsOpen, setProjectSettingsOpen] = useState<boolean>(
     initialProjectSettingsOpen,
   );
+  const [assetLibraryOpen, setAssetLibraryOpen] = useState<boolean>(initialAssetLibraryOpen);
+  const anyStudioModalOpen = projectSettingsOpen || assetLibraryOpen;
   const studio = useStudioState(client, {
     activeStudioMode,
-    modalOpen: projectSettingsOpen,
+    modalOpen: anyStudioModalOpen,
   });
   const detectedWindowChrome = useDesktopWindowChrome(isTauriRuntime());
   const activeWindowChrome = windowChrome ?? detectedWindowChrome;
@@ -1491,9 +1496,13 @@ export function App({
 
   useStudioShortcuts(studio, {
     activeStudioMode,
-    modalOpen: projectSettingsOpen,
+    modalOpen: anyStudioModalOpen,
     onSelectStudioMode: handleSelectStudioMode,
     onCloseModal: () => {
+      if (assetLibraryOpen) {
+        setAssetLibraryOpen(false);
+        return true;
+      }
       if (projectSettingsOpen) {
         setProjectSettingsOpen(false);
         return true;
@@ -1864,6 +1873,12 @@ export function App({
         if (recoveryState.pendingGuard || recoveryState.shortcutsModalOpen) {
           return;
         }
+        if (assetLibraryOpen) {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          setAssetLibraryOpen(false);
+          return;
+        }
         if (projectSettingsOpen) {
           event.preventDefault();
           event.stopImmediatePropagation();
@@ -1881,7 +1896,7 @@ export function App({
       if (
         recoveryState.pendingGuard ||
         recoveryState.shortcutsModalOpen ||
-        projectSettingsOpen ||
+        anyStudioModalOpen ||
         studio.exportModalOpen
       ) {
         return;
@@ -1909,6 +1924,8 @@ export function App({
     };
   }, [
     activeStudioMode,
+    anyStudioModalOpen,
+    assetLibraryOpen,
     handleUnifiedRedo,
     handleUnifiedUndo,
     historyPanelOpen,
@@ -1984,11 +2001,11 @@ export function App({
       studio.presetsPanelOpen ||
       historyPanelOpen ||
       studio.exportModalOpen ||
-      projectSettingsOpen
+      anyStudioModalOpen
     ) {
       dispatchClosePhotoPopovers();
     }
-  }, [studio.presetsPanelOpen, historyPanelOpen, studio.exportModalOpen, projectSettingsOpen]);
+  }, [studio.presetsPanelOpen, historyPanelOpen, studio.exportModalOpen, anyStudioModalOpen]);
 
   // Surface full error messages to the readable bottom-center toast stack
   useEffect(() => {
@@ -2432,6 +2449,8 @@ export function App({
           audioSampleRateHz: projectSettings.audioSampleRateHz,
         }}
         onOpenProjectSettings={() => setProjectSettingsOpen(true)}
+        assetLibraryOpen={assetLibraryOpen}
+        onOpenAssetLibrary={() => setAssetLibraryOpen(true)}
       />
 
       {/* Main 4-Workspace Area + Dockable Presets & Unified History Drawers */}
@@ -2574,7 +2593,7 @@ export function App({
 
             {/* Lower Multi-Track Timeline */}
             <div className="flex min-h-[210px] flex-[46] flex-col overflow-hidden">
-              <MultiTrackTimeline studio={studio} modalOpen={projectSettingsOpen} />
+              <MultiTrackTimeline studio={studio} modalOpen={anyStudioModalOpen} />
             </div>
           </div>
         ) : activeStudioMode === "audio" ? (
@@ -2907,6 +2926,11 @@ export function App({
         initialSettings={projectSettings}
         onClose={() => setProjectSettingsOpen(false)}
         onApply={handleApplyProjectSettings}
+      />
+      <SharedAssetLibraryModal
+        open={assetLibraryOpen}
+        studio={studio}
+        onClose={() => setAssetLibraryOpen(false)}
       />
       <StudioOverlays studio={studio} />
     </div>

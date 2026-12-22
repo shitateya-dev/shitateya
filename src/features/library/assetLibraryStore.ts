@@ -1,0 +1,351 @@
+import { useSyncExternalStore } from "react";
+import type {
+  AssetLibraryEntryDto_Serialize,
+  SaveAssetToLibraryRequestDto_Deserialize,
+  UpdateAssetLibraryEntryRequestDto_Deserialize,
+} from "../../generated/bindings";
+import {
+  type AssetLibraryClient,
+  type AssetLibraryKindFilter,
+  type AssetLibrarySortBy,
+  createDefaultAssetLibraryClient,
+  type ImportLibraryAssetActionResult,
+} from "./assetLibraryClient";
+
+export interface AssetLibraryStatusBanner {
+  tone: "success" | "info" | "error";
+  message: string;
+}
+
+export interface AssetLibraryStoreState {
+  clientMode: "tauri" | "browser";
+  entries: AssetLibraryEntryDto_Serialize[];
+  selectedEntryId: string | null;
+  searchText: string;
+  kindFilter: AssetLibraryKindFilter;
+  selectedTag: string | null;
+  minRating: number;
+  sortBy: AssetLibrarySortBy;
+  loading: boolean;
+  mutating: boolean;
+  error: string | null;
+  statusBanner: AssetLibraryStatusBanner | null;
+  registerFormOpen: boolean;
+  initialized: boolean;
+}
+
+type Listener = () => void;
+
+let activeClient: AssetLibraryClient | null = null;
+const listeners = new Set<Listener>();
+
+function ensureClient(): AssetLibraryClient {
+  if (!activeClient) {
+    activeClient = createDefaultAssetLibraryClient();
+  }
+  return activeClient;
+}
+
+function createInitialState(mode: "tauri" | "browser"): AssetLibraryStoreState {
+  return {
+    clientMode: mode,
+    entries: [],
+    selectedEntryId: null,
+    searchText: "",
+    kindFilter: "all",
+    selectedTag: null,
+    minRating: 0,
+    sortBy: "updated_desc",
+    loading: false,
+    mutating: false,
+    error: null,
+    statusBanner: null,
+    registerFormOpen: false,
+    initialized: false,
+  };
+}
+
+let state: AssetLibraryStoreState = createInitialState("browser");
+
+function emit(): void {
+  for (const listener of listeners) {
+    listener();
+  }
+}
+
+function setState(updater: (prev: AssetLibraryStoreState) => AssetLibraryStoreState): void {
+  const next = updater(state);
+  if (next === state) return;
+  state = next;
+  emit();
+}
+
+function formatErrorMessage(err: unknown, fallback: string): string {
+  if (err instanceof Error && err.message.trim()) return err.message;
+  if (typeof err === "string" && err.trim()) return err;
+  return fallback;
+}
+
+export function subscribeAssetLibrary(listener: Listener): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+export function getAssetLibraryState(): AssetLibraryStoreState {
+  return state;
+}
+
+export function useAssetLibraryState(): AssetLibraryStoreState {
+  return useSyncExternalStore(subscribeAssetLibrary, getAssetLibraryState, getAssetLibraryState);
+}
+
+export const assetLibraryActions = {
+  setClient(client: AssetLibraryClient): void {
+    activeClient = client;
+    setState((prev) => ({
+      ...prev,
+      clientMode: client.mode,
+    }));
+  },
+
+  getClient(): AssetLibraryClient {
+    return ensureClient();
+  },
+
+  resetStore(client?: AssetLibraryClient): void {
+    activeClient = client ?? null;
+    const resolvedMode = client ? client.mode : "browser";
+    state = createInitialState(resolvedMode);
+    emit();
+  },
+
+  async loadEntries(): Promise<AssetLibraryEntryDto_Serialize[]> {
+    const client = ensureClient();
+    setState((prev) => ({
+      ...prev,
+      clientMode: client.mode,
+      loading: true,
+      error: null,
+    }));
+    try {
+      const entries = await client.listEntries(null);
+      setState((prev) => {
+        const stillSelected =
+          prev.selectedEntryId && entries.some((item) => item.id === prev.selectedEntryId)
+            ? prev.selectedEntryId
+            : (entries[0]?.id ?? null);
+        return {
+          ...prev,
+          clientMode: client.mode,
+          entries,
+          selectedEntryId: stillSelected,
+          loading: false,
+          initialized: true,
+          error: null,
+        };
+      });
+      return entries;
+    } catch (err) {
+      const message = formatErrorMessage(err, "共有素材ライブラリーの読み込みに失敗しました");
+      setState((prev) => ({
+        ...prev,
+        loading: false,
+        initialized: true,
+        error: message,
+        statusBanner: { tone: "error", message },
+      }));
+      return [];
+    }
+  },
+
+  selectEntry(entryId: string | null): void {
+    setState((prev) => ({
+      ...prev,
+      selectedEntryId: entryId,
+      registerFormOpen: false,
+    }));
+  },
+
+  setSearchText(text: string): void {
+    setState((prev) => ({ ...prev, searchText: text }));
+  },
+
+  setKindFilter(kindFilter: AssetLibraryKindFilter): void {
+    setState((prev) => ({ ...prev, kindFilter }));
+  },
+
+  setSelectedTag(selectedTag: string | null): void {
+    setState((prev) => ({
+      ...prev,
+      selectedTag: prev.selectedTag === selectedTag ? null : selectedTag,
+    }));
+  },
+
+  setMinRating(minRating: number): void {
+    setState((prev) => ({ ...prev, minRating }));
+  },
+
+  setSortBy(sortBy: AssetLibrarySortBy): void {
+    setState((prev) => ({ ...prev, sortBy }));
+  },
+
+  clearFilters(): void {
+    setState((prev) => ({
+      ...prev,
+      searchText: "",
+      kindFilter: "all",
+      selectedTag: null,
+      minRating: 0,
+    }));
+  },
+
+  setRegisterFormOpen(open: boolean): void {
+    setState((prev) => ({
+      ...prev,
+      registerFormOpen: open,
+      error: null,
+    }));
+  },
+
+  setStatusBanner(statusBanner: AssetLibraryStatusBanner | null): void {
+    setState((prev) => ({ ...prev, statusBanner }));
+  },
+
+  clearStatusBanner(): void {
+    setState((prev) => ({ ...prev, statusBanner: null }));
+  },
+
+  async saveEntry(
+    request: SaveAssetToLibraryRequestDto_Deserialize,
+  ): Promise<AssetLibraryEntryDto_Serialize | null> {
+    const client = ensureClient();
+    setState((prev) => ({ ...prev, mutating: true, error: null }));
+    try {
+      const saved = await client.saveAsset(request);
+      setState((prev) => ({
+        ...prev,
+        entries: [saved, ...prev.entries.filter((item) => item.id !== saved.id)],
+        selectedEntryId: saved.id,
+        registerFormOpen: false,
+        mutating: false,
+        initialized: true,
+        error: null,
+        statusBanner: {
+          tone: "success",
+          message: `「${saved.title}」を共有素材ライブラリーへ登録しました`,
+        },
+      }));
+      return saved;
+    } catch (err) {
+      const message = formatErrorMessage(err, "共有素材ライブラリーへの登録に失敗しました");
+      setState((prev) => ({
+        ...prev,
+        mutating: false,
+        error: message,
+        statusBanner: { tone: "error", message },
+      }));
+      return null;
+    }
+  },
+
+  async updateEntry(
+    request: UpdateAssetLibraryEntryRequestDto_Deserialize,
+  ): Promise<AssetLibraryEntryDto_Serialize | null> {
+    const client = ensureClient();
+    setState((prev) => ({ ...prev, mutating: true, error: null }));
+    try {
+      const updated = await client.updateEntry(request);
+      setState((prev) => ({
+        ...prev,
+        entries: prev.entries.map((item) => (item.id === updated.id ? updated : item)),
+        selectedEntryId: updated.id,
+        mutating: false,
+        error: null,
+        statusBanner: {
+          tone: "success",
+          message: `「${updated.title}」の品質メモ・レシピを更新しました`,
+        },
+      }));
+      return updated;
+    } catch (err) {
+      const message = formatErrorMessage(err, "ライブラリー項目の更新に失敗しました");
+      setState((prev) => ({
+        ...prev,
+        mutating: false,
+        error: message,
+        statusBanner: { tone: "error", message },
+      }));
+      return null;
+    }
+  },
+
+  async deleteEntry(entryId: string): Promise<boolean> {
+    const client = ensureClient();
+    const target = state.entries.find((item) => item.id === entryId);
+    setState((prev) => ({ ...prev, mutating: true, error: null }));
+    try {
+      await client.deleteEntry(entryId);
+      setState((prev) => {
+        const remaining = prev.entries.filter((item) => item.id !== entryId);
+        const nextSelected =
+          prev.selectedEntryId === entryId ? (remaining[0]?.id ?? null) : prev.selectedEntryId;
+        return {
+          ...prev,
+          entries: remaining,
+          selectedEntryId: nextSelected,
+          mutating: false,
+          error: null,
+          statusBanner: {
+            tone: "info",
+            message: `「${target?.title ?? entryId}」を共有素材ライブラリーから削除しました`,
+          },
+        };
+      });
+      return true;
+    } catch (err) {
+      const message = formatErrorMessage(err, "ライブラリー項目の削除に失敗しました");
+      setState((prev) => ({
+        ...prev,
+        mutating: false,
+        error: message,
+        statusBanner: { tone: "error", message },
+      }));
+      return false;
+    }
+  },
+
+  async importEntryToProject(params: {
+    projectId: string;
+    projectName?: string | null;
+    entryId: string;
+  }): Promise<ImportLibraryAssetActionResult | null> {
+    const client = ensureClient();
+    setState((prev) => ({ ...prev, mutating: true, error: null }));
+    try {
+      const result = await client.importToProject(params);
+      setState((prev) => ({
+        ...prev,
+        entries: prev.entries.map((item) => (item.id === result.entry.id ? result.entry : item)),
+        selectedEntryId: result.entry.id,
+        mutating: false,
+        error: null,
+        statusBanner: {
+          tone: "success",
+          message: `「${result.entry.title}」を現在の作品へ取り込みました`,
+        },
+      }));
+      return result;
+    } catch (err) {
+      const message = formatErrorMessage(err, "現在の作品への素材取り込みに失敗しました");
+      setState((prev) => ({
+        ...prev,
+        mutating: false,
+        error: message,
+        statusBanner: { tone: "error", message },
+      }));
+      return null;
+    }
+  },
+};
