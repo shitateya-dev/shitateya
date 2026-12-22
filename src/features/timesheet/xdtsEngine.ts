@@ -12,6 +12,7 @@ export const XDTS_HEADER_LINE = "exchangeDigitalTimeSheet Save Data";
 export const XDTS_BLANK_VALUE = "SYMBOL_NULL_CELL";
 export const XDTS_CELL_FIELD_ID = 0;
 export const XDTS_CAMERA_FIELD_ID = 3;
+export const MAX_XDTS_DURATION = 1_000_000;
 
 export type XdtsTrackRole = "body" | "eye" | "mouth" | "other";
 
@@ -145,10 +146,10 @@ interface BuiltTrack {
 function buildCellTrack(
   rawTrack: Record<string, unknown>,
   fieldId: number,
+  trackNo: number,
   label: string,
   duration: number,
 ): { ok: true; built: BuiltTrack } | { ok: false; error: string } {
-  const trackNo = typeof rawTrack.trackNo === "number" ? rawTrack.trackNo : 0;
   const rawFrames = Array.isArray(rawTrack.frames) ? rawTrack.frames : [];
   const entries: { frame: number; raw: Record<string, unknown> }[] = [];
   const seen = new Set<number>();
@@ -260,12 +261,29 @@ export function parseXdts(rawText: string): XdtsParseResult {
         error: `${tableIndex + 1} 番目の時間表の総コマ数が正の整数ではありません`,
       };
     }
+    if (duration > MAX_XDTS_DURATION) {
+      return {
+        ok: false,
+        error: `${tableIndex + 1} 番目の時間表の総コマ数が上限（${MAX_XDTS_DURATION} コマ）を超えています`,
+      };
+    }
     const names = headerNames(rawTable);
     const rawFields = Array.isArray(rawTable.fields) ? rawTable.fields : [];
     const cellTracks: XdtsCellTrack[] = [];
+    const seenCellTrackNos = new Set<number>();
 
     for (const rawField of rawFields) {
-      if (!isRecord(rawField) || typeof rawField.fieldId !== "number") continue;
+      if (!isRecord(rawField)) continue;
+      if (
+        typeof rawField.fieldId !== "number" ||
+        !Number.isInteger(rawField.fieldId) ||
+        rawField.fieldId < 0
+      ) {
+        return {
+          ok: false,
+          error: `${tableIndex + 1} 番目の時間表に不正な指示種類番号が含まれています`,
+        };
+      }
       const fieldId = rawField.fieldId;
       const rawTracks = Array.isArray(rawField.tracks) ? rawField.tracks : [];
       const fieldNames = names.get(fieldId) ?? [];
@@ -293,9 +311,28 @@ export function parseXdts(rawText: string): XdtsParseResult {
       }
       for (const rawTrack of rawTracks) {
         if (!isRecord(rawTrack)) continue;
-        const trackNo = typeof rawTrack.trackNo === "number" ? rawTrack.trackNo : 0;
+        if (rawTrack.trackNo !== undefined) {
+          if (
+            typeof rawTrack.trackNo !== "number" ||
+            !Number.isInteger(rawTrack.trackNo) ||
+            rawTrack.trackNo < 0
+          ) {
+            return {
+              ok: false,
+              error: `${tableIndex + 1} 番目の時間表に不正な列番号が含まれています`,
+            };
+          }
+        }
+        const trackNo = rawTrack.trackNo === undefined ? 0 : (rawTrack.trackNo as number);
+        if (seenCellTrackNos.has(trackNo)) {
+          return {
+            ok: false,
+            error: `${tableIndex + 1} 番目の時間表で列番号 ${trackNo + 1} が重複しています`,
+          };
+        }
+        seenCellTrackNos.add(trackNo);
         const label = fieldNames[trackNo] || `列 ${trackNo + 1}`;
-        const built = buildCellTrack(rawTrack, fieldId, label, duration);
+        const built = buildCellTrack(rawTrack, fieldId, trackNo, label, duration);
         if (!built.ok) return { ok: false, error: built.error };
         cellTracks.push(built.built.track);
         if (built.built.multiValueCount > 0) {

@@ -421,9 +421,13 @@ impl MotionTrackManualOverrideSpec {
     }
 
     /// Evaluates `(offset_x, offset_y, weight)` at `local_time_ms`.
-    /// Returns `None` whenever disabled or strictly outside `[start_ms, end_ms]`.
+    /// Returns `None` whenever disabled, non-finite, or strictly outside `[start_ms, end_ms]`.
     pub fn evaluate_at(&self, local_time_ms: f64) -> Option<(f64, f64, f64)> {
-        if !self.enabled || local_time_ms < self.start_ms || local_time_ms > self.end_ms {
+        if !self.enabled
+            || !local_time_ms.is_finite()
+            || local_time_ms < self.start_ms
+            || local_time_ms > self.end_ms
+        {
             return None;
         }
         let weight = if self.feather_ms <= 1e-6 {
@@ -444,6 +448,9 @@ impl MotionTrackManualOverrideSpec {
         } else {
             interpolate_override_keyframes(&self.keyframes, local_time_ms)
         };
+        if !ox.is_finite() || !oy.is_finite() || !weight.is_finite() {
+            return None;
+        }
         Some((ox, oy, weight))
     }
 }
@@ -1071,11 +1078,17 @@ pub fn compute_stabilization_offsets(spec: &ClipStabilizationSpec) -> Stabilizat
     }
 }
 
+fn expected_rgba_len(width: u32, height: u32) -> Option<usize> {
+    (width as usize)
+        .checked_mul(height as usize)?
+        .checked_mul(4)
+}
+
 fn interpolate_stabilization_correction(
     offsets: &[StabilizationFrameOffset],
     local_time_ms: f64,
 ) -> (f64, f64, f64) {
-    if offsets.is_empty() {
+    if offsets.is_empty() || !local_time_ms.is_finite() {
         return (0.0, 0.0, 0.0);
     }
     let first = offsets[0];
@@ -1127,7 +1140,7 @@ pub fn evaluate_stabilization_transform(
     spec: &ClipStabilizationSpec,
     local_time_ms: f64,
 ) -> ClipTransform {
-    if !spec.is_active() {
+    if !spec.is_active() || !local_time_ms.is_finite() {
         return base.clone();
     }
     let plan = compute_stabilization_offsets(spec);
@@ -1161,7 +1174,7 @@ fn interpolate_track_point(
     points: &[TrackPointSpec],
     local_time_ms: f64,
 ) -> Option<TrackPointSpec> {
-    if points.is_empty() {
+    if points.is_empty() || !local_time_ms.is_finite() {
         return None;
     }
     let first = &points[0];
@@ -1242,7 +1255,7 @@ pub fn evaluate_track_pin_offset(
     timeline_time_ms: f64,
     source_clip_start_ms: u32,
 ) -> (f64, f64) {
-    if !source_track.is_active() {
+    if !source_track.is_active() || !timeline_time_ms.is_finite() {
         return (0.0, 0.0);
     }
     let source_local_ms = (timeline_time_ms - f64::from(source_clip_start_ms)).max(0.0);
@@ -1268,20 +1281,29 @@ pub fn apply_tracked_mosaic_blur_rgba(
     track: &ClipMotionTrackSpec,
     local_time_ms: f64,
 ) {
-    if !track.is_mosaic_blur_active() || width == 0 || height == 0 {
+    if !track.is_mosaic_blur_active() || width == 0 || height == 0 || !local_time_ms.is_finite() {
         return;
     }
-    let expected_len = (width as usize)
-        .saturating_mul(height as usize)
-        .saturating_mul(4);
+    let Some(expected_len) = expected_rgba_len(width, height) else {
+        return;
+    };
     if rgba.len() < expected_len {
+        return;
+    }
+    let att = &track.attachment;
+    if !track.region.width.is_finite()
+        || !track.region.height.is_finite()
+        || !att.offset_x.is_finite()
+        || !att.offset_y.is_finite()
+        || !att.scale_multiplier.is_finite()
+        || !att.blur_radius_px.is_finite()
+    {
         return;
     }
     let Some(pt) = evaluate_tracked_position_with_overrides(track, local_time_ms) else {
         return;
     };
     let first = &track.points[0];
-    let att = &track.attachment;
     let ref_w = f64::from(track.ref_width.max(16));
     let ref_h = f64::from(track.ref_height.max(16));
 
@@ -1295,6 +1317,9 @@ pub fn apply_tracked_mosaic_blur_rgba(
     } else {
         pt.center_y
     } + att.offset_y;
+    if !tracked_cx.is_finite() || !tracked_cy.is_finite() {
+        return;
+    }
 
     let scale_mult = att.scale_multiplier.clamp(0.2, 4.0);
     let box_w_ref = (track.region.width * scale_mult).max(2.0);
@@ -1524,6 +1549,12 @@ pub fn estimate_camera_motion_across_rgba_frames(
     if frames.is_empty() {
         return Vec::new();
     }
+    let Some(expected_len) = expected_rgba_len(frames[0].width, frames[0].height) else {
+        return Vec::new();
+    };
+    if frames[0].rgba.len() < expected_len {
+        return Vec::new();
+    }
     let w = frames[0].width as usize;
     let h = frames[0].height as usize;
     if w < 16 || h < 16 {
@@ -1587,7 +1618,10 @@ pub fn estimate_camera_motion_across_rgba_frames(
     }
 
     for (idx, frame) in frames.iter().enumerate().skip(1) {
-        if frame.width as usize != w || frame.height as usize != h {
+        if frame.width as usize != w
+            || frame.height as usize != h
+            || frame.rgba.len() < expected_len
+        {
             samples.push(CameraMotionSampleSpec {
                 frame_index: idx as u32,
                 time_ms: frame.time_ms,
@@ -1875,7 +1909,20 @@ pub fn track_region_across_rgba_frames(
     initial_region: TrackingRegionSpec,
     search_radius: u32,
 ) -> Vec<TrackPointSpec> {
-    if frames.is_empty() {
+    if frames.is_empty()
+        || !initial_region.x.is_finite()
+        || !initial_region.y.is_finite()
+        || !initial_region.width.is_finite()
+        || !initial_region.height.is_finite()
+        || initial_region.width <= 0.0
+        || initial_region.height <= 0.0
+    {
+        return Vec::new();
+    }
+    let Some(expected_len) = expected_rgba_len(frames[0].width, frames[0].height) else {
+        return Vec::new();
+    };
+    if frames[0].rgba.len() < expected_len {
         return Vec::new();
     }
     let w = frames[0].width as usize;
@@ -1917,7 +1964,10 @@ pub fn track_region_across_rgba_frames(
     let mut vel_y = 0.0_f64;
 
     for (idx, frame) in frames.iter().enumerate().skip(1) {
-        if frame.width as usize != w || frame.height as usize != h {
+        if frame.width as usize != w
+            || frame.height as usize != h
+            || frame.rgba.len() < expected_len
+        {
             continue;
         }
         let pred_x = ((cur_x as f64) + vel_x).round() as isize;

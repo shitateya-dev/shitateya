@@ -710,9 +710,25 @@ export function updateCutVersionStatus(
       };
     }
 
-    const nextVersions = clonedVersions.map((take) =>
-      take.versionId === versionId ? { ...take, status } : take,
-    );
+    const exists = clonedVersions.some((take) => take.versionId === versionId);
+    if (!exists) {
+      return {
+        ...cut,
+        versions: clonedVersions,
+        audioAttachment: cut.audioAttachment ? { ...cut.audioAttachment } : null,
+        storyContext: cloneStoryContextSnapshot(cut.storyContext),
+      };
+    }
+
+    const nextVersions = clonedVersions.map((take) => {
+      if (take.versionId === versionId) {
+        return { ...take, status };
+      }
+      if (status === "approved" && take.status === "approved") {
+        return { ...take, status: "in_review" as CutVersionStatus };
+      }
+      return take;
+    });
     const nextApprovedId =
       status === "approved"
         ? versionId
