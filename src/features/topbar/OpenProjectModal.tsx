@@ -1417,7 +1417,7 @@ export function OpenProjectModal({
                             {hasSameFileName && (
                               <span
                                 data-testid="project-hub-same-name-badge"
-                                className="rounded-[2px] border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-[var(--badge-warn-fg)]"
+                                className="rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--tone-amber-fg)]"
                               >
                                 同名ファイル区別中
                               </span>
@@ -1425,7 +1425,7 @@ export function OpenProjectModal({
                             {!hasSameFileName && hasSameTitle && (
                               <span
                                 data-testid="project-hub-same-title-badge"
-                                className="rounded-[2px] border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-[var(--badge-warn-fg)]"
+                                className="rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--tone-amber-fg)]"
                               >
                                 同名作品区別中
                               </span>

@@ -560,7 +560,7 @@ export function SpeedRampPanel({
               const next = actions.selectPreset(preset.id);
               setSelectedPointId(next.points[0]?.id ?? null);
             }}
-            className="h-[22px] whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            className="h-[22px] whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
             {preset.label}
           </button>
@@ -573,7 +573,7 @@ export function SpeedRampPanel({
             actions.reset();
             setSelectedPointId(null);
           }}
-          className="flex h-[22px] items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          className="flex h-[22px] items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
         >
           <RotateCcw className="h-2.5 w-2.5 shrink-0" />
           リセット
@@ -792,7 +792,7 @@ export function SpeedRampPanel({
               const added = actions.addPointAtPlayhead();
               setSelectedPointId(added.id);
             }}
-            className="flex shrink-0 items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            className="flex shrink-0 items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
             <Plus className="h-2.5 w-2.5 text-[var(--accent-focus)]" />
             現在位置に速度点
@@ -808,7 +808,7 @@ export function SpeedRampPanel({
           data-testid="speed-ramp-reverse-toggle"
           aria-pressed={liveConfig.reverse}
           onClick={() => actions.toggleReverse()}
-          className={`flex h-[24px] items-center justify-center gap-1 rounded-[2px] border px-2 text-[10px] font-medium transition-colors ${
+          className={`flex h-[24px] items-center justify-center gap-1 rounded-[2px] border px-2 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
             liveConfig.reverse
               ? "border-[var(--tone-purple-border)] bg-[var(--tone-purple-bg)] text-[var(--tone-purple-fg)]"
               : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -824,7 +824,7 @@ export function SpeedRampPanel({
           data-testid="speed-ramp-pitch-toggle"
           aria-pressed={liveConfig.preservePitch}
           onClick={() => actions.togglePreservePitch()}
-          className={`flex h-[24px] items-center justify-center gap-1 rounded-[2px] border px-2 text-[10px] font-medium transition-colors ${
+          className={`flex h-[24px] items-center justify-center gap-1 rounded-[2px] border px-2 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
             liveConfig.preservePitch
               ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
               : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -859,7 +859,7 @@ export function SpeedRampPanel({
               setFreezeHoldMs(clampFreezeHoldMs(parsed));
             }
           }}
-          className="h-[22px] w-20 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-right font-mono text-[10px] tabular-nums text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
+          className="h-[22px] w-20 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-right font-mono text-[10px] tabular-nums text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
         />
         <span className="text-[10px] text-[var(--text-muted)]">ms</span>
         <button
@@ -867,7 +867,7 @@ export function SpeedRampPanel({
           disabled={disabled}
           data-testid="speed-ramp-insert-freeze"
           onClick={() => actions.insertFreezeAtPlayhead(freezeHoldMs)}
-          className="ml-auto flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] px-2 text-[10px] font-medium text-[var(--tone-cyan-fg)] hover:bg-[var(--tone-cyan-bg-hover)]"
+          className="ml-auto flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] px-2 text-[10px] font-medium text-[var(--tone-cyan-fg)] hover:bg-[var(--tone-cyan-bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
         >
           <Snowflake className="h-2.5 w-2.5" />
           フリーズ挿入
@@ -903,7 +903,7 @@ export function SpeedRampPanel({
                 aria-pressed={active}
                 title={option.description}
                 onClick={() => actions.setInterpolation(option.id)}
-                className={`flex min-h-[24px] flex-auto items-center justify-center whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium leading-tight transition-colors ${
+                className={`flex min-h-[24px] flex-auto items-center justify-center whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium leading-tight transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                   active
                     ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                     : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -1057,7 +1057,7 @@ export function SpeedRampPanel({
           disabled={disabled}
           data-testid="speed-ramp-apply"
           onClick={() => actions.apply()}
-          className="flex h-[26px] w-full items-center justify-center gap-1.5 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[10px] font-semibold text-[var(--text-primary)] transition-colors hover:brightness-110"
+          className="flex h-[26px] w-full items-center justify-center gap-1.5 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[10px] font-semibold text-[var(--text-primary)] transition-colors hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
         >
           <Check className="h-3 w-3" />
           リタイムを適用 ({formatDurationSeconds(retimedDurationMs)})

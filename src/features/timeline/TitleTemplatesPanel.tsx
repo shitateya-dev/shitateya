@@ -530,7 +530,7 @@ function LiveTitleAspectPreview({ payload, aspect }: LiveMonitorPreviewProps) {
         </div>
 
         {/* Bottom HUD */}
-        <div className="pointer-events-none absolute inset-x-1 bottom-1 flex items-center justify-between text-[10px] font-mono text-[var(--text-secondary)]">
+        <div className="pointer-events-none absolute inset-x-1 bottom-1 flex items-center justify-between text-[10px] font-mono text-[var(--canvas-hud-fg)]">
           <span className="rounded-[2px] bg-black/65 px-1 py-0.5 tabular-nums">
             {coordinates.canvasWidth}×{coordinates.canvasHeight}
           </span>
@@ -857,7 +857,7 @@ export function TitleTemplatesPanel({
                         {template.name}
                       </span>
                       {template.isCustom && (
-                        <span className="shrink-0 whitespace-nowrap rounded-[2px] bg-[var(--accent-focus)]/20 px-1 py-0.2 text-[10px] font-medium text-[var(--accent-focus)]">
+                        <span className="shrink-0 whitespace-nowrap rounded-[2px] bg-[var(--accent-tint)] px-1 py-0.2 text-[10px] font-medium text-[var(--tone-blue-fg)]">
                           カスタム
                         </span>
                       )}
@@ -880,7 +880,7 @@ export function TitleTemplatesPanel({
                     aria-label={`${template.name} を削除`}
                     title="マイテンプレートを削除"
                     onClick={() => handleDeleteCustomTemplate(template.id)}
-                    className="absolute right-1 top-1 flex h-5 w-5 items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-black/75 text-[var(--text-secondary)] hover:border-[var(--status-danger)] hover:text-[var(--status-danger)]"
+                    className="absolute right-1 top-1 flex h-5 w-5 items-center justify-center rounded-[2px] border border-[var(--canvas-hud-border)] bg-[var(--canvas-hud-bg)] text-[var(--canvas-hud-fg)] hover:border-[var(--btn-danger-border)] hover:bg-[var(--btn-danger-bg)] hover:text-[var(--btn-danger-fg)]"
                   >
                     <Trash2 className="h-3 w-3" />
                   </button>
@@ -1269,7 +1269,7 @@ export function TitleTemplatesPanel({
               disabled={disabled}
               data-testid="title-save-custom-button"
               onClick={handleSaveCustomTemplate}
-              className="flex h-[24px] w-full items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)]"
+              className="flex h-[24px] w-full items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               <BookmarkPlus className="h-3 w-3 shrink-0" />
               <span>マイテンプレートとして保存</span>

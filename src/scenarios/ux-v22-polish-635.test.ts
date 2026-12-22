@@ -4,6 +4,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { contrastTextForHex, OnionSkinPanel } from "../features/photo/OnionSkinPanel";
+import { onionSkinActions } from "../features/photo/onionSkinStore";
 import { PresetTunerPanel } from "../features/presets/PresetTunerPanel";
 import { StoryboardCutEditor } from "../features/storyboard/StoryboardCutEditor";
 import { StoryboardCutStrip } from "../features/storyboard/StoryboardCutStrip";
@@ -122,14 +123,17 @@ function findColorPairDefects(src: string, file: string): string[] {
       issues.push(`${file}:${ln} parent disabled opacity wrapper`);
     }
 
-    // 3. Sub-10px font sizes (excluding PhotoViewport ruler corner `px`)
+    // 3. Sub-10px font sizes (strictly exclude only PhotoViewport ruler corner `px` cell)
     if (!isPhotoViewportRuler && !(file.endsWith("PhotoViewport.tsx") && />\s*px\s*</.test(line))) {
       for (const m of line.matchAll(/\btext-\[(\d+(?:\.\d+)?)px\]/g)) {
         const px = Number(m[1]);
         if (px < 10) {
-          // Exclude exact PhotoViewport ruler `px` line context
-          const context = lines.slice(Math.max(0, i - 3), Math.min(lines.length, i + 3)).join(" ");
-          if (file.endsWith("PhotoViewport.tsx") && px === 8 && context.includes("px")) continue;
+          const isRulerCorner =
+            file.endsWith("PhotoViewport.tsx") &&
+            px === 8 &&
+            line.includes("定規単位") === false &&
+            (lines[i - 1]?.includes("定規単位: px") ?? false);
+          if (isRulerCorner) continue;
           issues.push(`${file}:${ln} sub-10px text-[${m[1]}px]`);
         }
       }
@@ -144,9 +148,13 @@ function findColorPairDefects(src: string, file: string): string[] {
       issues.push(`${file}:${ln} bg-[var(--accent-focus)] with text-white`);
     }
 
-    // 5. bg-[var(--accent-tint)] with text-[var(--accent-focus)]
-    if (line.includes("bg-[var(--accent-tint)]") && line.includes("text-[var(--accent-focus)]")) {
-      issues.push(`${file}:${ln} bg-[var(--accent-tint)] with text-[var(--accent-focus)]`);
+    // 5. bg-[var(--accent-tint)] or translucent bg-[var(--accent-focus)]/NN with text-[var(--accent-focus)]
+    if (
+      (line.includes("bg-[var(--accent-tint)]") ||
+        /bg-\[var\(--accent-focus\)\]\/\d+/.test(line)) &&
+      line.includes("text-[var(--accent-focus)]")
+    ) {
+      issues.push(`${file}:${ln} translucent accent background with text-[var(--accent-focus)]`);
     }
 
     // 6. Translucent status-danger background paired with status-danger text
@@ -314,6 +322,7 @@ describe("Issue #635 / PR #636: UX v22 polish — contrast, typography, disabled
       }),
     );
 
+    onionSkinActions.loadTurnaroundSample("proj-test");
     const onionHtml = renderToStaticMarkup(
       createElement(OnionSkinPanel, {
         projectId: "proj-test",
@@ -328,6 +337,7 @@ describe("Issue #635 / PR #636: UX v22 polish — contrast, typography, disabled
         playheadOffsetMs: 0,
         config: createDefaultSpeedRampConfig(),
         onChange: () => {},
+        onApply: () => {},
         disabled: true,
       }),
     );
@@ -433,34 +443,58 @@ describe("Issue #635 / PR #636: UX v22 polish — contrast, typography, disabled
       }
     }
 
-    // Verify OnionSkinPanel inline color badges never force text-white on low-contrast hues (#3B82F6 / #22C55E)
-    for (const m of onionHtml.matchAll(
-      /data-testid="onion-skin-(?:before|after)-indicator"[^>]*style="background-color:([^";]+)[^"]*"[^>]*class="([^"]*)"/g,
-    )) {
-      const bg = parseColor(m[1].trim());
-      if (!bg) continue;
-      const usesWhite = /\btext-white\b/.test(m[2]);
-      const fgMatch = m[2].match(/color:([^";]+)/);
-      if (usesWhite) {
-        const ratio = contrastRatio([255, 255, 255, 1], bg);
-        if (ratio < 4.5) {
-          problems.push(`OnionSkinPanel indicator ${m[1]} text-white CR=${ratio.toFixed(2)}:1`);
-        }
-      } else if (fgMatch) {
-        const fg = parseColor(fgMatch[1]);
-        if (fg && contrastRatio(fg, bg) < 4.5) {
-          problems.push(`OnionSkinPanel indicator ${m[1]} low contrast`);
+    // Verify every disabled control in SpeedRampPanel and TitleTemplatesPanel carries explicit disabled tokens
+    for (const [name, html] of [
+      ["SpeedRampPanel(disabled)", speedRampDisabledHtml],
+      ["TitleTemplatesPanel(disabled)", titleTemplatesDisabledHtml],
+    ] as const) {
+      const disabledControlTags =
+        html.match(/<(button|input|select)\b[^>]*\bdisabled=""[^>]*>/g) ?? [];
+      expect(disabledControlTags.length, `${name} should render disabled controls`).toBeGreaterThan(
+        0,
+      );
+      for (const tag of disabledControlTags) {
+        if (
+          !tag.includes("disabled:opacity-100") ||
+          !tag.includes("disabled:bg-[var(--select-bg-disabled)]")
+        ) {
+          problems.push(
+            `${name}: disabled control missing explicit disabled tokens: ${tag.slice(0, 120)}`,
+          );
         }
       }
     }
-    for (const m of onionHtml.matchAll(
-      /class="([^"]*)"[^>]*data-testid="onion-skin-(?:before|after)-indicator"[^>]*style="background-color:([^";]+)/g,
-    )) {
-      const bg = parseColor(m[2].trim());
-      if (bg && /\btext-white\b/.test(m[1])) {
+
+    // Verify OnionSkinPanel inline color badges (attribute-order-independent) meet >= 4.5:1
+    const indicatorTags =
+      onionHtml.match(/<span\b[^>]*data-testid="onion-skin-(?:before|after)-indicator"[^>]*>/g) ??
+      [];
+    expect(
+      indicatorTags.length,
+      "OnionSkinPanel sample must render both before and after indicators",
+    ).toBeGreaterThanOrEqual(2);
+    for (const tag of indicatorTags) {
+      const styleMatch = tag.match(/\bstyle="([^"]*)"/);
+      const classMatch = tag.match(/\bclass="([^"]*)"/);
+      const bgMatch = styleMatch?.[1].match(/background-color:\s*([^;"]+)/i);
+      const fgMatch = styleMatch?.[1].match(/(?:^|;)\s*color:\s*([^;"]+)/i);
+      expect(bgMatch, `Missing background-color in ${tag}`).toBeTruthy();
+      const bg = requireColor(bgMatch?.[1] ?? "", "indicator bg");
+      if (classMatch?.[1] && /\btext-white\b/.test(classMatch[1])) {
         const ratio = contrastRatio([255, 255, 255, 1], bg);
         if (ratio < 4.5) {
-          problems.push(`OnionSkinPanel indicator ${m[2]} text-white CR=${ratio.toFixed(2)}:1`);
+          problems.push(
+            `OnionSkinPanel indicator ${bgMatch?.[1]} text-white CR=${ratio.toFixed(2)}:1`,
+          );
+        }
+      } else {
+        expect(fgMatch, `Missing explicit contrast color in ${tag}`).toBeTruthy();
+        const fg = requireColor(fgMatch?.[1] ?? "", "indicator fg");
+        const ratio = contrastRatio(fg, bg);
+        if (ratio < 4.5) {
+          problems.push(
+            `OnionSkinPanel indicator ${bgMatch?.[1]} fg=${fgMatch?.[1]} CR=${ratio.toFixed(2)}:1`,
+          );
         }
       }
     }

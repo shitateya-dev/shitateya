@@ -4200,7 +4200,7 @@ export function PhotoViewport({
                   data-viewport-control="true"
                   aria-label="スポイトエラー通知を閉じる"
                   onClick={() => photoProActions.setEyedropperDiagnostic(null)}
-                  className="flex h-5 w-5 shrink-0 items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-white/10 hover:text-[var(--text-primary)]"
+                  className="flex h-5 w-5 shrink-0 items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                 >
                   <X className="h-3 w-3" />
                 </button>

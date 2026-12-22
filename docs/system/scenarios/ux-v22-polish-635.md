@@ -3,10 +3,10 @@
 ## ボーイスカウト整理（事前調査結論）
 
 - **結論**: **局所対応**（先行別 Issue 切り出し不要）
-- **根拠**: 今回の変更は、既存 17 コンポーネント内に閉じたエラー・警告・強調ボタン・診断表示の配色トークン置換（`--btn-danger-*` / `--tone-*` / `--accent-on-solid` / `--tone-blue-fg` / `--tone-purple-fg` / `--tone-cyan-fg` / 動的明度テキスト）、非幾何 `< 10px` UI 文字の 10px 以上への引き上げ、低コントラストな `disabled:opacity-*` および親ラッパー `opacity-60` の除去と高コントラスト無効トークン（`disabled:opacity-100`）への置換、およびハードコード暗色背景・文字色のテーマトークン化に限定される。コンポーネント分割・層移動・公開契約変更・他 PR 対象ファイルへの波及はないため、本丸内で局所対応とする。
+- **根拠**: 今回の変更は、既存 18 コンポーネント内に閉じたエラー・警告・強調ボタン・診断表示の配色トークン置換（`--btn-danger-*` / `--tone-*` / `--accent-on-solid` / `--tone-blue-fg` / `--tone-purple-fg` / `--tone-cyan-fg` / 動的明度テキスト）、非幾何 `< 10px` UI 文字の 10px 以上への引き上げ、低コントラストな `disabled:opacity-*` および親ラッパー `opacity-60` の除去と高コントラスト無効トークン（`disabled:opacity-100`）への置換、およびハードコード暗色背景・文字色のテーマトークン化に限定される。コンポーネント分割・層移動・公開契約変更・他 PR 対象ファイルへの波及はないため、本丸内で局所対応とする。
 - **固定暗色サブパネル・別対応境界**:
   - 本丸では `PhotoViewport.tsx` のエラー診断カード（L4122-4197）および `TimelineInspector.tsx` の固定暗色サブパネル・危険/警告ボタン群（L621-669, L839-924, L1461-1510）を**すべてテーマ連動トークン（`--bg-surface` / `--bg-panel` / `--btn-danger-*` / `--tone-amber-*` / `--tone-cyan-*` / `--text-primary`）へ統一する**（暗色固定とテーマ連動の混在を残さない）。
-  - 対象外とした中規模パネル群（例: キーフレームグラフ・モーション追跡・アクションマクロ・色スウォッチ・レタッチ/覆い焼きパネル・世界観設定・音声パネル等）の `< 10px` / `disabled:opacity-*` / 親 `opacity-*` 整理は、変更範囲を 17 ファイルに絞るため本 PR には押し込まず別対応とする。
+  - 対象外とした中規模パネル群（例: キーフレームグラフ・モーション追跡・アクションマクロ・色スウォッチ・レタッチ/覆い焼きパネル・世界観設定・音声パネル等）の `< 10px` / `disabled:opacity-*` / 親 `opacity-*` 整理は、変更範囲を 18 ファイルに絞るため本 PR には押し込まず別対応とする。
 
 ## 非干渉制約
 
@@ -40,7 +40,7 @@
 
 ## 想定利用者と目的
 
-動画・画像・アニメの制作者が、**明るい画面表示（Light）・暗い画面表示（Dark）**の両方、および **1366×768（ノート PC 相当）・1920×1080（大画面）** の両画面サイズにおいて、対象 17 画面でエラー・警告・無効状態・強調ボタン・診断表示・補助ラベルを迷わず識別し、誤操作なく編集を続けられるようにする。
+動画・画像・アニメの制作者が、**明るい画面表示（Light）・暗い画面表示（Dark）**の両方、および **1366×768（ノート PC 相当）・1920×1080（大画面）** の両画面サイズにおいて、対象 18 画面でエラー・警告・無効状態・強調ボタン・診断表示・補助ラベルを迷わず識別し、誤操作なく編集を続けられるようにする。
 
 ## 利用者シナリオ
 
@@ -77,14 +77,14 @@
      - 枠線なし小型ボタンへ `disabled:border-*` を足す場合は素の `border-transparent` を予約し、2px のガタつきや Tailwind v4 カスケード競合（`enabled:border-transparent` と `hover:border-*` の併存）を起こさない。
      - `OnionSkinPanel.tsx:L248, L259` の `style={{ backgroundColor: beforeColor/afterColor }}` 上の `text-white` を、背景色の相対輝度に応じて `#111318` / `#ffffff` のうちコントラスト比が高い方を選ぶヘルパー関数へ置換し、既定 `#3B82F6` / `#22C55E` および任意のユーザー指定色で **4.5:1 以上**を確保する。
      - `OnionSkinPanel` と `PhotoViewport.tsx:L5363` の `bg-[var(--accent-focus)] text-white`（Dark **3.25:1**）を `text-[var(--accent-on-solid)]`（Dark **5.72:1** / Light **6.70:1**）へ統一する。
-     - 対象 17 ファイル内のすべての `bg-[var(--accent-tint)]` + `text-[var(--accent-focus)]`（`OpenProjectModal.tsx:L1536`, `RenderQueuePanel.tsx:L183`, `StoryboardCutEditor.tsx:L681`, `TimelineInspector.tsx:L1568`, `SubtitleInspectorTab.tsx:L360, L1844`, `KaraokeSubtitlePanel.tsx:L313`, `PhotoViewport.tsx:L5826`）を `text-[var(--tone-blue-fg)]` へ統一する。
+     - 対象 18 ファイル内のすべての `bg-[var(--accent-tint)]` + `text-[var(--accent-focus)]`（`OpenProjectModal.tsx:L1536`, `RenderQueuePanel.tsx:L183`, `StoryboardCutEditor.tsx:L681`, `TimelineInspector.tsx:L1568`, `SubtitleInspectorTab.tsx:L360, L1844`, `KaraokeSubtitlePanel.tsx:L313`, `PhotoViewport.tsx:L5826`）を `text-[var(--tone-blue-fg)]` へ統一する。
 
 ### シナリオ 4: 回帰検証・ビルド済み CSS カスケード・実ブラウザ確認と明確な除外境界
 
 - **自動テスト (`src/scenarios/ux-v22-polish-635.test.ts`)**: 修正前に期待理由で失敗し、修正後に全件通過することを検証する。正規表現一致だけに頼らず、以下を具体的に検査する:
   1. **テーマトークン & インライン背景色のコントラスト実計算**（Dark・Light 両方、4.5:1 以上）: `--btn-danger-*`, `--tone-*`, `--accent-on-solid`, `OnionSkinPanel` の `beforeColor`/`afterColor` 既定値（`#3B82F6`, `#22C55E`）に対する文字色選択ヘルパーの実行結果。
   2. **コンポーネント実描画（`renderToStaticMarkup`）検証**: `StoryboardCutStrip`, `StoryboardCutEditor`, `OnionSkinPanel`（`disabled` 状態含む）、`RenderQueuePanel`（`queued`/`running`/`completed`/`failed`/`cancelled` 全状態）、`PresetTunerPanel`（エラー・警告状態）等、条件分岐を含む要素で `disabled:opacity-*`（100 未満）・非 `disabled:` 親 `opacity-60`・`<10px` 非幾何ラベル・`text-amber-300`/`text-cyan-100`/`text-cyan-300`/`text-[#fecaca]`/`text-[#fde68a]`/`text-[#f0c975]`/`text-[#8b5cf6]`/`text-[#e11d48]` が残っていないこと。
-  3. **全 17 ファイルの禁止パターン検査**: `disabled:opacity-<100`, 無効ラッパー `opacity-60`, `bg-[var(--accent-focus)]` + `text-white`, `bg-[var(--accent-tint)]` + `text-[var(--accent-focus)]`, `bg-[var(--status-danger)]/<N>` + `text-[var(--status-danger)]`, 素の `text-[var(--status-danger)]`（ホバー限定を除く）, ハードコード暗色診断カード混在（`PhotoViewport` L4122-4197、`TimelineInspector` L621-669/L839-924/L1461-1510）, `enabled:border-transparent` と `hover:border-*` の併存。
+  3. **全 18 ファイルの禁止パターン検査**: `disabled:opacity-<100`, 無効ラッパー `opacity-60`, `bg-[var(--accent-focus)]` + `text-white`, `bg-[var(--accent-tint)]` + `text-[var(--accent-focus)]`, `bg-[var(--status-danger)]/<N>` + `text-[var(--status-danger)]`, 素の `text-[var(--status-danger)]`（ホバー限定を除く）, ハードコード暗色診断カード混在（`PhotoViewport` L4122-4197、`TimelineInspector` L621-669/L839-924/L1461-1510）, `enabled:border-transparent` と `hover:border-*` の併存。
   4. **ビルド済み Tailwind v4 CSS カスケード順検証**: `dist/assets/*.css` 上で `disabled:*` が `hover:*` より後に出力されること。
 - **品質ゲート**: `python3 scripts/arch-check.py && pnpm typecheck && pnpm lint && pnpm test && pnpm build` が全件通過すること（`cargo` は実行しない）。
 - **実ブラウザ確認**: 本番ビルド（`vite preview`）を Headless Chromium で `1366×768` および `1920×1080` × Dark / Light で開き、コンソールエラー `0`・ページエラー `0`・横はみ出し `0px` を確認する。変更前後の注釈付きスクリーンショット（`screenshot-redact` + `pr-media-attach`）を PR 本文へ添付する。
