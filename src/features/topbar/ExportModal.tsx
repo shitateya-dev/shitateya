@@ -27,7 +27,11 @@ import {
 } from "../../app/studioTypes";
 import { audioMixPresetLabel, formatTimecode } from "../../app/timecode";
 import type { StudioStateController } from "../../app/useStudioState";
-import type { AudioMixPresetDto, ImageExportFormatDto } from "../../generated/bindings";
+import type {
+  AudioMixPresetDto,
+  ImageExportFormatDto,
+  VideoVariantTargetSpecDto,
+} from "../../generated/bindings";
 import {
   classifyPhotoError,
   formatPhotoDiagnosticSummary,
@@ -78,6 +82,7 @@ import {
   stripRenderFileExtension,
   useRenderQueueJobs,
 } from "./renderQueueEngine";
+import { VideoMultiAspectSection } from "./VideoMultiAspectSection";
 
 export type ExportModalTab = "photo" | "video" | "queue";
 
@@ -965,6 +970,64 @@ export function ExportModal({
     }
   };
 
+  const handleRunMultiAspectBatchExport = async (variants: VideoVariantTargetSpecDto[]) => {
+    if (!studio.exportTimelineVideoVariants || variants.length === 0) return null;
+    cancelRequestedRef.current = false;
+    setLocalExportDiagnostic(null);
+    setBusy(true);
+    setLocalProgress({
+      status: "running",
+      percent: 15,
+      stageLabel: `複数縦横比 (${variants.length} 本) を非破壊リフレーム書き出し中...`,
+      etaSeconds: Math.max(2, Math.round(estimate.effectiveDurationSec * 0.4 * variants.length)),
+    });
+    try {
+      const safeName = fileName.trim() || studio.project?.name || "shitateya_export";
+      const results = await studio.exportTimelineVideoVariants({
+        baseName: safeName,
+        fps: videoFps,
+        mixPreset,
+        includeSubtitles,
+        variants,
+        qualityPreset,
+        videoBitrateKbps: customBitrateKbps,
+        loudnessTargetLufs: loudnessTargetToLufs(loudnessTarget),
+        ...(rangeMode === "io_range" && estimate.isIoRangeApplied
+          ? {
+              rangeStartMs: estimate.rangeStartMs,
+              rangeEndMs: estimate.rangeEndMs,
+            }
+          : {}),
+      });
+      if (cancelRequestedRef.current) return null;
+      if (results && results.length > 0) {
+        setLocalProgress({
+          status: "completed",
+          percent: 100,
+          stageLabel: `複数縦横比 ${results.length} 本の書き出し完了`,
+          etaSeconds: 0,
+        });
+      } else {
+        setLocalProgress(null);
+      }
+      return results;
+    } catch (err) {
+      if (cancelRequestedRef.current) return null;
+      const diagnostic = classifyPhotoError(err, "export");
+      setLocalExportDiagnostic(diagnostic);
+      setLocalProgress({
+        status: "error",
+        percent: 100,
+        stageLabel: diagnostic.title,
+        etaSeconds: null,
+        errorMessage: formatPhotoDiagnosticSummary(diagnostic),
+      });
+      return null;
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const primaryActionLabel = isExportRunning
     ? "書き出し中..."
     : target === "photo"
@@ -1715,6 +1778,17 @@ export function ExportModal({
                     </select>
                   </label>
                 </div>
+              </div>
+
+              {/* Multi-aspect non-destructive batch deliver (Issue #459) */}
+              <div className="border-t border-[var(--border-subtle)] pt-2">
+                <VideoMultiAspectSection
+                  baseFileName={fileName.trim() || studio.project.name || "shitateya_export"}
+                  projectWidth={projectVideoWidth}
+                  projectHeight={projectVideoHeight}
+                  disabled={isExportRunning}
+                  onExportVariants={handleRunMultiAspectBatchExport}
+                />
               </div>
             </div>
           )}

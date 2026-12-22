@@ -80,6 +80,7 @@ import type {
   EasingKindDto,
   EffectKindDto,
   EffectSpecDto_Deserialize,
+  ExportedVideoVariantResultDto,
   ExportImageResultDto,
   ExportProgressEventDto_Serialize,
   ExportPsdResultDto,
@@ -108,6 +109,7 @@ import type {
   TransitionSpecDto,
   UpdateShapeLayerInput_Deserialize,
   UpdateTextLayerInput_Deserialize,
+  VideoVariantTargetSpecDto,
   WorkspaceModeDto,
 } from "../generated/bindings";
 import { createDefaultStudioClient, type ExtendedStudioClient } from "./studioClient";
@@ -2072,6 +2074,19 @@ export interface StudioStateController {
     videoBitrateKbps?: number | null;
     loudnessTargetLufs?: number | null;
   }) => Promise<ExportVideoResultDto | null>;
+  exportTimelineVideoVariants?: (options: {
+    baseName: string;
+    outputDir?: string | null;
+    fps: number;
+    mixPreset: AudioMixPresetDto;
+    includeSubtitles: boolean;
+    variants: VideoVariantTargetSpecDto[];
+    rangeStartMs?: number | null;
+    rangeEndMs?: number | null;
+    qualityPreset?: string | null;
+    videoBitrateKbps?: number | null;
+    loudnessTargetLufs?: number | null;
+  }) => Promise<ExportedVideoVariantResultDto[] | null>;
   inspectPreviewCache?: (scale?: PreviewScaleOption) => Promise<PreviewCachePlan | null>;
   preparePreviewCache?: (
     scale?: PreviewScaleOption,
@@ -4798,6 +4813,76 @@ export function useStudioState(
     [client, project, runAction],
   );
 
+  const exportTimelineVideoVariants = useCallback(
+    async (exportOptions: {
+      baseName: string;
+      outputDir?: string | null;
+      fps: number;
+      mixPreset: AudioMixPresetDto;
+      includeSubtitles: boolean;
+      variants: VideoVariantTargetSpecDto[];
+      rangeStartMs?: number | null;
+      rangeEndMs?: number | null;
+      qualityPreset?: string | null;
+      videoBitrateKbps?: number | null;
+      loudnessTargetLufs?: number | null;
+    }): Promise<ExportedVideoVariantResultDto[] | null> => {
+      if (!project || exportOptions.variants.length === 0) return null;
+      const extended = client as ExtendedStudioClient;
+      const exportVariantsFn = extended.exportTimelineVideoVariants;
+      if (!exportVariantsFn) {
+        setLastError("複数縦横比一括書き出しはこの環境では利用できません");
+        return null;
+      }
+      let outputDir = exportOptions.outputDir?.trim() || "";
+      if (!outputDir) {
+        if (client.mode === "tauri" && extended.pickDirectoryPath) {
+          const picked = await extended.pickDirectoryPath({
+            title: "複数縦横比 MP4 の書き出し先フォルダを選択",
+          });
+          if (!picked) {
+            return null;
+          }
+          outputDir = picked;
+        } else {
+          outputDir = "exports";
+        }
+      }
+      const results = await runAction(
+        () =>
+          exportVariantsFn({
+            projectId: project.id,
+            outputDir,
+            baseName: exportOptions.baseName,
+            fps: exportOptions.fps,
+            mixPreset: exportOptions.mixPreset,
+            includeSubtitles: exportOptions.includeSubtitles,
+            variants: exportOptions.variants,
+            ...(exportOptions.rangeStartMs != null
+              ? { rangeStartMs: Math.max(0, Math.round(exportOptions.rangeStartMs)) }
+              : {}),
+            ...(exportOptions.rangeEndMs != null
+              ? { rangeEndMs: Math.max(0, Math.round(exportOptions.rangeEndMs)) }
+              : {}),
+            ...(exportOptions.qualityPreset ? { qualityPreset: exportOptions.qualityPreset } : {}),
+            ...(exportOptions.videoBitrateKbps != null
+              ? { videoBitrateKbps: Math.round(exportOptions.videoBitrateKbps) }
+              : {}),
+            ...(exportOptions.loudnessTargetLufs != null
+              ? { loudnessTargetLufs: exportOptions.loudnessTargetLufs }
+              : {}),
+          }),
+        `複数縦横比 MP4 一括書き出し完了 (${exportOptions.variants.length} 本)`,
+      );
+      if (results && results.length > 0) {
+        const dims = results.map((r) => `${r.width}×${r.height}`).join(" / ");
+        setLastExportSummary(`${results.length} 本一括書き出し完了 (${dims})`);
+      }
+      return results;
+    },
+    [client, project, runAction],
+  );
+
   const updateProjectSettings = useCallback(
     async (settings: {
       width: number;
@@ -5288,6 +5373,7 @@ export function useStudioState(
     importSubtitlesSrt,
     exportSubtitlesSrt,
     exportTimelineVideo,
+    exportTimelineVideoVariants,
     inspectPreviewCache,
     preparePreviewCache,
     cancelPreviewCache,

@@ -13,6 +13,7 @@ import {
   sanitizeProjectFileStem,
   setDialogDirInMap,
 } from "../features/topbar/projectHubModel";
+import { buildVariantPreviewFilename } from "../features/topbar/videoMultiAspectPlan";
 import {
   buildSampleCameraShakePath,
   buildSampleTrackingSequence,
@@ -50,12 +51,14 @@ import {
   type DialogDirsDto_Serialize,
   type DialogKindDto,
   type DiscoveredProjectFileDto_Serialize,
+  type ExportedVideoVariantResultDto,
   type ExportImageInput_Deserialize,
   type ExportImageResultDto,
   type ExportProgressEventDto_Serialize,
   type ExportPsdInput,
   type ExportPsdResultDto,
   type ExportSubtitlesSrtInput_Deserialize,
+  type ExportTimelineVideoVariantsInput_Deserialize,
   type ExportVideoInput_Deserialize,
   type ExportVideoResultDto,
   type GetDialogDirInput,
@@ -210,6 +213,9 @@ export interface ExtendedStudioClient extends StudioClient {
     input: PreparePreviewCacheInput_Deserialize,
   ) => Promise<PreviewCachePlanDto_Serialize>;
   cancelPreviewCache?: (input: CancelPreviewCacheInput) => Promise<boolean>;
+  exportTimelineVideoVariants?: (
+    input: ExportTimelineVideoVariantsInput_Deserialize,
+  ) => Promise<ExportedVideoVariantResultDto[]>;
 }
 
 export function isTauriRuntime(): boolean {
@@ -2857,6 +2863,56 @@ export function createBrowserStudioClient(options?: {
       };
     },
 
+    async exportTimelineVideoVariants(
+      input: ExportTimelineVideoVariantsInput_Deserialize,
+    ): Promise<ExportedVideoVariantResultDto[]> {
+      const record = requireRecord(input.projectId);
+      const tl = record.timeline;
+      if (!input.variants || input.variants.length === 0) {
+        throw new Error("書き出す縦横比ターゲットを 1 つ以上選択してください");
+      }
+      const hasRange =
+        typeof input.rangeStartMs === "number" &&
+        typeof input.rangeEndMs === "number" &&
+        input.rangeEndMs > input.rangeStartMs;
+      const durationMs = hasRange
+        ? Math.max(1, Math.round((input.rangeEndMs ?? 0) - (input.rangeStartMs ?? 0)))
+        : Math.max(1000, tl.totalDurationMs);
+      const cleanDir = input.outputDir.trim().replace(/[\\/]+$/, "") || "exports";
+      const results: ExportedVideoVariantResultDto[] = [];
+      const total = input.variants.length;
+
+      for (let i = 0; i < total; i += 1) {
+        const variant = input.variants[i];
+        const fileName = buildVariantPreviewFilename(input.baseName, variant.outputSuffix);
+        const outputPath = joinPathWithFilename(cleanDir, fileName);
+        const pct = Math.min(100, Math.round(((i + 1) / total) * 100));
+        for (const handler of exportProgressListeners) {
+          handler({
+            projectId: input.projectId,
+            percent: pct,
+            stage: `[${i + 1}/${total}] ${variant.label} — 書き出し完了`,
+            etaSeconds: i + 1 >= total ? 0 : 1,
+            outTimeMs: durationMs,
+            totalDurationMs: durationMs,
+          });
+        }
+        const approxBytes = Math.round(
+          ((variant.width * variant.height) / (1920 * 1080)) * (durationMs / 1000) * 620_000,
+        );
+        results.push({
+          variantId: variant.id,
+          label: variant.label,
+          width: variant.width,
+          height: variant.height,
+          outputPath,
+          durationMs,
+          fileSizeBytes: Math.max(32_768, approxBytes),
+        });
+      }
+      return results;
+    },
+
     async subscribeExportProgress(
       handler: (event: ExportProgressEventDto_Serialize) => void,
     ): Promise<() => void> {
@@ -3160,6 +3216,7 @@ export function createTauriStudioClient(
     preparePreviewCache: (input) => tauriCommands.preparePreviewCache(input),
     cancelPreviewCache: (input) => tauriCommands.cancelPreviewCache(input),
     exportVideo: (input) => tauriCommands.exportVideo(input),
+    exportTimelineVideoVariants: (input) => tauriCommands.exportTimelineVideoVariants(input),
 
     async subscribeExportProgress(handler) {
       const unlisten = await listen<ExportProgressEventDto_Serialize>(
