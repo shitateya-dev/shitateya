@@ -322,7 +322,7 @@ export function PresetsBrowserPanel({
                       onDragEnd={handlePresetDragEnd}
                       className={`cursor-grab rounded-[2px] border p-2 transition-colors active:cursor-grabbing ${
                         isDraggingThis
-                          ? "border-cyan-400 bg-cyan-500/15 opacity-75"
+                          ? "border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] opacity-75"
                           : selected
                             ? "border-[var(--accent-focus)] bg-[var(--accent-tint)]"
                             : compat.applicable

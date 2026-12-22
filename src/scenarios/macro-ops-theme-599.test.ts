@@ -158,7 +158,10 @@ describe("Issue #599: アクション検索・お気に入り固定・独自ア�
     ];
     for (const rel of files) {
       const source = readFileSync(resolve(process.cwd(), rel), "utf8");
-      const matches = source.match(/(?:bg|text|border|fill)-\[#[0-9a-fA-F]{3,8}\]/g) ?? [];
+      const matches =
+        source.match(
+          /(?:bg|text|border|fill)-(?:(?:slate|zinc|neutral|gray|stone|black|white|amber|red|green|blue|emerald|cyan|purple|rose|sky|yellow)-[0-9]+|\[#[0-9a-fA-F]{3,8}\])/g,
+        ) ?? [];
       expect(matches, `${rel} に固定色 Tailwind クラスが残っています`).toEqual([]);
     }
 
