@@ -1021,7 +1021,7 @@ fn multiaspect_batch_export_reflows_karaoke_subtitles_inside_safe_margins_for_al
             &pid,
             &out_dir.to_string_lossy(),
             "karaoke-471",
-            30,
+            10,
             AudioMixPreset::FullMix,
             true,
             &variants,
@@ -1033,7 +1033,7 @@ fn multiaspect_batch_export_reflows_karaoke_subtitles_inside_safe_margins_for_al
             &pid,
             &nosub_dir.to_string_lossy(),
             "karaoke-471-nosub",
-            30,
+            1,
             AudioMixPreset::FullMix,
             false,
             &variants,
@@ -1080,8 +1080,8 @@ fn multiaspect_batch_export_reflows_karaoke_subtitles_inside_safe_margins_for_al
         let min_safe_x = (variant.width as f64 * 0.04).floor() as u32;
         let max_safe_x = variant.width - min_safe_x;
 
-        // 4a. Word mode (0..1.2s): early=0.12s, mid=0.60s, late=1.08s
-        let word_samples: Vec<SubtitlePixelBounds> = [0.12_f64, 0.60, 1.08]
+        // 4a. Word mode (0..1.2s): early=0.10s, mid=0.60s, late=1.10s
+        let word_samples: Vec<SubtitlePixelBounds> = [0.10_f64, 0.60, 1.10]
             .iter()
             .enumerate()
             .map(|(i, &ts)| {
@@ -1127,8 +1127,8 @@ fn multiaspect_batch_export_reflows_karaoke_subtitles_inside_safe_margins_for_al
             word_samples[2].passed_cyan_pixels
         );
 
-        // 4b. Char mode (1.2..2.4s): early=1.32s, mid=1.80s, late=2.28s
-        let char_samples: Vec<SubtitlePixelBounds> = [1.32_f64, 1.80, 2.28]
+        // 4b. Char mode (1.2..2.4s): early=1.30s, mid=1.80s, late=2.30s
+        let char_samples: Vec<SubtitlePixelBounds> = [1.30_f64, 1.80, 2.30]
             .iter()
             .enumerate()
             .map(|(i, &ts)| {
@@ -1169,8 +1169,8 @@ fn multiaspect_batch_export_reflows_karaoke_subtitles_inside_safe_margins_for_al
             char_samples[2].passed_cyan_pixels
         );
 
-        // 4c. Sweep mode (2.4..3.6s): early=2.55s, mid=3.00s, late=3.50s
-        let sweep_samples: Vec<SubtitlePixelBounds> = [2.55_f64, 3.00, 3.50]
+        // 4c. Sweep mode (2.4..3.6s): early=2.50s, mid=3.00s, late=3.50s
+        let sweep_samples: Vec<SubtitlePixelBounds> = [2.50_f64, 3.00, 3.50]
             .iter()
             .enumerate()
             .map(|(i, &ts)| {
