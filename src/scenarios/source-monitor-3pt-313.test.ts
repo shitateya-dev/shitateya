@@ -604,6 +604,8 @@ describe("Issue #313: ソースモニター & 3点編集（IN/OUT・範囲再生
     expect(sourceModeHtml).toContain('data-view-mode="source"');
     expect(sourceModeHtml).toContain('data-testid="monitor-source-viewport"');
     expect(sourceModeHtml).toContain('data-testid="source-monitor-panel"');
+    expect(sourceModeHtml).toContain('data-testid="source-overlay-badge"');
+    expect(sourceModeHtml).not.toContain(">SOURCE<");
     expect(sourceModeHtml).toContain('data-testid="source-monitor-range-highlight"');
     expect(sourceModeHtml).toContain("選択尺 00:03.20");
     expect(sourceModeHtml).toContain("範囲再生");
@@ -621,6 +623,32 @@ describe("Issue #313: ソースモニター & 3点編集（IN/OUT・範囲再生
     expect(dualModeHtml).toContain('data-testid="source-monitor-panel"');
     expect(dualModeHtml).toContain('data-testid="monitor-dual-program-pane"');
     expect(dualModeHtml).toContain('data-testid="monitor-stage"');
+    expect(dualModeHtml).not.toContain(">SOURCE<");
+
+    // 4.5 (Issue #342): ノートPC 1280×720 の2画面表示で静止画素材を読み込んでも配置尺（2秒/4秒/6秒/10秒）と日本語「ソース」バッジが表示される
+    const stillItem = mediaPool[2];
+    sourceMonitorStoreActions.loadAsset({
+      assetId: stillItem.id,
+      assetName: stillItem.name,
+      kind: stillItem.kind,
+      sourcePath: stillItem.sourcePath,
+      durationMs: stillItem.durationMs,
+      switchDisplayMode: "dual",
+    });
+    const laptopStudio = buildStudioStub(project, timeline, mediaPool, {
+      density: "laptop",
+      viewportWidth: 1280,
+    });
+    const laptopDualStillHtml = renderToStaticMarkup(
+      createElement(ProgramMonitor, { studio: laptopStudio }),
+    );
+    expect(laptopDualStillHtml).toContain('data-testid="source-image-duration-presets"');
+    expect(laptopDualStillHtml).toContain(">2秒<");
+    expect(laptopDualStillHtml).toContain(">4秒<");
+    expect(laptopDualStillHtml).toContain(">6秒<");
+    expect(laptopDualStillHtml).toContain(">10秒<");
+    expect(laptopDualStillHtml).not.toContain(">2s<");
+    expect(laptopDualStillHtml).not.toContain(">SOURCE<");
 
     // 5. 音声素材を読み込むと波形ステージ + 配置先トラック A1 が選ばれる
     sourceMonitorStoreActions.loadAsset({
@@ -782,9 +810,16 @@ describe("Issue #313: ソースモニター & 3点編集（IN/OUT・範囲再生
       sourceInMs: 5_000,
     });
 
-    // 成功トーストが3回発行されている
+    // 成功トーストが3回発行され、いずれもタイムライン見出しと一致した日本語トラック名で通知される（Issue #342）
     const toasts = getRecoveryState().toasts;
     expect(toasts).toHaveLength(3);
     expect(toasts.every((t) => t.severity === "success")).toBe(true);
+    expect(insertResult?.trackName).toBe("V1 メイン映像");
+    expect(overwriteResult?.trackName).toBe("V1 メイン映像");
+    expect(audioInsertResult?.trackName).toBe("A1 BGM");
+    expect(toasts[0]?.message).toContain("V1 メイン映像");
+    expect(toasts[1]?.message).toContain("V1 メイン映像");
+    expect(toasts[2]?.message).toContain("A1 BGM");
+    expect(toasts.every((t) => !t.message.includes("Video 1"))).toBe(true);
   });
 });

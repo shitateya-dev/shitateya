@@ -48,6 +48,7 @@ import {
   resolveAutomationDurationMs,
 } from "./audioAutomationEngine";
 import {
+  applyInteractiveEqBandEdit,
   clampFinite,
   createDefaultEqBands,
   createDefaultFairlightChain,
@@ -550,6 +551,7 @@ export function FairlightRackPanel({
 
   const eqSvgRef = useRef<SVGSVGElement>(null);
   const draggingBandRef = useRef<number | null>(null);
+  const latestDraggedChainRef = useRef<FairlightAudioChain | null>(null);
   const audioEngineRef = useRef<FairlightWebAudioEngine | null>(null);
   const loudnessAccumulatorRef = useRef<RollingLoudnessAccumulator | null>(null);
   const rafIdRef = useRef<number | null>(null);
@@ -974,6 +976,7 @@ export function FairlightRackPanel({
 
   const selectedBand: EqBandConfig = chain.eq.bands[selectedBandIndex] ?? chain.eq.bands[0];
   const chainBypassed = !chain.enabled;
+  const eqBypassed = chainBypassed || !chain.eq.enabled;
 
   // Combined 6-band EQ response + selected band highlight curve
   const combinedEqSamples = useMemo(
@@ -1198,31 +1201,38 @@ export function FairlightRackPanel({
     patch: Partial<Pick<EqBandConfig, "enabled" | "filterType" | "frequencyHz" | "gainDb" | "q">>,
     meta?: { immediate?: boolean },
   ) => {
-    commitChain(updateEqBandInChain(chain, selectedBandIndex, patch), meta);
+    if (chainBypassed) return;
+    commitChain(applyInteractiveEqBandEdit(chain, selectedBandIndex, patch), meta);
   };
 
   const handleBandPointerDown = (e: ReactPointerEvent<SVGGElement>, bandIndex: number) => {
-    if (e.button !== 0 || chainBypassed || !chain.eq.enabled) return;
+    if (e.button !== 0 || chainBypassed) return;
     e.stopPropagation();
     setSelectedBandIndex(bandIndex);
     draggingBandRef.current = bandIndex;
-    eqSvgRef.current?.setPointerCapture(e.pointerId);
+    latestDraggedChainRef.current = null;
+    try {
+      eqSvgRef.current?.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore synthetic pointer events without an active pointer id
+    }
   };
 
   const handleEqSvgPointerMove = (e: ReactPointerEvent<SVGSVGElement>) => {
     const idx = draggingBandRef.current;
-    if (idx === null || !eqSvgRef.current) return;
-    const band = chain.eq.bands[idx];
+    if (idx === null || !eqSvgRef.current || chainBypassed) return;
+    const baseChain = latestDraggedChainRef.current ?? chain;
+    const band = baseChain.eq.bands[idx];
     if (!band) return;
     const rect = eqSvgRef.current.getBoundingClientRect();
     const coords = computeEqBandFromPointer(e.clientX, e.clientY, rect, band.filterType);
-    commitChain(
-      updateEqBandInChain(chain, idx, {
-        enabled: true,
-        frequencyHz: coords.frequencyHz,
-        gainDb: coords.gainDb,
-      }),
-    );
+    const nextChain = applyInteractiveEqBandEdit(baseChain, idx, {
+      enabled: true,
+      frequencyHz: coords.frequencyHz,
+      gainDb: coords.gainDb,
+    });
+    latestDraggedChainRef.current = nextChain;
+    commitChain(nextChain);
   };
 
   const handleEqSvgPointerUp = (e: ReactPointerEvent<SVGSVGElement>) => {
@@ -1231,18 +1241,22 @@ export function FairlightRackPanel({
       if (e.currentTarget.hasPointerCapture(e.pointerId)) {
         e.currentTarget.releasePointerCapture(e.pointerId);
       }
-      commitChain(chain, { immediate: true });
+      const committed = latestDraggedChainRef.current;
+      latestDraggedChainRef.current = null;
+      if (committed) {
+        commitChain(committed, { immediate: true });
+      }
     }
   };
 
   const handleEqWheel = (e: ReactWheelEvent<SVGSVGElement>, targetBandIdx?: number) => {
-    if (chainBypassed || !chain.eq.enabled) return;
+    if (chainBypassed) return;
     e.preventDefault();
     const idx = targetBandIdx ?? selectedBandIndex;
     const band = chain.eq.bands[idx];
     if (!band) return;
     const nextQ = adjustEqBandQByWheel(band.q, e.deltaY);
-    commitChain(updateEqBandInChain(chain, idx, { q: nextQ }));
+    commitChain(applyInteractiveEqBandEdit(chain, idx, { enabled: true, q: nextQ }));
   };
 
   const handleResetAll = () => {
@@ -1944,17 +1958,31 @@ export function FairlightRackPanel({
             {showEq && (
               <div
                 data-testid="fairlight-eq-rack"
+                data-eq-bypassed={eqBypassed ? "true" : "false"}
                 className="shrink-0 overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[#191b1f]"
               >
                 <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1">
-                  <div className="flex items-center gap-1.5">
-                    <Sliders className="h-3 w-3 text-[var(--accent-focus)]" />
-                    <span className="text-[10px] font-semibold tracking-[0.04em] text-[var(--text-primary)]">
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <Sliders
+                      className={`h-3 w-3 shrink-0 ${
+                        eqBypassed ? "text-[var(--text-muted)]" : "text-[var(--accent-focus)]"
+                      }`}
+                    />
+                    <span className="whitespace-nowrap text-[10px] font-semibold tracking-[0.04em] text-[var(--text-primary)]">
                       6バンド パラメトリックEQ
                     </span>
-                    <span className="text-[9px] text-[var(--text-muted)]">
-                      ドラッグ: 周波数/ゲイン · ホイール: Q値
-                    </span>
+                    {eqBypassed && !chainBypassed ? (
+                      <span
+                        data-testid="fairlight-eq-bypass-hint"
+                        className="truncate whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[#12151a] px-1.5 py-[1px] text-[9px] text-[var(--text-muted)]"
+                      >
+                        バイパス中（操作で自動有効）
+                      </span>
+                    ) : (
+                      <span className="truncate text-[9px] text-[var(--text-muted)]">
+                        ドラッグ: 周波数/ゲイン · ホイール: Q値
+                      </span>
+                    )}
                   </div>
                   <div className="flex items-center gap-1.5">
                     <button
@@ -2144,13 +2172,17 @@ export function FairlightRackPanel({
                     )}
 
                     {/* Combined Frequency Response Area & Curve */}
-                    <path d={combinedEqPaths.fillPath} fill="url(#fairlight-eq-fill)" />
+                    {!eqBypassed && (
+                      <path d={combinedEqPaths.fillPath} fill="url(#fairlight-eq-fill)" />
+                    )}
                     <path
                       data-testid="fairlight-eq-combined-curve"
                       d={combinedEqPaths.strokePath}
                       fill="none"
-                      stroke={chain.eq.enabled && chain.enabled ? "#4b8df8" : "#636977"}
+                      stroke={eqBypassed ? "#636977" : "#4b8df8"}
                       strokeWidth="2"
+                      strokeDasharray={eqBypassed ? "4 3" : undefined}
+                      strokeOpacity={eqBypassed ? 0.72 : 1}
                     />
 
                     {/* 6 Interactive Draggable EQ Band Nodes */}
@@ -2188,26 +2220,33 @@ export function FairlightRackPanel({
                           onPointerDown={(e) => handleBandPointerDown(e, band.index)}
                           onDoubleClick={(e) => {
                             e.stopPropagation();
-                            commitChain(updateEqBandInChain(chain, band.index, { gainDb: 0 }));
+                            if (chainBypassed) return;
+                            commitChain(
+                              applyInteractiveEqBandEdit(chain, band.index, { gainDb: 0 }),
+                              { immediate: true },
+                            );
                           }}
                           onKeyDown={(e) => {
+                            if (chainBypassed) return;
                             if (e.key === "ArrowUp" || e.key === "ArrowDown") {
                               e.preventDefault();
                               const delta = e.key === "ArrowUp" ? 1 : -1;
                               commitChain(
-                                updateEqBandInChain(chain, band.index, {
+                                applyInteractiveEqBandEdit(chain, band.index, {
                                   enabled: true,
                                   gainDb: band.gainDb + delta,
                                 }),
+                                { immediate: true },
                               );
                             } else if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
                               e.preventDefault();
                               const factor = e.key === "ArrowRight" ? 1.08 : 1 / 1.08;
                               commitChain(
-                                updateEqBandInChain(chain, band.index, {
+                                applyInteractiveEqBandEdit(chain, band.index, {
                                   enabled: true,
                                   frequencyHz: Math.round(band.frequencyHz * factor),
                                 }),
+                                { immediate: true },
                               );
                             }
                           }}
@@ -2257,15 +2296,17 @@ export function FairlightRackPanel({
                 <div className="grid grid-cols-3 gap-1 border-b border-[var(--border-subtle)] bg-[#16181c] p-1.5 sm:grid-cols-6">
                   {chain.eq.bands.map((band) => {
                     const isSelected = band.index === selectedBandIndex;
+                    const bandEffectivelyActive = band.enabled && !eqBypassed;
                     return (
                       <div
                         key={band.id}
                         data-eq-band-card={band.index}
-                        className={`flex flex-col gap-0.5 rounded-[2px] border px-1.5 py-1 ${
+                        data-band-active={bandEffectivelyActive ? "true" : "false"}
+                        className={`flex flex-col gap-0.5 rounded-[2px] border px-1.5 py-1 transition-opacity ${
                           isSelected
                             ? "border-[var(--accent-focus)] bg-[var(--bg-active)]/70"
                             : "border-[var(--border-subtle)] bg-[var(--bg-panel)]"
-                        }`}
+                        } ${eqBypassed ? "opacity-65" : ""}`}
                       >
                         <div className="flex items-center justify-between gap-1">
                           <button
@@ -2276,7 +2317,7 @@ export function FairlightRackPanel({
                             <span
                               className="h-2 w-2 shrink-0 rounded-full"
                               style={{
-                                backgroundColor: band.enabled ? band.colorHex : "#484f5c",
+                                backgroundColor: bandEffectivelyActive ? band.colorHex : "#484f5c",
                               }}
                             />
                             <span className="truncate">
@@ -2287,20 +2328,34 @@ export function FairlightRackPanel({
                             type="button"
                             data-testid={`fairlight-eq-band-toggle-${band.index}`}
                             aria-label={`バンド${band.index + 1} ${band.label} バイパス切替`}
-                            aria-pressed={band.enabled}
-                            onClick={() =>
+                            aria-pressed={bandEffectivelyActive}
+                            disabled={chainBypassed}
+                            onClick={() => {
+                              if (!chain.eq.enabled) {
+                                commitChain(
+                                  applyInteractiveEqBandEdit(chain, band.index, { enabled: true }),
+                                  { immediate: true },
+                                );
+                                return;
+                              }
                               commitChain(
                                 updateEqBandInChain(chain, band.index, { enabled: !band.enabled }),
                                 { immediate: true },
-                              )
-                            }
+                              );
+                            }}
                             className={`shrink-0 whitespace-nowrap rounded-[2px] px-1 text-[8px] font-semibold ${
-                              band.enabled
+                              bandEffectivelyActive
                                 ? "bg-[var(--status-ok)]/20 text-[var(--status-ok)]"
-                                : "bg-[#101216] text-[var(--text-muted)]"
+                                : band.enabled && eqBypassed
+                                  ? "border border-[var(--border-subtle)] bg-[#191d25] text-[var(--text-muted)]"
+                                  : "bg-[#101216] text-[var(--text-muted)]"
                             }`}
                           >
-                            {band.enabled ? "有効" : "無効"}
+                            {bandEffectivelyActive
+                              ? "有効"
+                              : band.enabled && eqBypassed
+                                ? "待機"
+                                : "無効"}
                           </button>
                         </div>
                         <button
@@ -2323,7 +2378,11 @@ export function FairlightRackPanel({
                 </div>
 
                 {/* Selected Band Precision Controls (Filter Type, Frequency, Gain, Q numeric & slider) */}
-                <div className="grid grid-cols-1 gap-2 p-2 sm:grid-cols-2 lg:grid-cols-4">
+                <div
+                  className={`grid grid-cols-1 gap-2 p-2 sm:grid-cols-2 lg:grid-cols-4 ${
+                    eqBypassed ? "opacity-80" : ""
+                  }`}
+                >
                   <div className="flex flex-col justify-between gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-1.5">
                     <div className="flex items-center justify-between text-[10px]">
                       <span className="font-semibold" style={{ color: selectedBand.colorHex }}>
@@ -2340,6 +2399,7 @@ export function FairlightRackPanel({
                             type="button"
                             data-eq-filter-type={opt.id}
                             aria-pressed={active}
+                            disabled={chainBypassed}
                             title={opt.label}
                             onClick={() =>
                               updateSelectedBand(
@@ -2372,7 +2432,7 @@ export function FairlightRackPanel({
                       }
                       unit=" Hz"
                       precision={0}
-                      disabled={chainBypassed || !chain.eq.enabled}
+                      disabled={chainBypassed}
                       onChange={(next) =>
                         updateSelectedBand(
                           { frequencyHz: next, enabled: true },
@@ -2401,7 +2461,6 @@ export function FairlightRackPanel({
                       precision={1}
                       disabled={
                         chainBypassed ||
-                        !chain.eq.enabled ||
                         selectedBand.filterType === "high_pass" ||
                         selectedBand.filterType === "low_pass"
                       }
@@ -2423,8 +2482,11 @@ export function FairlightRackPanel({
                       step={0.05}
                       defaultValue={1.0}
                       precision={2}
-                      disabled={chainBypassed || !chain.eq.enabled}
-                      onChange={(next) => updateSelectedBand({ q: next })}
+                      disabled={chainBypassed}
+                      onChange={(next) => updateSelectedBand({ q: next, enabled: true })}
+                      onCommit={(next) =>
+                        updateSelectedBand({ q: next, enabled: true }, { immediate: true })
+                      }
                     />
                     <label className="flex items-center justify-between gap-1 text-[9px] text-[var(--text-muted)]">
                       <span>Q 直接入力</span>
@@ -2434,12 +2496,12 @@ export function FairlightRackPanel({
                         max={MAX_EQ_Q}
                         step={0.1}
                         aria-label="選択バンドの Q 値数値入力"
-                        disabled={chainBypassed || !chain.eq.enabled}
+                        disabled={chainBypassed}
                         value={selectedBand.q}
                         onChange={(e) => {
                           const parsed = Number.parseFloat(e.target.value);
                           if (!Number.isNaN(parsed)) {
-                            updateSelectedBand({ q: parsed });
+                            updateSelectedBand({ q: parsed, enabled: true }, { immediate: true });
                           }
                         }}
                         className="w-16 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 py-0.5 text-right font-timecode text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"

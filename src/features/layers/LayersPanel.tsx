@@ -181,17 +181,33 @@ export function countLayerBrushAndMaskStrokes(
   };
 }
 
+const DESKTOP_MEDIA_URI_RE = /^shitateya-media:/i;
+
+function isUsableThumbnailUrlForRuntime(
+  url: string | null | undefined,
+  clientMode?: StudioStateController["clientMode"],
+): url is string {
+  if (!url) return false;
+  if (DESKTOP_MEDIA_URI_RE.test(url.trim())) {
+    return clientMode === "tauri";
+  }
+  return true;
+}
+
 export function resolveLayerThumbnailUrl(
   layer: LayerDto_Serialize,
-  studio: Pick<StudioStateController, "mediaThumbUrls" | "loadedImages" | "mediaAssets">,
+  studio: Pick<StudioStateController, "mediaThumbUrls" | "loadedImages" | "mediaAssets"> &
+    Partial<Pick<StudioStateController, "clientMode">>,
 ): string | null {
   if (!layer.sourcePath) return null;
   const fromThumbMap = studio.mediaThumbUrls.get(layer.sourcePath);
-  if (fromThumbMap) return fromThumbMap;
+  if (isUsableThumbnailUrlForRuntime(fromThumbMap, studio.clientMode)) return fromThumbMap;
   const loadedSrc = studio.loadedImages.get(layer.sourcePath)?.src;
-  if (loadedSrc) return loadedSrc;
+  if (isUsableThumbnailUrlForRuntime(loadedSrc, studio.clientMode)) return loadedSrc;
   const matchedAsset = studio.mediaAssets.find((asset) => asset.path === layer.sourcePath);
-  if (matchedAsset?.thumbnailUri) return matchedAsset.thumbnailUri;
+  if (isUsableThumbnailUrlForRuntime(matchedAsset?.thumbnailUri, studio.clientMode)) {
+    return matchedAsset.thumbnailUri;
+  }
   return null;
 }
 

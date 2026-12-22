@@ -433,7 +433,7 @@ export function SpeedRampPanel({
       </div>
 
       {/* Quick Presets Bar */}
-      <div data-testid="speed-ramp-presets" className="grid grid-cols-3 gap-1">
+      <div data-testid="speed-ramp-presets" className="grid grid-cols-2 gap-1 2xl:grid-cols-3">
         {SPEED_RAMP_PRESETS.map((preset) => (
           <button
             key={preset.id}
@@ -445,7 +445,7 @@ export function SpeedRampPanel({
               const next = actions.selectPreset(preset.id);
               setSelectedPointId(next.points[0]?.id ?? null);
             }}
-            className="h-[22px] truncate rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            className="h-[22px] whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           >
             {preset.label}
           </button>
@@ -458,9 +458,9 @@ export function SpeedRampPanel({
             actions.reset();
             setSelectedPointId(null);
           }}
-          className="flex h-[22px] items-center justify-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          className="flex h-[22px] items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
         >
-          <RotateCcw className="h-2.5 w-2.5" />
+          <RotateCcw className="h-2.5 w-2.5 shrink-0" />
           リセット
         </button>
       </div>

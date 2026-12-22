@@ -4,12 +4,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App, resolveAudioStudioTargets } from "../App";
 import { createBrowserStudioClient, type ExtendedStudioClient } from "../app/studioClient";
 import { AudioAutomationEnvelopePanel } from "../features/audio/AudioAutomationEnvelopePanel";
+import { AudioSpectrumPhasePanel } from "../features/audio/AudioSpectrumPhasePanel";
 import {
   DEFAULT_AUDIO_AUTOMATION_DURATION_MS,
   evaluateAutomationGainDb,
   generateAutoDuckingCurve,
 } from "../features/audio/audioAutomationEngine";
 import {
+  applyInteractiveEqBandEdit,
   BUTTERWORTH_Q,
   createDefaultFairlightChain,
   updateEqBandInChain,
@@ -437,5 +439,106 @@ describe("Fairlight 音声スタジオ ↔ バックエンド Clip Audio DSP 双
     expect(appHtml).toContain("クリップ未配置（ローカル試聴）");
     expect(appHtml).toContain("30.0秒");
     expect(appHtml).toContain("等電力クロスフェード");
+  });
+
+  it("シナリオ 4 (Issue #339): 新規クリップ同期直後のEQバイパス状態からノードドラッグ・ゲイン操作するとEQ全体が自動有効化し曲線・31バンド重ね表示・バックエンドが一貫同期する", async () => {
+    const client = createBrowserStudioClient();
+    const project = await client.createProject({
+      name: "Fairlight_EQ_AutoEnable_339",
+      canvas: { width: 1920, height: 1080, fps: 30, backgroundHex: "#141518" },
+    });
+    const added = await client.addMediaAssets({
+      projectId: project.id,
+      paths: ["/media/voice_take.wav"],
+    });
+    const timeline = await client.appendMediaClips({
+      projectId: project.id,
+      trackId: "a_ambient",
+      items: [{ assetId: added.addedAssets[0].id, durationMs: 6_000 }],
+      placementMode: "append",
+    });
+    const clip = timeline.tracks.find((t) => t.id === "a_ambient")?.clips[0];
+    expect(clip).toBeDefined();
+    if (!clip) throw new Error("Voice clip missing");
+
+    // 1. 初期フラットクリップをハイドレーションすると EQ 全体はバイパス（無効）で初期化される
+    const initialRack = clipDspToFairlightRackState(clip.audioDsp, clip.durationMs);
+    expect(initialRack.chain.eq.enabled).toBe(false);
+
+    // バイパス中のUIでは帯域カードが「待機」表示でトーンダウンし、矛盾する緑「有効」を出さず、スライダー自体は操作可能なまま表示される
+    const bypassedRackHtml = renderToStaticMarkup(
+      createElement(FairlightRackPanel, {
+        chain: initialRack.chain,
+        durationMs: clip.durationMs,
+        targetLabel: "クリップ: voice_take.wav (A2 現場音・声)",
+        boundClipSyncStatus: {
+          mode: "synced",
+          clipId: clip.id,
+          clipName: "voice_take.wav",
+          trackName: "A2 現場音・声",
+        },
+      }),
+    );
+    expect(bypassedRackHtml).toContain('data-eq-bypassed="true"');
+    expect(bypassedRackHtml).toContain("バイパス中（操作で自動有効）");
+    expect(bypassedRackHtml).toMatch(
+      /data-testid="fairlight-eq-band-toggle-3"[\s\S]*?>待機<\/button>/,
+    );
+    expect(bypassedRackHtml).not.toMatch(
+      /data-testid="fairlight-eq-band-toggle-3"[\s\S]*?>有効<\/button>/,
+    );
+    expect(bypassedRackHtml).toMatch(/aria-label="ゲイン"(?![^>]*disabled)/);
+
+    const bypassedSpecHtml = renderToStaticMarkup(
+      createElement(AudioSpectrumPhasePanel, {
+        chain: initialRack.chain,
+        defaultOpen: true,
+      }),
+    );
+    expect(bypassedSpecHtml).toContain('data-eq-flat="true"');
+
+    // 2. 帯域4 (MID) をドラッグ / ゲインスライダーで +8.0 dB へ操作すると EQ 全体が自動的に有効化される
+    const editedChain = applyInteractiveEqBandEdit(initialRack.chain, 3, {
+      frequencyHz: 1_200,
+      gainDb: 8.0,
+    });
+    expect(editedChain.eq.enabled).toBe(true);
+    expect(editedChain.eq.bands[3].enabled).toBe(true);
+    expect(editedChain.eq.bands[3].gainDb).toBe(8.0);
+
+    // 3. EQグラフ・31バンドスペクトラム重ね表示ともに即座にアクティブかつ非フラットへ切り替わる
+    const activeRackHtml = renderToStaticMarkup(
+      createElement(FairlightRackPanel, {
+        chain: editedChain,
+        durationMs: clip.durationMs,
+      }),
+    );
+    expect(activeRackHtml).toContain('data-eq-bypassed="false"');
+    expect(activeRackHtml).toMatch(/data-testid="fairlight-eq-toggle"[\s\S]*?<span>有効<\/span>/);
+    expect(activeRackHtml).toMatch(
+      /data-testid="fairlight-eq-band-toggle-3"[\s\S]*?>有効<\/button>/,
+    );
+
+    const activeSpecHtml = renderToStaticMarkup(
+      createElement(AudioSpectrumPhasePanel, {
+        chain: editedChain,
+        defaultOpen: true,
+      }),
+    );
+    expect(activeSpecHtml).toContain('data-eq-flat="false"');
+
+    // 4. バックエンドの ClipAudioDspSpec へも eq.enabled=true & midGainDb=+8.0 が即座に同期される
+    const syncPayload = fairlightStateToClipAudioMixPatch(
+      { chain: editedChain, crossfade: initialRack.crossfade },
+      initialRack.volumeAutomation,
+      { projectId: project.id, clip },
+    );
+    expect(syncPayload.eq?.enabled).toBe(true);
+    expect(syncPayload.eq?.midGainDb).toBe(8.0);
+    const syncedTimeline = await syncClipAudioDspViaClient(client, syncPayload);
+    expect(syncedTimeline).not.toBeNull();
+    const persistedClip = syncedTimeline?.tracks.find((t) => t.id === "a_ambient")?.clips[0];
+    expect(persistedClip?.audioDsp?.eq.enabled).toBe(true);
+    expect(persistedClip?.audioDsp?.eq.midGainDb).toBe(8.0);
   });
 });

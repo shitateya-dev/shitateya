@@ -997,10 +997,15 @@ export function resetFairlightChain(): FairlightAudioChain {
   return createDefaultFairlightChain();
 }
 
+export interface UpdateEqBandOptions {
+  readonly autoEnableEq?: boolean;
+}
+
 export function updateEqBandInChain(
   chain: FairlightAudioChain,
   bandIndex: number,
   patch: Partial<Pick<EqBandConfig, "enabled" | "filterType" | "frequencyHz" | "gainDb" | "q">>,
+  options?: UpdateEqBandOptions,
 ): FairlightAudioChain {
   if (bandIndex < 0 || bandIndex >= 6) return chain;
   const nextBands = chain.eq.bands.map((band, idx) => {
@@ -1029,9 +1034,27 @@ export function updateEqBandInChain(
     activePresetId: null,
     eq: {
       ...chain.eq,
+      enabled: options?.autoEnableEq ? true : chain.eq.enabled,
       bands: nextBands,
     },
   };
+}
+
+/**
+ * Interactive EQ edit helper (node drag, slider adjustment, filter-type switch, wheel Q, keyboard):
+ * automatically enables the EQ module and the edited band so freshly bound flat clips respond
+ * immediately on the very first gesture.
+ */
+export function applyInteractiveEqBandEdit(
+  chain: FairlightAudioChain,
+  bandIndex: number,
+  patch: Partial<Pick<EqBandConfig, "enabled" | "filterType" | "frequencyHz" | "gainDb" | "q">>,
+): FairlightAudioChain {
+  const effectivePatch = {
+    enabled: patch.enabled ?? true,
+    ...patch,
+  };
+  return updateEqBandInChain(chain, bandIndex, effectivePatch, { autoEnableEq: true });
 }
 
 function toRustBandType(filterType: EqFilterType, index: number): RustEqBandTypeDto {

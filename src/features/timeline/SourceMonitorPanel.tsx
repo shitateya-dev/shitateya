@@ -17,7 +17,7 @@ import {
   useMemo,
   useRef,
 } from "react";
-import type { MediaPoolItem } from "../../app/studioTypes";
+import { formatTrackDisplayName, type MediaPoolItem } from "../../app/studioTypes";
 import { buildDeterministicWaveform, formatTimecode } from "../../app/timecode";
 import type { ApplyThreePointEditResult, StudioStateController } from "../../app/useStudioState";
 import { recoveryStoreActions } from "../recovery/recoveryStore";
@@ -62,15 +62,6 @@ function sourceAssetKindLabel(kind: SourceAssetKind): string {
   if (kind === "audio") return "音声";
   if (kind === "image") return "写真";
   return "動画";
-}
-
-function formatShortTrackBadge(trackId: string, trackName: string): string {
-  const upper = trackId.toUpperCase();
-  if (upper === "V1" || upper === "V2" || upper.startsWith("V")) {
-    return upper;
-  }
-  const firstToken = trackName.trim().split(/\s+/)[0];
-  return firstToken || upper;
 }
 
 /**
@@ -195,7 +186,7 @@ export async function executeSourceThreePointEdit(params: {
       result = {
         timeline,
         trackId: targetTrack.id,
-        trackName: targetTrack.name,
+        trackName: formatTrackDisplayName(targetTrack),
         placedClipId: `src_${mode}_${editSource.assetId}`,
         mode,
         startMs: Math.max(0, Math.round(studio.playheadMs)),
@@ -209,10 +200,15 @@ export async function executeSourceThreePointEdit(params: {
       const modeTitle =
         mode === "insert" ? "割り込み挿入を反映しました" : "上書き配置を反映しました";
       const modeVerb = mode === "insert" ? "割り込み挿入" : "上書き配置";
+      const resolvedTrack =
+        result.timeline.tracks.find((track) => track.id === result.trackId) ?? targetTrack;
+      const displayTrackName = resolvedTrack
+        ? formatTrackDisplayName(resolvedTrack)
+        : result.trackName;
       recoveryStoreActions.pushToast({
         severity: "success",
         title: modeTitle,
-        message: `${result.trackName} の ${formatTimecode(result.startMs, fps)} へ ${sourceState.assetName}（${formatSourceDurationShort(result.durationMs)}）を${modeVerb}しました`,
+        message: `${displayTrackName} の ${formatTimecode(result.startMs, fps)} へ ${sourceState.assetName}（${formatSourceDurationShort(result.durationMs)}）を${modeVerb}しました`,
         autoDismissMs: 2800,
       });
     }
@@ -286,8 +282,10 @@ export function SourceMonitorPanel({ studio, compactDual = false }: SourceMonito
   }, [loadedMediaItem?.previewDataUrl, source.assetKind]);
 
   const posterOrImageUrl = useMemo(() => {
+    const isAllowedUrl = (url: string | undefined): url is string =>
+      Boolean(url && (studio.clientMode === "tauri" || !/^shitateya-media:/i.test(url.trim())));
     if (
-      loadedMediaItem?.previewDataUrl &&
+      isAllowedUrl(loadedMediaItem?.previewDataUrl) &&
       !isPlayableBrowserVideoUrl(loadedMediaItem.previewDataUrl)
     ) {
       return loadedMediaItem.previewDataUrl;
@@ -295,10 +293,16 @@ export function SourceMonitorPanel({ studio, compactDual = false }: SourceMonito
     if (studio.clientMode === "tauri" && loadedMediaItem?.thumbnailUri) {
       return loadedMediaItem.thumbnailUri;
     }
-    const thumbMapUrl = source.assetId ? studio.mediaThumbUrls.get(source.assetId) : undefined;
-    if (thumbMapUrl) return thumbMapUrl;
-    const loadedImg = source.sourcePath ? studio.loadedImages.get(source.sourcePath) : undefined;
-    return loadedImg?.src ?? null;
+    const thumbByPath = source.sourcePath
+      ? studio.mediaThumbUrls.get(source.sourcePath)
+      : undefined;
+    if (isAllowedUrl(thumbByPath)) return thumbByPath;
+    const thumbById = source.assetId ? studio.mediaThumbUrls.get(source.assetId) : undefined;
+    if (isAllowedUrl(thumbById)) return thumbById;
+    const loadedImgSrc = source.sourcePath
+      ? studio.loadedImages.get(source.sourcePath)?.src
+      : undefined;
+    return isAllowedUrl(loadedImgSrc) ? loadedImgSrc : null;
   }, [
     loadedMediaItem?.previewDataUrl,
     loadedMediaItem?.thumbnailUri,
@@ -485,8 +489,8 @@ export function SourceMonitorPanel({ studio, compactDual = false }: SourceMonito
       }`}
     >
       {/* Compact Source Header Strip (24px) */}
-      <div className="flex h-[24px] shrink-0 items-center justify-between gap-1.5 overflow-hidden border-b border-[var(--border-subtle)] bg-[#141920] px-2 text-[10px]">
-        <div className="flex min-w-0 items-center gap-1.5">
+      <div className="flex h-[24px] shrink-0 items-center justify-between gap-1 overflow-hidden border-b border-[var(--border-subtle)] bg-[#141920] px-1.5 text-[10px]">
+        <div className="flex min-w-0 flex-1 items-center gap-1">
           <span aria-hidden="true" className="h-1.5 w-1.5 shrink-0 rounded-full bg-cyan-400" />
           <span className="shrink-0 whitespace-nowrap font-semibold text-cyan-300">ソース</span>
           {hasLoadedAsset && (
@@ -508,7 +512,9 @@ export function SourceMonitorPanel({ studio, compactDual = false }: SourceMonito
                 handleLoadMediaItem(match);
               }
             }}
-            className="h-[19px] min-w-0 max-w-[140px] truncate rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 text-[10px] text-[var(--text-primary)] outline-none focus:border-cyan-400 xl:max-w-[200px]"
+            className={`h-[19px] min-w-[56px] flex-1 truncate rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 text-[10px] text-[var(--text-primary)] outline-none focus:border-cyan-400 ${
+              compactDual ? "max-w-[116px]" : "max-w-[160px] xl:max-w-[200px]"
+            }`}
           >
             {!hasLoadedAsset && <option value="">素材を選択...</option>}
             {hasLoadedAsset && !playableMediaItems.some((item) => item.id === source.assetId) && (
@@ -523,40 +529,44 @@ export function SourceMonitorPanel({ studio, compactDual = false }: SourceMonito
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
-          {hasLoadedAsset && source.assetKind === "image" && !compactDual && (
-            <div
+          {hasLoadedAsset && source.assetKind === "image" && (
+            <fieldset
               data-testid="source-image-duration-presets"
-              className="inline-flex items-center overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)]"
+              aria-label="静止画の配置尺プリセット"
+              className="m-0 inline-flex shrink-0 items-center overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-0"
             >
               {IMAGE_DURATION_PRESETS_MS.map((presetMs, idx) => {
                 const active = source.durationMs === presetMs;
+                const seconds = presetMs / 1000;
                 return (
                   <button
                     key={presetMs}
                     type="button"
+                    data-source-duration-sec={seconds}
+                    aria-pressed={active}
                     onClick={() => sourceMonitorStoreActions.setSourceDurationMs(presetMs)}
-                    title={`静止画のソース尺を ${presetMs / 1000} 秒へ設定`}
-                    className={`h-[18px] whitespace-nowrap px-1 font-timecode text-[9px] transition-colors ${
-                      idx > 0 ? "border-l border-[var(--border-subtle)]" : ""
-                    } ${
+                    title={`静止画のソース尺を ${seconds} 秒へ設定`}
+                    className={`h-[18px] shrink-0 whitespace-nowrap font-timecode text-[9px] transition-colors ${
+                      compactDual ? "px-1" : "px-1.5"
+                    } ${idx > 0 ? "border-l border-[var(--border-subtle)]" : ""} ${
                       active
                         ? "bg-cyan-500/25 font-semibold text-cyan-200"
                         : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                     }`}
                   >
-                    {presetMs / 1000}s
+                    {seconds}秒
                   </button>
                 );
               })}
-            </div>
+            </fieldset>
           )}
           {targetTrack && (
             <span
               data-testid="source-target-track-badge"
-              title={`3点編集の配置先トラック: ${targetTrack.name}`}
-              className="shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-[1px] font-timecode text-[9px] text-[var(--text-secondary)]"
+              title={`3点編集の配置先トラック: ${formatTrackDisplayName(targetTrack)}`}
+              className="shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 py-[1px] font-timecode text-[9px] text-[var(--text-secondary)]"
             >
-              配置先 {formatShortTrackBadge(targetTrack.id, targetTrack.name)}
+              配置先 {formatTrackDisplayName(targetTrack, true)}
             </span>
           )}
         </div>
@@ -696,8 +706,11 @@ export function SourceMonitorPanel({ studio, compactDual = false }: SourceMonito
 
             {/* Top-left Source Overlay Pill */}
             <div className="pointer-events-none absolute left-2 top-2 flex items-center gap-1">
-              <span className="rounded-[2px] border border-cyan-400/50 bg-[#0c1118]/85 px-1.5 py-0.5 font-timecode text-[9px] font-semibold text-cyan-200">
-                SOURCE
+              <span
+                data-testid="source-overlay-badge"
+                className="rounded-[2px] border border-cyan-400/50 bg-[#0c1118]/85 px-1.5 py-0.5 text-[9px] font-semibold text-cyan-200"
+              >
+                ソース
               </span>
               {source.rangePlaybackActive && source.isPlaying && (
                 <span

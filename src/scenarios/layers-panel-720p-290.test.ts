@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it } from "vitest";
@@ -8,6 +10,7 @@ import {
   executeLayerCompSwitch,
   LAYER_FILTER_OPTIONS,
   LayersPanel,
+  resolveLayerThumbnailUrl,
 } from "../features/layers/LayersPanel";
 import { captureLayerComp, saveLayerComps } from "../features/layers/layerCompsEngine";
 import { layerGroupActions } from "../features/layers/layerGroupStore";
@@ -305,5 +308,67 @@ describe("Issue #290: ノートPC画面（1280×720）で写真編集のレイ�
     expect(plan.deltas).toContainEqual(
       expect.objectContaining({ layerId: textLayer.id, visible: true, opacity: 1 }),
     );
+  });
+
+  it("シナリオ 4 (Issue #340): ブラウザ環境では shitateya-media:// サムネイルURIを画像要素へ渡さずデータURL読込後に欠けなく表示し、index.html にインラインSVGファビコンを持つ", async () => {
+    installMockLocalStorage();
+    const project = await createFourLayerPhotoProject();
+    const bgLayer = project.layers.find((l) => l.name === "背景写真") as LayerDto_Serialize;
+    const desktopThumbAsset = {
+      id: "asset_bg_1",
+      name: "bg.png",
+      path: bgLayer.sourcePath ?? "local://bg.png",
+      kind: "image" as const,
+      durationMs: null,
+      width: 1280,
+      height: 720,
+      fps: null,
+      fileSizeBytes: 1024,
+      thumbnailUri: "shitateya-media://localhost/media-thumb/proj_001/asset_001",
+      missing: false,
+      waveformPeaks: [],
+    };
+
+    // 1. ブラウザ環境でデータURL読込前: shitateya-media:// は絶対に返さず img にも出力しない
+    const browserBeforeLoadStudio = buildLaptopStudioController(project, {
+      clientMode: "browser",
+      mediaAssets: [desktopThumbAsset],
+      mediaThumbUrls: new Map(),
+      loadedImages: new Map(),
+    });
+    expect(resolveLayerThumbnailUrl(bgLayer, browserBeforeLoadStudio)).toBeNull();
+    const htmlBeforeLoad = renderToStaticMarkup(
+      createElement(LayersPanel, { studio: browserBeforeLoadStudio }),
+    );
+    expect(htmlBeforeLoad).not.toContain("shitateya-media://");
+
+    // 2. ブラウザ環境でデータURL読込後: data:image/png がレイヤーサムネイルへ正しく表示される
+    const dataUrl =
+      "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    const browserLoadedStudio = buildLaptopStudioController(project, {
+      clientMode: "browser",
+      mediaAssets: [desktopThumbAsset],
+      mediaThumbUrls: new Map([[desktopThumbAsset.path, dataUrl]]),
+      loadedImages: new Map(),
+    });
+    expect(resolveLayerThumbnailUrl(bgLayer, browserLoadedStudio)).toBe(dataUrl);
+    const htmlAfterLoad = renderToStaticMarkup(
+      createElement(LayersPanel, { studio: browserLoadedStudio }),
+    );
+    expect(htmlAfterLoad).toContain(dataUrl);
+    expect(htmlAfterLoad).not.toContain("shitateya-media://");
+
+    // 3. Tauri デスクトップ環境では引き続きカスタムプロトコルサムネイルを利用できる
+    const tauriStudio = buildLaptopStudioController(project, {
+      clientMode: "tauri",
+      mediaAssets: [desktopThumbAsset],
+      mediaThumbUrls: new Map(),
+      loadedImages: new Map(),
+    });
+    expect(resolveLayerThumbnailUrl(bgLayer, tauriStudio)).toBe(desktopThumbAsset.thumbnailUri);
+
+    // 4. index.html にインライン SVG ファビコンが設定されており /favicon.ico 404 を起こさない
+    const indexHtml = readFileSync(resolve(process.cwd(), "index.html"), "utf8");
+    expect(indexHtml).toMatch(/<link[^>]*rel="icon"[^>]*href="data:image\/svg\+xml,/);
   });
 });
