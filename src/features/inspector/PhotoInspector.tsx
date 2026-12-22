@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronRight, Crop, RotateCcw } from "lucide-react";
+import { ChevronDown, ChevronRight, Crop, Pipette, RotateCcw, Undo2 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ZERO_COLOR_ADJUSTMENT } from "../../app/studioTypes";
 import type { StudioStateController } from "../../app/useStudioState";
@@ -78,6 +78,11 @@ import {
   resetMagicWandConfig,
 } from "../photo/magicWandRefineEngine";
 import {
+  photoCompareEyedropperActions,
+  undoLastToneEyedropperSample,
+  usePhotoCompareEyedropperState,
+} from "../photo/photoCompareEyedropperStore";
+import {
   isDefaultMagicWandConfig,
   photoProActions,
   resolveLayerBlendIf,
@@ -96,6 +101,7 @@ import {
   usePhotoProState,
 } from "../photo/photoProStore";
 import { hasActiveSmartFilters, type SmartFilterStack } from "../photo/smartFilterMath";
+import { getToneEyedropperOption, TONE_EYEDROPPER_OPTIONS } from "../photo/toneBalanceEyedropper";
 import type { ScopeColorGradeParams } from "../scopes/scopeMath";
 import { type VideoScopeMode, VideoScopesPanel } from "../scopes/VideoScopesPanel";
 import {
@@ -345,6 +351,7 @@ export function PhotoInspector({
 }: PhotoInspectorProps) {
   const proState = usePhotoProState();
   const gradientPatternState = useGradientPatternState();
+  const compareEyedropperState = usePhotoCompareEyedropperState();
   const isAllOpenInitial = initialOpenSection === "all";
   const normalizedInitialSection = normalizePhotoInspectorSectionId(initialOpenSection);
   const initialCategory = resolvePhotoInspectorCategory(normalizedInitialSection);
@@ -1338,6 +1345,95 @@ export function PhotoInspector({
                   );
                 })}
               </fieldset>
+            </div>
+
+            {/* Black / Neutral-Gray / White Point Tone Balance Eyedroppers */}
+            <div
+              data-testid="photo-tone-eyedropper-bar"
+              className="mb-2 border-b border-[var(--border-subtle)] pb-2"
+            >
+              <div className="mb-1 flex items-center justify-between gap-1 text-[10px] text-[var(--text-muted)]">
+                <span className="flex items-center gap-1">
+                  <Pipette className="h-2.5 w-2.5 shrink-0 text-[var(--accent-focus)]" />
+                  <span>黒点・中間灰・白点スポイト</span>
+                </span>
+                {compareEyedropperState.activeEyedropper ? (
+                  <button
+                    type="button"
+                    data-testid="tone-eyedropper-cancel-btn"
+                    onClick={() => photoCompareEyedropperActions.disarmEyedropper()}
+                    className="whitespace-nowrap rounded-[2px] px-1 text-[9px] text-cyan-300 hover:bg-[var(--bg-hover)]"
+                  >
+                    解除 (Esc)
+                  </button>
+                ) : compareEyedropperState.lastSample ? (
+                  <button
+                    type="button"
+                    data-testid="tone-eyedropper-undo-btn"
+                    onClick={() =>
+                      undoLastToneEyedropperSample({
+                        setLevels: (next, targetProjectId) =>
+                          photoProActions.setLevels(next, targetProjectId),
+                        applyMasterAdjustment: (next) => studio.applyMasterAdjustment(next),
+                      })
+                    }
+                    className="flex items-center gap-0.5 whitespace-nowrap rounded-[2px] px-1 text-[9px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    title="直前のスポイト補正を元に戻す"
+                  >
+                    <Undo2 className="h-2.5 w-2.5 shrink-0" />
+                    <span>元に戻す</span>
+                  </button>
+                ) : null}
+              </div>
+              <fieldset
+                aria-label="トーンバランススポイト"
+                className="m-0 flex flex-wrap items-center gap-1 border-0 p-0"
+              >
+                {TONE_EYEDROPPER_OPTIONS.map((opt) => {
+                  const isArmed = compareEyedropperState.activeEyedropper === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      disabled={!project}
+                      data-testid={`tone-eyedropper-${opt.id}`}
+                      data-eyedropper-mode={opt.id}
+                      data-armed={isArmed ? "true" : "false"}
+                      aria-pressed={isArmed}
+                      title={opt.title}
+                      onClick={() => photoCompareEyedropperActions.armEyedropper(opt.id)}
+                      className={`flex h-[22px] flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1 text-[9.5px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+                        isArmed
+                          ? "border-cyan-400 bg-cyan-500/20 text-cyan-100 ring-1 ring-inset ring-cyan-400/70"
+                          : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                      }`}
+                    >
+                      <span
+                        aria-hidden="true"
+                        className="inline-block h-2 w-2 shrink-0 rounded-[1px] border border-white/45"
+                        style={{ backgroundColor: opt.swatchHex }}
+                      />
+                      <span>{opt.label}</span>
+                    </button>
+                  );
+                })}
+              </fieldset>
+              {compareEyedropperState.activeEyedropper && (
+                <p
+                  data-testid="inspector-tone-eyedropper-armed-hint"
+                  className="mt-1 text-[9px] text-cyan-300"
+                >
+                  {getToneEyedropperOption(compareEyedropperState.activeEyedropper).hint}
+                </p>
+              )}
+              {!compareEyedropperState.activeEyedropper && compareEyedropperState.statusToast && (
+                <p
+                  data-testid="inspector-tone-eyedropper-status"
+                  className="mt-1 text-[9px] text-[var(--text-secondary)]"
+                >
+                  {compareEyedropperState.statusToast}
+                </p>
+              )}
             </div>
 
             <InspectorSlider
