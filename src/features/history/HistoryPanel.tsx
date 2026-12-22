@@ -286,7 +286,7 @@ export function HistoryPanel<TSnapshot = unknown>({
             onClick={handleClearHistory}
             aria-label="履歴をクリア"
             title="操作履歴をクリア（名前付きスナップショットは保持）"
-            className="flex h-[22px] w-[22px] items-center justify-center rounded-[2px] border enabled:border-transparent text-[var(--text-secondary)] transition-colors hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)] hover:text-[var(--status-danger)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+            className="flex h-[22px] w-[22px] items-center justify-center rounded-[2px] border border-transparent text-[var(--text-secondary)] transition-colors hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)] hover:text-[var(--status-danger)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
             <Trash2 className="h-3 w-3" strokeWidth={1.7} />
           </button>

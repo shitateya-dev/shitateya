@@ -202,11 +202,6 @@ export function StudioOverlays({ studio }: StudioOverlaysProps) {
           aria-modal="true"
           aria-labelledby="unsaved-guard-title"
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4"
-          onMouseDown={(event) => {
-            if (event.target === event.currentTarget) {
-              recoveryStoreActions.setShortcutsModalOpen(false);
-            }
-          }}
         >
           <div className="w-full max-w-[440px] rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-[12px] shadow-2xl">
             <div className="flex items-center justify-between border-b border-[var(--border-default)] px-3.5 py-2.5">

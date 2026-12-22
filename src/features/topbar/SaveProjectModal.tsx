@@ -301,7 +301,7 @@ export function SaveProjectModal({
             onClick={() => {
               if (!busy) onClose();
             }}
-            className="flex h-[24px] w-[24px] items-center justify-center rounded-[3px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            className="flex h-[24px] w-[24px] items-center justify-center rounded-[3px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
             <X className="h-4 w-4" />
           </button>
@@ -360,7 +360,7 @@ export function SaveProjectModal({
                 data-testid="save-project-change-default-btn"
                 disabled={busy}
                 onClick={() => void handleClickChangeDefault()}
-                className="flex h-[24px] items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[11px] text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)]"
+                className="flex h-[24px] items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[11px] text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 <Settings2 className="h-3 w-3 text-[var(--text-secondary)]" />
                 <span>変更</span>

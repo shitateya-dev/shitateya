@@ -500,7 +500,11 @@ export function CanvasSizeModal({
                     }`}
                   >
                     <span className="truncate text-[11px] font-medium">{preset.label}</span>
-                    <span className="shrink-0 text-[10px] text-[var(--text-muted)] tabular-nums">
+                    <span
+                      className={`shrink-0 text-[10px] tabular-nums ${
+                        selected ? "text-[var(--text-secondary)]" : "text-[var(--text-muted)]"
+                      }`}
+                    >
                       {preset.width}×{preset.height}
                     </span>
                   </button>

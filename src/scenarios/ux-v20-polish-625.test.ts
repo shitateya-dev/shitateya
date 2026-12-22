@@ -181,16 +181,37 @@ describe("Issue #625: 自動編集履歴・設定小窓・演出/色調パネル
     expect(src).not.toMatch(/text-\[(?:8|9|9\.5)px\]/);
   });
 
-  it("シナリオ2: 他のモーダル表示中に ? キーでショートカット一覧が背後起動しない", () => {
-    const off = registerModalEscapeHandler(() => {});
+  it("シナリオ2: 他のモーダル表示中に ? キーでショートカット一覧が背後起動せず、非表示時は起動し、Esc は LIFO 順で最前面のみ閉じる", () => {
+    const studio = makeMinimalStudio();
+    // 正例: モーダル非表示時は ? でショートカット一覧が開く
+    const openEv = makeKeyEvent();
+    expect(handleStudioPriorityShortcutKeyDown(openEv, studio)).toBe(true);
+    expect(openEv.prevented).toBe(true);
+    recoveryStoreActions.setShortcutsModalOpen(false);
+
+    // 負例 + LIFO 順検証
+    const lowerClose = vi.fn();
+    const upperClose = vi.fn();
+    const offLower = registerModalEscapeHandler(lowerClose);
+    const offUpper = registerModalEscapeHandler(upperClose);
     try {
-      const studio = makeMinimalStudio();
       const ev = makeKeyEvent();
       const handled = handleStudioPriorityShortcutKeyDown(ev, studio);
       expect(handled).toBe(false);
       expect(ev.prevented).toBe(false);
+
+      const esc1 = makeKeyEvent({ key: "Escape", code: "Escape", shiftKey: false });
+      expect(handleStudioPriorityShortcutKeyDown(esc1, studio)).toBe(true);
+      expect(upperClose).toHaveBeenCalledTimes(1);
+      expect(lowerClose).not.toHaveBeenCalled();
+
+      offUpper();
+      const esc2 = makeKeyEvent({ key: "Escape", code: "Escape", shiftKey: false });
+      expect(handleStudioPriorityShortcutKeyDown(esc2, studio)).toBe(true);
+      expect(lowerClose).toHaveBeenCalledTimes(1);
     } finally {
-      off();
+      offUpper();
+      offLower();
     }
   });
 
@@ -231,6 +252,23 @@ describe("Issue #625: 自動編集履歴・設定小窓・演出/色調パネル
       );
     }
 
+    // StudioOverlays: unsaved-guard-modal には誤った onMouseDown / setShortcutsModalOpen が無いこと、
+    // shortcuts-help-modal には背景クリック閉鎖があること
+    const overlaysSrc = readSrc("src/features/recovery/StudioOverlays.tsx");
+    const unsavedBlock = overlaysSrc.slice(
+      overlaysSrc.indexOf('data-testid="unsaved-guard-modal"'),
+      overlaysSrc.indexOf('data-testid="shortcuts-help-modal"'),
+    );
+    const unsavedHeader = unsavedBlock.slice(0, unsavedBlock.indexOf(">"));
+    expect(unsavedHeader).not.toContain("onMouseDown");
+    expect(unsavedHeader).not.toContain("setShortcutsModalOpen");
+    const shortcutsBlock = overlaysSrc.slice(
+      overlaysSrc.indexOf('data-testid="shortcuts-help-modal"'),
+    );
+    const shortcutsHeader = shortcutsBlock.slice(0, shortcutsBlock.indexOf("onMouseDown") + 220);
+    expect(shortcutsHeader).toMatch(/event\.target === event\.currentTarget/);
+    expect(shortcutsHeader).toContain("setShortcutsModalOpen(false)");
+
     // 処理中ガードの存在確認
     expect(readSrc("src/features/photo/SnsBatchExportModal.tsx")).toMatch(/exportingRef/);
     expect(readSrc("src/features/library/SharedAssetLibraryModal.tsx")).toMatch(/mutatingRef/);
@@ -238,6 +276,30 @@ describe("Issue #625: 自動編集履歴・設定小窓・演出/色調パネル
     expect(readSrc("src/features/topbar/OpenProjectModal.tsx")).toMatch(/busyRef/);
     expect(readSrc("src/features/topbar/SaveProjectModal.tsx")).toMatch(/busyRef/);
     expect(readSrc("src/features/photo/CanvasSizeModal.tsx")).toMatch(/busyRef/);
+  });
+
+  it("シナリオ3 & 4: Tailwind v4 カスケード競合ゼロ・二重減光ゼロ・選択中補助文コントラスト", () => {
+    for (const rel of TARGET_FILES) {
+      const src = readSrc(rel);
+      // enabled:border-transparent (0,2,0) と hover:border-* (0,2,0) が同一 className で競合しないこと
+      const classes = [...src.matchAll(/className="([^"]*)"/g)].map((m) => m[1]);
+      for (const cls of classes) {
+        if (cls.includes("enabled:border-transparent")) {
+          expect(cls, `${rel} mixes enabled:border-transparent with hover:border-`).not.toMatch(
+            /hover:border-/,
+          );
+        }
+      }
+    }
+
+    // PhotoLevelsHslPanel 外枠に opacity-55 二重減光が残っていないこと
+    expect(readSrc("src/features/inspector/PhotoLevelsHslPanel.tsx")).not.toContain("opacity-55");
+
+    // CanvasSizeModal 選択中プリセット寸法に text-muted 固定が残っていないこと
+    const canvasSrc = readSrc("src/features/photo/CanvasSizeModal.tsx");
+    expect(canvasSrc).toContain(
+      'selected ? "text-[var(--text-secondary)]" : "text-[var(--text-muted)]"',
+    );
   });
 
   it("シナリオ3 & 4: 未定義 CSS 変数ゼロ・低コントラストハードコード解消・低 opacity 無効ボタン解消", () => {

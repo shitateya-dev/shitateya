@@ -894,10 +894,7 @@ export function PhotoLevelsHslPanel({
   const previewBeforeHex = useMemo(() => formatRgbHex(previewBaseRgb), [previewBaseRgb]);
 
   return (
-    <div
-      data-testid="photo-levels-hsl-panel"
-      className={`space-y-3 px-2.5 py-2 ${disabled ? "opacity-55" : ""}`}
-    >
+    <div data-testid="photo-levels-hsl-panel" className="space-y-3 px-2.5 py-2">
       {/* =================================================================== */}
       {/* Section 1: Levels (レベル補正)                                        */}
       {/* =================================================================== */}
