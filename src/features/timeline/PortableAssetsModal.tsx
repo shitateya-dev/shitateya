@@ -1,5 +1,6 @@
 import { AlertTriangle, CheckCircle2, FolderArchive, Link2, Settings2, X } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { registerModalEscapeHandler } from "../../app/useStudioShortcuts";
 import {
   type PortableMissingAssetItem,
   portableAssetsActions,
@@ -22,6 +23,13 @@ export function PortableAssetsModal({ open, onClose }: PortableAssetsModalProps)
   const assets = usePortableAssetsState();
   const [draftTargetByKey, setDraftTargetByKey] = useState<Record<string, string>>({});
   const [feedback, setFeedback] = useState<string | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  useEffect(() => {
+    if (!open) return;
+    return registerModalEscapeHandler(() => onCloseRef.current());
+  }, [open]);
 
   if (!open) return null;
 
@@ -50,6 +58,11 @@ export function PortableAssetsModal({ open, onClose }: PortableAssetsModalProps)
       aria-label="素材収集・不足確認"
       data-testid="portable-assets-modal"
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) {
+          onClose();
+        }
+      }}
     >
       <div className="flex max-h-[88vh] w-full max-w-[780px] flex-col overflow-hidden rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] shadow-2xl">
         {/* Header */}
@@ -209,7 +222,7 @@ export function PortableAssetsModal({ open, onClose }: PortableAssetsModalProps)
                           <span className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-primary)]">
                             {u.sceneName ? `場面: ${u.sceneName}` : "本編タイムライン"}
                           </span>
-                          <span className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1 py-0.5 text-[9.5px] text-[var(--text-secondary)]">
+                          <span className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1 py-0.5 text-[10px] text-[var(--text-secondary)]">
                             {USAGE_KIND_LABEL_JA[u.kind]}
                           </span>
                           <span className="text-[var(--text-primary)]">{u.name}</span>

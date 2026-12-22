@@ -783,9 +783,7 @@ export function SharedAssetLibraryModal({
                         }`}
                       >
                         <span>{tab.label}</span>
-                        <span className="text-[10px] tabular-nums opacity-75">
-                          {kindCounts[tab.id]}
-                        </span>
+                        <span className="text-[10px] tabular-nums">{kindCounts[tab.id]}</span>
                       </button>
                     );
                   })}
@@ -843,7 +841,7 @@ export function SharedAssetLibraryModal({
 
               {/* Tag Filter Chips (Multi-Select Quick Chips) */}
               {tagCounts.length > 0 && (
-                <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                <div className="flex flex-wrap items-center gap-1.5">
                   <Tag className="h-3 w-3 shrink-0 text-[var(--text-muted)]" strokeWidth={1.7} />
                   {tagCounts.map(({ tag, count }) => {
                     const active = selectedTagKeySet.has(tag.trim().toLowerCase());
@@ -861,7 +859,7 @@ export function SharedAssetLibraryModal({
                         }`}
                       >
                         <span>#{tag}</span>
-                        <span className="tabular-nums opacity-65">{count}</span>
+                        <span className="tabular-nums">{count}</span>
                       </button>
                     );
                   })}
@@ -958,7 +956,7 @@ export function SharedAssetLibraryModal({
                           {pickOrder !== null && (
                             <span
                               data-testid={`asset-library-pick-badge-${entry.id}`}
-                              className="absolute bottom-1.5 left-1.5 rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-1.5 py-0.5 text-[9.5px] font-bold tabular-nums text-[var(--accent-on-solid)] shadow-sm"
+                              className="absolute bottom-1.5 left-1.5 rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-1.5 py-0.5 text-[10px] font-bold tabular-nums text-[var(--accent-on-solid)] shadow-sm"
                             >
                               選択 #{pickOrder}
                             </span>
@@ -966,7 +964,7 @@ export function SharedAssetLibraryModal({
 
                           {/* 3D Polycount / Format Badge */}
                           {geoBadge && (
-                            <span className="absolute bottom-1.5 right-1.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)]/95 px-1.5 py-0.5 font-mono text-[9.5px] tabular-nums text-[var(--text-primary)]">
+                            <span className="absolute bottom-1.5 right-1.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)]/95 px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-[var(--text-primary)]">
                               {geoBadge}
                             </span>
                           )}
@@ -1014,19 +1012,19 @@ export function SharedAssetLibraryModal({
                               {entry.recipe.tags.slice(0, 2).map((tag) => (
                                 <span
                                   key={tag}
-                                  className="max-w-[82px] truncate rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[9.5px] text-[var(--text-secondary)]"
+                                  className="max-w-[82px] truncate rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]"
                                 >
                                   {tag}
                                 </span>
                               ))}
                               {entry.recipe.script && (
-                                <span className="inline-flex items-center gap-0.5 rounded-[3px] border border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] px-1.5 py-0.5 text-[9.5px] font-medium text-[var(--tone-blue-fg)]">
+                                <span className="inline-flex items-center gap-0.5 rounded-[3px] border border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--tone-blue-fg)]">
                                   <Code2 className="h-2.5 w-2.5" />
                                   <span>レシピ</span>
                                 </span>
                               )}
                             </div>
-                            <span className="shrink-0 whitespace-nowrap text-[9.5px] tabular-nums text-[var(--text-muted)]">
+                            <span className="shrink-0 whitespace-nowrap text-[10px] tabular-nums text-[var(--text-muted)]">
                               {entry.usedInProjects.length}作品
                             </span>
                           </div>
@@ -1160,7 +1158,7 @@ export function SharedAssetLibraryModal({
                   <Scale className="h-3 w-3 shrink-0" />
                   <span>2 件比較</span>
                   {pickedEntries.length >= 2 && (
-                    <span className="rounded-full bg-[var(--accent-focus)] px-1.5 text-[9.5px] font-semibold tabular-nums text-[var(--accent-on-solid)]">
+                    <span className="rounded-full bg-[var(--accent-focus)] px-1.5 text-[10px] font-semibold tabular-nums text-[var(--accent-on-solid)]">
                       2
                     </span>
                   )}
@@ -1180,7 +1178,7 @@ export function SharedAssetLibraryModal({
                   <BookOpen className="h-3 w-3 shrink-0" />
                   <span>統一スタイルバイブル</span>
                   {pickedEntries.length >= 2 && (
-                    <span className="rounded-full bg-[var(--accent-focus)] px-1.5 text-[9.5px] font-semibold tabular-nums text-[var(--accent-on-solid)]">
+                    <span className="rounded-full bg-[var(--accent-focus)] px-1.5 text-[10px] font-semibold tabular-nums text-[var(--accent-on-solid)]">
                       {pickedEntries.length}
                     </span>
                   )}
@@ -1676,11 +1674,11 @@ export function SharedAssetLibraryModal({
                                   <div className="min-w-0 flex-1">
                                     <div className="flex flex-wrap items-center gap-1.5">
                                       <span
-                                        className={`rounded-[3px] border px-1.5 py-0.5 text-[9.5px] font-semibold ${kindMeta.badgeClass}`}
+                                        className={`rounded-[3px] border px-1.5 py-0.5 text-[10px] font-semibold ${kindMeta.badgeClass}`}
                                       >
                                         {kindMeta.shortLabelJa}
                                       </span>
-                                      <span className="rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[9.5px] text-[var(--text-secondary)]">
+                                      <span className="rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]">
                                         {getWorldBibleScopeLabel(bibleEntry.scope)}
                                       </span>
                                       {matchedRef?.roleLabel && (
@@ -1729,31 +1727,31 @@ export function SharedAssetLibraryModal({
                       </div>
                       <div className="grid grid-cols-3 gap-1.5 text-[10.5px]">
                         <div className="rounded-[4px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1.5">
-                          <div className="text-[9.5px] text-[var(--text-muted)]">頂点数</div>
+                          <div className="text-[10px] text-[var(--text-muted)]">頂点数</div>
                           <div className="font-mono font-semibold tabular-nums text-[var(--text-primary)]">
                             {selectedEntry.geometry.vertexCount.toLocaleString("ja-JP")}
                           </div>
                         </div>
                         <div className="rounded-[4px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1.5">
-                          <div className="text-[9.5px] text-[var(--text-muted)]">三角形数</div>
+                          <div className="text-[10px] text-[var(--text-muted)]">三角形数</div>
                           <div className="font-mono font-semibold tabular-nums text-[var(--text-primary)]">
                             {selectedEntry.geometry.triangleCount.toLocaleString("ja-JP")}
                           </div>
                         </div>
                         <div className="rounded-[4px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1.5">
-                          <div className="text-[9.5px] text-[var(--text-muted)]">マテリアル数</div>
+                          <div className="text-[10px] text-[var(--text-muted)]">マテリアル数</div>
                           <div className="font-mono font-semibold tabular-nums text-[var(--text-primary)]">
                             {selectedEntry.geometry.materialCount}
                           </div>
                         </div>
                         <div className="col-span-2 rounded-[4px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1.5">
-                          <div className="text-[9.5px] text-[var(--text-muted)]">寸法 (W×H×D)</div>
+                          <div className="text-[10px] text-[var(--text-muted)]">寸法 (W×H×D)</div>
                           <div className="font-mono font-semibold tabular-nums text-[var(--text-primary)]">
                             {formatGeometryBounds(selectedEntry.geometry.boundsSize)}
                           </div>
                         </div>
                         <div className="rounded-[4px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1.5">
-                          <div className="text-[9.5px] text-[var(--text-muted)]">テクスチャ</div>
+                          <div className="text-[10px] text-[var(--text-muted)]">テクスチャ</div>
                           <div className="font-semibold text-[var(--text-primary)]">
                             {selectedEntry.geometry.hasTextures ? "あり" : "なし"}
                           </div>
@@ -1931,7 +1929,7 @@ export function SharedAssetLibraryModal({
 
                     {selectedEntry.recipe.prompt && (
                       <div className="mb-2 rounded-[4px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2">
-                        <div className="mb-0.5 text-[9.5px] font-semibold uppercase tracking-wide text-[var(--tone-blue-fg)]">
+                        <div className="mb-0.5 text-[10px] font-semibold uppercase tracking-wide text-[var(--tone-blue-fg)]">
                           AI プロンプト控え
                         </div>
                         <p className="select-text text-[11px] leading-relaxed text-[var(--text-primary)]">
@@ -1946,7 +1944,7 @@ export function SharedAssetLibraryModal({
                           <span className="font-mono uppercase">
                             {selectedEntry.recipe.language || "python"}
                           </span>
-                          <span className="text-[9.5px] text-[var(--text-secondary)]">
+                          <span className="text-[10px] text-[var(--text-secondary)]">
                             そのまま AI へ渡して同品質モデルを生成可能
                           </span>
                         </div>

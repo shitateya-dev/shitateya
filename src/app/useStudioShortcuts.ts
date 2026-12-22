@@ -39,6 +39,7 @@ export interface ShortcutKeyboardEventLike {
   shiftKey: boolean;
   altKey: boolean;
   repeat?: boolean;
+  isComposing?: boolean;
   defaultPrevented?: boolean;
   target: EventTarget | null;
   preventDefault(): void;
@@ -50,6 +51,11 @@ export interface StudioShortcutOptions {
   modalOpen?: boolean;
   onSelectStudioMode?: (mode: StudioWorkspaceMode) => void;
   onCloseModal?: () => boolean;
+}
+
+function isSelectTarget(target: EventTarget | null): boolean {
+  if (typeof HTMLElement === "undefined" || !(target instanceof HTMLElement)) return false;
+  return target.tagName === "SELECT";
 }
 
 function isEditableTarget(target: EventTarget | null): boolean {
@@ -100,13 +106,20 @@ export function handleStudioPriorityShortcutKeyDown(
   studio: StudioStateController,
   options?: StudioShortcutOptions,
 ): boolean {
-  if (isEditableTarget(event.target)) return false;
+  if (event.isComposing) return false;
+  if (event.key !== "Escape" && isEditableTarget(event.target)) return false;
 
   const mod = event.metaKey || event.ctrlKey;
   const key = event.key.toLowerCase();
   const recovery = getRecoveryState();
 
   if (event.key === "Escape") {
+    if (isSelectTarget(event.target)) {
+      return false;
+    }
+    if (isEditableTarget(event.target) && !hasActiveModalEscapeHandler()) {
+      return false;
+    }
     if (recovery.pendingGuard) {
       event.preventDefault();
       event.stopImmediatePropagation?.();
@@ -174,7 +187,7 @@ export function handleStudioShortcutKeyDown(
   studio: StudioStateController,
   options?: StudioShortcutOptions,
 ): boolean {
-  if (event.defaultPrevented) return false;
+  if (event.defaultPrevented || event.isComposing) return false;
   if (isEditableTarget(event.target)) return false;
 
   if (handleStudioPriorityShortcutKeyDown(event, studio, options)) {
