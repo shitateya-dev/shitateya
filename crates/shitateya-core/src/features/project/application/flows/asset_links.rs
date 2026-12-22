@@ -7,11 +7,12 @@ use std::path::Path;
 
 use crate::features::project::application::ports::AssetFileStorePort;
 use crate::features::project::domain::asset_links::{
-    assets_folder_name, candidate_file_names, extract_gltf_companion_uris,
-    extract_mtl_texture_uris, extract_obj_mtllib_uris, is_relative_reference,
-    match_relink_candidate, portable_reference, resolve_reference, AmbiguousRelink,
-    AssetCollectionReport, AssetMove, AssetReference, AssetRelinkReport, AssetRelinkRequest,
-    AssetRemap, RelinkMatch, RelinkNeedsConfirmation,
+    assets_folder_name, candidate_file_names, candidate_model_subdir_names,
+    extract_gltf_companion_uris, extract_mtl_texture_uris, extract_obj_mtllib_uris,
+    is_relative_reference, match_relink_candidate, portable_reference, resolve_reference,
+    safe_relative_companion_subpath, AmbiguousRelink, AssetCollectionReport, AssetMove,
+    AssetReference, AssetRelinkReport, AssetRelinkRequest, AssetRemap, RelinkMatch,
+    RelinkNeedsConfirmation,
 };
 use crate::features::project::domain::ProjectError;
 
@@ -25,6 +26,12 @@ pub struct AssetLinkFlows<'a> {
 struct ProjectFolder {
     dir: String,
     stem: String,
+}
+
+struct ModelCompanion {
+    source: String,
+    rel_subpath: String,
+    record_missing: bool,
 }
 
 impl<'a> AssetLinkFlows<'a> {
@@ -140,6 +147,17 @@ impl<'a> AssetLinkFlows<'a> {
                 report.missing.push(reference);
                 continue;
             }
+            if is_multi_file_model3d_path(&source) {
+                let target = self.collect_model3d_bundle(
+                    &source,
+                    &assets_dir,
+                    &reference,
+                    &mut taken_targets,
+                    &mut report,
+                )?;
+                remap.insert(reference.path, target);
+                continue;
+            }
             let (target, reuse) =
                 self.choose_collection_target(&source, &assets_dir, &taken_targets)?;
             taken_targets.insert(target.clone());
@@ -153,13 +171,6 @@ impl<'a> AssetLinkFlows<'a> {
                 self.files.copy_file(&source, &target)?;
                 report.copied.push(moved);
             }
-            self.collect_model3d_companions(
-                &source,
-                &target,
-                &reference,
-                &mut taken_targets,
-                &mut report,
-            )?;
             remap.insert(reference.path, target);
         }
         Ok((remap, report))
@@ -320,84 +331,193 @@ impl<'a> AssetLinkFlows<'a> {
         Ok(ProjectFolder { dir, stem })
     }
 
-    /// `.gltf`（`.bin`・外部テクスチャ）および `.obj`（`.mtl`・`map_Kd` テクスチャ）が
-    /// 相対パスで参照している付随ファイルを、元の相対階層を保ったまままとめ先へ複写する。
-    fn collect_model3d_companions(
+    /// `.gltf`（`.bin`・外部テクスチャ）および `.obj`（`.mtl`・テクスチャ）を付随ファイル一式ごと
+    /// 衝突のないフォルダへ複写する。本体または付随ファイルのいずれかが他モデルや既存ファイルと衝突する場合は
+    /// `<assets_dir>/<モデル名>/` 等の専用サブフォルダへ隔離し、相対参照を壊さず全モデルを共存させる。
+    fn collect_model3d_bundle(
         &self,
         source_model: &str,
-        target_model: &str,
+        assets_dir: &str,
         reference: &AssetReference,
         taken_targets: &mut BTreeSet<String>,
         report: &mut AssetCollectionReport,
-    ) -> Result<(), ProjectError> {
+    ) -> Result<String, ProjectError> {
+        let companions = self.discover_model3d_companions(source_model)?;
+        let file_name = Path::new(source_model)
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "model".to_string());
+        let target_dir = self.choose_model3d_collection_dir(
+            source_model,
+            &file_name,
+            assets_dir,
+            &companions,
+            taken_targets,
+        )?;
+        let target_model = Path::new(&target_dir)
+            .join(&file_name)
+            .to_string_lossy()
+            .into_owned();
+        taken_targets.insert(target_model.clone());
+        let moved = AssetMove {
+            from: reference.path.clone(),
+            to: target_model.clone(),
+        };
+        if self.files.is_file(&target_model)
+            && self.files.same_content(source_model, &target_model)?
+        {
+            report.reused.push(moved);
+        } else {
+            self.files.copy_file(source_model, &target_model)?;
+            report.copied.push(moved);
+        }
+
+        for companion in &companions {
+            let comp_dst = resolve_reference(&companion.rel_subpath, &target_dir);
+            self.copy_companion_file(
+                &companion.source,
+                &comp_dst,
+                reference,
+                taken_targets,
+                report,
+                companion.record_missing,
+            )?;
+        }
+        Ok(target_model)
+    }
+
+    fn discover_model3d_companions(
+        &self,
+        source_model: &str,
+    ) -> Result<Vec<ModelCompanion>, ProjectError> {
         let lower = source_model.to_ascii_lowercase();
         let source_parent = parent_dir_string(source_model);
-        let target_parent = parent_dir_string(target_model);
+        let mut out: Vec<ModelCompanion> = Vec::new();
+        let mut seen_rel: BTreeSet<String> = BTreeSet::new();
 
         if lower.ends_with(".gltf") {
             let bytes = self.files.read_bytes(source_model)?;
             for rel_uri in extract_gltf_companion_uris(&bytes) {
+                if !seen_rel.insert(rel_uri.clone()) {
+                    continue;
+                }
                 let comp_src = resolve_reference(&rel_uri, &source_parent);
-                let comp_dst = resolve_reference(&rel_uri, &target_parent);
-                self.copy_companion_file(
-                    &comp_src,
-                    &comp_dst,
-                    reference,
-                    taken_targets,
-                    report,
-                    true,
-                )?;
+                out.push(ModelCompanion {
+                    source: comp_src,
+                    rel_subpath: rel_uri,
+                    record_missing: true,
+                });
             }
         } else if lower.ends_with(".obj") {
             let bytes = self.files.read_bytes(source_model)?;
             for mtl_rel in extract_obj_mtllib_uris(&bytes) {
                 let mtl_src = resolve_reference(&mtl_rel, &source_parent);
-                let mtl_dst = resolve_reference(&mtl_rel, &target_parent);
                 if !self.files.is_file(&mtl_src) {
                     continue;
                 }
-                self.copy_companion_file(
-                    &mtl_src,
-                    &mtl_dst,
-                    reference,
-                    taken_targets,
-                    report,
-                    false,
-                )?;
+                if seen_rel.insert(mtl_rel.clone()) {
+                    out.push(ModelCompanion {
+                        source: mtl_src.clone(),
+                        rel_subpath: mtl_rel.clone(),
+                        record_missing: false,
+                    });
+                }
                 if let Ok(mtl_bytes) = self.files.read_bytes(&mtl_src) {
                     let mtl_src_parent = parent_dir_string(&mtl_src);
-                    let mtl_dst_parent = parent_dir_string(&mtl_dst);
                     for tex_rel in extract_mtl_texture_uris(&mtl_bytes) {
                         let tex_src_from_mtl = resolve_reference(&tex_rel, &mtl_src_parent);
-                        let (tex_src, tex_dst) = if self.files.is_file(&tex_src_from_mtl) {
-                            (
-                                tex_src_from_mtl,
-                                resolve_reference(&tex_rel, &mtl_dst_parent),
-                            )
+                        let (tex_src, rel_from_model) = if self.files.is_file(&tex_src_from_mtl) {
+                            let portable = portable_reference(&tex_src_from_mtl, &source_parent);
+                            let Some(safe_rel) = safe_relative_companion_subpath(&portable) else {
+                                continue;
+                            };
+                            (tex_src_from_mtl, safe_rel)
                         } else {
                             let tex_src_from_obj = resolve_reference(&tex_rel, &source_parent);
                             if self.files.is_file(&tex_src_from_obj) {
-                                (
-                                    tex_src_from_obj,
-                                    resolve_reference(&tex_rel, &target_parent),
-                                )
+                                (tex_src_from_obj, tex_rel)
                             } else {
                                 continue;
                             }
                         };
-                        self.copy_companion_file(
-                            &tex_src,
-                            &tex_dst,
-                            reference,
-                            taken_targets,
-                            report,
-                            false,
-                        )?;
+                        if seen_rel.insert(rel_from_model.clone()) {
+                            out.push(ModelCompanion {
+                                source: tex_src,
+                                rel_subpath: rel_from_model,
+                                record_missing: false,
+                            });
+                        }
                     }
                 }
             }
         }
-        Ok(())
+        Ok(out)
+    }
+
+    fn choose_model3d_collection_dir(
+        &self,
+        source_model: &str,
+        file_name: &str,
+        assets_dir: &str,
+        companions: &[ModelCompanion],
+        taken_targets: &BTreeSet<String>,
+    ) -> Result<String, ProjectError> {
+        let candidates = std::iter::once(assets_dir.to_string()).chain(
+            candidate_model_subdir_names(file_name).map(|subdir| {
+                Path::new(assets_dir)
+                    .join(subdir)
+                    .to_string_lossy()
+                    .into_owned()
+            }),
+        );
+        for candidate_dir in candidates {
+            if self.files.is_file(&candidate_dir) {
+                continue;
+            }
+            if self.model3d_dir_is_conflict_free(
+                source_model,
+                file_name,
+                &candidate_dir,
+                companions,
+                taken_targets,
+            )? {
+                return Ok(candidate_dir);
+            }
+        }
+        unreachable!("candidate_model_subdir_names never ends")
+    }
+
+    fn model3d_dir_is_conflict_free(
+        &self,
+        source_model: &str,
+        file_name: &str,
+        candidate_dir: &str,
+        companions: &[ModelCompanion],
+        taken_targets: &BTreeSet<String>,
+    ) -> Result<bool, ProjectError> {
+        let model_dst = Path::new(candidate_dir)
+            .join(file_name)
+            .to_string_lossy()
+            .into_owned();
+        if taken_targets.contains(&model_dst) {
+            return Ok(false);
+        }
+        if self.files.is_file(&model_dst) && !self.files.same_content(source_model, &model_dst)? {
+            return Ok(false);
+        }
+        for companion in companions {
+            let comp_dst = resolve_reference(&companion.rel_subpath, candidate_dir);
+            if taken_targets.contains(&comp_dst) {
+                return Ok(false);
+            }
+            if self.files.is_file(&companion.source)
+                && self.files.is_file(&comp_dst)
+                && !self.files.same_content(&companion.source, &comp_dst)?
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     fn copy_companion_file(
@@ -433,6 +553,11 @@ impl<'a> AssetLinkFlows<'a> {
         }
         Ok(())
     }
+}
+
+fn is_multi_file_model3d_path(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    lower.ends_with(".gltf") || lower.ends_with(".obj")
 }
 
 fn parent_dir_string(path: &str) -> String {

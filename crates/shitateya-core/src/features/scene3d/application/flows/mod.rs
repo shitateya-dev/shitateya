@@ -114,6 +114,9 @@ impl<'a> Scene3DFlows<'a> {
                             if let Some(idx) = mat.base_color_texture {
                                 mat.base_color_texture = Some(idx + tex_offset);
                             }
+                            if let Some(idx) = mat.emissive_texture {
+                                mat.emissive_texture = Some(idx + tex_offset);
+                            }
                         }
                         mtl_textures.extend(textures);
                         mtl_materials.extend(mats);

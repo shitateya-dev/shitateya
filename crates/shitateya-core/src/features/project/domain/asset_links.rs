@@ -177,6 +177,27 @@ pub fn candidate_file_names(file_name: &str) -> impl Iterator<Item = String> + '
     })
 }
 
+/// 付随ファイルを持つ 3D モデル（`.gltf` / `.obj`）を衝突時に隔離するサブフォルダ候補名
+/// （`scene`, `scene_2`, `scene_3`, …）。
+pub fn candidate_model_subdir_names(file_name: &str) -> impl Iterator<Item = String> {
+    let raw_stem = Path::new(file_name)
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let stem = if raw_stem.trim().is_empty() || raw_stem == "." || raw_stem == ".." {
+        "model".to_string()
+    } else {
+        raw_stem
+    };
+    (1u32..).map(move |n| {
+        if n == 1 {
+            stem.clone()
+        } else {
+            format!("{stem}_{n}")
+        }
+    })
+}
+
 /// 見つからない素材 1 つに対する、同じ名前の候補からの判定。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RelinkMatch {

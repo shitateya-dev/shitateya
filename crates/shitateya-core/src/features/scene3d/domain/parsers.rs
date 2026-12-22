@@ -327,16 +327,18 @@ pub fn parse_obj_str_with_materials_and_textures(
                     active_material = Some(existing_idx);
                 } else if let Some(&raw_mat) = mtl_materials.get(&mat_name) {
                     let mut mat = raw_mat;
-                    if let Some(src_tex_idx) = mat.base_color_texture {
-                        if let Some(&mapped) = remapped_tex.get(&src_tex_idx) {
-                            mat.base_color_texture = Some(mapped);
-                        } else if let Some(tex) = mtl_textures.get(src_tex_idx as usize) {
-                            let new_idx = out_textures.len() as u32;
-                            out_textures.push(tex.clone());
-                            remapped_tex.insert(src_tex_idx, new_idx);
-                            mat.base_color_texture = Some(new_idx);
-                        } else {
-                            mat.base_color_texture = None;
+                    for tex_slot in [&mut mat.base_color_texture, &mut mat.emissive_texture] {
+                        if let Some(src_tex_idx) = *tex_slot {
+                            if let Some(&mapped) = remapped_tex.get(&src_tex_idx) {
+                                *tex_slot = Some(mapped);
+                            } else if let Some(tex) = mtl_textures.get(src_tex_idx as usize) {
+                                let new_idx = out_textures.len() as u32;
+                                out_textures.push(tex.clone());
+                                remapped_tex.insert(src_tex_idx, new_idx);
+                                *tex_slot = Some(new_idx);
+                            } else {
+                                *tex_slot = None;
+                            }
                         }
                     }
                     let idx = out_materials.len() as u32;
@@ -904,6 +906,8 @@ struct GltfMaterial {
     pbr_metallic_roughness: Option<GltfPbrMetallicRoughness>,
     #[serde(rename = "emissiveFactor")]
     emissive_factor: Option<[f32; 3]>,
+    #[serde(rename = "emissiveTexture")]
+    emissive_texture: Option<GltfTextureInfo>,
     #[serde(rename = "doubleSided")]
     double_sided: Option<bool>,
     #[serde(rename = "alphaMode")]
@@ -1322,34 +1326,37 @@ where
         };
         let double_sided = gltf_mat.double_sided.unwrap_or(true);
 
-        let base_color_texture = pbr
-            .and_then(|p| p.base_color_texture.as_ref())
-            .and_then(|info| doc.textures.get(info.index))
-            .and_then(|tex| tex.source)
-            .and_then(|img_idx| {
-                if let Some(&cached) = decoded_image_to_tex.get(&img_idx) {
-                    return Some(cached);
-                }
-                let img = doc.images.get(img_idx)?;
-                let decoded = if let Some(bv_idx) = img.buffer_view {
-                    let bv = doc.buffer_views.get(bv_idx)?;
-                    let buf = buffers.get(bv.buffer)?;
-                    let bv_end = bv.byte_offset.checked_add(bv.byte_length)?;
-                    let img_bytes = buf.get(bv.byte_offset..bv_end)?;
-                    decode_texture(img_bytes)?
-                } else {
-                    let uri = img.uri.as_deref()?;
-                    let img_bytes = resolve_gltf_uri_bytes(uri, resolve_uri).ok()?;
-                    decode_texture(&img_bytes)?
-                };
-                if decoded.validate().is_err() {
-                    return None;
-                }
-                let tex_idx = out_textures.len() as u32;
-                out_textures.push(decoded);
-                decoded_image_to_tex.insert(img_idx, tex_idx);
-                Some(tex_idx)
-            });
+        let mut resolve_gltf_texture_info = |tex_info: Option<&GltfTextureInfo>| -> Option<u32> {
+            let img_idx = tex_info
+                .and_then(|info| doc.textures.get(info.index))
+                .and_then(|tex| tex.source)?;
+            if let Some(&cached) = decoded_image_to_tex.get(&img_idx) {
+                return Some(cached);
+            }
+            let img = doc.images.get(img_idx)?;
+            let decoded = if let Some(bv_idx) = img.buffer_view {
+                let bv = doc.buffer_views.get(bv_idx)?;
+                let buf = buffers.get(bv.buffer)?;
+                let bv_end = bv.byte_offset.checked_add(bv.byte_length)?;
+                let img_bytes = buf.get(bv.byte_offset..bv_end)?;
+                decode_texture(img_bytes)?
+            } else {
+                let uri = img.uri.as_deref()?;
+                let img_bytes = resolve_gltf_uri_bytes(uri, resolve_uri).ok()?;
+                decode_texture(&img_bytes)?
+            };
+            if decoded.validate().is_err() {
+                return None;
+            }
+            let tex_idx = out_textures.len() as u32;
+            out_textures.push(decoded);
+            decoded_image_to_tex.insert(img_idx, tex_idx);
+            Some(tex_idx)
+        };
+
+        let base_color_texture =
+            resolve_gltf_texture_info(pbr.and_then(|p| p.base_color_texture.as_ref()));
+        let emissive_texture = resolve_gltf_texture_info(gltf_mat.emissive_texture.as_ref());
 
         out_materials.push(MeshMaterial3D {
             base_color,
@@ -1358,6 +1365,7 @@ where
             emissive,
             double_sided,
             base_color_texture,
+            emissive_texture,
             alpha_mode,
             emissive_factor,
         });
