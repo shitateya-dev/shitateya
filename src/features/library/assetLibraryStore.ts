@@ -23,6 +23,12 @@ export interface AssetLibraryStatusBanner {
   message: string;
 }
 
+export interface BatchImportLibraryAssetsResult {
+  readonly totalRequested: number;
+  readonly succeeded: ImportLibraryAssetActionResult[];
+  readonly failed: { readonly entryId: string; readonly message: string }[];
+}
+
 export interface AssetLibraryRegisterPrefill {
   sourcePath: string;
   title: string;
@@ -542,5 +548,79 @@ export const assetLibraryActions = {
       }));
       return null;
     }
+  },
+
+  async importEntriesToProject(params: {
+    projectId: string;
+    projectName?: string | null;
+    entryIds: readonly string[];
+  }): Promise<BatchImportLibraryAssetsResult> {
+    const uniqueIds: string[] = [];
+    const seen = new Set<string>();
+    for (const rawId of params.entryIds) {
+      const id = rawId.trim();
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      uniqueIds.push(id);
+    }
+
+    if (uniqueIds.length === 0) {
+      return { totalRequested: 0, succeeded: [], failed: [] };
+    }
+
+    const client = ensureClient();
+    setState((prev) => ({ ...prev, mutating: true, error: null }));
+
+    const succeeded: ImportLibraryAssetActionResult[] = [];
+    const failed: { entryId: string; message: string }[] = [];
+
+    for (const entryId of uniqueIds) {
+      try {
+        const result = await client.importToProject({
+          projectId: params.projectId,
+          projectName: params.projectName,
+          entryId,
+        });
+        succeeded.push(result);
+        setState((prev) => ({
+          ...prev,
+          entries: prev.entries.map((item) => (item.id === result.entry.id ? result.entry : item)),
+        }));
+      } catch (err) {
+        failed.push({
+          entryId,
+          message: formatErrorMessage(err, "素材の取り込みに失敗しました"),
+        });
+      }
+    }
+
+    const summaryBanner: AssetLibraryStatusBanner =
+      failed.length === 0
+        ? {
+            tone: "success",
+            message: `選択した ${succeeded.length} 件を現在の作品へまとめて取り込みました`,
+          }
+        : succeeded.length === 0
+          ? {
+              tone: "error",
+              message: `${failed.length} 件の取り込みに失敗しました`,
+            }
+          : {
+              tone: "info",
+              message: `${succeeded.length} 件を取り込み、${failed.length} 件で失敗しました`,
+            };
+
+    setState((prev) => ({
+      ...prev,
+      mutating: false,
+      error: failed.length > 0 && succeeded.length === 0 ? summaryBanner.message : null,
+      statusBanner: summaryBanner,
+    }));
+
+    return {
+      totalRequested: uniqueIds.length,
+      succeeded,
+      failed,
+    };
   },
 };

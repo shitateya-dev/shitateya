@@ -434,6 +434,12 @@ export function StoryboardWorkspace({
                   storyboardActions.setCutVersionStatus(cutId, versionId, status)
                 }
                 onAddAnnotation={(input) => storyboardActions.addReviewAnnotation(input)}
+                onEditAnnotationInstruction={(id, nextText) =>
+                  storyboardActions.editReviewAnnotationInstruction(id, nextText)
+                }
+                onAddAnnotationReply={(id, author, body) =>
+                  storyboardActions.addReviewAnnotationReply(id, author, body)
+                }
                 onSetAnnotationStatus={(id, status) =>
                   storyboardActions.setReviewAnnotationStatus(id, status)
                 }

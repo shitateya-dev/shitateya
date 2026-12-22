@@ -159,14 +159,14 @@ export function AssetStyleBiblePanel({
                   data-testid={`asset-library-bible-ref-${entry.id}`}
                   className="flex w-[156px] shrink-0 items-center gap-2 rounded-[5px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-1.5"
                 >
-                  <div className="relative h-[40px] w-[46px] shrink-0 overflow-hidden rounded-[3px] border border-[var(--border-subtle)] bg-[#111318]">
+                  <div className="relative h-[40px] w-[46px] shrink-0 overflow-hidden rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)]">
                     <img
                       src={resolveThumbSrc(entry)}
                       alt={entry.title}
                       onError={() => onThumbError(entry.id)}
                       className="h-full w-full object-cover"
                     />
-                    <span className="absolute left-0.5 top-0.5 rounded-[2px] bg-black/80 px-1 text-[8.5px] font-bold tabular-nums text-white">
+                    <span className="absolute left-0.5 top-0.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 px-1 text-[8.5px] font-bold tabular-nums text-[var(--text-primary)]">
                       #{idx + 1}
                     </span>
                   </div>
@@ -177,8 +177,8 @@ export function AssetStyleBiblePanel({
                     <div className="mt-0.5 flex items-center gap-1 text-[9.5px] text-[var(--text-secondary)]">
                       <span style={{ color: kindMeta.badgeText }}>{kindMeta.shortLabelJa}</span>
                       <span>·</span>
-                      <span className="inline-flex items-center gap-0.5 text-[#fbbf24]">
-                        <Star className="h-2.5 w-2.5 fill-[#fbbf24] text-[#fbbf24]" />
+                      <span className="inline-flex items-center gap-0.5 text-[var(--status-warn)]">
+                        <Star className="h-2.5 w-2.5 fill-current" />
                         {entry.recipe.rating}
                       </span>
                     </div>
@@ -219,7 +219,7 @@ export function AssetStyleBiblePanel({
             bible.commonTags.map((tag) => (
               <span
                 key={tag}
-                className="rounded-full border border-[#2a5c42] bg-[#162d22] px-2 py-0.5 font-medium text-[#8ce6b5]"
+                className="rounded-full border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-2 py-0.5 font-medium text-[var(--tone-emerald-fg)]"
               >
                 共通 #{tag}
               </span>
@@ -232,7 +232,7 @@ export function AssetStyleBiblePanel({
           {bible.scriptLanguages.map((lang) => (
             <span
               key={lang}
-              className="rounded-[3px] border border-[#34517a] bg-[#17263a] px-1.5 py-0.5 font-mono text-[#8bc2ff]"
+              className="rounded-[3px] border border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] px-1.5 py-0.5 font-mono text-[var(--tone-blue-fg)]"
             >
               {lang}
             </span>
@@ -279,18 +279,18 @@ export function AssetStyleBiblePanel({
         )}
 
         {/* Generated Markdown Preview */}
-        <div className="overflow-hidden rounded-[6px] border border-[#2f4970] bg-[#111722]">
-          <div className="flex items-center justify-between border-b border-[#223450] bg-[#161e2b] px-2.5 py-1.5 text-[10px]">
-            <span className="font-semibold text-[#dbeafe]">
+        <div className="overflow-hidden rounded-[6px] border border-[var(--tone-blue-border)] bg-[var(--bg-canvas)]">
+          <div className="flex items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-2.5 py-1.5 text-[10px]">
+            <span className="font-semibold text-[var(--tone-blue-fg)]">
               生成済み AI 制作指示書プレビュー（Markdown）
             </span>
-            <span className="font-mono tabular-nums text-[#8eb2e0]">
+            <span className="font-mono tabular-nums text-[var(--text-secondary)]">
               {bible.markdown.length.toLocaleString("ja-JP")} 文字
             </span>
           </div>
           <pre
             data-testid="asset-library-bible-preview"
-            className="max-h-[280px] select-text overflow-auto whitespace-pre-wrap break-words p-3 font-mono text-[10.5px] leading-relaxed text-[#dce8f8] xl:max-h-[380px]"
+            className="max-h-[280px] select-text overflow-auto whitespace-pre-wrap break-words p-3 font-mono text-[10.5px] leading-relaxed text-[var(--text-primary)] xl:max-h-[380px]"
           >
             {bible.markdown}
           </pre>
@@ -306,10 +306,10 @@ export function AssetStyleBiblePanel({
           type="button"
           data-testid="asset-library-copy-bible-btn"
           onClick={() => onCopyBible(bible.markdown, pickedEntries.length)}
-          className="flex h-[32px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[4px] bg-[var(--accent-focus)] px-3.5 text-[12px] font-semibold text-white shadow-sm transition-colors hover:bg-[#5c99ff]"
+          className="flex h-[32px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[4px] bg-[var(--accent-focus)] px-3.5 text-[12px] font-semibold text-[var(--accent-on-solid)] shadow-sm transition-colors hover:brightness-110"
         >
           {copied ? (
-            <Check className="h-3.5 w-3.5 text-[#d1fae5]" strokeWidth={2.2} />
+            <Check className="h-3.5 w-3.5 text-[var(--accent-on-solid)]" strokeWidth={2.2} />
           ) : (
             <Copy className="h-3.5 w-3.5" strokeWidth={2} />
           )}

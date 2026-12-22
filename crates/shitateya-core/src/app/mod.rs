@@ -2853,6 +2853,32 @@ impl ShitateyaApp {
         })
     }
 
+    pub fn upsert_particle_layer(
+        &self,
+        project_id: &str,
+        layer: crate::features::timeline::domain::ParticleLayer,
+        source: &str,
+    ) -> Result<TimelineSequence, CoreError> {
+        self.record_timeline_edit(project_id, source, "Particle layer updated", || {
+            Ok(self
+                .timeline_flows()
+                .upsert_particle_layer(project_id, layer)?)
+        })
+    }
+
+    pub fn remove_particle_layer(
+        &self,
+        project_id: &str,
+        particle_layer_id: &str,
+        source: &str,
+    ) -> Result<TimelineSequence, CoreError> {
+        self.record_timeline_edit(project_id, source, "Particle layer removed", || {
+            Ok(self
+                .timeline_flows()
+                .remove_particle_layer(project_id, particle_layer_id)?)
+        })
+    }
+
     pub fn set_depth_camera(
         &self,
         project_id: &str,

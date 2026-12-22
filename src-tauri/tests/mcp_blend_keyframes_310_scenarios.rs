@@ -128,10 +128,10 @@ fn scenario_issue_310_mcp_blend_mode_cubic_bezier_and_inplace_keyframe_edit_roun
     let app = ShitateyaApp::with_in_memory_presets();
     let mcp = McpClient::new(&app);
 
-    // 1. Verify tools/list exposes 98 tools including the #310, #71, #362 & #370 tools
+    // 1. Verify tools/list exposes 101 tools including the #310, #71, #362 & #370 tools
     let listed = mcp.raw("tools/list", json!({}));
     let tools = listed["result"]["tools"].as_array().expect("tools array");
-    assert_eq!(tools.len(), 98, "expected 98 registered MCP tools");
+    assert_eq!(tools.len(), 101, "expected 101 registered MCP tools");
     let blend_tool = tools
         .iter()
         .find(|t| t["name"] == "set_clip_blend_mode")

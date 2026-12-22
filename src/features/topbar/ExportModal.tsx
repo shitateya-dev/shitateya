@@ -1285,7 +1285,7 @@ export function ExportModal({
                 data-unexported-count={parityAudit.activePreviewOnlyItems.length}
                 className={
                   parityAudit.hasUnexportedEffects
-                    ? "space-y-2 rounded-[3px] border border-[var(--status-warn)]/75 bg-[#2a2215] p-2.5 text-[11px]"
+                    ? "space-y-2 rounded-[3px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] p-2.5 text-[11px]"
                     : "space-y-1.5 rounded-[3px] border border-[var(--status-ok)]/45 bg-[var(--status-ok)]/10 px-2.5 py-2 text-[11px]"
                 }
               >
@@ -1311,7 +1311,7 @@ export function ExportModal({
                           data-testid="export-parity-summary"
                           className={
                             parityAudit.hasUnexportedEffects
-                              ? "font-semibold leading-snug text-[#fde68a]"
+                              ? "font-semibold leading-snug text-[var(--tone-amber-fg)]"
                               : "font-medium leading-snug text-[var(--status-ok)]"
                           }
                         >
@@ -1319,7 +1319,7 @@ export function ExportModal({
                         </span>
                       </div>
                       {parityAudit.hasUnexportedEffects && (
-                        <p className="m-0 text-[10px] leading-snug text-[#f5d08a]/90">
+                        <p className="m-0 text-[10px] leading-snug text-[var(--text-primary)]">
                           以下の演出は現在プレビュー画面のみ反映され、書き出し動画には入りません。内容を確認したうえで書き出してください。
                         </p>
                       )}
@@ -1338,10 +1338,10 @@ export function ExportModal({
                         data-parity-effect={item.id}
                         data-parity-backed="false"
                         title={item.detailJa}
-                        className="inline-flex max-w-full items-center gap-1 rounded-[2px] border border-[var(--status-warn)]/55 bg-[var(--status-warn)]/15 px-2 py-0.5 text-[10px] font-medium text-[#fef3c7]"
+                        className="inline-flex max-w-full items-center gap-1 rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10px] font-medium text-[var(--tone-amber-fg)]"
                       >
                         <span className="truncate">{item.labelJa}</span>
-                        <span className="shrink-0 text-[9px] text-[#fcd34d]/90">
+                        <span className="shrink-0 text-[9px] text-[var(--status-warn)]">
                           (プレビューのみ)
                         </span>
                       </li>
@@ -1866,21 +1866,21 @@ export function ExportModal({
               role="alert"
               data-testid="export-error-diagnostic"
               data-diagnostic-category={activeExportDiagnostic.category}
-              className="space-y-2 rounded-[4px] border border-[var(--status-danger)]/80 bg-[#27191b] p-3 text-[11px] text-[var(--text-primary)]"
+              className="space-y-2 rounded-[4px] border border-[var(--btn-danger-border)] bg-[var(--toast-error-bg)] p-3 text-[11px] text-[var(--text-primary)]"
             >
               <div className="flex items-start gap-2">
                 <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[var(--status-danger)]" />
                 <div className="min-w-0 flex-1 space-y-1.5">
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="rounded-[2px] border border-[var(--status-danger)]/60 bg-[var(--status-danger)]/20 px-1.5 py-0 text-[9px] font-semibold text-[#fecaca]">
+                    <span className="rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-1.5 py-0 text-[9px] font-semibold text-[var(--btn-danger-fg)]">
                       {photoErrorCategoryLabel(activeExportDiagnostic.category)}
                     </span>
-                    <span className="font-semibold text-[#fecaca]">
+                    <span className="font-semibold text-[var(--btn-danger-fg)]">
                       {activeExportDiagnostic.title}
                     </span>
                   </div>
                   <p className="m-0 whitespace-pre-wrap break-words leading-relaxed text-[var(--text-primary)]/95">
-                    <strong className="font-semibold text-[#fecaca]">原因: </strong>
+                    <strong className="font-semibold text-[var(--btn-danger-fg)]">原因: </strong>
                     {activeExportDiagnostic.reason}
                   </p>
                   <p className="m-0 whitespace-pre-wrap break-words leading-relaxed text-[var(--text-secondary)]">

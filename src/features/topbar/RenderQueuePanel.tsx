@@ -4,6 +4,7 @@ import {
   ArrowUp,
   CheckCircle2,
   Clock,
+  Copy,
   Film,
   Image as ImageIcon,
   Layers,
@@ -14,28 +15,46 @@ import {
   RotateCcw,
   Square,
   Trash2,
+  Wand2,
   XCircle,
 } from "lucide-react";
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { formatByteSize } from "./exportEstimator";
 import {
+  type ApplyBulkNamingResult,
+  applyBulkNamingTemplate,
+  BULK_NAMING_DEFAULT_TEMPLATE,
+  BULK_NAMING_TOKENS,
   clearCompletedJobs,
   computeQueueTotals,
   createPresetRenderJob,
   DELIVER_PRESETS,
   type DeliverPresetId,
   detectDuplicateOutputPaths,
+  duplicateRenderJob,
   estimateJobRenderSeconds,
   formatEstimatedRenderDuration,
   isPhotoRenderFormat,
   moveRenderJob,
   type RenderJobStatus,
+  type RenderQueueFormat,
   type RenderQueueJob,
   removeRenderJob,
   renderFormatLabel,
   retryFailedJobs,
+  updateRenderJobFormat,
   updateRenderJobOutputPath,
+  updateRenderJobPreset,
 } from "./renderQueueEngine";
+
+const INLINE_RENDER_FORMATS: readonly RenderQueueFormat[] = [
+  "mp4_h264",
+  "webm_vp9",
+  "png",
+  "jpeg",
+  "webp",
+  "audio_aac",
+];
 
 export interface RenderQueuePanelProps {
   readonly jobs: readonly RenderQueueJob[];
@@ -58,6 +77,10 @@ export interface RenderQueuePanelProps {
 
 export interface RenderQueuePanelActions {
   readonly addPreset: (presetId: DeliverPresetId) => RenderQueueJob[];
+  readonly duplicateJob: (jobId: string) => RenderQueueJob[];
+  readonly updateJobPreset: (jobId: string, presetId: DeliverPresetId) => RenderQueueJob[];
+  readonly updateJobFormat: (jobId: string, format: RenderQueueFormat) => RenderQueueJob[];
+  readonly applyNamingTemplate: (template: string, date?: string | Date) => ApplyBulkNamingResult;
   readonly moveJob: (jobId: string, direction: "up" | "down") => RenderQueueJob[];
   readonly removeJob: (jobId: string) => RenderQueueJob[];
   readonly renameJobOutput: (jobId: string, outputPath: string) => RenderQueueJob[];
@@ -88,6 +111,31 @@ export function createRenderQueuePanelActions(params: {
       const next = [...params.jobs, nextJob];
       params.onChangeJobs(next);
       return next;
+    },
+    duplicateJob(jobId: string): RenderQueueJob[] {
+      const next = duplicateRenderJob(params.jobs, jobId);
+      params.onChangeJobs(next);
+      return next;
+    },
+    updateJobPreset(jobId: string, presetId: DeliverPresetId): RenderQueueJob[] {
+      const next = updateRenderJobPreset(params.jobs, jobId, presetId, params.layerCount);
+      params.onChangeJobs(next);
+      return next;
+    },
+    updateJobFormat(jobId: string, format: RenderQueueFormat): RenderQueueJob[] {
+      const next = updateRenderJobFormat(params.jobs, jobId, format, params.layerCount);
+      params.onChangeJobs(next);
+      return next;
+    },
+    applyNamingTemplate(template: string, date?: string | Date): ApplyBulkNamingResult {
+      const result = applyBulkNamingTemplate(params.jobs, template, {
+        projectName: params.baseFileName,
+        date,
+      });
+      if (result.rejectedReason === null) {
+        params.onChangeJobs(result.jobs);
+      }
+      return result;
     },
     moveJob(jobId: string, direction: "up" | "down"): RenderQueueJob[] {
       const next = moveRenderJob(params.jobs, jobId, direction);
@@ -194,6 +242,12 @@ export function RenderQueuePanel({
   hideSummary = false,
   hideSecondaryControls = false,
 }: RenderQueuePanelProps) {
+  const [namingTemplate, setNamingTemplate] = useState(BULK_NAMING_DEFAULT_TEMPLATE);
+  const [namingNotice, setNamingNotice] = useState<{
+    tone: "ok" | "warn";
+    message: string;
+  } | null>(null);
+
   const duplicateWarnings = useMemo(() => detectDuplicateOutputPaths(jobs), [jobs]);
   const duplicateJobIds = useMemo(() => {
     const ids = new Set<string>();
@@ -228,6 +282,37 @@ export function RenderQueuePanel({
     actions.retryFailed();
   };
 
+  const handleApplyNamingTemplate = () => {
+    const result = actions.applyNamingTemplate(namingTemplate);
+    if (result.rejectedReason === "empty_template") {
+      setNamingNotice({
+        tone: "warn",
+        message: "命名ルールを入力してから適用してください",
+      });
+      return;
+    }
+    if (result.rejectedReason === "no_queued_jobs") {
+      setNamingNotice({
+        tone: "warn",
+        message: "待機中のジョブがありません",
+      });
+      return;
+    }
+    setNamingNotice({
+      tone: "ok",
+      message: `待機ジョブ ${result.appliedCount} 件の出力名を更新しました（重複は自動で連番化）`,
+    });
+  };
+
+  const handleInsertNamingToken = (token: string) => {
+    setNamingNotice(null);
+    setNamingTemplate((prev) => {
+      const trimmed = prev.trim();
+      if (!trimmed) return token;
+      return `${trimmed}_${token}`;
+    });
+  };
+
   return (
     <div
       data-testid="render-queue-panel"
@@ -260,6 +345,69 @@ export function RenderQueuePanel({
             </button>
           ))}
         </div>
+      </div>
+
+      {/* Bulk naming template toolbar */}
+      <div
+        data-testid="render-queue-naming-bar"
+        className="space-y-1.5 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-1.5">
+          <span className="flex items-center gap-1 text-[10.5px] font-medium text-[var(--text-secondary)]">
+            <Wand2 className="h-3 w-3 shrink-0 text-[var(--accent-focus)]" />
+            <span>一括命名ルール</span>
+          </span>
+          <div className="flex flex-wrap items-center gap-1">
+            {BULK_NAMING_TOKENS.map((item) => (
+              <button
+                key={item.token}
+                type="button"
+                disabled={isRunning}
+                data-testid={`render-queue-token-${item.token.replace(/[{}]/g, "")}`}
+                title={`${item.label}を末尾に追加`}
+                onClick={() => handleInsertNamingToken(item.token)}
+                className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 font-mono text-[9.5px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:opacity-45"
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <input
+            type="text"
+            aria-label="一括命名テンプレート"
+            data-testid="render-queue-naming-input"
+            disabled={isRunning}
+            value={namingTemplate}
+            onChange={(e) => {
+              setNamingNotice(null);
+              setNamingTemplate(e.target.value);
+            }}
+            placeholder="{project}_{preset}_{date}"
+            className="h-[26px] min-w-[160px] flex-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 font-mono text-[10.5px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] disabled:opacity-55"
+          />
+          <button
+            type="button"
+            data-testid="render-queue-apply-naming-btn"
+            disabled={isRunning || totals.queuedCount === 0}
+            onClick={handleApplyNamingTemplate}
+            className="inline-flex h-[26px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2.5 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--accent-focus)]/20 disabled:opacity-45"
+          >
+            <Wand2 className="h-3 w-3 shrink-0 text-[var(--accent-focus)]" />
+            <span>待機ジョブへ一括適用</span>
+          </button>
+        </div>
+        {namingNotice && (
+          <p
+            data-testid="render-queue-naming-notice"
+            className={`m-0 text-[10px] leading-snug ${
+              namingNotice.tone === "warn" ? "text-[var(--status-warn)]" : "text-[var(--status-ok)]"
+            }`}
+          >
+            {namingNotice.message}
+          </p>
+        )}
       </div>
 
       {/* Duplicate output path warning banner */}
@@ -346,6 +494,18 @@ export function RenderQueuePanel({
                   <div className="flex shrink-0 items-center gap-0.5">
                     <button
                       type="button"
+                      title="同じ設定で複製"
+                      aria-label={`${job.label} を複製`}
+                      data-testid={`render-queue-duplicate-${job.id}`}
+                      disabled={isRunning}
+                      onClick={() => actions.duplicateJob(job.id)}
+                      className="flex h-5 items-center gap-0.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 text-[9.5px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-35"
+                    >
+                      <Copy className="h-2.5 w-2.5" />
+                      <span>複製</span>
+                    </button>
+                    <button
+                      type="button"
                       aria-label={`${job.label} を上へ移動`}
                       data-testid={`render-queue-move-up-${job.id}`}
                       disabled={isRunning || idx === 0}
@@ -377,11 +537,43 @@ export function RenderQueuePanel({
                   </div>
                 </div>
 
-                {/* Row 2: spec chips */}
-                <div className="flex flex-wrap items-center gap-1 text-[10px] tabular-nums">
-                  <span className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[var(--text-primary)]">
-                    {renderFormatLabel(job.format)}
-                  </span>
+                {/* Row 2: inline preset/format selectors + spec chips */}
+                <div className="flex flex-wrap items-center gap-1.5 text-[10px] tabular-nums">
+                  <select
+                    aria-label={`プリセット (${job.label})`}
+                    data-testid={`render-queue-preset-select-${job.id}`}
+                    disabled={isRunning || job.status !== "queued"}
+                    value={job.presetId}
+                    onChange={(e) => {
+                      const nextPreset = e.target.value;
+                      if (nextPreset === "custom") return;
+                      actions.updateJobPreset(job.id, nextPreset as DeliverPresetId);
+                    }}
+                    className="h-[22px] max-w-[148px] rounded-[2px] border border-[var(--select-border)] bg-[var(--select-bg)] px-1.5 text-[10px] text-[var(--select-fg)] outline-none focus:border-[var(--accent-focus)] disabled:opacity-55"
+                  >
+                    {job.presetId === "custom" && <option value="custom">カスタム</option>}
+                    {DELIVER_PRESETS.map((preset) => (
+                      <option key={preset.id} value={preset.id}>
+                        {preset.shortLabel}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    aria-label={`出力形式 (${job.label})`}
+                    data-testid={`render-queue-format-select-${job.id}`}
+                    disabled={isRunning || job.status !== "queued"}
+                    value={job.format}
+                    onChange={(e) =>
+                      actions.updateJobFormat(job.id, e.target.value as RenderQueueFormat)
+                    }
+                    className="h-[22px] rounded-[2px] border border-[var(--select-border)] bg-[var(--select-bg)] px-1.5 text-[10px] text-[var(--select-fg)] outline-none focus:border-[var(--accent-focus)] disabled:opacity-55"
+                  >
+                    {INLINE_RENDER_FORMATS.map((fmt) => (
+                      <option key={fmt} value={fmt}>
+                        {renderFormatLabel(fmt)}
+                      </option>
+                    ))}
+                  </select>
                   <span className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[var(--text-secondary)]">
                     {resolutionChip}
                   </span>
@@ -390,7 +582,10 @@ export function RenderQueuePanel({
                       {job.loudnessLufs} LUFS
                     </span>
                   )}
-                  <span className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[var(--text-primary)]">
+                  <span
+                    data-testid={`render-queue-estimate-${job.id}`}
+                    className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[var(--text-primary)]"
+                  >
                     見積もり {formatByteSize(job.estimatedBytes)}
                   </span>
                   <span className="text-[var(--text-muted)]">
@@ -450,7 +645,7 @@ export function RenderQueuePanel({
                 {job.status === "failed" && job.errorMessage && (
                   <p
                     data-testid={`render-queue-error-${job.id}`}
-                    className="m-0 rounded-[2px] border border-[var(--status-danger)]/40 bg-[var(--status-danger)]/10 px-2 py-1 text-[10px] leading-snug text-[#fecaca]"
+                    className="m-0 rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--toast-error-bg)] px-2 py-1 text-[10px] leading-snug text-[var(--btn-danger-fg)]"
                   >
                     エラー: {job.errorMessage}
                   </p>

@@ -417,3 +417,204 @@ export function computeShiftedLayerTransform(
     flipY: current?.flipY ?? false,
   };
 }
+
+export const CANVAS_SCALE_SHORTCUTS: readonly number[] = [50, 150, 200] as const;
+
+export const CUSTOM_CANVAS_PRESETS_STORAGE_KEY = "shitateya.photo.canvasCustomPresets.v1";
+
+export interface CustomCanvasSizePreset {
+  readonly id: string;
+  readonly label: string;
+  readonly width: number;
+  readonly height: number;
+  readonly aspectLabel: string;
+  readonly isCustom: true;
+}
+
+export interface CanvasPresetStorageLike {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+  removeItem?(key: string): void;
+}
+
+let memoryCustomCanvasPresets: CustomCanvasSizePreset[] = [];
+
+function resolveCanvasPresetStorage(
+  explicit?: CanvasPresetStorageLike | null,
+): CanvasPresetStorageLike | null {
+  if (explicit !== undefined) return explicit;
+  try {
+    if (typeof globalThis.localStorage !== "undefined" && globalThis.localStorage) {
+      return globalThis.localStorage;
+    }
+  } catch {
+    // Fallback to memory
+  }
+  return null;
+}
+
+export function computeScaledCanvasDimensions(
+  baseWidth: number,
+  baseHeight: number,
+  scalePercent: number,
+): { width: number; height: number; clamped: boolean } {
+  const safeBaseW = clampCanvasDimension(baseWidth, 1920);
+  const safeBaseH = clampCanvasDimension(baseHeight, 1080);
+  const safePct = Number.isFinite(scalePercent) && scalePercent > 0 ? scalePercent : 100;
+  const rawW = Math.round((safeBaseW * safePct) / 100);
+  const rawH = Math.round((safeBaseH * safePct) / 100);
+  const width = clampCanvasDimension(rawW, safeBaseW);
+  const height = clampCanvasDimension(rawH, safeBaseH);
+  return { width, height, clamped: width !== rawW || height !== rawH };
+}
+
+export function loadCustomCanvasPresets(
+  storage?: CanvasPresetStorageLike | null,
+): CustomCanvasSizePreset[] {
+  const target = resolveCanvasPresetStorage(storage);
+  if (!target) {
+    return memoryCustomCanvasPresets.map((item) => ({ ...item }));
+  }
+  try {
+    const raw = target.getItem(CUSTOM_CANVAS_PRESETS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    const rawList = Array.isArray(parsed)
+      ? parsed
+      : parsed &&
+          typeof parsed === "object" &&
+          Array.isArray((parsed as { presets?: unknown }).presets)
+        ? (parsed as { presets: unknown[] }).presets
+        : null;
+    if (!rawList) return [];
+    const seen = new Set<string>();
+    const restored: CustomCanvasSizePreset[] = [];
+    for (const item of rawList) {
+      if (!item || typeof item !== "object") continue;
+      const obj = item as Record<string, unknown>;
+      const id = typeof obj.id === "string" ? obj.id.trim() : "";
+      const label = typeof obj.label === "string" ? obj.label.trim() : "";
+      const width = typeof obj.width === "number" ? Math.round(obj.width) : Number.NaN;
+      const height = typeof obj.height === "number" ? Math.round(obj.height) : Number.NaN;
+      if (
+        !id ||
+        !label ||
+        !Number.isFinite(width) ||
+        !Number.isFinite(height) ||
+        width < MIN_CANVAS_SIZE_PX ||
+        width > MAX_CANVAS_SIZE_PX ||
+        height < MIN_CANVAS_SIZE_PX ||
+        height > MAX_CANVAS_SIZE_PX ||
+        seen.has(id)
+      ) {
+        continue;
+      }
+      seen.add(id);
+      restored.push({
+        id,
+        label,
+        width,
+        height,
+        aspectLabel: formatCanvasAspectRatio(width, height),
+        isCustom: true,
+      });
+    }
+    return restored;
+  } catch {
+    return [];
+  }
+}
+
+export function saveCustomCanvasPresets(
+  presets: readonly CustomCanvasSizePreset[],
+  storage?: CanvasPresetStorageLike | null,
+): void {
+  memoryCustomCanvasPresets = presets.map((item) => ({ ...item }));
+  const target = resolveCanvasPresetStorage(storage);
+  if (!target) return;
+  try {
+    target.setItem(CUSTOM_CANVAS_PRESETS_STORAGE_KEY, JSON.stringify({ version: 1, presets }));
+  } catch {
+    // Ignore storage quota or restricted-mode errors
+  }
+}
+
+export function clearCustomCanvasPresets(storage?: CanvasPresetStorageLike | null): void {
+  memoryCustomCanvasPresets = [];
+  const target = resolveCanvasPresetStorage(storage);
+  if (!target?.removeItem) return;
+  try {
+    target.removeItem(CUSTOM_CANVAS_PRESETS_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export type CreateCustomCanvasPresetResult =
+  | { ok: true; preset: CustomCanvasSizePreset; nextPresets: CustomCanvasSizePreset[] }
+  | { ok: false; error: string };
+
+export function validateAndCreateCustomCanvasPreset(
+  rawLabel: string,
+  rawWidth: number,
+  rawHeight: number,
+  existingCustom: readonly CustomCanvasSizePreset[],
+): CreateCustomCanvasPresetResult {
+  const label = rawLabel.trim();
+  if (label.length === 0) {
+    return { ok: false, error: "プリセット名を入力してください。" };
+  }
+  if (!Number.isFinite(rawWidth) || !Number.isFinite(rawHeight)) {
+    return { ok: false, error: "幅と高さには有効な数値を入力してください。" };
+  }
+  const width = Math.round(rawWidth);
+  const height = Math.round(rawHeight);
+  if (
+    width < MIN_CANVAS_SIZE_PX ||
+    width > MAX_CANVAS_SIZE_PX ||
+    height < MIN_CANVAS_SIZE_PX ||
+    height > MAX_CANVAS_SIZE_PX
+  ) {
+    return {
+      ok: false,
+      error: `幅・高さは ${MIN_CANVAS_SIZE_PX}px〜${MAX_CANVAS_SIZE_PX}px の範囲で指定してください。`,
+    };
+  }
+  const normalized = label.toLowerCase();
+  const isDuplicate =
+    PHOTO_CANVAS_SIZE_PRESETS.some((p) => p.label.trim().toLowerCase() === normalized) ||
+    existingCustom.some((p) => p.label.trim().toLowerCase() === normalized);
+  if (isDuplicate) {
+    return { ok: false, error: `「${label}」はすでに登録されています。` };
+  }
+  const existingIds = new Set(existingCustom.map((p) => p.id));
+  let idx = 1;
+  let id = `custom_${width}x${height}`;
+  while (existingIds.has(id)) {
+    idx += 1;
+    id = `custom_${width}x${height}_${idx}`;
+  }
+  const preset: CustomCanvasSizePreset = {
+    id,
+    label,
+    width,
+    height,
+    aspectLabel: formatCanvasAspectRatio(width, height),
+    isCustom: true,
+  };
+  return {
+    ok: true,
+    preset,
+    nextPresets: [...existingCustom, preset],
+  };
+}
+
+export function removeCustomCanvasPreset(
+  existingCustom: readonly CustomCanvasSizePreset[],
+  presetId: string,
+): CustomCanvasSizePreset[] {
+  if (PHOTO_CANVAS_SIZE_PRESETS.some((p) => (p.id as string) === presetId)) {
+    return [...existingCustom];
+  }
+  return existingCustom.filter((p) => p.id !== presetId);
+}

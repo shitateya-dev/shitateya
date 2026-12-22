@@ -383,14 +383,14 @@ fn scenario_mcp_set_clip_audio_mix_reverb_echo_pan_pitch_88_roundtrip_and_valida
     let app = ShitateyaApp::new();
     let session = McpSession::new(&app);
 
-    // Confirm exact 98 MCP tools remain synced
+    // Confirm exact 101 MCP tools (including #481 idempotent tx) remain synced
     let tools_resp = session
         .handle_line(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
         .expect("tools/list");
     assert_eq!(
         tools_resp["result"]["tools"].as_array().unwrap().len(),
-        98,
-        "MCP ツール数は厳密に 98 個のままであること"
+        101,
+        "MCP ツール数は厳密に 101 個（#481 の 3 ツール追加後）のままであること"
     );
 
     parse_tool_result(&call_tool(

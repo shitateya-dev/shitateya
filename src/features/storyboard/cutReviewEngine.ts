@@ -34,6 +34,33 @@ export interface CutVersionTake {
   referenceSnapshot: CutVersionReferenceSnapshot;
 }
 
+export type CutAnnotationMarkupKind = "pin" | "box" | "arrow";
+
+export type CutAnnotationMarkup =
+  | {
+      readonly kind: "box";
+      readonly x: number;
+      readonly y: number;
+      readonly w: number;
+      readonly h: number;
+    }
+  | {
+      readonly kind: "arrow";
+      readonly fromX: number;
+      readonly fromY: number;
+      readonly toX: number;
+      readonly toY: number;
+    };
+
+export interface CutReviewReply {
+  readonly replyId: string;
+  readonly author: string;
+  readonly body: string;
+  readonly createdAt: string;
+}
+
+export type CutVersionActionKind = "active" | "rollback" | "adopt";
+
 export interface CutAnnotationPin {
   /** Normalized horizontal coordinate [0..1] on the cut frame. */
   readonly x: number;
@@ -49,9 +76,13 @@ export interface CutReviewAnnotation {
   localFrameIndex: number;
   targetVersionId: string;
   locationPin: CutAnnotationPin;
+  /** Optional visual markup shape (box / arrow) anchored on the cut frame. */
+  markup?: CutAnnotationMarkup;
   assignee: string;
   instruction: string;
   status: CutReviewAnnotationStatus;
+  /** Optional discussion thread replies on this annotation. */
+  replies?: CutReviewReply[];
   createdAt: string;
   updatedAt: string;
 }
@@ -122,9 +153,11 @@ export interface CreateCutReviewAnnotationInput {
   localFrameIndex: number;
   targetVersionId: string;
   locationPin: { x: number; y: number };
+  markup?: CutAnnotationMarkup;
   assignee: string;
   instruction: string;
   status?: CutReviewAnnotationStatus;
+  replies?: readonly CutReviewReply[];
   createdAt?: string;
 }
 
@@ -171,6 +204,65 @@ export function normalizeAnnotationPin(pin: { x: number; y: number }): CutAnnota
   };
 }
 
+/**
+ * 囲み枠・矢印マークアップを正規化 [0..1] へクランプし、
+ * 0 幅・0 距離の不完全入力でも視認可能な最小サイズへ安全に補正する。
+ */
+export function normalizeAnnotationMarkup(
+  raw: CutAnnotationMarkup | null | undefined,
+): CutAnnotationMarkup | undefined {
+  if (!raw) return undefined;
+  if (raw.kind === "box") {
+    const minSize = 0.08;
+    const rawW = Number.isFinite(raw.w) ? Math.abs(raw.w) : minSize;
+    const rawH = Number.isFinite(raw.h) ? Math.abs(raw.h) : minSize;
+    const w = Math.round(Math.max(minSize, Math.min(1, rawW)) * 1000) / 1000;
+    const h = Math.round(Math.max(minSize, Math.min(1, rawH)) * 1000) / 1000;
+    const x = Math.round(Math.max(0, Math.min(1 - w, clampPinCoordinate(raw.x))) * 1000) / 1000;
+    const y = Math.round(Math.max(0, Math.min(1 - h, clampPinCoordinate(raw.y))) * 1000) / 1000;
+    return { kind: "box", x, y, w, h };
+  }
+  if (raw.kind === "arrow") {
+    const fromX = clampPinCoordinate(raw.fromX);
+    const fromY = clampPinCoordinate(raw.fromY);
+    let toX = clampPinCoordinate(raw.toX);
+    let toY = clampPinCoordinate(raw.toY);
+    if (Math.hypot(toX - fromX, toY - fromY) < 0.03) {
+      toX = clampPinCoordinate(fromX + (fromX > 0.85 ? -0.1 : 0.1));
+      toY = clampPinCoordinate(fromY + (fromY < 0.15 ? 0.08 : -0.08));
+    }
+    return { kind: "arrow", fromX, fromY, toX, toY };
+  }
+  return undefined;
+}
+
+/**
+ * 選択カットの尺に対する有効なカット内コマ番号（0 .. cutFrameCount - 1）へ安全クランプする。
+ */
+export function clampReviewLocalFrame(localFrameIndex: number, cutFrameCount: number): number {
+  const maxFrame = Math.max(0, Math.floor(cutFrameCount) - 1);
+  if (!Number.isFinite(localFrameIndex)) return 0;
+  return Math.max(0, Math.min(maxFrame, Math.floor(localFrameIndex)));
+}
+
+/**
+ * 表示スロット（左/右）ではなく、版の履歴順に基づいて
+ * 採用中（active）・差し戻し（rollback）・採用承認（adopt）を厳密判定する。
+ */
+export function resolveCutVersionActionKind(
+  versions: readonly CutVersionTake[],
+  activeVersionId: string,
+  targetVersionId: string,
+): CutVersionActionKind {
+  if (activeVersionId === targetVersionId) return "active";
+  const activeIdx = versions.findIndex((v) => v.versionId === activeVersionId);
+  const targetIdx = versions.findIndex((v) => v.versionId === targetVersionId);
+  if (activeIdx >= 0 && targetIdx >= 0 && targetIdx < activeIdx) {
+    return "rollback";
+  }
+  return "adopt";
+}
+
 export function getCutFrameCount(durationMs: number, fps = 30): number {
   const safeMs = clampDurationMs(durationMs);
   const safeFps = sanitizeFps(fps);
@@ -180,7 +272,8 @@ export function getCutFrameCount(durationMs: number, fps = 30): number {
 export function localFrameIndexToMs(localFrameIndex: number, fps = 30): number {
   const safeFps = sanitizeFps(fps);
   const safeFrame = Math.max(0, Math.floor(Number.isFinite(localFrameIndex) ? localFrameIndex : 0));
-  return Math.round((safeFrame / safeFps) * 1000);
+  if (safeFrame === 0) return 0;
+  return Math.ceil((safeFrame * 1000) / safeFps - 1e-9);
 }
 
 export function msToLocalFrameIndex(localTimeMs: number, fps = 30): number {
@@ -213,6 +306,8 @@ export function cloneCutReviewAnnotation(annotation: CutReviewAnnotation): CutRe
   return {
     ...annotation,
     locationPin: { ...annotation.locationPin },
+    markup: annotation.markup ? { ...annotation.markup } : undefined,
+    replies: annotation.replies ? annotation.replies.map((r) => ({ ...r })) : undefined,
   };
 }
 
@@ -705,6 +800,10 @@ export function createCutReviewAnnotation(
     0,
     Math.floor(Number.isFinite(input.localFrameIndex) ? input.localFrameIndex : 0),
   );
+  const normalizedMarkup = normalizeAnnotationMarkup(input.markup);
+  const normalizedReplies = input.replies
+    ?.filter((r) => r.body.trim().length > 0)
+    .map((r) => ({ ...r, author: r.author.trim() || "担当者", body: r.body.trim() }));
   return {
     annotationId:
       input.annotationId?.trim() ||
@@ -713,9 +812,11 @@ export function createCutReviewAnnotation(
     localFrameIndex: safeFrame,
     targetVersionId: input.targetVersionId,
     locationPin: normalizeAnnotationPin(input.locationPin),
+    ...(normalizedMarkup ? { markup: normalizedMarkup } : {}),
     assignee: input.assignee.trim() || "未割当",
     instruction: input.instruction.trim(),
     status: input.status ?? "open",
+    ...(normalizedReplies && normalizedReplies.length > 0 ? { replies: normalizedReplies } : {}),
     createdAt: now,
     updatedAt: now,
   };
@@ -748,11 +849,160 @@ export function updateCutReviewAnnotation(
       locationPin: patch.locationPin
         ? normalizeAnnotationPin(patch.locationPin)
         : { ...ann.locationPin },
+      markup:
+        patch.markup !== undefined
+          ? normalizeAnnotationMarkup(patch.markup)
+          : ann.markup
+            ? { ...ann.markup }
+            : undefined,
+      replies:
+        patch.replies !== undefined
+          ? patch.replies.map((r) => ({ ...r }))
+          : ann.replies
+            ? ann.replies.map((r) => ({ ...r }))
+            : undefined,
       assignee: patch.assignee !== undefined ? patch.assignee.trim() || "未割当" : ann.assignee,
       instruction: patch.instruction !== undefined ? patch.instruction.trim() : ann.instruction,
       updatedAt: patch.updatedAt ?? now,
     };
   });
+}
+
+/**
+ * 修正指示の文面を更新する（空文面は拒否して元データを保護する）。
+ */
+export function updateCutReviewInstruction(
+  annotations: readonly CutReviewAnnotation[],
+  annotationId: string,
+  nextInstruction: string,
+): { readonly updated: boolean; readonly annotations: CutReviewAnnotation[] } {
+  const trimmed = nextInstruction.trim();
+  if (!trimmed) {
+    return { updated: false, annotations: annotations.map(cloneCutReviewAnnotation) };
+  }
+  const exists = annotations.some((a) => a.annotationId === annotationId);
+  if (!exists) {
+    return { updated: false, annotations: annotations.map(cloneCutReviewAnnotation) };
+  }
+  return {
+    updated: true,
+    annotations: updateCutReviewAnnotation(annotations, annotationId, { instruction: trimmed }),
+  };
+}
+
+/**
+ * 修正指示カードへ担当者・監督からの返信スレッドを追記する（空返信は拒否）。
+ */
+export function appendCutReviewReply(
+  annotations: readonly CutReviewAnnotation[],
+  annotationId: string,
+  input: { readonly author: string; readonly body: string; readonly createdAt?: string },
+): {
+  readonly added: CutReviewReply | null;
+  readonly annotations: CutReviewAnnotation[];
+} {
+  const trimmedBody = input.body.trim();
+  if (!trimmedBody) {
+    return { added: null, annotations: annotations.map(cloneCutReviewAnnotation) };
+  }
+  const target = annotations.find((a) => a.annotationId === annotationId);
+  if (!target) {
+    return { added: null, annotations: annotations.map(cloneCutReviewAnnotation) };
+  }
+  const now = input.createdAt ?? new Date().toISOString();
+  const reply: CutReviewReply = {
+    replyId: `rep_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+    author: input.author.trim() || "担当者",
+    body: trimmedBody,
+    createdAt: now,
+  };
+  const nextReplies = [...(target.replies ?? []), reply];
+  return {
+    added: reply,
+    annotations: updateCutReviewAnnotation(annotations, annotationId, {
+      replies: nextReplies,
+      updatedAt: now,
+    }),
+  };
+}
+
+/**
+ * 未完了の修正指示（open / in_progress / needs_attention）を前後巡回する。
+ */
+export function resolveNextOpenAnnotationId(
+  annotations: readonly CutReviewAnnotation[],
+  currentAnnotationId: string | null,
+  direction: -1 | 1,
+): string | null {
+  const openList = annotations.filter(
+    (ann) =>
+      ann.status === "open" || ann.status === "in_progress" || ann.status === "needs_attention",
+  );
+  if (openList.length === 0) return null;
+  const currIdx = currentAnnotationId
+    ? openList.findIndex((ann) => ann.annotationId === currentAnnotationId)
+    : -1;
+  if (currIdx < 0) {
+    return direction === 1 ? openList[0].annotationId : openList[openList.length - 1].annotationId;
+  }
+  const nextIdx = (currIdx + direction + openList.length) % openList.length;
+  return openList[nextIdx].annotationId;
+}
+
+/**
+ * 担当者別残件と各修正指示を含む日本語確認サマリーを生成する（内部 ID を一切含めない）。
+ */
+export function buildCutReviewSummaryMarkdown(
+  annotations: readonly CutReviewAnnotation[],
+  cuts: readonly StoryboardCut[],
+  fps = 30,
+): string {
+  const entries = computeCutEntries(cuts);
+  const entryMap = new Map(entries.map((e) => [e.cut.cutId, e]));
+  const openAnnotations = annotations.filter(
+    (a) => a.status === "open" || a.status === "in_progress" || a.status === "needs_attention",
+  );
+  const byAssignee = new Map<string, number>();
+  for (const ann of openAnnotations) {
+    byAssignee.set(ann.assignee, (byAssignee.get(ann.assignee) ?? 0) + 1);
+  }
+
+  const lines: string[] = [
+    "# 絵コンテ版比較・修正指示サマリー",
+    `- 総指示数: ${annotations.length} 件（未完了 ${openAnnotations.length} 件 ／ 確認済み ${annotations.length - openAnnotations.length} 件）`,
+  ];
+
+  if (byAssignee.size > 0) {
+    const assigneeSummary = Array.from(byAssignee.entries())
+      .map(([name, count]) => `${name}: ${count}件`)
+      .join(" ／ ");
+    lines.push(`- 担当者別の未完了残件: ${assigneeSummary}`);
+  }
+
+  lines.push("", "## 修正指示一覧");
+  if (annotations.length === 0) {
+    lines.push("- 現在登録されている修正指示はありません。");
+  } else {
+    annotations.forEach((ann, idx) => {
+      const entry = entryMap.get(ann.cutId);
+      const vis = resolveAnnotationVisibility(ann, entry?.cut, fps, entry);
+      const cutLabel = entry
+        ? `${entry.cut.cutCode}（上映 #${entry.index + 1}）`
+        : "削除済みカット";
+      const verLabel = vis.targetVersionLabel ?? "版不明";
+      const markupLabel =
+        ann.markup?.kind === "box" ? "囲み枠" : ann.markup?.kind === "arrow" ? "矢印" : "ピン";
+      lines.push(
+        `${idx + 1}. [${CUT_ANNOTATION_STATUS_LABELS[ann.status]}] ${cutLabel} ${verLabel} ${ann.localFrameIndex}f（担当: ${ann.assignee} ／ ${markupLabel}）: ${ann.instruction}`,
+      );
+      if (ann.replies && ann.replies.length > 0) {
+        const latest = ann.replies[ann.replies.length - 1];
+        lines.push(`   - 最新返信（${latest.author}）: ${latest.body}`);
+      }
+    });
+  }
+
+  return lines.join("\n");
 }
 
 export function removeCutReviewAnnotation(
@@ -883,12 +1133,16 @@ export function filterReviewAnnotations(
   annotations: readonly CutReviewAnnotation[],
   cuts: readonly StoryboardCut[],
   fps: number,
-  options: { filter: CutReviewFilterMode; selectedCutId?: string | null },
+  options: { filter: CutReviewFilterMode; selectedCutId?: string | null; assignee?: string | null },
 ): CutReviewAnnotation[] {
   const entries = computeCutEntries(cuts);
   const entryMap = new Map(entries.map((e) => [e.cut.cutId, e]));
+  const targetAssignee = options.assignee?.trim();
 
   return annotations.filter((ann) => {
+    if (targetAssignee && targetAssignee !== "all" && ann.assignee !== targetAssignee) {
+      return false;
+    }
     const entry = entryMap.get(ann.cutId);
     const vis = resolveAnnotationVisibility(ann, entry?.cut, fps, entry);
     switch (options.filter) {
@@ -1107,6 +1361,34 @@ export function normalizeCutReviewAnnotations(raw: unknown): CutReviewAnnotation
         ? (rec.locationPin as Record<string, unknown>)
         : {};
 
+    const rawMarkup =
+      rec.markup && typeof rec.markup === "object"
+        ? normalizeAnnotationMarkup(rec.markup as CutAnnotationMarkup)
+        : undefined;
+    const rawReplies: CutReviewReply[] = [];
+    if (Array.isArray(rec.replies)) {
+      for (let rIdx = 0; rIdx < rec.replies.length; rIdx += 1) {
+        const rItem = rec.replies[rIdx];
+        if (!rItem || typeof rItem !== "object") continue;
+        const rObj = rItem as Record<string, unknown>;
+        const body = typeof rObj.body === "string" ? rObj.body.trim() : "";
+        if (!body) continue;
+        rawReplies.push({
+          replyId:
+            typeof rObj.replyId === "string" && rObj.replyId.trim()
+              ? rObj.replyId.trim()
+              : `rep_restored_${idx}_${rIdx}`,
+          author:
+            typeof rObj.author === "string" && rObj.author.trim() ? rObj.author.trim() : "担当者",
+          body,
+          createdAt:
+            typeof rObj.createdAt === "string" && rObj.createdAt.trim()
+              ? rObj.createdAt
+              : "2026-12-22T09:00:00.000Z",
+        });
+      }
+    }
+
     result.push({
       annotationId,
       cutId,
@@ -1120,9 +1402,11 @@ export function normalizeCutReviewAnnotations(raw: unknown): CutReviewAnnotation
         x: typeof pinRaw.x === "number" ? pinRaw.x : 0.5,
         y: typeof pinRaw.y === "number" ? pinRaw.y : 0.5,
       }),
+      ...(rawMarkup ? { markup: rawMarkup } : {}),
       assignee: typeof rec.assignee === "string" && rec.assignee.trim() ? rec.assignee : "未割当",
       instruction: typeof rec.instruction === "string" ? rec.instruction : "",
       status: normalizeAnnotationStatus(rec.status),
+      ...(rawReplies.length > 0 ? { replies: rawReplies } : {}),
       createdAt:
         typeof rec.createdAt === "string" && rec.createdAt.trim()
           ? rec.createdAt
