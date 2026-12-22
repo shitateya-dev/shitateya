@@ -16,10 +16,10 @@ use shitateya_core::features::agent_bridge::application::flows::McpDispatchFlow;
 use shitateya_core::features::agent_bridge::application::ports::McpToolExecutorPort;
 use shitateya_core::features::agent_bridge::domain::{
     build_editing_recipes, default_mcp_tools, format_batch_step_entry, format_missing_id_hint,
-    format_out_of_range_hint, format_unknown_parameter_hint, validate_batch_edit_envelope,
-    validate_batch_plan, validate_tool_arguments_against_schema, AgentBridgeError,
-    BatchOperationPlan, EditingRecipeCategory, FileFingerprint, McpToolDescriptor, PreflightIssue,
-    PreflightSeverity,
+    format_out_of_range_hint, format_unknown_parameter_hint, suggest_candidates,
+    validate_batch_edit_envelope, validate_batch_plan, validate_tool_arguments_against_schema,
+    AgentBridgeError, BatchOperationPlan, EditingRecipeCategory, FileFingerprint,
+    McpToolDescriptor, PreflightIssue, PreflightSeverity,
 };
 use shitateya_core::features::presets::application::flows::PresetSearchQuery;
 use shitateya_core::features::presets::domain::{
@@ -44,16 +44,17 @@ use shitateya_core::features::timeline::domain::{
     AdjustmentClip, AudioMixPreset, AudioSplitEdit, AudioVolumeInterpolation, AudioVolumeKeyframe,
     BeatDetectionOptions, ClipColorAdjustment, ClipFitMode, ClipPlacementMode, ClipTransform,
     DuckingRule, EasingKind, EffectKind, EffectSpec, EncoderSpeed, ExportQuality, FrameRateMode,
-    KeyframeProperty, KeyframeSpec, LoudnessPreset, SpeedKeyframe, SpeedRampSegment, SpeedRampSpec,
-    StyledTransitionSpec, SubtitleAnimation, SubtitleCue, SubtitlePosition, SubtitleStyle,
-    TimelineClip, TimelineError, TimelineMarker, TimelineMarkerKind, TimelineSequence, TrackKind,
-    TransitionKind, TransitionSpec, TransitionStyle, VideoEncodingSettings, VideoExportSpec,
-    MAX_AUDIO_GAIN_DB, MAX_AUDIO_PAN, MAX_COMPRESSOR_ATTACK_MS, MAX_COMPRESSOR_MAKEUP_DB,
-    MAX_COMPRESSOR_RATIO, MAX_COMPRESSOR_RELEASE_MS, MAX_COMPRESSOR_THRESHOLD_DB,
-    MAX_EQ_BAND_GAIN_DB, MAX_EQ_LOW_CUT_HZ, MAX_NOISE_REDUCTION_FLOOR_DB, MAX_VOLUME_KEYFRAME_DB,
-    MIN_AUDIO_GAIN_DB, MIN_AUDIO_PAN, MIN_COMPRESSOR_ATTACK_MS, MIN_COMPRESSOR_MAKEUP_DB,
-    MIN_COMPRESSOR_RATIO, MIN_COMPRESSOR_RELEASE_MS, MIN_COMPRESSOR_THRESHOLD_DB,
-    MIN_EQ_BAND_GAIN_DB, MIN_EQ_LOW_CUT_HZ, MIN_NOISE_REDUCTION_FLOOR_DB, MIN_VOLUME_KEYFRAME_DB,
+    KeyframePatch, KeyframeProperty, KeyframeSpec, LoudnessPreset, SpeedKeyframe, SpeedRampSegment,
+    SpeedRampSpec, StyledTransitionSpec, SubtitleAnimation, SubtitleCue, SubtitlePosition,
+    SubtitleStyle, TimelineBlendMode, TimelineClip, TimelineError, TimelineMarker,
+    TimelineMarkerKind, TimelineSequence, TrackKind, TransitionKind, TransitionSpec,
+    TransitionStyle, VideoEncodingSettings, VideoExportSpec, MAX_AUDIO_GAIN_DB, MAX_AUDIO_PAN,
+    MAX_COMPRESSOR_ATTACK_MS, MAX_COMPRESSOR_MAKEUP_DB, MAX_COMPRESSOR_RATIO,
+    MAX_COMPRESSOR_RELEASE_MS, MAX_COMPRESSOR_THRESHOLD_DB, MAX_EQ_BAND_GAIN_DB, MAX_EQ_LOW_CUT_HZ,
+    MAX_NOISE_REDUCTION_FLOOR_DB, MAX_VOLUME_KEYFRAME_DB, MIN_AUDIO_GAIN_DB, MIN_AUDIO_PAN,
+    MIN_COMPRESSOR_ATTACK_MS, MIN_COMPRESSOR_MAKEUP_DB, MIN_COMPRESSOR_RATIO,
+    MIN_COMPRESSOR_RELEASE_MS, MIN_COMPRESSOR_THRESHOLD_DB, MIN_EQ_BAND_GAIN_DB, MIN_EQ_LOW_CUT_HZ,
+    MIN_NOISE_REDUCTION_FLOOR_DB, MIN_VOLUME_KEYFRAME_DB,
 };
 use shitateya_core::media_binaries::{is_media_binary_available, MediaBinary};
 use shitateya_core::shared::font_catalog::FontResolution;
@@ -414,7 +415,9 @@ impl McpToolExecutorPort for ShitateyaMcpExecutor<'_> {
             "update_clip_adjustment" => self.tool_update_clip_adjustment(project_path, args),
             "set_clip_transition" => self.tool_set_clip_transition(project_path, args),
             "upsert_clip_keyframe" => self.tool_upsert_clip_keyframe(project_path, args),
+            "update_clip_keyframe" => self.tool_update_clip_keyframe(project_path, args),
             "remove_clip_keyframe" => self.tool_remove_clip_keyframe(project_path, args),
+            "set_clip_blend_mode" => self.tool_set_clip_blend_mode(project_path, args),
             "add_clip_effect" => self.tool_add_clip_effect(project_path, args),
             "remove_clip_effect" => self.tool_remove_clip_effect(project_path, args),
             "upsert_ducking_rule" => self.tool_upsert_ducking_rule(project_path, args),
@@ -1799,23 +1802,241 @@ impl ShitateyaMcpExecutor<'_> {
             validate_object_keys(
                 "parameter 'keyframe'",
                 obj,
-                &["easing", "id", "property", "time_ms", "value"],
+                &["bezier", "easing", "id", "property", "time_ms", "value"],
             )?;
         }
         let source_map = nested_kf.unwrap_or(args);
+        let easing = parse_opt_keyframe_easing(source_map)?.unwrap_or(EasingKind::Linear);
         let keyframe = KeyframeSpec {
             id: required_str(source_map, "id")?.to_string(),
             property: parse_keyframe_property(required_str(source_map, "property")?)?,
             time_ms: required_u32(source_map, "time_ms")?,
             value: required_f64(source_map, "value")?,
-            easing: match opt_str(source_map, "easing")? {
-                Some(key) => parse_easing_kind(key)?,
-                None => EasingKind::Linear,
-            },
+            easing,
         };
         let project_id = self.ensure_loaded(project_path)?;
         self.app
             .upsert_clip_keyframe(&project_id, track_id, clip_id, keyframe, &self.source)
+            .map_err(|err| self.map_core_error(&project_id, err))?;
+        let (snapshot, timeline, saved_path) = self.persist_session(project_path, &project_id)?;
+        Ok(project_bundle_response(&saved_path, &snapshot, &timeline))
+    }
+
+    fn tool_update_clip_keyframe(
+        &self,
+        project_path: &str,
+        args: &Map<String, Value>,
+    ) -> Result<Value, AgentBridgeError> {
+        // Parse & type-validate every declared parameter first so wrong-type calls always report the exact field.
+        let track_id = required_str(args, "track_id")?;
+        let clip_id = required_str(args, "clip_id")?;
+        let keyframe_id = opt_str(args, "keyframe_id")?;
+        let property = match opt_str(args, "property")? {
+            Some(key) => Some(parse_keyframe_property(key)?),
+            None => None,
+        };
+        let old_offset_ms = opt_u32(args, "old_offset_ms")?;
+        let new_offset_ms = opt_u32(args, "new_offset_ms")?;
+        let time_ms_alias = opt_u32(args, "time_ms")?;
+        let value = opt_f64(args, "value")?;
+        let easing = parse_opt_keyframe_easing(args)?;
+
+        let resolved_new_time_ms = match (new_offset_ms, time_ms_alias) {
+            (Some(a), Some(b)) if a != b => {
+                return Err(AgentBridgeError::InvalidRequest(format!(
+                    "Conflicting timestamps: 'new_offset_ms' ({a}) and 'time_ms' ({b}) must match when both are provided"
+                )));
+            }
+            (Some(ms), _) | (None, Some(ms)) => Some(ms),
+            (None, None) => None,
+        };
+
+        if resolved_new_time_ms.is_none() && value.is_none() && easing.is_none() {
+            return Err(AgentBridgeError::InvalidRequest(
+                "update_clip_keyframe requires at least one of 'new_offset_ms' (or 'time_ms'), 'value', 'easing', or 'bezier'".to_string(),
+            ));
+        }
+
+        let project_id = self.ensure_loaded(project_path)?;
+        let resolved_kf_id = match keyframe_id {
+            Some(id) => {
+                if id.trim().is_empty() {
+                    return Err(AgentBridgeError::InvalidRequest(
+                        "parameter 'keyframe_id' must be a non-empty string".to_string(),
+                    ));
+                }
+                if property.is_some() || old_offset_ms.is_some() {
+                    let seq = self
+                        .app
+                        .get_timeline(&project_id)
+                        .map_err(|err| self.map_core_error(&project_id, err))?;
+                    let track = seq
+                        .tracks
+                        .iter()
+                        .find(|t| t.id == track_id)
+                        .ok_or_else(|| {
+                            self.map_core_error(
+                                &project_id,
+                                CoreError::Timeline(TimelineError::TrackNotFound(
+                                    track_id.to_string(),
+                                )),
+                            )
+                        })?;
+                    let clip = track
+                        .clips
+                        .iter()
+                        .find(|c| c.id == clip_id)
+                        .ok_or_else(|| {
+                            self.map_core_error(
+                                &project_id,
+                                CoreError::Timeline(TimelineError::ClipNotFound(
+                                    clip_id.to_string(),
+                                )),
+                            )
+                        })?;
+                    let kf = clip.keyframes.iter().find(|k| k.id == id).ok_or_else(|| {
+                        self.map_core_error(
+                            &project_id,
+                            CoreError::Timeline(TimelineError::KeyframeNotFound(id.to_string())),
+                        )
+                    })?;
+                    if let Some(expected_prop) = property {
+                        if kf.property != expected_prop {
+                            return Err(AgentBridgeError::InvalidRequest(format!(
+                                "Keyframe '{id}' belongs to property {:?}, not {:?}",
+                                kf.property, expected_prop
+                            )));
+                        }
+                    }
+                    if let Some(expected_ms) = old_offset_ms {
+                        if kf.time_ms != expected_ms {
+                            return Err(AgentBridgeError::InvalidRequest(format!(
+                                "Keyframe '{id}' is at {}ms, not old_offset_ms={}ms",
+                                kf.time_ms, expected_ms
+                            )));
+                        }
+                    }
+                }
+                id.to_string()
+            }
+            None => {
+                let target_prop = property.ok_or_else(|| {
+                    AgentBridgeError::InvalidRequest(
+                        "Provide either 'keyframe_id' or both 'property' and 'old_offset_ms' to identify the keyframe".to_string(),
+                    )
+                })?;
+                let target_ms = old_offset_ms.ok_or_else(|| {
+                    AgentBridgeError::InvalidRequest(
+                        "Missing required unsigned integer 'old_offset_ms' (required alongside 'property' when 'keyframe_id' is omitted)".to_string(),
+                    )
+                })?;
+                let seq = self
+                    .app
+                    .get_timeline(&project_id)
+                    .map_err(|err| self.map_core_error(&project_id, err))?;
+                let track = seq
+                    .tracks
+                    .iter()
+                    .find(|t| t.id == track_id)
+                    .ok_or_else(|| {
+                        self.map_core_error(
+                            &project_id,
+                            CoreError::Timeline(TimelineError::TrackNotFound(track_id.to_string())),
+                        )
+                    })?;
+                let clip = track
+                    .clips
+                    .iter()
+                    .find(|c| c.id == clip_id)
+                    .ok_or_else(|| {
+                        self.map_core_error(
+                            &project_id,
+                            CoreError::Timeline(TimelineError::ClipNotFound(clip_id.to_string())),
+                        )
+                    })?;
+                match clip
+                    .keyframes
+                    .iter()
+                    .find(|kf| kf.property == target_prop && kf.time_ms == target_ms)
+                {
+                    Some(kf) => kf.id.clone(),
+                    None => {
+                        let available: Vec<String> = clip
+                            .keyframes
+                            .iter()
+                            .filter(|kf| kf.property == target_prop)
+                            .map(|kf| format!("{}ms (id={})", kf.time_ms, kf.id))
+                            .collect();
+                        let hint = if available.is_empty() {
+                            format!(
+                                "clip '{clip_id}' has no keyframes for property '{target_prop:?}'"
+                            )
+                        } else {
+                            format!(
+                                "available offsets for '{target_prop:?}': [{}]",
+                                available.join(", ")
+                            )
+                        };
+                        return Err(AgentBridgeError::InvalidRequest(format!(
+                            "Keyframe not found on clip '{clip_id}' for property '{target_prop:?}' at old_offset_ms={target_ms}ms ({hint})"
+                        )));
+                    }
+                }
+            }
+        };
+
+        let patch = KeyframePatch {
+            time_ms: resolved_new_time_ms,
+            value,
+            easing,
+        };
+        self.app
+            .update_clip_keyframe(
+                &project_id,
+                track_id,
+                clip_id,
+                &resolved_kf_id,
+                patch,
+                &self.source,
+            )
+            .map_err(|err| self.map_core_error(&project_id, err))?;
+        let (snapshot, timeline, saved_path) = self.persist_session(project_path, &project_id)?;
+        Ok(project_bundle_response(&saved_path, &snapshot, &timeline))
+    }
+
+    fn tool_set_clip_blend_mode(
+        &self,
+        project_path: &str,
+        args: &Map<String, Value>,
+    ) -> Result<Value, AgentBridgeError> {
+        let track_id = opt_str(args, "track_id")?;
+        let clip_id = required_str(args, "clip_id")?;
+        let blend_mode = parse_timeline_blend_mode(required_str(args, "blend_mode")?)?;
+        let project_id = self.ensure_loaded(project_path)?;
+        if let Some(tid) = track_id {
+            if tid.trim().is_empty() {
+                return Err(AgentBridgeError::InvalidRequest(
+                    "parameter 'track_id' must be a non-empty string".to_string(),
+                ));
+            }
+            let seq = self
+                .app
+                .get_timeline(&project_id)
+                .map_err(|err| self.map_core_error(&project_id, err))?;
+            let track = seq.tracks.iter().find(|t| t.id == tid).ok_or_else(|| {
+                self.map_core_error(
+                    &project_id,
+                    CoreError::Timeline(TimelineError::TrackNotFound(tid.to_string())),
+                )
+            })?;
+            if !track.clips.iter().any(|c| c.id == clip_id) {
+                return Err(AgentBridgeError::InvalidRequest(format!(
+                    "Clip '{clip_id}' does not exist on track '{tid}'"
+                )));
+            }
+        }
+        self.app
+            .set_clip_blend_mode(&project_id, clip_id, blend_mode, &self.source)
             .map_err(|err| self.map_core_error(&project_id, err))?;
         let (snapshot, timeline, saved_path) = self.persist_session(project_path, &project_id)?;
         Ok(project_bundle_response(&saved_path, &snapshot, &timeline))
@@ -4951,14 +5172,211 @@ fn parse_keyframe_property(key: &str) -> Result<KeyframeProperty, AgentBridgeErr
     }
 }
 
-fn parse_easing_kind(key: &str) -> Result<EasingKind, AgentBridgeError> {
-    match key {
-        "linear" => Ok(EasingKind::Linear),
-        "ease_in" => Ok(EasingKind::EaseIn),
-        "ease_out" => Ok(EasingKind::EaseOut),
-        "ease_in_out" => Ok(EasingKind::EaseInOut),
-        other => Err(AgentBridgeError::InvalidRequest(format!(
-            "Invalid easing kind '{other}'"
+fn parse_timeline_blend_mode(key: &str) -> Result<TimelineBlendMode, AgentBridgeError> {
+    const ALLOWED: &[&str] = &[
+        "normal", "screen", "add", "multiply", "overlay", "darken", "lighten",
+    ];
+    let normalized = key.trim().to_ascii_lowercase();
+    TimelineBlendMode::parse_key(&normalized).map_err(|_| {
+        let suggestions = suggest_candidates(&normalized, ALLOWED, 3);
+        let did_you_mean = if suggestions.is_empty() {
+            String::new()
+        } else {
+            format!("; did you mean: {}?", suggestions.join(", "))
+        };
+        AgentBridgeError::InvalidRequest(format!(
+            "Invalid blend_mode '{key}'{did_you_mean} (expected one of: [{}])",
+            ALLOWED.join(", ")
+        ))
+    })
+}
+
+fn parse_opt_bezier_array(
+    map: &Map<String, Value>,
+    key: &str,
+) -> Result<Option<[f64; 4]>, AgentBridgeError> {
+    let Some(arr) = opt_array(map, key)? else {
+        return Ok(None);
+    };
+    if arr.len() != 4 {
+        return Err(AgentBridgeError::InvalidRequest(format!(
+            "parameter '{key}' must be an array of 4 numbers [x1, y1, x2, y2], got {} element(s)",
+            arr.len()
+        )));
+    }
+    let mut pts = [0.0_f64; 4];
+    for (idx, item) in arr.iter().enumerate() {
+        let num = item.as_f64().filter(|v| v.is_finite()).ok_or_else(|| {
+            AgentBridgeError::InvalidRequest(format!(
+                "parameter '{key}[{idx}]' must be a finite number, got {} {item}",
+                json_type_name(item)
+            ))
+        })?;
+        pts[idx] = num;
+    }
+    validate_cubic_bezier_points(pts[0], pts[1], pts[2], pts[3])?;
+    Ok(Some(pts))
+}
+
+fn validate_cubic_bezier_points(
+    x1: f64,
+    y1: f64,
+    x2: f64,
+    y2: f64,
+) -> Result<EasingKind, AgentBridgeError> {
+    if !(0.0..=1.0).contains(&x1) {
+        return Err(AgentBridgeError::InvalidRequest(format_out_of_range_hint(
+            "bezier.x1",
+            x1,
+            0.0,
+            1.0,
+            None,
+        )));
+    }
+    if !(0.0..=1.0).contains(&x2) {
+        return Err(AgentBridgeError::InvalidRequest(format_out_of_range_hint(
+            "bezier.x2",
+            x2,
+            0.0,
+            1.0,
+            None,
+        )));
+    }
+    if !(-2.5..=3.5).contains(&y1) {
+        return Err(AgentBridgeError::InvalidRequest(format_out_of_range_hint(
+            "bezier.y1",
+            y1,
+            -2.5,
+            3.5,
+            None,
+        )));
+    }
+    if !(-2.5..=3.5).contains(&y2) {
+        return Err(AgentBridgeError::InvalidRequest(format_out_of_range_hint(
+            "bezier.y2",
+            y2,
+            -2.5,
+            3.5,
+            None,
+        )));
+    }
+    Ok(EasingKind::CubicBezier { x1, y1, x2, y2 })
+}
+
+fn parse_cubic_bezier_object(
+    obj: &Map<String, Value>,
+    context: &str,
+) -> Result<EasingKind, AgentBridgeError> {
+    validate_object_keys(context, obj, &["x1", "x2", "y1", "y2"])?;
+    let x1 = required_f64(obj, "x1")?;
+    let y1 = required_f64(obj, "y1")?;
+    let x2 = required_f64(obj, "x2")?;
+    let y2 = required_f64(obj, "y2")?;
+    validate_cubic_bezier_points(x1, y1, x2, y2)
+}
+
+fn parse_opt_keyframe_easing(
+    map: &Map<String, Value>,
+) -> Result<Option<EasingKind>, AgentBridgeError> {
+    const ALLOWED_EASINGS: &[&str] = &[
+        "linear",
+        "ease_in",
+        "ease_out",
+        "ease_in_out",
+        "cubic_bezier",
+    ];
+    let bezier = parse_opt_bezier_array(map, "bezier")?;
+    match map.get("easing") {
+        None | Some(Value::Null) => {
+            Ok(bezier.map(|[x1, y1, x2, y2]| EasingKind::CubicBezier { x1, y1, x2, y2 }))
+        }
+        Some(Value::String(key)) => {
+            let trimmed = key.trim();
+            if trimmed == "cubic_bezier" {
+                let [x1, y1, x2, y2] = bezier.ok_or_else(|| {
+                    AgentBridgeError::InvalidRequest(
+                        "easing 'cubic_bezier' requires parameter 'bezier' as [x1, y1, x2, y2]"
+                            .to_string(),
+                    )
+                })?;
+                Ok(Some(EasingKind::CubicBezier { x1, y1, x2, y2 }))
+            } else {
+                if bezier.is_some() {
+                    return Err(AgentBridgeError::InvalidRequest(format!(
+                        "parameter 'bezier' is only valid when 'easing' is 'cubic_bezier' (or omitted), got easing='{trimmed}'"
+                    )));
+                }
+                match trimmed {
+                    "linear" => Ok(Some(EasingKind::Linear)),
+                    "ease_in" => Ok(Some(EasingKind::EaseIn)),
+                    "ease_out" => Ok(Some(EasingKind::EaseOut)),
+                    "ease_in_out" => Ok(Some(EasingKind::EaseInOut)),
+                    other => {
+                        let suggestions = suggest_candidates(other, ALLOWED_EASINGS, 3);
+                        let did_you_mean = if suggestions.is_empty() {
+                            String::new()
+                        } else {
+                            format!("; did you mean: {}?", suggestions.join(", "))
+                        };
+                        Err(AgentBridgeError::InvalidRequest(format!(
+                            "Invalid easing kind '{other}'{did_you_mean} (expected one of: [{}])",
+                            ALLOWED_EASINGS.join(", ")
+                        )))
+                    }
+                }
+            }
+        }
+        Some(Value::Object(obj)) => {
+            if bezier.is_some() {
+                return Err(AgentBridgeError::InvalidRequest(
+                    "Do not pass both structured object 'easing' and separate 'bezier' array"
+                        .to_string(),
+                ));
+            }
+            if let Some(inner) = obj.get("cubic_bezier") {
+                validate_object_keys("parameter 'easing'", obj, &["cubic_bezier"])?;
+                let inner_obj = inner.as_object().ok_or_else(|| {
+                    AgentBridgeError::InvalidRequest(format!(
+                        "parameter 'easing.cubic_bezier' must be an object with x1, y1, x2, y2, got {} {inner}",
+                        json_type_name(inner)
+                    ))
+                })?;
+                return parse_cubic_bezier_object(inner_obj, "parameter 'easing.cubic_bezier'")
+                    .map(Some);
+            }
+            if obj.contains_key("kind") || obj.contains_key("type") {
+                validate_object_keys(
+                    "parameter 'easing'",
+                    obj,
+                    &["bezier", "kind", "type", "x1", "x2", "y1", "y2"],
+                )?;
+                let kind_val =
+                    opt_str(obj, "kind")?
+                        .or(opt_str(obj, "type")?)
+                        .ok_or_else(|| {
+                            AgentBridgeError::InvalidRequest(
+                                "parameter 'easing' object requires 'kind' or 'type'".to_string(),
+                            )
+                        })?;
+                if kind_val != "cubic_bezier" {
+                    return Err(AgentBridgeError::InvalidRequest(format!(
+                        "parameter 'easing' object only supports 'cubic_bezier', got '{kind_val}'"
+                    )));
+                }
+                if let Some([x1, y1, x2, y2]) = parse_opt_bezier_array(obj, "bezier")? {
+                    return Ok(Some(EasingKind::CubicBezier { x1, y1, x2, y2 }));
+                }
+                let x1 = required_f64(obj, "x1")?;
+                let y1 = required_f64(obj, "y1")?;
+                let x2 = required_f64(obj, "x2")?;
+                let y2 = required_f64(obj, "y2")?;
+                return validate_cubic_bezier_points(x1, y1, x2, y2).map(Some);
+            }
+            parse_cubic_bezier_object(obj, "parameter 'easing'").map(Some)
+        }
+        Some(other) => Err(AgentBridgeError::InvalidRequest(format!(
+            "parameter 'easing' must be a string or cubic_bezier object, got {} {other}",
+            json_type_name(other)
         ))),
     }
 }
