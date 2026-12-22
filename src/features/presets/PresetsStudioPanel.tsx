@@ -5,7 +5,7 @@ import type {
   ActionMacroStepExecutor,
   MacroActionStep,
 } from "./actionsMacroEngine";
-import { PresetsBrowserPanel } from "./PresetsBrowserPanel";
+import { type PresetBrowserScope, PresetsBrowserPanel } from "./PresetsBrowserPanel";
 import { PresetTunerPanel } from "./PresetTunerPanel";
 import { type CreativePreset, findBuiltinPreset, type PresetWorkspaceMode } from "./presetCatalog";
 import { presetStoreActions } from "./presetStore";
@@ -36,6 +36,7 @@ export function PresetsStudioPanel({
   className = "",
 }: PresetsStudioPanelProps) {
   const [viewTab, setViewTab] = useState<PresetsStudioViewTab>(initialViewTab);
+  const [browserScope, setBrowserScope] = useState<PresetBrowserScope>("single");
 
   // Opening the Presets / Actions Macro studio drawer closes any floating Photo canvas popovers.
   useEffect(() => {
@@ -117,7 +118,9 @@ export function PresetsStudioPanel({
         </div>
         <span className="truncate text-[9px] text-[var(--text-muted)]">
           {viewTab === "catalog"
-            ? "単体プリセット検索・詳細調整"
+            ? browserScope === "scene"
+              ? "複数素材・Nスロットシーン構成・字幕既定"
+              : "単体プリセット検索・詳細調整"
             : "複数手順の記録・一括再生・共有"}
         </span>
       </div>
@@ -126,15 +129,23 @@ export function PresetsStudioPanel({
         <div className="flex min-h-0 flex-1 flex-col divide-y divide-[var(--border-default)] overflow-hidden lg:flex-row lg:divide-x lg:divide-y-0">
           <PresetsBrowserPanel
             activeStudioMode={activeStudioMode}
+            initialScope={browserScope}
+            onScopeChange={setBrowserScope}
             onSelectPreset={onSelectPreset}
             onApplyPreset={onApplyPreset}
-            className="min-h-0 flex-1 lg:w-[54%] lg:flex-none"
+            className={
+              browserScope === "scene"
+                ? "min-h-0 flex-1 lg:w-full lg:flex-none"
+                : "min-h-0 flex-1 lg:w-[54%] lg:flex-none"
+            }
           />
-          <PresetTunerPanel
-            activeStudioMode={activeStudioMode}
-            onApplyPreset={onApplyPreset}
-            className="min-h-0 flex-1 lg:w-[46%] lg:flex-none"
-          />
+          {browserScope === "single" && (
+            <PresetTunerPanel
+              activeStudioMode={activeStudioMode}
+              onApplyPreset={onApplyPreset}
+              className="min-h-0 flex-1 lg:w-[46%] lg:flex-none"
+            />
+          )}
         </div>
       ) : (
         <ActionsMacroPanel

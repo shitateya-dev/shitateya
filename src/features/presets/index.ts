@@ -67,7 +67,11 @@ export {
   svgPointToCurve,
   validateCubicBezier,
 } from "./bezierMath";
-export { PresetsBrowserPanel, type PresetsBrowserPanelProps } from "./PresetsBrowserPanel";
+export {
+  type PresetBrowserScope,
+  PresetsBrowserPanel,
+  type PresetsBrowserPanelProps,
+} from "./PresetsBrowserPanel";
 export {
   PresetsStudioPanel,
   type PresetsStudioPanelProps,
@@ -119,3 +123,46 @@ export {
   subscribePresetLibraryState,
   usePresetLibraryState,
 } from "./presetStore";
+export {
+  SceneCompositionPresetsPanel,
+  type SceneCompositionPresetsPanelProps,
+  SceneLayoutSvgPreview,
+  type SceneLayoutSvgPreviewProps,
+} from "./SceneCompositionPresetsPanel";
+export {
+  type BrowserSceneApplyContext,
+  type BrowserSubtitleApplyContext,
+  buildSlotEntranceKeyframes,
+  clearBrowserCustomScenePresetsStorage,
+  cloneSceneCompositionPreset,
+  computeSlotPreviewRect,
+  createBrowserScenePresetsClient,
+  createDefaultScenePresetsClient,
+  createTauriScenePresetsClient,
+  detectSlotEntranceKind,
+  formatAcceptedKindsJa,
+  formatOverlaySummaryJa,
+  formatSlotEntranceArrow,
+  formatSlotEntranceLabelJa,
+  getBuiltinSceneCompositionPresets,
+  isBuiltinSceneCompositionPresetId,
+  listAvailableSubtitleDefaultPresets,
+  normalizePresetForSave,
+  normalizeSlotForSerialize,
+  SCENE_PRESETS_STORAGE_KEY,
+  type ScenePresetsClient,
+  type SlotEntranceAnimationKind,
+  type SlotPreviewRect,
+  type SubtitleDefaultPresetOption,
+  slugifyScenePresetId,
+  templateToSubtitleStyleDto,
+  validateSceneCompositionPreset,
+} from "./scenePresetsClient";
+export {
+  filterScenePresets,
+  getScenePresetsState,
+  type ScenePresetsStoreState,
+  scenePresetsStoreActions,
+  subscribeScenePresetsState,
+  useScenePresetsState,
+} from "./scenePresetsStore";
