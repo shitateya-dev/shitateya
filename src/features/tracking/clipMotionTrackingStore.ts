@@ -17,7 +17,9 @@ import {
   computeStabilizationPath,
   createDefaultFollowAttachment,
   createDefaultStabilizationConfig,
+  type MotionTrackManualOverride,
   normalizeFollowAttachment,
+  normalizeManualOverride,
   normalizeStabilizationConfig,
   type StabilizationConfig,
   type StabilizationResult,
@@ -37,6 +39,7 @@ export interface ClipMotionTrackingState {
   readonly activeTab: MotionTrackingPanelTab;
   readonly region: TrackingRegion;
   readonly attachment: TrackingFollowAttachment;
+  readonly manualOverrides: readonly MotionTrackManualOverride[];
   readonly stabilization: StabilizationConfig;
   readonly cameraSamples: readonly CameraMotionSample[];
   readonly pin: MotionTrackPinSpecDto | null;
@@ -92,6 +95,7 @@ export function createDefaultClipMotionTrackingState(
     activeTab: "tracking",
     region: { ...DEFAULT_CLIP_TRACKING_REGION },
     attachment: createDefaultFollowAttachment("mosaic_blur"),
+    manualOverrides: [],
     stabilization: normalizeStabilizationConfig({
       ...baseStab,
       frameWidth: canvas?.width ?? baseStab.frameWidth,
@@ -146,6 +150,7 @@ export function clipMotionTrackingDtoToState(
 
   let region = base.region;
   let attachment = base.attachment;
+  let manualOverrides = base.manualOverrides;
   let lastTrackResult = base.lastTrackResult;
 
   if (dto.motionTrack) {
@@ -167,6 +172,24 @@ export function clipMotionTrackingDtoToState(
       lockX: mt.attachment.lockX,
       lockY: mt.attachment.lockY,
     });
+    manualOverrides = (mt.manualOverrides ?? []).map((ov) =>
+      normalizeManualOverride({
+        id: ov.id,
+        startMs: ov.startMs ?? 0,
+        endMs: ov.endMs ?? 0,
+        offsetX: ov.offsetX ?? 0,
+        offsetY: ov.offsetY ?? 0,
+        mode: ov.mode === "absolute_offset" ? "absolute_offset" : "relative_offset",
+        keyframes: (ov.keyframes ?? []).map((kf) => ({
+          timeMs: kf.timeMs ?? 0,
+          offsetX: kf.offsetX ?? 0,
+          offsetY: kf.offsetY ?? 0,
+        })),
+        featherMs: ov.featherMs ?? 0,
+        enabled: ov.enabled ?? true,
+        label: ov.label ?? "",
+      }),
+    );
     const points: TrackPoint[] = mt.points.map((pt) => {
       const conf = pt.confidence ?? 1;
       return {
@@ -208,6 +231,7 @@ export function clipMotionTrackingDtoToState(
     clipId,
     region,
     attachment,
+    manualOverrides,
     stabilization,
     cameraSamples,
     pin: dto.pin ?? null,
@@ -293,6 +317,22 @@ export function clipMotionTrackingStateToDto(
             lockY: state.attachment.lockY,
           },
           bypassed: false,
+          manualOverrides: state.manualOverrides.map((ov) => ({
+            id: ov.id,
+            startMs: ov.startMs,
+            endMs: ov.endMs,
+            offsetX: ov.offsetX,
+            offsetY: ov.offsetY,
+            mode: ov.mode,
+            keyframes: ov.keyframes.map((kf) => ({
+              timeMs: kf.timeMs,
+              offsetX: kf.offsetX,
+              offsetY: kf.offsetY,
+            })),
+            featherMs: ov.featherMs,
+            enabled: ov.enabled,
+            label: ov.label,
+          })),
         }
       : null;
 
@@ -481,6 +521,70 @@ export const clipMotionTrackingActions = {
     return updateClipEntry(clipId, canvas, (current) => ({
       ...current,
       lastTrackResult: result,
+    }));
+  },
+
+  setClipManualOverrides(
+    clipId: string,
+    overrides: readonly MotionTrackManualOverride[],
+    canvas?: ClipCanvasDimensions,
+  ): ClipMotionTrackingState {
+    const normalized = overrides
+      .map((ov) => normalizeManualOverride(ov))
+      .sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs || a.id.localeCompare(b.id));
+    return updateClipEntry(clipId, canvas, (current) => ({
+      ...current,
+      manualOverrides: normalized,
+    }));
+  },
+
+  upsertClipManualOverride(
+    clipId: string,
+    overrideSpec: Partial<MotionTrackManualOverride> & { readonly id: string },
+    canvas?: ClipCanvasDimensions,
+  ): ClipMotionTrackingState {
+    const normalized = normalizeManualOverride(overrideSpec);
+    return updateClipEntry(clipId, canvas, (current) => {
+      const filtered = current.manualOverrides.filter((ov) => ov.id !== normalized.id);
+      const next = [...filtered, normalized].sort(
+        (a, b) => a.startMs - b.startMs || a.endMs - b.endMs || a.id.localeCompare(b.id),
+      );
+      return {
+        ...current,
+        manualOverrides: next,
+      };
+    });
+  },
+
+  toggleClipManualOverride(
+    clipId: string,
+    overrideId: string,
+    enabled: boolean,
+    canvas?: ClipCanvasDimensions,
+  ): ClipMotionTrackingState {
+    return updateClipEntry(clipId, canvas, (current) => ({
+      ...current,
+      manualOverrides: current.manualOverrides.map((ov) =>
+        ov.id === overrideId ? { ...ov, enabled } : ov,
+      ),
+    }));
+  },
+
+  removeClipManualOverride(
+    clipId: string,
+    overrideId: string,
+    canvas?: ClipCanvasDimensions,
+  ): ClipMotionTrackingState {
+    return updateClipEntry(clipId, canvas, (current) => ({
+      ...current,
+      manualOverrides: current.manualOverrides.filter((ov) => ov.id !== overrideId),
+    }));
+  },
+
+  clearClipManualOverrides(clipId: string, canvas?: ClipCanvasDimensions): ClipMotionTrackingState {
+    return updateClipEntry(clipId, canvas, (current) => ({
+      ...current,
+      manualOverrides: [],
     }));
   },
 

@@ -27,6 +27,27 @@ export type TrackingMatchMetric = "hybrid" | "ncc" | "sad";
 
 export type TrackingFollowTargetKind = "caption" | "mosaic_blur" | "sticker_image";
 
+export type MotionTrackOverrideMode = "relative_offset" | "absolute_offset";
+
+export interface MotionTrackOverrideKeyframe {
+  readonly timeMs: number;
+  readonly offsetX: number;
+  readonly offsetY: number;
+}
+
+export interface MotionTrackManualOverride {
+  readonly id: string;
+  readonly startMs: number;
+  readonly endMs: number;
+  readonly offsetX: number;
+  readonly offsetY: number;
+  readonly mode: MotionTrackOverrideMode;
+  readonly keyframes: readonly MotionTrackOverrideKeyframe[];
+  readonly featherMs: number;
+  readonly enabled: boolean;
+  readonly label: string;
+}
+
 export interface TrackPoint {
   readonly frameIndex: number;
   readonly timeMs: number;
@@ -159,6 +180,8 @@ export interface TrackPathToKeyframesOptions {
   readonly attachment?: Partial<TrackingFollowAttachment>;
   /** Reference region size for computing follow-target overlay boxes */
   readonly regionSize?: { readonly width: number; readonly height: number };
+  /** Optional non-destructive manual overrides applied over base tracking points */
+  readonly manualOverrides?: readonly MotionTrackManualOverride[];
 }
 
 export interface BakedTrackingKeyframes {
@@ -931,6 +954,209 @@ function simplifyTrackPoints(
   return points.filter((_, idx) => keep[idx] === 1);
 }
 
+export function normalizeManualOverride(
+  partial: Partial<MotionTrackManualOverride> & { readonly id: string },
+  maxDurationMs?: number,
+): MotionTrackManualOverride {
+  const maxTime =
+    typeof maxDurationMs === "number" && Number.isFinite(maxDurationMs) && maxDurationMs > 0
+      ? maxDurationMs
+      : 3_600_000;
+  const rawStart = clamp(partial.startMs ?? 0, 0, maxTime);
+  const rawEnd = clamp(partial.endMs ?? rawStart, 0, maxTime);
+  const startMs = Math.min(rawStart, rawEnd);
+  const endMs = Math.max(rawStart, rawEnd);
+  const mode: MotionTrackOverrideMode =
+    partial.mode === "absolute_offset" ? "absolute_offset" : "relative_offset";
+  const keyframes = (partial.keyframes ?? [])
+    .filter(
+      (kf) =>
+        Number.isFinite(kf.timeMs) && Number.isFinite(kf.offsetX) && Number.isFinite(kf.offsetY),
+    )
+    .map((kf) => ({
+      timeMs: clamp(kf.timeMs, startMs, endMs),
+      offsetX: clamp(kf.offsetX, -4000, 4000),
+      offsetY: clamp(kf.offsetY, -4000, 4000),
+    }))
+    .sort((a, b) => a.timeMs - b.timeMs);
+
+  return {
+    id: partial.id.trim() || `ov_${Math.round(startMs)}_${Math.round(endMs)}`,
+    startMs: roundTo(startMs, 2),
+    endMs: roundTo(endMs, 2),
+    offsetX: roundTo(clamp(partial.offsetX ?? 0, -4000, 4000), 3),
+    offsetY: roundTo(clamp(partial.offsetY ?? 0, -4000, 4000), 3),
+    mode,
+    keyframes,
+    featherMs: roundTo(clamp(partial.featherMs ?? 0, 0, Math.max(0, (endMs - startMs) * 0.5)), 2),
+    enabled: partial.enabled ?? true,
+    label: (partial.label ?? "").trim(),
+  };
+}
+
+function interpolateTrackPointTs(
+  points: readonly TrackPoint[],
+  localTimeMs: number,
+): TrackPoint | null {
+  if (points.length === 0) return null;
+  const first = points[0];
+  if (points.length === 1 || localTimeMs <= first.timeMs) {
+    return { ...first };
+  }
+  const last = points[points.length - 1];
+  if (localTimeMs >= last.timeMs) {
+    return { ...last };
+  }
+  let lo = 0;
+  let hi = points.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (points[mid].timeMs < localTimeMs) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+  if (lo === 0) return { ...first };
+  const a = points[lo - 1];
+  const b = points[lo];
+  const span = b.timeMs - a.timeMs;
+  if (span <= 1e-9) return { ...b };
+  const u = clamp((localTimeMs - a.timeMs) / span, 0, 1);
+  return {
+    frameIndex: a.frameIndex,
+    timeMs: localTimeMs,
+    x: a.x + (b.x - a.x) * u,
+    y: a.y + (b.y - a.y) * u,
+    centerX: a.centerX + (b.centerX - a.centerX) * u,
+    centerY: a.centerY + (b.centerY - a.centerY) * u,
+    dx: a.dx + (b.dx - a.dx) * u,
+    dy: a.dy + (b.dy - a.dy) * u,
+    confidence: a.confidence + (b.confidence - a.confidence) * u,
+    sad: a.sad + (b.sad - a.sad) * u,
+    ncc: a.ncc + (b.ncc - a.ncc) * u,
+    lost: a.lost && b.lost,
+  };
+}
+
+function interpolateOverrideKeyframesTs(
+  keyframes: readonly MotionTrackOverrideKeyframe[],
+  localTimeMs: number,
+): { readonly ox: number; readonly oy: number } {
+  let prev: MotionTrackOverrideKeyframe | null = null;
+  let next: MotionTrackOverrideKeyframe | null = null;
+  let minKf: MotionTrackOverrideKeyframe | null = null;
+  for (const kf of keyframes) {
+    if (!minKf || kf.timeMs < minKf.timeMs) {
+      minKf = kf;
+    }
+    if (kf.timeMs <= localTimeMs && (!prev || kf.timeMs >= prev.timeMs)) {
+      prev = kf;
+    }
+    if (kf.timeMs >= localTimeMs && (!next || kf.timeMs <= next.timeMs)) {
+      next = kf;
+    }
+  }
+  if (prev && next) {
+    const span = next.timeMs - prev.timeMs;
+    if (span <= 1e-9) {
+      return { ox: prev.offsetX, oy: prev.offsetY };
+    }
+    const u = clamp((localTimeMs - prev.timeMs) / span, 0, 1);
+    return {
+      ox: prev.offsetX + (next.offsetX - prev.offsetX) * u,
+      oy: prev.offsetY + (next.offsetY - prev.offsetY) * u,
+    };
+  }
+  if (next) return { ox: next.offsetX, oy: next.offsetY };
+  if (prev) return { ox: prev.offsetX, oy: prev.offsetY };
+  if (minKf) return { ox: minKf.offsetX, oy: minKf.offsetY };
+  return { ox: 0, oy: 0 };
+}
+
+/**
+ * Evaluates a tracked position at `localTimeMs` by layering independent non-destructive
+ * `manualOverrides` on top of immutable automatic tracking `points` (1:1 parity with Rust
+ * `evaluate_tracked_position_with_overrides`). Strictly untouched outside `[startMs, endMs]`.
+ */
+export function evaluateTrackedPositionWithOverrides(
+  points: readonly TrackPoint[],
+  overrides: readonly MotionTrackManualOverride[],
+  localTimeMs: number,
+): TrackPoint | null {
+  const base = interpolateTrackPointTs(points, localTimeMs);
+  if (!base || overrides.length === 0) {
+    return base;
+  }
+  let x = base.x;
+  let y = base.y;
+  let centerX = base.centerX;
+  let centerY = base.centerY;
+  let dx = base.dx;
+  let dy = base.dy;
+  let lost = base.lost;
+
+  for (const ov of overrides) {
+    if (!ov.enabled || localTimeMs < ov.startMs || localTimeMs > ov.endMs) {
+      continue;
+    }
+    let weight = 1;
+    if (ov.featherMs > 1e-6) {
+      const halfSpan = Math.max(0, ov.endMs - ov.startMs) * 0.5;
+      const effFeather = Math.min(ov.featherMs, halfSpan);
+      if (effFeather > 1e-6) {
+        const wIn = clamp((localTimeMs - ov.startMs) / effFeather, 0, 1);
+        const wOut = clamp((ov.endMs - localTimeMs) / effFeather, 0, 1);
+        weight = Math.min(wIn, wOut);
+      }
+    }
+    if (weight <= 0) continue;
+
+    const { ox, oy } =
+      ov.keyframes.length > 0
+        ? interpolateOverrideKeyframesTs(ov.keyframes, localTimeMs)
+        : { ox: ov.offsetX, oy: ov.offsetY };
+
+    const deltaX = ov.mode === "absolute_offset" ? (ox - dx) * weight : ox * weight;
+    const deltaY = ov.mode === "absolute_offset" ? (oy - dy) * weight : oy * weight;
+    dx += deltaX;
+    dy += deltaY;
+    x += deltaX;
+    y += deltaY;
+    centerX += deltaX;
+    centerY += deltaY;
+    lost = false;
+  }
+
+  return {
+    ...base,
+    x,
+    y,
+    centerX,
+    centerY,
+    dx,
+    dy,
+    lost,
+  };
+}
+
+/**
+ * Non-destructively evaluates every base track point with `overrides` applied.
+ * Never mutates the input `points` array.
+ */
+export function applyManualOverridesToTrackPoints(
+  points: readonly TrackPoint[],
+  overrides: readonly MotionTrackManualOverride[],
+): readonly TrackPoint[] {
+  if (overrides.length === 0 || !overrides.some((ov) => ov.enabled)) {
+    return points;
+  }
+  return points.map((pt) => {
+    const evaluated = evaluateTrackedPositionWithOverrides(points, overrides, pt.timeMs);
+    return evaluated ? { ...evaluated, frameIndex: pt.frameIndex, timeMs: pt.timeMs } : pt;
+  });
+}
+
 /**
  * Converts a tracked motion path into timeline-compatible `positionX` / `positionY`
  * keyframe series (`pan_x` / `pan_y` KeyframeSpecDto) plus per-frame follow-target placements.
@@ -948,9 +1174,13 @@ export function trackPathToKeyframes(
   const safeW = Math.max(1, options.frameWidth);
   const safeH = Math.max(1, options.frameHeight);
   const regionSize = options.regionSize ?? { width: 48, height: 48 };
+  const evaluatedPoints =
+    options.manualOverrides && options.manualOverrides.length > 0
+      ? applyManualOverridesToTrackPoints(points, options.manualOverrides)
+      : points;
 
-  const validPoints = points.filter((pt) => pt.confidence >= minConfidence);
-  const sourcePoints = validPoints.length > 0 ? validPoints : points;
+  const validPoints = evaluatedPoints.filter((pt) => pt.confidence >= minConfidence || !pt.lost);
+  const sourcePoints = validPoints.length > 0 ? validPoints : evaluatedPoints;
   const keptPoints = simplifyTrackPoints(sourcePoints, simplifyTolerancePx);
 
   const positionX: TrackingKeyframeEntry[] = [];

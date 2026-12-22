@@ -2907,6 +2907,7 @@ export function createBrowserStudioClient(options?: {
             lockY: att?.lockY ?? false,
           },
           bypassed: false,
+          manualOverrides: [],
         },
       };
       tl.revision += 1;
