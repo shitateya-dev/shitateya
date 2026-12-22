@@ -20,8 +20,8 @@ use super::visibility::{
     visual_clip_visible_end_ms,
 };
 use super::{
-    is_still_image_path, AdjustmentClip, EasingKind, KeyframeProperty, KeyframeSpec, SubtitleCue,
-    TimelineClip, TimelineSequence, TimelineTrack, TrackKind,
+    is_still_image_path, resolve_segment_easing, AdjustmentClip, EasingKind, KeyframeProperty,
+    KeyframeSpec, SubtitleCue, TimelineClip, TimelineSequence, TimelineTrack, TrackKind,
 };
 
 /// Default fixed segment window duration in milliseconds (2.0 seconds).
@@ -740,17 +740,19 @@ fn resample_clip_keyframes(
         KeyframeProperty::CropWidth,
         KeyframeProperty::CropHeight,
     ];
+    let window_end_local_ms = window_start_local_ms.saturating_add(window_duration_ms);
     let mut out = Vec::new();
     for prop in props {
-        let count = clip
+        let mut prop_kfs: Vec<&KeyframeSpec> = clip
             .keyframes
             .iter()
             .filter(|kf| kf.property == prop)
-            .count();
-        if count == 0 {
+            .collect();
+        if prop_kfs.is_empty() {
             continue;
         }
-        if count == 1 {
+        prop_kfs.sort_by_key(|kf| kf.time_ms);
+        if prop_kfs.len() == 1 {
             if let Some(val) = clip.evaluate_property(prop, window_start_local_ms) {
                 out.push(KeyframeSpec {
                     id: format!("seg_kf_{}_0", keyframe_property_discriminant(prop)),
@@ -762,6 +764,93 @@ fn resample_clip_keyframes(
             }
             continue;
         }
+
+        // Preserve exact Hold boundaries instead of smearing them across 100ms linear samples.
+        if prop_kfs.iter().any(|kf| kf.easing == EasingKind::Hold) {
+            let prop_code = keyframe_property_discriminant(prop);
+            let mut sample_idx = 0_u32;
+            let has_exact_start = prop_kfs
+                .iter()
+                .any(|kf| kf.time_ms == window_start_local_ms);
+            if !has_exact_start {
+                if let Some(start_val) = clip.evaluate_property(prop, window_start_local_ms) {
+                    let enclosing_pair = prop_kfs.windows(2).find(|p| {
+                        p[0].time_ms <= window_start_local_ms
+                            && window_start_local_ms < p[1].time_ms
+                    });
+                    let start_easing = enclosing_pair.map_or(EasingKind::Linear, |p| {
+                        resolve_segment_easing(p[0].easing, p[1].easing)
+                    });
+                    out.push(KeyframeSpec {
+                        id: format!("seg_kf_{prop_code}_{sample_idx}"),
+                        property: prop,
+                        time_ms: 0,
+                        value: start_val,
+                        easing: if start_easing == EasingKind::Hold {
+                            EasingKind::Hold
+                        } else {
+                            EasingKind::Linear
+                        },
+                    });
+                    sample_idx = sample_idx.saturating_add(1);
+                    if let Some(pair) = enclosing_pair {
+                        if start_easing != EasingKind::Hold {
+                            let seg_end = pair[1].time_ms.min(window_end_local_ms);
+                            let mut t_abs =
+                                window_start_local_ms.saturating_add(KEYFRAME_RESAMPLE_STEP_MS);
+                            while t_abs < seg_end {
+                                if let Some(val) = clip.evaluate_property(prop, t_abs) {
+                                    out.push(KeyframeSpec {
+                                        id: format!("seg_kf_{prop_code}_{sample_idx}"),
+                                        property: prop,
+                                        time_ms: t_abs.saturating_sub(window_start_local_ms),
+                                        value: val,
+                                        easing: EasingKind::Linear,
+                                    });
+                                    sample_idx = sample_idx.saturating_add(1);
+                                }
+                                t_abs = t_abs.saturating_add(KEYFRAME_RESAMPLE_STEP_MS);
+                            }
+                        }
+                    }
+                }
+            }
+
+            let mut last_in_window: Option<&KeyframeSpec> = None;
+            for kf in &prop_kfs {
+                if kf.time_ms >= window_start_local_ms && kf.time_ms <= window_end_local_ms {
+                    let mut shifted = (*kf).clone();
+                    shifted.time_ms = kf.time_ms.saturating_sub(window_start_local_ms);
+                    out.push(shifted);
+                    last_in_window = Some(kf);
+                }
+            }
+
+            if let Some(tail_start) = last_in_window {
+                if tail_start.time_ms < window_end_local_ms {
+                    if let Some(next_after) =
+                        prop_kfs.iter().find(|kf| kf.time_ms > window_end_local_ms)
+                    {
+                        let tail_easing =
+                            resolve_segment_easing(tail_start.easing, next_after.easing);
+                        if tail_easing != EasingKind::Hold {
+                            if let Some(end_val) = clip.evaluate_property(prop, window_end_local_ms)
+                            {
+                                out.push(KeyframeSpec {
+                                    id: format!("seg_kf_{prop_code}_{sample_idx}"),
+                                    property: prop,
+                                    time_ms: window_duration_ms,
+                                    value: end_val,
+                                    easing: EasingKind::Linear,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+
         let mut t = 0_u32;
         let mut sample_idx = 0_u32;
         loop {

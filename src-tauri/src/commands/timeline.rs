@@ -1299,6 +1299,7 @@ fn from_easing_dto(dto: EasingKindDto) -> EasingKind {
         EasingKindDto::EaseIn => EasingKind::EaseIn,
         EasingKindDto::EaseOut => EasingKind::EaseOut,
         EasingKindDto::EaseInOut => EasingKind::EaseInOut,
+        EasingKindDto::Hold => EasingKind::Hold,
         EasingKindDto::CubicBezier { x1, y1, x2, y2 } => EasingKind::CubicBezier { x1, y1, x2, y2 },
     }
 }
@@ -1309,6 +1310,7 @@ fn to_easing_dto(easing: EasingKind) -> EasingKindDto {
         EasingKind::EaseIn => EasingKindDto::EaseIn,
         EasingKind::EaseOut => EasingKindDto::EaseOut,
         EasingKind::EaseInOut => EasingKindDto::EaseInOut,
+        EasingKind::Hold => EasingKindDto::Hold,
         EasingKind::CubicBezier { x1, y1, x2, y2 } => EasingKindDto::CubicBezier { x1, y1, x2, y2 },
     }
 }

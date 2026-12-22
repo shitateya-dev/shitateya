@@ -1542,7 +1542,7 @@ export type DuplicatePresetInput_Serialize = {
 	newName?: string,
 };
 
-export type EasingKindDto = "linear" | "ease_in" | "ease_out" | "ease_in_out" | { cubic_bezier: {
+export type EasingKindDto = "linear" | "ease_in" | "ease_out" | "ease_in_out" | "hold" | { cubic_bezier: {
 	x1: number | null,
 	y1: number | null,
 	x2: number | null,

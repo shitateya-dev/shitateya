@@ -129,8 +129,9 @@ pub use render_plan::{
     DuckingWindow, FfmpegInputSpec, ReferencedMediaAsset, TimelineRenderPlan, VideoLayerPlan,
 };
 pub use smooth_zoom::{
-    evaluate_keyframes_at_ms_f64, is_smooth_zoom_eligible, resolve_smooth_zoom_transform,
-    smooth_zoom_frame_count, SmoothZoomMapping,
+    evaluate_keyframes_at_ms_f64, evaluate_keyframes_at_ms_f64_with_fps, is_smooth_zoom_eligible,
+    resolve_smooth_zoom_transform, resolve_smooth_zoom_transform_with_fps, smooth_zoom_frame_count,
+    SmoothZoomMapping,
 };
 pub use subtitle_wrap::{
     char_width_factor, estimate_line_width_px, is_line_end_prohibited, is_line_start_prohibited,
@@ -466,12 +467,60 @@ pub enum EasingKind {
     EaseIn,
     EaseOut,
     EaseInOut,
+    Hold,
     CubicBezier {
         x1: f64,
         y1: f64,
         x2: f64,
         y2: f64,
     },
+}
+
+/// Resolves the effective easing for the segment `[k0, k1]`.
+///
+/// `EasingKind::Hold` is strictly an outgoing keyframe property (Adobe After Effects style):
+/// setting `Hold` on `k0` holds `k0.value` until `k1` regardless of `k1.easing`, while setting
+/// `Hold` on `k1` never leaks backward into a preceding `Linear` segment `[k0, k1]`.
+pub fn resolve_segment_easing(start_easing: EasingKind, end_easing: EasingKind) -> EasingKind {
+    if start_easing != EasingKind::Linear {
+        start_easing
+    } else if end_easing != EasingKind::Hold {
+        end_easing
+    } else {
+        EasingKind::Linear
+    }
+}
+
+/// Returns the smallest 0-based local frame index `n` whose integer millisecond timestamp
+/// `TimelineSequence::time_ms_for_frame_index(n, fps)` is `>= keyframe_time_ms`.
+///
+/// For any keyframe placed on a frame boundary (`time_ms_for_frame_index(F, fps)`),
+/// this returns `F` exactly for all `fps` in `1..=240`.
+pub fn hold_switch_frame_for_time_ms(keyframe_time_ms: u32, fps: u32) -> u64 {
+    if keyframe_time_ms == 0 {
+        return 0;
+    }
+    let safe_fps = fps.max(1);
+    let mut n = TimelineSequence::frame_index_for_time_ms(keyframe_time_ms, safe_fps);
+    while n > 0 && TimelineSequence::time_ms_for_frame_index(n - 1, safe_fps) >= keyframe_time_ms {
+        n -= 1;
+    }
+    while TimelineSequence::time_ms_for_frame_index(n, safe_fps) < keyframe_time_ms {
+        n += 1;
+    }
+    n
+}
+
+/// Returns the exact midpoint threshold in seconds `(n_switch - 0.5) / fps` separating the last
+/// held frame `(n_switch - 1)` from the switch frame `n_switch`.
+pub fn hold_switch_threshold_sec(keyframe_time_ms: u32, fps: u32) -> f64 {
+    let safe_fps = f64::from(fps.max(1));
+    let n_switch = hold_switch_frame_for_time_ms(keyframe_time_ms, fps);
+    if n_switch == 0 {
+        -0.5 / safe_fps
+    } else {
+        ((n_switch as f64) - 0.5) / safe_fps
+    }
 }
 
 impl EasingKind {
@@ -503,6 +552,13 @@ impl EasingKind {
             Self::EaseIn => t * t,
             Self::EaseOut => 1.0 - (1.0 - t) * (1.0 - t),
             Self::EaseInOut => t * t * (3.0 - 2.0 * t),
+            Self::Hold => {
+                if t < 1.0 {
+                    0.0
+                } else {
+                    1.0
+                }
+            }
             Self::CubicBezier { x1, y1, x2, y2 } => evaluate_cubic_bezier(
                 x1.clamp(0.0, 1.0),
                 y1.clamp(-2.5, 3.5),
@@ -976,6 +1032,12 @@ impl TimelineClip {
         out
     }
 
+    pub fn has_hold_keyframe(&self) -> bool {
+        self.keyframes
+            .iter()
+            .any(|kf| kf.easing == EasingKind::Hold)
+    }
+
     pub fn evaluate_property(&self, property: KeyframeProperty, local_time_ms: u32) -> Option<f64> {
         let mut points: Vec<&KeyframeSpec> = self
             .keyframes
@@ -1003,12 +1065,15 @@ impl TimelineClip {
                 if span == 0 {
                     return Some(k1.value);
                 }
+                let easing = resolve_segment_easing(k0.easing, k1.easing);
+                if easing == EasingKind::Hold {
+                    return if local_time_ms < k1.time_ms {
+                        Some(k0.value)
+                    } else {
+                        Some(k1.value)
+                    };
+                }
                 let raw_u = f64::from(local_time_ms - k0.time_ms) / f64::from(span);
-                let easing = if k0.easing != EasingKind::Linear {
-                    k0.easing
-                } else {
-                    k1.easing
-                };
                 let eased = easing.apply(raw_u);
                 return Some(k0.value + (k1.value - k0.value) * eased);
             }
@@ -3137,8 +3202,13 @@ impl TimelineSequence {
         let has_motion_tracking =
             active_stab.is_some() || active_mosaic_track.is_some() || resolved_pin.is_some();
 
-        let mut evaluated_transform = if has_motion_tracking {
-            resolve_smooth_zoom_transform(&clip.keyframes, &clip.transform, local_time_ms_f64)
+        let mut evaluated_transform = if has_motion_tracking || clip.has_hold_keyframe() {
+            resolve_smooth_zoom_transform_with_fps(
+                &clip.keyframes,
+                &clip.transform,
+                local_time_ms_f64,
+                self.fps,
+            )
         } else {
             clip.evaluate_transform_at(transform_local_ms)
         };

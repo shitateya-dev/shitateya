@@ -19,10 +19,11 @@ use super::visibility::{
 };
 use super::voice_cleanup::{build_voice_cleanup_ffmpeg_filters, VoiceCleanupSpec};
 use super::{
-    fit_target_box, is_model3d_path, is_still_image_path, required_source_duration_ms,
-    resolve_clip_fit_mode, speed_ramp_segments_for_output, vignette_angle_for_intensity,
-    AdjustmentClip, AdjustmentPlacement, AudioMixPreset, ClipAudioDspSpec, ClipColorAdjustment,
-    ClipFitMode, ClipTransform, EasingKind, EffectKind, EffectSpec, KeyframeProperty, KeyframeSpec,
+    fit_target_box, hold_switch_threshold_sec, is_model3d_path, is_still_image_path,
+    required_source_duration_ms, resolve_clip_fit_mode, resolve_segment_easing,
+    speed_ramp_segments_for_output, vignette_angle_for_intensity, AdjustmentClip,
+    AdjustmentPlacement, AudioMixPreset, ClipAudioDspSpec, ClipColorAdjustment, ClipFitMode,
+    ClipTransform, EasingKind, EffectKind, EffectSpec, KeyframeProperty, KeyframeSpec,
     Model3dClipSpec, SpeedRampSpec, StyledTransitionSpec, TimelineBlendMode, TimelineError,
     TimelineSequence, TrackKind, TransitionKind, TransitionSpec, TransitionStyle, VideoExportSpec,
 };
@@ -1554,13 +1555,13 @@ fn build_filter_graph(
                 if !needs_alpha_crop_mask && !is_static_cover_slot_crop {
                     if crop_pos_animated {
                         let x_expr = if crop_x_kfs.len() >= 2 {
-                            let expr = build_keyframe_expr(&crop_x_kfs, "t");
+                            let expr = build_keyframe_expr(&crop_x_kfs, "t", fps);
                             format!("min(iw-ow,max(0,trunc(iw*({expr}))))")
                         } else {
                             format!("min(iw-ow,max(0,trunc(iw*{crop_x:.6})))")
                         };
                         let y_expr = if crop_y_kfs.len() >= 2 {
-                            let expr = build_keyframe_expr(&crop_y_kfs, "t");
+                            let expr = build_keyframe_expr(&crop_y_kfs, "t", fps);
                             format!("min(ih-oh,max(0,trunc(ih*({expr}))))")
                         } else {
                             format!("min(ih-oh,max(0,trunc(ih*{crop_y:.6})))")
@@ -1621,7 +1622,7 @@ fn build_filter_graph(
                             easing: kf.easing,
                         })
                         .collect();
-                    let zoom_expr = build_keyframe_expr(&scaled_kfs, &format!("(on/{fps})"));
+                    let zoom_expr = build_keyframe_expr(&scaled_kfs, &format!("(on/{fps})"), fps);
                     let pre_scale = match layer.fit_mode {
                         ClipFitMode::Cover if is_static_cover_slot_crop => format!(
                             "scale={zp_w}:{zp_h}:force_original_aspect_ratio=increase,crop=min(iw\\,{zp_w}):min(ih\\,{zp_h}):trunc((iw-ow)*{cover_focal_x:.6}):trunc((ih-oh)*{cover_focal_y:.6})"
@@ -1697,22 +1698,34 @@ fn build_filter_graph(
             // Dynamic crop mask when crop_width / crop_height (or full-width crop_x/y) are keyframed
             if needs_alpha_crop_mask {
                 let cx_expr = if crop_x_kfs.len() >= 2 {
-                    format!("min(0.99,max(0,{}))", build_keyframe_expr(&crop_x_kfs, "T"))
+                    format!(
+                        "min(0.99,max(0,{}))",
+                        build_keyframe_expr(&crop_x_kfs, "T", fps)
+                    )
                 } else {
                     format!("{:.6}", crop_x.clamp(0.0, 0.99))
                 };
                 let cy_expr = if crop_y_kfs.len() >= 2 {
-                    format!("min(0.99,max(0,{}))", build_keyframe_expr(&crop_y_kfs, "T"))
+                    format!(
+                        "min(0.99,max(0,{}))",
+                        build_keyframe_expr(&crop_y_kfs, "T", fps)
+                    )
                 } else {
                     format!("{:.6}", crop_y.clamp(0.0, 0.99))
                 };
                 let cw_expr = if crop_w_kfs.len() >= 2 {
-                    format!("min(1,max(0.01,{}))", build_keyframe_expr(&crop_w_kfs, "T"))
+                    format!(
+                        "min(1,max(0.01,{}))",
+                        build_keyframe_expr(&crop_w_kfs, "T", fps)
+                    )
                 } else {
                     format!("{:.6}", crop_w.clamp(0.01, 1.0))
                 };
                 let ch_expr = if crop_h_kfs.len() >= 2 {
-                    format!("min(1,max(0.01,{}))", build_keyframe_expr(&crop_h_kfs, "T"))
+                    format!(
+                        "min(1,max(0.01,{}))",
+                        build_keyframe_expr(&crop_h_kfs, "T", fps)
+                    )
                 } else {
                     format!("{:.6}", crop_h.clamp(0.01, 1.0))
                 };
@@ -1837,7 +1850,7 @@ fn build_filter_graph(
                         easing: kf.easing,
                     })
                     .collect();
-                let rot_expr = build_keyframe_expr(&rad_kfs, "t");
+                let rot_expr = build_keyframe_expr(&rad_kfs, "t", fps);
                 chain.push_str(&format!(
                     ",format=rgba,pad=w=iw+2:h=ih+2:x=1:y=1:color=black@0,rotate='{rot_expr}':ow='ceil(hypot(iw,ih)/2)*2':oh='ceil(hypot(iw,ih)/2)*2':c=none"
                 ));
@@ -1869,7 +1882,7 @@ fn build_filter_graph(
 
             let opacity_kfs = sorted_keyframes(&layer.keyframes, KeyframeProperty::Opacity);
             if opacity_kfs.len() >= 2 {
-                let op_expr = build_keyframe_expr(&opacity_kfs, "T");
+                let op_expr = build_keyframe_expr(&opacity_kfs, "T", fps);
                 let rgb_lbl = format!("vc_{idx}_orgb");
                 let alpha_lbl = format!("vc_{idx}_oa");
                 let mod_lbl = format!("vc_{idx}_oam");
@@ -1892,8 +1905,13 @@ fn build_filter_graph(
             }
 
             if needs_full_canvas_dissolve_backdrop {
-                let (local_x_expr, local_y_expr) =
-                    resolve_overlay_position_exprs(layer, is_smooth_zoom_stream, start_sec, true);
+                let (local_x_expr, local_y_expr) = resolve_overlay_position_exprs(
+                    layer,
+                    is_smooth_zoom_stream,
+                    start_sec,
+                    fps,
+                    true,
+                );
                 let raw_lbl = format!("vc_{idx}_dissolve_raw");
                 let bg_lbl = format!("vc_{idx}_dissolve_bg");
                 let canvas_lbl = format!("vc_{idx}_dissolve_canvas");
@@ -1968,7 +1986,7 @@ fn build_filter_graph(
             let (x_expr, y_expr) = if needs_full_canvas_dissolve_backdrop {
                 ("0".to_string(), "0".to_string())
             } else {
-                resolve_overlay_position_exprs(layer, is_smooth_zoom_stream, start_sec, false)
+                resolve_overlay_position_exprs(layer, is_smooth_zoom_stream, start_sec, fps, false)
             };
 
             let next_label = format!("v_stage_{idx}");
@@ -2285,6 +2303,7 @@ fn resolve_overlay_position_exprs(
     layer: &VideoLayerPlan,
     is_smooth_zoom_stream: bool,
     start_sec: f64,
+    fps: u32,
     in_local_time: bool,
 ) -> (String, String) {
     if is_smooth_zoom_stream {
@@ -2295,18 +2314,18 @@ fn resolve_overlay_position_exprs(
     let local_t = if in_local_time {
         "t".to_string()
     } else {
-        format!("(t-{start_sec:.3})")
+        format!("(t-{start_sec:.6})")
     };
 
     let base_x = if pan_x_kfs.len() >= 2 {
-        let expr = build_keyframe_expr(&pan_x_kfs, &local_t);
+        let expr = build_keyframe_expr(&pan_x_kfs, &local_t, fps);
         format!("round((W-w)/2+(({expr})*W))")
     } else {
         let px = pan_x_kfs.first().map_or(layer.transform.pan_x, |k| k.value);
         format!("round((W-w)/2+({px:.4}*W))")
     };
     let y_expr = if pan_y_kfs.len() >= 2 {
-        let expr = build_keyframe_expr(&pan_y_kfs, &local_t);
+        let expr = build_keyframe_expr(&pan_y_kfs, &local_t, fps);
         format!("round((H-h)/2+(({expr})*H))")
     } else {
         let py = pan_y_kfs.first().map_or(layer.transform.pan_y, |k| k.value);
@@ -2341,7 +2360,10 @@ fn sorted_keyframes(keyframes: &[KeyframeSpec], property: KeyframeProperty) -> V
 }
 
 /// Builds a piecewise FFmpeg expression interpolating `keyframes` using `time_var` (seconds).
-fn build_keyframe_expr(keyframes: &[KeyframeSpec], time_var: &str) -> String {
+///
+/// For `EasingKind::Hold` segments, uses `hold_switch_threshold_sec(k1.time_ms, fps)` so the step
+/// transition lands on the exact same integer frame as the Rust preview renderer across 24/30/60fps.
+fn build_keyframe_expr(keyframes: &[KeyframeSpec], time_var: &str, fps: u32) -> String {
     if keyframes.is_empty() {
         return "0".to_string();
     }
@@ -2356,20 +2378,23 @@ fn build_keyframe_expr(keyframes: &[KeyframeSpec], time_var: &str) -> String {
     for pair in keyframes.windows(2).rev() {
         let k0 = &pair[0];
         let k1 = &pair[1];
+        let easing = resolve_segment_easing(k0.easing, k1.easing);
+        if easing == EasingKind::Hold {
+            let switch_sec = hold_switch_threshold_sec(k1.time_ms, fps);
+            expr = format!("if(lt({time_var},{switch_sec:.6}),{:.4},{expr})", k0.value);
+            continue;
+        }
+
         let t0 = f64::from(k0.time_ms) / 1_000.0;
         let t1 = f64::from(k1.time_ms) / 1_000.0;
         let dt = (t1 - t0).max(0.001);
-        let u = format!("(({time_var}-{t0:.3})/{dt:.3})");
-        let easing = if k0.easing != EasingKind::Linear {
-            k0.easing
-        } else {
-            k1.easing
-        };
+        let u = format!("max(0,min(1,(({time_var}-{t0:.6})/{dt:.6})))");
         let eased = match easing {
             EasingKind::Linear => u,
             EasingKind::EaseIn => format!("pow({u},2)"),
             EasingKind::EaseOut => format!("(1-pow(1-{u},2))"),
             EasingKind::EaseInOut => format!("(pow({u},2)*(3-2*{u}))"),
+            EasingKind::Hold => unreachable!("handled above"),
             EasingKind::CubicBezier { .. } => {
                 const STEPS: usize = 16;
                 let dv = k1.value - k0.value;
@@ -2383,7 +2408,7 @@ fn build_keyframe_expr(keyframes: &[KeyframeSpec], time_var: &str) -> String {
                     let v0 = k0.value + dv * easing.apply(u0);
                     let v1 = k0.value + dv * easing.apply(u1);
                     let seg = format!(
-                        "{v0:.5}+({:.5})*(({time_var}-{st0:.5})/{sub_dt:.5})",
+                        "{v0:.5}+({:.5})*max(0,min(1,(({time_var}-{st0:.5})/{sub_dt:.5})))",
                         v1 - v0
                     );
                     sub_expr = if step + 1 == STEPS {
@@ -2392,16 +2417,16 @@ fn build_keyframe_expr(keyframes: &[KeyframeSpec], time_var: &str) -> String {
                         format!("if(lte({time_var},{st1:.5}),{seg},{sub_expr})")
                     };
                 }
-                expr = format!("if(lte({time_var},{t1:.3}),{sub_expr},{expr})");
+                expr = format!("if(lte({time_var},{t1:.6}),{sub_expr},{expr})");
                 continue;
             }
         };
         let seg = format!("{:.4}+({:.4})*{eased}", k0.value, k1.value - k0.value);
-        expr = format!("if(lte({time_var},{t1:.3}),{seg},{expr})");
+        expr = format!("if(lte({time_var},{t1:.6}),{seg},{expr})");
     }
 
     let t_first = f64::from(first.time_ms) / 1_000.0;
-    format!("if(lte({time_var},{t_first:.3}),{:.4},{expr})", first.value)
+    format!("if(lte({time_var},{t_first:.6}),{:.4},{expr})", first.value)
 }
 
 /// Computes the source-media read window duration (ms) needed to decode one
