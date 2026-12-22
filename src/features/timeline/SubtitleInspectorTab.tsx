@@ -37,6 +37,8 @@ import {
   type FontResolutionDiagnostic,
   useFontResolutionDiagnostic,
 } from "../inspector/fontDiagnostics";
+import { listAvailableSubtitleDefaultPresets } from "../presets/scenePresetsClient";
+import { scenePresetsStoreActions, useScenePresetsState } from "../presets/scenePresetsStore";
 import { formatKaraokeSummaryBadge, KaraokeSubtitlePanel } from "./KaraokeSubtitlePanel";
 import {
   getKaraokeStylePreset,
@@ -594,6 +596,15 @@ export function SubtitleInspectorTab({
   );
   const [autoCapStatus, setAutoCapStatus] = useState<string | null>(null);
   const [autoCapBusy, setAutoCapBusy] = useState(false);
+  const scenePresetsState = useScenePresetsState();
+  const subtitleDefaultPresetOptions = useMemo(
+    () => listAvailableSubtitleDefaultPresets(scenePresetsState.presets),
+    [scenePresetsState.presets],
+  );
+  const [selectedDefaultPresetId, setSelectedDefaultPresetId] = useState<string>(
+    () => subtitleDefaultPresetOptions[0]?.id ?? "builtin_subtitle_standard_bottom",
+  );
+  const [applyDefaultToExisting, setApplyDefaultToExisting] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const audioFileInputRef = useRef<HTMLInputElement>(null);
 
@@ -644,7 +655,8 @@ export function SubtitleInspectorTab({
     );
   }, [speechAnalysis]);
 
-  const activeBaseStyle = selectedCue?.style ?? DEFAULT_SUBTITLE_STYLE;
+  const activeBaseStyle =
+    selectedCue?.style ?? subtitleTrack?.defaultSubtitleStyle ?? DEFAULT_SUBTITLE_STYLE;
   const autoCapPreviewCues = useMemo<SubtitleCueDto[]>(() => {
     if (!autoCapScript.trim()) return [];
     return alignScriptLinesToSpeechRegions(autoCapScript, speechAnalysis?.speechRegions ?? [], {
@@ -689,9 +701,44 @@ export function SubtitleInspectorTab({
       startMs,
       endMs: startMs + 3500,
       text: trimmed,
-      style: { ...(selectedCue?.style ?? DEFAULT_SUBTITLE_STYLE) },
+      style: {
+        ...(subtitleTrack?.defaultSubtitleStyle ?? selectedCue?.style ?? DEFAULT_SUBTITLE_STYLE),
+      },
     });
     setNewText("");
+  };
+
+  const handleApplyTrackDefaultPreset = async () => {
+    if (!projectId || batchBusy) return;
+    setBatchBusy(true);
+    try {
+      const result = await scenePresetsStoreActions.applySubtitleDefault(
+        {
+          projectId,
+          presetId: selectedDefaultPresetId,
+          trackId: subtitleTrack?.id ?? null,
+          applyToExistingCues: applyDefaultToExisting,
+        },
+        timeline ? { timeline } : undefined,
+      );
+      if (result) {
+        if (applyDefaultToExisting && cues.length > 0) {
+          for (const cue of cues) {
+            await studio.upsertSubtitleCue({
+              ...cue,
+              style: { ...result.style },
+            });
+          }
+        }
+        setSrtStatus(
+          result.updatedCueCount > 0
+            ? `字幕トラックの既定デザインを「${result.presetName}」に設定し、既存字幕 ${result.updatedCueCount} 件へ反映しました`
+            : `字幕トラックの既定デザインを「${result.presetName}」に設定しました`,
+        );
+      }
+    } finally {
+      setBatchBusy(false);
+    }
   };
 
   const updateSelectedCue = (patch: Partial<SubtitleCueDto>) => {
@@ -1192,6 +1239,60 @@ export function SubtitleInspectorTab({
                     <span>VTT 書き出し</span>
                   </button>
                 </div>
+              </div>
+
+              {/* Compact Subtitle Track Default Design Quick Bar */}
+              <div
+                data-testid="subtitle-track-default-bar"
+                className="space-y-1.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-1 text-[10px]">
+                  <span className="font-semibold text-[var(--text-primary)]">
+                    字幕トラック既定デザイン
+                  </span>
+                  {subtitleTrack?.defaultSubtitleStyle && (
+                    <span
+                      data-testid="subtitle-track-default-badge"
+                      className="rounded-[2px] border border-[var(--accent-focus)]/40 bg-[var(--accent-tint)] px-1.5 py-0 text-[9px] text-[var(--text-primary)]"
+                    >
+                      {subtitleTrack.defaultSubtitleStyle.fontFamily}{" "}
+                      {subtitleTrack.defaultSubtitleStyle.fontSize}px
+                    </span>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <select
+                    aria-label="字幕トラック既定デザイン選択"
+                    data-testid="subtitle-track-default-select"
+                    value={selectedDefaultPresetId}
+                    onChange={(e) => setSelectedDefaultPresetId(e.target.value)}
+                    className="h-[22px] min-w-[120px] flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+                  >
+                    {subtitleDefaultPresetOptions.map((opt) => (
+                      <option key={opt.id} value={opt.id}>
+                        {opt.name}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    data-testid="subtitle-track-default-apply-btn"
+                    disabled={!projectId || batchBusy}
+                    onClick={() => void handleApplyTrackDefaultPreset()}
+                    className="h-[22px] shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-semibold text-[var(--text-primary)] hover:brightness-110 disabled:opacity-45"
+                  >
+                    既定に設定
+                  </button>
+                </div>
+                <label className="flex items-center gap-1.5 text-[9px] text-[var(--text-secondary)]">
+                  <input
+                    type="checkbox"
+                    data-testid="subtitle-track-default-existing-checkbox"
+                    checked={applyDefaultToExisting}
+                    onChange={(e) => setApplyDefaultToExisting(e.target.checked)}
+                  />
+                  <span>既存字幕へも一括反映</span>
+                </label>
               </div>
 
               {/* File Picker & Drag-and-Drop Zone */}

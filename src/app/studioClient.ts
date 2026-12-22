@@ -480,18 +480,90 @@ interface SerializedBrowserBundle {
   timeline: TimelineSnapshotDto_Serialize;
 }
 
+export interface ActiveStudioSessionBridge {
+  readonly mode: "browser" | "tauri";
+  getProjectId: () => string | null;
+  getProject: () => Promise<ProjectSnapshotDto_Serialize | null>;
+  getTimeline: () => Promise<TimelineSnapshotDto_Serialize | null>;
+  addMediaAssets: (paths: string[]) => Promise<MediaAssetDto_Serialize[]>;
+  replaceBrowserTimeline?: (
+    projectId: string,
+    nextTimeline: TimelineSnapshotDto_Serialize,
+    summary: string,
+  ) => TimelineSnapshotDto_Serialize | null;
+  subscribeSessionChange: (listener: () => void) => () => void;
+}
+
+const clientSessionBridgeMap = new WeakMap<ExtendedStudioClient, ActiveStudioSessionBridge>();
+let activeStudioSessionBridge: ActiveStudioSessionBridge | null = null;
+const activeStudioSessionSwitchListeners = new Set<() => void>();
+
+export function getActiveStudioSessionBridge(): ActiveStudioSessionBridge | null {
+  return activeStudioSessionBridge;
+}
+
+export function getStudioSessionBridgeForClient(
+  client: ExtendedStudioClient,
+): ActiveStudioSessionBridge | null {
+  return clientSessionBridgeMap.get(client) ?? null;
+}
+
+export function setActiveStudioSessionBridge(bridge: ActiveStudioSessionBridge | null): void {
+  activeStudioSessionBridge = bridge;
+  for (const listener of activeStudioSessionSwitchListeners) {
+    listener();
+  }
+}
+
+export function subscribeActiveStudioSessionChange(listener: () => void): () => void {
+  let innerUnsub: (() => void) | null = null;
+  const attachInner = () => {
+    innerUnsub?.();
+    innerUnsub = activeStudioSessionBridge
+      ? activeStudioSessionBridge.subscribeSessionChange(listener)
+      : null;
+  };
+  attachInner();
+  const onSwitch = () => {
+    attachInner();
+    listener();
+  };
+  activeStudioSessionSwitchListeners.add(onSwitch);
+  return () => {
+    activeStudioSessionSwitchListeners.delete(onSwitch);
+    innerUnsub?.();
+  };
+}
+
 export function createBrowserStudioClient(options?: {
   launchProjectPath?: string | null;
+  autoRegisterSession?: boolean;
 }): ExtendedStudioClient {
   const projects = new Map<string, BrowserProjectRecord>();
   const savedBundles = new Map<string, string>();
   const syncEvents: AgentSyncEventDto[] = [];
   const listeners = new Set<(event: AgentSyncEventDto) => void>();
+  const sessionListeners = new Set<() => void>();
   const exportProgressListeners = new Set<(event: ExportProgressEventDto_Serialize) => void>();
+  let activeProjectId: string | null = null;
   let projectCounter = 1;
   let layerCounter = 1;
   let assetCounter = 1;
   let clipCounter = 1;
+  let bridgeRef: ActiveStudioSessionBridge | null = null;
+
+  const notifySessionChanged = () => {
+    for (const listener of sessionListeners) {
+      listener();
+    }
+  };
+
+  const trackActiveProject = (projectId: string) => {
+    activeProjectId = projectId;
+    if (options?.autoRegisterSession && bridgeRef && activeStudioSessionBridge !== bridgeRef) {
+      setActiveStudioSessionBridge(bridgeRef);
+    }
+  };
 
   const commitProjectMutation = (
     record: BrowserProjectRecord,
@@ -561,10 +633,12 @@ export function createBrowserStudioClient(options?: {
       undoStack: [],
       redoStack: [],
     });
+    trackActiveProject(id);
+    notifySessionChanged();
     return deepClone(snapshot);
   };
 
-  return {
+  const client: ExtendedStudioClient = {
     mode: "browser",
 
     async getAppInfo(): Promise<AppInfoDto> {
@@ -714,6 +788,7 @@ export function createBrowserStudioClient(options?: {
 
     async addMediaAssets(input: AddMediaAssetsInput): Promise<AddMediaAssetsResultDto_Serialize> {
       const record = requireRecord(input.projectId);
+      trackActiveProject(input.projectId);
       const added: MediaAssetDto_Serialize[] = [];
       const updated = commitProjectMutation(
         record,
@@ -750,6 +825,7 @@ export function createBrowserStudioClient(options?: {
         },
         false,
       );
+      notifySessionChanged();
       return { project: updated, addedAssets: added };
     },
 
@@ -2033,24 +2109,113 @@ export function createBrowserStudioClient(options?: {
       return [];
     },
   };
+
+  const bridge: ActiveStudioSessionBridge = {
+    mode: "browser",
+    getProjectId: () => activeProjectId,
+    async getProject() {
+      if (!activeProjectId) return null;
+      const found = projects.get(activeProjectId);
+      return found ? deepClone(found.snapshot) : null;
+    },
+    async getTimeline() {
+      if (!activeProjectId) return null;
+      const found = projects.get(activeProjectId);
+      return found ? deepClone(found.timeline) : null;
+    },
+    async addMediaAssets(paths: string[]) {
+      if (!activeProjectId) return [];
+      const res = await client.addMediaAssets({ projectId: activeProjectId, paths });
+      const record = projects.get(activeProjectId);
+      if (record) {
+        const event: AgentSyncEventDto = {
+          projectId: activeProjectId,
+          revision: record.snapshot.revision,
+          source: "scene-presets",
+          summary: `メディア素材 ${res.addedAssets.length} 件を追加`,
+          occurredAt: nowIso(),
+        };
+        syncEvents.unshift(event);
+        for (const listener of listeners) {
+          listener(event);
+        }
+      }
+      return res.addedAssets;
+    },
+    replaceBrowserTimeline(projectId, nextTimeline, summary) {
+      const record = projects.get(projectId);
+      if (!record) return null;
+      const cloned = deepClone(nextTimeline);
+      cloned.totalDurationMs = computeTotalDurationMs(cloned.tracks);
+      cloned.revision = Math.max(record.timeline.revision + 1, cloned.revision);
+      record.timeline = cloned;
+      trackActiveProject(projectId);
+      const event: AgentSyncEventDto = {
+        projectId,
+        revision: cloned.revision,
+        source: "scene-presets",
+        summary,
+        occurredAt: nowIso(),
+      };
+      syncEvents.unshift(event);
+      for (const listener of listeners) {
+        listener(event);
+      }
+      notifySessionChanged();
+      return deepClone(cloned);
+    },
+    subscribeSessionChange(listener) {
+      sessionListeners.add(listener);
+      return () => {
+        sessionListeners.delete(listener);
+      };
+    },
+  };
+
+  bridgeRef = bridge;
+  clientSessionBridgeMap.set(client, bridge);
+  return client;
 }
 
 export function createTauriStudioClient(
   tauriCommands: typeof commands = commands,
+  options?: { autoRegisterSession?: boolean },
 ): ExtendedStudioClient {
-  return {
+  let activeProjectId: string | null = null;
+  const sessionListeners = new Set<() => void>();
+  let bridgeRef: ActiveStudioSessionBridge | null = null;
+  const notifySessionChanged = () => {
+    for (const listener of sessionListeners) {
+      listener();
+    }
+  };
+  const trackProject = <T extends { id: string }>(snapshot: T): T => {
+    activeProjectId = snapshot.id;
+    if (options?.autoRegisterSession && bridgeRef && activeStudioSessionBridge !== bridgeRef) {
+      setActiveStudioSessionBridge(bridgeRef);
+    }
+    notifySessionChanged();
+    return snapshot;
+  };
+
+  const client: ExtendedStudioClient = {
     mode: "tauri",
     getAppInfo: () => tauriCommands.getAppInfo(),
     getLaunchProjectPath: () => tauriCommands.getLaunchProjectPath(),
     getAgentBridgeStatus: () => tauriCommands.getAgentBridgeStatus(),
     listRecentSyncEvents: () => tauriCommands.listRecentSyncEvents(),
-    createProject: (input) => tauriCommands.createProject(input),
-    getProject: (projectId) => tauriCommands.getProject(projectId),
-    openProject: (input) => tauriCommands.openProject(input),
+    createProject: async (input) => trackProject(await tauriCommands.createProject(input)),
+    getProject: async (projectId) => trackProject(await tauriCommands.getProject(projectId)),
+    openProject: async (input) => trackProject(await tauriCommands.openProject(input)),
     saveProject: (input) => tauriCommands.saveProject(input),
     setWorkspace: (input) => tauriCommands.setWorkspace(input),
     updateProjectSettings: (input) => tauriCommands.updateProjectSettings(input),
-    addMediaAssets: (input) => tauriCommands.addMediaAssets(input),
+    addMediaAssets: async (input) => {
+      const result = await tauriCommands.addMediaAssets(input);
+      activeProjectId = result.project.id;
+      notifySessionChanged();
+      return result;
+    },
     removeMediaAsset: (input) => tauriCommands.removeMediaAsset(input),
     addLayer: (input) => tauriCommands.addLayer(input),
     addTextLayer: (input) => tauriCommands.addTextLayer(input),
@@ -2219,8 +2384,39 @@ export function createTauriStudioClient(
       return typeof picked === "string" ? [picked] : [];
     },
   };
+
+  const bridge: ActiveStudioSessionBridge = {
+    mode: "tauri",
+    getProjectId: () => activeProjectId,
+    async getProject() {
+      if (!activeProjectId) return null;
+      return tauriCommands.getProject(activeProjectId);
+    },
+    async getTimeline() {
+      if (!activeProjectId) return null;
+      return tauriCommands.getTimeline(activeProjectId);
+    },
+    async addMediaAssets(paths: string[]) {
+      if (!activeProjectId) return [];
+      const res = await client.addMediaAssets({ projectId: activeProjectId, paths });
+      return res.addedAssets;
+    },
+    subscribeSessionChange(listener) {
+      sessionListeners.add(listener);
+      return () => {
+        sessionListeners.delete(listener);
+      };
+    },
+  };
+  bridgeRef = bridge;
+  clientSessionBridgeMap.set(client, bridge);
+  return client;
 }
 
 export function createDefaultStudioClient(): ExtendedStudioClient {
-  return isTauriRuntime() ? createTauriStudioClient() : createBrowserStudioClient();
+  const client = isTauriRuntime()
+    ? createTauriStudioClient(commands, { autoRegisterSession: true })
+    : createBrowserStudioClient({ autoRegisterSession: true });
+  setActiveStudioSessionBridge(getStudioSessionBridgeForClient(client));
+  return client;
 }
