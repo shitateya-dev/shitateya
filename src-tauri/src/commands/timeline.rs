@@ -13,20 +13,21 @@ use shitateya_core::features::timeline::domain::{
     ColorNodeKind, ColorNodeTopology, ColorPipelineNode, CompoundClipDefinition,
     CompoundClipSelectionRef, CompoundInstanceMeta, CreateCompoundClipSpec, CustomLutEntry,
     DuckingRule, DuplicateCompoundIndependentSpec, EasingKind, EffectKind, EffectSpec,
-    ExportQuality, FilmGrainSize, FilmLookSpec, HslQualifierGrade, HslQualifierSpec,
-    HumRemovalMode, KaraokeMode, KaraokeSubtitleSpec, KeyerMode, KeyframePatch, KeyframeProperty,
-    KeyframeSpec, LoudnessPreset, LumaKeyMode, Model3dClipSpec, Model3dEnvironmentPreset,
-    MotionTrackAnalysisOptions, MotionTrackAttachmentSpec, MotionTrackPinSpec, NestedClipPatch,
-    PlaceCompoundReferenceSpec, PowerWindowGrade, PowerWindowShape, PowerWindowSpec,
-    PreviewCachePlan, PreviewCacheSegmentState, PreviewCacheSegmentStatus, SerialCustomGradeDelta,
-    SpeedRampSegment, SpeedRampSpec, StabilizationAnalysisOptions, StabilizationMode,
-    StabilizationSmoothingKernel, StyledTransitionSpec, SubtitleAnimation, SubtitleCue,
-    SubtitlePosition, SubtitleStyle, TimelineBlendMode, TimelineClip, TimelineMarker,
-    TimelineMarkerKind, TimelineSequence, TimelineTrack, TrackKind, TrackPointSpec,
-    TrackingFollowTargetKind, TrackingRegionSpec, TransitionKind, TransitionSpec, TransitionStyle,
-    TrimPathAnchor, TrimPathLineCap, TrimPathLineJoin, TrimPathMarkerKind, TrimPathMarkerSpec,
-    TrimPathOverlay, VideoAspectReframeMode, VideoEncodingSettings, VideoExportSpec,
-    VideoVariantTargetSpec, VoiceCleanupSpec,
+    ExportQuality, FilmGrainSize, FilmLookSpec, GapPolicy, HslQualifierGrade, HslQualifierSpec,
+    HumRemovalMode, ImageSequenceClipSpec, KaraokeMode, KaraokeSubtitleSpec, KeyerMode,
+    KeyframePatch, KeyframeProperty, KeyframeSpec, LoudnessPreset, LumaKeyMode, Model3dClipSpec,
+    Model3dEnvironmentPreset, MotionTrackAnalysisOptions, MotionTrackAttachmentSpec,
+    MotionTrackPinSpec, NestedClipPatch, PlaceCompoundReferenceSpec, PngSequenceExportSpec,
+    PowerWindowGrade, PowerWindowShape, PowerWindowSpec, PreviewCachePlan,
+    PreviewCacheSegmentState, PreviewCacheSegmentStatus, SerialCustomGradeDelta, SpeedRampSegment,
+    SpeedRampSpec, StabilizationAnalysisOptions, StabilizationMode, StabilizationSmoothingKernel,
+    StyledTransitionSpec, SubtitleAnimation, SubtitleCue, SubtitlePosition, SubtitleStyle,
+    TimelineBlendMode, TimelineClip, TimelineMarker, TimelineMarkerKind, TimelineSequence,
+    TimelineTrack, TrackKind, TrackPointSpec, TrackingFollowTargetKind, TrackingRegionSpec,
+    TransitionKind, TransitionSpec, TransitionStyle, TrimPathAnchor, TrimPathLineCap,
+    TrimPathLineJoin, TrimPathMarkerKind, TrimPathMarkerSpec, TrimPathOverlay,
+    VideoAspectReframeMode, VideoEncodingSettings, VideoExportSpec, VideoVariantTargetSpec,
+    VoiceCleanupSpec,
 };
 use tauri::{AppHandle, Emitter, State};
 
@@ -48,34 +49,38 @@ use crate::contracts::{
     DecomposeCompoundClipResultDto, DeleteCustomLutInput, DetectAudioBeatsInput,
     DetectAudioBeatsResultDto, DuckingRuleDto, DuplicateCompoundClipIndependentInput,
     DuplicateCompoundClipIndependentResultDto, EasingKindDto, EffectKindDto, EffectSpecDto,
-    ExportProgressEventDto, ExportSubtitlesSrtInput, ExportTimelineVideoVariantsInput,
-    ExportVideoInput, ExportVideoResultDto, ExportedVideoVariantResultDto, FilmGrainSizeDto,
-    FilmLookSpecDto, HslQualifierGradeDto, HslQualifierSpecDto, HumRemovalModeDto,
-    ImportSubtitlesSrtInput, InspectPreviewCacheInput, KaraokeModeDto, KaraokeSubtitleSpecDto,
-    KeyerModeDto, KeyframePropertyDto, KeyframeSpecDto, LumaKeyModeDto, Model3dCameraKeyframeDto,
+    ExportProgressEventDto, ExportSubtitlesSrtInput, ExportTimelinePngSequenceInput,
+    ExportTimelineVideoVariantsInput, ExportVideoInput, ExportVideoResultDto,
+    ExportedVideoVariantResultDto, FilmGrainSizeDto, FilmLookSpecDto, HslQualifierGradeDto,
+    HslQualifierSpecDto, HumRemovalModeDto, ImageSequenceClipSpecDto, ImageSequenceFrameEntryDto,
+    ImageSequenceGapPolicyDto, ImportImageSequenceClipInput, ImportSubtitlesSrtInput,
+    InspectPreviewCacheInput, KaraokeModeDto, KaraokeSubtitleSpecDto, KeyerModeDto,
+    KeyframePropertyDto, KeyframeSpecDto, LumaKeyModeDto, Model3dCameraKeyframeDto,
     Model3dClipSpecDto, Model3dEnvironmentPresetDto, Model3dTransformKeyframeDto,
     MotionTrackAttachmentSpecDto, MotionTrackPinSpecDto, MoveTimelineClipInput,
-    PlaceCompoundClipReferenceInput, PlaceCompoundClipReferenceResultDto, PowerWindowGradeDto,
-    PowerWindowShapeDto, PowerWindowSpecDto, PreparePreviewCacheInput, PreviewCachePlanDto,
-    PreviewCacheSegmentStateDto, PreviewCacheSegmentStatusDto, RemoveAdjustmentClipInput,
-    RemoveAudioSplitEditInput, RemoveClipEffectInput, RemoveClipKeyframeInput,
-    RemoveClipSpeedRampInput, RemoveStyledTransitionInput, RemoveSubtitleCueInput,
-    RemoveTimelineClipInput, RemoveTimelineMarkerInput, RemoveTrimPathInput,
-    RenderTimelineFrameInput, SerialCustomGradeDeltaDto, SetAudioMixPresetInput,
+    PlaceCompoundClipReferenceInput, PlaceCompoundClipReferenceResultDto,
+    PngSequenceExportOutcomeDto, PowerWindowGradeDto, PowerWindowShapeDto, PowerWindowSpecDto,
+    PreparePreviewCacheInput, PreviewCachePlanDto, PreviewCacheSegmentStateDto,
+    PreviewCacheSegmentStatusDto, RemoveAdjustmentClipInput, RemoveAudioSplitEditInput,
+    RemoveClipEffectInput, RemoveClipKeyframeInput, RemoveClipSpeedRampInput,
+    RemoveStyledTransitionInput, RemoveSubtitleCueInput, RemoveTimelineClipInput,
+    RemoveTimelineMarkerInput, RemoveTrimPathInput, RenderTimelineFrameInput,
+    ReplaceClipImageSequenceFrameInput, SerialCustomGradeDeltaDto, SetAudioMixPresetInput,
     SetAudioSplitEditInput, SetClipAdvancedColorInput, SetClipAudioMixInput, SetClipBlendModeInput,
-    SetClipKeyerInput, SetClipMotionTrackingInput, SetClipSceneSettingsInput,
-    SetClipSpeedRampInput, SetCompoundInstanceMetadataInput, SetDefaultKaraokeSubtitleInput,
-    SetStyledTransitionInput, SetSubtitleKaraokeInput, SetTrackAudioMixInput, SetTrackStateInput,
-    SetTrackVoiceCleanupInput, SetTransitionInput, SnapToNearestMarkerInput,
-    SnapToNearestMarkerResultDto, SpeedRampSegmentDto, SpeedRampSpecDto, SplitTimelineClipInput,
-    SplitTimelineClipResultDto, StabilizationModeDto, StabilizationSmoothingKernelDto,
-    StyledTransitionSpecDto, SubtitleAnimationDto, SubtitleCueDto, SubtitlePositionDto,
-    SubtitleStyleDto, TimelineBlendModeDto, TimelineClipDto, TimelineFrameMetaDto,
-    TimelineMarkerDto, TimelineMarkerKindDto, TimelineSnapshotDto, TimelineTrackDto, TrackKindDto,
-    TrackPointSpecDto, TrackingFollowTargetKindDto, TrackingRegionSpecDto, TransitionKindDto,
-    TransitionSpecDto, TransitionStyleDto, TrimPathAnchorDto, TrimPathLineCapDto,
-    TrimPathLineJoinDto, TrimPathMarkerKindDto, TrimPathMarkerSpecDto, TrimPathOverlayDto,
-    TrimTimelineClipInput, UnlinkCompoundClipInstanceInput, UnlinkCompoundClipInstanceResultDto,
+    SetClipImageSequenceGapPolicyInput, SetClipKeyerInput, SetClipMotionTrackingInput,
+    SetClipSceneSettingsInput, SetClipSpeedRampInput, SetCompoundInstanceMetadataInput,
+    SetDefaultKaraokeSubtitleInput, SetStyledTransitionInput, SetSubtitleKaraokeInput,
+    SetTrackAudioMixInput, SetTrackStateInput, SetTrackVoiceCleanupInput, SetTransitionInput,
+    SnapToNearestMarkerInput, SnapToNearestMarkerResultDto, SpeedRampSegmentDto, SpeedRampSpecDto,
+    SplitTimelineClipInput, SplitTimelineClipResultDto, StabilizationModeDto,
+    StabilizationSmoothingKernelDto, StyledTransitionSpecDto, SubtitleAnimationDto, SubtitleCueDto,
+    SubtitlePositionDto, SubtitleStyleDto, TimelineBlendModeDto, TimelineClipDto,
+    TimelineFrameMetaDto, TimelineMarkerDto, TimelineMarkerKindDto, TimelineSnapshotDto,
+    TimelineTrackDto, TrackKindDto, TrackPointSpecDto, TrackingFollowTargetKindDto,
+    TrackingRegionSpecDto, TransitionKindDto, TransitionSpecDto, TransitionStyleDto,
+    TrimPathAnchorDto, TrimPathLineCapDto, TrimPathLineJoinDto, TrimPathMarkerKindDto,
+    TrimPathMarkerSpecDto, TrimPathOverlayDto, TrimTimelineClipInput,
+    UnlinkCompoundClipInstanceInput, UnlinkCompoundClipInstanceResultDto,
     UpdateClipAdjustmentInput, UpdateClipKeyframeInput, UpdateClipTransformInput,
     UpdateCompoundNestedClipInput, UpsertAdjustmentClipInput, UpsertClipKeyframeInput,
     UpsertCompoundNestedSubtitleCueInput, UpsertCustomLutInput, UpsertDuckingRuleInput,
@@ -1066,6 +1071,117 @@ pub fn remove_trim_path(
         .core
         .remove_trim_path(&input.project_id, &input.trim_path_id, "gui")?;
     Ok(to_timeline_snapshot_dto(seq))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn import_image_sequence_clip(
+    state: State<'_, AppState>,
+    input: ImportImageSequenceClipInput,
+) -> Result<TimelineSnapshotDto, AppError> {
+    let gap_policy = from_image_sequence_gap_policy_dto(input.gap_policy.unwrap_or_default());
+    let placement_mode = input
+        .placement_mode
+        .map(from_placement_mode_dto)
+        .unwrap_or(ClipPlacementMode::Exact);
+    let transform = input.transform.map(from_transform_dto);
+    let start_frame = u64::from(input.start_frame.unwrap_or(0));
+    let seq = if let Some(dir_path) = input.dir_path.filter(|p| !p.trim().is_empty()) {
+        state.core.import_image_sequence_clip_from_dir(
+            &input.project_id,
+            &input.track_id,
+            input.clip_id,
+            input.name,
+            &dir_path,
+            gap_policy,
+            input.substitute_path,
+            start_frame,
+            placement_mode,
+            transform,
+            "gui",
+        )?
+    } else {
+        let paths = input.paths.unwrap_or_default();
+        state.core.import_image_sequence_clip_from_paths(
+            &input.project_id,
+            &input.track_id,
+            input.clip_id,
+            input.name,
+            &paths,
+            gap_policy,
+            input.substitute_path,
+            start_frame,
+            placement_mode,
+            transform,
+            "gui",
+        )?
+    };
+    Ok(to_timeline_snapshot_dto(seq))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn set_clip_image_sequence_gap_policy(
+    state: State<'_, AppState>,
+    input: SetClipImageSequenceGapPolicyInput,
+) -> Result<TimelineSnapshotDto, AppError> {
+    let seq = state.core.set_clip_image_sequence_gap_policy(
+        &input.project_id,
+        &input.clip_id,
+        from_image_sequence_gap_policy_dto(input.gap_policy),
+        input.substitute_path,
+        "gui",
+    )?;
+    Ok(to_timeline_snapshot_dto(seq))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn replace_clip_image_sequence_frame(
+    state: State<'_, AppState>,
+    input: ReplaceClipImageSequenceFrameInput,
+) -> Result<TimelineSnapshotDto, AppError> {
+    let seq = state.core.replace_clip_image_sequence_frame(
+        &input.project_id,
+        &input.clip_id,
+        u64::from(input.frame_number),
+        input.new_path,
+        "gui",
+    )?;
+    Ok(to_timeline_snapshot_dto(seq))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn export_timeline_png_sequence(
+    state: State<'_, AppState>,
+    input: ExportTimelinePngSequenceInput,
+) -> Result<PngSequenceExportOutcomeDto, AppError> {
+    let core = Arc::clone(&state.core);
+    let spec = PngSequenceExportSpec {
+        output_dir: input.output_dir,
+        prefix: input.prefix.unwrap_or_else(|| "frame_".to_string()),
+        start_number: u64::from(input.start_number.unwrap_or(1)),
+        pad_width: input.pad_width.unwrap_or(4) as usize,
+        width: input.width,
+        height: input.height,
+        start_frame: input.start_frame.map(u64::from),
+        end_frame: input.end_frame.map(u64::from),
+        transparent_background: input.transparent_background.unwrap_or(true),
+        background_hex: input.background_hex,
+    };
+    let project_id = input.project_id;
+    let outcome =
+        run_blocking(move || Ok(core.export_timeline_png_sequence(&project_id, &spec)?)).await?;
+    Ok(PngSequenceExportOutcomeDto {
+        output_dir: outcome.output_dir,
+        width: outcome.width,
+        height: outcome.height,
+        fps: outcome.fps,
+        start_number: outcome.start_number.min(u64::from(u32::MAX)) as u32,
+        frame_count: outcome.frame_count.min(u64::from(u32::MAX)) as u32,
+        exported_paths: outcome.exported_paths,
+    })
 }
 
 #[tauri::command]
@@ -2448,6 +2564,7 @@ fn to_clip_dto(
     keyers_map: &BTreeMap<String, ClipKeyerSpec>,
     motion_tracking_map: &BTreeMap<String, ClipMotionTrackingSpec>,
     scene_settings_map: &BTreeMap<String, ClipSceneSettingRefs>,
+    image_sequences_map: &BTreeMap<String, ImageSequenceClipSpec>,
 ) -> TimelineClipDto {
     let blend_mode = blend_modes.get(&clip.id).copied().unwrap_or_default();
     let audio_dsp = audio_dsp_map
@@ -2472,6 +2589,9 @@ fn to_clip_dto(
         .get(&clip.id)
         .filter(|refs| !refs.is_empty())
         .map(to_clip_scene_setting_refs_dto);
+    let image_sequence = image_sequences_map
+        .get(&clip.id)
+        .map(to_image_sequence_clip_spec_dto);
     TimelineClipDto {
         id: clip.id,
         name: clip.name,
@@ -2500,6 +2620,48 @@ fn to_clip_dto(
         motion_tracking,
         compound_clip_id,
         scene_setting_refs,
+        image_sequence,
+    }
+}
+
+fn from_image_sequence_gap_policy_dto(dto: ImageSequenceGapPolicyDto) -> GapPolicy {
+    match dto {
+        ImageSequenceGapPolicyDto::LeaveBlank => GapPolicy::LeaveBlank,
+        ImageSequenceGapPolicyDto::HoldPrevious => GapPolicy::HoldPrevious,
+        ImageSequenceGapPolicyDto::SubstitutePath => GapPolicy::SubstitutePath,
+    }
+}
+
+fn to_image_sequence_gap_policy_dto(policy: GapPolicy) -> ImageSequenceGapPolicyDto {
+    match policy {
+        GapPolicy::LeaveBlank => ImageSequenceGapPolicyDto::LeaveBlank,
+        GapPolicy::HoldPrevious => ImageSequenceGapPolicyDto::HoldPrevious,
+        GapPolicy::SubstitutePath => ImageSequenceGapPolicyDto::SubstitutePath,
+    }
+}
+
+fn to_image_sequence_clip_spec_dto(spec: &ImageSequenceClipSpec) -> ImageSequenceClipSpecDto {
+    ImageSequenceClipSpecDto {
+        prefix: spec.prefix.clone(),
+        pad_width: spec.pad_width.min(u32::MAX as usize) as u32,
+        start_number: spec.start_number.min(u64::from(u32::MAX)) as u32,
+        end_number: spec.end_number.min(u64::from(u32::MAX)) as u32,
+        total_slots: spec.total_slots().min(u64::from(u32::MAX)) as u32,
+        frames: spec
+            .frames
+            .iter()
+            .map(|(&number, path)| ImageSequenceFrameEntryDto {
+                number: number.min(u64::from(u32::MAX)) as u32,
+                path: path.clone(),
+            })
+            .collect(),
+        missing_indices: spec
+            .missing_indices
+            .iter()
+            .map(|&n| n.min(u64::from(u32::MAX)) as u32)
+            .collect(),
+        gap_policy: to_image_sequence_gap_policy_dto(spec.gap_policy),
+        substitute_path: spec.substitute_path.clone(),
     }
 }
 
@@ -2547,6 +2709,7 @@ fn to_compound_definition_dto(def: CompoundClipDefinition) -> CompoundClipDefini
     let keyers_map = def.clip_keyers;
     let motion_tracking_map = def.clip_motion_tracking;
     let scene_settings_map = def.clip_scene_settings;
+    let image_sequences_map = def.clip_image_sequences;
     CompoundClipDefinitionDto {
         id: def.id,
         name: def.name,
@@ -2564,6 +2727,7 @@ fn to_compound_definition_dto(def: CompoundClipDefinition) -> CompoundClipDefini
                     &keyers_map,
                     &motion_tracking_map,
                     &scene_settings_map,
+                    &image_sequences_map,
                 )
             })
             .collect(),
@@ -2605,6 +2769,7 @@ fn to_track_dto(
     keyers_map: &BTreeMap<String, ClipKeyerSpec>,
     motion_tracking_map: &BTreeMap<String, ClipMotionTrackingSpec>,
     scene_settings_map: &BTreeMap<String, ClipSceneSettingRefs>,
+    image_sequences_map: &BTreeMap<String, ImageSequenceClipSpec>,
 ) -> TimelineTrackDto {
     TimelineTrackDto {
         id: track.id,
@@ -2629,6 +2794,7 @@ fn to_track_dto(
                     keyers_map,
                     motion_tracking_map,
                     scene_settings_map,
+                    image_sequences_map,
                 )
             })
             .collect(),
@@ -3039,6 +3205,7 @@ pub(crate) fn to_timeline_snapshot_dto(seq: TimelineSequence) -> TimelineSnapsho
     let keyers_map = seq.clip_keyers;
     let motion_tracking_map = seq.clip_motion_tracking;
     let scene_settings_map = seq.clip_scene_settings;
+    let image_sequences_map = seq.clip_image_sequences;
     let compound_definitions: BTreeMap<String, CompoundClipDefinitionDto> = seq
         .compound_definitions
         .into_iter()
@@ -3085,6 +3252,7 @@ pub(crate) fn to_timeline_snapshot_dto(seq: TimelineSequence) -> TimelineSnapsho
                     &keyers_map,
                     &motion_tracking_map,
                     &scene_settings_map,
+                    &image_sequences_map,
                 )
             })
             .collect(),
