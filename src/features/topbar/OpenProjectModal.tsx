@@ -1,5 +1,7 @@
 import {
+  Clapperboard,
   Clock,
+  FileVideo,
   Film,
   FolderGit2,
   FolderOpen,
@@ -7,9 +9,12 @@ import {
   HardDrive,
   History,
   Layers,
+  Plus,
   RefreshCw,
   Search,
   Settings2,
+  ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
   X,
@@ -18,8 +23,23 @@ import { useEffect, useMemo, useState } from "react";
 import type { StudioStateController } from "../../app/useStudioState";
 import type {
   DiscoveredProjectFileDto_Serialize,
+  ProductionDeliverableKindDto,
   ProjectHubSnapshotDto_Serialize,
+  SeriesEpisodeRecordDto,
+  SeriesRecordDto,
 } from "../../generated/bindings";
+import {
+  SeriesAssignmentControls,
+  type SeriesAssignmentDraft,
+} from "../project/SeriesAssignmentControls";
+import { SeriesBoardView } from "../project/SeriesBoardView";
+import {
+  computeDuplicateProjectTitles,
+  formatEpisodeBadgeLabel,
+  getDeliverableBadgeClass,
+  getDeliverableKindLabel,
+  isStandaloneProject,
+} from "../project/seriesProductionModel";
 import {
   computeDuplicateFileNames,
   countProjectsForFilter,
@@ -33,12 +53,29 @@ export interface OpenProjectModalProps {
   open: boolean;
   studio: StudioStateController;
   snapshot?: ProjectHubSnapshotDto_Serialize | null;
+  initialFilter?: ProjectHubFilter;
   onClose: () => void;
   onOpenPath?: (path: string) => void | Promise<void>;
   onBrowseOtherFile?: () => void | Promise<void>;
   onChangeDefaultDir?: (dir: string) => void | Promise<void>;
   onAddRegisteredFolder?: (path: string, label?: string) => void | Promise<void>;
   onRemoveRegisteredFolder?: (folderIdOrPath: string) => void | Promise<void>;
+  onCreateSeries?: (title: string) => Promise<SeriesRecordDto | null>;
+  onRenameSeries?: (seriesId: string, newTitle: string) => void | Promise<void>;
+  onAddSeriesEpisode?: (seriesId: string, title: string) => Promise<SeriesEpisodeRecordDto | null>;
+  onRenameSeriesEpisode?: (
+    seriesId: string,
+    episodeId: string,
+    newTitle: string,
+  ) => void | Promise<void>;
+  onReorderSeriesEpisodes?: (seriesId: string, orderedEpisodeIds: string[]) => void | Promise<void>;
+  onAssignFileProduction?: (input: {
+    path: string;
+    seriesId: string | null;
+    episodeId: string | null;
+    deliverableKind: ProductionDeliverableKindDto;
+    shareSeriesSettings: boolean;
+  }) => void | Promise<void>;
   onPickDirectoryPath?: (options: {
     title: string;
     defaultPath?: string;
@@ -59,30 +96,45 @@ const EMPTY_SNAPSHOT: ProjectHubSnapshotDto_Serialize = {
     exportOutput: null,
   },
   projects: [],
+  series: [],
 };
 
 export function OpenProjectModal({
   open,
   studio,
   snapshot,
+  initialFilter,
   onClose,
   onOpenPath,
   onBrowseOtherFile,
   onChangeDefaultDir,
   onAddRegisteredFolder,
   onRemoveRegisteredFolder,
+  onCreateSeries,
+  onRenameSeries,
+  onAddSeriesEpisode,
+  onRenameSeriesEpisode,
+  onReorderSeriesEpisodes,
+  onAssignFileProduction,
   onPickDirectoryPath,
   onRefresh,
 }: OpenProjectModalProps) {
   const hub = snapshot ?? studio.projectHub ?? EMPTY_SNAPSHOT;
+  const seriesList = hub.series ?? [];
 
-  const [filter, setFilter] = useState<ProjectHubFilter>({ kind: "all" });
+  const [filter, setFilter] = useState<ProjectHubFilter>(initialFilter ?? { kind: "all" });
   const [searchQuery, setSearchQuery] = useState("");
   const [editingDefaultDir, setEditingDefaultDir] = useState(false);
   const [defaultDirDraft, setDefaultDirDraft] = useState(hub.defaultProjectsDir);
   const [addingFolder, setAddingFolder] = useState(false);
   const [newFolderPath, setNewFolderPath] = useState("");
   const [newFolderLabel, setNewFolderLabel] = useState("");
+  const [addingSeries, setAddingSeries] = useState(false);
+  const [newSeriesTitle, setNewSeriesTitle] = useState("");
+  const [editingCardPath, setEditingCardPath] = useState<string | null>(null);
+  const [cardAssignmentDraft, setCardAssignmentDraft] = useState<SeriesAssignmentDraft | null>(
+    null,
+  );
   const [actionError, setActionError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -90,7 +142,17 @@ export function OpenProjectModal({
     if (!open) return;
     setActionError(null);
     setDefaultDirDraft(hub.defaultProjectsDir);
-  }, [open, hub.defaultProjectsDir]);
+    if (initialFilter) {
+      setFilter(initialFilter);
+    } else if (typeof window !== "undefined") {
+      const viewParam = new URLSearchParams(window.location.search).get("view");
+      if (viewParam === "series" && seriesList.length > 0) {
+        setFilter({ kind: "series", seriesId: seriesList[0].id });
+      } else if (viewParam === "standalone") {
+        setFilter({ kind: "standalone" });
+      }
+    }
+  }, [open, hub.defaultProjectsDir, initialFilter, seriesList]);
 
   useEffect(() => {
     if (!open) return;
@@ -107,6 +169,10 @@ export function OpenProjectModal({
   );
 
   const duplicateFileNames = useMemo(() => computeDuplicateFileNames(hub.projects), [hub.projects]);
+  const duplicateTitles = useMemo(
+    () => computeDuplicateProjectTitles(hub.projects),
+    [hub.projects],
+  );
 
   const lastOpenedEntry = useMemo<DiscoveredProjectFileDto_Serialize | null>(() => {
     const byFlag = hub.projects.find((item) => item.isLastOpened);
@@ -118,6 +184,10 @@ export function OpenProjectModal({
   }, [hub.projects, hub.lastOpenedProjectPath]);
 
   const allCount = hub.projects.length;
+  const standaloneCount = useMemo(
+    () => countProjectsForFilter(hub.projects, { kind: "standalone" }),
+    [hub.projects],
+  );
   const recentCount = useMemo(
     () => countProjectsForFilter(hub.projects, { kind: "recent" }),
     [hub.projects],
@@ -126,6 +196,11 @@ export function OpenProjectModal({
     () => countProjectsForFilter(hub.projects, { kind: "default" }),
     [hub.projects],
   );
+
+  const activeSeries: SeriesRecordDto | null =
+    filter.kind === "series"
+      ? (seriesList.find((item) => item.id === filter.seriesId) ?? null)
+      : null;
 
   if (!open) return null;
 
@@ -265,14 +340,153 @@ export function OpenProjectModal({
     }
   };
 
+  const handleCreateSeries = async (title: string): Promise<SeriesRecordDto | null> => {
+    const trimmed = title.trim();
+    if (!trimmed) {
+      setActionError("シリーズ名を入力してください。");
+      return null;
+    }
+    setBusy(true);
+    setActionError(null);
+    try {
+      const created = onCreateSeries
+        ? await onCreateSeries(trimmed)
+        : ((await studio.createProjectSeries?.(trimmed)) ?? null);
+      if (created) {
+        setNewSeriesTitle("");
+        setAddingSeries(false);
+        setFilter({ kind: "series", seriesId: created.id });
+      }
+      return created;
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+      return null;
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRenameSeries = async (seriesId: string, newTitle: string) => {
+    setBusy(true);
+    setActionError(null);
+    try {
+      if (onRenameSeries) {
+        await onRenameSeries(seriesId, newTitle);
+      } else {
+        await studio.renameProjectSeries?.(seriesId, newTitle);
+      }
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleAddEpisode = async (
+    seriesId: string,
+    title: string,
+  ): Promise<SeriesEpisodeRecordDto | null> => {
+    setBusy(true);
+    setActionError(null);
+    try {
+      if (onAddSeriesEpisode) {
+        return await onAddSeriesEpisode(seriesId, title);
+      }
+      return (await studio.addSeriesEpisode?.(seriesId, title)) ?? null;
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+      return null;
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRenameEpisode = async (seriesId: string, episodeId: string, newTitle: string) => {
+    setBusy(true);
+    setActionError(null);
+    try {
+      if (onRenameSeriesEpisode) {
+        await onRenameSeriesEpisode(seriesId, episodeId, newTitle);
+      } else {
+        await studio.renameSeriesEpisode?.(seriesId, episodeId, newTitle);
+      }
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleReorderEpisodes = async (seriesId: string, orderedIds: string[]) => {
+    setBusy(true);
+    setActionError(null);
+    try {
+      if (onReorderSeriesEpisodes) {
+        await onReorderSeriesEpisodes(seriesId, orderedIds);
+      } else {
+        await studio.reorderSeriesEpisodes?.(seriesId, orderedIds);
+      }
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleAssignFileProduction = async (input: {
+    path: string;
+    seriesId: string | null;
+    episodeId: string | null;
+    deliverableKind: ProductionDeliverableKindDto;
+    shareSeriesSettings: boolean;
+  }) => {
+    setBusy(true);
+    setActionError(null);
+    try {
+      if (onAssignFileProduction) {
+        await onAssignFileProduction(input);
+      } else {
+        await studio.assignProjectFileProduction?.(input);
+      }
+      setEditingCardPath(null);
+      setCardAssignmentDraft(null);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const openCardInlineEditor = (item: DiscoveredProjectFileDto_Serialize) => {
+    if (editingCardPath === item.path) {
+      setEditingCardPath(null);
+      setCardAssignmentDraft(null);
+      return;
+    }
+    const ctx = item.productionContext;
+    setEditingCardPath(item.path);
+    setCardAssignmentDraft({
+      mode: ctx?.seriesId ? "series" : "standalone",
+      seriesId: ctx?.seriesId ?? seriesList[0]?.id ?? null,
+      episodeId: ctx?.episodeId ?? null,
+      deliverableKind: ctx?.deliverableKind ?? "standalone",
+      shareSeriesSettings: Boolean(ctx?.sharedScopeId),
+    });
+  };
+
   const activeFilterLabel =
     filter.kind === "all"
       ? "すべての作品"
-      : filter.kind === "recent"
-        ? "最近開いた作品"
-        : filter.kind === "default"
-          ? "既定の保存先"
-          : (hub.registeredFolders.find((f) => f.id === filter.folderId)?.label ?? "案件フォルダ");
+      : filter.kind === "standalone"
+        ? "単発のみ"
+        : filter.kind === "recent"
+          ? "最近開いた作品"
+          : filter.kind === "default"
+            ? "既定の保存先"
+            : filter.kind === "series"
+              ? `シリーズ: ${activeSeries?.title ?? "未選択"}`
+              : (hub.registeredFolders.find((f) => f.id === filter.folderId)?.label ??
+                "案件フォルダ");
 
   return (
     <div
@@ -289,7 +503,7 @@ export function OpenProjectModal({
     >
       <div
         data-testid="open-project-modal"
-        className="flex h-[min(640px,calc(100vh-36px))] w-[min(980px,calc(100vw-32px))] flex-col overflow-hidden rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-[12px] text-[var(--text-primary)] shadow-2xl"
+        className="flex h-[min(680px,calc(100vh-32px))] w-[min(1040px,calc(100vw-32px))] flex-col overflow-hidden rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-[12px] text-[var(--text-primary)] shadow-2xl"
       >
         {/* Header */}
         <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--border-default)] bg-[var(--bg-panel)] px-4 py-2.5">
@@ -304,6 +518,11 @@ export function OpenProjectModal({
             >
               全 {allCount} 件
             </span>
+            {seriesList.length > 0 && (
+              <span className="rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] tabular-nums text-[var(--text-secondary)]">
+                シリーズ {seriesList.length}
+              </span>
+            )}
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
             <button
@@ -338,7 +557,7 @@ export function OpenProjectModal({
         {/* Default Save Folder Banner & Top Actions */}
         <div
           data-testid="project-hub-default-folder-banner"
-          className="shrink-0 border-b border-[var(--border-default)] bg-[#1b1d21] px-4 py-2.5"
+          className="shrink-0 border-b border-[var(--border-default)] bg-[var(--bg-panel)] px-4 py-2"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex min-w-0 flex-1 items-center gap-2">
@@ -346,7 +565,7 @@ export function OpenProjectModal({
               <span className="shrink-0 text-[11px] font-semibold text-[var(--text-primary)]">
                 既定の保存先
               </span>
-              <span className="shrink-0 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[9px] text-[var(--text-muted)]">
+              <span className="shrink-0 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[9px] text-[var(--text-muted)]">
                 {hub.defaultProjectsDirIsCustom ? "カスタム" : "標準"}
               </span>
               <span
@@ -364,7 +583,7 @@ export function OpenProjectModal({
                 data-testid="project-hub-change-default-btn"
                 disabled={busy}
                 onClick={() => void handleClickChangeDefaultDir()}
-                className="flex h-[26px] items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[11px] text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:opacity-45"
+                className="flex h-[26px] items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[11px] text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:opacity-45"
               >
                 <Settings2 className="h-3 w-3 text-[var(--text-secondary)]" />
                 <span>保存先を変更</span>
@@ -374,7 +593,7 @@ export function OpenProjectModal({
                 data-testid="project-hub-add-folder-btn"
                 disabled={busy}
                 onClick={() => void handleClickAddFolder()}
-                className="flex h-[26px] items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[11px] text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:opacity-45"
+                className="flex h-[26px] items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[11px] text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:opacity-45"
               >
                 <FolderPlus className="h-3 w-3 text-[var(--accent-focus)]" />
                 <span>+ 案件フォルダを追加</span>
@@ -393,11 +612,10 @@ export function OpenProjectModal({
             </div>
           </div>
 
-          {/* Inline Default Folder Editor (Browser / manual path entry) */}
           {editingDefaultDir && (
             <div
               data-testid="project-hub-default-dir-editor"
-              className="mt-2 flex flex-wrap items-center gap-2 rounded-[4px] border border-[var(--accent-focus)]/50 bg-[var(--bg-panel)] px-2.5 py-2"
+              className="mt-2 flex flex-wrap items-center gap-2 rounded-[4px] border border-[var(--accent-focus)]/50 bg-[var(--bg-surface)] px-2.5 py-2"
             >
               <label
                 htmlFor="project-hub-default-dir-input"
@@ -418,7 +636,7 @@ export function OpenProjectModal({
                   }
                 }}
                 placeholder="/Users/.../Shitateya/Projects"
-                className="min-w-[220px] flex-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1 font-mono text-[11px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+                className="min-w-[220px] flex-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1 font-mono text-[11px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
               />
               <button
                 type="button"
@@ -439,11 +657,10 @@ export function OpenProjectModal({
             </div>
           )}
 
-          {/* Inline Registered Folder Creator */}
           {addingFolder && (
             <div
               data-testid="project-hub-add-folder-editor"
-              className="mt-2 flex flex-wrap items-center gap-2 rounded-[4px] border border-[var(--accent-focus)]/50 bg-[var(--bg-panel)] px-2.5 py-2"
+              className="mt-2 flex flex-wrap items-center gap-2 rounded-[4px] border border-[var(--accent-focus)]/50 bg-[var(--bg-surface)] px-2.5 py-2"
             >
               <input
                 data-testid="project-hub-new-folder-path-input"
@@ -451,7 +668,7 @@ export function OpenProjectModal({
                 value={newFolderPath}
                 onChange={(e) => setNewFolderPath(e.target.value)}
                 placeholder="案件フォルダのパス（例: /Users/team/client-a-campaign）"
-                className="min-w-[240px] flex-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1 font-mono text-[11px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+                className="min-w-[240px] flex-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1 font-mono text-[11px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
               />
               <input
                 data-testid="project-hub-new-folder-label-input"
@@ -465,7 +682,7 @@ export function OpenProjectModal({
                   }
                 }}
                 placeholder="表示名（省略可・例: Client A 案件）"
-                className="w-[200px] rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+                className="w-[200px] rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1 text-[11px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
               />
               <button
                 type="button"
@@ -489,7 +706,7 @@ export function OpenProjectModal({
           {actionError && (
             <div
               role="alert"
-              className="mt-2 rounded-[3px] border border-[var(--status-danger)]/60 bg-[var(--status-danger)]/15 px-2.5 py-1 text-[11px] text-[#fca5a5]"
+              className="mt-2 rounded-[3px] border border-[var(--status-danger)]/60 bg-[var(--status-danger)]/15 px-2.5 py-1 text-[11px] text-[var(--status-danger)]"
             >
               {actionError}
             </div>
@@ -498,10 +715,10 @@ export function OpenProjectModal({
 
         {/* Main 2-Column Body */}
         <div className="flex min-h-0 flex-1 overflow-hidden">
-          {/* Left Source Sidebar */}
+          {/* Left Source & Series Sidebar */}
           <aside
-            aria-label="フォルダ絞り込み"
-            className="flex w-[228px] shrink-0 flex-col gap-1 overflow-y-auto border-r border-[var(--border-default)] bg-[var(--bg-panel)] p-2.5"
+            aria-label="シリーズ・フォルダ絞り込み"
+            className="flex w-[248px] shrink-0 flex-col gap-1 overflow-y-auto border-r border-[var(--border-default)] bg-[var(--bg-panel)] p-2.5"
           >
             <button
               type="button"
@@ -518,6 +735,25 @@ export function OpenProjectModal({
                 <span className="truncate">すべて</span>
               </span>
               <span className="text-[10px] tabular-nums text-[var(--text-muted)]">{allCount}</span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="project-hub-tab-standalone"
+              onClick={() => setFilter({ kind: "standalone" })}
+              className={`flex w-full items-center justify-between rounded-[3px] px-2.5 py-1.5 text-left text-[11px] font-medium transition-colors ${
+                filter.kind === "standalone"
+                  ? "bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
+                  : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <span className="flex items-center gap-1.5 truncate">
+                <FileVideo className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">単発のみ</span>
+              </span>
+              <span className="text-[10px] tabular-nums text-[var(--text-muted)]">
+                {standaloneCount}
+              </span>
             </button>
 
             <button
@@ -557,6 +793,97 @@ export function OpenProjectModal({
                 {defaultCount}
               </span>
             </button>
+
+            <div className="my-1.5 border-t border-[var(--border-subtle)]" />
+
+            {/* Series Section */}
+            <div className="flex items-center justify-between px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-[var(--text-muted)]">
+              <span>シリーズ別</span>
+              <button
+                type="button"
+                data-testid="project-hub-new-series-btn"
+                disabled={busy}
+                onClick={() => setAddingSeries((prev) => !prev)}
+                className="flex items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[9px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)]"
+              >
+                <Plus className="h-2.5 w-2.5" />
+                <span>新規</span>
+              </button>
+            </div>
+
+            {addingSeries && (
+              <div className="space-y-1.5 rounded-[3px] border border-[var(--accent-focus)]/50 bg-[var(--bg-surface)] p-2">
+                <input
+                  data-testid="project-hub-new-series-input"
+                  type="text"
+                  value={newSeriesTitle}
+                  onChange={(e) => setNewSeriesTitle(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      void handleCreateSeries(newSeriesTitle);
+                    }
+                  }}
+                  placeholder="シリーズ名（例: 星屑の仕立て屋）"
+                  className="h-[24px] w-full rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[11px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+                />
+                <div className="flex justify-end gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setAddingSeries(false)}
+                    className="h-[22px] rounded-[2px] border border-[var(--border-default)] px-1.5 text-[10px] text-[var(--text-secondary)]"
+                  >
+                    戻る
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="project-hub-new-series-confirm-btn"
+                    disabled={busy || !newSeriesTitle.trim()}
+                    onClick={() => void handleCreateSeries(newSeriesTitle)}
+                    className="h-[22px] rounded-[2px] bg-[var(--accent-focus)] px-2 text-[10px] font-semibold text-white disabled:opacity-45"
+                  >
+                    作成
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {seriesList.length === 0 ? (
+              <p className="rounded-[3px] border border-dashed border-[var(--border-subtle)] px-2 py-2 text-[10px] leading-relaxed text-[var(--text-muted)]">
+                連作をまとめる場合だけシリーズを作成できます。単発動画は登録不要です。
+              </p>
+            ) : (
+              <div className="space-y-1">
+                {seriesList.map((series) => {
+                  const isActive = filter.kind === "series" && filter.seriesId === series.id;
+                  const count = countProjectsForFilter(hub.projects, {
+                    kind: "series",
+                    seriesId: series.id,
+                  });
+                  return (
+                    <button
+                      key={series.id}
+                      type="button"
+                      data-testid={`project-hub-series-tab-${series.id}`}
+                      onClick={() => setFilter({ kind: "series", seriesId: series.id })}
+                      className={`flex w-full items-center justify-between rounded-[3px] px-2 py-1.5 text-left text-[11px] transition-colors ${
+                        isActive
+                          ? "bg-[var(--accent-tint)] font-medium text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
+                          : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                      }`}
+                    >
+                      <span className="flex min-w-0 items-center gap-1.5">
+                        <Clapperboard className="h-3.5 w-3.5 shrink-0 text-[var(--accent-focus)]" />
+                        <span className="truncate">{series.title}</span>
+                      </span>
+                      <span className="ml-1 shrink-0 text-[10px] tabular-nums text-[var(--text-muted)]">
+                        {series.episodes.length}話/{count}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
 
             <div className="my-1.5 border-t border-[var(--border-subtle)]" />
 
@@ -611,7 +938,7 @@ export function OpenProjectModal({
                         aria-label={`${folder.label} の登録を解除`}
                         title="登録を解除（フォルダ内のファイルは削除されません）"
                         onClick={() => void handleRemoveFolder(folder.id)}
-                        className="flex h-[20px] w-[20px] shrink-0 items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:bg-black/30 hover:text-[var(--status-danger)]"
+                        className="flex h-[20px] w-[20px] shrink-0 items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:bg-black/20 hover:text-[var(--status-danger)]"
                       >
                         <Trash2 className="h-3 w-3" />
                       </button>
@@ -622,7 +949,7 @@ export function OpenProjectModal({
             )}
           </aside>
 
-          {/* Right Discovery & Resume Pane */}
+          {/* Right Discovery & Series Board Pane */}
           <section className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--bg-surface)]">
             {/* Search & Sort Bar */}
             <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3.5 py-2">
@@ -633,19 +960,19 @@ export function OpenProjectModal({
                   type="search"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="作品名・ファイル名・案件フォルダ名で検索..."
+                  placeholder="作品名・シリーズ名・話数・本編/予告・フォルダ名で検索..."
                   className="h-[28px] w-full rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-panel)] pl-8 pr-2.5 text-[11px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
                 />
               </div>
               <div className="flex shrink-0 items-center gap-2 text-[10px] text-[var(--text-muted)]">
                 <span>{activeFilterLabel}</span>
                 <span>·</span>
-                <span>更新日時の新しい順</span>
+                <span>{filter.kind === "series" ? "話順（第1話〜）" : "更新日時の新しい順"}</span>
               </div>
             </div>
 
-            {/* 1-Click Last-Opened Resume Strip */}
-            {lastOpenedEntry && !searchQuery.trim() && (
+            {/* 1-Click Last-Opened Resume Strip (hidden inside series board to maximize episode space) */}
+            {lastOpenedEntry && !searchQuery.trim() && filter.kind !== "series" && (
               <div
                 data-testid="project-hub-last-opened-banner"
                 className="mx-3.5 mt-2.5 flex shrink-0 items-center justify-between gap-3 rounded-[4px] border border-[var(--accent-focus)]/50 bg-[var(--accent-tint)] px-3 py-2"
@@ -656,10 +983,19 @@ export function OpenProjectModal({
                     前回の作品
                   </span>
                   <div className="min-w-0">
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
                       <span className="truncate text-[12px] font-semibold text-[var(--text-primary)]">
                         {lastOpenedEntry.title}
                       </span>
+                      {lastOpenedEntry.productionContext?.seriesId && (
+                        <span className="rounded-[2px] border border-[var(--accent-focus)]/40 bg-[var(--bg-surface)] px-1.5 py-0.5 text-[9px] font-semibold text-[var(--text-primary)]">
+                          {lastOpenedEntry.productionContext.seriesTitle}
+                          {lastOpenedEntry.productionContext.episodeNumber != null
+                            ? ` · 第${lastOpenedEntry.productionContext.episodeNumber}話`
+                            : ""}
+                          {` · ${getDeliverableKindLabel(lastOpenedEntry.productionContext.deliverableKind)}`}
+                        </span>
+                      )}
                       <span className="shrink-0 font-mono text-[10px] text-[var(--text-secondary)]">
                         {lastOpenedEntry.fileName}
                       </span>
@@ -684,12 +1020,26 @@ export function OpenProjectModal({
               </div>
             )}
 
-            {/* Project Cards List */}
+            {/* Main List OR Kitsu-style Series & Episodes Board */}
             <div
               data-testid="project-hub-list"
               className="min-h-0 flex-1 space-y-2 overflow-y-auto px-3.5 py-2.5"
             >
-              {filteredProjects.length === 0 ? (
+              {activeSeries && !searchQuery.trim() ? (
+                <SeriesBoardView
+                  series={activeSeries}
+                  allSeries={seriesList}
+                  projects={hub.projects}
+                  busy={busy}
+                  onOpenProject={handleOpenProjectPath}
+                  onRenameSeries={handleRenameSeries}
+                  onAddEpisode={handleAddEpisode}
+                  onRenameEpisode={handleRenameEpisode}
+                  onReorderEpisodes={handleReorderEpisodes}
+                  onCreateSeries={handleCreateSeries}
+                  onAssignFileProduction={handleAssignFileProduction}
+                />
+              ) : filteredProjects.length === 0 ? (
                 <div
                   data-testid="project-hub-empty"
                   className="flex h-full min-h-[180px] flex-col items-center justify-center rounded-[4px] border border-dashed border-[var(--border-subtle)] p-6 text-center"
@@ -705,111 +1055,226 @@ export function OpenProjectModal({
                 </div>
               ) : (
                 filteredProjects.map((item) => {
-                  const hasSameName = duplicateFileNames.has(item.fileName.toLowerCase());
+                  const hasSameFileName = duplicateFileNames.has(item.fileName.toLowerCase());
+                  const hasSameTitle = duplicateTitles.has(item.title.trim().toLowerCase());
+                  const ctx = item.productionContext;
+                  const standalone = isStandaloneProject(ctx);
+                  const episodeBadge = formatEpisodeBadgeLabel(ctx);
+                  const deliverableKind = standalone ? "standalone" : ctx?.deliverableKind;
+                  const isEditingThisCard = editingCardPath === item.path;
+
                   return (
                     <div
                       key={item.canonicalPath}
                       data-testid="project-hub-card"
                       data-project-path={item.path}
-                      className={`group flex items-center justify-between gap-3 rounded-[4px] border px-3 py-2.5 transition-colors ${
+                      className={`group rounded-[4px] border px-3 py-2.5 transition-colors ${
                         item.isLastOpened
-                          ? "border-[var(--accent-focus)]/60 bg-[#20252f] hover:border-[var(--accent-focus)]"
+                          ? "border-[var(--accent-focus)]/60 bg-[var(--accent-tint)] hover:border-[var(--accent-focus)]"
                           : "border-[var(--border-default)] bg-[var(--bg-panel)] hover:border-[var(--accent-focus)]/70 hover:bg-[var(--bg-hover)]"
                       }`}
                     >
-                      <div className="min-w-0 flex-1">
-                        {/* Title + Badges Row */}
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="truncate text-[12px] font-semibold text-[var(--text-primary)]">
-                            {item.title}
-                          </span>
-                          <span className="font-mono text-[10px] text-[var(--text-muted)]">
-                            {item.fileName}
-                          </span>
-                          {item.isLastOpened && (
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="min-w-0 flex-1">
+                          {/* Title + Series/Episode/Deliverable Badges Row */}
+                          <div className="flex flex-wrap items-center gap-1.5">
                             <span
-                              data-testid="project-hub-last-opened-badge"
-                              className="rounded-[2px] bg-[var(--accent-focus)] px-1.5 py-0.5 text-[9px] font-semibold text-white"
+                              data-testid="project-hub-deliverable-badge"
+                              className={`rounded-[2px] border px-1.5 py-0.5 text-[10px] font-semibold ${getDeliverableBadgeClass(deliverableKind)}`}
                             >
-                              前回の作品
+                              {getDeliverableKindLabel(deliverableKind)}
                             </span>
-                          )}
-                          {item.isRecent && !item.isLastOpened && (
-                            <span className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[9px] text-[var(--text-secondary)]">
-                              最近
+                            <span className="truncate text-[12px] font-semibold text-[var(--text-primary)]">
+                              {item.title}
                             </span>
-                          )}
-                          {hasSameName && (
-                            <span
-                              data-testid="project-hub-same-name-badge"
-                              className="rounded-[2px] border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[9px] font-medium text-amber-300"
-                            >
-                              同名ファイル区別中
-                            </span>
-                          )}
-                        </div>
-
-                        {/* Unmistakable Storage Folder Badge + Parent Path */}
-                        <div
-                          title={item.path}
-                          className="mt-1 flex min-w-0 items-center gap-1.5 text-[11px]"
-                        >
-                          <span
-                            data-testid="project-hub-source-badge"
-                            className={`inline-flex shrink-0 items-center gap-1 rounded-[3px] border px-1.5 py-0.5 text-[10px] font-medium ${
-                              item.sourceKind === "registered_folder"
-                                ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
-                                : item.sourceKind === "default_folder"
-                                  ? "border-sky-500/40 bg-sky-500/10 text-sky-300"
-                                  : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
-                            }`}
-                          >
-                            {item.sourceKind === "registered_folder" ? (
-                              <FolderGit2 className="h-3 w-3 shrink-0" />
-                            ) : (
-                              <HardDrive className="h-3 w-3 shrink-0" />
+                            {!standalone && ctx?.seriesTitle && (
+                              <span
+                                data-testid="project-hub-series-badge"
+                                className="inline-flex items-center gap-1 rounded-[2px] border border-[var(--accent-focus)]/45 bg-[var(--accent-tint)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-primary)]"
+                              >
+                                <Clapperboard className="h-2.5 w-2.5 text-[var(--accent-focus)]" />
+                                <span>{ctx.seriesTitle}</span>
+                              </span>
                             )}
-                            <span>{item.sourceFolderLabel}</span>
-                          </span>
-                          <span
-                            data-testid="project-hub-parent-path"
-                            className="min-w-0 truncate font-mono text-[10px] text-[var(--text-secondary)]"
+                            {episodeBadge && (
+                              <span
+                                data-testid="project-hub-episode-badge"
+                                className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-primary)]"
+                              >
+                                {episodeBadge}
+                              </span>
+                            )}
+                            <span className="font-mono text-[10px] text-[var(--text-muted)]">
+                              {item.fileName}
+                            </span>
+                            {item.isLastOpened && (
+                              <span
+                                data-testid="project-hub-last-opened-badge"
+                                className="rounded-[2px] bg-[var(--accent-focus)] px-1.5 py-0.5 text-[9px] font-semibold text-white"
+                              >
+                                前回の作品
+                              </span>
+                            )}
+                            {item.isRecent && !item.isLastOpened && (
+                              <span className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[9px] text-[var(--text-secondary)]">
+                                最近
+                              </span>
+                            )}
+                            {hasSameFileName && (
+                              <span
+                                data-testid="project-hub-same-name-badge"
+                                className="rounded-[2px] border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[9px] font-medium text-[var(--badge-warn-fg)]"
+                              >
+                                同名ファイル区別中
+                              </span>
+                            )}
+                            {!hasSameFileName && hasSameTitle && (
+                              <span
+                                data-testid="project-hub-same-title-badge"
+                                className="rounded-[2px] border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[9px] font-medium text-[var(--badge-warn-fg)]"
+                              >
+                                同名作品区別中
+                              </span>
+                            )}
+                          </div>
+
+                          {/* Storage Folder Badge + Parent Path + Scope Indicator */}
+                          <div
+                            title={item.path}
+                            className="mt-1 flex min-w-0 flex-wrap items-center gap-1.5 text-[11px]"
                           >
-                            {item.parentDisplayPath}
-                          </span>
+                            <span
+                              data-testid="project-hub-source-badge"
+                              className={`inline-flex shrink-0 items-center gap-1 rounded-[3px] border px-1.5 py-0.5 text-[10px] font-medium ${
+                                item.sourceKind === "registered_folder"
+                                  ? "border-emerald-500/40 bg-emerald-500/10 text-[var(--badge-folder-reg-fg)]"
+                                  : item.sourceKind === "default_folder"
+                                    ? "border-sky-500/40 bg-sky-500/10 text-[var(--badge-folder-def-fg)]"
+                                    : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
+                              }`}
+                            >
+                              {item.sourceKind === "registered_folder" ? (
+                                <FolderGit2 className="h-3 w-3 shrink-0" />
+                              ) : (
+                                <HardDrive className="h-3 w-3 shrink-0" />
+                              )}
+                              <span>{item.sourceFolderLabel}</span>
+                            </span>
+                            <span
+                              data-testid="project-hub-parent-path"
+                              className="min-w-0 truncate font-mono text-[10px] text-[var(--text-secondary)]"
+                            >
+                              {item.parentDisplayPath}
+                            </span>
+                            {ctx?.sharedScopeId && ctx.seriesTitle && (
+                              <span
+                                data-testid="project-hub-scope-badge"
+                                className="inline-flex shrink-0 items-center gap-0.5 rounded-[2px] border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 text-[9px] text-[var(--badge-main-fg)]"
+                              >
+                                <ShieldCheck className="h-2.5 w-2.5" />
+                                共有範囲: {ctx.seriesTitle}
+                              </span>
+                            )}
+                          </div>
+
+                          {/* Metadata Chips */}
+                          <div className="mt-1.5 flex flex-wrap items-center gap-3 text-[10px] tabular-nums text-[var(--text-muted)]">
+                            <span>
+                              {item.width}×{item.height} · {item.fps}fps
+                            </span>
+                            <span className="flex items-center gap-1">
+                              <Layers className="h-3 w-3" />
+                              レイヤー {item.layerCount}
+                            </span>
+                            <span className="flex items-center gap-1">
+                              <Film className="h-3 w-3" />
+                              クリップ {item.clipCount}
+                            </span>
+                            <span className="flex items-center gap-1">
+                              <Clock className="h-3 w-3" />
+                              {formatProjectModifiedLabel(item.modifiedAt)}
+                            </span>
+                          </div>
                         </div>
 
-                        {/* Metadata Chips */}
-                        <div className="mt-1.5 flex flex-wrap items-center gap-3 text-[10px] tabular-nums text-[var(--text-muted)]">
-                          <span>
-                            {item.width}×{item.height} · {item.fps}fps
-                          </span>
-                          <span className="flex items-center gap-1">
-                            <Layers className="h-3 w-3" />
-                            レイヤー {item.layerCount}
-                          </span>
-                          <span className="flex items-center gap-1">
-                            <Film className="h-3 w-3" />
-                            クリップ {item.clipCount}
-                          </span>
-                          <span className="flex items-center gap-1">
-                            <Clock className="h-3 w-3" />
-                            {formatProjectModifiedLabel(item.modifiedAt)}
-                          </span>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <button
+                            type="button"
+                            data-testid="project-hub-assign-card-btn"
+                            disabled={busy}
+                            onClick={() => openCardInlineEditor(item)}
+                            title="シリーズ・話・本編/予告の所属を設定"
+                            className="flex h-[28px] items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:opacity-45"
+                          >
+                            <SlidersHorizontal className="h-3 w-3" />
+                            <span>所属</span>
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="project-hub-open-card-btn"
+                            disabled={busy}
+                            onClick={() => void handleOpenProjectPath(item.path)}
+                            className="h-[28px] rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 text-[11px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent-focus)] hover:bg-[var(--accent-focus)] hover:text-white disabled:opacity-45"
+                          >
+                            開く
+                          </button>
                         </div>
                       </div>
 
-                      <div className="flex shrink-0 items-center gap-1.5">
-                        <button
-                          type="button"
-                          data-testid="project-hub-open-card-btn"
-                          disabled={busy}
-                          onClick={() => void handleOpenProjectPath(item.path)}
-                          className="h-[28px] rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 text-[11px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent-focus)] hover:bg-[var(--accent-focus)] hover:text-white disabled:opacity-45"
-                        >
-                          開く
-                        </button>
-                      </div>
+                      {isEditingThisCard && cardAssignmentDraft && (
+                        <div className="mt-2.5 space-y-2 border-t border-[var(--border-subtle)] pt-2.5">
+                          <SeriesAssignmentControls
+                            seriesList={seriesList}
+                            value={cardAssignmentDraft}
+                            onChange={setCardAssignmentDraft}
+                            onCreateSeries={handleCreateSeries}
+                            onAddEpisode={handleAddEpisode}
+                            compact
+                            disabled={busy}
+                          />
+                          <div className="flex items-center justify-end gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingCardPath(null);
+                                setCardAssignmentDraft(null);
+                              }}
+                              className="h-[24px] rounded-[3px] border border-[var(--border-default)] px-2 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                            >
+                              キャンセル
+                            </button>
+                            <button
+                              type="button"
+                              data-testid="project-hub-assign-save-btn"
+                              disabled={busy}
+                              onClick={() =>
+                                void handleAssignFileProduction({
+                                  path: item.path,
+                                  seriesId:
+                                    cardAssignmentDraft.mode === "series"
+                                      ? cardAssignmentDraft.seriesId
+                                      : null,
+                                  episodeId:
+                                    cardAssignmentDraft.mode === "series"
+                                      ? cardAssignmentDraft.episodeId
+                                      : null,
+                                  deliverableKind:
+                                    cardAssignmentDraft.mode === "series"
+                                      ? cardAssignmentDraft.deliverableKind
+                                      : "standalone",
+                                  shareSeriesSettings:
+                                    cardAssignmentDraft.mode === "series"
+                                      ? cardAssignmentDraft.shareSeriesSettings
+                                      : false,
+                                })
+                              }
+                              className="h-[24px] rounded-[3px] bg-[var(--accent-focus)] px-2.5 text-[10px] font-semibold text-white hover:brightness-110"
+                            >
+                              所属を保存
+                            </button>
+                          </div>
+                        </div>
+                      )}
                     </div>
                   );
                 })
@@ -821,7 +1286,7 @@ export function OpenProjectModal({
         {/* Footer Info Bar */}
         <div className="flex shrink-0 items-center justify-between gap-3 border-t border-[var(--border-default)] bg-[var(--bg-panel)] px-4 py-1.5 text-[10px] text-[var(--text-muted)]">
           <span>
-            登録済み案件フォルダ内の作品は複製せず、元のパスのまま直接上書き保存されます。
+            シリーズの各話は固有IDで紐づくため、話順変更や改名でも中身は入れ替わりません。単発動画はシリーズ登録不要です。
           </span>
           <span className="shrink-0">Esc で閉じる</span>
         </div>

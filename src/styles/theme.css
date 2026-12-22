@@ -20,6 +20,16 @@
   --status-warn: #d9a441;
   --status-danger: #e05a5a;
 
+  /* Series / deliverable / scope high-contrast badge tokens (dark studio default) */
+  --badge-main-fg: #6ee7b7;
+  --badge-trailer-fg: #fcd34d;
+  --badge-teaser-fg: #c4b5fd;
+  --badge-digest-fg: #67e8f9;
+  --badge-bonus-fg: #fda4af;
+  --badge-folder-reg-fg: #6ee7b7;
+  --badge-folder-def-fg: #7dd3fc;
+  --badge-warn-fg: #fcd34d;
+
   /* Explicit high-contrast native <select> & <option> tokens (WebKitGTK & Chromium Dark/Light safe) */
   --select-bg: #25282e;
   --select-fg: #f3f5f8;
@@ -94,6 +104,26 @@
 /* Explicit light-surface container opt-in (WCAG AAA >= 7:1 active, >= 4.5:1 disabled) */
 [data-theme="light"] {
   color-scheme: light;
+  --bg-canvas: #eef1f6;
+  --bg-panel: #f6f8fb;
+  --bg-surface: #ffffff;
+  --bg-hover: #e8edf5;
+  --bg-active: #dce4f0;
+  --border-default: #cbd5e1;
+  --border-subtle: #e2e8f0;
+  --text-primary: #0f172a;
+  --text-secondary: #334155;
+  --text-muted: #64748b;
+  --accent-focus: #2563eb;
+  --accent-tint: rgba(37, 99, 235, 0.12);
+  --badge-main-fg: #047857;
+  --badge-trailer-fg: #b45309;
+  --badge-teaser-fg: #6d28d9;
+  --badge-digest-fg: #0e7490;
+  --badge-bonus-fg: #be123c;
+  --badge-folder-reg-fg: #047857;
+  --badge-folder-def-fg: #0369a1;
+  --badge-warn-fg: #b45309;
   --select-bg: #ffffff;
   --select-fg: #111827;
   --select-border: #94a3b8;

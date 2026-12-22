@@ -14,6 +14,12 @@ use crate::features::project::domain::hub::{
     DEFAULT_FOLDER_LABEL_JA, DEFAULT_SCAN_MAX_DEPTH, MAX_DISCOVERED_PROJECTS,
     RECENT_FOLDER_LABEL_JA,
 };
+use crate::features::project::domain::production::{
+    add_episode_to_series, build_series_membership_context, create_series_record,
+    reconcile_production_context, rename_series_episode, rename_series_record,
+    reorder_series_episodes, ProductionDeliverableKind, ProjectProductionContext,
+    SeriesEpisodeRecord, SeriesRecord,
+};
 use crate::features::project::domain::{ProjectError, PROJECT_FILE_EXTENSION};
 
 pub struct ProjectHubFlows<'a> {
@@ -118,11 +124,16 @@ impl<'a> ProjectHubFlows<'a> {
             }
         }
 
-        let projects = merge_and_sort_discovered_projects(
+        let mut projects = merge_and_sort_discovered_projects(
             discovered,
             &recent_canonical_map,
             last_opened_canonical.as_deref(),
         );
+        for item in &mut projects {
+            if let Some(ref mut ctx) = item.production_context {
+                reconcile_production_context(ctx, &config.series);
+            }
+        }
 
         Ok(ProjectHubSnapshot {
             default_projects_dir: default_dir,
@@ -132,6 +143,7 @@ impl<'a> ProjectHubFlows<'a> {
             last_opened_project_path,
             dialog_dirs: config.dialog_dirs,
             projects,
+            series: config.series,
         })
     }
 
@@ -277,5 +289,170 @@ impl<'a> ProjectHubFlows<'a> {
         }
 
         Ok(candidate)
+    }
+
+    pub fn create_series(
+        &self,
+        title: &str,
+    ) -> Result<(SeriesRecord, ProjectHubSnapshot), ProjectError> {
+        let mut config = self.store.load_config()?;
+        let now = self.clock.now_iso8601();
+        let series_id = self.next_unique_series_id(&config);
+        let scope_id = format!("scope_{series_id}");
+        let record = create_series_record(series_id, title, scope_id, now)?;
+        config.series.push(record.clone());
+        self.store.save_config(&config)?;
+        let snapshot = self.get_snapshot()?;
+        Ok((record, snapshot))
+    }
+
+    pub fn rename_series(
+        &self,
+        series_id: &str,
+        new_title: &str,
+    ) -> Result<ProjectHubSnapshot, ProjectError> {
+        let mut config = self.store.load_config()?;
+        let series = config
+            .series
+            .iter_mut()
+            .find(|item| item.id == series_id)
+            .ok_or_else(|| ProjectError::NotFound(format!("Series '{series_id}' not found")))?;
+        rename_series_record(series, new_title, self.clock.now_iso8601())?;
+        self.store.save_config(&config)?;
+        self.get_snapshot()
+    }
+
+    pub fn add_series_episode(
+        &self,
+        series_id: &str,
+        title: &str,
+        episode_number: Option<u32>,
+    ) -> Result<(SeriesEpisodeRecord, ProjectHubSnapshot), ProjectError> {
+        let mut config = self.store.load_config()?;
+        let episode_id = self.next_unique_episode_id(&config);
+        let series = config
+            .series
+            .iter_mut()
+            .find(|item| item.id == series_id)
+            .ok_or_else(|| ProjectError::NotFound(format!("Series '{series_id}' not found")))?;
+        let record = add_episode_to_series(
+            series,
+            episode_id,
+            title,
+            episode_number,
+            self.clock.now_iso8601(),
+        )?;
+        self.store.save_config(&config)?;
+        let snapshot = self.get_snapshot()?;
+        Ok((record, snapshot))
+    }
+
+    pub fn rename_series_episode(
+        &self,
+        series_id: &str,
+        episode_id: &str,
+        new_title: &str,
+    ) -> Result<ProjectHubSnapshot, ProjectError> {
+        let mut config = self.store.load_config()?;
+        let series = config
+            .series
+            .iter_mut()
+            .find(|item| item.id == series_id)
+            .ok_or_else(|| ProjectError::NotFound(format!("Series '{series_id}' not found")))?;
+        rename_series_episode(series, episode_id, new_title, self.clock.now_iso8601())?;
+        self.store.save_config(&config)?;
+        self.get_snapshot()
+    }
+
+    pub fn reorder_series_episodes(
+        &self,
+        series_id: &str,
+        ordered_episode_ids: &[String],
+    ) -> Result<ProjectHubSnapshot, ProjectError> {
+        let mut config = self.store.load_config()?;
+        let series = config
+            .series
+            .iter_mut()
+            .find(|item| item.id == series_id)
+            .ok_or_else(|| ProjectError::NotFound(format!("Series '{series_id}' not found")))?;
+        reorder_series_episodes(series, ordered_episode_ids, self.clock.now_iso8601())?;
+        self.store.save_config(&config)?;
+        self.get_snapshot()
+    }
+
+    pub fn build_project_production_context(
+        &self,
+        existing_uid: Option<&str>,
+        series_id: Option<&str>,
+        episode_id: Option<&str>,
+        deliverable_kind: ProductionDeliverableKind,
+        share_series_settings: bool,
+    ) -> Result<Option<ProjectProductionContext>, ProjectError> {
+        let Some(clean_series_id) = series_id.map(str::trim).filter(|s| !s.is_empty()) else {
+            return Ok(None);
+        };
+        let mut config = self.store.load_config()?;
+        let series = config
+            .series
+            .iter()
+            .find(|item| item.id == clean_series_id)
+            .cloned()
+            .ok_or_else(|| {
+                ProjectError::NotFound(format!("Series '{clean_series_id}' not found"))
+            })?;
+        let generated_uid = if existing_uid.map(str::trim).is_some_and(|s| !s.is_empty()) {
+            String::new()
+        } else {
+            config.next_production_uid_seq = config.next_production_uid_seq.saturating_add(1);
+            let uid = format!("prod_{:06}", config.next_production_uid_seq);
+            self.store.save_config(&config)?;
+            uid
+        };
+        let ctx = build_series_membership_context(
+            existing_uid,
+            &generated_uid,
+            &series,
+            episode_id,
+            deliverable_kind,
+            share_series_settings,
+        )?;
+        Ok(Some(ctx))
+    }
+
+    pub fn reconcile_context(
+        &self,
+        ctx: &mut ProjectProductionContext,
+    ) -> Result<(), ProjectError> {
+        let config = self.store.load_config()?;
+        reconcile_production_context(ctx, &config.series);
+        Ok(())
+    }
+
+    fn next_unique_series_id(
+        &self,
+        config: &crate::features::project::domain::hub::ProjectHubConfig,
+    ) -> String {
+        loop {
+            let candidate = self.id_gen.next_id("series");
+            if config.series.iter().all(|item| item.id != candidate) {
+                return candidate;
+            }
+        }
+    }
+
+    fn next_unique_episode_id(
+        &self,
+        config: &crate::features::project::domain::hub::ProjectHubConfig,
+    ) -> String {
+        loop {
+            let candidate = self.id_gen.next_id("ep");
+            if config
+                .series
+                .iter()
+                .all(|series| series.episodes.iter().all(|ep| ep.id != candidate))
+            {
+                return candidate;
+            }
+        }
     }
 }

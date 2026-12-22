@@ -164,6 +164,12 @@ import {
   createSampledColor,
   rgbaToHex,
 } from "./selectionGeometry";
+import {
+  normalizeSemanticProjectScope,
+  resolveProjectSemanticPaint,
+  semanticPaintActions,
+  useSemanticPaintState,
+} from "./semanticPaintStore";
 import { resolveProjectTextWarpTelopMap, useTextWarpTelopState } from "./textWarpTelopStore";
 import {
   buildSplitBeforeClipPath,
@@ -771,6 +777,21 @@ export function PhotoViewport({
   const isDodgeBurnPaintInteractive = Boolean(
     hasLayers && retouchTargetLayerId && dodgeBurnState.paintActive,
   );
+  const semanticPaintState = useSemanticPaintState();
+  const activeSemanticPaintProject = useMemo(
+    () => resolveProjectSemanticPaint(semanticPaintState, projectId),
+    [semanticPaintState, projectId],
+  );
+  const isSemanticBucketInteractive = Boolean(
+    hasLayers && retouchTargetLayerId && semanticPaintState.bucketPaintActive,
+  );
+  const semanticProjectScope = normalizeSemanticProjectScope(projectId);
+  const activeSemanticInspection =
+    semanticPaintState.inspection.active &&
+    semanticPaintState.inspection.projectScope === semanticProjectScope &&
+    (!retouchTargetLayerId || semanticPaintState.inspection.layerId === retouchTargetLayerId)
+      ? semanticPaintState.inspection
+      : null;
   const isPerspectiveWarpEditInteractive = Boolean(
     hasLayers && retouchTargetLayerId && proState.perspectiveWarpEditActive,
   );
@@ -1406,6 +1427,7 @@ export function PhotoViewport({
       layerDodgeBurn: activeLayerDodgeBurnMap,
       activeDodgeBurnStroke,
       layerDetailDehaze: activeLayerDetailDehazeMap,
+      semanticPaint: activeSemanticPaintProject,
       colorMatchWipe: activeColorMatchWipe,
       lensPerspective: activeLensPerspective,
       cropStraighten: activeCropStraighten,
@@ -1448,6 +1470,7 @@ export function PhotoViewport({
         layerRetouchHeal: null,
         layerDodgeBurn: null,
         layerDetailDehaze: null,
+        semanticPaint: null,
         colorMatchWipe: null,
         lensPerspective: null,
         cropStraighten: null,
@@ -1484,6 +1507,7 @@ export function PhotoViewport({
     activeLayerDodgeBurnMap,
     activeDodgeBurnStroke,
     activeLayerDetailDehazeMap,
+    activeSemanticPaintProject,
     activeColorMatchWipe,
     activeLensPerspective,
     activeCropStraighten,
@@ -2885,6 +2909,82 @@ export function PhotoViewport({
       return;
     }
 
+    if (isSemanticBucketInteractive && retouchTargetLayerId && project) {
+      e.preventDefault();
+      const normPt = clientToNormalizedCanvasPoint(e.clientX, e.clientY);
+      const canvas = canvasRef.current;
+      if (
+        normPt &&
+        canvas &&
+        canvas.width > 0 &&
+        canvas.height > 0 &&
+        typeof document !== "undefined"
+      ) {
+        const probeCanvas = document.createElement("canvas");
+        probeCanvas.width = canvas.width;
+        probeCanvas.height = canvas.height;
+        const isTauri = studio.clientMode === "tauri";
+        renderPhotoProToCanvas(probeCanvas, project, studio.loadedImages, {
+          bypassAdjustment: false,
+          toneCurve: proState.toneCurve,
+          levels: activeLevels,
+          hslMixer: activeHslMixer,
+          smartFilters: activeSmartFilters,
+          magicWand: activeMagicWand,
+          layerStyles: proState.layerStyles,
+          layerLiquify: activeLayerLiquify,
+          layerPerspectiveWarp: activeLayerPerspectiveWarp,
+          layerPenCutout: activeLayerPenCutout,
+          layerGroundReflection: activeLayerGroundReflection,
+          layerBlendIf: activeLayerBlendIf,
+          layerGradientPattern: activeLayerGradientPattern,
+          layerTextWarpTelop: activeLayerTextWarpTelop,
+          layerRetouchHeal: activeLayerRetouchHealMap,
+          layerDodgeBurn: activeLayerDodgeBurnMap,
+          layerDetailDehaze: activeLayerDetailDehazeMap,
+          semanticPaint: null,
+          colorMatchWipe: activeColorMatchWipe,
+          lensPerspective: activeLensPerspective,
+          cropStraighten: activeCropStraighten,
+          canvasExtensionFill: activeCanvasExtensionFill,
+          activeLayerId: retouchTargetLayerId,
+          strokes: proState.strokes,
+          healingPatches: proState.healingPatches,
+          cloneStrokes: proState.cloneStrokes,
+          isTauriMode: isTauri,
+          tauriPreviewImage: isTauri ? tauriPreviewImage : null,
+        });
+        const probeCtx = probeCanvas.getContext("2d", { willReadFrequently: true });
+        if (probeCtx) {
+          try {
+            const imgData = probeCtx.getImageData(0, 0, probeCanvas.width, probeCanvas.height);
+            const seedX = Math.max(
+              0,
+              Math.min(probeCanvas.width - 1, Math.floor(normPt.x * probeCanvas.width)),
+            );
+            const seedY = Math.max(
+              0,
+              Math.min(probeCanvas.height - 1, Math.floor(normPt.y * probeCanvas.height)),
+            );
+            semanticPaintActions.applyGapClosingFloodFill(
+              {
+                layerId: retouchTargetLayerId,
+                sourceRgba: imgData.data,
+                width: probeCanvas.width,
+                height: probeCanvas.height,
+                seedX,
+                seedY,
+              },
+              projectId,
+            );
+          } catch {
+            // Tainted canvas fallback ignored safely
+          }
+        }
+      }
+      return;
+    }
+
     if (activeToneEyedropper) {
       e.preventDefault();
       sampleToneEyedropperAt(e.clientX, e.clientY);
@@ -2930,6 +3030,7 @@ export function PhotoViewport({
     if (
       isRetouchPaintInteractive ||
       isDodgeBurnPaintInteractive ||
+      isSemanticBucketInteractive ||
       isPerspectiveWarpEditInteractive ||
       isPenCutoutEditInteractive
     ) {
@@ -3065,6 +3166,7 @@ export function PhotoViewport({
     if (
       isRetouchPaintInteractive ||
       isDodgeBurnPaintInteractive ||
+      isSemanticBucketInteractive ||
       isPerspectiveWarpEditInteractive
     ) {
       return;
@@ -3291,7 +3393,10 @@ export function PhotoViewport({
     ? "cursor-grabbing"
     : activeTool === "hand" || isSpacePanning
       ? "cursor-grab"
-      : activeToneEyedropper || isMagicWandPicking || isPenCutoutEditInteractive
+      : activeToneEyedropper ||
+          isMagicWandPicking ||
+          isPenCutoutEditInteractive ||
+          isSemanticBucketInteractive
         ? "cursor-crosshair"
         : activeTool === "zoom"
           ? "cursor-zoom-in"
@@ -4417,7 +4522,11 @@ export function PhotoViewport({
                         type="button"
                         aria-label={`${selectedLayer.name} をドラッグ移動`}
                         onMouseDown={(e) => {
-                          if (isRetouchPaintInteractive || isDodgeBurnPaintInteractive) {
+                          if (
+                            isRetouchPaintInteractive ||
+                            isDodgeBurnPaintInteractive ||
+                            isSemanticBucketInteractive
+                          ) {
                             return;
                           }
                           if (proState.magicWandSeedPickActive || activeTool === "magic_wand") {
@@ -4430,7 +4539,11 @@ export function PhotoViewport({
                           e.preventDefault();
                           beginLayerMoveDrag(e.clientX, e.clientY);
                         }}
-                        className="pointer-events-auto absolute inset-0 cursor-move border-0 bg-transparent p-0"
+                        className={`absolute inset-0 border-0 bg-transparent p-0 ${
+                          isSemanticBucketInteractive
+                            ? "pointer-events-none cursor-crosshair"
+                            : "pointer-events-auto cursor-move"
+                        }`}
                       />
 
                       {/* Rotation Stem & Handle */}
@@ -4999,6 +5112,70 @@ export function PhotoViewport({
               </button>
             </div>
           )}
+
+          {/* Interactive Semantic Gap-Closing Bucket Paint Live HUD Banner */}
+          {isSemanticBucketInteractive && (
+            <div
+              data-testid="semantic-bucket-active-hud"
+              data-viewport-control="true"
+              className="absolute top-2 left-2 z-30 flex items-center gap-2 rounded-[2px] border border-[var(--accent-focus)]/80 bg-[var(--bg-canvas)]/92 px-2 py-0.5 text-[10px] font-medium text-[var(--text-primary)] shadow"
+            >
+              <span>
+                部位別隙間閉じ塗り中（隙間閉じ {activeSemanticPaintProject.gapClosePx}
+                px・クリックで着色）
+              </span>
+              <button
+                type="button"
+                data-testid="semantic-bucket-hud-exit-btn"
+                onClick={() => semanticPaintActions.setBucketPaintActive(false)}
+                className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0 text-[9.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              >
+                終了
+              </button>
+            </div>
+          )}
+
+          {/* Preview-Only Unpainted Inspection Highlight Overlay (never composited into export) */}
+          {activeSemanticInspection &&
+            activeSemanticInspection.candidates.length > 0 &&
+            activeSemanticInspection.width > 0 &&
+            activeSemanticInspection.height > 0 && (
+              <svg
+                data-testid="semantic-unpainted-overlay"
+                aria-label="未着色候補のプレビュー強調枠"
+                viewBox={`0 0 ${activeSemanticInspection.width} ${activeSemanticInspection.height}`}
+                preserveAspectRatio="none"
+                className="pointer-events-none absolute inset-0 z-25 h-full w-full"
+              >
+                {activeSemanticInspection.candidates.map((cand, idx) => {
+                  const isFocused = idx === activeSemanticInspection.activeIndex;
+                  return (
+                    <g key={cand.candidateId}>
+                      <rect
+                        x={cand.bounds.x}
+                        y={cand.bounds.y}
+                        width={Math.max(4, cand.bounds.width)}
+                        height={Math.max(4, cand.bounds.height)}
+                        fill={isFocused ? "rgba(244, 63, 94, 0.24)" : "rgba(245, 158, 11, 0.14)"}
+                        stroke={isFocused ? "#F43F5E" : "#F59E0B"}
+                        strokeWidth={isFocused ? 2.5 : 1.5}
+                        strokeDasharray={isFocused ? "4 2" : "3 3"}
+                      />
+                      {isFocused && (
+                        <circle
+                          cx={cand.centroidX}
+                          cy={cand.centroidY}
+                          r={4}
+                          fill="#F43F5E"
+                          stroke="#FFFFFF"
+                          strokeWidth={1.5}
+                        />
+                      )}
+                    </g>
+                  );
+                })}
+              </svg>
+            )}
 
           {/* Clone Stamp Source Crosshair Marker (Alt+Click reference point) */}
           {activeTool === "clone" && displayedCloneSource && (

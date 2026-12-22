@@ -138,6 +138,7 @@ import {
   resolveLayerPhotoDetailDehaze,
   usePhotoDetailDehazeState,
 } from "../photo/photoDetailDehazeStore";
+import { renderPhotoProToCanvas } from "../photo/photoProRenderer";
 import {
   isDefaultMagicWandConfig,
   photoProActions,
@@ -167,7 +168,13 @@ import {
   retouchHealActions,
   useRetouchHealState,
 } from "../photo/retouchHealStore";
+import { type SemanticPaintLayerRgbaSample, SemanticPaintPanel } from "../photo/SemanticPaintPanel";
 import { SnsBatchExportModal } from "../photo/SnsBatchExportModal";
+import {
+  resolveProjectSemanticPaint,
+  semanticPaintActions,
+  useSemanticPaintState,
+} from "../photo/semanticPaintStore";
 import { hasActiveSmartFilters, type SmartFilterStack } from "../photo/smartFilterMath";
 import { TextWarpTelopPanel } from "../photo/TextWarpTelopPanel";
 import {
@@ -337,6 +344,7 @@ export interface PhotoInspectorProps {
   initialRetouchHealOpen?: boolean;
   initialDodgeBurnOpen?: boolean;
   initialDetailDehazeOpen?: boolean;
+  initialSemanticPaintOpen?: boolean;
   initialSnsBatchOpen?: boolean;
   initialMagicWandOpen?: boolean;
   initialLiquifyOpen?: boolean;
@@ -429,6 +437,7 @@ export function PhotoInspector({
   initialRetouchHealOpen,
   initialDodgeBurnOpen,
   initialDetailDehazeOpen,
+  initialSemanticPaintOpen,
   initialSnsBatchOpen,
   initialMagicWandOpen,
   initialLiquifyOpen,
@@ -466,6 +475,7 @@ export function PhotoInspector({
   const retouchHealState = useRetouchHealState();
   const dodgeBurnState = useDodgeBurnState();
   const detailDehazeState = usePhotoDetailDehazeState();
+  const semanticPaintState = useSemanticPaintState();
   const compareEyedropperState = usePhotoCompareEyedropperState();
   const isAllOpenInitial = initialOpenSection === "all";
   const normalizedInitialSection = normalizePhotoInspectorSectionId(initialOpenSection);
@@ -510,6 +520,7 @@ export function PhotoInspector({
   const [retouchHealOpen, setRetouchHealOpen] = useState(initialRetouchHealOpen ?? false);
   const [dodgeBurnOpen, setDodgeBurnOpen] = useState(initialDodgeBurnOpen ?? false);
   const [detailDehazeOpen, setDetailDehazeOpen] = useState(initialDetailDehazeOpen ?? false);
+  const [semanticPaintOpen, setSemanticPaintOpen] = useState(initialSemanticPaintOpen ?? false);
   const [snsBatchSectionOpen, setSnsBatchSectionOpen] = useState(false);
   const [snsBatchModalOpen, setSnsBatchModalOpen] = useState(Boolean(initialSnsBatchOpen));
   const [magicWandOpen, setMagicWandOpen] = useState(
@@ -1723,12 +1734,14 @@ export function PhotoInspector({
             onTogglePaintActive={() => {
               if (!retouchHealState.paintActive) {
                 dodgeBurnActions.setPaintActive(false);
+                semanticPaintActions.setBucketPaintActive(false);
               }
               retouchHealActions.togglePaintActive();
             }}
             onStartPickCloneSource={() => {
               if (!retouchHealState.pickingCloneSource) {
                 dodgeBurnActions.setPaintActive(false);
+                semanticPaintActions.setBucketPaintActive(false);
               }
               retouchHealActions.setPickingCloneSource(!retouchHealState.pickingCloneSource);
             }}
@@ -1787,7 +1800,12 @@ export function PhotoInspector({
             onSetMode={handleDodgeBurnSetMode}
             onSetRange={handleDodgeBurnSetRange}
             onUpdateBrushParams={handleDodgeBurnUpdateBrushParams}
-            onTogglePaintActive={() => dodgeBurnActions.togglePaintActive()}
+            onTogglePaintActive={() => {
+              if (!dodgeBurnState.paintActive) {
+                semanticPaintActions.setBucketPaintActive(false);
+              }
+              dodgeBurnActions.togglePaintActive();
+            }}
             onToggleEnabled={handleDodgeBurnToggleEnabled}
             onToggleShowBeforeOriginal={handleDodgeBurnToggleShowBefore}
             onUndoLastStroke={handleDodgeBurnUndoStroke}
@@ -1845,6 +1863,100 @@ export function PhotoInspector({
             onToggleEnabled={handleDetailDehazeToggleEnabled}
             onToggleShowBeforeOriginal={handleDetailDehazeToggleShowBefore}
             onReset={handleDetailDehazeReset}
+          />
+        </details>
+
+        {/* 部位別色見本・隙間閉じ塗り・塗り残し検査（Issue #495・初期折りたたみ <details>） */}
+        <details
+          data-testid="photo-inspector-semantic-paint-section"
+          open={semanticPaintOpen}
+          onToggle={(e) => setSemanticPaintOpen(e.currentTarget.open)}
+          className="border-b border-[var(--border-subtle)]"
+        >
+          <summary
+            data-testid="photo-semantic-paint-summary"
+            className="flex h-[28px] cursor-pointer list-none items-center justify-between gap-1 bg-[var(--bg-surface)] px-2.5 text-[11px] font-semibold tracking-[0.03em] text-[var(--text-secondary)] select-none hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] [&::-webkit-details-marker]:hidden"
+          >
+            <span className="flex min-w-0 items-center gap-1">
+              {semanticPaintOpen ? (
+                <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+              ) : (
+                <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+              )}
+              <span className="truncate whitespace-nowrap">部位別色見本・隙間閉じ塗り</span>
+              {(() => {
+                const projSem = resolveProjectSemanticPaint(
+                  semanticPaintState,
+                  project?.id ?? null,
+                );
+                const layerSem = activeRetouchLayerId
+                  ? projSem.layers[activeRetouchLayerId]
+                  : undefined;
+                const count = layerSem?.regions.length ?? 0;
+                if (count === 0 && !semanticPaintState.bucketPaintActive) return null;
+                return (
+                  <span
+                    data-testid="photo-semantic-paint-badge"
+                    className="shrink-0 whitespace-nowrap rounded-[2px] bg-[var(--bg-panel)] px-1 font-mono text-[9px] text-[var(--text-muted)] tabular-nums"
+                  >
+                    {semanticPaintState.bucketPaintActive ? "塗り中" : `${count}箇所`}
+                  </span>
+                );
+              })()}
+            </span>
+          </summary>
+          <SemanticPaintPanel
+            projectId={project?.id ?? null}
+            layerId={activeRetouchLayerId}
+            layerName={selectedLayer?.name}
+            disabled={!project || !activeRetouchLayerId}
+            onCaptureLayerBaseRgba={(): SemanticPaintLayerRgbaSample | null => {
+              if (!project || typeof document === "undefined") return null;
+              const stageCanvas = document.querySelector<HTMLCanvasElement>(
+                '[data-testid="photo-canvas-stage"] canvas',
+              );
+              const aspect = project.canvas.width / Math.max(1, project.canvas.height);
+              const width =
+                stageCanvas && stageCanvas.width > 0
+                  ? stageCanvas.width
+                  : aspect >= 1
+                    ? 640
+                    : Math.round(640 * aspect);
+              const height =
+                stageCanvas && stageCanvas.height > 0
+                  ? stageCanvas.height
+                  : aspect >= 1
+                    ? Math.round(640 / aspect)
+                    : 640;
+              const offscreen = document.createElement("canvas");
+              offscreen.width = width;
+              offscreen.height = height;
+              const existingTauriPreview =
+                studio.clientMode === "tauri"
+                  ? (document.querySelector<HTMLImageElement>(
+                      '[data-testid="photo-tauri-preview-img"]',
+                    ) ?? null)
+                  : null;
+              renderPhotoProToCanvas(offscreen, project, studio.loadedImages, {
+                bypassAdjustment: false,
+                toneCurve: proState.toneCurve,
+                semanticPaint: null,
+                activeLayerId: activeRetouchLayerId,
+                strokes: proState.strokes,
+                healingPatches: proState.healingPatches,
+                cloneStrokes: proState.cloneStrokes,
+                isTauriMode: studio.clientMode === "tauri",
+                tauriPreviewImage: existingTauriPreview,
+              });
+              const offCtx = offscreen.getContext("2d", { willReadFrequently: true });
+              if (!offCtx) return null;
+              try {
+                const imgData = offCtx.getImageData(0, 0, width, height);
+                return { data: imgData.data, width, height };
+              } catch {
+                return null;
+              }
+            }}
           />
         </details>
 

@@ -16,6 +16,7 @@ use crate::features::project::domain::hub::{
     format_parent_display_path, format_standalone_parent_path, should_skip_scan_dir,
     DiscoveredProjectFile, ProjectHubConfig, ProjectSourceKind,
 };
+use crate::features::project::domain::production::ProjectProductionContext;
 use crate::features::project::domain::ProjectError;
 
 use super::format_unix_secs_iso8601;
@@ -162,6 +163,8 @@ struct ShtPeekHeader {
     #[serde(default)]
     layers: Vec<IgnoredAny>,
     timeline: Option<ShtPeekTimeline>,
+    #[serde(default)]
+    production_context: Option<ProjectProductionContext>,
 }
 
 fn is_sht_file(path: &Path) -> bool {
@@ -217,7 +220,7 @@ fn peek_sht_metadata(
         .ok()
         .and_then(|raw| serde_json::from_str::<ShtPeekHeader>(&raw).ok());
 
-    let (title, width, height, fps, layer_count, clip_count) = match parsed {
+    let (title, width, height, fps, layer_count, clip_count, production_context) = match parsed {
         Some(header) => {
             let title = header
                 .name
@@ -240,9 +243,20 @@ fn peek_sht_metadata(
                 .map(|tl| tl.tracks.iter().map(|t| t.clips.len()).sum::<usize>())
                 .and_then(|n| u32::try_from(n).ok())
                 .unwrap_or(0);
-            (title, width, height, fps, layer_count, clip_count)
+            let production_context = header
+                .production_context
+                .filter(|ctx| ctx.validate().is_ok());
+            (
+                title,
+                width,
+                height,
+                fps,
+                layer_count,
+                clip_count,
+                production_context,
+            )
         }
-        None => (fallback_title, 1920, 1080, 30, 0, 0),
+        None => (fallback_title, 1920, 1080, 30, 0, 0, None),
     };
 
     let canonical_path = canonicalize_string(file_path);
@@ -267,6 +281,7 @@ fn peek_sht_metadata(
         is_recent: source_kind == ProjectSourceKind::Recent,
         is_last_opened: false,
         last_opened_at: None,
+        production_context,
     })
 }
 

@@ -90,6 +90,7 @@ function matchWorkspaceSwitchDigit(event: ShortcutKeyboardEventLike): StudioWork
   if (event.code === "Digit2" || event.key === "2") return "timeline";
   if (event.code === "Digit3" || event.key === "3") return "audio";
   if (event.code === "Digit4" || event.key === "4") return "scene3d";
+  if (event.code === "Digit5" || event.key === "5") return "storyboard";
   return null;
 }
 
@@ -230,9 +231,9 @@ export function handleStudioShortcutKeyDown(
     return true;
   }
 
-  // Strictly isolate Photo/Timeline shortcuts so Audio / 3D workspaces never trigger
+  // Strictly isolate Photo/Timeline shortcuts so Audio / 3D / Storyboard workspaces never trigger
   // hidden Photo tools, zoom, or background Timeline playback/edits.
-  if (effectiveMode === "audio" || effectiveMode === "scene3d") {
+  if (effectiveMode === "audio" || effectiveMode === "scene3d" || effectiveMode === "storyboard") {
     return false;
   }
 
