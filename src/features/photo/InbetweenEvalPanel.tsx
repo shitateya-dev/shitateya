@@ -305,10 +305,10 @@ export function InbetweenEvalPanel({ projectId, disabled = false }: InbetweenEva
         )}
       </div>
 
-      {/* 回想衣装 vs 現在衣装 ＆ 固定原画・設定版(#509)確認 */}
+      {/* 回想衣装 vs 現在衣装 ＆ 固定原画・採用設定版確認 */}
       <div className="flex flex-col gap-1.5 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5 text-[10px]">
         <div className="flex items-center justify-between font-semibold text-[var(--text-secondary)]">
-          <span>採用衣装・設定版（#509）固定</span>
+          <span>採用衣装・設定版 固定</span>
           <span className="text-[var(--status-ok)]">
             取り違え {invariants.costumeMismatchCount}件
           </span>

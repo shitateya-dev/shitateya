@@ -419,13 +419,13 @@ export function LutBrowserPanel({
         />
         <span
           data-testid="lut-preview-before-badge"
-          className="pointer-events-none absolute top-1 left-1.5 rounded-[2px] bg-[rgba(20,21,24,0.78)] px-1 py-0.5 text-[9px] font-medium text-[var(--text-secondary)]"
+          className="pointer-events-none absolute top-1 left-1.5 rounded-[2px] bg-[var(--canvas-hud-bg)] px-1 py-0.5 text-[9px] font-medium text-[var(--canvas-hud-fg)]"
         >
           元画像
         </span>
         <span
           data-testid="lut-preview-after-badge"
-          className="pointer-events-none absolute top-1 right-1.5 rounded-[2px] bg-[rgba(20,21,24,0.78)] px-1 py-0.5 text-[9px] font-medium text-[var(--text-primary)]"
+          className="pointer-events-none absolute top-1 right-1.5 rounded-[2px] bg-[var(--canvas-hud-bg)] px-1 py-0.5 text-[9px] font-medium text-[var(--canvas-hud-fg)]"
         >
           {activeLut ? (bypassed ? "バイパス中" : `適用後 ${intensityPercent}%`) : "未適用"}
         </span>

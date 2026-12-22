@@ -162,7 +162,7 @@ function StereoLedVuMeter({
       data-silent={telemetry.silent ? "true" : "false"}
       data-clipping={telemetry.clipping ? "true" : "false"}
       aria-label={`${stripId} ステレオ VU メーター L ${leftPct}% R ${rightPct}%`}
-      className={`flex flex-col items-center rounded-[2px] border border-[var(--border-subtle)] bg-[#101216] p-[3px] ${
+      className={`flex flex-col items-center rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] p-[3px] ${
         wide ? "w-[30px]" : "w-[22px]"
       }`}
     >
@@ -171,7 +171,7 @@ function StereoLedVuMeter({
         data-testid={`mixer-clip-led-${stripId}`}
         data-clip-active={telemetry.clipping ? "true" : "false"}
         className={`mb-[3px] h-[4px] w-full rounded-[1px] ${
-          telemetry.clipping ? "bg-[#e05a5a] shadow-[0_0_6px_#e05a5a]" : "bg-[#242830]"
+          telemetry.clipping ? "bg-[#e05a5a] shadow-[0_0_6px_#e05a5a]" : "bg-[var(--bg-active)]"
         }`}
       />
       {/* Stereo L / R LED columns */}
@@ -448,7 +448,7 @@ function VerticalDbFader({
         onWheel={handleWheel}
         onKeyDown={handleKeyDown}
         onDoubleClick={onResetUnity}
-        className="relative flex w-[28px] cursor-ns-resize justify-center rounded-[2px] bg-[#121418] px-1 focus:outline-none focus:ring-1 focus:ring-[var(--accent-focus)]"
+        className="relative flex w-[28px] cursor-ns-resize justify-center rounded-[2px] bg-[var(--bg-subbar)] px-1 focus:outline-none focus:ring-1 focus:ring-[var(--accent-focus)]"
       >
         {/* 0 dB unity detent guideline */}
         <div
@@ -460,7 +460,7 @@ function VerticalDbFader({
         {/* Recessed fader rail */}
         <div
           aria-hidden="true"
-          className="pointer-events-none relative my-1.5 w-[4px] overflow-hidden rounded-full bg-[#090a0d] ring-1 ring-[#2a2e36]"
+          className="pointer-events-none relative my-1.5 w-[4px] overflow-hidden rounded-full bg-[var(--meter-well-bg)] ring-1 ring-[var(--border-default)]"
         >
           <div
             className="absolute inset-x-0 bottom-0 rounded-full opacity-75"
@@ -571,7 +571,7 @@ function TrackStripCard({
             data-testid={`mixer-bus-select-${track.id}`}
             value={track.outputBus}
             onChange={(e) => onOutputBusChange(e.target.value as MixerBusId)}
-            className="h-[20px] w-full rounded-[2px] border border-[var(--border-default)] bg-[#14161a] px-1 text-[10px] font-medium text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+            className="h-[20px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-subbar)] px-1 text-[10px] font-medium text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
           >
             {MIXER_BUS_OPTIONS.map((busOpt) => (
               <option key={busOpt.id} value={busOpt.id}>
@@ -589,8 +589,8 @@ function TrackStripCard({
           onClick={onToggleDspBypass}
           className={`flex h-[18px] w-full items-center justify-center gap-1 rounded-[2px] border text-[9px] font-semibold transition-colors ${
             track.dspBypassed
-              ? "border-[#d9a441]/70 bg-[#d9a441]/15 text-[#d9a441]"
-              : "border-[var(--border-subtle)] bg-[#17191e] text-[#3fb97a] hover:bg-[var(--bg-hover)]"
+              ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+              : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--status-ok)] hover:bg-[var(--bg-hover)]"
           }`}
         >
           <Power className="h-2.5 w-2.5" />
@@ -653,10 +653,10 @@ function TrackStripCard({
             onClick={onToggleMute}
             className={`h-[20px] rounded-[2px] border text-[10px] font-bold transition-colors ${
               track.muted
-                ? "border-[#e05a5a] bg-[#e05a5a] text-[#141518]"
+                ? "border-[var(--status-danger)] bg-[var(--status-danger)] text-[var(--status-danger-on-solid)]"
                 : isSoloMuted
-                  ? "border-[#e05a5a]/50 bg-[#e05a5a]/15 text-[#e05a5a]"
-                  : "border-[var(--border-default)] bg-[#191b20] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                  ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--status-danger)]"
+                  : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
             }`}
           >
             M
@@ -669,8 +669,8 @@ function TrackStripCard({
             onClick={onToggleSolo}
             className={`h-[20px] rounded-[2px] border text-[10px] font-bold transition-colors ${
               track.solo
-                ? "border-[#d9a441] bg-[#d9a441] text-[#141518]"
-                : "border-[var(--border-default)] bg-[#191b20] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                ? "border-[var(--status-warn)] bg-[var(--status-warn)] text-[var(--status-warn-on-solid)]"
+                : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
             }`}
           >
             S
@@ -697,7 +697,7 @@ function TrackStripCard({
       </div>
 
       {/* Digital dB Readout */}
-      <div className="mt-auto border-t border-[var(--border-subtle)] bg-[#16181d] px-1.5 py-1 text-center">
+      <div className="mt-auto border-t border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-1.5 py-1 text-center">
         <button
           type="button"
           onDoubleClick={onResetUnity}
@@ -757,8 +757,8 @@ function BusStripCard({
       data-ducking-gr-db={evaluated.duckingGainReductionDb}
       className={`flex shrink-0 flex-col rounded-[3px] border transition-colors ${
         isMaster
-          ? "w-[132px] border-[#3fb97a]/55 bg-[#1b1f24]"
-          : "w-[112px] border-[var(--border-default)] bg-[#1c1f25]"
+          ? "w-[132px] border-[var(--tone-emerald-border)] bg-[var(--bg-panel)]"
+          : "w-[112px] border-[var(--border-default)] bg-[var(--bg-panel)]"
       } ${selected ? "ring-1 ring-[var(--accent-focus)]" : ""}`}
     >
       <div className="h-[3px] w-full rounded-t-[2px]" style={{ backgroundColor: bus.colorHex }} />
@@ -771,7 +771,7 @@ function BusStripCard({
         <span className="font-timecode text-[10px] font-bold text-[var(--text-primary)]">
           {bus.name}
         </span>
-        <span className="rounded-[2px] bg-[#14161a] px-1 text-[8px] font-semibold text-[var(--text-secondary)]">
+        <span className="rounded-[2px] bg-[var(--bg-subbar)] px-1 text-[8px] font-semibold text-[var(--text-secondary)]">
           {isMaster ? "MAIN" : `${evaluated.routedTrackIds.length}ch`}
         </span>
       </button>
@@ -793,8 +793,8 @@ function BusStripCard({
           onClick={onToggleDspBypass}
           className={`flex h-[18px] w-full items-center justify-center gap-1 rounded-[2px] border text-[9px] font-semibold transition-colors ${
             bus.dspBypassed
-              ? "border-[#d9a441]/70 bg-[#d9a441]/15 text-[#d9a441]"
-              : "border-[var(--border-subtle)] bg-[#17191e] text-[#3fb97a] hover:bg-[var(--bg-hover)]"
+              ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+              : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--status-ok)] hover:bg-[var(--bg-hover)]"
           }`}
         >
           <Power className="h-2.5 w-2.5" />
@@ -804,7 +804,7 @@ function BusStripCard({
         {!isMaster && evaluated.duckingActive ? (
           <div
             data-testid={`mixer-bus-ducking-badge-${bus.id}`}
-            className="rounded-[2px] border border-[#d9a441]/60 bg-[#d9a441]/15 px-1 py-0.5 text-center font-timecode text-[9px] font-bold text-[#d9a441]"
+            className="rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1 py-0.5 text-center font-timecode text-[9px] font-bold text-[var(--tone-amber-fg)]"
           >
             DUCK -{evaluated.duckingGainReductionDb.toFixed(1)} dB
           </div>
@@ -835,8 +835,8 @@ function BusStripCard({
             onClick={onToggleMute}
             className={`flex h-[20px] items-center justify-center gap-1 rounded-[2px] border text-[10px] font-bold transition-colors ${
               bus.muted
-                ? "border-[#e05a5a] bg-[#e05a5a] text-[#141518]"
-                : "border-[var(--border-default)] bg-[#191b20] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                ? "border-[var(--status-danger)] bg-[var(--status-danger)] text-[var(--status-danger-on-solid)]"
+                : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
             }`}
           >
             {isMaster ? (
@@ -857,8 +857,8 @@ function BusStripCard({
               onClick={onToggleSolo}
               className={`h-[20px] rounded-[2px] border text-[10px] font-bold transition-colors ${
                 bus.solo
-                  ? "border-[#d9a441] bg-[#d9a441] text-[#141518]"
-                  : "border-[var(--border-default)] bg-[#191b20] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                  ? "border-[var(--status-warn)] bg-[var(--status-warn)] text-[var(--status-warn-on-solid)]"
+                  : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
               }`}
             >
               S
@@ -887,7 +887,7 @@ function BusStripCard({
       </div>
 
       {/* Digital dB & LUFS Readout */}
-      <div className="mt-auto border-t border-[var(--border-subtle)] bg-[#14161a] px-1.5 py-1 text-center">
+      <div className="mt-auto border-t border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-1.5 py-1 text-center">
         <button
           type="button"
           onDoubleClick={onResetUnity}
@@ -952,10 +952,10 @@ function SidechainDuckingStrip({
       data-ducking-active={duckingActive ? "true" : "false"}
       className={`flex w-[160px] shrink-0 flex-col rounded-[3px] border transition-colors ${
         duckingActive
-          ? "border-[#d9a441]/70 bg-[#1e1d19]"
+          ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)]"
           : ducking.enabled
-            ? "border-[var(--accent-focus)]/55 bg-[#1b1f26]"
-            : "border-[var(--border-default)] bg-[#191c22]"
+            ? "border-[var(--accent-focus)]/55 bg-[var(--bg-panel)]"
+            : "border-[var(--border-default)] bg-[var(--bg-panel)]"
       }`}
     >
       <div
@@ -966,7 +966,7 @@ function SidechainDuckingStrip({
       {/* Strip Title & ON/OFF Switch */}
       <div className="flex items-center justify-between gap-1 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1">
         <span className="flex items-center gap-1 text-[10px] font-bold tracking-[0.04em] text-[var(--text-primary)]">
-          <ArrowRightLeft className="h-2.5 w-2.5 text-[#d9a441]" />
+          <ArrowRightLeft className="h-2.5 w-2.5 text-[var(--tone-amber-fg)]" />
           <span>自動ダッキング</span>
         </span>
         <button
@@ -977,8 +977,8 @@ function SidechainDuckingStrip({
           onClick={onToggleEnabled}
           className={`rounded-[2px] px-1.5 py-0.5 text-[9px] font-bold transition-colors ${
             ducking.enabled
-              ? "bg-[#d9a441] text-[#141518]"
-              : "border border-[var(--border-default)] bg-[#14161a] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              ? "bg-[var(--status-warn)] text-[var(--status-warn-on-solid)]"
+              : "border border-[var(--border-default)] bg-[var(--bg-subbar)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
           }`}
         >
           {ducking.enabled ? "ON" : "OFF"}
@@ -986,7 +986,7 @@ function SidechainDuckingStrip({
       </div>
 
       {/* Route Summary & Live Reduction */}
-      <div className="flex items-center justify-between border-b border-[var(--border-subtle)] bg-[#14161a] px-2 py-1 text-[9px]">
+      <div className="flex items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-2 py-1 text-[9px]">
         <span className="font-semibold text-[var(--text-secondary)]">
           {triggerOpt?.shortLabel ?? "DLG"} → {targetOpt?.shortLabel ?? "BGM"}
         </span>
@@ -994,7 +994,7 @@ function SidechainDuckingStrip({
           data-testid="fairlight-mixer-ducking-live-gr"
           className={`font-timecode font-bold ${
             duckingActive
-              ? "text-[#d9a441]"
+              ? "text-[var(--tone-amber-fg)]"
               : ducking.enabled
                 ? "text-[var(--accent-focus)]"
                 : "text-[var(--text-muted)]"
@@ -1108,7 +1108,7 @@ function SidechainDuckingStrip({
       </div>
 
       {/* Live Attenuation Meter Bar */}
-      <div className="mt-auto border-t border-[var(--border-subtle)] bg-[#14161a] px-2 py-1.5">
+      <div className="mt-auto border-t border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-2 py-1.5">
         <div className="mb-1 flex items-center justify-between text-[8px] text-[var(--text-muted)]">
           <span>減衰メーター</span>
           <span className="font-timecode">
@@ -1117,7 +1117,7 @@ function SidechainDuckingStrip({
         </div>
         <div
           data-testid="fairlight-mixer-ducking-gr-meter"
-          className="h-[6px] w-full overflow-hidden rounded-[1px] bg-[#0e1014] ring-1 ring-[#262a33]"
+          className="h-[6px] w-full overflow-hidden rounded-[1px] bg-[var(--meter-well-bg)] ring-1 ring-[var(--border-default)]"
         >
           <div
             className="h-full bg-[#d9a441] transition-all duration-75"
@@ -1184,7 +1184,7 @@ export function FairlightMixerConsole({
       data-ducking-enabled={mixerState.ducking.enabled ? "true" : "false"}
       data-ducking-active={evaluation.ducking.active ? "true" : "false"}
       aria-label="Fairlight マルチトラック・ミキサーコンソール"
-      className="flex shrink-0 flex-col overflow-hidden rounded-[4px] border border-[var(--border-default)] bg-[#16181c] text-[var(--text-primary)]"
+      className="flex shrink-0 flex-col overflow-hidden rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)]"
     >
       {/* Top Studio Console Header */}
       <header className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-panel)] px-3 py-1.5">
@@ -1197,8 +1197,8 @@ export function FairlightMixerConsole({
             data-testid="fairlight-mixer-transport-badge"
             className={`rounded-[2px] px-1.5 py-0.5 text-[9px] font-semibold ${
               isPlaying
-                ? "bg-[#3fb97a]/15 text-[#3fb97a] ring-1 ring-inset ring-[#3fb97a]/40"
-                : "bg-[#25282e] text-[var(--text-muted)]"
+                ? "bg-[#3fb97a]/15 text-[var(--status-ok)] ring-1 ring-inset ring-[#3fb97a]/40"
+                : "bg-[var(--bg-surface)] text-[var(--text-muted)]"
             }`}
           >
             {isPlaying ? "再生中" : "停止中・無音"}
@@ -1225,7 +1225,7 @@ export function FairlightMixerConsole({
             className={`flex h-[22px] items-center gap-1.5 rounded-[2px] border px-2 text-[10px] font-semibold transition-colors ${
               mixerState.ducking.enabled
                 ? evaluation.ducking.active
-                  ? "border-[#d9a441] bg-[#d9a441]/20 text-[#d9a441]"
+                  ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
                   : "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--accent-focus)]"
                 : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
             }`}
@@ -1248,7 +1248,7 @@ export function FairlightMixerConsole({
             onClick={() => commitState(clearAllMixerSolos(mixerState))}
             className={`h-[22px] rounded-[2px] border px-2 text-[10px] font-semibold transition-colors ${
               anySoloActive
-                ? "border-[#d9a441] bg-[#d9a441]/20 text-[#d9a441]"
+                ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
                 : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)] opacity-50"
             }`}
           >
@@ -1262,7 +1262,7 @@ export function FairlightMixerConsole({
             onClick={() => commitState(clearAllMixerMutes(mixerState))}
             className={`h-[22px] rounded-[2px] border px-2 text-[10px] font-semibold transition-colors ${
               anyMuteActive
-                ? "border-[#e05a5a] bg-[#e05a5a]/20 text-[#e05a5a]"
+                ? "border-[var(--btn-danger-border)] bg-[#e05a5a]/20 text-[var(--status-danger)]"
                 : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)] opacity-50"
             }`}
           >
@@ -1296,7 +1296,7 @@ export function FairlightMixerConsole({
             {mixerState.tracks.length === 0 ? (
               <div
                 data-testid="fairlight-mixer-empty-tracks"
-                className="flex min-h-[260px] w-[240px] flex-col items-center justify-center gap-2.5 rounded-[3px] border border-dashed border-[var(--border-default)] bg-[#181b21] px-4 py-5 text-center"
+                className="flex min-h-[260px] w-[240px] flex-col items-center justify-center gap-2.5 rounded-[3px] border border-dashed border-[var(--border-default)] bg-[var(--bg-panel)] px-4 py-5 text-center"
               >
                 <SlidersVertical className="h-5 w-5 text-[var(--text-muted)]" />
                 <div className="space-y-1">
@@ -1313,7 +1313,7 @@ export function FairlightMixerConsole({
                       type="button"
                       data-testid="fairlight-mixer-add-audio-track"
                       onClick={() => onAddAudioTrack("audio_ambient")}
-                      className="flex h-[26px] items-center gap-1 rounded-[2px] bg-[var(--accent-focus)] px-3 text-[10px] font-semibold text-[#0d0f14] transition-colors hover:brightness-110"
+                      className="flex h-[26px] items-center gap-1 rounded-[2px] bg-[var(--accent-focus)] px-3 text-[10px] font-semibold text-[var(--accent-on-solid)] transition-colors hover:brightness-110"
                     >
                       <Plus className="h-3 w-3" />
                       <span>音声トラックを追加</span>
@@ -1454,7 +1454,7 @@ export function FairlightMixerConsole({
 
         {/* Section 3: Master Bus Strip */}
         <div data-testid="fairlight-mixer-master-section" className="flex flex-col gap-1.5">
-          <div className="px-0.5 text-[9px] font-semibold tracking-[0.04em] text-[#3fb97a]">
+          <div className="px-0.5 text-[9px] font-semibold tracking-[0.04em] text-[var(--status-ok)]">
             マスターバス
           </div>
           <BusStripCard

@@ -83,11 +83,13 @@ use crate::features::render::domain::{
     VectorContentSpec, VectorLayerSpec,
 };
 use crate::features::timeline::adapters::{
+    export_timeline_png_sequence as export_timeline_png_sequence_adapter,
     resolve_subtitle_font as resolve_subtitle_font_adapter,
     resolve_subtitle_font_with_weight as resolve_subtitle_font_with_weight_adapter,
-    BeatDetectionAdapter, FfmpegAudioClipDecoder, FfmpegMotionAnalyzer, FfprobeFrameRateProbe,
-    InMemoryTimelineRepository, Model3dAwareTimelineFrameRenderer, PreviewCacheManager,
-    WalkingSkeletonVideoExporter,
+    scan_png_sequence_directory as scan_png_sequence_directory_adapter,
+    validate_image_sequence_files_exist, BeatDetectionAdapter, FfmpegAudioClipDecoder,
+    FfmpegMotionAnalyzer, FfprobeFrameRateProbe, InMemoryTimelineRepository,
+    Model3dAwareTimelineFrameRenderer, PreviewCacheManager, WalkingSkeletonVideoExporter,
 };
 use crate::features::timeline::application::flows::{
     BatchClipDraft, TimelineFlows, TrackStatePatch,
@@ -97,8 +99,9 @@ use crate::features::timeline::domain::{
     ClipColorAdjustment, ClipFitMode, ClipPlacementMode, ClipSceneSettingRefs, ClipTransform,
     CompoundClipDefinition, CompoundClipImpactSummary, CompoundClipSelectionRef,
     CompoundInstanceMeta, CreateCompoundClipSpec, DetectedBeats, DuckingRule,
-    DuplicateCompoundIndependentSpec, EffectSpec, ExportedVideoVariantResult, KeyframeSpec,
-    Model3dClipMotionPatch, Model3dClipSpec, NestedClipPatch, PlaceCompoundReferenceSpec,
+    DuplicateCompoundIndependentSpec, EffectSpec, ExportedVideoVariantResult, GapPolicy,
+    ImageSequenceClipSpec, KeyframeSpec, Model3dClipMotionPatch, Model3dClipSpec, NestedClipPatch,
+    PlaceCompoundReferenceSpec, PngSequenceExportOutcome, PngSequenceExportSpec,
     RenderedAudioChunk, RenderedTimelineFrame, SpeedRampSpec, StyledTransitionSpec, SubtitleCue,
     TimelineClip, TimelineError, TimelineMarker, TimelineSequence, TrackKind, TransitionSpec,
     VideoEncodingSettings, VideoExportOutcome, VideoExportProgress, VideoExportSpec,
@@ -2875,6 +2878,144 @@ impl ShitateyaApp {
         })
     }
 
+    /// Parses and imports a list of numbered transparent PNG files as a single frame-accurate
+    /// timeline image sequence clip.
+    #[allow(clippy::too_many_arguments)]
+    pub fn import_image_sequence_clip_from_paths(
+        &self,
+        project_id: &str,
+        track_id: &str,
+        clip_id: String,
+        name: String,
+        paths: &[String],
+        gap_policy: GapPolicy,
+        substitute_path: Option<String>,
+        start_frame: u64,
+        placement_mode: ClipPlacementMode,
+        transform: Option<ClipTransform>,
+        source: &str,
+    ) -> Result<TimelineSequence, CoreError> {
+        let spec = ImageSequenceClipSpec::from_paths(paths, gap_policy, substitute_path)?;
+        validate_image_sequence_files_exist(&spec)?;
+        self.record_timeline_edit(project_id, source, "Image sequence imported", || {
+            Ok(self.timeline_flows().add_image_sequence_clip(
+                project_id,
+                track_id,
+                clip_id,
+                name,
+                spec,
+                start_frame,
+                placement_mode,
+                transform,
+            )?)
+        })
+    }
+
+    /// Scans a directory of numbered transparent PNG files and imports them as a single
+    /// frame-accurate timeline image sequence clip.
+    #[allow(clippy::too_many_arguments)]
+    pub fn import_image_sequence_clip_from_dir(
+        &self,
+        project_id: &str,
+        track_id: &str,
+        clip_id: String,
+        name: String,
+        dir_path: &str,
+        gap_policy: GapPolicy,
+        substitute_path: Option<String>,
+        start_frame: u64,
+        placement_mode: ClipPlacementMode,
+        transform: Option<ClipTransform>,
+        source: &str,
+    ) -> Result<TimelineSequence, CoreError> {
+        let spec = scan_png_sequence_directory_adapter(
+            std::path::Path::new(dir_path),
+            gap_policy,
+            substitute_path,
+        )?;
+        validate_image_sequence_files_exist(&spec)?;
+        self.record_timeline_edit(project_id, source, "Image sequence imported", || {
+            Ok(self.timeline_flows().add_image_sequence_clip(
+                project_id,
+                track_id,
+                clip_id,
+                name,
+                spec,
+                start_frame,
+                placement_mode,
+                transform,
+            )?)
+        })
+    }
+
+    /// Updates the gap handling policy for an existing image sequence clip.
+    pub fn set_clip_image_sequence_gap_policy(
+        &self,
+        project_id: &str,
+        clip_id: &str,
+        gap_policy: GapPolicy,
+        substitute_path: Option<String>,
+        source: &str,
+    ) -> Result<TimelineSequence, CoreError> {
+        if gap_policy == GapPolicy::SubstitutePath {
+            if let Some(ref path) = substitute_path {
+                if !path.trim().is_empty() && !std::path::Path::new(path).is_file() {
+                    return Err(CoreError::Timeline(TimelineError::InvalidSpec(format!(
+                        "差し替え用PNG画像が見つかりません: {path}"
+                    ))));
+                }
+            }
+        }
+        self.record_timeline_edit(
+            project_id,
+            source,
+            "Image sequence gap policy updated",
+            || {
+                Ok(self.timeline_flows().set_clip_image_sequence_gap_policy(
+                    project_id,
+                    clip_id,
+                    gap_policy,
+                    substitute_path,
+                )?)
+            },
+        )
+    }
+
+    /// Replaces (or fills) a single numbered frame slot within an image sequence clip.
+    pub fn replace_clip_image_sequence_frame(
+        &self,
+        project_id: &str,
+        clip_id: &str,
+        frame_number: u64,
+        new_path: String,
+        source: &str,
+    ) -> Result<TimelineSequence, CoreError> {
+        if !std::path::Path::new(new_path.trim()).is_file() {
+            return Err(CoreError::Timeline(TimelineError::InvalidSpec(format!(
+                "差し替え用フレームPNGが見つかりません: {new_path}"
+            ))));
+        }
+        self.record_timeline_edit(project_id, source, "Image sequence frame replaced", || {
+            Ok(self.timeline_flows().replace_clip_image_sequence_frame(
+                project_id,
+                clip_id,
+                frame_number,
+                new_path,
+            )?)
+        })
+    }
+
+    /// Exports the timeline (or specified frame range) as a numbered transparent PNG sequence
+    /// using the exact same frame renderer as Preview PNG.
+    pub fn export_timeline_png_sequence(
+        &self,
+        project_id: &str,
+        spec: &PngSequenceExportSpec,
+    ) -> Result<PngSequenceExportOutcome, CoreError> {
+        let sequence = self.timeline_flows().get_timeline(project_id)?;
+        let outcome = export_timeline_png_sequence_adapter(&sequence, spec, &self.frame_renderer)?;
+        Ok(outcome)
+    }
     pub fn set_audio_split_edit(
         &self,
         project_id: &str,

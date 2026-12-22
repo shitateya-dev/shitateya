@@ -463,7 +463,7 @@ export function ProEditsInspectorTab({ studio, selectedClip }: ProEditsInspector
             ) : (
               <ChevronRight className="h-3.5 w-3.5" />
             )}
-            <Layers className="h-3 w-3 text-[#a882ff]" />
+            <Layers className="h-3 w-3 text-[var(--tone-purple-icon)]" />
             <span>調整クリップ</span>
           </span>
           <span className="text-[10px] font-normal text-[var(--text-muted)] tabular-nums">
@@ -478,9 +478,9 @@ export function ProEditsInspectorTab({ studio, selectedClip }: ProEditsInspector
                 type="button"
                 data-testid="inspector-add-adjustment-btn"
                 onClick={() => proEditsStoreActions.addAdjustmentClip(studio.playheadMs, 2000)}
-                className="flex h-[24px] flex-1 items-center justify-center gap-1 rounded-[2px] border border-[#8a63c6] bg-[#342847] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[#3f3157]"
+                className="flex h-[24px] flex-1 items-center justify-center gap-1 rounded-[2px] border border-[var(--tone-purple-border)] bg-[var(--tone-purple-bg-strong)] px-2 text-[10px] font-medium text-[var(--tone-purple-fg)] hover:bg-[var(--tone-purple-bg-hover)]"
               >
-                <Plus className="h-3 w-3 text-[#c4a7ff]" />
+                <Plus className="h-3 w-3 text-[var(--tone-purple-icon)]" />
                 <span>現在位置に調整クリップを追加</span>
               </button>
             </div>
@@ -500,7 +500,7 @@ export function ProEditsInspectorTab({ studio, selectedClip }: ProEditsInspector
                         key={adj.id}
                         className={`flex items-center justify-between gap-1 rounded-[2px] border px-1.5 py-1 ${
                           active
-                            ? "border-[#a882ff] bg-[#342847]/75"
+                            ? "border-[var(--tone-purple-border)] bg-[var(--tone-purple-bg-strong)]"
                             : "border-[var(--border-subtle)] bg-[var(--bg-surface)]"
                         }`}
                       >
@@ -526,7 +526,7 @@ export function ProEditsInspectorTab({ studio, selectedClip }: ProEditsInspector
                           <div className="truncate text-[10px] font-medium text-[var(--text-primary)]">
                             {adj.name}
                           </div>
-                          <div className="truncate text-[9px] text-[var(--text-muted)] tabular-nums">
+                          <div className="truncate text-[9px] text-[var(--text-secondary)] tabular-nums">
                             {formatRulerLabel(adj.startMs)} –{" "}
                             {formatRulerLabel(adj.startMs + adj.durationMs)}
                             {tags.length > 0 ? ` · ${tags.join(" / ")}` : ""}
@@ -1147,7 +1147,7 @@ export function ProEditsInspectorTab({ studio, selectedClip }: ProEditsInspector
             ) : (
               <ChevronRight className="h-3.5 w-3.5" />
             )}
-            <Activity className="h-3 w-3 text-[#f59e0b]" />
+            <Activity className="h-3 w-3 text-[var(--tone-amber-fg)]" />
             <span>マーカー・BGM ビート</span>
           </span>
           <span className="text-[10px] font-normal text-[var(--text-muted)] tabular-nums">
@@ -1161,7 +1161,10 @@ export function ProEditsInspectorTab({ studio, selectedClip }: ProEditsInspector
           <div className="space-y-2 px-2.5 py-2">
             <div className="flex items-center justify-between rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1 text-[10px] tabular-nums">
               <span className="text-[var(--text-muted)]">推定テンポ</span>
-              <span data-testid="estimated-bpm-readout" className="font-semibold text-[#f59e0b]">
+              <span
+                data-testid="estimated-bpm-readout"
+                className="font-semibold text-[var(--tone-amber-fg)]"
+              >
                 {proEdits.lastBeatDetection
                   ? `${proEdits.lastBeatDetection.estimatedBpm.toFixed(1)} BPM · ${proEdits.lastBeatDetection.beatCount} 拍 (${proEdits.lastBeatDetection.downbeatCount} 小節頭)`
                   : `基準 ${proEdits.beatTargetBpm} BPM (未検出)`}
@@ -1188,7 +1191,7 @@ export function ProEditsInspectorTab({ studio, selectedClip }: ProEditsInspector
                 onClick={handleDetectBeats}
                 className="flex h-[24px] flex-1 items-center justify-center gap-1 rounded-[2px] border border-[#f59e0b]/60 bg-[#f59e0b]/15 px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[#f59e0b]/25 disabled:opacity-50"
               >
-                <Activity className="h-3 w-3 text-[#f59e0b]" />
+                <Activity className="h-3 w-3 text-[var(--tone-amber-fg)]" />
                 <span>{proEdits.detectingBeats ? "解析中..." : "BGM ビート検出"}</span>
               </button>
               <button
@@ -1245,7 +1248,7 @@ export function ProEditsInspectorTab({ studio, selectedClip }: ProEditsInspector
                     onClick={() => proEditsStoreActions.setBeatMarkerDisplayMode("downbeats_only")}
                     className={`rounded-[2px] border px-1.5 py-0.5 text-[9px] transition-colors ${
                       proEdits.beatMarkerDisplayMode === "downbeats_only"
-                        ? "border-[#f59e0b] bg-[#f59e0b]/15 text-[#f59e0b]"
+                        ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
                         : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                     }`}
                   >
@@ -1285,7 +1288,7 @@ export function ProEditsInspectorTab({ studio, selectedClip }: ProEditsInspector
                         {marker.label}
                       </span>
                       {marker.isDownbeat && (
-                        <span className="shrink-0 rounded-[2px] border border-[#f59e0b]/60 bg-[#f59e0b]/15 px-1 text-[8px] font-semibold text-[#f59e0b]">
+                        <span className="shrink-0 rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1 text-[8px] font-semibold text-[var(--tone-amber-fg)]">
                           1拍目
                         </span>
                       )}

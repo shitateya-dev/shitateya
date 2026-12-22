@@ -591,7 +591,7 @@ export function ProjectSettingsModal({
             type="button"
             disabled={busy}
             onClick={() => void handleApply()}
-            className="rounded-[3px] bg-[var(--accent-focus)] px-3.5 py-1 text-[11px] font-medium text-[#111318] hover:brightness-110 disabled:opacity-50"
+            className="rounded-[3px] bg-[var(--accent-focus)] px-3.5 py-1 text-[11px] font-medium text-[var(--accent-on-solid)] hover:brightness-110 disabled:opacity-50"
           >
             {busy ? "適用中..." : "設定を適用"}
           </button>

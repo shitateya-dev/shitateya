@@ -173,7 +173,7 @@ export function ColorNodeGraphPanel({
             title="特定色キーと部分補正を並列ミキサーで合成します"
             className={`flex h-[20px] items-center gap-0.5 whitespace-nowrap border-l border-[var(--border-default)] px-1.5 text-[9px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
               graph.topology === "parallel"
-                ? "bg-amber-500/20 text-amber-200"
+                ? "bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
                 : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             }`}
           >
@@ -183,10 +183,10 @@ export function ColorNodeGraphPanel({
         </fieldset>
       </div>
 
-      {/* Interactive Dark-Studio SVG Node-Graph Canvas */}
+      {/* Interactive Theme-Adaptive SVG Node-Graph Canvas */}
       <div
         data-testid="color-node-graph-canvas-wrap"
-        className="overflow-x-auto rounded-[3px] border border-[var(--border-subtle)] bg-[#0c0e13]"
+        className="overflow-x-auto rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)]"
       >
         <svg
           data-testid="color-node-graph-svg"
@@ -199,7 +199,7 @@ export function ColorNodeGraphPanel({
         >
           <defs>
             <pattern id="color-node-grid-dots" width="14" height="14" patternUnits="userSpaceOnUse">
-              <circle cx="2" cy="2" r="0.7" fill="#1e2430" />
+              <circle cx="2" cy="2" r="0.7" fill="var(--border-default)" />
             </pattern>
             <linearGradient id="color-node-hsl-bar" x1="0%" y1="0%" x2="100%" y2="0%">
               <stop offset="0%" stopColor="#ef4444" />
@@ -215,7 +215,7 @@ export function ColorNodeGraphPanel({
             y="0"
             width={layout.viewBoxWidth}
             height={layout.viewBoxHeight}
-            fill="#0c0e13"
+            fill="var(--bg-canvas)"
           />
           <rect
             x="0"
@@ -263,7 +263,7 @@ export function ColorNodeGraphPanel({
               x={layout.inputPort.x}
               y={layout.inputPort.y + 16}
               textAnchor="middle"
-              fill="#94a3b8"
+              fill="var(--text-secondary)"
               fontSize="9"
               fontWeight="600"
             >
@@ -285,7 +285,7 @@ export function ColorNodeGraphPanel({
               x={layout.outputPort.x}
               y={layout.outputPort.y + 16}
               textAnchor="middle"
-              fill="#94a3b8"
+              fill="var(--text-secondary)"
               fontSize="9"
               fontWeight="600"
             >
@@ -403,11 +403,11 @@ export function ColorNodeGraphPanel({
                   width={card.width}
                   height={card.height}
                   rx="4"
-                  fill={card.node.bypassed ? "#11141a" : "#171b24"}
+                  fill={card.node.bypassed ? "var(--bg-subbar)" : "var(--bg-surface)"}
                   stroke={borderStroke}
                   strokeWidth={isSelected ? 1.6 : 1.1}
                   strokeDasharray={card.node.bypassed ? "3 2" : undefined}
-                  opacity={card.node.bypassed ? 0.58 : 1}
+                  opacity={card.node.bypassed ? 0.65 : 1}
                 />
 
                 {/* Input / Output Socket Dots */}
@@ -428,7 +428,7 @@ export function ColorNodeGraphPanel({
                 <text
                   x={card.x + 6}
                   y={card.y + 12}
-                  fill={card.node.bypassed ? "#64748b" : "#94a3b8"}
+                  fill={card.node.bypassed ? "var(--text-muted)" : "var(--text-secondary)"}
                   fontSize="8.5"
                   fontFamily="monospace"
                   fontWeight="700"
@@ -442,7 +442,7 @@ export function ColorNodeGraphPanel({
                   x={card.cx}
                   y={card.y + 26}
                   textAnchor="middle"
-                  fill={card.node.bypassed ? "#64748b" : "#e2e8f0"}
+                  fill={card.node.bypassed ? "var(--text-muted)" : "var(--text-primary)"}
                   fontSize={card.shortLabel.length >= 6 ? "8.6" : "9.5"}
                   fontWeight="600"
                 >
