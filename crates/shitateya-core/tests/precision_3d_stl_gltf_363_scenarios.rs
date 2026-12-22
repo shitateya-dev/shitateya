@@ -1001,6 +1001,7 @@ fn scenario_3_gltf_parent_child_hierarchy_transforms_and_smooth_vertex_normal_sh
                 ..LightingRig::default()
             },
             duration_sec: 1.0,
+            ..Scene3D::default()
         };
         let buf = render_scene_frame(
             &scene,

@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::features::scene3d::domain::animation::{
     evaluate_camera_at_time, evaluate_transform_at_time, Camera3D, Transform3D,
 };
+use crate::features::scene3d::domain::dof::{apply_depth_of_field_rgba, DepthOfFieldConfig};
 use crate::features::scene3d::domain::math::{
     fast_pow_unit, float_to_u8, linear_to_srgb_fast, transform_normal, ColorRgba, Vec2, Vec3, Vec4,
 };
@@ -34,6 +35,7 @@ pub struct RasterScratch {
     depth_buf: Vec<f32>,
     tri_id_buf: Vec<u32>,
     transformed_verts: Vec<ClipVertex>,
+    out_depth_buf: Vec<f32>,
 }
 
 /// Zero-copy single-mesh render request used by bridge/export callers that already own a cached
@@ -45,6 +47,7 @@ pub struct SingleMeshRenderParams<'a> {
     pub use_mesh_materials: bool,
     pub camera: &'a Camera3D,
     pub lighting: &'a LightingRig,
+    pub dof: DepthOfFieldConfig,
     pub settings: RenderSettings,
     /// When `true`, assumes `mesh.validate()` was already verified when loaded into cache.
     pub mesh_already_validated: bool,
@@ -409,6 +412,7 @@ pub fn render_scene_frame_with_scratch(
         &objects,
         &camera,
         &scene.lighting,
+        scene.dof,
         *settings,
         scratch,
         allow_internal_parallel,
@@ -433,6 +437,7 @@ pub fn render_single_mesh_into(
     params.settings.validate()?;
     validate_camera(params.camera)?;
     params.lighting.validate()?;
+    params.dof.validate()?;
     params.material.validate()?;
     if !params.transform.is_finite() {
         return Err(Scene3DError::InvalidConfig(
@@ -463,6 +468,7 @@ pub fn render_single_mesh_into(
         &objects,
         params.camera,
         params.lighting,
+        params.dof,
         params.settings,
         scratch,
         params.allow_internal_parallel,
@@ -477,6 +483,7 @@ fn render_objects_into_rgba(
     objects: &[RenderObjectInput<'_>],
     camera: &Camera3D,
     lighting_rig: &LightingRig,
+    dof: DepthOfFieldConfig,
     settings: RenderSettings,
     scratch: &mut RasterScratch,
     allow_internal_parallel: bool,
@@ -722,8 +729,28 @@ fn render_objects_into_rgba(
         1
     };
 
+    let dof_active = dof.is_active();
+    let frame_pixel_count = (settings.width as usize) * (settings.height as usize);
+    if dof_active {
+        if scratch.out_depth_buf.len() < frame_pixel_count {
+            scratch
+                .out_depth_buf
+                .resize(frame_pixel_count, f32::INFINITY);
+        }
+        scratch.out_depth_buf[..frame_pixel_count].fill(f32::INFINITY);
+    }
+
     if parallel_threads <= 1 {
         let out_row_bytes = (settings.width as usize) * 4;
+        let out_row_depth = settings.width as usize;
+        let band_depth_opt = if dof_active {
+            Some(
+                &mut scratch.out_depth_buf
+                    [(out_y0 as usize) * out_row_depth..(out_y1 as usize) * out_row_depth],
+            )
+        } else {
+            None
+        };
         render_band_in_strips(
             &opaque_tris,
             &masked_tris,
@@ -741,12 +768,22 @@ fn render_objects_into_rgba(
             &mut scratch.depth_buf,
             &mut scratch.tri_id_buf,
             &mut out_pixels[(out_y0 as usize) * out_row_bytes..(out_y1 as usize) * out_row_bytes],
+            band_depth_opt,
         );
     } else {
         let out_row_bytes = (settings.width as usize) * 4;
+        let out_row_depth = settings.width as usize;
         let rows_per_band = tile_out_h.div_ceil(parallel_threads as u32);
         let active_slice =
             &mut out_pixels[(out_y0 as usize) * out_row_bytes..(out_y1 as usize) * out_row_bytes];
+        let mut active_depth_slice = if dof_active {
+            Some(
+                &mut scratch.out_depth_buf
+                    [(out_y0 as usize) * out_row_depth..(out_y1 as usize) * out_row_depth],
+            )
+        } else {
+            None
+        };
 
         let opaque_ref = &opaque_tris;
         let masked_ref = &masked_tris;
@@ -760,6 +797,12 @@ fn render_objects_into_rgba(
                 let band_h = rows_per_band.min(out_y1 - cur_y);
                 let band_bytes = (band_h as usize) * out_row_bytes;
                 let (band_slice, rest) = remaining.split_at_mut(band_bytes);
+                let band_depth_opt = active_depth_slice.take().map(|depth_rem| {
+                    let (d_band, d_rest) =
+                        depth_rem.split_at_mut((band_h as usize) * out_row_depth);
+                    active_depth_slice = Some(d_rest);
+                    d_band
+                });
                 let band_y0 = cur_y;
                 let band_y1 = cur_y + band_h;
                 cur_y = band_y1;
@@ -786,10 +829,25 @@ fn render_objects_into_rgba(
                         &mut local_depth,
                         &mut local_tri_id,
                         band_slice,
+                        band_depth_opt,
                     );
                 });
             }
         });
+    }
+
+    if dof_active {
+        apply_depth_of_field_rgba(
+            out_pixels,
+            &scratch.out_depth_buf[..frame_pixel_count],
+            settings.width,
+            settings.height,
+            (out_x0, out_x1, out_y0, out_y1),
+            camera,
+            &dof,
+            settings.alpha_mode,
+            allow_internal_parallel,
+        );
     }
 
     if is_transparent_bg {
@@ -826,6 +884,7 @@ fn render_band_in_strips(
     depth_buf: &mut Vec<f32>,
     tri_id_buf: &mut Vec<u32>,
     band_out_pixels: &mut [u8],
+    mut band_out_depth: Option<&mut [f32]>,
 ) {
     let ss = u32::from(settings.supersample);
     let rh_total = settings.height * ss;
@@ -1001,8 +1060,57 @@ fn render_band_in_strips(
             );
         }
 
+        if let Some(ref mut out_depth) = band_out_depth {
+            write_strip_depth_to_out(
+                depth_slice,
+                ss,
+                tile_out_w as usize,
+                strip_out_h as usize,
+                out_x0 as usize,
+                strip_rel_y0,
+                out_w,
+                out_depth,
+            );
+        }
+
         strip_out_y0 = strip_out_y1;
         strip_idx += 1;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_strip_depth_to_out(
+    depth_slice: &[f32],
+    ss: u32,
+    tile_out_w: usize,
+    strip_out_h: usize,
+    out_x0: usize,
+    strip_rel_y0: usize,
+    out_w: usize,
+    band_out_depth: &mut [f32],
+) {
+    if ss == 2 {
+        let src_w = tile_out_w * 2;
+        for ly in 0..strip_out_h {
+            let row0 = (ly * 2) * src_w;
+            let row1 = row0 + src_w;
+            let dst_row = (strip_rel_y0 + ly) * out_w + out_x0;
+            for lx in 0..tile_out_w {
+                let sx = lx * 2;
+                let d00 = depth_slice[row0 + sx];
+                let d10 = depth_slice[row0 + sx + 1];
+                let d01 = depth_slice[row1 + sx];
+                let d11 = depth_slice[row1 + sx + 1];
+                band_out_depth[dst_row + lx] = d00.min(d10).min(d01).min(d11);
+            }
+        }
+    } else {
+        for ly in 0..strip_out_h {
+            let src_row = ly * tile_out_w;
+            let dst_row = (strip_rel_y0 + ly) * out_w + out_x0;
+            band_out_depth[dst_row..dst_row + tile_out_w]
+                .copy_from_slice(&depth_slice[src_row..src_row + tile_out_w]);
+        }
     }
 }
 

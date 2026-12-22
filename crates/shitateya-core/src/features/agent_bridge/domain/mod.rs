@@ -1725,6 +1725,10 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
                         "type": "object",
                         "description": "Camera setup and optional zoom/orbit end state: { position?, end_position?, target?, end_target?, fov_y_deg?, end_fov_y_deg?, roll_deg? }"
                     },
+                    "dof": {
+                        "type": "object",
+                        "description": "Depth-of-Field (Z-Buffer bokeh) settings: { enabled?, focus_distance?, focus_range?, blur_radius?, auto_focus_subject? }"
+                    },
                     "lighting": {
                         "type": "object",
                         "description": "Lighting setup: { ambient_intensity?, key_light_direction?, key_light_intensity?, key_light_color_hex?, environment_preset?: 'none'|'studio_softbox'|'warm_sunset'|'cyber_neon'|'natural_daylight', environment_intensity?, rim_light_intensity?, ground_shadow_enabled?, ground_shadow_opacity?, ground_shadow_softness? }"
@@ -1734,7 +1738,7 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
                         "description": "Material shading: { base_color_hex?, metallic?, roughness? }"
                     },
                     "transform_keyframes": { "type": "array", "description": "Explicit 3D transform keyframes [{ time_ms, position?, rotation_deg?, scale?, easing? }]" },
-                    "camera_keyframes": { "type": "array", "description": "Explicit 3D camera keyframes [{ time_ms, position?, target?, fov_y_deg?, roll_deg?, easing? }]" },
+                    "camera_keyframes": { "type": "array", "description": "Explicit 3D camera keyframes [{ time_ms, position?, target?, fov_y_deg?, roll_deg?, easing?, hold? }]" },
                     "supersample": { "type": "integer", "enum": [1, 2], "default": 1 }
                 }
             }),
@@ -1762,6 +1766,10 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
                     "scale_end": { "type": ["number", "array"] },
                     "easing": { "type": "string", "enum": ["linear", "ease_in", "ease_out", "ease_in_out"] },
                     "camera": { "type": "object" },
+                    "dof": {
+                        "type": "object",
+                        "description": "Depth-of-Field (Z-Buffer bokeh) settings: { enabled?, focus_distance?, focus_range?, blur_radius?, auto_focus_subject? }"
+                    },
                     "lighting": { "type": "object" },
                     "material": { "type": "object" },
                     "transform_keyframes": { "type": "array" },

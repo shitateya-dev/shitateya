@@ -153,6 +153,7 @@ fn make_metallic_and_glass_scene(
             ground_shadow_softness: shadow_softness,
         },
         duration_sec: 2.0,
+        ..Scene3D::default()
     }
 }
 

@@ -24,9 +24,9 @@ use crate::features::scene3d::domain::{
     extract_obj_mtllibs, parse_glb_bytes_with_texture_decoder, parse_gltf_bytes_with_resolvers,
     parse_mtl_str_with_textures, parse_obj_str_with_materials_and_textures, parse_stl_bytes,
     render_single_mesh_into, AlphaMode, AmbientLight, BackgroundMode, Camera3D, ColorRgb,
-    ColorRgba, DirectionalLight, LightingRig, Material3D, Mesh3D, MeshMaterial3D, MeshTexture3D,
-    PointLight, RasterScratch, RenderSettings, Scene3DError, SingleMeshRenderParams,
-    StudioEnvPreset, Transform3D, Vec3,
+    ColorRgba, DepthOfFieldConfig, DirectionalLight, LightingRig, Material3D, Mesh3D,
+    MeshMaterial3D, MeshTexture3D, PointLight, RasterScratch, RenderSettings, Scene3DError,
+    SingleMeshRenderParams, StudioEnvPreset, Transform3D, Vec3,
 };
 use crate::features::timeline::application::ports::TimelineModel3dRendererPort;
 use crate::features::timeline::domain::{Model3dClipSpec, Model3dEnvironmentPreset, TimelineError};
@@ -228,6 +228,7 @@ impl Scene3dRenderBridge {
         ground_shadow_enabled: bool,
         ground_shadow_opacity: f64,
         ground_shadow_softness: f64,
+        dof: DepthOfFieldConfig,
         width: u32,
         height: u32,
         allow_internal_parallel: bool,
@@ -306,6 +307,7 @@ impl Scene3dRenderBridge {
             use_mesh_materials,
             camera: &camera,
             lighting: &lighting,
+            dof,
             settings,
             mesh_already_validated: true,
             allow_internal_parallel,
@@ -337,6 +339,7 @@ impl Scene3dRenderBridge {
         ground_shadow_enabled: bool,
         ground_shadow_opacity: f64,
         ground_shadow_softness: f64,
+        dof: DepthOfFieldConfig,
         width: u32,
         height: u32,
     ) -> Result<Vec<u8>, String> {
@@ -367,6 +370,7 @@ impl Scene3dRenderBridge {
             ground_shadow_enabled,
             ground_shadow_opacity,
             ground_shadow_softness,
+            dof,
             w,
             h,
             true,
@@ -414,6 +418,7 @@ impl Model3dRasterizerPort for Scene3dRenderBridge {
             spec.ground_shadow_enabled,
             spec.ground_shadow_opacity,
             spec.ground_shadow_softness,
+            DepthOfFieldConfig::default(),
             width,
             height,
         )
@@ -443,6 +448,7 @@ impl TimelineModel3dRendererPort for Scene3dRenderBridge {
             })?;
         let tr = spec.evaluate_transform_at_ms(local_time_ms);
         let cam = spec.evaluate_camera_at_ms(local_time_ms);
+        let dof = build_timeline_dof_config(spec, &cam);
 
         Self::render_mesh_rgba(
             &mesh,
@@ -467,6 +473,7 @@ impl TimelineModel3dRendererPort for Scene3dRenderBridge {
             spec.ground_shadow_enabled,
             spec.ground_shadow_opacity,
             spec.ground_shadow_softness,
+            dof,
             width,
             height,
         )
@@ -506,6 +513,7 @@ impl TimelineModel3dRendererPort for Scene3dRenderBridge {
             let t_ms = local_times_ms[0];
             let tr = spec.evaluate_transform_at_ms(t_ms);
             let cam = spec.evaluate_camera_at_ms(t_ms);
+            let dof = build_timeline_dof_config(spec, &cam);
             let mut scratch = RasterScratch::default();
             return Self::render_mesh_rgba_into(
                 &mesh,
@@ -530,6 +538,7 @@ impl TimelineModel3dRendererPort for Scene3dRenderBridge {
                 spec.ground_shadow_enabled,
                 spec.ground_shadow_opacity,
                 spec.ground_shadow_softness,
+                dof,
                 w,
                 h,
                 true,
@@ -566,6 +575,7 @@ impl TimelineModel3dRendererPort for Scene3dRenderBridge {
                     for (&t_ms, dst) in t_chunk.iter().zip(f_chunk.iter_mut()) {
                         let tr = spec.evaluate_transform_at_ms(t_ms);
                         let cam = spec.evaluate_camera_at_ms(t_ms);
+                        let dof = build_timeline_dof_config(spec, &cam);
                         Self::render_mesh_rgba_into(
                             mesh_ref,
                             tr.position,
@@ -589,6 +599,7 @@ impl TimelineModel3dRendererPort for Scene3dRenderBridge {
                             spec.ground_shadow_enabled,
                             spec.ground_shadow_opacity,
                             spec.ground_shadow_softness,
+                            dof,
                             w,
                             h,
                             false,
@@ -723,6 +734,19 @@ impl MediaProbePort for Scene3dAwareMediaProbe {
             return Ok(cursor.into_inner());
         }
         self.inner.render_thumbnail_png(path, max_width, max_height)
+    }
+}
+
+fn build_timeline_dof_config(
+    spec: &Model3dClipSpec,
+    camera: &crate::features::timeline::domain::EvaluatedModel3dCamera,
+) -> DepthOfFieldConfig {
+    DepthOfFieldConfig {
+        enabled: spec.dof_enabled,
+        focus_distance: spec.resolve_dof_focus_distance(camera) as f32,
+        focus_range: (spec.dof_focus_range as f32).clamp(0.05, 200.0),
+        blur_radius: (spec.dof_blur_radius as f32).clamp(0.0, 24.0),
+        auto_focus_subject: spec.dof_auto_focus_subject,
     }
 }
 

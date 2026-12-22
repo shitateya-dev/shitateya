@@ -1,4 +1,5 @@
 pub mod animation;
+pub mod dof;
 pub mod math;
 pub mod mesh;
 pub mod parsers;
@@ -9,6 +10,9 @@ pub mod studio_lighting;
 pub use animation::{
     evaluate_camera_at_time, evaluate_easing, evaluate_transform_at_time, Camera3D, CameraKeyframe,
     EasingKind, Transform3D, TransformKeyframe,
+};
+pub use dof::{
+    apply_depth_of_field_rgba, compute_coc_px, ndc_z_to_camera_distance, DepthOfFieldConfig,
 };
 pub use math::{
     float_to_u8, linear_to_srgb, srgb_to_linear, transform_normal, ColorRgb, ColorRgba, Mat4, Vec2,

@@ -4,6 +4,7 @@ use thiserror::Error;
 use crate::features::scene3d::domain::animation::{
     Camera3D, CameraKeyframe, Transform3D, TransformKeyframe,
 };
+use crate::features::scene3d::domain::dof::DepthOfFieldConfig;
 use crate::features::scene3d::domain::math::{ColorRgb, ColorRgba, Vec3};
 use crate::features::scene3d::domain::mesh::Mesh3D;
 use crate::features::scene3d::domain::studio_lighting::StudioEnvPreset;
@@ -415,6 +416,9 @@ pub struct Scene3D {
     pub camera: Camera3D,
     pub camera_keyframes: Vec<CameraKeyframe>,
     pub lighting: LightingRig,
+    /// Optional Z-Buffer Depth-of-Field (bokeh blur) post-processing configuration.
+    #[serde(default)]
+    pub dof: DepthOfFieldConfig,
     pub duration_sec: f64,
 }
 
@@ -425,6 +429,7 @@ impl Default for Scene3D {
             camera: Camera3D::default(),
             camera_keyframes: Vec::new(),
             lighting: LightingRig::default(),
+            dof: DepthOfFieldConfig::default(),
             duration_sec: 5.0,
         }
     }
@@ -462,6 +467,7 @@ impl Scene3D {
             }
         }
         self.lighting.validate()?;
+        self.dof.validate()?;
         for obj in &self.objects {
             obj.validate()?;
         }

@@ -1933,6 +1933,11 @@ fn to_model3d_clip_spec_dto(spec: &Model3dClipSpec) -> Model3dClipSpecDto {
         ground_shadow_enabled: spec.ground_shadow_enabled,
         ground_shadow_opacity: spec.ground_shadow_opacity,
         ground_shadow_softness: spec.ground_shadow_softness,
+        dof_enabled: spec.dof_enabled,
+        dof_focus_distance: spec.dof_focus_distance,
+        dof_focus_range: spec.dof_focus_range,
+        dof_blur_radius: spec.dof_blur_radius,
+        dof_auto_focus_subject: spec.dof_auto_focus_subject,
         transform_keyframes: spec
             .transform_keyframes
             .iter()
@@ -1954,6 +1959,7 @@ fn to_model3d_clip_spec_dto(spec: &Model3dClipSpec) -> Model3dClipSpecDto {
                 fov_y_deg: kf.fov_y_deg,
                 roll_deg: kf.roll_deg,
                 easing: to_easing_dto(kf.easing),
+                hold: kf.hold,
             })
             .collect(),
     }

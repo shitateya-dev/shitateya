@@ -69,6 +69,22 @@ fn default_ground_shadow_softness() -> f64 {
     0.45
 }
 
+fn default_dof_focus_distance() -> f64 {
+    5.0
+}
+
+fn default_dof_focus_range() -> f64 {
+    1.2
+}
+
+fn default_dof_blur_radius() -> f64 {
+    4.0
+}
+
+fn default_dof_auto_focus_subject() -> bool {
+    true
+}
+
 /// Procedural studio HDRI environment reflection preset for 3D timeline clips.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -148,6 +164,9 @@ pub struct Model3dCameraKeyframeSpec {
     pub roll_deg: f64,
     #[serde(default)]
     pub easing: EasingKind,
+    /// When `true`, holds this camera pose until the next keyframe's timestamp for instant cut transitions.
+    #[serde(default)]
+    pub hold: bool,
 }
 
 impl Model3dCameraKeyframeSpec {
@@ -234,6 +253,16 @@ pub struct Model3dClipSpec {
     #[serde(default = "default_ground_shadow_softness")]
     pub ground_shadow_softness: f64,
     #[serde(default)]
+    pub dof_enabled: bool,
+    #[serde(default = "default_dof_focus_distance")]
+    pub dof_focus_distance: f64,
+    #[serde(default = "default_dof_focus_range")]
+    pub dof_focus_range: f64,
+    #[serde(default = "default_dof_blur_radius")]
+    pub dof_blur_radius: f64,
+    #[serde(default = "default_dof_auto_focus_subject")]
+    pub dof_auto_focus_subject: bool,
+    #[serde(default)]
     pub transform_keyframes: Vec<Model3dTransformKeyframeSpec>,
     #[serde(default)]
     pub camera_keyframes: Vec<Model3dCameraKeyframeSpec>,
@@ -263,6 +292,11 @@ impl Default for Model3dClipSpec {
             ground_shadow_enabled: false,
             ground_shadow_opacity: default_ground_shadow_opacity(),
             ground_shadow_softness: default_ground_shadow_softness(),
+            dof_enabled: false,
+            dof_focus_distance: default_dof_focus_distance(),
+            dof_focus_range: default_dof_focus_range(),
+            dof_blur_radius: default_dof_blur_radius(),
+            dof_auto_focus_subject: default_dof_auto_focus_subject(),
             transform_keyframes: Vec::new(),
             camera_keyframes: Vec::new(),
         }
@@ -357,6 +391,25 @@ impl Model3dClipSpec {
             return Err(TimelineError::InvalidSpec(format!(
                 "model3d.ground_shadow_softness ({}) must be within [0.0, 1.0]",
                 self.ground_shadow_softness
+            )));
+        }
+        if !self.dof_focus_distance.is_finite() || !(0.1..=500.0).contains(&self.dof_focus_distance)
+        {
+            return Err(TimelineError::InvalidSpec(format!(
+                "model3d.dof_focus_distance ({}) must be within [0.1, 500.0]",
+                self.dof_focus_distance
+            )));
+        }
+        if !self.dof_focus_range.is_finite() || !(0.05..=200.0).contains(&self.dof_focus_range) {
+            return Err(TimelineError::InvalidSpec(format!(
+                "model3d.dof_focus_range ({}) must be within [0.05, 200.0]",
+                self.dof_focus_range
+            )));
+        }
+        if !self.dof_blur_radius.is_finite() || !(0.0..=24.0).contains(&self.dof_blur_radius) {
+            return Err(TimelineError::InvalidSpec(format!(
+                "model3d.dof_blur_radius ({}) must be within [0.0, 24.0]",
+                self.dof_blur_radius
             )));
         }
         for kf in &self.transform_keyframes {
@@ -473,7 +526,7 @@ impl Model3dClipSpec {
             let b = pair[1];
             let ta = f64::from(a.time_ms);
             let tb = f64::from(b.time_ms);
-            if t >= ta && t <= tb {
+            if t >= ta && t < tb {
                 let span = tb - ta;
                 if span <= 1e-9 {
                     return EvaluatedModel3dCamera {
@@ -481,6 +534,14 @@ impl Model3dClipSpec {
                         target: b.target,
                         fov_y_deg: b.fov_y_deg,
                         roll_deg: b.roll_deg,
+                    };
+                }
+                if a.hold {
+                    return EvaluatedModel3dCamera {
+                        position: a.position,
+                        target: a.target,
+                        fov_y_deg: a.fov_y_deg,
+                        roll_deg: a.roll_deg,
                     };
                 }
                 let u = (t - ta) / span;
@@ -504,6 +565,20 @@ impl Model3dClipSpec {
             target: last.target,
             fov_y_deg: last.fov_y_deg,
             roll_deg: last.roll_deg,
+        }
+    }
+
+    /// Resolves the effective camera-space Depth-of-Field focus distance for `camera`.
+    /// When `dof_auto_focus_subject` is enabled, uses the distance from `camera.position` to
+    /// `camera.target`; otherwise returns `dof_focus_distance` clamped to `[0.1, 500.0]`.
+    pub fn resolve_dof_focus_distance(&self, camera: &EvaluatedModel3dCamera) -> f64 {
+        if self.dof_auto_focus_subject {
+            let dx = camera.target[0] - camera.position[0];
+            let dy = camera.target[1] - camera.position[1];
+            let dz = camera.target[2] - camera.position[2];
+            (dx * dx + dy * dy + dz * dz).sqrt().clamp(0.1, 500.0)
+        } else {
+            self.dof_focus_distance.clamp(0.1, 500.0)
         }
     }
 
@@ -585,6 +660,11 @@ pub struct Model3dClipMotionPatch {
     pub ground_shadow_enabled: Option<bool>,
     pub ground_shadow_opacity: Option<f64>,
     pub ground_shadow_softness: Option<f64>,
+    pub dof_enabled: Option<bool>,
+    pub dof_focus_distance: Option<f64>,
+    pub dof_focus_range: Option<f64>,
+    pub dof_blur_radius: Option<f64>,
+    pub dof_auto_focus_subject: Option<bool>,
     pub transform_keyframes: Option<Vec<Model3dTransformKeyframeSpec>>,
     pub camera_keyframes: Option<Vec<Model3dCameraKeyframeSpec>>,
 }
@@ -658,6 +738,21 @@ impl Model3dClipMotionPatch {
         }
         if let Some(ground_shadow_softness) = self.ground_shadow_softness {
             next.ground_shadow_softness = ground_shadow_softness;
+        }
+        if let Some(dof_enabled) = self.dof_enabled {
+            next.dof_enabled = dof_enabled;
+        }
+        if let Some(dof_focus_distance) = self.dof_focus_distance {
+            next.dof_focus_distance = dof_focus_distance;
+        }
+        if let Some(dof_focus_range) = self.dof_focus_range {
+            next.dof_focus_range = dof_focus_range;
+        }
+        if let Some(dof_blur_radius) = self.dof_blur_radius {
+            next.dof_blur_radius = dof_blur_radius;
+        }
+        if let Some(dof_auto_focus_subject) = self.dof_auto_focus_subject {
+            next.dof_auto_focus_subject = dof_auto_focus_subject;
         }
 
         if let Some(ref explicit_t_kfs) = self.transform_keyframes {
@@ -780,6 +875,7 @@ impl Model3dClipMotionPatch {
                             fov_y_deg: start_cam.fov_y_deg,
                             roll_deg: start_cam.roll_deg,
                             easing: EasingKind::Linear,
+                            hold: false,
                         },
                         Model3dCameraKeyframeSpec {
                             time_ms: clip_duration_ms.max(1),
@@ -788,6 +884,7 @@ impl Model3dClipMotionPatch {
                             fov_y_deg: end_cam.fov_y_deg,
                             roll_deg: end_cam.roll_deg,
                             easing,
+                            hold: false,
                         },
                     ];
                 } else {
