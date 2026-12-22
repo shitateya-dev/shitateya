@@ -23,8 +23,8 @@ use shitateya_core::features::timeline::domain::{
     MotionTrackPinSpec, NestedClipPatch, ParticleDensityOverride, ParticleKind, ParticleLayer,
     ParticleLayerDepth, PlaceCompoundReferenceSpec, PngSequenceExportSpec, PowerWindowGrade,
     PowerWindowShape, PowerWindowSpec, PreviewCachePlan, PreviewCacheSegmentState,
-    PreviewCacheSegmentStatus, SerialCustomGradeDelta, SpeedRampSegment, SpeedRampSpec,
-    StabilizationAnalysisOptions, StabilizationMode, StabilizationSmoothingKernel,
+    PreviewCacheSegmentStatus, RationalFps, SerialCustomGradeDelta, SpeedRampSegment,
+    SpeedRampSpec, StabilizationAnalysisOptions, StabilizationMode, StabilizationSmoothingKernel,
     StyledTransitionSpec, SubtitleAnimation, SubtitleCue, SubtitlePosition, SubtitleStyle,
     TimelineBlendMode, TimelineClip, TimelineMarker, TimelineMarkerKind, TimelineSequence,
     TimelineTrack, TrackKind, TrackMatteMode, TrackPointSpec, TrackingFollowTargetKind,
@@ -2812,6 +2812,7 @@ fn to_clip_dto(
     scene_settings_map: &BTreeMap<String, ClipSceneSettingRefs>,
     image_sequences_map: &BTreeMap<String, ImageSequenceClipSpec>,
     hierarchy_map: &BTreeMap<String, ClipTransformHierarchySpec>,
+    source_fps_map: &BTreeMap<String, RationalFps>,
 ) -> TimelineClipDto {
     let blend_mode = blend_modes.get(&clip.id).copied().unwrap_or_default();
     let audio_dsp = audio_dsp_map
@@ -2847,6 +2848,7 @@ fn to_clip_dto(
         .filter(|h| h.anchor_x.abs() > 1e-6 || h.anchor_y.abs() > 1e-6)
         .map(|h| h.anchor_y);
     let parent_clip_id = hierarchy.and_then(|h| h.parent_clip_id.clone());
+    let source_fps = source_fps_map.get(&clip.id).copied();
     TimelineClipDto {
         id: clip.id,
         name: clip.name,
@@ -2857,6 +2859,8 @@ fn to_clip_dto(
         start_frame: clip.start_frame.and_then(|v| u32::try_from(v).ok()),
         duration_frames: clip.duration_frames.and_then(|v| u32::try_from(v).ok()),
         source_in_frame: clip.source_in_frame.and_then(|v| u32::try_from(v).ok()),
+        source_fps_num: source_fps.map(|r| r.num),
+        source_fps_den: source_fps.map(|r| r.den),
         transform: to_transform_dto(clip.transform),
         adjustment: to_clip_adjustment_dto(clip.adjustment),
         transition_in: clip.transition_in.map(to_transition_dto),
@@ -2969,6 +2973,7 @@ fn to_compound_definition_dto(def: CompoundClipDefinition) -> CompoundClipDefini
     let scene_settings_map = def.clip_scene_settings;
     let image_sequences_map = def.clip_image_sequences;
     let empty_hierarchy_map: BTreeMap<String, ClipTransformHierarchySpec> = BTreeMap::new();
+    let empty_source_fps_map: BTreeMap<String, RationalFps> = BTreeMap::new();
     CompoundClipDefinitionDto {
         id: def.id,
         name: def.name,
@@ -2988,6 +2993,7 @@ fn to_compound_definition_dto(def: CompoundClipDefinition) -> CompoundClipDefini
                     &scene_settings_map,
                     &image_sequences_map,
                     &empty_hierarchy_map,
+                    &empty_source_fps_map,
                 )
             })
             .collect(),
@@ -3031,6 +3037,7 @@ fn to_track_dto(
     scene_settings_map: &BTreeMap<String, ClipSceneSettingRefs>,
     image_sequences_map: &BTreeMap<String, ImageSequenceClipSpec>,
     hierarchy_map: &BTreeMap<String, ClipTransformHierarchySpec>,
+    source_fps_map: &BTreeMap<String, RationalFps>,
 ) -> TimelineTrackDto {
     TimelineTrackDto {
         id: track.id,
@@ -3057,6 +3064,7 @@ fn to_track_dto(
                     scene_settings_map,
                     image_sequences_map,
                     hierarchy_map,
+                    source_fps_map,
                 )
             })
             .collect(),
@@ -3665,6 +3673,10 @@ pub(crate) fn to_timeline_snapshot_dto(seq: TimelineSequence) -> TimelineSnapsho
     let scene_settings_map = seq.clip_scene_settings;
     let image_sequences_map = seq.clip_image_sequences;
     let hierarchy_map = seq.clip_transform_hierarchy;
+    let source_fps_map = seq.clip_source_fps;
+    let fps_num = seq.fps_num;
+    let fps_den = seq.fps_den;
+    let drop_frame_timecode = seq.drop_frame_timecode.then_some(true);
     let compound_definitions: BTreeMap<String, CompoundClipDefinitionDto> = seq
         .compound_definitions
         .into_iter()
@@ -3700,6 +3712,9 @@ pub(crate) fn to_timeline_snapshot_dto(seq: TimelineSequence) -> TimelineSnapsho
         width: seq.width,
         height: seq.height,
         fps: seq.fps,
+        fps_num,
+        fps_den,
+        drop_frame_timecode,
         total_duration_ms,
         active_mix_preset: to_mix_preset_dto(seq.active_mix_preset),
         audible_track_ids,
@@ -3718,6 +3733,7 @@ pub(crate) fn to_timeline_snapshot_dto(seq: TimelineSequence) -> TimelineSnapsho
                     &scene_settings_map,
                     &image_sequences_map,
                     &hierarchy_map,
+                    &source_fps_map,
                 )
             })
             .collect(),

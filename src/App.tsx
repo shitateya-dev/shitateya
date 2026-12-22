@@ -14,7 +14,12 @@ import {
   type ProjectAspectPresetId,
   type StudioClient,
 } from "./app/studioTypes";
-import { audioMixPresetLabel, formatTimecode } from "./app/timecode";
+import {
+  audioMixPresetLabel,
+  formatRationalFpsLabel,
+  formatTimecode,
+  resolveRationalFps,
+} from "./app/timecode";
 import { useStudioShortcuts } from "./app/useStudioShortcuts";
 import { type StudioStateController, useStudioState } from "./app/useStudioState";
 import {
@@ -3560,14 +3565,30 @@ export function App({
             <>
               <span className="shrink-0">
                 {studio.timeline
-                  ? `${effectiveWidth} × ${effectiveHeight} · ${effectiveFps}fps`
+                  ? `${effectiveWidth} × ${effectiveHeight} · ${formatRationalFpsLabel(
+                      resolveRationalFps(
+                        effectiveFps,
+                        studio.timeline.fpsNum,
+                        studio.timeline.fpsDen,
+                      ),
+                      Boolean(studio.timeline.dropFrameTimecode),
+                    )}`
                   : "—"}
               </span>
               <span className="shrink-0 text-[var(--text-muted)]">|</span>
               <span className="shrink-0">
                 総尺:{" "}
                 {studio.timeline
-                  ? formatTimecode(studio.timeline.totalDurationMs, effectiveFps)
+                  ? formatTimecode(
+                      studio.timeline.totalDurationMs,
+                      effectiveFps,
+                      resolveRationalFps(
+                        effectiveFps,
+                        studio.timeline.fpsNum,
+                        studio.timeline.fpsDen,
+                      ),
+                      Boolean(studio.timeline.dropFrameTimecode),
+                    )
                   : "00:00:00:00"}
               </span>
               <span className="shrink-0 text-[var(--text-muted)]">|</span>

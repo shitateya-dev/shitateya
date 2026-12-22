@@ -21,6 +21,7 @@
 //!    - トラックは `sequence.tracks` の出現順（`v1` → `v2` → `v3` ...、先頭が最も奥）。
 //!    - 同一トラック内は `(clip.start_ms, clip.id)` 昇順。
 
+use super::rational_time::RationalFps;
 use super::transitions::{
     plan_same_track_transitions, resolve_incoming_transition, ActiveLayerTransition,
     SameTrackTransitionPair, TrackClipTransitionInput,
@@ -126,7 +127,16 @@ pub fn clip_is_active_at_frame(
     time_ms: u32,
     fps: u32,
 ) -> bool {
-    if let Some((start_frame, end_frame)) = clip.effective_frame_range(fps) {
+    clip_is_active_at_frame_rational(clip, frame_index, time_ms, RationalFps::from_integer(fps))
+}
+
+pub fn clip_is_active_at_frame_rational(
+    clip: &TimelineClip,
+    frame_index: u64,
+    time_ms: u32,
+    rate: RationalFps,
+) -> bool {
+    if let Some((start_frame, end_frame)) = clip.effective_frame_range_rational(rate) {
         frame_index >= start_frame && frame_index < end_frame
     } else {
         time_ms >= clip.start_ms && time_ms < clip.end_ms()
@@ -144,7 +154,7 @@ pub fn resolve_visible_visual_clips_at(
     sequence: &TimelineSequence,
     time_ms: u32,
 ) -> Vec<VisibleVisualClipRef<'_>> {
-    let frame_index = TimelineSequence::frame_index_for_time_ms(time_ms, sequence.fps);
+    let frame_index = sequence.rational_fps().time_ms_to_frame(time_ms);
     resolve_visible_visual_clips_at_frame(sequence, frame_index, time_ms)
 }
 
@@ -183,7 +193,7 @@ pub fn resolve_visible_visual_clips_at_frame(
             continue;
         }
 
-        if !clip_is_active_at_frame(clip, frame_index, time_ms, sequence.fps) {
+        if !clip_is_active_at_frame_rational(clip, frame_index, time_ms, sequence.rational_fps()) {
             continue;
         }
 

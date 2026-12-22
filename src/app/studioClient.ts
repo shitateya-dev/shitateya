@@ -182,10 +182,18 @@ import {
 } from "./studioTypes";
 import {
   durationMsForFrameSpan,
+  durationMsForFrameSpanRational,
   frameCountForDurationMs,
+  frameCountForDurationMsRational,
   frameIndexForTimeMs,
+  frameIndexForTimeMsRational,
+  isFractionalFps,
   isTrackExcludedByMixPreset,
+  nominalIntFps,
+  resolveRationalFps,
+  supportsDropFrame,
   timeMsForFrameIndex,
+  timeMsForFrameIndexRational,
 } from "./timecode";
 
 export interface SetClipMutedInput {
@@ -1495,13 +1503,18 @@ export function createBrowserStudioClient(options?: {
       if (input.fps < 1 || input.fps > 240) {
         throw new Error("フレームレートは 1〜240fps の範囲で指定してください");
       }
+      const nextRate =
+        input.fpsNum && input.fpsDen
+          ? resolveRationalFps(input.fps, input.fpsNum, input.fpsDen)
+          : resolveRationalFps(input.fps, null, null);
+      const nextFps = nominalIntFps(nextRate);
       const record = requireRecord(input.projectId);
       const updatedProject = commitProjectMutation(record, (next) => {
         next.canvas = {
           ...next.canvas,
           width: Math.round(input.width),
           height: Math.round(input.height),
-          fps: Math.round(input.fps),
+          fps: nextFps,
           backgroundHex: input.backgroundHex?.trim() || next.canvas.backgroundHex,
         };
         if (next.crop) {
@@ -1518,8 +1531,19 @@ export function createBrowserStudioClient(options?: {
       });
       record.timeline.width = Math.round(input.width);
       record.timeline.height = Math.round(input.height);
-      const nextFps = Math.max(1, Math.round(input.fps));
       record.timeline.fps = nextFps;
+      if (isFractionalFps(nextRate)) {
+        record.timeline.fpsNum = nextRate.num;
+        record.timeline.fpsDen = nextRate.den;
+      } else {
+        delete record.timeline.fpsNum;
+        delete record.timeline.fpsDen;
+      }
+      if (input.dropFrameTimecode && supportsDropFrame(nextRate)) {
+        record.timeline.dropFrameTimecode = true;
+      } else {
+        delete record.timeline.dropFrameTimecode;
+      }
       for (const track of record.timeline.tracks) {
         if (track.kind !== "video") continue;
         for (const clip of track.clips) {
@@ -1527,17 +1551,17 @@ export function createBrowserStudioClient(options?: {
             const sf =
               clip.startFrame != null
                 ? Math.max(0, Math.floor(clip.startFrame))
-                : frameIndexForTimeMs(clip.startMs, nextFps);
+                : frameIndexForTimeMsRational(clip.startMs, nextRate);
             const df =
               clip.durationFrames != null
                 ? Math.max(1, Math.floor(clip.durationFrames))
-                : frameCountForDurationMs(clip.durationMs, nextFps);
+                : frameCountForDurationMsRational(clip.durationMs, nextRate);
             clip.startFrame = sf;
             clip.durationFrames = df;
-            clip.startMs = timeMsForFrameIndex(sf, nextFps);
-            clip.durationMs = durationMsForFrameSpan(sf, df, nextFps);
+            clip.startMs = timeMsForFrameIndexRational(sf, nextRate);
+            clip.durationMs = durationMsForFrameSpanRational(sf, df, nextRate);
             if (clip.sourceInFrame != null) {
-              clip.sourceInMs = timeMsForFrameIndex(clip.sourceInFrame, nextFps);
+              clip.sourceInMs = timeMsForFrameIndexRational(clip.sourceInFrame, nextRate);
             }
           }
         }
@@ -2301,6 +2325,8 @@ export function createBrowserStudioClient(options?: {
         startFrame: input.clip.startFrame ?? undefined,
         durationFrames: input.clip.durationFrames ?? undefined,
         sourceInFrame: input.clip.sourceInFrame ?? undefined,
+        sourceFpsNum: input.clip.sourceFpsNum ?? undefined,
+        sourceFpsDen: input.clip.sourceFpsDen ?? undefined,
         blendMode: input.clip.blendMode ?? undefined,
         model3d: input.clip.model3d ?? undefined,
         advancedColor: input.clip.advancedColor

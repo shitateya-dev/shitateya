@@ -465,6 +465,15 @@ pub struct UpdateProjectSettingsInput {
     pub fps: u32,
     #[serde(default)]
     #[specta(optional)]
+    pub fps_num: Option<u32>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub fps_den: Option<u32>,
+    #[serde(default)]
+    #[specta(optional)]
+    pub drop_frame_timecode: Option<bool>,
+    #[serde(default)]
+    #[specta(optional)]
     pub background_hex: Option<String>,
 }
 
