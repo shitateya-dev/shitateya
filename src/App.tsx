@@ -140,6 +140,13 @@ import {
   adjustmentClipDtoToSpec,
   adjustmentClipSpecToDto,
 } from "./features/timeline/adjustmentClipPreview";
+import {
+  clipDepthPlaneConfigToDto,
+  clipDepthPlaneDtoMapToRecord,
+  depthCameraConfigToDto,
+  depthCameraDtoToConfig,
+  depthCameraStoreActions,
+} from "./features/timeline/depthCameraStore";
 import { imageSequenceStoreActions } from "./features/timeline/imageSequenceStore";
 import { MediaPool } from "./features/timeline/MediaPool";
 import { MultiTrackTimeline } from "./features/timeline/MultiTrackTimeline";
@@ -1358,6 +1365,21 @@ export function App({
       trackMatteStoreActions.hydrateFromTimeline(studio.timeline.clipTrackMattes);
     }
   }, [studio.timeline?.clipTrackMattes]);
+  const timelineProjectIdForDepth = studio.timeline?.projectId ?? null;
+  const timelineDepthCamera = studio.timeline?.depthCamera;
+  const timelineClipDepthPlanes = studio.timeline?.clipDepthPlanes;
+  useEffect(() => {
+    if (
+      timelineProjectIdForDepth &&
+      (timelineDepthCamera !== undefined || timelineClipDepthPlanes !== undefined)
+    ) {
+      depthCameraStoreActions.hydrateFromTimeline(
+        timelineProjectIdForDepth,
+        depthCameraDtoToConfig(timelineDepthCamera),
+        clipDepthPlaneDtoMapToRecord(timelineClipDepthPlanes),
+      );
+    }
+  }, [timelineProjectIdForDepth, timelineDepthCamera, timelineClipDepthPlanes]);
 
   const effectiveFairlightMixerState = useMemo(() => {
     if (!studio.timeline) {
@@ -2386,6 +2408,45 @@ export function App({
           }
         },
       });
+      depthCameraStoreActions.setIpcBridge({
+        async setDepthCamera(config) {
+          const projectId = latestProjectIdRef.current;
+          if (!projectId) return;
+          try {
+            const updated = await commands.setDepthCamera({
+              projectId,
+              depthCamera: config ? depthCameraConfigToDto(config) : null,
+            });
+            syncTimelineSnapshotRef.current?.(updated);
+          } catch (err) {
+            recoveryStoreActions.pushToast({
+              severity: "warning",
+              title: "多層カメラ設定の同期に失敗しました",
+              message: err instanceof Error ? err.message : "バックエンドへの保存に失敗しました",
+              autoDismissMs: 5000,
+            });
+          }
+        },
+        async setClipDepthPlane(clipId, plane) {
+          const projectId = latestProjectIdRef.current;
+          if (!projectId) return;
+          try {
+            const updated = await commands.setClipDepthPlane({
+              projectId,
+              clipId,
+              depthPlane: plane ? clipDepthPlaneConfigToDto(plane) : null,
+            });
+            syncTimelineSnapshotRef.current?.(updated);
+          } catch (err) {
+            recoveryStoreActions.pushToast({
+              severity: "warning",
+              title: "奥行き面設定の同期に失敗しました",
+              message: err instanceof Error ? err.message : "バックエンドへの保存に失敗しました",
+              autoDismissMs: 5000,
+            });
+          }
+        },
+      });
       imageSequenceStoreActions.setIpcBridge({
         async importImageSequenceClip(params) {
           const projectId = latestProjectIdRef.current;
@@ -2475,6 +2536,7 @@ export function App({
         proEditsStoreActions.setIpcBridge(null);
         trimPathStoreActions.setIpcBridge(null);
         trackMatteStoreActions.setIpcBridge(null);
+        depthCameraStoreActions.setIpcBridge(null);
         imageSequenceStoreActions.setIpcBridge(null);
       };
     }
@@ -2482,6 +2544,7 @@ export function App({
     photoProActions.setRetouchIpcBridge(null);
     trimPathStoreActions.setIpcBridge(null);
     trackMatteStoreActions.setIpcBridge(null);
+    depthCameraStoreActions.setIpcBridge(null);
     imageSequenceStoreActions.setIpcBridge(null);
     proEditsStoreActions.setIpcBridge({
       async upsertAdjustmentClip() {

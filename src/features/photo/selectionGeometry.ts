@@ -35,6 +35,7 @@ export interface BrushStrokeRecord {
   hardness: number;
   points: BrushStrokePoint[];
   clipSelection: SelectionRegion | null;
+  layerId?: string;
 }
 
 function clampByte(value: number): number {

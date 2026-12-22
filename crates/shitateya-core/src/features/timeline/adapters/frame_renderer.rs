@@ -11,6 +11,7 @@ use image::imageops::{self, FilterType};
 use image::{ColorType, ImageEncoder, ImageFormat, Rgba, RgbaImage};
 
 use super::adjustment_clip_renderer::apply_adjustment_clip;
+use super::depth_camera_renderer::composite_depth_camera_stage_onto_canvas;
 use super::smooth_zoom_renderer::{render_smooth_zoom_frame, render_smooth_zoom_opaque_frame};
 use super::styled_transition_renderer::apply_styled_transition;
 use super::subtitle_renderer::{composite_subtitle, render_subtitle_cue_rgba_at_ms};
@@ -171,6 +172,16 @@ impl RealTimelineFrameRenderer {
                 .map_or(0, |m| m + 1),
         );
 
+        let active_depth_camera = spec.depth_camera.as_ref().filter(|cam| cam.enabled);
+        let depth_stage_track_order = active_depth_camera.and_then(|_| {
+            spec.layers
+                .iter()
+                .filter(|layer| layer.depth_plane.as_ref().is_some_and(|p| p.enabled))
+                .map(&resolve_layer_order)
+                .max()
+        });
+        let skip_depth_planes = depth_stage_track_order.is_some();
+
         let mut layer_cursor = 0usize;
         for track_order in 0..track_count {
             let isolated_for_track: Vec<&AdjustmentClip> = isolated_adjs
@@ -188,6 +199,7 @@ impl RealTimelineFrameRenderer {
                     &resolve_layer_order,
                     &mut active_clip_ids,
                     model3d_renderer,
+                    skip_depth_planes,
                 );
             } else {
                 let mut track_buf =
@@ -200,11 +212,23 @@ impl RealTimelineFrameRenderer {
                     &resolve_layer_order,
                     &mut active_clip_ids,
                     model3d_renderer,
+                    skip_depth_planes,
                 );
                 for adj in isolated_for_track {
                     track_buf = apply_adjustment_clip(track_buf, adj, spec.time_ms, preview_scale);
                 }
                 composite_full_canvas(&mut canvas, &track_buf, 1.0, TimelineBlendMode::Normal);
+            }
+
+            if depth_stage_track_order == Some(track_order) {
+                if let Some(depth_cam) = active_depth_camera {
+                    composite_depth_camera_stage_onto_canvas(
+                        &mut canvas,
+                        spec,
+                        depth_cam,
+                        &mut active_clip_ids,
+                    )?;
+                }
             }
 
             if let Some(adjs) = after_track_adjs.get(track_order) {
@@ -262,6 +286,7 @@ impl RealTimelineFrameRenderer {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_track_layers_onto_canvas(
     canvas: &mut RgbaImage,
     spec: &TimelineFrameSpec,
@@ -270,10 +295,20 @@ fn render_track_layers_onto_canvas(
     resolve_layer_order: &dyn Fn(&ActiveFrameLayer) -> usize,
     active_clip_ids: &mut Vec<String>,
     model3d_renderer: Option<&dyn TimelineModel3dRendererPort>,
+    skip_depth_planes: bool,
 ) {
     while *idx < spec.layers.len() {
         if resolve_layer_order(&spec.layers[*idx]) != target_track_order {
             break;
+        }
+        if skip_depth_planes
+            && spec.layers[*idx]
+                .depth_plane
+                .as_ref()
+                .is_some_and(|p| p.enabled)
+        {
+            *idx += 1;
+            continue;
         }
         let next_paired_mode = spec
             .layers

@@ -31,6 +31,7 @@ import {
   executeAddTextLayer,
   executeSetLayerTransform,
 } from "./photoLayerCommands";
+import { DEFAULT_LAYER_MASK_DISPLAY_STATE } from "./photoLayerMaskEngine";
 import {
   type ExtendedPhotoToolId,
   isDefaultMagicWandConfig,
@@ -942,31 +943,108 @@ export function PhotoOptionBar({
                 </span>
               </label>
             ) : (
-              <div className="flex items-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-0.5">
-                <button
-                  type="button"
-                  aria-pressed={proState.maskMode === "mask_hide"}
-                  onClick={() => photoProActions.setMaskMode("mask_hide")}
-                  className={`rounded-[2px] px-1.5 py-0 text-[10px] ${
-                    proState.maskMode === "mask_hide"
-                      ? "bg-[var(--accent-tint)] text-[var(--text-primary)]"
-                      : "text-[var(--text-secondary)]"
-                  }`}
-                >
-                  隠す (黒)
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={proState.maskMode === "mask_reveal"}
-                  onClick={() => photoProActions.setMaskMode("mask_reveal")}
-                  className={`rounded-[2px] px-1.5 py-0 text-[10px] ${
-                    proState.maskMode === "mask_reveal"
-                      ? "bg-[var(--accent-tint)] text-[var(--text-primary)]"
-                      : "text-[var(--text-secondary)]"
-                  }`}
-                >
-                  表示 (白)
-                </button>
+              <div className="flex items-center gap-1">
+                <div className="flex items-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-0.5">
+                  <button
+                    type="button"
+                    aria-pressed={proState.maskMode === "mask_hide"}
+                    onClick={() => photoProActions.setMaskMode("mask_hide")}
+                    title="塗った箇所を対象レイヤーから隠す (X キーで白黒切替)"
+                    className={`rounded-[2px] px-1.5 py-0 text-[10px] ${
+                      proState.maskMode === "mask_hide"
+                        ? "bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                        : "text-[var(--text-secondary)]"
+                    }`}
+                  >
+                    隠す (黒)
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={proState.maskMode === "mask_reveal"}
+                    onClick={() => photoProActions.setMaskMode("mask_reveal")}
+                    title="隠した箇所を元へ塗り戻す (X キーで白黒切替)"
+                    className={`rounded-[2px] px-1.5 py-0 text-[10px] ${
+                      proState.maskMode === "mask_reveal"
+                        ? "bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                        : "text-[var(--text-secondary)]"
+                    }`}
+                  >
+                    表示 (白)
+                  </button>
+                </div>
+                {(() => {
+                  const targetMaskLayerId = studio.selectedLayerId;
+                  const maskOpt = targetMaskLayerId
+                    ? (proState.layerMaskOptions[targetMaskLayerId] ??
+                      DEFAULT_LAYER_MASK_DISPLAY_STATE)
+                    : DEFAULT_LAYER_MASK_DISPLAY_STATE;
+                  const hasLayerMask = Boolean(
+                    targetMaskLayerId &&
+                      proState.strokes.some(
+                        (s) =>
+                          s.layerId === targetMaskLayerId &&
+                          (s.mode === "mask_hide" || s.mode === "mask_reveal"),
+                      ),
+                  );
+                  return (
+                    <div className="flex items-center gap-0.5">
+                      <button
+                        type="button"
+                        data-testid="mask-disable-toggle-btn"
+                        disabled={!hasLayerMask}
+                        aria-pressed={maskOpt.disabled}
+                        onClick={() =>
+                          targetMaskLayerId &&
+                          photoProActions.toggleLayerMaskDisabled(targetMaskLayerId)
+                        }
+                        title="マスクを一時無効にして元の絵と比較 (レイヤー行のマスク印クリックでも切替)"
+                        className={`flex h-[20px] items-center whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] transition-colors disabled:opacity-40 ${
+                          maskOpt.disabled
+                            ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
+                            : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                        }`}
+                      >
+                        一時無効
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="mask-invert-toggle-btn"
+                        disabled={!hasLayerMask}
+                        aria-pressed={maskOpt.inverted}
+                        onClick={() =>
+                          targetMaskLayerId &&
+                          photoProActions.toggleLayerMaskInverted(targetMaskLayerId)
+                        }
+                        title="マスクの隠す側と残す側を反転"
+                        className={`flex h-[20px] items-center whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] transition-colors disabled:opacity-40 ${
+                          maskOpt.inverted
+                            ? "border-[var(--tone-purple-border)] bg-[var(--tone-purple-bg)] text-[var(--tone-purple-fg)]"
+                            : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                        }`}
+                      >
+                        反転
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="mask-rubylith-toggle-btn"
+                        disabled={!hasLayerMask}
+                        aria-pressed={maskOpt.overlayRubylith}
+                        onClick={() =>
+                          targetMaskLayerId &&
+                          photoProActions.toggleLayerMaskRubylith(targetMaskLayerId)
+                        }
+                        title="隠れているマスク範囲を赤い半透明で重ね点検 (\\ キー)"
+                        className={`flex h-[20px] items-center whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] transition-colors disabled:opacity-40 ${
+                          maskOpt.overlayRubylith
+                            ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
+                            : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                        }`}
+                      >
+                        赤表示
+                      </button>
+                    </div>
+                  );
+                })()}
               </div>
             )}
 

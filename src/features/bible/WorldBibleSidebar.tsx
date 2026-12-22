@@ -23,7 +23,6 @@ import type { AssetLibraryEntryDto_Serialize } from "../../generated/bindings";
 import {
   canUseSeriesScope,
   countMissingSamplesForEntry,
-  formatShortEntryId,
   getWorldBibleScopeLabel,
   WORLD_BIBLE_KIND_META,
   WORLD_BIBLE_KIND_ORDER,
@@ -376,9 +375,6 @@ export function WorldBibleSidebar({
                       </span>
                     )}
                   </div>
-                  <span className="font-mono text-[9px] text-[var(--text-muted)]">
-                    {formatShortEntryId(entry.entryId)}
-                  </span>
                 </div>
 
                 {/* Title & Disambiguation */}

@@ -5,6 +5,7 @@ pub mod audio_mix;
 pub mod color_pipeline;
 pub mod compound;
 pub mod cube_lut;
+pub mod depth_camera;
 pub mod export_encoding;
 pub mod image_sequence;
 pub mod karaoke;
@@ -54,6 +55,16 @@ pub use compound::{
 pub use cube_lut::{
     apply_cube_lut_rgba, builtin_studio_lut_by_id, builtin_studio_luts, parse_cube_lut,
     resolve_cube_lut, CubeLutKind, ParsedCubeLut,
+};
+pub use depth_camera::{
+    compute_depth_coc_px, compute_plane_depths_at_pose, depth_camera_eval_time_ms,
+    ClipDepthPlaneSpec, DepthCameraBasis, DepthCameraKeyframe, DepthCameraSpec, DepthFocusKeyframe,
+    DepthFocusMode, DepthPlaneGeometry, EvaluatedDepthCamera, EvaluatedDepthCameraPose,
+    DEFAULT_DEPTH_CAMERA_FOV_Y_DEG, DEFAULT_DEPTH_CAMERA_Z, DEPTH_CAMERA_FAR, DEPTH_CAMERA_NEAR,
+    MAX_BLUR_RADIUS, MAX_DEPTH_Z, MAX_FOCUS_DISTANCE, MAX_FOCUS_RANGE, MAX_FOV_Y_DEG,
+    MAX_PLANE_OFFSET, MAX_PLANE_ROLL_DEG, MAX_PLANE_SCALE, MAX_PLANE_TILT_DEG, MIN_BLUR_RADIUS,
+    MIN_DEPTH_Z, MIN_FOCUS_DISTANCE, MIN_FOCUS_RANGE, MIN_FOV_Y_DEG, MIN_PLANE_OFFSET,
+    MIN_PLANE_ROLL_DEG, MIN_PLANE_SCALE, MIN_PLANE_TILT_DEG,
 };
 pub use karaoke::{
     build_karaoke_subtitle_svg_with_font, build_karaoke_sweep_render_plan,
@@ -1418,6 +1429,12 @@ pub struct TimelineSequence {
     /// Non-destructive animated Trim Paths (progressive line drawing + tip-following marker) persisted in `.sht`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub trim_paths: Vec<TrimPathOverlay>,
+    /// Shared 2.5D multi-plane depth camera & rack-focus Depth-of-Field specification persisted in `.sht`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depth_camera: Option<DepthCameraSpec>,
+    /// Per-clip 2.5D depth plane placement (foreground / subject / background Z distance, offset, scale, tilt).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub clip_depth_planes: BTreeMap<String, ClipDepthPlaneSpec>,
     #[serde(default)]
     pub audio_split_edits: Vec<AudioSplitEdit>,
     #[serde(default)]
@@ -1496,6 +1513,8 @@ impl TimelineSequence {
             ducking_rules: Vec::new(),
             adjustment_clips: Vec::new(),
             trim_paths: Vec::new(),
+            depth_camera: None,
+            clip_depth_planes: BTreeMap::new(),
             audio_split_edits: Vec::new(),
             speed_ramps: Vec::new(),
             styled_transitions: Vec::new(),
@@ -1669,6 +1688,57 @@ impl TimelineSequence {
             )));
         }
         Ok(())
+    }
+
+    pub fn depth_camera(&self) -> Option<&DepthCameraSpec> {
+        self.depth_camera.as_ref()
+    }
+
+    pub fn set_depth_camera(&mut self, spec: Option<DepthCameraSpec>) -> Result<(), TimelineError> {
+        match spec {
+            Some(s) => {
+                s.validate()?;
+                self.depth_camera = Some(s);
+            }
+            None => {
+                self.depth_camera = None;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn clip_depth_plane(&self, clip_id: &str) -> Option<&ClipDepthPlaneSpec> {
+        self.clip_depth_planes.get(clip_id)
+    }
+
+    pub fn set_clip_depth_plane(
+        &mut self,
+        clip_id: &str,
+        spec: Option<ClipDepthPlaneSpec>,
+    ) -> Result<(), TimelineError> {
+        let (track, _) = self
+            .find_clip(clip_id)
+            .ok_or_else(|| TimelineError::ClipNotFound(clip_id.to_string()))?;
+        if track.kind != TrackKind::Video {
+            return Err(TimelineError::InvalidSpec(format!(
+                "Depth plane applies to video track clips only (clip '{clip_id}' is on a non-video track)"
+            )));
+        }
+        match spec {
+            Some(s) => {
+                s.validate()?;
+                self.clip_depth_planes.insert(clip_id.to_string(), s);
+            }
+            None => {
+                self.clip_depth_planes.remove(clip_id);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn has_active_depth_camera(&self) -> bool {
+        self.depth_camera.as_ref().is_some_and(|cam| cam.enabled)
+            && self.clip_depth_planes.values().any(|plane| plane.enabled)
     }
 
     pub fn active_adjustment_clips_at(&self, time_ms: u32) -> Vec<&AdjustmentClip> {
@@ -3546,6 +3616,10 @@ impl TimelineSequence {
         if let Some(keyer) = self.clip_keyers.get(clip_id).cloned() {
             self.clip_keyers.insert(candidate_right_id.clone(), keyer);
         }
+        if let Some(plane) = self.clip_depth_planes.get(clip_id).cloned() {
+            self.clip_depth_planes
+                .insert(candidate_right_id.clone(), plane);
+        }
         if let Some(mt) = self.clip_motion_tracking.get(clip_id).cloned() {
             self.clip_motion_tracking
                 .insert(candidate_right_id.clone(), mt);
@@ -3596,6 +3670,7 @@ impl TimelineSequence {
         self.clip_scene_overlays.remove(clip_id);
         self.clip_advanced_color.remove(clip_id);
         self.clip_keyers.remove(clip_id);
+        self.clip_depth_planes.remove(clip_id);
         self.clip_motion_tracking.remove(clip_id);
         self.clip_transform_hierarchy.remove(clip_id);
         self.clip_track_mattes.remove(clip_id);
@@ -3796,6 +3871,7 @@ impl TimelineSequence {
             track_matte_sources,
             adjustment_clips: active_adjustment_clips,
             trim_paths: active_trim_paths,
+            depth_camera: seq.depth_camera.as_ref().filter(|cam| cam.enabled).cloned(),
             subtitles: active_subtitles,
             custom_luts: seq.custom_luts.clone(),
         }
@@ -4036,6 +4112,7 @@ impl TimelineSequence {
             keyer,
             motion_track: active_mosaic_track,
             track_matte,
+            depth_plane: self.clip_depth_plane(&clip.id).cloned(),
         }
     }
 
@@ -4321,6 +4398,8 @@ pub struct ActiveFrameLayer {
     pub motion_track: Option<ClipMotionTrackSpec>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub track_matte: Option<ClipTrackMatteSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depth_plane: Option<ClipDepthPlaneSpec>,
 }
 
 fn default_preview_scale() -> f64 {
@@ -4357,6 +4436,8 @@ pub struct TimelineFrameSpec {
     pub adjustment_clips: Vec<AdjustmentClip>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub trim_paths: Vec<TrimPathOverlay>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depth_camera: Option<DepthCameraSpec>,
     pub subtitles: Vec<SubtitleCue>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub custom_luts: BTreeMap<String, CustomLutEntry>,
