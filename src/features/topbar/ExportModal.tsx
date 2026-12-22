@@ -60,6 +60,7 @@ import {
   type SnsDeliveryPresetId,
   type VideoExportFormat,
 } from "./exportEstimator";
+import { useExportParityAudit } from "./exportParityAudit";
 import { RenderQueuePanel } from "./RenderQueuePanel";
 import {
   computeQueueTotals,
@@ -637,6 +638,11 @@ export function ExportModal({
   }, [activeSummaryPlatformId, estimate.platformChecks, target]);
 
   const queueTotals = useMemo(() => computeQueueTotals(queueJobs), [queueJobs]);
+  const parityAudit = useExportParityAudit(
+    studio.project?.id ?? studio.timeline?.projectId ?? null,
+    studio.timeline,
+    includeSubtitles,
+  );
 
   if (!studio.exportModalOpen || !studio.project) {
     return null;
@@ -1184,6 +1190,100 @@ export function ExportModal({
             </div>
           ) : (
             <div className="space-y-3 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-2.5">
+              {/* Pre-export effect reflection audit (Issue #411) */}
+              <div
+                role="status"
+                data-testid="export-parity-audit"
+                data-parity-status={
+                  parityAudit.hasUnexportedEffects ? "preview_only_warning" : "all_backed"
+                }
+                data-unexported-count={parityAudit.activePreviewOnlyItems.length}
+                className={
+                  parityAudit.hasUnexportedEffects
+                    ? "space-y-2 rounded-[3px] border border-[var(--status-warn)]/75 bg-[#2a2215] p-2.5 text-[11px]"
+                    : "space-y-1.5 rounded-[3px] border border-[var(--status-ok)]/45 bg-[var(--status-ok)]/10 px-2.5 py-2 text-[11px]"
+                }
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex min-w-0 items-start gap-1.5">
+                    {parityAudit.hasUnexportedEffects ? (
+                      <AlertTriangle
+                        className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--status-warn)]"
+                        aria-hidden="true"
+                      />
+                    ) : (
+                      <CheckCircle2
+                        className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--status-ok)]"
+                        aria-hidden="true"
+                      />
+                    )}
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-[10px] font-semibold tracking-wide text-[var(--text-secondary)]">
+                          書き出し反映チェック
+                        </span>
+                        <span
+                          data-testid="export-parity-summary"
+                          className={
+                            parityAudit.hasUnexportedEffects
+                              ? "font-semibold leading-snug text-[#fde68a]"
+                              : "font-medium leading-snug text-[var(--status-ok)]"
+                          }
+                        >
+                          {parityAudit.summaryJa}
+                        </span>
+                      </div>
+                      {parityAudit.hasUnexportedEffects && (
+                        <p className="m-0 text-[10px] leading-snug text-[#f5d08a]/90">
+                          以下の演出は現在プレビュー画面のみ反映され、書き出し動画には入りません。内容を確認したうえで書き出してください。
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {parityAudit.hasUnexportedEffects && (
+                  <ul
+                    data-testid="export-parity-preview-only-list"
+                    className="m-0 flex list-none flex-wrap gap-1.5 p-0"
+                  >
+                    {parityAudit.activePreviewOnlyItems.map((item) => (
+                      <li
+                        key={item.id}
+                        data-parity-effect={item.id}
+                        data-parity-backed="false"
+                        title={item.detailJa}
+                        className="inline-flex max-w-full items-center gap-1 rounded-[2px] border border-[var(--status-warn)]/55 bg-[var(--status-warn)]/15 px-2 py-0.5 text-[10px] font-medium text-[#fef3c7]"
+                      >
+                        <span className="truncate">{item.labelJa}</span>
+                        <span className="shrink-0 text-[9px] text-[#fcd34d]/90">
+                          (プレビューのみ)
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+
+                {parityAudit.activeBackedItems.length > 0 && (
+                  <div
+                    data-testid="export-parity-backed-list"
+                    className="flex flex-wrap items-center gap-1 border-t border-[var(--border-subtle)]/60 pt-1.5 text-[10px]"
+                  >
+                    <span className="shrink-0 text-[var(--text-muted)]">書き出し反映済:</span>
+                    {parityAudit.activeBackedItems.map((item) => (
+                      <span
+                        key={item.id}
+                        data-parity-effect={item.id}
+                        data-parity-backed="true"
+                        className="inline-flex items-center rounded-[2px] border border-[var(--status-ok)]/35 bg-[var(--status-ok)]/10 px-1.5 py-0 text-[9px] text-[var(--status-ok)]"
+                      >
+                        {item.labelJa}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+
               {/* One-click Deliver social presets */}
               <div className="space-y-1.5" data-testid="deliver-presets-strip">
                 <div className="flex items-center justify-between gap-2">
