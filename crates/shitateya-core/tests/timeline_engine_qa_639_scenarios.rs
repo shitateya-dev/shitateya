@@ -876,7 +876,8 @@ fn scenario_b_preview_cache_rational_fps_hidden_matte_invalidation_and_slicing()
         "sliced clip_long duration_frames must use RationalFps::FPS_23_976"
     );
 
-    // 尾カットケース: start_ms = 1_800_000, duration_ms = 10_000, tail_end = 1_802_120 -> target_dur = 2_120ms
+    // 尾カットケース: start_ms = 1_800_000, duration_ms = 10_000, seg_end = 1_801_943 -> target_dur = 2_063ms
+    // （24fps では 50 コマ、23.976fps では 49 コマと明確に分かれる値）
     let mut seq_tail = make_seq("proj_tail_23976", 320, 180, 24);
     seq_tail
         .set_rational_fps(RationalFps::FPS_23_976, false)
@@ -885,8 +886,9 @@ fn scenario_b_preview_cache_rational_fps_hidden_matte_invalidation_and_slicing()
     clip_tail.start_frame = Some(43_157);
     clip_tail.duration_frames = Some(240);
     seq_tail.tracks = vec![make_track("v1", vec![clip_tail])];
-    let sliced_tail = slice_sequence_for_preview_segment(&seq_tail, 1_800_000, 1_802_000);
-    let expected_tail_frames = RationalFps::FPS_23_976.duration_ms_to_frame_count(2_120);
+    let sliced_tail = slice_sequence_for_preview_segment(&seq_tail, 1_800_000, 1_801_943);
+    let expected_tail_frames = RationalFps::FPS_23_976.duration_ms_to_frame_count(2_063);
+    assert_eq!(expected_tail_frames, 49);
     assert_eq!(
         sliced_tail
             .sequence

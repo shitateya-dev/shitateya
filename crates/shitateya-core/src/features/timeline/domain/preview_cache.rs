@@ -1063,7 +1063,7 @@ pub fn slice_sequence_for_preview_segment(
                 if sliced_clip.has_frame_timing() {
                     let rate = sequence.rational_fps();
                     let seg_sf = rate.time_ms_to_frame(seg_start_ms);
-                    let orig_end_f = sliced_clip
+                    let orig_end_f = clip
                         .effective_frame_range_rational(rate)
                         .map_or(seg_sf + 1, |(_, ef)| ef);
                     let rem_frames = orig_end_f.saturating_sub(seg_sf).max(1);
@@ -1787,7 +1787,10 @@ fn compute_segment_content_hash(
         hasher.update_json(&sequence.clip_track_matte(&clip.id));
         if let Some(matte) = sequence.clip_track_matte(&clip.id) {
             if matte.is_active() {
-                if let Some((_, matte_clip)) = sequence.find_clip(matte.matte_clip_id.trim()) {
+                if let Some((matte_track, matte_clip)) =
+                    sequence.find_clip(matte.matte_clip_id.trim())
+                {
+                    hasher.update_json(&matte_track.default_fit_mode);
                     hasher.update_json(matte_clip);
                     hasher.update_json(&sequence.styled_transition_for_clip(&matte_clip.id));
                     hasher.update_json(&sequence.speed_ramp_for_clip(&matte_clip.id));
