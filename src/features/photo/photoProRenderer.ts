@@ -58,6 +58,11 @@ import {
 } from "./gradientPatternEngine";
 import { getGradientPatternState, resolveProjectGradientPatternMap } from "./gradientPatternStore";
 import {
+  applyGroundShadowAndReflectionToImageData,
+  type GroundReflectionConfig,
+  hasActiveGroundReflection,
+} from "./groundReflectionEngine";
+import {
   applyLayerStylesToRgbaBuffer,
   hasActiveLayerStyles,
   type LayerStyleConfig,
@@ -100,6 +105,7 @@ import {
   resolveProjectCanvasExtensionFill,
   resolveProjectColorMatchWipe,
   resolveProjectCropStraighten,
+  resolveProjectGroundReflectionMap,
   resolveProjectLensPerspective,
   resolveProjectLiquifyMap,
   resolveProjectLutGrading,
@@ -154,6 +160,7 @@ export interface PhotoProRenderOptions {
   layerLiquify?: Readonly<Record<string, LiquifyConfig>> | null;
   layerPerspectiveWarp?: Readonly<Record<string, PerspectiveWarpConfig>> | null;
   layerPenCutout?: Readonly<Record<string, PenCutoutConfig>> | null;
+  layerGroundReflection?: Readonly<Record<string, GroundReflectionConfig>> | null;
   layerBlendIf?: Readonly<Record<string, BlendIfConfig>> | null;
   layerGradientPattern?: Readonly<Record<string, LayerGradientPatternConfig>> | null;
   layerTextWarpTelop?: Readonly<Record<string, TextWarpTelopConfig>> | null;
@@ -1500,6 +1507,28 @@ function resolveFallbackLayerPenCutoutToApply(
   return active;
 }
 
+function resolveFallbackLayerGroundReflectionToApply(
+  project: ProjectSnapshotDto_Serialize,
+  layerGroundReflection: Readonly<Record<string, GroundReflectionConfig>>,
+  activeLayerId?: string | null,
+): GroundReflectionConfig[] {
+  if (activeLayerId) {
+    const target = project.layers.find((layer) => layer.id === activeLayerId);
+    if (!target?.visible) return [];
+    const reflection = layerGroundReflection[target.id];
+    return reflection && hasActiveGroundReflection(reflection) ? [reflection] : [];
+  }
+  const active: GroundReflectionConfig[] = [];
+  for (const layer of project.layers) {
+    if (!layer.visible) continue;
+    const reflection = layerGroundReflection[layer.id];
+    if (reflection && hasActiveGroundReflection(reflection)) {
+      active.push(reflection);
+    }
+  }
+  return active;
+}
+
 function resolveFallbackLayerBlendIfToApply(
   project: ProjectSnapshotDto_Serialize,
   layerBlendIf: Readonly<Record<string, BlendIfConfig>>,
@@ -1744,6 +1773,10 @@ export function renderPhotoProToCanvas(
     options.layerPenCutout !== undefined
       ? (options.layerPenCutout ?? {})
       : resolveProjectPenCutoutMap(proState, project.id);
+  const effectiveLayerGroundReflection: Readonly<Record<string, GroundReflectionConfig>> =
+    options.layerGroundReflection !== undefined
+      ? (options.layerGroundReflection ?? {})
+      : resolveProjectGroundReflectionMap(proState, project.id);
   const effectiveLayerBlendIf: Readonly<Record<string, BlendIfConfig>> =
     options.layerBlendIf !== undefined
       ? (options.layerBlendIf ?? {})
@@ -2041,6 +2074,7 @@ export function renderPhotoProToCanvas(
   let appliedPerLayerLiquifyOffscreen = false;
   let appliedPerLayerPerspectiveWarpOffscreen = false;
   let appliedPerLayerPenCutoutOffscreen = false;
+  let appliedPerLayerGroundReflectionOffscreen = false;
   let appliedPerLayerBlendIfOffscreen = false;
   let appliedPerLayerGradientPatternOffscreen = false;
   let appliedPerLayerRetouchHealOffscreen = false;
@@ -2063,6 +2097,12 @@ export function renderPhotoProToCanvas(
       ? effectiveLayerPenCutout[layer.id]
       : undefined;
     const layerHasActivePenCutout = Boolean(penCutoutConfig && hasActivePenCutout(penCutoutConfig));
+    const groundReflectionConfig = !options.bypassAdjustment
+      ? effectiveLayerGroundReflection[layer.id]
+      : undefined;
+    const layerHasActiveGroundReflection = Boolean(
+      groundReflectionConfig && hasActiveGroundReflection(groundReflectionConfig),
+    );
     const blendIfConfig = !options.bypassAdjustment ? effectiveLayerBlendIf[layer.id] : undefined;
     const layerHasActiveBlendIf = Boolean(blendIfConfig && hasActiveBlendIf(blendIfConfig));
     const gradPatConfig = !options.bypassAdjustment
@@ -2102,6 +2142,7 @@ export function renderPhotoProToCanvas(
       layerHasActiveLiquify ||
       layerHasActivePerspectiveWarp ||
       layerHasActivePenCutout ||
+      layerHasActiveGroundReflection ||
       layerHasMagicWand ||
       layerHasActiveBlendIf ||
       layerHasActiveGradientPattern ||
@@ -2169,6 +2210,15 @@ export function renderPhotoProToCanvas(
             const styled = applyLayerStylesToRgbaBuffer(layerImageData.data, w, h, styleConfig);
             layerImageData.data.set(styled);
           }
+          if (layerHasActiveGroundReflection && groundReflectionConfig) {
+            const grounded = applyGroundShadowAndReflectionToImageData(
+              layerImageData,
+              groundReflectionConfig,
+            );
+            if (grounded.data !== layerImageData.data) {
+              layerImageData.data.set(grounded.data);
+            }
+          }
           if (layerHasActiveBlendIf && blendIfConfig) {
             const underlyingData = ctx.getImageData(0, 0, w, h);
             const blended = applyBlendIfToRgba(
@@ -2199,6 +2249,9 @@ export function renderPhotoProToCanvas(
           }
           if (layerHasActivePenCutout) {
             appliedPerLayerPenCutoutOffscreen = true;
+          }
+          if (layerHasActiveGroundReflection) {
+            appliedPerLayerGroundReflectionOffscreen = true;
           }
           if (layerHasActiveGradientPattern) {
             appliedPerLayerGradientPatternOffscreen = true;
@@ -2335,6 +2388,19 @@ export function renderPhotoProToCanvas(
     );
     for (const styleConfig of fallbackLayerStyles) {
       applyLayerStylesToImageData(imageData, styleConfig);
+    }
+  }
+  if (!options.bypassAdjustment && !appliedPerLayerGroundReflectionOffscreen) {
+    const fallbackLayerGroundReflection = resolveFallbackLayerGroundReflectionToApply(
+      project,
+      effectiveLayerGroundReflection,
+      options.activeLayerId,
+    );
+    for (const groundReflectionConfig of fallbackLayerGroundReflection) {
+      const grounded = applyGroundShadowAndReflectionToImageData(imageData, groundReflectionConfig);
+      if (grounded.data !== imageData.data) {
+        imageData.data.set(grounded.data);
+      }
     }
   }
   if (!options.bypassAdjustment && !appliedPerLayerBlendIfOffscreen) {
@@ -2475,6 +2541,7 @@ export function captureMagicWandPreviewSample(
     layerLiquify: null,
     layerPerspectiveWarp: null,
     layerPenCutout: null,
+    layerGroundReflection: null,
     layerBlendIf: null,
     layerGradientPattern: null,
     layerTextWarpTelop: null,

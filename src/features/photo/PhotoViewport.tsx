@@ -724,6 +724,16 @@ export function PhotoViewport({
         : proState.layerPenCutout,
     [proState.layerPenCutout, proState.layerPenCutoutByProject, projectId],
   );
+  const activeLayerGroundReflection = useMemo(
+    () =>
+      projectId && proState.layerGroundReflectionByProject[projectId]
+        ? {
+            ...proState.layerGroundReflection,
+            ...proState.layerGroundReflectionByProject[projectId],
+          }
+        : proState.layerGroundReflection,
+    [proState.layerGroundReflection, proState.layerGroundReflectionByProject, projectId],
+  );
   const gradientPatternState = useGradientPatternState();
   const activeLayerGradientPattern = useMemo(
     () => resolveProjectGradientPatternMap(gradientPatternState, projectId),
@@ -1381,6 +1391,7 @@ export function PhotoViewport({
       layerLiquify: activeLayerLiquify,
       layerPerspectiveWarp: activeLayerPerspectiveWarp,
       layerPenCutout: activeLayerPenCutout,
+      layerGroundReflection: activeLayerGroundReflection,
       layerBlendIf: activeLayerBlendIf,
       layerGradientPattern: activeLayerGradientPattern,
       layerTextWarpTelop: activeLayerTextWarpTelop,
@@ -1423,6 +1434,7 @@ export function PhotoViewport({
         layerLiquify: null,
         layerPerspectiveWarp: null,
         layerPenCutout: null,
+        layerGroundReflection: null,
         layerBlendIf: null,
         layerGradientPattern: null,
         layerTextWarpTelop: null,
@@ -1455,6 +1467,7 @@ export function PhotoViewport({
     activeLayerLiquify,
     activeLayerPerspectiveWarp,
     activeLayerPenCutout,
+    activeLayerGroundReflection,
     activeLayerBlendIf,
     activeLayerGradientPattern,
     activeLayerTextWarpTelop,

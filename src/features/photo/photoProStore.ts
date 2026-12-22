@@ -79,6 +79,18 @@ import {
   resetCropStraightenConfig,
 } from "./cropStraightenEngine";
 import {
+  applyGroundReflectionPreset as applyGroundReflectionPresetToConfig,
+  cloneGroundReflectionConfig,
+  createDefaultGroundReflectionConfig,
+  type GroundReflectionConfig,
+  type GroundReflectionPresetId,
+  hasActiveGroundReflection,
+  normalizeGroundReflectionConfig,
+  resetGroundReflectionConfig,
+  toggleGroundReflectionBypass as toggleGroundReflectionBypassInConfig,
+  toggleGroundReflectionEnabled as toggleGroundReflectionEnabledInConfig,
+} from "./groundReflectionEngine";
+import {
   applyLayerStylePreset,
   cloneLayerStyleConfig,
   countEnabledLayerStyles,
@@ -375,6 +387,8 @@ export interface PhotoProState {
   layerPenCutout: Record<string, PenCutoutConfig>;
   layerPenCutoutByProject: Record<string, Record<string, PenCutoutConfig>>;
   penCutoutEditActive: boolean;
+  layerGroundReflection: Record<string, GroundReflectionConfig>;
+  layerGroundReflectionByProject: Record<string, Record<string, GroundReflectionConfig>>;
   layerBlendIf: Record<string, BlendIfConfig>;
   layerBlendIfByProject: Record<string, Record<string, BlendIfConfig>>;
   layerTextSpecs: Record<string, TextLayerSpecDto_Serialize>;
@@ -399,6 +413,7 @@ const PHOTO_LEVELS_HSL_STORAGE_KEY = "shitateya.photo.levelsHsl.v1";
 const PHOTO_LIQUIFY_STORAGE_KEY = "shitateya.photo.liquify.v1";
 export const PHOTO_PERSPECTIVE_WARP_STORAGE_KEY = "shitateya.photo.perspectiveWarp.v1";
 export const PHOTO_PEN_CUTOUT_STORAGE_KEY = "shitateya.photo.penCutout.v1";
+export const PHOTO_GROUND_REFLECTION_STORAGE_KEY = "shitateya.photo.groundReflection.v1";
 const PHOTO_BLEND_IF_STORAGE_KEY = "shitateya.photo.blendIf.v1";
 
 const VALID_CROP_ASPECT_PRESETS = new Set<CropAspectPresetId>(
@@ -791,6 +806,82 @@ function clearPersistedPhotoPenCutoutState(): void {
   if (!storage) return;
   try {
     storage.removeItem(PHOTO_PEN_CUTOUT_STORAGE_KEY);
+  } catch {
+    // Ignore storage removal errors
+  }
+}
+
+interface PersistedPhotoGroundReflectionPayload {
+  layerGroundReflection?: Record<string, unknown>;
+  layerGroundReflectionByProject?: Record<string, Record<string, unknown>>;
+}
+
+function readPersistedPhotoGroundReflectionState(): {
+  layerGroundReflection: Record<string, GroundReflectionConfig>;
+  layerGroundReflectionByProject: Record<string, Record<string, GroundReflectionConfig>>;
+} {
+  const storage = resolveLutStorage();
+  if (!storage) {
+    return { layerGroundReflection: {}, layerGroundReflectionByProject: {} };
+  }
+  try {
+    const raw = storage.getItem(PHOTO_GROUND_REFLECTION_STORAGE_KEY);
+    if (!raw) {
+      return { layerGroundReflection: {}, layerGroundReflectionByProject: {} };
+    }
+    const parsed = JSON.parse(raw) as PersistedPhotoGroundReflectionPayload;
+    const layerGroundReflection: Record<string, GroundReflectionConfig> = {};
+    if (parsed?.layerGroundReflection && typeof parsed.layerGroundReflection === "object") {
+      for (const [layerId, entry] of Object.entries(parsed.layerGroundReflection)) {
+        if (layerId) {
+          layerGroundReflection[layerId] = normalizeGroundReflectionConfig(entry);
+        }
+      }
+    }
+    const layerGroundReflectionByProject: Record<
+      string,
+      Record<string, GroundReflectionConfig>
+    > = {};
+    if (
+      parsed?.layerGroundReflectionByProject &&
+      typeof parsed.layerGroundReflectionByProject === "object"
+    ) {
+      for (const [projectId, layerMap] of Object.entries(parsed.layerGroundReflectionByProject)) {
+        if (!projectId || !layerMap || typeof layerMap !== "object") continue;
+        const normalizedMap: Record<string, GroundReflectionConfig> = {};
+        for (const [layerId, entry] of Object.entries(layerMap)) {
+          if (layerId) {
+            normalizedMap[layerId] = normalizeGroundReflectionConfig(entry);
+          }
+        }
+        layerGroundReflectionByProject[projectId] = normalizedMap;
+      }
+    }
+    return { layerGroundReflection, layerGroundReflectionByProject };
+  } catch {
+    return { layerGroundReflection: {}, layerGroundReflectionByProject: {} };
+  }
+}
+
+function writePersistedPhotoGroundReflectionState(current: PhotoProState): void {
+  const storage = resolveLutStorage();
+  if (!storage) return;
+  try {
+    const payload = {
+      layerGroundReflection: current.layerGroundReflection,
+      layerGroundReflectionByProject: current.layerGroundReflectionByProject,
+    };
+    storage.setItem(PHOTO_GROUND_REFLECTION_STORAGE_KEY, JSON.stringify(payload));
+  } catch {
+    // Ignore storage quota / private mode failures
+  }
+}
+
+function clearPersistedPhotoGroundReflectionState(): void {
+  const storage = resolveLutStorage();
+  if (!storage) return;
+  try {
+    storage.removeItem(PHOTO_GROUND_REFLECTION_STORAGE_KEY);
   } catch {
     // Ignore storage removal errors
   }
@@ -1473,6 +1564,12 @@ function createInitialState(hydrateStorage = true): PhotoProState {
         layerBlendIf: {},
         layerBlendIfByProject: {},
       };
+  const persistedGroundReflection = hydrateStorage
+    ? readPersistedPhotoGroundReflectionState()
+    : {
+        layerGroundReflection: {},
+        layerGroundReflectionByProject: {},
+      };
   const persistedCropStraighten = hydrateStorage
     ? readPersistedPhotoCropStraightenState()
     : {
@@ -1557,6 +1654,8 @@ function createInitialState(hydrateStorage = true): PhotoProState {
     layerPenCutout: persistedPenCutout.layerPenCutout,
     layerPenCutoutByProject: persistedPenCutout.layerPenCutoutByProject,
     penCutoutEditActive: false,
+    layerGroundReflection: persistedGroundReflection.layerGroundReflection,
+    layerGroundReflectionByProject: persistedGroundReflection.layerGroundReflectionByProject,
     layerBlendIf: persistedBlendIf.layerBlendIf,
     layerBlendIfByProject: persistedBlendIf.layerBlendIfByProject,
     layerTextSpecs: {},
@@ -2627,6 +2726,93 @@ function updateLayerPenCutoutConfig(
   });
   writePersistedPhotoPenCutoutState(state);
   return clonePenCutoutConfig(nextConfig);
+}
+
+export function resolveLayerGroundReflection(
+  proState: PhotoProState,
+  layerId?: string | null,
+  projectId?: string | null,
+): GroundReflectionConfig {
+  if (projectId && layerId && proState.layerGroundReflectionByProject[projectId]?.[layerId]) {
+    return proState.layerGroundReflectionByProject[projectId][layerId];
+  }
+  if (layerId && proState.layerGroundReflection[layerId]) {
+    return proState.layerGroundReflection[layerId];
+  }
+  return createDefaultGroundReflectionConfig();
+}
+
+export function resolveProjectGroundReflectionMap(
+  proState: PhotoProState,
+  projectId?: string | null,
+): Readonly<Record<string, GroundReflectionConfig>> {
+  if (projectId && proState.layerGroundReflectionByProject[projectId]) {
+    return {
+      ...proState.layerGroundReflection,
+      ...proState.layerGroundReflectionByProject[projectId],
+    };
+  }
+  return proState.layerGroundReflection;
+}
+
+export function hasActiveGroundReflectionForLayer(
+  proState: PhotoProState,
+  layerId?: string | null,
+  projectId?: string | null,
+): boolean {
+  if (!layerId) return false;
+  return hasActiveGroundReflection(resolveLayerGroundReflection(proState, layerId, projectId));
+}
+
+function updateLayerGroundReflectionConfig(
+  layerId: string,
+  projectId: string | null | undefined,
+  updater: (current: GroundReflectionConfig) => GroundReflectionConfig,
+): GroundReflectionConfig {
+  let nextConfig: GroundReflectionConfig = createDefaultGroundReflectionConfig();
+  setState((prev) => {
+    if (projectId) {
+      const projectMap = prev.layerGroundReflectionByProject[projectId] ?? {};
+      const current = projectMap[layerId] ?? createDefaultGroundReflectionConfig();
+      nextConfig = normalizeGroundReflectionConfig(updater(current));
+      return {
+        ...prev,
+        layerGroundReflectionByProject: {
+          ...prev.layerGroundReflectionByProject,
+          [projectId]: {
+            ...projectMap,
+            [layerId]: nextConfig,
+          },
+        },
+      };
+    }
+    const syncedProjectId = retouchSyncContext.projectId;
+    const current =
+      (syncedProjectId && prev.layerGroundReflectionByProject[syncedProjectId]?.[layerId]) ||
+      prev.layerGroundReflection[layerId] ||
+      createDefaultGroundReflectionConfig();
+    nextConfig = normalizeGroundReflectionConfig(updater(current));
+    return {
+      ...prev,
+      layerGroundReflection: {
+        ...prev.layerGroundReflection,
+        [layerId]: nextConfig,
+      },
+      ...(syncedProjectId
+        ? {
+            layerGroundReflectionByProject: {
+              ...prev.layerGroundReflectionByProject,
+              [syncedProjectId]: {
+                ...(prev.layerGroundReflectionByProject[syncedProjectId] ?? {}),
+                [layerId]: nextConfig,
+              },
+            },
+          }
+        : {}),
+    };
+  });
+  writePersistedPhotoGroundReflectionState(state);
+  return cloneGroundReflectionConfig(nextConfig);
 }
 
 export function resolveLayerBlendIf(
@@ -4401,6 +4587,87 @@ export const photoProActions = {
       layerPenCutoutByProject: persisted.layerPenCutoutByProject,
     }));
   },
+  getLayerGroundReflection(layerId: string, projectId?: string | null): GroundReflectionConfig {
+    return cloneGroundReflectionConfig(resolveLayerGroundReflection(state, layerId, projectId));
+  },
+  setLayerGroundReflection(
+    layerId: string,
+    config: GroundReflectionConfig,
+    projectId?: string | null,
+  ): GroundReflectionConfig {
+    return updateLayerGroundReflectionConfig(layerId, projectId, () =>
+      cloneGroundReflectionConfig(config),
+    );
+  },
+  applyLayerGroundReflectionPreset(
+    layerId: string,
+    presetId: GroundReflectionPresetId,
+    projectId?: string | null,
+  ): GroundReflectionConfig {
+    return updateLayerGroundReflectionConfig(layerId, projectId, () =>
+      applyGroundReflectionPresetToConfig(presetId),
+    );
+  },
+  toggleLayerGroundReflectionBypass(
+    layerId: string,
+    projectId?: string | null,
+  ): GroundReflectionConfig {
+    return updateLayerGroundReflectionConfig(layerId, projectId, (current) =>
+      toggleGroundReflectionBypassInConfig(current),
+    );
+  },
+  toggleLayerGroundReflectionEnabled(
+    layerId: string,
+    projectId?: string | null,
+  ): GroundReflectionConfig {
+    return updateLayerGroundReflectionConfig(layerId, projectId, (current) =>
+      toggleGroundReflectionEnabledInConfig(current),
+    );
+  },
+  resetLayerGroundReflection(layerId: string, projectId?: string | null): GroundReflectionConfig {
+    setState((prev) => {
+      if (projectId) {
+        const projectMap = prev.layerGroundReflectionByProject[projectId];
+        if (!projectMap || !(layerId in projectMap)) return prev;
+        const nextProjectMap = { ...projectMap };
+        delete nextProjectMap[layerId];
+        return {
+          ...prev,
+          layerGroundReflectionByProject: {
+            ...prev.layerGroundReflectionByProject,
+            [projectId]: nextProjectMap,
+          },
+        };
+      }
+      const nextUnscoped = { ...prev.layerGroundReflection };
+      delete nextUnscoped[layerId];
+      const syncedProjectId = retouchSyncContext.projectId;
+      let nextByProject = prev.layerGroundReflectionByProject;
+      if (syncedProjectId && prev.layerGroundReflectionByProject[syncedProjectId]?.[layerId]) {
+        const nextProjectMap = { ...prev.layerGroundReflectionByProject[syncedProjectId] };
+        delete nextProjectMap[layerId];
+        nextByProject = {
+          ...prev.layerGroundReflectionByProject,
+          [syncedProjectId]: nextProjectMap,
+        };
+      }
+      return {
+        ...prev,
+        layerGroundReflection: nextUnscoped,
+        layerGroundReflectionByProject: nextByProject,
+      };
+    });
+    writePersistedPhotoGroundReflectionState(state);
+    return resetGroundReflectionConfig();
+  },
+  hydrateGroundReflectionFromStorage(): void {
+    const persisted = readPersistedPhotoGroundReflectionState();
+    setState((prev) => ({
+      ...prev,
+      layerGroundReflection: persisted.layerGroundReflection,
+      layerGroundReflectionByProject: persisted.layerGroundReflectionByProject,
+    }));
+  },
   getLayerBlendIf(layerId: string, projectId?: string | null): BlendIfConfig {
     return cloneBlendIfConfig(resolveLayerBlendIf(state, layerId, projectId));
   },
@@ -4615,6 +4882,7 @@ export const photoProActions = {
       clearPersistedPhotoLiquifyState();
       clearPersistedPhotoPerspectiveWarpState();
       clearPersistedPhotoPenCutoutState();
+      clearPersistedPhotoGroundReflectionState();
       clearPersistedPhotoBlendIfState();
     }
     retouchSyncContext = { ...DEFAULT_RETOUCH_SYNC_CONTEXT };
