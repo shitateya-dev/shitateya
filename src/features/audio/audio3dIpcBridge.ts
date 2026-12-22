@@ -28,6 +28,11 @@ import {
 import { computeCameraEye, type EasingKind, type Mesh3D, type Vec3 } from "../scene3d/scene3dMath";
 import type { Scene3DState } from "../scene3d/scene3dStore";
 import {
+  extractParentDirectory,
+  hasDirectoryComponent,
+  joinPathWithFilename,
+} from "../topbar/projectHubModel";
+import {
   type AutomationLane,
   clampFinite,
   FAIRLIGHT_PRESETS,
@@ -669,20 +674,45 @@ export function createTauriAudio3dIpcBridge(): Audio3dIpcBridge {
     renderScene3dFramePng: (input) => commands.renderScene3dFramePng(input),
     exportScene3dAnimationVideo: (input) => commands.exportScene3dAnimationVideo(input),
     async pickOpenFilePath(options) {
+      const rememberedDir = await commands.getDialogDir({ kind: "media_import" }).catch(() => null);
       const picked = await openDialog({
         title: options.title,
         multiple: false,
+        defaultPath: rememberedDir ?? undefined,
         filters: options.filters,
       });
-      return typeof picked === "string" ? picked : null;
+      if (typeof picked === "string") {
+        const parent = extractParentDirectory(picked);
+        if (parent) {
+          await commands.setDialogDir({ kind: "media_import", dir: parent }).catch(() => {});
+        }
+        return picked;
+      }
+      return null;
     },
     async pickSaveFilePath(options) {
+      const rememberedDir = await commands
+        .getDialogDir({ kind: "export_output" })
+        .catch(() => null);
+      let defaultPath = options.defaultName;
+      if (defaultPath && !hasDirectoryComponent(defaultPath) && rememberedDir) {
+        defaultPath = joinPathWithFilename(rememberedDir, defaultPath);
+      } else if (!defaultPath && rememberedDir) {
+        defaultPath = rememberedDir;
+      }
       const picked = await saveDialog({
         title: options.title,
-        defaultPath: options.defaultName,
+        defaultPath,
         filters: options.filters,
       });
-      return typeof picked === "string" ? picked : null;
+      if (typeof picked === "string") {
+        const parent = extractParentDirectory(picked);
+        if (parent) {
+          await commands.setDialogDir({ kind: "export_output", dir: parent }).catch(() => {});
+        }
+        return picked;
+      }
+      return null;
     },
   };
 }

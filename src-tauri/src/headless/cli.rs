@@ -1,10 +1,15 @@
 //! Headless CLI subcommand parsing and execution (`shitateya cli <subcommand>`).
 
 use std::io::{self, Read};
+use std::path::Path;
 
 use serde_json::{json, Map, Value};
 use shitateya_core::app::ShitateyaApp;
 use shitateya_core::features::agent_bridge::application::ports::McpToolExecutorPort;
+use shitateya_core::features::project::domain::hub::{
+    is_bare_project_filename, join_dir_and_filename,
+};
+use shitateya_core::features::project::domain::normalize_project_save_path;
 use shitateya_core::media_binaries::{is_media_binary_available, MediaBinary};
 
 use super::{usage_text, ShitateyaMcpExecutor};
@@ -24,6 +29,11 @@ const CLI_SUBCOMMANDS: &[CliSubcommandSpec] = &[
     CliSubcommandSpec {
         name: "tools",
         usage: "Usage: shitateya cli tools\n  List available MCP tool descriptors as JSON",
+        positional_args: &[],
+    },
+    CliSubcommandSpec {
+        name: "create",
+        usage: "Usage: shitateya cli create [name_or_file] [--name <name>] [--output <path>] [--width <w>] [--height <h>] [--fps <fps>]",
         positional_args: &[],
     },
     CliSubcommandSpec {
@@ -134,16 +144,18 @@ pub fn run_cli(args: &[String]) -> i32 {
         "info" => {
             let ffmpeg_available = is_media_binary_available(MediaBinary::Ffmpeg);
             let ffprobe_available = is_media_binary_available(MediaBinary::Ffprobe);
+            let default_projects_dir = app.default_projects_dir().unwrap_or_default();
             let payload = json!({
                 "name": "Shitateya",
                 "version": env!("CARGO_PKG_VERSION"),
                 "mode": "headless-cli",
                 "project_extension": ".sht",
+                "default_projects_dir": default_projects_dir,
                 "workspaces": ["photo", "timeline"],
                 "mcp_ready": true,
                 "ffmpeg_available": ffmpeg_available,
                 "ffprobe_available": ffprobe_available,
-                "commands": ["info", "tools", "init", "inspect", "apply", "render-frame", "export-image", "export-psd", "export-video"],
+                "commands": ["info", "tools", "create", "init", "inspect", "apply", "render-frame", "export-image", "export-psd", "export-video"],
             });
             println!("{payload}");
             0
@@ -152,9 +164,10 @@ pub fn run_cli(args: &[String]) -> i32 {
             let tools = app.list_mcp_tools();
             print_pretty_json(&json!(tools))
         }
+        "create" => run_cli_create(&executor, sub_args),
         "init" => run_cli_init(&executor, sub_args),
-        "inspect" => run_cli_inspect(&executor, sub_args),
-        "apply" => run_cli_apply(&executor, sub_args),
+        "inspect" => run_cli_inspect(&app, &executor, sub_args),
+        "apply" => run_cli_apply(&app, &executor, sub_args),
         "render-frame" => run_cli_render_frame(&executor, sub_args),
         "export-image" => run_cli_export_image(&executor, sub_args),
         "export-psd" => run_cli_export_psd(&executor, sub_args, spec.usage),
@@ -163,10 +176,95 @@ pub fn run_cli(args: &[String]) -> i32 {
     }
 }
 
-fn run_cli_init(executor: &ShitateyaMcpExecutor<'_>, args: &[String]) -> i32 {
-    let path = &args[0];
+fn run_cli_create(executor: &ShitateyaMcpExecutor<'_>, args: &[String]) -> i32 {
     let mut payload = Map::new();
-    payload.insert("project_path".to_string(), Value::String(path.clone()));
+    let mut positional: Option<String> = None;
+    let mut explicit_name: Option<String> = None;
+    let mut explicit_output: Option<String> = None;
+
+    let mut idx = 0;
+    while idx < args.len() {
+        match args[idx].as_str() {
+            "--name" if idx + 1 < args.len() => {
+                explicit_name = Some(args[idx + 1].clone());
+                idx += 2;
+            }
+            "--output" | "-o" if idx + 1 < args.len() => {
+                explicit_output = Some(args[idx + 1].clone());
+                idx += 2;
+            }
+            "--width" if idx + 1 < args.len() => {
+                if let Ok(val) = args[idx + 1].parse::<u32>() {
+                    payload.insert("width".to_string(), json!(val));
+                } else {
+                    eprintln!("Error: invalid --width value");
+                    return 2;
+                }
+                idx += 2;
+            }
+            "--height" if idx + 1 < args.len() => {
+                if let Ok(val) = args[idx + 1].parse::<u32>() {
+                    payload.insert("height".to_string(), json!(val));
+                } else {
+                    eprintln!("Error: invalid --height value");
+                    return 2;
+                }
+                idx += 2;
+            }
+            "--fps" if idx + 1 < args.len() => {
+                if let Ok(val) = args[idx + 1].parse::<u32>() {
+                    payload.insert("fps".to_string(), json!(val));
+                } else {
+                    eprintln!("Error: invalid --fps value");
+                    return 2;
+                }
+                idx += 2;
+            }
+            flag if flag.starts_with('-') => {
+                eprintln!("Error: unrecognized option '{flag}' for create");
+                return 2;
+            }
+            arg if positional.is_none() => {
+                positional = Some(arg.to_string());
+                idx += 1;
+            }
+            extra => {
+                eprintln!("Error: unexpected extra argument '{extra}' for create");
+                return 2;
+            }
+        }
+    }
+
+    if let Some(output) = explicit_output.or(positional.clone()) {
+        payload.insert("project_path".to_string(), Value::String(output));
+    }
+
+    let name = explicit_name
+        .or_else(|| {
+            positional.as_deref().map(|raw| {
+                Path::new(raw)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or(raw)
+                    .to_string()
+            })
+        })
+        .unwrap_or_else(|| "Untitled Project".to_string());
+    payload.insert("name".to_string(), Value::String(name));
+
+    execute_cli_tool(executor, "create_project", Value::Object(payload))
+}
+
+fn run_cli_init(executor: &ShitateyaMcpExecutor<'_>, args: &[String]) -> i32 {
+    let raw_path = &args[0];
+    let explicit_path = if is_bare_project_filename(raw_path) {
+        format!("./{raw_path}")
+    } else {
+        raw_path.clone()
+    };
+    let mut payload = Map::new();
+    payload.insert("project_path".to_string(), Value::String(explicit_path));
     let mut idx = 1;
     while idx < args.len() {
         match args[idx].as_str() {
@@ -207,17 +305,50 @@ fn run_cli_init(executor: &ShitateyaMcpExecutor<'_>, args: &[String]) -> i32 {
             }
         }
     }
+    if !payload.contains_key("name") {
+        let inferred_name = Path::new(raw_path)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("Untitled Project")
+            .to_string();
+        payload.insert("name".to_string(), Value::String(inferred_name));
+    }
     execute_cli_tool(executor, "create_project", Value::Object(payload))
 }
 
-fn run_cli_inspect(executor: &ShitateyaMcpExecutor<'_>, args: &[String]) -> i32 {
-    let path = &args[0];
+fn resolve_existing_cli_project_path(app: &ShitateyaApp, raw_path: &str) -> String {
+    if Path::new(raw_path).is_file() || !is_bare_project_filename(raw_path) {
+        return raw_path.to_string();
+    }
+    if let Ok(default_dir) = app.default_projects_dir() {
+        let normalized =
+            normalize_project_save_path(raw_path).unwrap_or_else(|_| raw_path.to_string());
+        let candidate = join_dir_and_filename(&default_dir, &normalized);
+        if Path::new(&candidate).is_file() {
+            return candidate;
+        }
+    }
+    raw_path.to_string()
+}
+
+fn run_cli_inspect(
+    app: &ShitateyaApp,
+    executor: &ShitateyaMcpExecutor<'_>,
+    args: &[String],
+) -> i32 {
+    let path = resolve_existing_cli_project_path(app, &args[0]);
     execute_cli_tool(executor, "inspect_project", json!({ "project_path": path }))
 }
 
-fn run_cli_apply(executor: &ShitateyaMcpExecutor<'_>, args: &[String]) -> i32 {
-    let project_path = &args[0];
+fn run_cli_apply(app: &ShitateyaApp, executor: &ShitateyaMcpExecutor<'_>, args: &[String]) -> i32 {
+    let raw_project_path = &args[0];
     let operation = &args[1];
+    let project_path = if operation == "create_project" {
+        raw_project_path.clone()
+    } else {
+        resolve_existing_cli_project_path(app, raw_project_path)
+    };
     let raw_json = match args.get(2).map(String::as_str) {
         None => "{}".to_string(),
         Some("-") => {

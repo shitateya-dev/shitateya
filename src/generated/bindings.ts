@@ -14,6 +14,14 @@ export const commands = {
 	getProject: (projectId: string, options?: InvokeOptions) => __TAURI_INVOKE<ProjectSnapshotDto_Serialize>("get_project", { projectId }, options),
 	openProject: (input: OpenProjectInput, options?: InvokeOptions) => __TAURI_INVOKE<ProjectSnapshotDto_Serialize>("open_project", { input }, options),
 	saveProject: (input: SaveProjectInput, options?: InvokeOptions) => __TAURI_INVOKE<ProjectSnapshotDto_Serialize>("save_project", { input }, options),
+	getProjectHub: (options?: InvokeOptions) => __TAURI_INVOKE<ProjectHubSnapshotDto_Serialize>("get_project_hub", undefined, options),
+	setDefaultProjectsDir: (input: SetDefaultProjectsDirInput, options?: InvokeOptions) => __TAURI_INVOKE<ProjectHubSnapshotDto_Serialize>("set_default_projects_dir", { input }, options),
+	addRegisteredProjectFolder: (input: AddRegisteredProjectFolderInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ProjectHubSnapshotDto_Serialize>("add_registered_project_folder", { input }, options),
+	removeRegisteredProjectFolder: (input: RemoveRegisteredProjectFolderInput, options?: InvokeOptions) => __TAURI_INVOKE<ProjectHubSnapshotDto_Serialize>("remove_registered_project_folder", { input }, options),
+	recordRecentProject: (input: RecordRecentProjectInput, options?: InvokeOptions) => __TAURI_INVOKE<ProjectHubSnapshotDto_Serialize>("record_recent_project", { input }, options),
+	getDialogDir: (input: GetDialogDirInput, options?: InvokeOptions) => __TAURI_INVOKE<string | null>("get_dialog_dir", { input }, options),
+	setDialogDir: (input: SetDialogDirInput, options?: InvokeOptions) => __TAURI_INVOKE<DialogDirsDto_Serialize>("set_dialog_dir", { input }, options),
+	resolveNewProjectSavePath: (input: ResolveNewProjectSavePathInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<string>("resolve_new_project_save_path", { input }, options),
 	setWorkspace: (input: SetWorkspaceInput, options?: InvokeOptions) => __TAURI_INVOKE<ProjectSnapshotDto_Serialize>("set_workspace", { input }, options),
 	updateProjectSettings: (input: UpdateProjectSettingsInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<UpdateProjectSettingsResultDto_Serialize>("update_project_settings", { input }, options),
 	addMediaAssets: (input: AddMediaAssetsInput, options?: InvokeOptions) => __TAURI_INVOKE<AddMediaAssetsResultDto_Serialize>("add_media_assets", { input }, options),
@@ -192,6 +200,18 @@ export type AddMediaAssetsResultDto_Deserialize = {
 export type AddMediaAssetsResultDto_Serialize = {
 	project: ProjectSnapshotDto_Serialize,
 	addedAssets: MediaAssetDto_Serialize[],
+};
+
+export type AddRegisteredProjectFolderInput = AddRegisteredProjectFolderInput_Serialize | AddRegisteredProjectFolderInput_Deserialize;
+
+export type AddRegisteredProjectFolderInput_Deserialize = {
+	path: string,
+	label?: string | null,
+};
+
+export type AddRegisteredProjectFolderInput_Serialize = {
+	path: string,
+	label: string | null,
 };
 
 export type AddShapeLayerInput = AddShapeLayerInput_Serialize | AddShapeLayerInput_Deserialize;
@@ -1057,6 +1077,72 @@ export type DetectAudioBeatsResultDto_Serialize = {
 	timeline: TimelineSnapshotDto_Serialize,
 };
 
+export type DialogDirsDto = DialogDirsDto_Serialize | DialogDirsDto_Deserialize;
+
+export type DialogDirsDto_Deserialize = {
+	projectOpen?: string | null,
+	projectSave?: string | null,
+	mediaImport?: string | null,
+	exportOutput?: string | null,
+};
+
+export type DialogDirsDto_Serialize = {
+	projectOpen: string | null,
+	projectSave: string | null,
+	mediaImport: string | null,
+	exportOutput: string | null,
+};
+
+export type DialogKindDto = "project_open" | "project_save" | "media_import" | "export_output";
+
+export type DiscoveredProjectFileDto = DiscoveredProjectFileDto_Serialize | DiscoveredProjectFileDto_Deserialize;
+
+export type DiscoveredProjectFileDto_Deserialize = {
+	path: string,
+	canonicalPath: string,
+	fileName: string,
+	title: string,
+	width: number,
+	height: number,
+	fps: number,
+	layerCount: number,
+	clipCount: number,
+	modifiedAt: string,
+	modifiedUnixSecs: number | null,
+	sourceKind: ProjectSourceKindDto,
+	sourceFolderId?: string | null,
+	sourceFolderLabel: string,
+	sourceFolderPath: string,
+	relativePath: string,
+	parentDisplayPath: string,
+	isRecent: boolean,
+	isLastOpened: boolean,
+	lastOpenedAt?: string | null,
+};
+
+export type DiscoveredProjectFileDto_Serialize = {
+	path: string,
+	canonicalPath: string,
+	fileName: string,
+	title: string,
+	width: number,
+	height: number,
+	fps: number,
+	layerCount: number,
+	clipCount: number,
+	modifiedAt: string,
+	modifiedUnixSecs: number | null,
+	sourceKind: ProjectSourceKindDto,
+	sourceFolderId: string | null,
+	sourceFolderLabel: string,
+	sourceFolderPath: string,
+	relativePath: string,
+	parentDisplayPath: string,
+	isRecent: boolean,
+	isLastOpened: boolean,
+	lastOpenedAt: string | null,
+};
+
 export type DuckingRuleDto = {
 	id: string,
 	triggerTrackId: string,
@@ -1299,6 +1385,10 @@ export type FontTargetKindDto = "photo_text" | "subtitle";
 export type FrequencyResponsePointDto = {
 	frequencyHz: number | null,
 	magnitudeDb: number | null,
+};
+
+export type GetDialogDirInput = {
+	kind: DialogKindDto,
 };
 
 export type HslAdjustmentDto = {
@@ -1773,6 +1863,28 @@ export type ProcessAudioDspFileResultDto_Serialize = {
 	metrics: AudioSpectrumAnalysisDto_Serialize,
 };
 
+export type ProjectHubSnapshotDto = ProjectHubSnapshotDto_Serialize | ProjectHubSnapshotDto_Deserialize;
+
+export type ProjectHubSnapshotDto_Deserialize = {
+	defaultProjectsDir: string,
+	defaultProjectsDirIsCustom: boolean,
+	registeredFolders: RegisteredFolderDto[],
+	recentProjects: RecentProjectEntryDto[],
+	lastOpenedProjectPath?: string | null,
+	dialogDirs: DialogDirsDto_Deserialize,
+	projects: DiscoveredProjectFileDto_Deserialize[],
+};
+
+export type ProjectHubSnapshotDto_Serialize = {
+	defaultProjectsDir: string,
+	defaultProjectsDirIsCustom: boolean,
+	registeredFolders: RegisteredFolderDto[],
+	recentProjects: RecentProjectEntryDto[],
+	lastOpenedProjectPath: string | null,
+	dialogDirs: DialogDirsDto_Serialize,
+	projects: DiscoveredProjectFileDto_Serialize[],
+};
+
 export type ProjectSnapshotDto = ProjectSnapshotDto_Serialize | ProjectSnapshotDto_Deserialize;
 
 export type ProjectSnapshotDto_Deserialize = {
@@ -1817,11 +1929,31 @@ export type ProjectSnapshotDto_Serialize = {
 	previewUri: string,
 };
 
+export type ProjectSourceKindDto = "default_folder" | "registered_folder" | "recent";
+
 export type ProjectToneCurveDto = {
 	rgb: CurveControlPointDto[],
 	red: CurveControlPointDto[],
 	green: CurveControlPointDto[],
 	blue: CurveControlPointDto[],
+};
+
+export type RecentProjectEntryDto = {
+	path: string,
+	title: string,
+	lastOpenedAt: string,
+};
+
+export type RecordRecentProjectInput = {
+	path: string,
+	title: string,
+};
+
+export type RegisteredFolderDto = {
+	id: string,
+	label: string,
+	path: string,
+	addedAt: string,
 };
 
 export type RemoveAdjustmentClipInput = {
@@ -1867,6 +1999,10 @@ export type RemoveLayerInput = {
 export type RemoveMediaAssetInput = {
 	projectId: string,
 	assetId: string,
+};
+
+export type RemoveRegisteredProjectFolderInput = {
+	folderIdOrPath: string,
 };
 
 export type RemoveStyledTransitionInput = {
@@ -1944,6 +2080,18 @@ export type RenderTimelineFrameInput_Serialize = {
 export type ReorderLayersInput = {
 	projectId: string,
 	orderedLayerIds: string[],
+};
+
+export type ResolveNewProjectSavePathInput = ResolveNewProjectSavePathInput_Serialize | ResolveNewProjectSavePathInput_Deserialize;
+
+export type ResolveNewProjectSavePathInput_Deserialize = {
+	requestedPath?: string | null,
+	projectName: string,
+};
+
+export type ResolveNewProjectSavePathInput_Serialize = {
+	requestedPath: string | null,
+	projectName: string,
 };
 
 export type SamplePhotoPixelInput = {
@@ -2211,6 +2359,15 @@ export type SetClipSpeedRampInput = {
 export type SetColorWheelsInput = {
 	projectId: string,
 	colorWheels: ColorWheelsSpecDto,
+};
+
+export type SetDefaultProjectsDirInput = {
+	dir: string,
+};
+
+export type SetDialogDirInput = {
+	kind: DialogKindDto,
+	dir: string,
 };
 
 export type SetLayerLockedInput = {

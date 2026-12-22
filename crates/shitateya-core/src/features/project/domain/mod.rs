@@ -1,5 +1,6 @@
 pub mod asset_links;
 pub mod color_adjust;
+pub mod hub;
 pub mod layer_specs;
 pub mod retouch;
 
@@ -7,6 +8,10 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 pub use color_adjust::{HslAdjustment, HslBandAdjustment, LevelsAdjustment, LevelsChannel};
+pub use hub::{
+    DialogDirs, DialogKind, DiscoveredProjectFile, ProjectHubConfig, ProjectHubSnapshot,
+    ProjectSourceKind, RecentProjectEntry, RegisteredFolder,
+};
 pub use layer_specs::{
     validate_hex_color, LayerEffectEntry, LayerEffectKind, LayerTransform, Model3dLayerPatch,
     Model3dLayerSpec, ShapeKind, ShapeLayerPatch, ShapeLayerSpec, TextAlign, TextLayerPatch,

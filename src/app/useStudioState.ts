@@ -67,6 +67,7 @@ import type {
   LayerKindDto,
   MediaAssetDto_Serialize,
   MediaAssetKindDto,
+  ProjectHubSnapshotDto_Serialize,
   ProjectSnapshotDto_Serialize,
   ShapeLayerSpecDto_Serialize,
   SubtitleAnimationDto,
@@ -1502,6 +1503,7 @@ export async function executePhotoPsdExport(
       save: true,
       defaultName: defaultFileName,
       filters: [{ name: "Photoshop Document", extensions: ["psd"] }],
+      dialogKind: "export_output",
     });
     if (!picked) return null;
     outputPath = ensurePsdExtension(picked);
@@ -1811,6 +1813,23 @@ export interface StudioStateController {
   saveProject: () => Promise<void>;
   saveProjectAs: () => Promise<void>;
   saveCurrentProject: () => Promise<void>;
+  projectHub?: ProjectHubSnapshotDto_Serialize | null;
+  openProjectModalOpen?: boolean;
+  setOpenProjectModalOpen?: (open: boolean) => void;
+  saveProjectModalOpen?: boolean;
+  setSaveProjectModalOpen?: (open: boolean) => void;
+  refreshProjectHub?: () => Promise<ProjectHubSnapshotDto_Serialize | null>;
+  setDefaultProjectsDir?: (dir: string) => Promise<void>;
+  addRegisteredProjectFolder?: (path: string, label?: string) => Promise<void>;
+  removeRegisteredProjectFolder?: (folderIdOrPath: string) => Promise<void>;
+  openProjectFromHub?: (path: string) => Promise<void>;
+  browseProjectFromOtherLocation?: () => Promise<void>;
+  saveProjectToDefaultFolder?: (fileName?: string) => Promise<void>;
+  saveProjectAsOneOff?: (suggestedFileName?: string) => Promise<void>;
+  pickProjectDirectory?: (options: {
+    title: string;
+    defaultPath?: string;
+  }) => Promise<string | null>;
   switchWorkspace: (next: WorkspaceModeDto) => Promise<void>;
   updateProjectSettings?: (settings: {
     width: number;
@@ -2024,6 +2043,15 @@ export function useStudioState(
   });
   const [syncEvents, setSyncEvents] = useState<AgentSyncEventDto[]>([]);
   const [exportModalOpen, setExportModalOpen] = useState(false);
+  const [openProjectModalOpen, setOpenProjectModalOpen] = useState<boolean>(() => {
+    if (typeof window === "undefined") return false;
+    return new URLSearchParams(window.location.search).get("demo") === "project-hub";
+  });
+  const [saveProjectModalOpen, setSaveProjectModalOpen] = useState<boolean>(() => {
+    if (typeof window === "undefined") return false;
+    return new URLSearchParams(window.location.search).get("demo") === "save-project";
+  });
+  const [projectHub, setProjectHub] = useState<ProjectHubSnapshotDto_Serialize | null>(null);
   const [presetsPanelOpen, setPresetsPanelOpen] = useState<boolean>(
     readInitialPresetsOpenFromQuery,
   );
@@ -2329,6 +2357,77 @@ export function useStudioState(
     [client, runAction],
   );
 
+  const refreshProjectHub =
+    useCallback(async (): Promise<ProjectHubSnapshotDto_Serialize | null> => {
+      const ext = client as ExtendedStudioClient;
+      if (!ext.getProjectHub) return null;
+      try {
+        const snapshot = await ext.getProjectHub();
+        setProjectHub(snapshot);
+        return snapshot;
+      } catch {
+        return null;
+      }
+    }, [client]);
+
+  useEffect(() => {
+    void refreshProjectHub();
+  }, [refreshProjectHub]);
+
+  const setDefaultProjectsDir = useCallback(
+    async (dir: string) => {
+      const ext = client as ExtendedStudioClient;
+      const fn = ext.setDefaultProjectsDir;
+      if (!fn) return;
+      const updated = await runAction(() => fn({ dir }), `既定の保存先を変更しました: ${dir}`);
+      if (updated) {
+        setProjectHub(updated);
+      }
+    },
+    [client, runAction],
+  );
+
+  const addRegisteredProjectFolder = useCallback(
+    async (path: string, label?: string) => {
+      const ext = client as ExtendedStudioClient;
+      const fn = ext.addRegisteredProjectFolder;
+      if (!fn) return;
+      const updated = await runAction(
+        () => fn({ path, label: label ?? null }),
+        `案件フォルダを登録しました: ${label || path}`,
+      );
+      if (updated) {
+        setProjectHub(updated);
+      }
+    },
+    [client, runAction],
+  );
+
+  const removeRegisteredProjectFolder = useCallback(
+    async (folderIdOrPath: string) => {
+      const ext = client as ExtendedStudioClient;
+      const fn = ext.removeRegisteredProjectFolder;
+      if (!fn) return;
+      const updated = await runAction(
+        () => fn({ folderIdOrPath }),
+        "案件フォルダの登録を解除しました",
+      );
+      if (updated) {
+        setProjectHub(updated);
+      }
+    },
+    [client, runAction],
+  );
+
+  const pickProjectDirectory = useCallback(
+    async (options: { title: string; defaultPath?: string }): Promise<string | null> => {
+      const ext = client as ExtendedStudioClient;
+      if (!ext.pickDirectoryPath) return null;
+      return ext.pickDirectoryPath(options);
+    },
+    [client],
+  );
+
   const openProject = useCallback(
     async (explicitPath?: string) => {
       const picked =
@@ -2337,6 +2436,7 @@ export function useStudioState(
           title: "Shitateya プロジェクトを開く (.sht)",
           filters: [{ name: "Shitateya Project", extensions: ["sht", "json"] }],
           defaultName: "project.sht",
+          dialogKind: "project_open",
         }));
       if (!picked) return;
       const opened = await runAction(
@@ -2360,33 +2460,83 @@ export function useStudioState(
       setPlayheadMs(0);
       setIsPlaying(false);
       setIsDirty(false);
+      void refreshProjectHub();
     },
-    [client, runAction],
+    [client, refreshProjectHub, runAction],
   );
 
-  const openExistingProject = useCallback(async () => {
+  const openProjectFromHub = useCallback(
+    async (path: string) => {
+      await openProject(path);
+    },
+    [openProject],
+  );
+
+  const browseProjectFromOtherLocation = useCallback(async () => {
     await openProject();
   }, [openProject]);
 
+  const openExistingProject = useCallback(async () => {
+    setOpenProjectModalOpen(true);
+    await refreshProjectHub();
+  }, [refreshProjectHub]);
+
+  const saveProjectAsOneOff = useCallback(
+    async (suggestedFileName?: string) => {
+      if (!project) return;
+      const picked = await client.pickFilePath({
+        title: "今回だけ別の場所にプロジェクトを保存 (.sht)",
+        save: true,
+        defaultName: ensureShtExtension(suggestedFileName ?? project.filePath ?? project.name),
+        filters: [{ name: "Shitateya Project", extensions: ["sht"] }],
+        dialogKind: "project_save",
+      });
+      if (!picked) return;
+      const normalizedPath = ensureShtExtension(picked);
+      const saved = await runAction(
+        () => client.saveProject({ projectId: project.id, path: normalizedPath }),
+        `保存完了: ${normalizedPath}`,
+      );
+      if (saved) {
+        setProject(saved);
+        setIsDirty(false);
+        void refreshProjectHub();
+      }
+    },
+    [client, project, refreshProjectHub, runAction],
+  );
+
+  const saveProjectToDefaultFolder = useCallback(
+    async (fileName?: string) => {
+      if (!project) return;
+      const ext = client as ExtendedStudioClient;
+      let targetPath: string;
+      if (ext.resolveNewProjectSavePath) {
+        targetPath = await ext.resolveNewProjectSavePath({
+          requestedPath: fileName ?? null,
+          projectName: project.name,
+        });
+      } else {
+        targetPath = ensureShtExtension(fileName ?? project.name);
+      }
+      const saved = await runAction(
+        () => client.saveProject({ projectId: project.id, path: targetPath }),
+        `既定の保存先へ保存完了: ${targetPath}`,
+      );
+      if (saved) {
+        setProject(saved);
+        setIsDirty(false);
+        void refreshProjectHub();
+      }
+    },
+    [client, project, refreshProjectHub, runAction],
+  );
+
   const saveProjectAs = useCallback(async () => {
     if (!project) return;
-    const picked = await client.pickFilePath({
-      title: "名前を付けてプロジェクトを保存 (.sht)",
-      save: true,
-      defaultName: ensureShtExtension(project.filePath ?? project.name),
-      filters: [{ name: "Shitateya Project", extensions: ["sht"] }],
-    });
-    if (!picked) return;
-    const normalizedPath = ensureShtExtension(picked);
-    const saved = await runAction(
-      () => client.saveProject({ projectId: project.id, path: normalizedPath }),
-      `保存完了: ${normalizedPath}`,
-    );
-    if (saved) {
-      setProject(saved);
-      setIsDirty(false);
-    }
-  }, [client, project, runAction]);
+    setSaveProjectModalOpen(true);
+    await refreshProjectHub();
+  }, [project, refreshProjectHub]);
 
   const saveProject = useCallback(async () => {
     if (!project) return;
@@ -2399,11 +2549,12 @@ export function useStudioState(
       if (saved) {
         setProject(saved);
         setIsDirty(false);
+        void refreshProjectHub();
       }
       return;
     }
     await saveProjectAs();
-  }, [client, project, runAction, saveProjectAs]);
+  }, [client, project, refreshProjectHub, runAction, saveProjectAs]);
 
   const saveCurrentProject = useCallback(async () => {
     await saveProject();
@@ -2487,6 +2638,7 @@ export function useStudioState(
     if (!project) return;
     const picked = await client.pickMultipleFilePaths({
       title: "メディアを追加（写真・動画・音声・PSD）",
+      dialogKind: "media_import",
       filters: [
         {
           name: "メディアファイル",
@@ -2726,6 +2878,7 @@ export function useStudioState(
       title: "画像を追加",
       filters: [{ name: "Images", extensions: ["png", "jpg", "jpeg", "webp"] }],
       defaultName: "imported_photo.png",
+      dialogKind: "media_import",
     });
     if (!picked) return;
     const name = picked.split(/[\\/]/).pop() || "Image Layer";
@@ -2848,6 +3001,7 @@ export function useStudioState(
       title: "PSD ファイルを読み込む",
       filters: [{ name: "Photoshop Document", extensions: ["psd"] }],
       defaultName: "poster_layout.psd",
+      dialogKind: "media_import",
     });
     if (!picked) return;
     const updated = await runAction(
@@ -3073,6 +3227,7 @@ export function useStudioState(
               save: true,
               defaultName: `${outputName}.${format}`,
               filters: [{ name: format.toUpperCase(), extensions: [format] }],
+              dialogKind: "export_output",
             })) ?? `${outputName}.${format}`)
           : `${outputName}.${format}`;
 
@@ -4264,6 +4419,7 @@ export function useStudioState(
               save: true,
               defaultName: `${exportOptions.outputName}.mp4`,
               filters: [{ name: "MP4 Video", extensions: ["mp4"] }],
+              dialogKind: "export_output",
             })) ?? `${exportOptions.outputName}.mp4`)
           : `${exportOptions.outputName}.mp4`;
 
@@ -4651,6 +4807,20 @@ export function useStudioState(
     saveProject,
     saveProjectAs,
     saveCurrentProject,
+    projectHub,
+    openProjectModalOpen,
+    setOpenProjectModalOpen,
+    saveProjectModalOpen,
+    setSaveProjectModalOpen,
+    refreshProjectHub,
+    setDefaultProjectsDir,
+    addRegisteredProjectFolder,
+    removeRegisteredProjectFolder,
+    openProjectFromHub,
+    browseProjectFromOtherLocation,
+    saveProjectToDefaultFolder,
+    saveProjectAsOneOff,
+    pickProjectDirectory,
     switchWorkspace,
     updateProjectSettings,
     subscribeExportProgress,

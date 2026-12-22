@@ -1,0 +1,831 @@
+import {
+  Clock,
+  Film,
+  FolderGit2,
+  FolderOpen,
+  FolderPlus,
+  HardDrive,
+  History,
+  Layers,
+  RefreshCw,
+  Search,
+  Settings2,
+  Sparkles,
+  Trash2,
+  X,
+} from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import type { StudioStateController } from "../../app/useStudioState";
+import type {
+  DiscoveredProjectFileDto_Serialize,
+  ProjectHubSnapshotDto_Serialize,
+} from "../../generated/bindings";
+import {
+  computeDuplicateFileNames,
+  countProjectsForFilter,
+  DEFAULT_BROWSER_PROJECTS_DIR,
+  filterProjectHubEntries,
+  formatProjectModifiedLabel,
+  type ProjectHubFilter,
+} from "./projectHubModel";
+
+export interface OpenProjectModalProps {
+  open: boolean;
+  studio: StudioStateController;
+  snapshot?: ProjectHubSnapshotDto_Serialize | null;
+  onClose: () => void;
+  onOpenPath?: (path: string) => void | Promise<void>;
+  onBrowseOtherFile?: () => void | Promise<void>;
+  onChangeDefaultDir?: (dir: string) => void | Promise<void>;
+  onAddRegisteredFolder?: (path: string, label?: string) => void | Promise<void>;
+  onRemoveRegisteredFolder?: (folderIdOrPath: string) => void | Promise<void>;
+  onPickDirectoryPath?: (options: {
+    title: string;
+    defaultPath?: string;
+  }) => Promise<string | null>;
+  onRefresh?: () => void | Promise<void>;
+}
+
+const EMPTY_SNAPSHOT: ProjectHubSnapshotDto_Serialize = {
+  defaultProjectsDir: DEFAULT_BROWSER_PROJECTS_DIR,
+  defaultProjectsDirIsCustom: false,
+  registeredFolders: [],
+  recentProjects: [],
+  lastOpenedProjectPath: null,
+  dialogDirs: {
+    projectOpen: null,
+    projectSave: null,
+    mediaImport: null,
+    exportOutput: null,
+  },
+  projects: [],
+};
+
+export function OpenProjectModal({
+  open,
+  studio,
+  snapshot,
+  onClose,
+  onOpenPath,
+  onBrowseOtherFile,
+  onChangeDefaultDir,
+  onAddRegisteredFolder,
+  onRemoveRegisteredFolder,
+  onPickDirectoryPath,
+  onRefresh,
+}: OpenProjectModalProps) {
+  const hub = snapshot ?? studio.projectHub ?? EMPTY_SNAPSHOT;
+
+  const [filter, setFilter] = useState<ProjectHubFilter>({ kind: "all" });
+  const [searchQuery, setSearchQuery] = useState("");
+  const [editingDefaultDir, setEditingDefaultDir] = useState(false);
+  const [defaultDirDraft, setDefaultDirDraft] = useState(hub.defaultProjectsDir);
+  const [addingFolder, setAddingFolder] = useState(false);
+  const [newFolderPath, setNewFolderPath] = useState("");
+  const [newFolderLabel, setNewFolderLabel] = useState("");
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    setActionError(null);
+    setDefaultDirDraft(hub.defaultProjectsDir);
+  }, [open, hub.defaultProjectsDir]);
+
+  useEffect(() => {
+    if (!open) return;
+    if (onRefresh) {
+      void onRefresh();
+    } else {
+      void studio.refreshProjectHub?.();
+    }
+  }, [open, onRefresh, studio.refreshProjectHub]);
+
+  const filteredProjects = useMemo(
+    () => filterProjectHubEntries(hub.projects, filter, searchQuery),
+    [hub.projects, filter, searchQuery],
+  );
+
+  const duplicateFileNames = useMemo(() => computeDuplicateFileNames(hub.projects), [hub.projects]);
+
+  const lastOpenedEntry = useMemo<DiscoveredProjectFileDto_Serialize | null>(() => {
+    const byFlag = hub.projects.find((item) => item.isLastOpened);
+    if (byFlag) return byFlag;
+    if (hub.lastOpenedProjectPath) {
+      return hub.projects.find((item) => item.path === hub.lastOpenedProjectPath) ?? null;
+    }
+    return null;
+  }, [hub.projects, hub.lastOpenedProjectPath]);
+
+  const allCount = hub.projects.length;
+  const recentCount = useMemo(
+    () => countProjectsForFilter(hub.projects, { kind: "recent" }),
+    [hub.projects],
+  );
+  const defaultCount = useMemo(
+    () => countProjectsForFilter(hub.projects, { kind: "default" }),
+    [hub.projects],
+  );
+
+  if (!open) return null;
+
+  const handleOpenProjectPath = async (path: string) => {
+    setBusy(true);
+    setActionError(null);
+    try {
+      if (onOpenPath) {
+        await onOpenPath(path);
+      } else if (studio.openProjectFromHub) {
+        await studio.openProjectFromHub(path);
+      } else {
+        await studio.openProject(path);
+      }
+      onClose();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleBrowseOther = async () => {
+    setBusy(true);
+    setActionError(null);
+    try {
+      if (onBrowseOtherFile) {
+        await onBrowseOtherFile();
+      } else if (studio.browseProjectFromOtherLocation) {
+        await studio.browseProjectFromOtherLocation();
+      } else {
+        await studio.openProject();
+      }
+      onClose();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleClickChangeDefaultDir = async () => {
+    setActionError(null);
+    const picker = onPickDirectoryPath ?? studio.pickProjectDirectory;
+    if (studio.clientMode === "tauri" && picker) {
+      const picked = await picker({
+        title: "作品の既定の保存先フォルダを選択",
+        defaultPath: hub.defaultProjectsDir,
+      });
+      if (!picked) return;
+      await applyDefaultDir(picked);
+      return;
+    }
+    setDefaultDirDraft(hub.defaultProjectsDir);
+    setAddingFolder(false);
+    setEditingDefaultDir((prev) => !prev);
+  };
+
+  const applyDefaultDir = async (dir: string) => {
+    const trimmed = dir.trim();
+    if (!trimmed) {
+      setActionError("既定の保存先フォルダのパスを入力してください。");
+      return;
+    }
+    setBusy(true);
+    setActionError(null);
+    try {
+      if (onChangeDefaultDir) {
+        await onChangeDefaultDir(trimmed);
+      } else {
+        await studio.setDefaultProjectsDir?.(trimmed);
+      }
+      setEditingDefaultDir(false);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleClickAddFolder = async () => {
+    setActionError(null);
+    const picker = onPickDirectoryPath ?? studio.pickProjectDirectory;
+    if (studio.clientMode === "tauri" && picker) {
+      const picked = await picker({
+        title: "チーム・案件フォルダを登録（複製せず元の場所で編集）",
+      });
+      if (!picked) return;
+      await applyAddFolder(picked, "");
+      return;
+    }
+    setEditingDefaultDir(false);
+    setAddingFolder((prev) => !prev);
+  };
+
+  const applyAddFolder = async (path: string, label: string) => {
+    const trimmed = path.trim();
+    if (!trimmed) {
+      setActionError("登録する案件フォルダのパスを入力してください。");
+      return;
+    }
+    setBusy(true);
+    setActionError(null);
+    try {
+      const cleanLabel = label.trim() || undefined;
+      if (onAddRegisteredFolder) {
+        await onAddRegisteredFolder(trimmed, cleanLabel);
+      } else {
+        await studio.addRegisteredProjectFolder?.(trimmed, cleanLabel);
+      }
+      setNewFolderPath("");
+      setNewFolderLabel("");
+      setAddingFolder(false);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRemoveFolder = async (folderId: string) => {
+    setBusy(true);
+    setActionError(null);
+    try {
+      if (onRemoveRegisteredFolder) {
+        await onRemoveRegisteredFolder(folderId);
+      } else {
+        await studio.removeRegisteredProjectFolder?.(folderId);
+      }
+      if (filter.kind === "folder" && filter.folderId === folderId) {
+        setFilter({ kind: "all" });
+      }
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const activeFilterLabel =
+    filter.kind === "all"
+      ? "すべての作品"
+      : filter.kind === "recent"
+        ? "最近開いた作品"
+        : filter.kind === "default"
+          ? "既定の保存先"
+          : (hub.registeredFolders.find((f) => f.id === filter.folderId)?.label ?? "案件フォルダ");
+
+  return (
+    <div
+      data-testid="open-project-modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-label="プロジェクトを開く"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-[2px]"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) {
+          onClose();
+        }
+      }}
+    >
+      <div
+        data-testid="open-project-modal"
+        className="flex h-[min(640px,calc(100vh-36px))] w-[min(980px,calc(100vw-32px))] flex-col overflow-hidden rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-[12px] text-[var(--text-primary)] shadow-2xl"
+      >
+        {/* Header */}
+        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--border-default)] bg-[var(--bg-panel)] px-4 py-2.5">
+          <div className="flex min-w-0 items-center gap-2">
+            <FolderOpen className="h-4 w-4 shrink-0 text-[var(--accent-focus)]" strokeWidth={1.7} />
+            <h2 className="truncate text-[13px] font-semibold tracking-tight text-[var(--text-primary)]">
+              プロジェクトを開く
+            </h2>
+            <span
+              data-testid="project-hub-total-count"
+              className="rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] tabular-nums text-[var(--text-secondary)]"
+            >
+              全 {allCount} 件
+            </span>
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              data-testid="project-hub-refresh-btn"
+              disabled={busy}
+              onClick={() => {
+                if (onRefresh) {
+                  void onRefresh();
+                } else {
+                  void studio.refreshProjectHub?.();
+                }
+              }}
+              title="フォルダを再スキャン"
+              className="flex h-[26px] items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-45"
+            >
+              <RefreshCw className="h-3 w-3" />
+              <span>再読み込み</span>
+            </button>
+            <button
+              type="button"
+              data-testid="open-project-modal-close"
+              aria-label="プロジェクトを開くダイアログを閉じる"
+              onClick={onClose}
+              className="flex h-[26px] w-[26px] items-center justify-center rounded-[3px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+
+        {/* Default Save Folder Banner & Top Actions */}
+        <div
+          data-testid="project-hub-default-folder-banner"
+          className="shrink-0 border-b border-[var(--border-default)] bg-[#1b1d21] px-4 py-2.5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex min-w-0 flex-1 items-center gap-2">
+              <HardDrive className="h-3.5 w-3.5 shrink-0 text-[var(--accent-focus)]" />
+              <span className="shrink-0 text-[11px] font-semibold text-[var(--text-primary)]">
+                既定の保存先
+              </span>
+              <span className="shrink-0 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[9px] text-[var(--text-muted)]">
+                {hub.defaultProjectsDirIsCustom ? "カスタム" : "標準"}
+              </span>
+              <span
+                data-testid="project-hub-default-dir-path"
+                title={hub.defaultProjectsDir}
+                className="min-w-0 flex-1 truncate rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-secondary)]"
+              >
+                {hub.defaultProjectsDir}
+              </span>
+            </div>
+
+            <div className="flex shrink-0 items-center gap-1.5">
+              <button
+                type="button"
+                data-testid="project-hub-change-default-btn"
+                disabled={busy}
+                onClick={() => void handleClickChangeDefaultDir()}
+                className="flex h-[26px] items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[11px] text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:opacity-45"
+              >
+                <Settings2 className="h-3 w-3 text-[var(--text-secondary)]" />
+                <span>保存先を変更</span>
+              </button>
+              <button
+                type="button"
+                data-testid="project-hub-add-folder-btn"
+                disabled={busy}
+                onClick={() => void handleClickAddFolder()}
+                className="flex h-[26px] items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[11px] text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:opacity-45"
+              >
+                <FolderPlus className="h-3 w-3 text-[var(--accent-focus)]" />
+                <span>+ 案件フォルダを追加</span>
+              </button>
+              <button
+                type="button"
+                data-testid="project-hub-browse-file-btn"
+                disabled={busy}
+                onClick={() => void handleBrowseOther()}
+                title="既定の保存先や登録済みフォルダ以外の場所から .sht ファイルを選択します"
+                className="flex h-[26px] items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-45"
+              >
+                <FolderOpen className="h-3 w-3" />
+                <span>別の場所からファイルを選択...</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Inline Default Folder Editor (Browser / manual path entry) */}
+          {editingDefaultDir && (
+            <div
+              data-testid="project-hub-default-dir-editor"
+              className="mt-2 flex flex-wrap items-center gap-2 rounded-[4px] border border-[var(--accent-focus)]/50 bg-[var(--bg-panel)] px-2.5 py-2"
+            >
+              <label
+                htmlFor="project-hub-default-dir-input"
+                className="shrink-0 text-[11px] font-medium text-[var(--text-secondary)]"
+              >
+                新しい既定の保存先:
+              </label>
+              <input
+                id="project-hub-default-dir-input"
+                data-testid="project-hub-default-dir-input"
+                type="text"
+                value={defaultDirDraft}
+                onChange={(e) => setDefaultDirDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    void applyDefaultDir(defaultDirDraft);
+                  }
+                }}
+                placeholder="/Users/.../Shitateya/Projects"
+                className="min-w-[220px] flex-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1 font-mono text-[11px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+              />
+              <button
+                type="button"
+                data-testid="project-hub-default-dir-save-btn"
+                disabled={busy}
+                onClick={() => void applyDefaultDir(defaultDirDraft)}
+                className="h-[26px] rounded-[3px] bg-[var(--accent-focus)] px-2.5 text-[11px] font-semibold text-white hover:brightness-110 disabled:opacity-45"
+              >
+                適用
+              </button>
+              <button
+                type="button"
+                onClick={() => setEditingDefaultDir(false)}
+                className="h-[26px] rounded-[3px] border border-[var(--border-default)] px-2 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+              >
+                キャンセル
+              </button>
+            </div>
+          )}
+
+          {/* Inline Registered Folder Creator */}
+          {addingFolder && (
+            <div
+              data-testid="project-hub-add-folder-editor"
+              className="mt-2 flex flex-wrap items-center gap-2 rounded-[4px] border border-[var(--accent-focus)]/50 bg-[var(--bg-panel)] px-2.5 py-2"
+            >
+              <input
+                data-testid="project-hub-new-folder-path-input"
+                type="text"
+                value={newFolderPath}
+                onChange={(e) => setNewFolderPath(e.target.value)}
+                placeholder="案件フォルダのパス（例: /Users/team/client-a-campaign）"
+                className="min-w-[240px] flex-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1 font-mono text-[11px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+              />
+              <input
+                data-testid="project-hub-new-folder-label-input"
+                type="text"
+                value={newFolderLabel}
+                onChange={(e) => setNewFolderLabel(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    void applyAddFolder(newFolderPath, newFolderLabel);
+                  }
+                }}
+                placeholder="表示名（省略可・例: Client A 案件）"
+                className="w-[200px] rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+              />
+              <button
+                type="button"
+                data-testid="project-hub-new-folder-confirm-btn"
+                disabled={busy}
+                onClick={() => void applyAddFolder(newFolderPath, newFolderLabel)}
+                className="h-[26px] rounded-[3px] bg-[var(--accent-focus)] px-2.5 text-[11px] font-semibold text-white hover:brightness-110 disabled:opacity-45"
+              >
+                登録
+              </button>
+              <button
+                type="button"
+                onClick={() => setAddingFolder(false)}
+                className="h-[26px] rounded-[3px] border border-[var(--border-default)] px-2 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+              >
+                キャンセル
+              </button>
+            </div>
+          )}
+
+          {actionError && (
+            <div
+              role="alert"
+              className="mt-2 rounded-[3px] border border-[var(--status-danger)]/60 bg-[var(--status-danger)]/15 px-2.5 py-1 text-[11px] text-[#fca5a5]"
+            >
+              {actionError}
+            </div>
+          )}
+        </div>
+
+        {/* Main 2-Column Body */}
+        <div className="flex min-h-0 flex-1 overflow-hidden">
+          {/* Left Source Sidebar */}
+          <aside
+            aria-label="フォルダ絞り込み"
+            className="flex w-[228px] shrink-0 flex-col gap-1 overflow-y-auto border-r border-[var(--border-default)] bg-[var(--bg-panel)] p-2.5"
+          >
+            <button
+              type="button"
+              data-testid="project-hub-tab-all"
+              onClick={() => setFilter({ kind: "all" })}
+              className={`flex w-full items-center justify-between rounded-[3px] px-2.5 py-1.5 text-left text-[11px] font-medium transition-colors ${
+                filter.kind === "all"
+                  ? "bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
+                  : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <span className="flex items-center gap-1.5 truncate">
+                <FolderOpen className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">すべて</span>
+              </span>
+              <span className="text-[10px] tabular-nums text-[var(--text-muted)]">{allCount}</span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="project-hub-tab-recent"
+              onClick={() => setFilter({ kind: "recent" })}
+              className={`flex w-full items-center justify-between rounded-[3px] px-2.5 py-1.5 text-left text-[11px] font-medium transition-colors ${
+                filter.kind === "recent"
+                  ? "bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
+                  : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <span className="flex items-center gap-1.5 truncate">
+                <History className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">最近開いた作品</span>
+              </span>
+              <span className="text-[10px] tabular-nums text-[var(--text-muted)]">
+                {recentCount}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="project-hub-tab-default"
+              onClick={() => setFilter({ kind: "default" })}
+              className={`flex w-full items-center justify-between rounded-[3px] px-2.5 py-1.5 text-left text-[11px] font-medium transition-colors ${
+                filter.kind === "default"
+                  ? "bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
+                  : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <span className="flex items-center gap-1.5 truncate">
+                <HardDrive className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">既定の保存先</span>
+              </span>
+              <span className="text-[10px] tabular-nums text-[var(--text-muted)]">
+                {defaultCount}
+              </span>
+            </button>
+
+            <div className="my-1.5 border-t border-[var(--border-subtle)]" />
+
+            <div className="flex items-center justify-between px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-[var(--text-muted)]">
+              <span>登録済み案件フォルダ</span>
+              <span className="tabular-nums">{hub.registeredFolders.length}</span>
+            </div>
+
+            {hub.registeredFolders.length === 0 ? (
+              <p className="rounded-[3px] border border-dashed border-[var(--border-subtle)] px-2 py-2 text-[10px] leading-relaxed text-[var(--text-muted)]">
+                チーム・案件フォルダを登録すると、複製せず元の場所のまま直接編集できます。
+              </p>
+            ) : (
+              <div className="space-y-1">
+                {hub.registeredFolders.map((folder) => {
+                  const isActive = filter.kind === "folder" && filter.folderId === folder.id;
+                  const count = countProjectsForFilter(hub.projects, {
+                    kind: "folder",
+                    folderId: folder.id,
+                  });
+                  return (
+                    <div
+                      key={folder.id}
+                      className={`group flex items-center gap-1 rounded-[3px] pr-1 transition-colors ${
+                        isActive
+                          ? "bg-[var(--accent-tint)] ring-1 ring-inset ring-[var(--accent-focus)]"
+                          : "hover:bg-[var(--bg-hover)]"
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        data-testid={`project-hub-folder-tab-${folder.id}`}
+                        title={folder.path}
+                        onClick={() => setFilter({ kind: "folder", folderId: folder.id })}
+                        className={`flex min-w-0 flex-1 items-center justify-between px-2 py-1.5 text-left text-[11px] ${
+                          isActive
+                            ? "font-medium text-[var(--text-primary)]"
+                            : "text-[var(--text-secondary)]"
+                        }`}
+                      >
+                        <span className="flex min-w-0 items-center gap-1.5">
+                          <FolderGit2 className="h-3.5 w-3.5 shrink-0 text-[var(--accent-focus)]" />
+                          <span className="truncate">{folder.label}</span>
+                        </span>
+                        <span className="ml-1 shrink-0 text-[10px] tabular-nums text-[var(--text-muted)]">
+                          {count}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        data-testid={`project-hub-folder-remove-${folder.id}`}
+                        aria-label={`${folder.label} の登録を解除`}
+                        title="登録を解除（フォルダ内のファイルは削除されません）"
+                        onClick={() => void handleRemoveFolder(folder.id)}
+                        className="flex h-[20px] w-[20px] shrink-0 items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:bg-black/30 hover:text-[var(--status-danger)]"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </aside>
+
+          {/* Right Discovery & Resume Pane */}
+          <section className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--bg-surface)]">
+            {/* Search & Sort Bar */}
+            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3.5 py-2">
+              <div className="relative flex-1">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
+                <input
+                  data-testid="project-hub-search-input"
+                  type="search"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="作品名・ファイル名・案件フォルダ名で検索..."
+                  className="h-[28px] w-full rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-panel)] pl-8 pr-2.5 text-[11px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
+                />
+              </div>
+              <div className="flex shrink-0 items-center gap-2 text-[10px] text-[var(--text-muted)]">
+                <span>{activeFilterLabel}</span>
+                <span>·</span>
+                <span>更新日時の新しい順</span>
+              </div>
+            </div>
+
+            {/* 1-Click Last-Opened Resume Strip */}
+            {lastOpenedEntry && !searchQuery.trim() && (
+              <div
+                data-testid="project-hub-last-opened-banner"
+                className="mx-3.5 mt-2.5 flex shrink-0 items-center justify-between gap-3 rounded-[4px] border border-[var(--accent-focus)]/50 bg-[var(--accent-tint)] px-3 py-2"
+              >
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <span className="flex shrink-0 items-center gap-1 rounded-[3px] bg-[var(--accent-focus)] px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                    <Sparkles className="h-3 w-3" />
+                    前回の作品
+                  </span>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="truncate text-[12px] font-semibold text-[var(--text-primary)]">
+                        {lastOpenedEntry.title}
+                      </span>
+                      <span className="shrink-0 font-mono text-[10px] text-[var(--text-secondary)]">
+                        {lastOpenedEntry.fileName}
+                      </span>
+                    </div>
+                    <div
+                      title={lastOpenedEntry.path}
+                      className="truncate text-[10px] text-[var(--text-secondary)]"
+                    >
+                      {lastOpenedEntry.parentDisplayPath}
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  data-testid="project-hub-resume-last-btn"
+                  disabled={busy}
+                  onClick={() => void handleOpenProjectPath(lastOpenedEntry.path)}
+                  className="h-[26px] shrink-0 rounded-[3px] bg-[var(--accent-focus)] px-3 text-[11px] font-semibold text-white hover:brightness-110 disabled:opacity-45"
+                >
+                  続きから開く
+                </button>
+              </div>
+            )}
+
+            {/* Project Cards List */}
+            <div
+              data-testid="project-hub-list"
+              className="min-h-0 flex-1 space-y-2 overflow-y-auto px-3.5 py-2.5"
+            >
+              {filteredProjects.length === 0 ? (
+                <div
+                  data-testid="project-hub-empty"
+                  className="flex h-full min-h-[180px] flex-col items-center justify-center rounded-[4px] border border-dashed border-[var(--border-subtle)] p-6 text-center"
+                >
+                  <FolderOpen className="mb-2 h-7 w-7 text-[var(--text-muted)]" strokeWidth={1.4} />
+                  <p className="text-[12px] font-medium text-[var(--text-primary)]">
+                    該当する作品が見つかりませんでした
+                  </p>
+                  <p className="mt-1 max-w-[380px] text-[11px] text-[var(--text-muted)]">
+                    既定の保存先へ作品を保存するか、「+
+                    案件フォルダを追加」でチームや案件の保管フォルダを登録してください。
+                  </p>
+                </div>
+              ) : (
+                filteredProjects.map((item) => {
+                  const hasSameName = duplicateFileNames.has(item.fileName.toLowerCase());
+                  return (
+                    <div
+                      key={item.canonicalPath}
+                      data-testid="project-hub-card"
+                      data-project-path={item.path}
+                      className={`group flex items-center justify-between gap-3 rounded-[4px] border px-3 py-2.5 transition-colors ${
+                        item.isLastOpened
+                          ? "border-[var(--accent-focus)]/60 bg-[#20252f] hover:border-[var(--accent-focus)]"
+                          : "border-[var(--border-default)] bg-[var(--bg-panel)] hover:border-[var(--accent-focus)]/70 hover:bg-[var(--bg-hover)]"
+                      }`}
+                    >
+                      <div className="min-w-0 flex-1">
+                        {/* Title + Badges Row */}
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="truncate text-[12px] font-semibold text-[var(--text-primary)]">
+                            {item.title}
+                          </span>
+                          <span className="font-mono text-[10px] text-[var(--text-muted)]">
+                            {item.fileName}
+                          </span>
+                          {item.isLastOpened && (
+                            <span
+                              data-testid="project-hub-last-opened-badge"
+                              className="rounded-[2px] bg-[var(--accent-focus)] px-1.5 py-0.5 text-[9px] font-semibold text-white"
+                            >
+                              前回の作品
+                            </span>
+                          )}
+                          {item.isRecent && !item.isLastOpened && (
+                            <span className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[9px] text-[var(--text-secondary)]">
+                              最近
+                            </span>
+                          )}
+                          {hasSameName && (
+                            <span
+                              data-testid="project-hub-same-name-badge"
+                              className="rounded-[2px] border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[9px] font-medium text-amber-300"
+                            >
+                              同名ファイル区別中
+                            </span>
+                          )}
+                        </div>
+
+                        {/* Unmistakable Storage Folder Badge + Parent Path */}
+                        <div
+                          title={item.path}
+                          className="mt-1 flex min-w-0 items-center gap-1.5 text-[11px]"
+                        >
+                          <span
+                            data-testid="project-hub-source-badge"
+                            className={`inline-flex shrink-0 items-center gap-1 rounded-[3px] border px-1.5 py-0.5 text-[10px] font-medium ${
+                              item.sourceKind === "registered_folder"
+                                ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
+                                : item.sourceKind === "default_folder"
+                                  ? "border-sky-500/40 bg-sky-500/10 text-sky-300"
+                                  : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
+                            }`}
+                          >
+                            {item.sourceKind === "registered_folder" ? (
+                              <FolderGit2 className="h-3 w-3 shrink-0" />
+                            ) : (
+                              <HardDrive className="h-3 w-3 shrink-0" />
+                            )}
+                            <span>{item.sourceFolderLabel}</span>
+                          </span>
+                          <span
+                            data-testid="project-hub-parent-path"
+                            className="min-w-0 truncate font-mono text-[10px] text-[var(--text-secondary)]"
+                          >
+                            {item.parentDisplayPath}
+                          </span>
+                        </div>
+
+                        {/* Metadata Chips */}
+                        <div className="mt-1.5 flex flex-wrap items-center gap-3 text-[10px] tabular-nums text-[var(--text-muted)]">
+                          <span>
+                            {item.width}×{item.height} · {item.fps}fps
+                          </span>
+                          <span className="flex items-center gap-1">
+                            <Layers className="h-3 w-3" />
+                            レイヤー {item.layerCount}
+                          </span>
+                          <span className="flex items-center gap-1">
+                            <Film className="h-3 w-3" />
+                            クリップ {item.clipCount}
+                          </span>
+                          <span className="flex items-center gap-1">
+                            <Clock className="h-3 w-3" />
+                            {formatProjectModifiedLabel(item.modifiedAt)}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <button
+                          type="button"
+                          data-testid="project-hub-open-card-btn"
+                          disabled={busy}
+                          onClick={() => void handleOpenProjectPath(item.path)}
+                          className="h-[28px] rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 text-[11px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent-focus)] hover:bg-[var(--accent-focus)] hover:text-white disabled:opacity-45"
+                        >
+                          開く
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </section>
+        </div>
+
+        {/* Footer Info Bar */}
+        <div className="flex shrink-0 items-center justify-between gap-3 border-t border-[var(--border-default)] bg-[var(--bg-panel)] px-4 py-1.5 text-[10px] text-[var(--text-muted)]">
+          <span>
+            登録済み案件フォルダ内の作品は複製せず、元のパスのまま直接上書き保存されます。
+          </span>
+          <span className="shrink-0">Esc で閉じる</span>
+        </div>
+      </div>
+    </div>
+  );
+}

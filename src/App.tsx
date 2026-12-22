@@ -133,11 +133,13 @@ import { type ProEditsIpcBridge, proEditsStoreActions } from "./features/timelin
 import { TimelineInspector } from "./features/timeline/TimelineInspector";
 import { useTimelineEditingSession } from "./features/timeline/timelineEditingMath";
 import { ExportModal } from "./features/topbar/ExportModal";
+import { OpenProjectModal } from "./features/topbar/OpenProjectModal";
 import {
   buildInitialProjectSettings,
   type ProjectSettingsDraft,
   ProjectSettingsModal,
 } from "./features/topbar/ProjectSettingsModal";
+import { SaveProjectModal } from "./features/topbar/SaveProjectModal";
 import { type ProStudioMode, TopBar } from "./features/topbar/TopBar";
 import {
   type AddTimelineMarkerInput_Deserialize,
@@ -926,11 +928,16 @@ export function App({
     initialProjectSettingsOpen,
   );
   const [assetLibraryOpen, setAssetLibraryOpen] = useState<boolean>(initialAssetLibraryOpen);
-  const anyStudioModalOpen = projectSettingsOpen || assetLibraryOpen;
   const studio = useStudioState(client, {
     activeStudioMode,
-    modalOpen: anyStudioModalOpen,
+    modalOpen: projectSettingsOpen || assetLibraryOpen,
   });
+  const anyStudioModalOpen = Boolean(
+    projectSettingsOpen ||
+      assetLibraryOpen ||
+      studio.openProjectModalOpen ||
+      studio.saveProjectModalOpen,
+  );
   const detectedWindowChrome = useDesktopWindowChrome(isTauriRuntime());
   const activeWindowChrome = windowChrome ?? detectedWindowChrome;
   const recovery = useRecoveryState();
@@ -1512,6 +1519,14 @@ export function App({
     modalOpen: anyStudioModalOpen,
     onSelectStudioMode: handleSelectStudioMode,
     onCloseModal: () => {
+      if (studio.saveProjectModalOpen) {
+        studio.setSaveProjectModalOpen?.(false);
+        return true;
+      }
+      if (studio.openProjectModalOpen) {
+        studio.setOpenProjectModalOpen?.(false);
+        return true;
+      }
       if (assetLibraryOpen) {
         setAssetLibraryOpen(false);
         return true;
@@ -3083,6 +3098,16 @@ export function App({
         open={assetLibraryOpen}
         studio={studio}
         onClose={() => setAssetLibraryOpen(false)}
+      />
+      <OpenProjectModal
+        open={Boolean(studio.openProjectModalOpen)}
+        studio={studio}
+        onClose={() => studio.setOpenProjectModalOpen?.(false)}
+      />
+      <SaveProjectModal
+        open={Boolean(studio.saveProjectModalOpen)}
+        studio={studio}
+        onClose={() => studio.setSaveProjectModalOpen?.(false)}
       />
       <StudioOverlays studio={studio} />
     </div>

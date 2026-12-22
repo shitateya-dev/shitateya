@@ -9,6 +9,7 @@ pub mod asset_library;
 pub mod error;
 pub mod photo;
 pub mod presets;
+pub mod project_hub;
 pub mod scene_presets;
 pub mod timeline;
 
@@ -17,5 +18,6 @@ pub use asset_library::*;
 pub use error::AppError;
 pub use photo::*;
 pub use presets::*;
+pub use project_hub::*;
 pub use scene_presets::*;
 pub use timeline::*;

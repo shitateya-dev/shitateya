@@ -3,6 +3,7 @@ pub mod asset_library;
 pub mod audio_dsp;
 pub mod photo;
 pub mod presets;
+pub mod project_hub;
 pub mod scene3d;
 pub mod scene_presets;
 pub mod timeline;
