@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { formatRulerLabel } from "../../app/timecode";
+import { registerModalEscapeHandler } from "../../app/useStudioShortcuts";
 import type { StudioStateController } from "../../app/useStudioState";
 import {
   applyTrackMatteToRgbaBuffer,
@@ -196,16 +197,16 @@ export function TrackMatteStudioModal({ studio }: TrackMatteStudioModalProps) {
     return () => window.clearInterval(timer);
   }, [durationMs, open, playing, studio]);
 
-  // Escape で閉じる
+  const onCloseRef = useRef(() => {
+    trackMatteStoreActions.closeStudioModal();
+  });
+
+  // 共通の Escape スタックへ登録（他モーダル重なり順と裏ショートカット抑止を統一）
   useEffect(() => {
     if (!open) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        trackMatteStoreActions.closeStudioModal();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    return registerModalEscapeHandler(() => {
+      onCloseRef.current();
+    });
   }, [open]);
 
   // 単一ロジック `applyTrackMatteToRgbaBuffer` による実時間プレビュー描画
@@ -388,9 +389,14 @@ export function TrackMatteStudioModal({ studio }: TrackMatteStudioModalProps) {
       aria-modal="true"
       aria-label="トラックマットスタジオ"
       data-testid="track-matte-studio-modal"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--bg-overlay)] p-4"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) {
+          onCloseRef.current();
+        }
+      }}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4"
     >
-      <div className="flex max-h-[90vh] w-full max-w-[1140px] flex-col overflow-hidden rounded-[6px] border border-[var(--border-strong)] bg-[var(--bg-panel)] shadow-2xl">
+      <div className="flex max-h-[90vh] w-full max-w-[1140px] flex-col overflow-hidden rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-panel)] shadow-2xl">
         {/* ヘッダー */}
         <div className="flex items-center justify-between gap-3 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-4 py-2.5">
           <div className="flex min-w-0 items-center gap-2">

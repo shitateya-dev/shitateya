@@ -3967,8 +3967,8 @@ export function PhotoViewport({
                 />
                 {isBeingDragged && (
                   <span
-                    className={`pointer-events-none absolute whitespace-nowrap rounded-[2px] px-1.5 py-0.5 text-[9px] font-semibold tabular-nums shadow ${
-                      overRuler ? "bg-[#ef4444] text-white" : "bg-[#06b6d4] text-[#0b1120]"
+                    className={`pointer-events-none absolute whitespace-nowrap rounded-[2px] px-1.5 py-0.5 text-[10px] font-semibold tabular-nums shadow ${
+                      overRuler ? "bg-[#b91c1c] text-white" : "bg-[#06b6d4] text-[#0b1120]"
                     } ${isHorizontal ? "left-2 -top-5" : "left-2 top-2"}`}
                   >
                     {overRuler
@@ -4001,9 +4001,9 @@ export function PhotoViewport({
               }
             >
               <span
-                className={`absolute whitespace-nowrap rounded-[2px] px-1.5 py-0.5 text-[9px] font-semibold tabular-nums shadow ${
+                className={`absolute whitespace-nowrap rounded-[2px] px-1.5 py-0.5 text-[10px] font-semibold tabular-nums shadow ${
                   draggingGuide.overRuler
-                    ? "bg-[#ef4444] text-white"
+                    ? "bg-[#b91c1c] text-white"
                     : "bg-[#06b6d4] text-[#0b1120]"
                 } ${draggingGuide.axis === "h" ? "left-2 -top-5" : "left-2 top-2"}`}
               >
@@ -4159,7 +4159,7 @@ export function PhotoViewport({
                           data-viewport-control="true"
                           disabled={retryingPreview}
                           onClick={() => void handleRetryPreview()}
-                          className="flex h-[28px] items-center gap-1.5 rounded-[3px] bg-[var(--accent-focus)] px-3 text-[11px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110 disabled:opacity-50"
+                          className="border border-transparent flex h-[28px] items-center gap-1.5 rounded-[3px] bg-[var(--accent-focus)] px-3 text-[11px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                         >
                           <RefreshCw
                             className={`h-3.5 w-3.5 ${retryingPreview ? "animate-spin" : ""}`}
@@ -4597,7 +4597,7 @@ export function PhotoViewport({
               {pathSelectionMask && (
                 <span
                   data-testid="vector-path-mask-active-badge"
-                  className="rounded-[2px] bg-[var(--accent-tint)] px-1 py-0 text-[9px] font-medium text-[var(--text-primary)]"
+                  className="rounded-[2px] bg-[var(--accent-tint)] px-1 py-0 text-[10px] font-medium text-[var(--text-primary)]"
                 >
                   マスク適用中
                 </span>
@@ -4822,7 +4822,7 @@ export function PhotoViewport({
                     className="pointer-events-none absolute bottom-0 top-0 w-[1px] bg-[#e879f9] shadow-[0_0_6px_rgba(232,121,249,0.9)]"
                     style={{ left: `${line.positionRatio * 100}%` }}
                   >
-                    <span className="absolute left-1 top-1.5 whitespace-nowrap rounded-[2px] bg-[#d946ef] px-1 py-0 text-[9px] font-semibold text-white">
+                    <span className="absolute left-1 top-1.5 whitespace-nowrap rounded-[2px] bg-[#a21caf] px-1 py-0 text-[10px] font-semibold text-white">
                       {badgeLabel}
                     </span>
                   </div>
@@ -4836,7 +4836,7 @@ export function PhotoViewport({
                     className="pointer-events-none absolute left-0 right-0 h-[1px] bg-[#e879f9] shadow-[0_0_6px_rgba(232,121,249,0.9)]"
                     style={{ top: `${line.positionRatio * 100}%` }}
                   >
-                    <span className="absolute left-1.5 top-1 whitespace-nowrap rounded-[2px] bg-[#d946ef] px-1 py-0 text-[9px] font-semibold text-white">
+                    <span className="absolute left-1.5 top-1 whitespace-nowrap rounded-[2px] bg-[#a21caf] px-1 py-0 text-[10px] font-semibold text-white">
                       {badgeLabel}
                     </span>
                   </div>
@@ -4862,7 +4862,7 @@ export function PhotoViewport({
                       left: `${(guide.positionDoc / Math.max(1, project.canvas.width)) * 100}%`,
                     }}
                   >
-                    <span className="absolute left-1 top-1.5 whitespace-nowrap rounded-[2px] bg-[#0ea5e9] px-1 py-0 text-[9px] font-semibold text-[#0b1120]">
+                    <span className="absolute left-1 top-1.5 whitespace-nowrap rounded-[2px] bg-[#0ea5e9] px-1 py-0 text-[10px] font-semibold text-[#0b1120]">
                       {guide.label}
                     </span>
                   </div>
@@ -4875,7 +4875,7 @@ export function PhotoViewport({
                       top: `${(guide.positionDoc / Math.max(1, project.canvas.height)) * 100}%`,
                     }}
                   >
-                    <span className="absolute left-1.5 top-1 whitespace-nowrap rounded-[2px] bg-[#0ea5e9] px-1 py-0 text-[9px] font-semibold text-[#0b1120]">
+                    <span className="absolute left-1.5 top-1 whitespace-nowrap rounded-[2px] bg-[#0ea5e9] px-1 py-0 text-[10px] font-semibold text-[#0b1120]">
                       {guide.label}
                     </span>
                   </div>
@@ -5035,7 +5035,7 @@ export function PhotoViewport({
                   >
                     <span
                       aria-hidden="true"
-                      className={`pointer-events-none absolute whitespace-nowrap rounded-[2px] border border-[#38bdf8]/70 bg-[#11141a]/90 px-1 py-0 text-[9px] font-semibold leading-tight text-white shadow ${labelPosClass}`}
+                      className={`pointer-events-none absolute whitespace-nowrap rounded-[2px] border border-[#38bdf8]/70 bg-[#11141a]/90 px-1 py-0 text-[10px] font-semibold leading-tight text-white shadow ${labelPosClass}`}
                     >
                       {corner.label}
                     </span>
@@ -5061,7 +5061,7 @@ export function PhotoViewport({
                     photoProActions.setPerspectiveWarpEditActive(false);
                     setDraggingPerspectiveCorner(null);
                   }}
-                  className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0 text-[9.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                 >
                   完了
                 </button>
@@ -5185,7 +5185,7 @@ export function PhotoViewport({
                       >
                         <span
                           aria-hidden="true"
-                          className="pointer-events-none absolute -top-4 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-[2px] bg-[#11141a]/90 px-1 py-0 font-mono text-[8.5px] leading-tight text-white shadow"
+                          className="pointer-events-none absolute -top-4 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-[2px] bg-[#11141a]/90 px-1 py-0 font-mono text-[10px] leading-tight text-white shadow"
                         >
                           {index + 1}
                         </span>
@@ -5217,7 +5217,7 @@ export function PhotoViewport({
                       onClick={() =>
                         photoProActions.closeLayerPenCutout(retouchTargetLayerId, projectId)
                       }
-                      className="rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-1.5 py-0 text-[9.5px] font-semibold text-[var(--text-primary)] hover:bg-[var(--accent-focus)]/30"
+                      className="rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-1.5 py-0 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--accent-focus)]/30"
                     >
                       閉じて切り抜き
                     </button>
@@ -5230,7 +5230,7 @@ export function PhotoViewport({
                     setDraggingPenCutoutPointId(null);
                     setPenCutoutHoverNorm(null);
                   }}
-                  className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0 text-[9.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                 >
                   完了
                 </button>
@@ -5259,7 +5259,7 @@ export function PhotoViewport({
                 type="button"
                 data-testid="retouch-hud-exit-btn"
                 onClick={() => retouchHealActions.setPaintActive(false)}
-                className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0 text-[9.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
               >
                 終了
               </button>
@@ -5284,7 +5284,7 @@ export function PhotoViewport({
                 type="button"
                 data-testid="dodge-burn-hud-exit-btn"
                 onClick={() => dodgeBurnActions.setPaintActive(false)}
-                className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0 text-[9.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
               >
                 終了
               </button>
@@ -5306,7 +5306,7 @@ export function PhotoViewport({
                 type="button"
                 data-testid="semantic-bucket-hud-exit-btn"
                 onClick={() => semanticPaintActions.setBucketPaintActive(false)}
-                className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0 text-[9.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
               >
                 終了
               </button>
@@ -5328,7 +5328,7 @@ export function PhotoViewport({
                 type="button"
                 data-testid="onion-skin-hud-prev-btn"
                 onClick={() => onionSkinActions.stepDistinctDrawing("before", projectId)}
-                className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[9.5px] hover:bg-[var(--bg-hover)]"
+                className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] hover:bg-[var(--bg-hover)]"
               >
                 ← 前の絵 [
               </button>
@@ -5336,7 +5336,7 @@ export function PhotoViewport({
                 type="button"
                 data-testid="onion-skin-hud-next-btn"
                 onClick={() => onionSkinActions.stepDistinctDrawing("after", projectId)}
-                className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[9.5px] hover:bg-[var(--bg-hover)]"
+                className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] hover:bg-[var(--bg-hover)]"
               >
                 次の絵 ] →
               </button>
@@ -5344,7 +5344,7 @@ export function PhotoViewport({
                 type="button"
                 data-testid="onion-skin-hud-compare-btn"
                 onClick={() => onionSkinActions.toggleShowOriginalComparison(projectId)}
-                className={`rounded-[2px] border px-1.5 py-0.5 text-[9.5px] ${
+                className={`rounded-[2px] border px-1.5 py-0.5 text-[10px] ${
                   activeOnionSkinProject.showOriginalComparison
                     ? "border-amber-500 bg-amber-500/20 text-[var(--text-primary)]"
                     : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
@@ -5352,7 +5352,7 @@ export function PhotoViewport({
               >
                 {activeOnionSkinProject.showOriginalComparison ? "元の絵中" : "元絵比較"}
               </button>
-              <span className="rounded-[2px] bg-[var(--bg-panel)] px-1 py-0.5 text-[9px] text-[var(--text-muted)]">
+              <span className="rounded-[2px] bg-[var(--bg-panel)] px-1 py-0.5 text-[10px] text-[var(--text-muted)]">
                 透過は書出非混入
               </span>
               {isOnionSkinPenInteractive && (
@@ -5360,7 +5360,7 @@ export function PhotoViewport({
                   type="button"
                   data-testid="onion-skin-hud-exit-pen-btn"
                   onClick={() => onionSkinActions.setPenDrawActive(false)}
-                  className="rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-1.5 py-0.5 text-[9.5px] text-white"
+                  className="rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-1.5 py-0.5 text-[10px] text-white"
                 >
                   ペン終了
                 </button>
@@ -5593,7 +5593,7 @@ export function PhotoViewport({
                 type="button"
                 data-testid="tone-eyedropper-hud-cancel"
                 onClick={() => photoCompareEyedropperActions.disarmEyedropper()}
-                className="ml-1 rounded-[2px] border border-white/20 px-1 py-0.5 text-[9px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                className="ml-1 rounded-[2px] border border-white/20 px-1 py-0.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
               >
                 Esc
               </button>
@@ -5621,7 +5621,7 @@ export function PhotoViewport({
                       applyMasterAdjustment: (next) => studio.applyMasterAdjustment(next),
                     })
                   }
-                  className="flex items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[9px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  className="flex items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                 >
                   <Undo2 className="h-2.5 w-2.5" />
                   <span>元に戻す</span>
@@ -5823,7 +5823,7 @@ export function PhotoViewport({
               {hasActiveSafeGuides && (
                 <span
                   data-testid="photo-safe-zone-count"
-                  className="rounded-[2px] bg-[var(--accent-tint)] px-1 font-timecode text-[9px] font-semibold text-[var(--accent-focus)]"
+                  className="rounded-[2px] bg-[var(--accent-tint)] px-1 font-timecode text-[10px] font-semibold text-[var(--accent-focus)]"
                 >
                   {effectiveActiveSafeGuides.length}
                 </span>

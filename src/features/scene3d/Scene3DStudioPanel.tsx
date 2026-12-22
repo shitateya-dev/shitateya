@@ -303,7 +303,7 @@ function CompactAxisRow({
             key={item.key}
             className="flex items-center gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1 py-0.5"
           >
-            <span className={`text-[9px] font-bold uppercase ${item.badgeClass}`}>{item.key}</span>
+            <span className={`text-[10px] font-bold uppercase ${item.badgeClass}`}>{item.key}</span>
             <input
               type="number"
               disabled={disabled}
@@ -1466,7 +1466,7 @@ export function Scene3DStudioPanel({
                   value={ipcResolutionId}
                   disabled={ipcBusyAction !== null}
                   onChange={(e) => setIpcResolutionId(e.target.value as Scene3DExportResolutionId)}
-                  className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[10px] text-[var(--text-primary)] outline-none disabled:opacity-50"
+                  className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[10px] text-[var(--text-primary)] outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                 >
                   {SCENE3D_EXPORT_RESOLUTIONS.map((res) => (
                     <option key={res.id} value={res.id}>
@@ -1484,7 +1484,7 @@ export function Scene3DStudioPanel({
                   value={ipcVideoFps}
                   disabled={ipcBusyAction !== null}
                   onChange={(e) => setIpcVideoFps(Number(e.target.value))}
-                  className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[10px] text-[var(--text-primary)] outline-none disabled:opacity-50"
+                  className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[10px] text-[var(--text-primary)] outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                 >
                   <option value={24}>24 fps</option>
                   <option value={30}>30 fps</option>
@@ -1500,7 +1500,7 @@ export function Scene3DStudioPanel({
                 data-testid="scene3d-ipc-png-btn"
                 disabled={ipcBusyAction !== null}
                 onClick={() => void handleExportPngFile()}
-                className="flex h-[28px] items-center justify-center gap-1.5 rounded-[3px] border border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] px-2.5 text-[11px] font-medium text-[var(--tone-blue-fg)] hover:bg-[var(--tone-blue-bg-hover)] disabled:opacity-45"
+                className="flex h-[28px] items-center justify-center gap-1.5 rounded-[3px] border border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] px-2.5 text-[11px] font-medium text-[var(--tone-blue-fg)] hover:bg-[var(--tone-blue-bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 {ipcBusyAction === "png" ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1515,7 +1515,7 @@ export function Scene3DStudioPanel({
                 data-testid="scene3d-ipc-mp4-btn"
                 disabled={ipcBusyAction !== null}
                 onClick={() => void handleExportVideoFile()}
-                className="flex h-[28px] items-center justify-center gap-1.5 rounded-[3px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-2.5 text-[11px] font-medium text-[var(--tone-amber-fg)] hover:bg-[var(--tone-amber-bg-hover)] disabled:opacity-45"
+                className="flex h-[28px] items-center justify-center gap-1.5 rounded-[3px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-2.5 text-[11px] font-medium text-[var(--tone-amber-fg)] hover:bg-[var(--tone-amber-bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 {ipcBusyAction === "mp4" ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1537,7 +1537,7 @@ export function Scene3DStudioPanel({
                   data-testid="scene3d-ipc-inspect-btn"
                   disabled={ipcBusyAction !== null}
                   onClick={() => void handleInspectMeshFile()}
-                  className="flex h-[22px] items-center gap-1 rounded-[2px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-2 text-[10px] font-medium text-[var(--tone-emerald-fg)] hover:bg-[var(--tone-emerald-bg-hover)] disabled:opacity-45"
+                  className="flex h-[22px] items-center gap-1 rounded-[2px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-2 text-[10px] font-medium text-[var(--tone-emerald-fg)] hover:bg-[var(--tone-emerald-bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                 >
                   {ipcBusyAction === "inspect" ? (
                     <Loader2 className="h-3 w-3 animate-spin" />
@@ -1566,7 +1566,7 @@ export function Scene3DStudioPanel({
                         setIpcError(null);
                       }
                     }}
-                    className="flex h-[24px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                    className="flex h-[24px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                   >
                     <FolderOpen className="h-3 w-3" />
                     <span>ファイル選択</span>
@@ -1580,7 +1580,7 @@ export function Scene3DStudioPanel({
                   value={ipcMeshPath}
                   disabled={ipcBusyAction !== null}
                   onChange={(e) => setIpcMeshPath(e.target.value)}
-                  className="h-[24px] min-w-0 flex-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 font-mono text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--accent-focus)] disabled:opacity-50"
+                  className="h-[24px] min-w-0 flex-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 font-mono text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                 />
               </div>
             </div>
@@ -1600,7 +1600,7 @@ export function Scene3DStudioPanel({
                     value={ipcPngOutputPath}
                     disabled={ipcBusyAction !== null}
                     onChange={(e) => setIpcPngOutputPath(e.target.value)}
-                    className="h-[22px] min-w-0 flex-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 font-mono text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--accent-focus)] disabled:opacity-50"
+                    className="h-[22px] min-w-0 flex-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 font-mono text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                   />
                   {resolvedIpcBridge.pickSaveFilePath && (
                     <button
@@ -1618,7 +1618,7 @@ export function Scene3DStudioPanel({
                           setIpcError(null);
                         }
                       }}
-                      className="flex h-[22px] items-center rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                      className="flex h-[22px] items-center rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                     >
                       <FolderOpen className="h-3 w-3" />
                     </button>
@@ -1633,7 +1633,7 @@ export function Scene3DStudioPanel({
                     value={ipcVideoOutputPath}
                     disabled={ipcBusyAction !== null}
                     onChange={(e) => setIpcVideoOutputPath(e.target.value)}
-                    className="h-[22px] min-w-0 flex-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 font-mono text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--accent-focus)] disabled:opacity-50"
+                    className="h-[22px] min-w-0 flex-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 font-mono text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                   />
                   {resolvedIpcBridge.pickSaveFilePath && (
                     <button
@@ -1654,7 +1654,7 @@ export function Scene3DStudioPanel({
                           setIpcError(null);
                         }
                       }}
-                      className="flex h-[22px] items-center rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                      className="flex h-[22px] items-center rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                     >
                       <FolderOpen className="h-3 w-3" />
                     </button>
@@ -1681,7 +1681,7 @@ export function Scene3DStudioPanel({
               <button
                 type="button"
                 onClick={() => setIpcResultSummary(null)}
-                className="rounded-[2px] border border-[var(--tone-emerald-border)] px-1.5 py-0.5 text-[9px] hover:bg-[var(--tone-emerald-bg-hover)]"
+                className="rounded-[2px] border border-[var(--tone-emerald-border)] px-1.5 py-0.5 text-[10px] hover:bg-[var(--tone-emerald-bg-hover)]"
               >
                 閉じる
               </button>
@@ -1701,7 +1701,7 @@ export function Scene3DStudioPanel({
               <button
                 type="button"
                 onClick={() => setIpcError(null)}
-                className="rounded-[2px] border border-[var(--btn-danger-border)] px-1.5 py-0.5 text-[9px] hover:bg-[var(--btn-danger-bg-hover)]"
+                className="rounded-[2px] border border-[var(--btn-danger-border)] px-1.5 py-0.5 text-[10px] hover:bg-[var(--btn-danger-bg-hover)]"
               >
                 閉じる
               </button>
@@ -1766,7 +1766,7 @@ export function Scene3DStudioPanel({
                       <div className="truncate text-[11px] font-medium text-[var(--text-primary)]">
                         {obj.name}
                       </div>
-                      <div className="flex items-center gap-1.5 text-[9px] text-[var(--text-muted)]">
+                      <div className="flex items-center gap-1.5 text-[10px] text-[var(--text-muted)]">
                         <span className="tabular-nums">{obj.mesh.triangles.length} tri</span>
                         {obj.keyframes.length > 0 && (
                           <span className="text-[var(--tone-amber-fg)]">
@@ -1806,7 +1806,7 @@ export function Scene3DStudioPanel({
                     disabled={obj.locked}
                     onClick={() => scene3dActions.removeObject(obj.id)}
                     aria-label={`${obj.name} を削除`}
-                    className="rounded-[2px] p-0.5 text-[var(--text-secondary)] hover:bg-[var(--btn-danger-bg)] hover:text-[var(--btn-danger-fg)] disabled:opacity-30"
+                    className="border border-transparent rounded-[2px] p-0.5 text-[var(--text-secondary)] hover:bg-[var(--btn-danger-bg)] hover:text-[var(--btn-danger-fg)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                   >
                     <Trash2 className="h-3 w-3" />
                   </button>
@@ -1822,7 +1822,7 @@ export function Scene3DStudioPanel({
                 <Sun className="h-3 w-3 text-[var(--tone-amber-fg)]" />
                 <span>スタジオ照明</span>
               </span>
-              <span className="text-[9px] text-[var(--text-muted)]">
+              <span className="text-[10px] text-[var(--text-muted)]">
                 {scene.useCustomLighting ? "カスタム" : activeLightingRig.shortLabel}
               </span>
             </div>
@@ -1837,7 +1837,7 @@ export function Scene3DStudioPanel({
                     aria-pressed={active}
                     title={rig.description}
                     onClick={() => scene3dActions.setLightingRig(rig.id)}
-                    className={`truncate rounded-[2px] border px-1 py-0.5 text-[9px] font-medium transition-colors ${
+                    className={`truncate rounded-[2px] border px-1 py-0.5 text-[10px] font-medium transition-colors ${
                       active
                         ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                         : "border-[var(--border-subtle)] bg-[var(--bg-surface)]/70 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -1865,7 +1865,7 @@ export function Scene3DStudioPanel({
                 <Camera className="h-3 w-3 text-[var(--tone-blue-fg)]" />
                 <span>メインカメラ</span>
               </span>
-              <span className="font-mono text-[9px] tabular-nums">
+              <span className="font-mono text-[10px] tabular-nums">
                 画角 {evaluatedFrame.camera.fovDeg.toFixed(0)}°
               </span>
             </button>
@@ -1882,7 +1882,7 @@ export function Scene3DStudioPanel({
                 <Sun className="h-3 w-3 text-[var(--tone-amber-fg)]" />
                 <span>照明詳細設定</span>
               </span>
-              <span className="font-mono text-[9px] tabular-nums">
+              <span className="font-mono text-[10px] tabular-nums">
                 {activeLightingRig.shortLabel}
               </span>
             </button>
@@ -1899,7 +1899,7 @@ export function Scene3DStudioPanel({
                 <ScanSearch className="h-3 w-3 text-[var(--tone-emerald-fg)]" />
                 <span>ルックデブ検品</span>
               </span>
-              <span className="font-mono text-[9px] tabular-nums">
+              <span className="font-mono text-[10px] tabular-nums">
                 {activeShadingSpec.shortLabel}
               </span>
             </button>
@@ -1946,7 +1946,7 @@ export function Scene3DStudioPanel({
                 <span>距離 {evaluatedFrame.camera.distance.toFixed(2)}</span>
                 <span>画角 {evaluatedFrame.camera.fovDeg.toFixed(0)}°</span>
               </div>
-              <div className="text-[9px] text-[var(--canvas-hud-muted)]">
+              <div className="text-[10px] text-[var(--canvas-hud-muted)]">
                 表示: {activeShadingSpec.label} | 照明:{" "}
                 {scene.useCustomLighting ? "カスタム" : activeLightingRig.shortLabel} | 軌道:{" "}
                 {activeMotionPreset.label} | 描画ポリゴン: {renderStats.drawnTriangles} /{" "}
@@ -1976,7 +1976,7 @@ export function Scene3DStudioPanel({
                       aria-pressed={active}
                       title={`${item.label}ハンドル (${item.keyHint})`}
                       onClick={() => scene3dActions.setGizmoMode(item.id)}
-                      className={`flex h-[20px] items-center gap-0.5 whitespace-nowrap rounded-[2px] px-1.5 text-[9.5px] font-medium transition-colors ${
+                      className={`flex h-[20px] items-center gap-0.5 whitespace-nowrap rounded-[2px] px-1.5 text-[10px] font-medium transition-colors ${
                         active
                           ? "bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)] ring-1 ring-inset ring-[var(--tone-blue-border)]"
                           : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -2002,7 +2002,7 @@ export function Scene3DStudioPanel({
                     viewportSize.width / Math.max(1, viewportSize.height),
                   )
                 }
-                className="flex h-[22px] items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 text-[9.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                className="flex h-[22px] items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 <Focus className="h-2.5 w-2.5 shrink-0 text-[var(--accent-focus)]" />
                 <span>寄る(F)</span>
@@ -2020,7 +2020,7 @@ export function Scene3DStudioPanel({
                   }
                   aria-label="3D 操作を元に戻す"
                   onClick={() => scene3dActions.undo()}
-                  className="flex h-[22px] items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 text-[9.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                  className="flex h-[22px] items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                 >
                   <Undo2 className="h-2.5 w-2.5 shrink-0" />
                   <span>戻す</span>
@@ -2036,7 +2036,7 @@ export function Scene3DStudioPanel({
                   }
                   aria-label="3D 操作をやり直す"
                   onClick={() => scene3dActions.redo()}
-                  className="flex h-[22px] items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 text-[9.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                  className="flex h-[22px] items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                 >
                   <Redo2 className="h-2.5 w-2.5 shrink-0" />
                   <span>やり直す</span>
@@ -2134,7 +2134,7 @@ export function Scene3DStudioPanel({
                         type="button"
                         data-scene3d-inspector-fit-camera="true"
                         onClick={handleFitCamera}
-                        className="flex items-center gap-0.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[9px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)]"
+                        className="flex items-center gap-0.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)]"
                       >
                         <Maximize2 className="h-2.5 w-2.5" />
                         <span>全体収め</span>
@@ -2163,7 +2163,7 @@ export function Scene3DStudioPanel({
                             scene3dActions.updateText3D(selectedObject.id, { text: preset });
                             handleFitCamera();
                           }}
-                          className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[9px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                          className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                         >
                           {preset}
                         </button>
@@ -2254,7 +2254,7 @@ export function Scene3DStudioPanel({
                       マテリアル・質感
                     </span>
                     {selectedObject.materialPreset && (
-                      <span className="rounded-[2px] bg-[var(--accent-tint)] px-1 py-0.5 text-[9px] text-[var(--text-primary)]">
+                      <span className="rounded-[2px] bg-[var(--accent-tint)] px-1 py-0.5 text-[10px] text-[var(--text-primary)]">
                         {
                           MATERIAL_PRESETS_3D.find((p) => p.id === selectedObject.materialPreset)
                             ?.label
@@ -2279,7 +2279,7 @@ export function Scene3DStudioPanel({
                           onClick={() =>
                             scene3dActions.setObjectMaterialPreset(selectedObject.id, preset.id)
                           }
-                          className={`truncate rounded-[2px] border px-1 py-0.5 text-[9px] font-medium transition-colors disabled:opacity-40 ${
+                          className={`truncate rounded-[2px] border px-1 py-0.5 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                             active
                               ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                               : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -2364,7 +2364,7 @@ export function Scene3DStudioPanel({
                   className="flex cursor-pointer list-none items-center justify-between gap-1.5 px-2 py-1.5 text-[10px] font-semibold text-[var(--text-primary)] select-none hover:bg-[var(--bg-hover)]"
                 >
                   <span className="truncate">3D 文字の立体厚み</span>
-                  <span className="flex shrink-0 items-center gap-1 text-[9px] font-normal text-[var(--text-muted)]">
+                  <span className="flex shrink-0 items-center gap-1 text-[10px] font-normal text-[var(--text-muted)]">
                     <span>
                       {selectedObject?.kind === "text3d" ? "選択中文字" : "新規文字の既定値"}
                     </span>
@@ -2548,7 +2548,7 @@ export function Scene3DStudioPanel({
                           aria-pressed={active}
                           title={preset.description}
                           onClick={() => scene3dActions.applyDofPreset(preset.id)}
-                          className={`truncate rounded-[2px] border px-1.5 py-1 text-left text-[9px] font-medium transition-colors ${
+                          className={`truncate rounded-[2px] border px-1.5 py-1 text-left text-[10px] font-medium transition-colors ${
                             active
                               ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                               : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -2575,7 +2575,7 @@ export function Scene3DStudioPanel({
                     </label>
                     <span
                       data-testid="scene3d-dof-resolved-focus"
-                      className="font-mono text-[9px] tabular-nums text-[var(--text-muted)]"
+                      className="font-mono text-[10px] tabular-nums text-[var(--text-muted)]"
                     >
                       {resolvedDofFocusDistance.toFixed(1)}m
                     </span>
@@ -2621,7 +2621,7 @@ export function Scene3DStudioPanel({
                     disabled={!scene.dof.enabled}
                     onChange={(blurRadius) => scene3dActions.updateDof({ blurRadius })}
                   />
-                  <p className="text-[9px] leading-tight text-[var(--text-muted)]">
+                  <p className="text-[10px] leading-tight text-[var(--text-muted)]">
                     {scene.dof.enabled
                       ? `Z深度ベースボケ有効（ピント面 ${resolvedDofFocusDistance.toFixed(1)} · 幅 ${scene.dof.focusRange.toFixed(2)} · 半径 ${scene.dof.blurRadius.toFixed(1)}px）`
                       : getScene3DDofPreset("sharp").description}
@@ -2637,7 +2637,7 @@ export function Scene3DStudioPanel({
                     <span className="text-[10px] font-semibold text-[var(--text-primary)]">
                       マルチカメラ・カット割り
                     </span>
-                    <span className="font-mono text-[9px] tabular-nums text-[var(--text-muted)]">
+                    <span className="font-mono text-[10px] tabular-nums text-[var(--text-muted)]">
                       {scene.cameraKeyframes.length} 点
                     </span>
                   </div>
@@ -2652,7 +2652,7 @@ export function Scene3DStudioPanel({
                   </button>
 
                   {scene.cameraKeyframes.length === 0 ? (
-                    <p className="text-[9px] leading-relaxed text-[var(--text-muted)]">
+                    <p className="text-[10px] leading-relaxed text-[var(--text-muted)]">
                       「軌跡キー」または上のカット割りプリセットで複数アングルを登録すると、各点で「滑らか移動」と「瞬時カット（ホールド）」を使い分けられます。
                     </p>
                   ) : (
@@ -2663,7 +2663,7 @@ export function Scene3DStudioPanel({
                       {scene.cameraKeyframes.map((kf, idx) => (
                         <div
                           key={`cam-kf-row-${kf.timeMs}`}
-                          className="flex items-center justify-between gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-1 text-[9px]"
+                          className="flex items-center justify-between gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-1 text-[10px]"
                         >
                           <button
                             type="button"
@@ -2686,7 +2686,7 @@ export function Scene3DStudioPanel({
                               onClick={() =>
                                 scene3dActions.setCameraKeyframeHold(kf.timeMs, !kf.hold)
                               }
-                              className={`rounded-[2px] border px-1.5 py-0.5 text-[9px] font-medium ${
+                              className={`rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium ${
                                 kf.hold
                                   ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
                                   : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
@@ -2721,7 +2721,7 @@ export function Scene3DStudioPanel({
                     <span className="text-[10px] font-semibold text-[var(--text-primary)]">
                       スタジオ照明プリセット
                     </span>
-                    <span className="truncate text-[9px] text-[var(--text-muted)]">
+                    <span className="truncate text-[10px] text-[var(--text-muted)]">
                       {activeLightingRig.label}
                     </span>
                   </div>
@@ -2735,7 +2735,7 @@ export function Scene3DStudioPanel({
                           aria-pressed={active}
                           title={rig.description}
                           onClick={() => scene3dActions.setLightingRig(rig.id)}
-                          className={`truncate rounded-[2px] border px-1.5 py-0.5 text-left text-[9.5px] font-medium ${
+                          className={`truncate rounded-[2px] border px-1.5 py-0.5 text-left text-[10px] font-medium ${
                             active
                               ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                               : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -2746,7 +2746,7 @@ export function Scene3DStudioPanel({
                       );
                     })}
                   </div>
-                  <p className="text-[9px] leading-tight text-[var(--text-muted)]">
+                  <p className="text-[10px] leading-tight text-[var(--text-muted)]">
                     {activeLightingRig.description}
                   </p>
                 </div>
@@ -2760,7 +2760,7 @@ export function Scene3DStudioPanel({
                     <span className="text-[10px] font-semibold text-[var(--text-primary)]">
                       スタジオ環境映り込み (HDRI)
                     </span>
-                    <span className="truncate text-[9px] text-[var(--text-muted)]">
+                    <span className="truncate text-[10px] text-[var(--text-muted)]">
                       {activeStudioEnvPreset.label}
                     </span>
                   </div>
@@ -2775,7 +2775,7 @@ export function Scene3DStudioPanel({
                           aria-pressed={active}
                           title={preset.description}
                           onClick={() => scene3dActions.setStudioEnvPreset(preset.id)}
-                          className={`flex items-center gap-1.5 truncate rounded-[2px] border px-1.5 py-0.5 text-left text-[9px] font-medium transition-colors ${
+                          className={`flex items-center gap-1.5 truncate rounded-[2px] border px-1.5 py-0.5 text-left text-[10px] font-medium transition-colors ${
                             active
                               ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                               : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -2791,7 +2791,7 @@ export function Scene3DStudioPanel({
                       );
                     })}
                   </div>
-                  <p className="text-[9px] leading-tight text-[var(--text-muted)]">
+                  <p className="text-[10px] leading-tight text-[var(--text-muted)]">
                     {activeStudioEnvPreset.description}
                   </p>
                   <CompactRangeField
@@ -2889,7 +2889,7 @@ export function Scene3DStudioPanel({
                     className="flex cursor-pointer list-none items-center justify-between gap-1.5 px-2 py-1.5 text-[10px] font-semibold text-[var(--text-primary)] select-none hover:bg-[var(--bg-hover)]"
                   >
                     <span className="truncate">環境背景</span>
-                    <span className="flex shrink-0 items-center gap-1 text-[9px] font-normal text-[var(--text-secondary)]">
+                    <span className="flex shrink-0 items-center gap-1 text-[10px] font-normal text-[var(--text-secondary)]">
                       <span
                         aria-hidden="true"
                         className="h-2.5 w-2.5 shrink-0 rounded-[2px] border border-white/25"
@@ -2914,7 +2914,7 @@ export function Scene3DStudioPanel({
                             aria-pressed={active}
                             title={preset.description}
                             onClick={() => scene3dActions.setEnvironmentBackdrop(preset.id)}
-                            className={`flex items-center gap-1.5 whitespace-nowrap rounded-[2px] border px-1.5 py-1 text-left text-[9px] font-medium transition-colors ${
+                            className={`flex items-center gap-1.5 whitespace-nowrap rounded-[2px] border px-1.5 py-1 text-left text-[10px] font-medium transition-colors ${
                               active
                                 ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                                 : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -2931,7 +2931,7 @@ export function Scene3DStudioPanel({
                       })}
                     </div>
                     {scene.environment.backdropId === "transparent" && (
-                      <p className="text-[9px] leading-snug text-[var(--text-muted)]">
+                      <p className="text-[10px] leading-snug text-[var(--text-muted)]">
                         書き出し・Photo／タイムライン送出時は背景を完全透過で出力します。
                       </p>
                     )}
@@ -3041,7 +3041,7 @@ export function Scene3DStudioPanel({
                   </span>
                   <span
                     data-testid="scene3d-mesh-health-badge"
-                    className={`rounded-[2px] border px-1.5 py-0.5 text-[9px] font-semibold ${
+                    className={`rounded-[2px] border px-1.5 py-0.5 text-[10px] font-semibold ${
                       meshDiagnostics.health === "ok"
                         ? "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
                         : "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
@@ -3072,7 +3072,7 @@ export function Scene3DStudioPanel({
                         aria-pressed={active}
                         title={spec.description}
                         onClick={() => scene3dActions.setShadingMode(spec.id)}
-                        className={`truncate rounded-[2px] px-1 py-1 text-[9.5px] font-medium transition-colors ${
+                        className={`truncate rounded-[2px] px-1 py-1 text-[10px] font-medium transition-colors ${
                           active
                             ? "bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
                             : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -3087,7 +3087,7 @@ export function Scene3DStudioPanel({
                 {scene.shadingMode === "normals" && (
                   <div
                     data-testid="scene3d-normals-legend"
-                    className="rounded-[2px] border border-[var(--tone-purple-border)] bg-[var(--tone-purple-bg)] px-1.5 py-1 text-[9px] text-[var(--tone-purple-fg)]"
+                    className="rounded-[2px] border border-[var(--tone-purple-border)] bg-[var(--tone-purple-bg)] px-1.5 py-1 text-[10px] text-[var(--tone-purple-fg)]"
                   >
                     RGB色＝表面の法線向き ·{" "}
                     <span className="font-semibold text-[#ff5c7c]">鮮赤</span>
@@ -3100,18 +3100,18 @@ export function Scene3DStudioPanel({
                   data-testid="scene3d-mesh-diagnostics"
                   className="space-y-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/90 p-1.5"
                 >
-                  <div className="flex items-center justify-between gap-1 text-[9.5px]">
+                  <div className="flex items-center justify-between gap-1 text-[10px]">
                     <span className="truncate font-medium text-[var(--text-secondary)]">
                       対象: {primaryInspectObject?.name ?? "なし"}
                     </span>
-                    <span className="shrink-0 font-mono text-[9px] text-[var(--text-muted)]">
+                    <span className="shrink-0 font-mono text-[10px] text-[var(--text-muted)]">
                       法線{meshDiagnostics.hasNormals ? "○" : "—"} / UV
                       {meshDiagnostics.hasUvs ? "○" : "—"}
                     </span>
                   </div>
-                  <div className="grid grid-cols-2 gap-1 text-[9.5px]">
+                  <div className="grid grid-cols-2 gap-1 text-[10px]">
                     <div className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-1">
-                      <div className="text-[8.5px] text-[var(--text-muted)]">頂点数 / 三角形</div>
+                      <div className="text-[10px] text-[var(--text-muted)]">頂点数 / 三角形</div>
                       <div
                         data-testid="scene3d-diag-polycount"
                         className="font-mono font-semibold tabular-nums text-[var(--text-primary)]"
@@ -3121,7 +3121,7 @@ export function Scene3DStudioPanel({
                       </div>
                     </div>
                     <div className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-1">
-                      <div className="text-[8.5px] text-[var(--text-muted)]">寸法比 (W:H:D)</div>
+                      <div className="text-[10px] text-[var(--text-muted)]">寸法比 (W:H:D)</div>
                       <div
                         data-testid="scene3d-diag-aspect"
                         className="truncate font-mono font-semibold tabular-nums text-[var(--text-primary)]"
@@ -3130,7 +3130,7 @@ export function Scene3DStudioPanel({
                       </div>
                     </div>
                   </div>
-                  <div className="flex items-center justify-between gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-1 text-[9.5px]">
+                  <div className="flex items-center justify-between gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-1 text-[10px]">
                     <span className="text-[var(--text-muted)]">境界 W×H×D</span>
                     <span
                       data-testid="scene3d-diag-dimensions"
@@ -3142,7 +3142,7 @@ export function Scene3DStudioPanel({
                   </div>
                   <div
                     data-testid="scene3d-diag-winding"
-                    className={`flex items-center justify-between gap-1 text-[9px] ${
+                    className={`flex items-center justify-between gap-1 text-[10px] ${
                       meshDiagnostics.health === "ok"
                         ? "text-[var(--tone-emerald-fg)]"
                         : "text-[var(--tone-amber-fg)]"
@@ -3152,7 +3152,7 @@ export function Scene3DStudioPanel({
                     {meshDiagnostics.degenerateTriangleCount > 0 && (
                       <span
                         data-testid="scene3d-diag-degenerate-warning"
-                        className="shrink-0 rounded-[2px] bg-[var(--btn-danger-bg)] px-1 py-0.5 font-mono text-[8.5px] text-[var(--btn-danger-fg)]"
+                        className="shrink-0 rounded-[2px] bg-[var(--btn-danger-bg)] px-1 py-0.5 font-mono text-[10px] text-[var(--btn-danger-fg)]"
                       >
                         縮退 {meshDiagnostics.degenerateTriangleCount}
                       </span>
@@ -3189,7 +3189,7 @@ export function Scene3DStudioPanel({
                     data-testid="scene3d-fourview-preview-card"
                     className="space-y-1 rounded-[2px] border border-[var(--tone-blue-border)] bg-[var(--bg-canvas)] p-1.5"
                   >
-                    <div className="flex items-center justify-between gap-1 text-[9px] text-[var(--tone-blue-fg)]">
+                    <div className="flex items-center justify-between gap-1 text-[10px] text-[var(--tone-blue-fg)]">
                       <span className="truncate font-medium">
                         4面図生成済 ({lastFourViewSheet.shadingLabel})
                       </span>
@@ -3208,7 +3208,7 @@ export function Scene3DStudioPanel({
                       data-testid="scene3d-fourview-preview-img"
                       className="aspect-video w-full rounded-[2px] border border-[var(--border-subtle)] bg-[#0e1015] object-contain"
                     />
-                    <div className="flex items-center justify-between gap-1 text-[8.5px] text-[var(--text-secondary)]">
+                    <div className="flex items-center justify-between gap-1 text-[10px] text-[var(--text-secondary)]">
                       <span className="truncate font-mono">{lastFourViewSheet.fileName}</span>
                       <a
                         href={lastFourViewSheet.dataUrl}
@@ -3303,7 +3303,7 @@ export function Scene3DStudioPanel({
                 <span
                   data-testid="scene3d-custom-ab-guide"
                   title="現在のカメラ位置を始点A・終点Bとして記憶し、再生時に2点間を自動補間します（3点以上の自由なカメラ移動は右の「軌跡キー」を使用）"
-                  className="whitespace-nowrap text-[9px] text-[var(--tone-blue-fg)]"
+                  className="whitespace-nowrap text-[10px] text-[var(--tone-blue-fg)]"
                 >
                   2点補間:
                 </span>
@@ -3313,7 +3313,7 @@ export function Scene3DStudioPanel({
                   title="現在のカメラ位置を「A→B 軌道」の開始点として記憶"
                   aria-label="現在のカメラ位置を「A→B 軌道」の開始点として記憶"
                   onClick={() => scene3dActions.captureCameraMotionKeyframeA()}
-                  className={`whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[9px] font-medium ${
+                  className={`whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium ${
                     scene.cameraMotion.keyframeA
                       ? "border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg-strong)] text-[var(--tone-blue-fg)]"
                       : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
@@ -3327,7 +3327,7 @@ export function Scene3DStudioPanel({
                   title="現在のカメラ位置を「A→B 軌道」の終了点として記憶"
                   aria-label="現在のカメラ位置を「A→B 軌道」の終了点として記憶"
                   onClick={() => scene3dActions.captureCameraMotionKeyframeB()}
-                  className={`whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[9px] font-medium ${
+                  className={`whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium ${
                     scene.cameraMotion.keyframeB
                       ? "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg-strong)] text-[var(--tone-emerald-fg)]"
                       : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
@@ -3343,7 +3343,7 @@ export function Scene3DStudioPanel({
                   onChange={(e) =>
                     scene3dActions.setCameraMotionEasing(e.target.value as CameraMotionEasing)
                   }
-                  className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1 py-0.5 text-[9px] text-[var(--text-primary)] outline-none"
+                  className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1 py-0.5 text-[10px] text-[var(--text-primary)] outline-none"
                 >
                   <option value="linear">直線</option>
                   <option value="easeInOut">滑らか</option>
@@ -3368,7 +3368,7 @@ export function Scene3DStudioPanel({
                     data-scene3d-duration-sec={sec}
                     aria-pressed={active}
                     onClick={() => scene3dActions.setCameraMotionDurationSec(sec)}
-                    className={`rounded-[2px] px-1.5 py-0.5 font-mono text-[9px] tabular-nums ${
+                    className={`rounded-[2px] px-1.5 py-0.5 font-mono text-[10px] tabular-nums ${
                       active
                         ? "bg-[var(--accent-tint)] text-[var(--text-primary)]"
                         : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
@@ -3396,7 +3396,7 @@ export function Scene3DStudioPanel({
                 title="前のキーフレームへ移動"
                 aria-label="前のキーフレームへ移動"
                 onClick={() => scene3dActions.jumpToPrevKeyframe()}
-                className="flex h-[20px] items-center rounded-[2px] px-1 text-[9.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-35"
+                className="border border-transparent flex h-[20px] items-center rounded-[2px] px-1 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 <ChevronLeft className="h-3 w-3" />
                 <span>前キー</span>
@@ -3408,7 +3408,7 @@ export function Scene3DStudioPanel({
                 title="次のキーフレームへ移動"
                 aria-label="次のキーフレームへ移動"
                 onClick={() => scene3dActions.jumpToNextKeyframe()}
-                className="flex h-[20px] items-center rounded-[2px] px-1 text-[9.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-35"
+                className="border border-transparent flex h-[20px] items-center rounded-[2px] px-1 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 <span>次キー</span>
                 <ChevronRight className="h-3 w-3" />
@@ -3427,7 +3427,7 @@ export function Scene3DStudioPanel({
                 title="現在時刻のキーフレーム（カメラ／選択オブジェクト）を削除"
                 aria-label="現在時刻のキーフレームを削除"
                 onClick={() => scene3dActions.removeKeyframesAtCurrentTime()}
-                className="flex h-[20px] items-center gap-0.5 rounded-[2px] px-1 text-[9.5px] text-[var(--btn-danger-fg)] hover:bg-[var(--btn-danger-bg)] disabled:opacity-35"
+                className="border border-transparent flex h-[20px] items-center gap-0.5 rounded-[2px] px-1 text-[10px] text-[var(--btn-danger-fg)] hover:bg-[var(--btn-danger-bg)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 <Trash2 className="h-2.5 w-2.5" />
                 <span>削除</span>
@@ -3444,7 +3444,7 @@ export function Scene3DStudioPanel({
                   scene3dActions.recordObjectKeyframe(selectedObject.id);
                 }
               }}
-              className="flex items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1.5 py-0.5 text-[10px] text-[var(--tone-amber-fg)] hover:bg-[var(--tone-amber-bg-hover)] disabled:opacity-40"
+              className="flex items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1.5 py-0.5 text-[10px] text-[var(--tone-amber-fg)] hover:bg-[var(--tone-amber-bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               <Diamond className="h-2.5 w-2.5" />
               <span>選択オブジェクト KF</span>

@@ -26,6 +26,7 @@ import {
   type ProjectAspectPresetId,
 } from "../../app/studioTypes";
 import { audioMixPresetLabel, formatTimecode } from "../../app/timecode";
+import { registerModalEscapeHandler } from "../../app/useStudioShortcuts";
 import type { StudioStateController } from "../../app/useStudioState";
 import type {
   AudioMixPresetDto,
@@ -653,16 +654,36 @@ export function ExportModal({
     includeSubtitles,
   );
 
+  const isModalVisible = studio.exportModalOpen && Boolean(studio.project);
+  const displayedProgress = exportProgress ?? localProgress;
+  const isExportRunning = busy || queueRunning || displayedProgress?.status === "running";
+
+  const isExportRunningRef = useRef(isExportRunning);
+  isExportRunningRef.current = isExportRunning;
+  const onCloseRef = useRef(() => {
+    studio.setExportModalOpen(false);
+  });
+  onCloseRef.current = () => {
+    studio.setExportModalOpen(false);
+  };
+
+  // 開いている間は常に登録し、書き出し実行中は no-op にしてフォールバック閉鎖も防ぐ
+  useEffect(() => {
+    if (!isModalVisible) return;
+    return registerModalEscapeHandler(() => {
+      if (isExportRunningRef.current) return;
+      onCloseRef.current();
+    });
+  }, [isModalVisible]);
+
   if (!studio.exportModalOpen || !studio.project) {
     return null;
   }
 
-  const displayedProgress = exportProgress ?? localProgress;
   const activeExportDiagnostic =
     exportDiagnostic !== undefined
       ? exportDiagnostic
       : (localExportDiagnostic ?? (target === "photo" ? proState.exportDiagnostic : null));
-  const isExportRunning = busy || queueRunning || displayedProgress?.status === "running";
 
   const handleAddCurrentSettingsToQueue = () => {
     if (!studio.project) return;
@@ -1045,6 +1066,11 @@ export function ExportModal({
       aria-modal="true"
       aria-label="書き出し設定"
       data-testid="export-modal"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget && !isExportRunningRef.current) {
+          onCloseRef.current();
+        }
+      }}
     >
       <div
         data-testid="export-modal-dialog"
@@ -1267,7 +1293,7 @@ export function ExportModal({
                     <LayoutGrid className="h-3.5 w-3.5 shrink-0 text-[var(--accent-focus)]" />
                     <span>複数 SNS サイズへ一括書き出し...</span>
                   </span>
-                  <span className="shrink-0 font-mono text-[9.5px] text-[var(--text-secondary)]">
+                  <span className="shrink-0 font-mono text-[10px] text-[var(--text-secondary)]">
                     16:9 / 4:5 / 9:16 / 1:1 / OGP
                   </span>
                 </button>
@@ -1341,7 +1367,7 @@ export function ExportModal({
                         className="inline-flex max-w-full items-center gap-1 rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10px] font-medium text-[var(--tone-amber-fg)]"
                       >
                         <span className="truncate">{item.labelJa}</span>
-                        <span className="shrink-0 text-[9px] text-[var(--status-warn)]">
+                        <span className="shrink-0 text-[10px] text-[var(--status-warn)]">
                           (プレビューのみ)
                         </span>
                       </li>
@@ -1360,7 +1386,7 @@ export function ExportModal({
                         key={item.id}
                         data-parity-effect={item.id}
                         data-parity-backed="true"
-                        className="inline-flex items-center rounded-[2px] border border-[var(--status-ok)]/35 bg-[var(--status-ok)]/10 px-1.5 py-0 text-[9px] text-[var(--status-ok)]"
+                        className="inline-flex items-center rounded-[2px] border border-[var(--status-ok)]/35 bg-[var(--status-ok)]/10 px-1.5 py-0 text-[10px] text-[var(--status-ok)]"
                       >
                         {item.labelJa}
                       </span>
@@ -1872,7 +1898,7 @@ export function ExportModal({
                 <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[var(--status-danger)]" />
                 <div className="min-w-0 flex-1 space-y-1.5">
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-1.5 py-0 text-[9px] font-semibold text-[var(--btn-danger-fg)]">
+                    <span className="rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-1.5 py-0 text-[10px] font-semibold text-[var(--btn-danger-fg)]">
                       {photoErrorCategoryLabel(activeExportDiagnostic.category)}
                     </span>
                     <span className="font-semibold text-[var(--btn-danger-fg)]">
@@ -1896,7 +1922,7 @@ export function ExportModal({
                     data-testid="export-retry-btn"
                     disabled={isExportRunning}
                     onClick={() => void handleRunExport()}
-                    className="inline-flex h-[24px] items-center gap-1 rounded-[3px] bg-[var(--accent-focus)] px-2.5 text-[10px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110 disabled:opacity-50"
+                    className="border border-transparent inline-flex h-[24px] items-center gap-1 rounded-[3px] bg-[var(--accent-focus)] px-2.5 text-[10px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                   >
                     <RefreshCw className="h-3 w-3" />
                     <span>再試行</span>
@@ -2050,7 +2076,7 @@ export function ExportModal({
                     data-testid="render-queue-retry-failed-btn"
                     disabled={queueRunning}
                     onClick={handleRetryFailedInQueue}
-                    className="inline-flex items-center gap-1 rounded-[3px] border border-[var(--status-warn)]/60 bg-[var(--status-warn)]/15 px-2.5 py-1 text-[10px] font-semibold text-[var(--status-warn)] hover:bg-[var(--status-warn)]/25 disabled:opacity-50"
+                    className="inline-flex items-center gap-1 rounded-[3px] border border-[var(--status-warn)]/60 bg-[var(--status-warn)]/15 px-2.5 py-1 text-[10px] font-semibold text-[var(--status-warn)] hover:bg-[var(--status-warn)]/25 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                   >
                     <RotateCcw className="h-3 w-3" />
                     <span>失敗分を再実行 ({queueTotals.failedCount})</span>
@@ -2061,7 +2087,7 @@ export function ExportModal({
                   data-testid="render-queue-clear-completed-btn"
                   disabled={queueRunning || queueTotals.completedCount === 0}
                   onClick={() => renderQueueActions.clearCompleted()}
-                  className="inline-flex items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2.5 py-1 text-[10px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                  className="inline-flex items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2.5 py-1 text-[10px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                 >
                   <Trash2 className="h-3 w-3" />
                   <span>完了を消去</span>
@@ -2091,7 +2117,7 @@ export function ExportModal({
                     data-testid="render-queue-start-btn"
                     disabled={queueTotals.queuedCount === 0}
                     onClick={() => void handleRunRenderQueue()}
-                    className="inline-flex items-center gap-1 rounded-[3px] bg-[var(--accent-focus)] px-3.5 py-1 text-[11px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110 disabled:opacity-50"
+                    className="border border-transparent inline-flex items-center gap-1 rounded-[3px] bg-[var(--accent-focus)] px-3.5 py-1 text-[11px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                   >
                     <Play className="h-3 w-3 fill-current" />
                     <span>すべて書き出し開始</span>
@@ -2106,7 +2132,7 @@ export function ExportModal({
                 data-testid="export-add-to-queue-btn"
                 disabled={isExportRunning}
                 onClick={handleAddCurrentSettingsToQueue}
-                className="inline-flex items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)]/70 hover:bg-[var(--bg-hover)] disabled:opacity-50"
+                className="inline-flex items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)]/70 hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 <Plus className="h-3.5 w-3.5 text-[var(--accent-focus)]" />
                 <span>キューへ追加</span>
@@ -2123,7 +2149,7 @@ export function ExportModal({
                   type="button"
                   disabled={isExportRunning}
                   onClick={() => void handleRunExport()}
-                  className="whitespace-nowrap rounded-[3px] bg-[var(--accent-focus)] px-3.5 py-1 text-[11px] font-medium text-[var(--accent-on-solid)] hover:brightness-110 disabled:opacity-50"
+                  className="border border-transparent whitespace-nowrap rounded-[3px] bg-[var(--accent-focus)] px-3.5 py-1 text-[11px] font-medium text-[var(--accent-on-solid)] hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                 >
                   {primaryActionLabel}
                 </button>

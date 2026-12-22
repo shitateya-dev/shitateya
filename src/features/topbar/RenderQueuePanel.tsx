@@ -338,7 +338,7 @@ export function RenderQueuePanel({
               data-deliver-preset={preset.id}
               title={preset.description}
               onClick={() => actions.addPreset(preset.id)}
-              className="inline-flex items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)]/70 hover:bg-[var(--bg-hover)] disabled:opacity-50"
+              className="inline-flex items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)]/70 hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               <Plus className="h-3 w-3 text-[var(--accent-focus)]" />
               <span>{preset.shortLabel}</span>
@@ -366,7 +366,7 @@ export function RenderQueuePanel({
                 data-testid={`render-queue-token-${item.token.replace(/[{}]/g, "")}`}
                 title={`${item.label}を末尾に追加`}
                 onClick={() => handleInsertNamingToken(item.token)}
-                className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 font-mono text-[9.5px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:opacity-45"
+                className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 {item.label}
               </button>
@@ -385,14 +385,14 @@ export function RenderQueuePanel({
               setNamingTemplate(e.target.value);
             }}
             placeholder="{project}_{preset}_{date}"
-            className="h-[26px] min-w-[160px] flex-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 font-mono text-[10.5px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] disabled:opacity-55"
+            className="h-[26px] min-w-[160px] flex-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 font-mono text-[10.5px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           />
           <button
             type="button"
             data-testid="render-queue-apply-naming-btn"
             disabled={isRunning || totals.queuedCount === 0}
             onClick={handleApplyNamingTemplate}
-            className="inline-flex h-[26px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2.5 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--accent-focus)]/20 disabled:opacity-45"
+            className="inline-flex h-[26px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2.5 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--accent-focus)]/20 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
             <Wand2 className="h-3 w-3 shrink-0 text-[var(--accent-focus)]" />
             <span>待機ジョブへ一括適用</span>
@@ -484,7 +484,7 @@ export function RenderQueuePanel({
                     </span>
                     <span
                       data-testid={`render-queue-status-${job.id}`}
-                      className={`inline-flex shrink-0 items-center gap-1 rounded-[2px] border px-1.5 py-0.5 text-[9px] font-semibold ${badge.className}`}
+                      className={`inline-flex shrink-0 items-center gap-1 rounded-[2px] border px-1.5 py-0.5 text-[10px] font-semibold ${badge.className}`}
                     >
                       <StatusIcon status={job.status} />
                       <span>{badge.label}</span>
@@ -499,7 +499,7 @@ export function RenderQueuePanel({
                       data-testid={`render-queue-duplicate-${job.id}`}
                       disabled={isRunning}
                       onClick={() => actions.duplicateJob(job.id)}
-                      className="flex h-5 items-center gap-0.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 text-[9.5px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-35"
+                      className="flex h-5 items-center gap-0.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                     >
                       <Copy className="h-2.5 w-2.5" />
                       <span>複製</span>
@@ -510,7 +510,7 @@ export function RenderQueuePanel({
                       data-testid={`render-queue-move-up-${job.id}`}
                       disabled={isRunning || idx === 0}
                       onClick={() => actions.moveJob(job.id, "up")}
-                      className="flex h-5 w-5 items-center justify-center rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-35"
+                      className="flex h-5 w-5 items-center justify-center rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                     >
                       <ArrowUp className="h-3 w-3" />
                     </button>
@@ -520,7 +520,7 @@ export function RenderQueuePanel({
                       data-testid={`render-queue-move-down-${job.id}`}
                       disabled={isRunning || idx === jobs.length - 1}
                       onClick={() => actions.moveJob(job.id, "down")}
-                      className="flex h-5 w-5 items-center justify-center rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-35"
+                      className="flex h-5 w-5 items-center justify-center rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                     >
                       <ArrowDown className="h-3 w-3" />
                     </button>
@@ -530,7 +530,7 @@ export function RenderQueuePanel({
                       data-testid={`render-queue-remove-${job.id}`}
                       disabled={isJobRunning}
                       onClick={() => actions.removeJob(job.id)}
-                      className="flex h-5 w-5 items-center justify-center rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:border-[var(--status-danger)]/50 hover:bg-[var(--status-danger)]/15 hover:text-[var(--status-danger)] disabled:opacity-35"
+                      className="flex h-5 w-5 items-center justify-center rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:border-[var(--status-danger)]/50 hover:bg-[var(--status-danger)]/15 hover:text-[var(--status-danger)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                     >
                       <Trash2 className="h-3 w-3" />
                     </button>
@@ -549,7 +549,7 @@ export function RenderQueuePanel({
                       if (nextPreset === "custom") return;
                       actions.updateJobPreset(job.id, nextPreset as DeliverPresetId);
                     }}
-                    className="h-[22px] max-w-[148px] rounded-[2px] border border-[var(--select-border)] bg-[var(--select-bg)] px-1.5 text-[10px] text-[var(--select-fg)] outline-none focus:border-[var(--accent-focus)] disabled:opacity-55"
+                    className="h-[22px] max-w-[148px] rounded-[2px] border border-[var(--select-border)] bg-[var(--select-bg)] px-1.5 text-[10px] text-[var(--select-fg)] outline-none focus:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:opacity-100"
                   >
                     {job.presetId === "custom" && <option value="custom">カスタム</option>}
                     {DELIVER_PRESETS.map((preset) => (
@@ -566,7 +566,7 @@ export function RenderQueuePanel({
                     onChange={(e) =>
                       actions.updateJobFormat(job.id, e.target.value as RenderQueueFormat)
                     }
-                    className="h-[22px] rounded-[2px] border border-[var(--select-border)] bg-[var(--select-bg)] px-1.5 text-[10px] text-[var(--select-fg)] outline-none focus:border-[var(--accent-focus)] disabled:opacity-55"
+                    className="h-[22px] rounded-[2px] border border-[var(--select-border)] bg-[var(--select-bg)] px-1.5 text-[10px] text-[var(--select-fg)] outline-none focus:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:opacity-100"
                   >
                     {INLINE_RENDER_FORMATS.map((fmt) => (
                       <option key={fmt} value={fmt}>
@@ -603,7 +603,7 @@ export function RenderQueuePanel({
                     disabled={isRunning}
                     value={job.outputPath}
                     onChange={(e) => actions.renameJobOutput(job.id, e.target.value)}
-                    className={`min-w-0 flex-1 rounded-[2px] border px-2 py-0.5 font-mono text-[10px] text-[var(--text-primary)] outline-none disabled:opacity-60 ${
+                    className={`min-w-0 flex-1 rounded-[2px] border px-2 py-0.5 font-mono text-[10px] text-[var(--text-primary)] outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                       isDuplicate
                         ? "border-[var(--status-warn)] bg-[var(--status-warn)]/10 focus:border-[var(--status-warn)]"
                         : "border-[var(--border-subtle)] bg-[var(--bg-panel)] focus:border-[var(--accent-focus)]"
@@ -687,7 +687,7 @@ export function RenderQueuePanel({
                       data-testid="render-queue-retry-failed-btn"
                       disabled={isRunning}
                       onClick={handleRetryFailedClick}
-                      className="inline-flex items-center gap-1 rounded-[3px] border border-[var(--status-warn)]/60 bg-[var(--status-warn)]/15 px-2.5 py-1 text-[10px] font-semibold text-[var(--status-warn)] hover:bg-[var(--status-warn)]/25 disabled:opacity-50"
+                      className="inline-flex items-center gap-1 rounded-[3px] border border-[var(--status-warn)]/60 bg-[var(--status-warn)]/15 px-2.5 py-1 text-[10px] font-semibold text-[var(--status-warn)] hover:bg-[var(--status-warn)]/25 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                     >
                       <RotateCcw className="h-3 w-3" />
                       <span>失敗分を再実行 ({totals.failedCount})</span>
@@ -698,7 +698,7 @@ export function RenderQueuePanel({
                     data-testid="render-queue-clear-completed-btn"
                     disabled={isRunning || totals.completedCount === 0}
                     onClick={() => actions.clearCompleted()}
-                    className="inline-flex items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1 text-[10px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                    className="inline-flex items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1 text-[10px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                   >
                     <Trash2 className="h-3 w-3" />
                     <span>完了を消去</span>
@@ -724,7 +724,7 @@ export function RenderQueuePanel({
                     data-testid="render-queue-start-btn"
                     disabled={isRunning || totals.queuedCount === 0}
                     onClick={onStartBatch}
-                    className="inline-flex items-center gap-1 rounded-[3px] bg-[var(--accent-focus)] px-3 py-1 text-[11px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110 disabled:opacity-45"
+                    className="border border-transparent inline-flex items-center gap-1 rounded-[3px] bg-[var(--accent-focus)] px-3 py-1 text-[11px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                   >
                     <Play className="h-3 w-3 fill-current" />
                     <span>{isRunning ? "バッチ書き出し中..." : "すべて書き出し開始"}</span>

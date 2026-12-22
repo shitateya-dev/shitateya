@@ -501,7 +501,7 @@ function ModuleHeader({
           {title}
         </span>
         {subtitle && (
-          <span className="truncate text-[9px] text-[var(--text-muted)]">{subtitle}</span>
+          <span className="truncate text-[10px] text-[var(--text-muted)]">{subtitle}</span>
         )}
       </div>
       <button
@@ -511,11 +511,11 @@ function ModuleHeader({
         aria-label={toggleLabel}
         aria-pressed={enabled}
         onClick={onToggle}
-        className={`flex h-[18px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] px-1.5 text-[9px] font-semibold transition-colors ${
+        className={`border flex h-[18px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] px-1.5 text-[10px] font-semibold transition-colors ${
           enabled
-            ? "bg-[var(--accent-focus)]/20 text-[var(--accent-focus)] ring-1 ring-inset ring-[var(--accent-focus)]/60"
-            : "border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-        } disabled:opacity-40`}
+            ? "border-transparent bg-[var(--accent-focus)]/20 text-[var(--accent-focus)] ring-1 ring-inset ring-[var(--accent-focus)]/60"
+            : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+        } disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100`}
       >
         <Power className="h-2.5 w-2.5 shrink-0" />
         <span>{enabled ? "有効" : "無効"}</span>
@@ -1527,7 +1527,7 @@ export function FairlightRackPanel({
             {chainBypassed && (
               <span
                 data-testid="fairlight-bypass-badge"
-                className="shrink-0 rounded-[2px] bg-[var(--status-warn)]/20 px-1.5 py-0.5 text-[9px] font-semibold text-[var(--status-warn)]"
+                className="shrink-0 rounded-[2px] bg-[var(--status-warn)]/20 px-1.5 py-0.5 text-[10px] font-semibold text-[var(--status-warn)]"
               >
                 バイパス中
               </span>
@@ -1718,7 +1718,7 @@ export function FairlightRackPanel({
                     aria-pressed={active}
                     title={source.description}
                     onClick={() => handleSelectPreviewSource(source.id)}
-                    className={`h-[20px] whitespace-nowrap rounded-[2px] px-1.5 text-[9.5px] font-medium transition-colors ${
+                    className={`h-[20px] whitespace-nowrap rounded-[2px] px-1.5 text-[10px] font-medium transition-colors ${
                       active
                         ? "bg-[var(--bg-active)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]/70"
                         : "border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -1732,7 +1732,7 @@ export function FairlightRackPanel({
 
             <div
               data-testid="fairlight-preview-status"
-              className="flex h-[20px] items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-1.5 font-timecode text-[9px] text-[var(--text-secondary)]"
+              className="flex h-[20px] items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-1.5 font-timecode text-[10px] text-[var(--text-secondary)]"
             >
               <Volume2
                 className={`h-2.5 w-2.5 shrink-0 ${
@@ -1762,7 +1762,7 @@ export function FairlightRackPanel({
                   ? `対象クリップ: ${boundClipSyncStatus.clipName}${boundClipSyncStatus.trackName ? ` (${boundClipSyncStatus.trackName})` : ""} · 作品へ自動同期`
                   : "タイムラインに音声クリップが未配置のためローカル試聴モードです"
               }
-              className={`inline-flex h-[20px] min-w-0 max-w-[300px] items-center gap-1.5 rounded-[2px] border px-2 text-[9.5px] font-medium ${
+              className={`inline-flex h-[20px] min-w-0 max-w-[300px] items-center gap-1.5 rounded-[2px] border px-2 text-[10px] font-medium ${
                 boundClipSyncStatus?.clipName
                   ? "border-[var(--status-ok)]/40 bg-[var(--status-ok)]/10 text-[var(--text-primary)]"
                   : "border-[var(--border-subtle)] bg-[var(--bg-subbar)] text-[var(--text-muted)]"
@@ -1792,7 +1792,7 @@ export function FairlightRackPanel({
                 {activeMasteringPresetId && (
                   <span
                     data-testid="fairlight-header-active-preset"
-                    className="hidden truncate rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[9.5px] text-[var(--text-secondary)] xl:inline"
+                    className="hidden truncate rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)] xl:inline"
                   >
                     適用中: {getMasteringPreset(activeMasteringPresetId).labelJa}
                   </span>
@@ -1814,7 +1814,7 @@ export function FairlightRackPanel({
                         aria-selected={active}
                         data-rack-tab={tab.id}
                         onClick={() => handleSelectSection(tab.id)}
-                        className={`h-[18px] whitespace-nowrap rounded-[2px] px-1.5 text-[9.5px] font-medium ${
+                        className={`h-[18px] whitespace-nowrap rounded-[2px] px-1.5 text-[10px] font-medium ${
                           active
                             ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
                             : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
@@ -1854,7 +1854,7 @@ export function FairlightRackPanel({
                     setAudioOpsMessage("直前の操作を元に戻しました");
                   }
                 }}
-                className="flex h-[20px] items-center gap-0.5 whitespace-nowrap rounded-[2px] px-1.5 text-[9.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-35"
+                className="border border-transparent flex h-[20px] items-center gap-0.5 whitespace-nowrap rounded-[2px] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 <Undo2 className="h-2.5 w-2.5 shrink-0" />
                 <span>戻す</span>
@@ -1874,7 +1874,7 @@ export function FairlightRackPanel({
                     setAudioOpsMessage("操作をやり直しました");
                   }
                 }}
-                className="flex h-[20px] items-center gap-0.5 whitespace-nowrap rounded-[2px] px-1.5 text-[9.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-35"
+                className="border border-transparent flex h-[20px] items-center gap-0.5 whitespace-nowrap rounded-[2px] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 <Redo2 className="h-2.5 w-2.5 shrink-0" />
                 <span>やり直す</span>
@@ -1891,7 +1891,7 @@ export function FairlightRackPanel({
                   fairlightStudioActions.copyDspChain(projectId, targetKey);
                   setAudioOpsMessage(`「${targetLabel ?? targetKey}」の DSP 設定をコピーしました`);
                 }}
-                className="flex h-[22px] items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[9.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                className="flex h-[22px] items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
               >
                 <Copy className="h-2.5 w-2.5 shrink-0 text-[var(--accent-focus)]" />
                 <span>DSP コピー</span>
@@ -1919,7 +1919,7 @@ export function FairlightRackPanel({
                     setAudioOpsMessage("コピー元とは別のトラック・バスを選んで貼り付けてください");
                   }
                 }}
-                className="flex h-[22px] items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] px-2 text-[9.5px] font-medium text-[var(--tone-blue-fg)] hover:bg-[var(--tone-blue-bg-hover)] disabled:opacity-35"
+                className="flex h-[22px] items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] px-2 text-[10px] font-medium text-[var(--tone-blue-fg)] hover:bg-[var(--tone-blue-bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 <ClipboardPaste className="h-2.5 w-2.5 shrink-0" />
                 <span>
@@ -1936,7 +1936,7 @@ export function FairlightRackPanel({
             {audioOpsMessage && (
               <span
                 data-testid="fairlight-audio-ops-message"
-                className="mr-1 max-w-[220px] truncate rounded-[2px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-1.5 py-0.5 text-[9px] text-[var(--tone-emerald-fg)]"
+                className="mr-1 max-w-[220px] truncate rounded-[2px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-1.5 py-0.5 text-[10px] text-[var(--tone-emerald-fg)]"
               >
                 {audioOpsMessage}
               </span>
@@ -1948,7 +1948,7 @@ export function FairlightRackPanel({
               placeholder="自作プリセット名..."
               value={customPresetName}
               onChange={(e) => setCustomPresetName(e.target.value)}
-              className="h-[22px] w-[124px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[9.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
+              className="h-[22px] w-[124px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
             />
             <button
               type="button"
@@ -1967,7 +1967,7 @@ export function FairlightRackPanel({
                   setCustomPresetName("");
                 }
               }}
-              className="flex h-[22px] items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-2 text-[9.5px] font-semibold text-[var(--tone-amber-fg)] hover:bg-[var(--tone-amber-bg-hover)]"
+              className="flex h-[22px] items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-2 text-[10px] font-semibold text-[var(--tone-amber-fg)] hover:bg-[var(--tone-amber-bg-hover)]"
             >
               <Save className="h-2.5 w-2.5 shrink-0" />
               <span>保存</span>
@@ -1977,7 +1977,7 @@ export function FairlightRackPanel({
               aria-label="保存済みカスタムプリセットを選択"
               value={selectedCustomPresetId}
               onChange={(e) => setSelectedCustomPresetId(e.target.value)}
-              className="h-[22px] max-w-[132px] rounded-[2px] border border-[var(--border-default)] bg-[var(--select-bg)] px-1 text-[9.5px] text-[var(--select-fg)] outline-none"
+              className="h-[22px] max-w-[132px] rounded-[2px] border border-[var(--border-default)] bg-[var(--select-bg)] px-1 text-[10px] text-[var(--select-fg)] outline-none"
             >
               <option value="">自作 ({customDspPresets.length}件)</option>
               {customDspPresets.map((preset) => (
@@ -2002,7 +2002,7 @@ export function FairlightRackPanel({
                   setAudioOpsMessage(`「${p?.name ?? "カスタム"}」を適用しました`);
                 }
               }}
-              className="h-[22px] whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[9.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-35"
+              className="h-[22px] whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               適用
             </button>
@@ -2018,7 +2018,7 @@ export function FairlightRackPanel({
                   setAudioOpsMessage(`「${p?.name ?? "カスタム"}」を削除しました`);
                 }
               }}
-              className="flex h-[22px] items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[var(--btn-danger-fg)] hover:bg-[var(--btn-danger-bg)] disabled:opacity-35"
+              className="flex h-[22px] items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[var(--btn-danger-fg)] hover:bg-[var(--btn-danger-bg)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               <Trash2 className="h-2.5 w-2.5" />
             </button>
@@ -2093,11 +2093,11 @@ export function FairlightRackPanel({
           >
             <div className="flex flex-wrap items-center justify-between gap-1.5">
               <div className="flex flex-wrap items-center gap-1.5">
-                <span className="flex items-center gap-1 text-[9px] font-semibold tracking-[0.04em] text-[var(--text-muted)]">
+                <span className="flex items-center gap-1 text-[10px] font-semibold tracking-[0.04em] text-[var(--text-muted)]">
                   <Download className="h-3 w-3 text-[var(--tone-emerald-fg)]" />
                   <span>実音声 FFmpeg DSP 出力・実測</span>
                 </span>
-                <span className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[9px] text-[var(--text-secondary)]">
+                <span className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]">
                   {resolvedIpcBridge.mode === "tauri"
                     ? "デスクトップ連携済"
                     : resolvedIpcBridge.mode === "mock"
@@ -2116,7 +2116,7 @@ export function FairlightRackPanel({
                     value={ipcInputPath}
                     disabled={ipcBusyAction !== null}
                     onChange={(e) => setIpcInputPath(e.target.value)}
-                    className="h-[22px] w-[148px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 font-mono text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--accent-focus)] disabled:opacity-50"
+                    className="h-[22px] w-[148px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 font-mono text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                   />
                   {resolvedIpcBridge.pickOpenFilePath && (
                     <button
@@ -2125,7 +2125,7 @@ export function FairlightRackPanel({
                       aria-label="入力音声ファイルを参照"
                       disabled={ipcBusyAction !== null}
                       onClick={() => void handlePickAudioInputPath()}
-                      className="flex h-[22px] items-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                      className="flex h-[22px] items-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                     >
                       <FolderOpen className="h-3 w-3" />
                     </button>
@@ -2141,7 +2141,7 @@ export function FairlightRackPanel({
                     value={ipcOutputPath}
                     disabled={ipcBusyAction !== null}
                     onChange={(e) => setIpcOutputPath(e.target.value)}
-                    className="h-[22px] w-[148px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 font-mono text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--accent-focus)] disabled:opacity-50"
+                    className="h-[22px] w-[148px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 font-mono text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                   />
                   {resolvedIpcBridge.pickSaveFilePath && (
                     <button
@@ -2150,7 +2150,7 @@ export function FairlightRackPanel({
                       aria-label="書き出し先音声ファイルを参照"
                       disabled={ipcBusyAction !== null}
                       onClick={() => void handlePickAudioOutputPath()}
-                      className="flex h-[22px] items-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                      className="flex h-[22px] items-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                     >
                       <FolderOpen className="h-3 w-3" />
                     </button>
@@ -2162,7 +2162,7 @@ export function FairlightRackPanel({
                   data-testid="fairlight-ipc-export-btn"
                   disabled={ipcBusyAction !== null}
                   onClick={() => void handleRunAudioDspExport()}
-                  className="flex h-[22px] items-center gap-1 rounded-[2px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-2 text-[10px] font-semibold text-[var(--tone-emerald-fg)] transition-colors hover:bg-[var(--tone-emerald-bg-hover)] disabled:opacity-45"
+                  className="flex h-[22px] items-center gap-1 rounded-[2px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-2 text-[10px] font-semibold text-[var(--tone-emerald-fg)] transition-colors hover:bg-[var(--tone-emerald-bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                 >
                   {ipcBusyAction === "export" ? (
                     <Loader2 className="h-3 w-3 animate-spin" />
@@ -2181,7 +2181,7 @@ export function FairlightRackPanel({
                   data-testid="fairlight-ipc-measure-btn"
                   disabled={ipcBusyAction !== null}
                   onClick={() => void handleRunSpectrumMeasure()}
-                  className="flex h-[22px] items-center gap-1 rounded-[2px] border border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] px-2 text-[10px] font-semibold text-[var(--tone-blue-fg)] transition-colors hover:bg-[var(--tone-blue-bg-hover)] disabled:opacity-45"
+                  className="flex h-[22px] items-center gap-1 rounded-[2px] border border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] px-2 text-[10px] font-semibold text-[var(--tone-blue-fg)] transition-colors hover:bg-[var(--tone-blue-bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                 >
                   {ipcBusyAction === "measure" ? (
                     <Loader2 className="h-3 w-3 animate-spin" />
@@ -2207,7 +2207,7 @@ export function FairlightRackPanel({
                   <span>{ipcResultSummary}</span>
                 </span>
                 {ipcMeasuredMetrics && ipcMeasuredMetrics.spectrumBands.length > 0 && (
-                  <span className="font-mono text-[9px] text-[var(--tone-emerald-fg)]">
+                  <span className="font-mono text-[10px] text-[var(--tone-emerald-fg)]">
                     {ipcMeasuredMetrics.spectrumBands
                       .slice(0, 4)
                       .map(
@@ -2233,7 +2233,7 @@ export function FairlightRackPanel({
                 <button
                   type="button"
                   onClick={() => setIpcError(null)}
-                  className="rounded-[2px] border border-[var(--btn-danger-border)] px-1.5 py-0.5 text-[9px] hover:bg-[var(--btn-danger-bg-hover)]"
+                  className="rounded-[2px] border border-[var(--btn-danger-border)] px-1.5 py-0.5 text-[10px] hover:bg-[var(--btn-danger-bg-hover)]"
                 >
                   閉じる
                 </button>
@@ -2334,12 +2334,12 @@ export function FairlightRackPanel({
                     {eqBypassed && !chainBypassed ? (
                       <span
                         data-testid="fairlight-eq-bypass-hint"
-                        className="truncate whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-subbar)] px-1.5 py-[1px] text-[9px] text-[var(--text-muted)]"
+                        className="truncate whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-subbar)] px-1.5 py-[1px] text-[10px] text-[var(--text-muted)]"
                       >
                         バイパス中（操作で自動有効）
                       </span>
                     ) : (
-                      <span className="truncate text-[9px] text-[var(--text-muted)]">
+                      <span className="truncate text-[10px] text-[var(--text-muted)]">
                         ドラッグ: 周波数/ゲイン · ホイール: Q値
                       </span>
                     )}
@@ -2358,7 +2358,7 @@ export function FairlightRackPanel({
                           { immediate: true },
                         )
                       }
-                      className="shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[9px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                      className="shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                     >
                       フラット
                     </button>
@@ -2377,7 +2377,7 @@ export function FairlightRackPanel({
                           { immediate: true },
                         )
                       }
-                      className={`flex h-[18px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] px-1.5 text-[9px] font-semibold ${
+                      className={`flex h-[18px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] px-1.5 text-[10px] font-semibold ${
                         chain.eq.enabled
                           ? "bg-[var(--accent-focus)]/20 text-[var(--accent-focus)] ring-1 ring-inset ring-[var(--accent-focus)]/60"
                           : "border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-muted)]"
@@ -2672,7 +2672,7 @@ export function FairlightRackPanel({
                           <button
                             type="button"
                             onClick={() => setSelectedBandIndex(band.index)}
-                            className="flex min-w-0 items-center gap-1 text-left text-[9px] font-semibold text-[var(--text-primary)]"
+                            className="flex min-w-0 items-center gap-1 text-left text-[10px] font-semibold text-[var(--text-primary)]"
                           >
                             <span
                               className="h-2 w-2 shrink-0 rounded-full"
@@ -2703,7 +2703,7 @@ export function FairlightRackPanel({
                                 { immediate: true },
                               );
                             }}
-                            className={`shrink-0 whitespace-nowrap rounded-[2px] px-1 text-[8px] font-semibold ${
+                            className={`shrink-0 whitespace-nowrap rounded-[2px] px-1 text-[10px] font-semibold ${
                               bandEffectivelyActive
                                 ? "bg-[var(--status-ok)]/20 text-[var(--status-ok)]"
                                 : band.enabled && eqBypassed
@@ -2721,7 +2721,7 @@ export function FairlightRackPanel({
                         <button
                           type="button"
                           onClick={() => setSelectedBandIndex(band.index)}
-                          className="flex items-center justify-between font-timecode text-[9px] text-[var(--text-secondary)]"
+                          className="flex items-center justify-between font-timecode text-[10px] text-[var(--text-secondary)]"
                         >
                           <span>{formatFrequencyLabel(band.frequencyHz)}</span>
                           <span>
@@ -2740,15 +2740,22 @@ export function FairlightRackPanel({
                 {/* Selected Band Precision Controls (Filter Type, Frequency, Gain, Q numeric & slider) */}
                 <div
                   className={`grid grid-cols-1 gap-2 p-2 sm:grid-cols-2 lg:grid-cols-4 ${
-                    eqBypassed ? "opacity-80" : ""
+                    !chainBypassed && eqBypassed ? "opacity-80" : ""
                   }`}
                 >
                   <div className="flex flex-col justify-between gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-1.5">
                     <div className="flex items-center justify-between text-[10px]">
-                      <span className="font-semibold" style={{ color: selectedBand.colorHex }}>
-                        バンド {selectedBand.index + 1}（{selectedBand.label}）
+                      <span className="flex items-center gap-1.5 font-semibold text-[var(--text-primary)]">
+                        <span
+                          aria-hidden="true"
+                          className="h-2 w-2 shrink-0 rounded-full"
+                          style={{ backgroundColor: selectedBand.colorHex }}
+                        />
+                        <span>
+                          バンド {selectedBand.index + 1}（{selectedBand.label}）
+                        </span>
                       </span>
-                      <span className="text-[9px] text-[var(--text-muted)]">フィルタ種別</span>
+                      <span className="text-[10px] text-[var(--text-muted)]">フィルタ種別</span>
                     </div>
                     <div className="grid grid-cols-5 gap-0.5">
                       {EQ_FILTER_TYPE_OPTIONS.map((opt) => {
@@ -2767,7 +2774,7 @@ export function FairlightRackPanel({
                                 { immediate: true },
                               )
                             }
-                            className={`whitespace-nowrap rounded-[2px] py-1 text-[9px] font-semibold ${
+                            className={`whitespace-nowrap rounded-[2px] py-1 text-[10px] font-semibold ${
                               active
                                 ? "bg-[var(--accent-focus)] text-[var(--accent-on-solid)]"
                                 : "border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
@@ -2848,7 +2855,7 @@ export function FairlightRackPanel({
                         updateSelectedBand({ q: next, enabled: true }, { immediate: true })
                       }
                     />
-                    <label className="flex items-center justify-between gap-1 text-[9px] text-[var(--text-muted)]">
+                    <label className="flex items-center justify-between gap-1 text-[10px] text-[var(--text-muted)]">
                       <span>Q 直接入力</span>
                       <input
                         type="number"
@@ -3612,7 +3619,7 @@ export function FairlightRackPanel({
                               aria-pressed={active}
                               disabled={chainBypassed}
                               onClick={() => handleSelectReverbRoom(room.id)}
-                              className={`rounded-[2px] py-1 text-[9px] font-medium ${
+                              className={`rounded-[2px] py-1 text-[10px] font-medium ${
                                 active
                                   ? "bg-[var(--accent-focus)]/20 text-[var(--accent-focus)] ring-1 ring-inset ring-[var(--accent-focus)]"
                                   : "border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
@@ -3992,7 +3999,7 @@ export function FairlightRackPanel({
                         <span className="font-semibold text-[var(--text-primary)]">
                           等電力クロスフェード
                         </span>
-                        <span className="font-timecode text-[9px] text-[var(--text-muted)]">
+                        <span className="font-timecode text-[10px] text-[var(--text-muted)]">
                           入 {effectiveCrossfade.crossfadeInMs}ms / 出{" "}
                           {effectiveCrossfade.crossfadeOutMs}ms
                         </span>
