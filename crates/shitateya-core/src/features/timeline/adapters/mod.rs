@@ -12,7 +12,9 @@ mod subtitle_renderer;
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 
-use crate::features::timeline::application::ports::{TimelineRepositoryPort, VideoExporterPort};
+use crate::features::timeline::application::ports::{
+    TimelineModel3dRendererPort, TimelineRepositoryPort, VideoExporterPort,
+};
 use crate::features::timeline::domain::{
     ResolvedVideoEncoding, TimelineError, TimelineRenderPlan, TimelineSequence, VideoExportOutcome,
     VideoExportProgress,
@@ -22,7 +24,7 @@ pub use audio_decoder::FfmpegAudioClipDecoder;
 pub use beat_detector::BeatDetectionAdapter;
 pub use ffmpeg_exporter::FfmpegVideoExporter;
 pub use frame_rate_probe::FfprobeFrameRateProbe;
-pub use frame_renderer::RealTimelineFrameRenderer;
+pub use frame_renderer::{Model3dAwareTimelineFrameRenderer, RealTimelineFrameRenderer};
 pub use subtitle_renderer::{resolve_subtitle_font, resolve_subtitle_font_with_weight};
 
 pub struct InMemoryTimelineRepository {
@@ -64,11 +66,23 @@ impl TimelineRepositoryPort for InMemoryTimelineRepository {
 #[derive(Default)]
 pub struct WalkingSkeletonVideoExporter {
     audio_decoder: Arc<FfmpegAudioClipDecoder>,
+    model3d_renderer: Option<Arc<dyn TimelineModel3dRendererPort>>,
 }
 
 impl WalkingSkeletonVideoExporter {
     pub fn with_audio_decoder(audio_decoder: Arc<FfmpegAudioClipDecoder>) -> Self {
-        Self { audio_decoder }
+        Self {
+            audio_decoder,
+            model3d_renderer: None,
+        }
+    }
+
+    pub fn with_model3d_renderer(
+        mut self,
+        model3d_renderer: Arc<dyn TimelineModel3dRendererPort>,
+    ) -> Self {
+        self.model3d_renderer = Some(model3d_renderer);
+        self
     }
 }
 
@@ -78,7 +92,12 @@ impl VideoExporterPort for WalkingSkeletonVideoExporter {
         plan: &TimelineRenderPlan,
         encoding: &ResolvedVideoEncoding,
     ) -> Result<VideoExportOutcome, TimelineError> {
-        FfmpegVideoExporter.export_video_encoded_with_decoder(plan, encoding, &self.audio_decoder)
+        FfmpegVideoExporter.export_video_encoded_with_decoder_and_model3d(
+            plan,
+            encoding,
+            &self.audio_decoder,
+            self.model3d_renderer.clone(),
+        )
     }
 
     fn export_video_encoded_with_progress(
@@ -87,10 +106,11 @@ impl VideoExporterPort for WalkingSkeletonVideoExporter {
         encoding: &ResolvedVideoEncoding,
         on_progress: &mut (dyn FnMut(VideoExportProgress) + Send),
     ) -> Result<VideoExportOutcome, TimelineError> {
-        FfmpegVideoExporter.export_video_encoded_with_decoder_and_progress(
+        FfmpegVideoExporter.export_video_encoded_with_decoder_and_model3d_and_progress(
             plan,
             encoding,
             &self.audio_decoder,
+            self.model3d_renderer.clone(),
             on_progress,
         )
     }

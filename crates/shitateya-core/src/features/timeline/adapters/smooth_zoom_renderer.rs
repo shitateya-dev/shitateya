@@ -14,9 +14,10 @@ use std::thread::{self, JoinHandle};
 
 use image::RgbaImage;
 
+use crate::features::timeline::application::ports::TimelineModel3dRendererPort;
 use crate::features::timeline::domain::{
-    resolve_smooth_zoom_transform, smooth_zoom_frame_count, ClipTransform, SmoothZoomMapping,
-    TimelineError, TimelineRenderPlan, VideoLayerPlan,
+    resolve_smooth_zoom_transform, smooth_zoom_frame_count, ClipTransform, Model3dClipSpec,
+    SmoothZoomMapping, TimelineError, TimelineRenderPlan, VideoLayerPlan,
 };
 
 const LANCZOS_RADIUS: f64 = 3.0;
@@ -1149,17 +1150,19 @@ pub(crate) struct SmoothZoomExportSession {
     canvas_w: u32,
     canvas_h: u32,
     fps: u32,
+    model3d_renderer: Option<Arc<dyn TimelineModel3dRendererPort>>,
     cancel: Arc<AtomicBool>,
     handles: Vec<JoinHandle<Result<(), String>>>,
 }
 
 #[cfg(unix)]
 impl SmoothZoomExportSession {
-    /// 滑らかなズーム対象レイヤーごとに名前付きパイプ（FIFO）を作成する。
+    /// 滑らかなズーム／3D モデル描画対象レイヤーごとに名前付きパイプ（FIFO）を作成する。
     pub(crate) fn prepare(
         ffmpeg_path: &Path,
         plan: &TimelineRenderPlan,
         layer_indices: &[usize],
+        model3d_renderer: Option<Arc<dyn TimelineModel3dRendererPort>>,
     ) -> Result<Self, TimelineError> {
         let seq = FIFO_SESSION_COUNTER.fetch_add(1, Ordering::Relaxed);
         let pid = std::process::id();
@@ -1190,6 +1193,7 @@ impl SmoothZoomExportSession {
             canvas_w: plan.width,
             canvas_h: plan.height,
             fps: plan.fps,
+            model3d_renderer,
             cancel: Arc::new(AtomicBool::new(false)),
             handles: Vec::new(),
         })
@@ -1202,7 +1206,7 @@ impl SmoothZoomExportSession {
             .map(|spec| spec.fifo_path.as_path())
     }
 
-    /// 各 FIFO へ単一パス Lanczos3 描画済みフレームを流す供給スレッドを起動する。
+    /// 各 FIFO へ単一パス Lanczos3 または 3D 描画済みフレームを流す供給スレッドを起動する。
     pub(crate) fn start_feeders(&mut self) {
         for spec in &self.specs {
             let fifo_path = spec.fifo_path.clone();
@@ -1211,6 +1215,7 @@ impl SmoothZoomExportSession {
             let canvas_w = self.canvas_w;
             let canvas_h = self.canvas_h;
             let fps = self.fps;
+            let model3d_renderer = self.model3d_renderer.clone();
             let cancel = Arc::clone(&self.cancel);
 
             let handle = thread::spawn(move || {
@@ -1221,6 +1226,7 @@ impl SmoothZoomExportSession {
                     canvas_w,
                     canvas_h,
                     fps,
+                    model3d_renderer.as_deref(),
                     &cancel,
                 )
             });
@@ -1304,6 +1310,7 @@ fn create_fifo(path: &Path) -> Result<(), String> {
 }
 
 #[cfg(unix)]
+#[allow(clippy::too_many_arguments)]
 fn feed_layer_to_fifo(
     ffmpeg_path: &Path,
     fifo_path: &Path,
@@ -1311,6 +1318,7 @@ fn feed_layer_to_fifo(
     canvas_w: u32,
     canvas_h: u32,
     fps: u32,
+    model3d_renderer: Option<&dyn TimelineModel3dRendererPort>,
     cancel: &AtomicBool,
 ) -> Result<(), String> {
     let frame_count = smooth_zoom_frame_count(layer.duration_ms, fps);
@@ -1318,11 +1326,19 @@ fn feed_layer_to_fifo(
     let mut out_buf = vec![0u8; out_frame_bytes];
     let mut scratch = SmoothZoomScratch::default();
 
+    let is_model3d = layer.is_model3d();
+    let default_model3d_spec = Model3dClipSpec::default();
+    if is_model3d && model3d_renderer.is_none() {
+        return Err("3D モデルクリップの書き出しには 3D レンダラーの接続が必要です".to_string());
+    }
+
     // 素材の準備（静止画は 1 回だけ読み込み不透明判定も 1 回で済ませる）
     let mut still_img: Option<(RgbaImage, bool)> = None;
     let mut video_decoder: Option<(Child, u32, u32, Vec<u8>)> = None;
 
-    if layer.is_still_image {
+    if is_model3d {
+        // Rendered frame-by-frame via `model3d_renderer`
+    } else if layer.is_still_image {
         let img = image::open(&layer.source_path)
             .map_err(|err| {
                 format!(
@@ -1362,7 +1378,58 @@ fn feed_layer_to_fifo(
             let local_ms = f64::from(frame_idx) * 1_000.0 / f64::from(fps.max(1));
             let tr = resolve_smooth_zoom_transform(&layer.keyframes, &layer.transform, local_ms);
 
-            if let Some((ref img, opaque)) = still_img {
+            if is_model3d {
+                let renderer = model3d_renderer.expect("checked model3d_renderer above");
+                let spec = layer.model3d.as_ref().unwrap_or(&default_model3d_spec);
+                let rgba = renderer
+                    .render_model3d_frame_rgba(
+                        &layer.source_path,
+                        spec,
+                        local_ms,
+                        canvas_w,
+                        canvas_h,
+                    )
+                    .map_err(|err| {
+                        format!(
+                            "3D モデル '{}' の描画に失敗しました: {err}",
+                            layer.source_path
+                        )
+                    })?;
+                if rgba.len() != out_frame_bytes {
+                    return Err(format!(
+                        "3D モデルフレームサイズ不一致: {} != {}",
+                        rgba.len(),
+                        out_frame_bytes
+                    ));
+                }
+                let is_identity = tr.crop_x.abs() <= 1e-6
+                    && tr.crop_y.abs() <= 1e-6
+                    && (tr.crop_width - 1.0).abs() <= 1e-6
+                    && (tr.crop_height - 1.0).abs() <= 1e-6
+                    && (tr.zoom - 1.0).abs() <= 1e-6
+                    && tr.pan_x.abs() <= 1e-6
+                    && tr.pan_y.abs() <= 1e-6
+                    && tr.rotation_deg.abs() <= 1e-6;
+                if is_identity {
+                    out_buf.copy_from_slice(&rgba);
+                } else {
+                    let mapping = SmoothZoomMapping::compute(
+                        canvas_w,
+                        canvas_h,
+                        canvas_w,
+                        canvas_h,
+                        layer.fit_mode,
+                        &tr,
+                    );
+                    render_smooth_zoom_rgba_into(
+                        &rgba,
+                        canvas_w,
+                        &mapping,
+                        &mut scratch,
+                        &mut out_buf,
+                    );
+                }
+            } else if let Some((ref img, opaque)) = still_img {
                 if last_still_tr.as_ref() != Some(&tr) {
                     let mapping = SmoothZoomMapping::compute(
                         img.width(),

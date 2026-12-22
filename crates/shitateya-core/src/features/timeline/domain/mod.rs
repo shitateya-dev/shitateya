@@ -3,6 +3,7 @@ pub mod audio_mix;
 pub mod export_encoding;
 pub mod markers;
 pub mod media_sources;
+pub mod model3d;
 pub mod pro_edits;
 pub mod render_plan;
 pub mod smooth_zoom;
@@ -42,6 +43,10 @@ pub use export_encoding::{
 pub use markers::{
     estimate_beats_from_mono_pcm, BeatDetectionOptions, DetectedBeats, TimelineMarker,
     TimelineMarkerKind,
+};
+pub use model3d::{
+    is_model3d_path, EvaluatedModel3dCamera, EvaluatedModel3dTransform, Model3dCameraKeyframeSpec,
+    Model3dClipMotionPatch, Model3dClipSpec, Model3dTransformKeyframeSpec,
 };
 pub use pro_edits::{
     map_clip_output_to_source_ms, required_source_duration_ms, speed_ramp_segments_for_output,
@@ -1053,6 +1058,8 @@ pub struct TimelineSequence {
     pub clip_blend_modes: BTreeMap<String, TimelineBlendMode>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub clip_audio_dsp: BTreeMap<String, ClipAudioDspSpec>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub clip_model3d: BTreeMap<String, Model3dClipSpec>,
     pub revision: u32,
 }
 
@@ -1081,6 +1088,7 @@ impl TimelineSequence {
             markers: Vec::new(),
             clip_blend_modes: BTreeMap::new(),
             clip_audio_dsp: BTreeMap::new(),
+            clip_model3d: BTreeMap::new(),
             revision: 1,
         }
     }
@@ -1465,6 +1473,78 @@ impl TimelineSequence {
             self.clip_blend_modes
                 .insert(clip_id.to_string(), blend_mode);
         }
+        Ok(())
+    }
+
+    pub fn clip_model3d(&self, clip_id: &str) -> Option<&Model3dClipSpec> {
+        self.clip_model3d.get(clip_id)
+    }
+
+    pub fn add_model3d_clip(
+        &mut self,
+        track_id: &str,
+        clip: TimelineClip,
+        placement_mode: ClipPlacementMode,
+        spec: Model3dClipSpec,
+    ) -> Result<(), TimelineError> {
+        spec.validate()?;
+        let track = self
+            .tracks
+            .iter()
+            .find(|t| t.id == track_id)
+            .ok_or_else(|| TimelineError::TrackNotFound(track_id.to_string()))?;
+        if track.kind != TrackKind::Video {
+            return Err(TimelineError::InvalidSpec(format!(
+                "3D model clips can only be placed on video tracks (track '{track_id}' is not a video track)"
+            )));
+        }
+        let clip_id = clip.id.clone();
+        self.place_clip(track_id, clip, placement_mode)?;
+        self.clip_model3d.insert(clip_id, spec);
+        Ok(())
+    }
+
+    pub fn set_clip_model3d(
+        &mut self,
+        clip_id: &str,
+        spec: Model3dClipSpec,
+    ) -> Result<(), TimelineError> {
+        spec.validate()?;
+        let (track, _) = self
+            .find_clip(clip_id)
+            .ok_or_else(|| TimelineError::ClipNotFound(clip_id.to_string()))?;
+        if track.kind != TrackKind::Video {
+            return Err(TimelineError::InvalidSpec(format!(
+                "3D model settings apply to video track clips only (clip '{clip_id}' is on a non-video track)"
+            )));
+        }
+        self.clip_model3d.insert(clip_id.to_string(), spec);
+        Ok(())
+    }
+
+    pub fn update_clip_model3d_motion(
+        &mut self,
+        clip_id: &str,
+        patch: Model3dClipMotionPatch,
+    ) -> Result<(), TimelineError> {
+        let (track, clip) = self
+            .find_clip(clip_id)
+            .ok_or_else(|| TimelineError::ClipNotFound(clip_id.to_string()))?;
+        if track.kind != TrackKind::Video {
+            return Err(TimelineError::InvalidSpec(format!(
+                "3D model motion applies to video track clips only (clip '{clip_id}' is on a non-video track)"
+            )));
+        }
+        let is_3d = self.clip_model3d.contains_key(clip_id) || is_model3d_path(&clip.source_path);
+        if !is_3d {
+            return Err(TimelineError::InvalidSpec(format!(
+                "Clip '{clip_id}' is not a 3D model clip"
+            )));
+        }
+        let duration_ms = clip.duration_ms;
+        let current = self.clip_model3d.get(clip_id).cloned().unwrap_or_default();
+        let updated = patch.apply_to(&current, duration_ms)?;
+        self.clip_model3d.insert(clip_id.to_string(), updated);
         Ok(())
     }
 
@@ -2024,6 +2104,12 @@ impl TimelineSequence {
                     .insert(candidate_right_id.clone(), right_dsp);
             }
         }
+        if let Some(model3d) = self.clip_model3d.get(clip_id).cloned() {
+            let (left_m, right_m) = model3d.split_at(left_duration);
+            self.clip_model3d.insert(clip_id.to_string(), left_m);
+            self.clip_model3d
+                .insert(candidate_right_id.clone(), right_m);
+        }
         Ok(candidate_right_id)
     }
 
@@ -2045,6 +2131,7 @@ impl TimelineSequence {
             .retain(|item| item.clip_id != clip_id);
         self.clip_blend_modes.remove(clip_id);
         self.clip_audio_dsp.remove(clip_id);
+        self.clip_model3d.remove(clip_id);
         Ok(())
     }
 
@@ -2168,12 +2255,17 @@ impl TimelineSequence {
         let source_time_ms =
             map_clip_output_to_source_ms(clip, self.speed_ramp_for_clip(&clip.id), sample_local_ms)
                 .min(u64::from(u32::MAX)) as u32;
+        let model3d = self
+            .clip_model3d(&clip.id)
+            .cloned()
+            .or_else(|| is_model3d_path(&clip.source_path).then(Model3dClipSpec::default));
         ActiveFrameLayer {
             track_id: track.id.clone(),
             clip_id: clip.id.clone(),
             source_path: clip.source_path.clone(),
             is_still_image: is_still_image_path(&clip.source_path),
             source_time_ms,
+            local_time_ms: transform_local_ms,
             transform: evaluated_transform,
             adjustment: clip.adjustment.clone(),
             effects: active_effects,
@@ -2181,6 +2273,7 @@ impl TimelineSequence {
             blend_mode: self.clip_blend_mode(&clip.id),
             smooth_zoom,
             transition,
+            model3d,
         }
     }
 
@@ -2325,6 +2418,8 @@ pub struct ActiveFrameLayer {
     pub source_path: String,
     pub is_still_image: bool,
     pub source_time_ms: u32,
+    #[serde(default)]
+    pub local_time_ms: u32,
     pub transform: ClipTransform,
     pub adjustment: ClipColorAdjustment,
     pub effects: Vec<EffectSpec>,
@@ -2336,6 +2431,8 @@ pub struct ActiveFrameLayer {
     pub smooth_zoom: bool,
     #[serde(default)]
     pub transition: Option<ActiveLayerTransition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model3d: Option<Model3dClipSpec>,
 }
 
 fn default_preview_scale() -> f64 {

@@ -53,7 +53,7 @@ fn build_preflight_project(
             path: asset.path.clone(),
             duration_ms: match asset.kind {
                 MediaAssetKind::Video | MediaAssetKind::Audio => asset.duration_ms,
-                MediaAssetKind::Image | MediaAssetKind::Psd => None,
+                MediaAssetKind::Image | MediaAssetKind::Psd | MediaAssetKind::Model3d => None,
             },
         })
         .collect();

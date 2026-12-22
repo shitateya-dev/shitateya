@@ -11,6 +11,7 @@ mod cli;
 mod photo;
 mod presets;
 mod project;
+mod scene3d;
 mod subtitles;
 mod timeline;
 
@@ -356,6 +357,9 @@ impl McpToolExecutorPort for ShitateyaMcpExecutor<'_> {
             return result;
         }
         if let Some(result) = presets::try_execute(self, tool_name, project_path, args) {
+            return result;
+        }
+        if let Some(result) = scene3d::try_execute(self, tool_name, project_path, args) {
             return result;
         }
 

@@ -8,10 +8,11 @@ use shitateya_core::features::timeline::domain::{
     AudioSplitEdit, AudioVolumeInterpolation, AudioVolumeKeyframe, BeatDetectionOptions,
     ClipAudioDspSpec, ClipColorAdjustment, ClipPlacementMode, ClipTransform, DuckingRule,
     EasingKind, EffectKind, EffectSpec, ExportQuality, KeyframePatch, KeyframeProperty,
-    KeyframeSpec, LoudnessPreset, SpeedRampSegment, SpeedRampSpec, StyledTransitionSpec,
-    SubtitleAnimation, SubtitleCue, SubtitlePosition, SubtitleStyle, TimelineBlendMode,
-    TimelineClip, TimelineMarker, TimelineMarkerKind, TimelineSequence, TimelineTrack, TrackKind,
-    TransitionKind, TransitionSpec, TransitionStyle, VideoEncodingSettings, VideoExportSpec,
+    KeyframeSpec, LoudnessPreset, Model3dClipSpec, SpeedRampSegment, SpeedRampSpec,
+    StyledTransitionSpec, SubtitleAnimation, SubtitleCue, SubtitlePosition, SubtitleStyle,
+    TimelineBlendMode, TimelineClip, TimelineMarker, TimelineMarkerKind, TimelineSequence,
+    TimelineTrack, TrackKind, TransitionKind, TransitionSpec, TransitionStyle,
+    VideoEncodingSettings, VideoExportSpec,
 };
 use tauri::{AppHandle, Emitter, State};
 
@@ -25,7 +26,8 @@ use crate::contracts::{
     ClipTransformDto, DetectAudioBeatsInput, DetectAudioBeatsResultDto, DuckingRuleDto,
     EasingKindDto, EffectKindDto, EffectSpecDto, ExportProgressEventDto, ExportSubtitlesSrtInput,
     ExportVideoInput, ExportVideoResultDto, ImportSubtitlesSrtInput, KeyframePropertyDto,
-    KeyframeSpecDto, MoveTimelineClipInput, RemoveAdjustmentClipInput, RemoveAudioSplitEditInput,
+    KeyframeSpecDto, Model3dCameraKeyframeDto, Model3dClipSpecDto, Model3dTransformKeyframeDto,
+    MoveTimelineClipInput, RemoveAdjustmentClipInput, RemoveAudioSplitEditInput,
     RemoveClipEffectInput, RemoveClipKeyframeInput, RemoveClipSpeedRampInput,
     RemoveStyledTransitionInput, RemoveSubtitleCueInput, RemoveTimelineClipInput,
     RemoveTimelineMarkerInput, RenderTimelineFrameInput, SetAudioMixPresetInput,
@@ -1278,16 +1280,61 @@ fn to_clip_audio_dsp_dto(dsp: &ClipAudioDspSpec) -> ClipAudioDspSpecDto {
     }
 }
 
+fn to_model3d_clip_spec_dto(spec: &Model3dClipSpec) -> Model3dClipSpecDto {
+    Model3dClipSpecDto {
+        position: spec.position,
+        rotation_deg: spec.rotation_deg,
+        scale: spec.scale,
+        camera_position: spec.camera_position,
+        camera_target: spec.camera_target,
+        camera_fov_y_deg: spec.camera_fov_y_deg,
+        camera_roll_deg: spec.camera_roll_deg,
+        ambient_intensity: spec.ambient_intensity,
+        key_light_direction: spec.key_light_direction,
+        key_light_intensity: spec.key_light_intensity,
+        key_light_color_hex: spec.key_light_color_hex.clone(),
+        base_color_hex: spec.base_color_hex.clone(),
+        metallic: spec.metallic,
+        roughness: spec.roughness,
+        supersample: spec.supersample,
+        transform_keyframes: spec
+            .transform_keyframes
+            .iter()
+            .map(|kf| Model3dTransformKeyframeDto {
+                time_ms: kf.time_ms,
+                position: kf.position,
+                rotation_deg: kf.rotation_deg,
+                scale: kf.scale,
+                easing: to_easing_dto(kf.easing),
+            })
+            .collect(),
+        camera_keyframes: spec
+            .camera_keyframes
+            .iter()
+            .map(|kf| Model3dCameraKeyframeDto {
+                time_ms: kf.time_ms,
+                position: kf.position,
+                target: kf.target,
+                fov_y_deg: kf.fov_y_deg,
+                roll_deg: kf.roll_deg,
+                easing: to_easing_dto(kf.easing),
+            })
+            .collect(),
+    }
+}
+
 fn to_clip_dto(
     clip: TimelineClip,
     blend_modes: &BTreeMap<String, TimelineBlendMode>,
     audio_dsp_map: &BTreeMap<String, ClipAudioDspSpec>,
+    model3d_map: &BTreeMap<String, Model3dClipSpec>,
 ) -> TimelineClipDto {
     let blend_mode = blend_modes.get(&clip.id).copied().unwrap_or_default();
     let audio_dsp = audio_dsp_map
         .get(&clip.id)
         .filter(|spec| !spec.is_default())
         .map(to_clip_audio_dsp_dto);
+    let model3d = model3d_map.get(&clip.id).map(to_model3d_clip_spec_dto);
     TimelineClipDto {
         id: clip.id,
         name: clip.name,
@@ -1307,6 +1354,7 @@ fn to_clip_dto(
         muted: clip.muted,
         blend_mode: Some(to_blend_mode_dto(blend_mode)),
         audio_dsp,
+        model3d,
     }
 }
 
@@ -1338,6 +1386,7 @@ fn to_track_dto(
     track: TimelineTrack,
     blend_modes: &BTreeMap<String, TimelineBlendMode>,
     audio_dsp_map: &BTreeMap<String, ClipAudioDspSpec>,
+    model3d_map: &BTreeMap<String, Model3dClipSpec>,
 ) -> TimelineTrackDto {
     TimelineTrackDto {
         id: track.id,
@@ -1352,7 +1401,7 @@ fn to_track_dto(
         clips: track
             .clips
             .into_iter()
-            .map(|clip| to_clip_dto(clip, blend_modes, audio_dsp_map))
+            .map(|clip| to_clip_dto(clip, blend_modes, audio_dsp_map, model3d_map))
             .collect(),
         subtitle_cues: track
             .subtitle_cues
@@ -1558,6 +1607,7 @@ pub(crate) fn to_timeline_snapshot_dto(seq: TimelineSequence) -> TimelineSnapsho
     let audible_track_ids = seq.audible_track_ids(seq.active_mix_preset);
     let blend_modes = seq.clip_blend_modes;
     let audio_dsp_map = seq.clip_audio_dsp;
+    let model3d_map = seq.clip_model3d;
     TimelineSnapshotDto {
         project_id: seq.project_id,
         width: seq.width,
@@ -1569,7 +1619,7 @@ pub(crate) fn to_timeline_snapshot_dto(seq: TimelineSequence) -> TimelineSnapsho
         tracks: seq
             .tracks
             .into_iter()
-            .map(|track| to_track_dto(track, &blend_modes, &audio_dsp_map))
+            .map(|track| to_track_dto(track, &blend_modes, &audio_dsp_map, &model3d_map))
             .collect(),
         ducking_rules: seq.ducking_rules.into_iter().map(to_ducking_dto).collect(),
         adjustment_clips: Some(

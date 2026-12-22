@@ -5,9 +5,9 @@ use shitateya_core::features::project::domain::{
     BlendMode, BrushStrokeMode, CanvasSelection, CanvasSpec, ColorAdjustment, ColorWheelOffset,
     ColorWheelsSpec, CropRect, CurveControlPoint, HslAdjustment, HslBandAdjustment, Layer,
     LayerBrushStroke, LayerEffectEntry, LayerEffectKind, LayerKind, LayerTransform,
-    LevelsAdjustment, LevelsChannel, MediaAsset, MediaAssetKind, ProjectToneCurve, SelectionShape,
-    ShapeKind, ShapeLayerPatch, ShapeLayerSpec, TextAlign, TextLayerPatch, TextLayerSpec,
-    WorkspaceMode,
+    LevelsAdjustment, LevelsChannel, MediaAsset, MediaAssetKind, Model3dLayerSpec,
+    ProjectToneCurve, SelectionShape, ShapeKind, ShapeLayerPatch, ShapeLayerSpec, TextAlign,
+    TextLayerPatch, TextLayerSpec, WorkspaceMode,
 };
 use shitateya_core::features::render::domain::{
     ImageExportFormat, ImageExportOptions, RgbHistogram,
@@ -27,13 +27,14 @@ use crate::contracts::{
     FontTargetKindDto, HslAdjustmentDto, HslBandAdjustmentDto, ImageExportFormatDto,
     ImportPsdInput, LayerBrushStrokeDto, LayerDto, LayerEffectEntryDto, LayerEffectKindDto,
     LayerKindDto, LayerTransformDto, LevelsAdjustmentDto, LevelsChannelDto, MediaAssetDto,
-    MediaAssetKindDto, OpenProjectInput, PhotoHistogramDto, PreviewMetaDto, ProjectSnapshotDto,
-    ProjectToneCurveDto, RemoveLayerEffectInput, RemoveLayerInput, RemoveMediaAssetInput,
-    RenameLayerInput, ReorderLayersInput, SamplePhotoPixelInput, SampledPixelDto, SaveProjectInput,
-    SelectionShapeDto, SetColorWheelsInput, SetLayerLockedInput, SetLayerTransformInput,
-    SetSelectionInput, SetToneCurveInput, SetWorkspaceInput, ShapeKindDto, ShapeLayerSpecDto,
-    TextAlignDto, TextLayerSpecDto, UpdateLayerInput, UpdateProjectSettingsInput,
-    UpdateProjectSettingsResultDto, UpdateShapeLayerInput, UpdateTextLayerInput, WorkspaceModeDto,
+    MediaAssetKindDto, Model3dLayerSpecDto, OpenProjectInput, PhotoHistogramDto, PreviewMetaDto,
+    ProjectSnapshotDto, ProjectToneCurveDto, RemoveLayerEffectInput, RemoveLayerInput,
+    RemoveMediaAssetInput, RenameLayerInput, ReorderLayersInput, SamplePhotoPixelInput,
+    SampledPixelDto, SaveProjectInput, SelectionShapeDto, SetColorWheelsInput, SetLayerLockedInput,
+    SetLayerTransformInput, SetSelectionInput, SetToneCurveInput, SetWorkspaceInput, ShapeKindDto,
+    ShapeLayerSpecDto, TextAlignDto, TextLayerSpecDto, UpdateLayerInput,
+    UpdateProjectSettingsInput, UpdateProjectSettingsResultDto, UpdateShapeLayerInput,
+    UpdateTextLayerInput, WorkspaceModeDto,
 };
 
 pub const MEDIA_PROTOCOL_SCHEME: &str = "shitateya-media";
@@ -189,13 +190,15 @@ pub fn add_layer(
                     .add_layer(&input.project_id, input.name, LayerKind::Text, None, "gui")?
             }
         },
-        LayerKindDto::Image | LayerKindDto::Adjustment => state.core.add_layer(
-            &input.project_id,
-            input.name,
-            from_layer_kind_dto(input.kind),
-            input.source_path,
-            "gui",
-        )?,
+        LayerKindDto::Image | LayerKindDto::Adjustment | LayerKindDto::Model3d => {
+            state.core.add_layer(
+                &input.project_id,
+                input.name,
+                from_layer_kind_dto(input.kind),
+                input.source_path,
+                "gui",
+            )?
+        }
     };
     Ok(to_project_snapshot_dto(snapshot))
 }
@@ -738,6 +741,7 @@ fn to_media_asset_kind_dto(kind: MediaAssetKind) -> MediaAssetKindDto {
         MediaAssetKind::Video => MediaAssetKindDto::Video,
         MediaAssetKind::Audio => MediaAssetKindDto::Audio,
         MediaAssetKind::Psd => MediaAssetKindDto::Psd,
+        MediaAssetKind::Model3d => MediaAssetKindDto::Model3d,
     }
 }
 
@@ -767,6 +771,7 @@ fn from_layer_kind_dto(dto: LayerKindDto) -> LayerKind {
         LayerKindDto::Adjustment => LayerKind::Adjustment,
         LayerKindDto::Text => LayerKind::Text,
         LayerKindDto::SolidFill => LayerKind::SolidFill,
+        LayerKindDto::Model3d => LayerKind::Model3d,
     }
 }
 
@@ -776,6 +781,7 @@ fn to_layer_kind_dto(kind: LayerKind) -> LayerKindDto {
         LayerKind::Adjustment => LayerKindDto::Adjustment,
         LayerKind::Text => LayerKindDto::Text,
         LayerKind::SolidFill => LayerKindDto::SolidFill,
+        LayerKind::Model3d => LayerKindDto::Model3d,
     }
 }
 
@@ -1284,6 +1290,26 @@ fn to_histogram_dto(histogram: RgbHistogram) -> PhotoHistogramDto {
     }
 }
 
+fn to_model3d_layer_spec_dto(spec: Model3dLayerSpec) -> Model3dLayerSpecDto {
+    Model3dLayerSpecDto {
+        position: spec.position,
+        rotation_deg: spec.rotation_deg,
+        scale: spec.scale,
+        camera_position: spec.camera_position,
+        camera_target: spec.camera_target,
+        camera_fov_y_deg: spec.camera_fov_y_deg,
+        camera_roll_deg: spec.camera_roll_deg,
+        ambient_intensity: spec.ambient_intensity,
+        key_light_direction: spec.key_light_direction,
+        key_light_intensity: spec.key_light_intensity,
+        key_light_color_hex: spec.key_light_color_hex,
+        base_color_hex: spec.base_color_hex,
+        metallic: spec.metallic,
+        roughness: spec.roughness,
+        supersample: spec.supersample,
+    }
+}
+
 fn to_layer_dto(layer: Layer) -> LayerDto {
     LayerDto {
         id: layer.id,
@@ -1306,6 +1332,7 @@ fn to_layer_dto(layer: Layer) -> LayerDto {
         text_spec: layer.text_spec.map(to_text_spec_dto),
         shape_spec: layer.shape_spec.map(to_shape_spec_dto),
         fill_hex: layer.fill_hex,
+        model3d_spec: layer.model3d_spec.map(to_model3d_layer_spec_dto),
         brush_strokes: Some(
             layer
                 .brush_strokes

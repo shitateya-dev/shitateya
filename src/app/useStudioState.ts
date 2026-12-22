@@ -1300,7 +1300,9 @@ function mediaAssetToPoolItem(
   localThumbUrl?: string,
 ): MediaPoolItem {
   const isModel3D =
-    MODEL_3D_EXTENSION_RE.test(asset.path) || MODEL_3D_EXTENSION_RE.test(asset.name);
+    asset.kind === "model3d" ||
+    MODEL_3D_EXTENSION_RE.test(asset.path) ||
+    MODEL_3D_EXTENSION_RE.test(asset.name);
   const kind = isModel3D
     ? "model3d"
     : asset.kind === "video"

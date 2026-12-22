@@ -19,6 +19,7 @@ const WAVEFORM_BUCKET_COUNT: usize = 64;
 const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff", "gif"];
 const VIDEO_EXTENSIONS: &[&str] = &["mp4", "mov", "mkv", "webm", "avi", "m4v", "ts", "mts"];
 const AUDIO_EXTENSIONS: &[&str] = &["mp3", "wav", "flac", "m4a", "aac", "ogg", "opus", "aiff"];
+const MODEL3D_EXTENSIONS: &[&str] = &["glb", "obj"];
 
 /// Real media prober backed by `image`, `psd`, `ffprobe`, and `ffmpeg`.
 #[derive(Default)]
@@ -47,6 +48,21 @@ impl MediaProbePort for HostMediaProbeAdapter {
             .and_then(|e| e.to_str())
             .map(str::to_ascii_lowercase)
             .unwrap_or_default();
+
+        if MODEL3D_EXTENSIONS.contains(&ext.as_str()) {
+            validate_model3d_file(target, &ext)?;
+            return Ok(ProbedMediaMetadata {
+                name,
+                path: path.to_string(),
+                kind: MediaAssetKind::Model3d,
+                width: None,
+                height: None,
+                duration_ms: Some(DEFAULT_STILL_DURATION_MS),
+                fps: None,
+                waveform_peaks: Vec::new(),
+                file_size_bytes,
+            });
+        }
 
         if ext == "psd" {
             let bytes = fs::read(target).map_err(|err| {
@@ -453,4 +469,50 @@ fn decode_image_safe(target: &Path) -> Result<DynamicImage, String> {
         reader.decode().map_err(|err| err.to_string())
     }))
     .map_err(|_| "image decoder panicked".to_string())?
+}
+
+fn validate_model3d_file(target: &Path, ext: &str) -> Result<(), ProjectError> {
+    let bytes = fs::read(target).map_err(|err| {
+        ProjectError::MediaProbe(format!(
+            "Failed to read 3D model '{}': {err}",
+            target.display()
+        ))
+    })?;
+    if ext == "glb" {
+        if bytes.len() < 12 || &bytes[0..4] != b"glTF" {
+            return Err(ProjectError::MediaProbe(format!(
+                "Invalid GLB 3D model header in '{}'",
+                target.display()
+            )));
+        }
+        let version = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
+        if version != 2 {
+            return Err(ProjectError::MediaProbe(format!(
+                "Unsupported GLB version {version} in '{}' (expected glTF 2.0)",
+                target.display()
+            )));
+        }
+    } else if ext == "obj" {
+        let text = std::str::from_utf8(&bytes).map_err(|err| {
+            ProjectError::MediaProbe(format!(
+                "OBJ 3D model '{}' is not valid UTF-8: {err}",
+                target.display()
+            ))
+        })?;
+        let has_vertex = text.lines().any(|line| {
+            let trimmed = line.trim_start();
+            trimmed.starts_with("v ") || trimmed.starts_with("v\t")
+        });
+        let has_face = text.lines().any(|line| {
+            let trimmed = line.trim_start();
+            trimmed.starts_with("f ") || trimmed.starts_with("f\t")
+        });
+        if !has_vertex || !has_face {
+            return Err(ProjectError::MediaProbe(format!(
+                "OBJ 3D model '{}' contains no renderable vertices/faces",
+                target.display()
+            )));
+        }
+    }
+    Ok(())
 }

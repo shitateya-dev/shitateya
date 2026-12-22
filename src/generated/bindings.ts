@@ -1128,6 +1128,7 @@ export type LayerDto_Deserialize = {
 	textSpec?: TextLayerSpecDto_Deserialize | null,
 	shapeSpec?: ShapeLayerSpecDto_Deserialize | null,
 	fillHex?: string | null,
+	model3dSpec?: Model3dLayerSpecDto | null,
 	brushStrokes?: LayerBrushStrokeDto[] | null,
 };
 
@@ -1146,6 +1147,7 @@ export type LayerDto_Serialize = {
 	textSpec?: TextLayerSpecDto_Serialize,
 	shapeSpec?: ShapeLayerSpecDto_Serialize,
 	fillHex?: string,
+	model3dSpec?: Model3dLayerSpecDto,
 	brushStrokes?: LayerBrushStrokeDto[],
 };
 
@@ -1157,7 +1159,7 @@ export type LayerEffectEntryDto = {
 
 export type LayerEffectKindDto = { type: "blur"; radius: number | null } | { type: "drop_shadow"; offsetX: number | null; offsetY: number | null; blurRadius: number | null; colorHex: string; opacity: number | null } | { type: "stroke"; width: number | null; colorHex: string; opacity: number | null } | { type: "rounded_mask"; cornerRadius: number | null };
 
-export type LayerKindDto = "image" | "adjustment" | "text" | "solid_fill";
+export type LayerKindDto = "image" | "adjustment" | "text" | "solid_fill" | "model3d";
 
 export type LayerTransformDto = {
 	offsetX: number | null,
@@ -1235,7 +1237,62 @@ export type MediaAssetDto_Serialize = {
 	thumbnailUri: string,
 };
 
-export type MediaAssetKindDto = "image" | "video" | "audio" | "psd";
+export type MediaAssetKindDto = "image" | "video" | "audio" | "psd" | "model3d";
+
+export type Model3dCameraKeyframeDto = {
+	timeMs: number,
+	position: [(number | null), (number | null), (number | null)],
+	target: [(number | null), (number | null), (number | null)],
+	fovYDeg: number | null,
+	rollDeg: number | null,
+	easing: EasingKindDto,
+};
+
+export type Model3dClipSpecDto = {
+	position: [(number | null), (number | null), (number | null)],
+	rotationDeg: [(number | null), (number | null), (number | null)],
+	scale: [(number | null), (number | null), (number | null)],
+	cameraPosition: [(number | null), (number | null), (number | null)],
+	cameraTarget: [(number | null), (number | null), (number | null)],
+	cameraFovYDeg: number | null,
+	cameraRollDeg: number | null,
+	ambientIntensity: number | null,
+	keyLightDirection: [(number | null), (number | null), (number | null)],
+	keyLightIntensity: number | null,
+	keyLightColorHex: string,
+	baseColorHex: string,
+	metallic: number | null,
+	roughness: number | null,
+	supersample: number,
+	transformKeyframes: Model3dTransformKeyframeDto[],
+	cameraKeyframes: Model3dCameraKeyframeDto[],
+};
+
+export type Model3dLayerSpecDto = {
+	position: [(number | null), (number | null), (number | null)],
+	rotationDeg: [(number | null), (number | null), (number | null)],
+	scale: [(number | null), (number | null), (number | null)],
+	cameraPosition: [(number | null), (number | null), (number | null)],
+	cameraTarget: [(number | null), (number | null), (number | null)],
+	cameraFovYDeg: number | null,
+	cameraRollDeg: number | null,
+	ambientIntensity: number | null,
+	keyLightDirection: [(number | null), (number | null), (number | null)],
+	keyLightIntensity: number | null,
+	keyLightColorHex: string,
+	baseColorHex: string,
+	metallic: number | null,
+	roughness: number | null,
+	supersample: number,
+};
+
+export type Model3dTransformKeyframeDto = {
+	timeMs: number,
+	position: [(number | null), (number | null), (number | null)],
+	rotationDeg: [(number | null), (number | null), (number | null)],
+	scale: [(number | null), (number | null), (number | null)],
+	easing: EasingKindDto,
+};
 
 export type MoveTimelineClipInput = {
 	projectId: string,
@@ -2024,6 +2081,7 @@ export type TimelineClipDto_Deserialize = {
 	muted: boolean,
 	blendMode?: TimelineBlendModeDto | null,
 	audioDsp?: ClipAudioDspSpecDto_Deserialize | null,
+	model3d?: Model3dClipSpecDto | null,
 };
 
 export type TimelineClipDto_Serialize = {
@@ -2045,6 +2103,7 @@ export type TimelineClipDto_Serialize = {
 	muted: boolean,
 	blendMode?: TimelineBlendModeDto,
 	audioDsp?: ClipAudioDspSpecDto_Serialize,
+	model3d?: Model3dClipSpecDto,
 };
 
 export type TimelineFrameMetaDto = {

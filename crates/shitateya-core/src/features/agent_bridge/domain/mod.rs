@@ -1614,6 +1614,113 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
                 }
             }),
         ),
+        tool(
+            "add_3d_layer",
+            "Place an imported .glb/.obj 3D model asset as a non-destructive Photo 3D layer with configurable rotation, scale, position, camera, lighting, and material settings. Renders transparently over background Photo layers in preview, PNG/JPEG/WebP, and PSD exports.",
+            json!({
+                "type": "object",
+                "required": ["project_path", "name"],
+                "properties": {
+                    "project_path": { "type": "string" },
+                    "name": { "type": "string", "description": "Display name of the new 3D model Photo layer" },
+                    "asset_id": { "type": "string", "description": "Media pool asset ID of an imported .glb/.obj 3D model (alternative to source_path)" },
+                    "source_path": { "type": "string", "description": "Filesystem path to a .glb or .obj 3D model (alternative to asset_id)" },
+                    "position": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3, "description": "3D world position [x, y, z]" },
+                    "rotation_deg": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3, "description": "Euler rotation in degrees [rx, ry, rz] (pitch, yaw, roll)" },
+                    "scale": { "type": ["number", "array"], "description": "Uniform positive scale number or [sx, sy, sz] array" },
+                    "camera": {
+                        "type": "object",
+                        "description": "Optional camera override: { position?: [x,y,z], target?: [x,y,z], fov_y_deg?: number, roll_deg?: number }"
+                    },
+                    "lighting": {
+                        "type": "object",
+                        "description": "Optional lighting rig: { ambient_intensity?: number, key_light_direction?: [x,y,z], key_light_intensity?: number, key_light_color_hex?: string }"
+                    },
+                    "material": {
+                        "type": "object",
+                        "description": "Optional surface shading: { base_color_hex?: string, metallic?: number, roughness?: number }"
+                    },
+                    "supersample": { "type": "integer", "enum": [1, 2], "default": 1 },
+                    "opacity": { "type": "number", "default": 1.0 },
+                    "blend_mode": { "type": "string", "default": "normal" }
+                }
+            }),
+        ),
+        tool(
+            "add_3d_timeline_clip",
+            "Place an imported .glb/.obj 3D model asset on a Timeline video/overlay track with time-varying rotation, scale, and camera keyframes plus lighting and material settings. Composites natively with true alpha transparency in both timeline preview frames and exported MP4 videos.",
+            json!({
+                "type": "object",
+                "required": ["project_path", "id", "name", "duration_ms"],
+                "properties": {
+                    "project_path": { "type": "string" },
+                    "track_id": { "type": "string", "default": "v2", "description": "Target video/overlay track ID (defaults to 'v2')" },
+                    "placement_mode": { "type": "string", "enum": ["append", "overlay", "exact"], "default": "overlay" },
+                    "id": { "type": "string", "description": "Unique clip ID" },
+                    "name": { "type": "string", "description": "Display name of the 3D clip" },
+                    "asset_id": { "type": "string", "description": "Media pool asset ID of an imported .glb/.obj 3D model (alternative to source_path)" },
+                    "source_path": { "type": "string", "description": "Filesystem path to a .glb or .obj 3D model (alternative to asset_id)" },
+                    "start_ms": { "type": "integer", "default": 0 },
+                    "duration_ms": { "type": "integer" },
+                    "position": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },
+                    "rotation_deg": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },
+                    "rotation_start_deg": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },
+                    "rotation_end_deg": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },
+                    "yaw_start_deg": { "type": "number" },
+                    "yaw_end_deg": { "type": "number" },
+                    "scale": { "type": ["number", "array"] },
+                    "scale_start": { "type": ["number", "array"] },
+                    "scale_end": { "type": ["number", "array"] },
+                    "easing": { "type": "string", "enum": ["linear", "ease_in", "ease_out", "ease_in_out"], "default": "ease_in_out" },
+                    "camera": {
+                        "type": "object",
+                        "description": "Camera setup and optional zoom/orbit end state: { position?, end_position?, target?, end_target?, fov_y_deg?, end_fov_y_deg?, roll_deg? }"
+                    },
+                    "lighting": {
+                        "type": "object",
+                        "description": "Lighting setup: { ambient_intensity?, key_light_direction?, key_light_intensity?, key_light_color_hex? }"
+                    },
+                    "material": {
+                        "type": "object",
+                        "description": "Material shading: { base_color_hex?, metallic?, roughness? }"
+                    },
+                    "transform_keyframes": { "type": "array", "description": "Explicit 3D transform keyframes [{ time_ms, position?, rotation_deg?, scale?, easing? }]" },
+                    "camera_keyframes": { "type": "array", "description": "Explicit 3D camera keyframes [{ time_ms, position?, target?, fov_y_deg?, roll_deg?, easing? }]" },
+                    "supersample": { "type": "integer", "enum": [1, 2], "default": 1 }
+                }
+            }),
+        ),
+        tool(
+            "update_3d_clip_motion",
+            "Update an existing 3D Timeline clip's rotation, scale, camera keyframes, lighting, or material in place without removing the clip (e.g., add_yaw_deg: 360 + stop_facing_front: true to rotate one more full turn and stop facing front).",
+            json!({
+                "type": "object",
+                "required": ["project_path", "clip_id"],
+                "properties": {
+                    "project_path": { "type": "string" },
+                    "clip_id": { "type": "string", "description": "Existing 3D timeline clip ID" },
+                    "position": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },
+                    "rotation_deg": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },
+                    "rotation_start_deg": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },
+                    "rotation_end_deg": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },
+                    "yaw_start_deg": { "type": "number" },
+                    "yaw_end_deg": { "type": "number" },
+                    "add_yaw_deg": { "type": "number", "description": "Incremental yaw degrees added to the final rotation keyframe (e.g., 360.0 for one extra turn)" },
+                    "extra_turns": { "type": "number", "description": "Number of extra full 360-degree yaw turns added to the final keyframe (e.g., 1.0)" },
+                    "stop_facing_front": { "type": "boolean", "description": "When true, snaps the final rotation keyframe cleanly to face front (nearest 360-degree yaw multiple, pitch=0, roll=0)" },
+                    "scale": { "type": ["number", "array"] },
+                    "scale_start": { "type": ["number", "array"] },
+                    "scale_end": { "type": ["number", "array"] },
+                    "easing": { "type": "string", "enum": ["linear", "ease_in", "ease_out", "ease_in_out"] },
+                    "camera": { "type": "object" },
+                    "lighting": { "type": "object" },
+                    "material": { "type": "object" },
+                    "transform_keyframes": { "type": "array" },
+                    "camera_keyframes": { "type": "array" },
+                    "supersample": { "type": "integer", "enum": [1, 2] }
+                }
+            }),
+        ),
     ]
 }
 
