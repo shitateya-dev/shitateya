@@ -214,6 +214,8 @@ impl PreviewCachePlanner {
     where
         F: FnMut(&str) -> PreviewCacheSegmentState,
     {
+        let expanded = sequence.expanded_for_evaluation();
+        let sequence = expanded.as_ref();
         let total_duration_ms = sequence.total_duration_ms();
         let fps = sequence.fps.max(1);
         let windows = partition_preview_segments(total_duration_ms, segment_duration_ms);
@@ -327,6 +329,8 @@ impl PreviewCachePlanner {
 
 /// Collects all unique media source paths referenced by visual clips in `sequence`.
 pub fn collect_visual_source_paths(sequence: &TimelineSequence) -> Vec<String> {
+    let expanded = sequence.expanded_for_evaluation();
+    let sequence = expanded.as_ref();
     let mut unique = BTreeSet::new();
     for entry in collect_renderable_visual_clips(sequence) {
         if !entry.clip.source_path.trim().is_empty() {
@@ -344,6 +348,8 @@ pub fn slice_sequence_for_preview_segment(
     seg_start_ms: u32,
     seg_end_ms: u32,
 ) -> SlicedPreviewSegment {
+    let expanded = sequence.expanded_for_evaluation();
+    let sequence = expanded.as_ref();
     let clamped_end = seg_end_ms.max(seg_start_ms.saturating_add(1));
     let renderable = collect_renderable_visual_clips(sequence);
     let transition_inputs: Vec<TrackClipTransitionInput<'_>> = renderable
@@ -670,9 +676,11 @@ pub fn slice_sequence_for_preview_segment(
         clip_advanced_color: sliced_advanced_color,
         clip_keyers: sliced_keyers,
         clip_motion_tracking: sliced_motion_tracking,
+        clip_scene_settings: BTreeMap::new(),
         custom_luts: sequence.custom_luts.clone(),
         default_karaoke_subtitle: sequence.default_karaoke_subtitle.clone(),
         track_voice_cleanup: BTreeMap::new(),
+        compound_definitions: BTreeMap::new(),
         revision: sequence.revision,
     };
 

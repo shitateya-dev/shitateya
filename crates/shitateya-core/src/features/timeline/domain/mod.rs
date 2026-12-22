@@ -3,6 +3,7 @@ pub mod aspect_reframe;
 pub mod audio_dsp;
 pub mod audio_mix;
 pub mod color_pipeline;
+pub mod compound;
 pub mod cube_lut;
 pub mod export_encoding;
 pub mod karaoke;
@@ -38,6 +39,11 @@ pub use aspect_reframe::{
 pub use color_pipeline::{
     apply_base_color_adjustment_rgba, apply_clip_color_pipeline_rgba, apply_color_curves_rgba,
     apply_film_look_rgba, apply_hsl_qualifier_rgba, apply_power_window_rgba, film_grain_frame_seed,
+};
+pub use compound::{
+    compose_clip_adjustment, compose_clip_transform, extract_compound_id, is_compound_source_path,
+    ClipSceneSettingRefs, CompoundClipDefinition, CompoundClipSelectionRef, CreateCompoundClipSpec,
+    NestedClipPatch, COMPOUND_SOURCE_PREFIX,
 };
 pub use cube_lut::{
     apply_cube_lut_rgba, builtin_studio_lut_by_id, builtin_studio_luts, parse_cube_lut,
@@ -1304,6 +1310,9 @@ pub struct TimelineSequence {
     /// Per-clip Video Stabilization, 2D Motion Tracking & Overlay Pin specifications persisted inside `.sht`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub clip_motion_tracking: BTreeMap<String, ClipMotionTrackingSpec>,
+    /// Optional per-clip scene setting references (characters, location, costume) persisted inside `.sht`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub clip_scene_settings: BTreeMap<String, ClipSceneSettingRefs>,
     /// Project-embedded custom `.cube` LUT library persisted inside `.sht`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub custom_luts: BTreeMap<String, CustomLutEntry>,
@@ -1313,6 +1322,9 @@ pub struct TimelineSequence {
     /// Per-track (and `"master"` bus) Fairlight Voice Cleanup specifications persisted inside `.sht`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub track_voice_cleanup: BTreeMap<String, VoiceCleanupSpec>,
+    /// Authoritative 1-level nested compound clip definitions persisted inside `.sht`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub compound_definitions: BTreeMap<String, CompoundClipDefinition>,
     pub revision: u32,
 }
 
@@ -1346,9 +1358,11 @@ impl TimelineSequence {
             clip_advanced_color: BTreeMap::new(),
             clip_keyers: BTreeMap::new(),
             clip_motion_tracking: BTreeMap::new(),
+            clip_scene_settings: BTreeMap::new(),
             custom_luts: BTreeMap::new(),
             default_karaoke_subtitle: None,
             track_voice_cleanup: BTreeMap::new(),
+            compound_definitions: BTreeMap::new(),
             revision: 1,
         }
     }
@@ -2934,6 +2948,10 @@ impl TimelineSequence {
             self.clip_motion_tracking
                 .insert(candidate_right_id.clone(), mt);
         }
+        if let Some(settings) = self.clip_scene_settings.get(clip_id).cloned() {
+            self.clip_scene_settings
+                .insert(candidate_right_id.clone(), settings);
+        }
         Ok(candidate_right_id)
     }
 
@@ -2943,6 +2961,11 @@ impl TimelineSequence {
             .iter_mut()
             .find(|t| t.id == track_id)
             .ok_or_else(|| TimelineError::TrackNotFound(track_id.to_string()))?;
+        let removed_compound_id = track
+            .clips
+            .iter()
+            .find(|c| c.id == clip_id)
+            .and_then(|c| c.compound_clip_id().map(str::to_string));
         let before = track.clips.len();
         track.clips.retain(|c| c.id != clip_id);
         if track.clips.len() == before {
@@ -2960,6 +2983,10 @@ impl TimelineSequence {
         self.clip_advanced_color.remove(clip_id);
         self.clip_keyers.remove(clip_id);
         self.clip_motion_tracking.remove(clip_id);
+        self.clip_scene_settings.remove(clip_id);
+        if let Some(cid) = removed_compound_id {
+            self.prune_unused_compound_definition(&cid);
+        }
         Ok(())
     }
 
@@ -2990,12 +3017,14 @@ impl TimelineSequence {
         max_width: Option<u32>,
         background_hex: String,
     ) -> TimelineFrameSpec {
-        let full_width = even_px(self.width.max(2));
-        let full_height = even_px(self.height.max(2));
+        let expanded = self.expanded_for_evaluation();
+        let seq = expanded.as_ref();
+        let full_width = even_px(seq.width.max(2));
+        let full_height = even_px(seq.height.max(2));
         let (out_width, out_height) = match max_width {
-            Some(max_w) if max_w > 0 && self.width > max_w => {
-                let scale = f64::from(max_w) / f64::from(self.width);
-                let h = ((f64::from(self.height) * scale).round().max(2.0)) as u32;
+            Some(max_w) if max_w > 0 && seq.width > max_w => {
+                let scale = f64::from(max_w) / f64::from(seq.width);
+                let h = ((f64::from(seq.height) * scale).round().max(2.0)) as u32;
                 (even_px(max_w), even_px(h))
             }
             _ => (full_width, full_height),
@@ -3009,10 +3038,10 @@ impl TimelineSequence {
         };
 
         let active_layers: Vec<ActiveFrameLayer> =
-            resolve_visible_visual_clips_at_frame(self, frame_index, time_ms)
+            resolve_visible_visual_clips_at_frame(seq, frame_index, time_ms)
                 .into_iter()
                 .map(|entry| {
-                    self.build_active_frame_layer(
+                    seq.build_active_frame_layer(
                         entry.track,
                         entry.clip,
                         entry.video_track_order,
@@ -3025,14 +3054,14 @@ impl TimelineSequence {
                 })
                 .collect();
 
-        let active_adjustment_clips: Vec<AdjustmentClip> = self
+        let active_adjustment_clips: Vec<AdjustmentClip> = seq
             .adjustment_clips
             .iter()
             .filter(|adj| adj.overlaps_time(time_ms) && !adj.is_neutral())
             .cloned()
             .collect();
 
-        let mut active_subtitles: Vec<SubtitleCue> = self
+        let mut active_subtitles: Vec<SubtitleCue> = seq
             .tracks
             .iter()
             .filter(|t| is_subtitle_track_renderable(t))
@@ -3041,7 +3070,7 @@ impl TimelineSequence {
             .map(|cue| {
                 let mut resolved = cue.clone();
                 if resolved.karaoke.is_none() {
-                    resolved.karaoke = self.default_karaoke_subtitle.clone();
+                    resolved.karaoke = seq.default_karaoke_subtitle.clone();
                 }
                 resolved
             })
@@ -3049,13 +3078,13 @@ impl TimelineSequence {
         // Same stacking order as the exported video's overlays.
         active_subtitles.sort_by_key(|cue| (cue.start_ms, cue.end_ms));
 
-        let all_video_track_ids: Vec<String> = self
+        let all_video_track_ids: Vec<String> = seq
             .tracks
             .iter()
             .filter(|t| t.kind == TrackKind::Video)
             .map(|t| t.id.clone())
             .collect();
-        let video_track_ids: Vec<String> = self
+        let video_track_ids: Vec<String> = seq
             .tracks
             .iter()
             .filter(|t| is_visual_track_renderable(t))
@@ -3063,11 +3092,11 @@ impl TimelineSequence {
             .collect();
 
         TimelineFrameSpec {
-            project_id: self.project_id.clone(),
-            revision: self.revision,
+            project_id: seq.project_id.clone(),
+            revision: seq.revision,
             time_ms,
             frame_index,
-            fps: self.fps.max(1),
+            fps: seq.fps.max(1),
             width: out_width,
             height: out_height,
             preview_scale,
@@ -3077,7 +3106,7 @@ impl TimelineSequence {
             layers: active_layers,
             adjustment_clips: active_adjustment_clips,
             subtitles: active_subtitles,
-            custom_luts: self.custom_luts.clone(),
+            custom_luts: seq.custom_luts.clone(),
         }
     }
 

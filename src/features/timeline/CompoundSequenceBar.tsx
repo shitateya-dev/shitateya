@@ -97,7 +97,11 @@ export function CompoundSequenceBar({
         ? selectedClips[0].clipId
         : null;
 
-  const canNestSelection = selectedClips.length >= 2;
+  const hasCompoundInSelection = selectedClips.some((ref) =>
+    Boolean(activeSequence.compoundClips[ref.clipId]),
+  );
+  const canNestSelection =
+    !isInsideCompound && !hasCompoundInSelection && selectedClips.length >= 2;
   const canDecompose = Boolean(resolvedSelectedCompoundId) || isInsideCompound;
   const decomposeTargetId = resolvedSelectedCompoundId ?? context.currentCompound?.id ?? null;
 

@@ -42,6 +42,8 @@ pub struct AudioMixPlan {
 
 impl AudioMixPlan {
     pub fn from_sequence(sequence: &TimelineSequence, mix_preset: AudioMixPreset) -> Self {
+        let expanded = sequence.expanded_for_evaluation();
+        let sequence = expanded.as_ref();
         let audible_track_ids = sequence.audible_track_ids(mix_preset);
         let active_rules = sequence.active_ducking_rules(mix_preset);
         let tracks = collect_audio_tracks(sequence, &audible_track_ids, &active_rules, mix_preset);

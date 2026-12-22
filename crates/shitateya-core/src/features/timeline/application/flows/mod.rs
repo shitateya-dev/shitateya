@@ -11,15 +11,17 @@ use crate::features::timeline::domain::{
     import_cues_from_srt, is_subtitle_track_renderable, mix_audio_window, AdjustmentClip,
     AudioMixPlan, AudioMixPreset, AudioSplitEdit, BeatDetectionOptions, ClipAdvancedColorSpec,
     ClipAudioDspSpec, ClipColorAdjustment, ClipFitMode, ClipKeyerSpec, ClipMotionTrackSpec,
-    ClipMotionTrackingSpec, ClipPlacementMode, ClipPresetPatch, ClipStabilizationSpec,
-    ClipTransform, CustomLutEntry, DecodedClipAudio, DetectedBeats, DuckingRule, EffectSpec,
-    ExportedVideoVariantResult, FrameRateMode, KaraokeSubtitleSpec, KeyframePatch, KeyframeSpec,
-    Model3dClipMotionPatch, Model3dClipSpec, MotionTrackAnalysisOptions, RenderedAudioChunk,
-    RenderedTimelineFrame, SpeedRampSpec, StabilizationAnalysisOptions, StyledTransitionSpec,
-    SubtitleCue, SubtitleStyle, TimelineBlendMode, TimelineClip, TimelineError, TimelineMarker,
-    TimelineMarkerKind, TimelineRenderPlan, TimelineSequence, TimelineTrack, TrackKind,
-    TransitionSpec, VideoEncodingSettings, VideoExportOutcome, VideoExportProgress,
-    VideoExportSpec, VideoVariantTargetSpec, MAX_PREVIEW_CHUNK_FRAMES,
+    ClipMotionTrackingSpec, ClipPlacementMode, ClipPresetPatch, ClipSceneSettingRefs,
+    ClipStabilizationSpec, ClipTransform, CompoundClipDefinition, CompoundClipSelectionRef,
+    CreateCompoundClipSpec, CustomLutEntry, DecodedClipAudio, DetectedBeats, DuckingRule,
+    EffectSpec, ExportedVideoVariantResult, FrameRateMode, KaraokeSubtitleSpec, KeyframePatch,
+    KeyframeSpec, Model3dClipMotionPatch, Model3dClipSpec, MotionTrackAnalysisOptions,
+    NestedClipPatch, RenderedAudioChunk, RenderedTimelineFrame, SpeedRampSpec,
+    StabilizationAnalysisOptions, StyledTransitionSpec, SubtitleCue, SubtitleStyle,
+    TimelineBlendMode, TimelineClip, TimelineError, TimelineMarker, TimelineMarkerKind,
+    TimelineRenderPlan, TimelineSequence, TimelineTrack, TrackKind, TransitionSpec,
+    VideoEncodingSettings, VideoExportOutcome, VideoExportProgress, VideoExportSpec,
+    VideoVariantTargetSpec, MAX_PREVIEW_CHUNK_FRAMES,
 };
 
 #[derive(Debug, Clone)]
@@ -146,6 +148,7 @@ impl<'a> TimelineFlows<'a> {
         for spec in sequence.clip_model3d.values() {
             spec.validate()?;
         }
+        sequence.validate_compound_clips()?;
         self.repository.save(sequence.clone())?;
         Ok(sequence)
     }
@@ -1540,6 +1543,59 @@ impl<'a> TimelineFlows<'a> {
     ) -> Result<TimelineSequence, TimelineError> {
         self.mutate_timeline(project_id, |sequence| {
             sequence.set_track_voice_cleanup(track_id, spec)
+        })
+    }
+
+    /// Groups selected parent clips into a 1-level compound clip definition persisted in `.sht`.
+    pub fn create_compound_clip(
+        &self,
+        project_id: &str,
+        spec: CreateCompoundClipSpec,
+    ) -> Result<(TimelineSequence, CompoundClipDefinition), TimelineError> {
+        let mut sequence = self.repository.load(project_id)?;
+        let definition = sequence.create_compound_clip(spec)?;
+        sequence.touch();
+        self.repository.save(sequence.clone())?;
+        Ok((sequence, definition))
+    }
+
+    /// Updates a single leaf clip inside a compound clip (e.g. swapping a logo asset path).
+    pub fn update_compound_nested_clip(
+        &self,
+        project_id: &str,
+        compound_id: &str,
+        track_id: &str,
+        clip_id: &str,
+        patch: NestedClipPatch,
+    ) -> Result<TimelineSequence, TimelineError> {
+        self.mutate_timeline(project_id, |sequence| {
+            sequence.update_compound_nested_clip(compound_id, track_id, clip_id, patch)
+        })
+    }
+
+    /// Decomposes a compound proxy clip back into individual clips while keeping scene settings.
+    pub fn decompose_compound_clip(
+        &self,
+        project_id: &str,
+        track_id: &str,
+        clip_id: &str,
+    ) -> Result<(TimelineSequence, Vec<CompoundClipSelectionRef>), TimelineError> {
+        let mut sequence = self.repository.load(project_id)?;
+        let restored = sequence.decompose_compound_clip(track_id, clip_id)?;
+        sequence.touch();
+        self.repository.save(sequence.clone())?;
+        Ok((sequence, restored))
+    }
+
+    /// Sets or clears optional scene setting references (characters, location, costume) on a clip.
+    pub fn set_clip_scene_settings(
+        &self,
+        project_id: &str,
+        clip_id: &str,
+        settings: Option<ClipSceneSettingRefs>,
+    ) -> Result<TimelineSequence, TimelineError> {
+        self.mutate_timeline(project_id, |sequence| {
+            sequence.set_clip_scene_settings(clip_id, settings)
         })
     }
 

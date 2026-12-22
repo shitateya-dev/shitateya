@@ -78,6 +78,7 @@ import type {
   ClipColorAdjustmentDto,
   ClipMotionTrackingSpecDto_Deserialize,
   ClipPlacementModeDto,
+  ClipSceneSettingRefsDto_Deserialize,
   ClipTransformDto,
   ColorAdjustmentDto,
   CropRectDto,
@@ -115,6 +116,7 @@ import type {
   TrackKindDto,
   TransitionKindDto,
   TransitionSpecDto,
+  UpdateCompoundNestedClipInput_Deserialize,
   UpdateShapeLayerInput_Deserialize,
   UpdateTextLayerInput_Deserialize,
   VideoVariantTargetSpecDto,
@@ -2056,6 +2058,30 @@ export interface StudioStateController {
   splitClipAtPlayhead: () => Promise<void>;
   removeTimelineClip: (trackId: string, clipId: string) => Promise<void>;
   removeSelectedTimelineClip: () => Promise<void>;
+  createCompoundClip?: (
+    selections: readonly { trackId: string; clipId: string }[],
+    options?: { compoundId?: string; name?: string },
+  ) => Promise<{ timeline: TimelineSnapshotDto_Serialize; compoundId: string } | null>;
+  updateCompoundNestedClip?: (
+    compoundId: string,
+    trackId: string,
+    clipId: string,
+    patch: Omit<
+      UpdateCompoundNestedClipInput_Deserialize,
+      "projectId" | "compoundId" | "trackId" | "clipId"
+    >,
+  ) => Promise<TimelineSnapshotDto_Serialize | null>;
+  decomposeCompoundClip?: (
+    trackId: string,
+    clipId: string,
+  ) => Promise<{
+    timeline: TimelineSnapshotDto_Serialize;
+    restoredClips: { trackId: string; clipId: string }[];
+  } | null>;
+  setClipSceneSettings?: (
+    clipId: string,
+    sceneSettingRefs: ClipSceneSettingRefsDto_Deserialize | null,
+  ) => Promise<TimelineSnapshotDto_Serialize | null>;
   updateSelectedClipTransform: (next: ClipTransformDto) => Promise<void>;
   updateSelectedClipAdjustment: (next: ClipColorAdjustmentDto) => Promise<void>;
   updateClipAdjustment?: (
@@ -4487,6 +4513,127 @@ export function useStudioState(
     await removeTimelineClip(selectedTrackId, selectedClipId);
   }, [removeTimelineClip, selectedClipId, selectedTrackId]);
 
+  const createCompoundClip = useCallback(
+    async (
+      selections: readonly { trackId: string; clipId: string }[],
+      options?: { compoundId?: string; name?: string },
+    ) => {
+      if (!project || selections.length === 0) return null;
+      const fn = (client as ExtendedStudioClient).createCompoundClip;
+      if (!fn) return null;
+      const result = await runAction(
+        () =>
+          fn({
+            projectId: project.id,
+            ...(options?.compoundId ? { compoundId: options.compoundId } : {}),
+            ...(options?.name ? { name: options.name } : {}),
+            selections: selections.map((sel) => ({
+              trackId: sel.trackId,
+              clipId: sel.clipId,
+            })),
+          }),
+        `複合クリップを作成しました (${selections.length} クリップ)`,
+      );
+      if (result) {
+        setTimeline(result.timeline);
+        const refreshedProject = await client.getProject(project.id).catch(() => null);
+        if (refreshedProject) setProject(refreshedProject);
+        setIsDirty(true);
+        return result;
+      }
+      return null;
+    },
+    [client, project, runAction],
+  );
+
+  const updateCompoundNestedClip = useCallback(
+    async (
+      compoundId: string,
+      trackId: string,
+      clipId: string,
+      patch: Omit<
+        UpdateCompoundNestedClipInput_Deserialize,
+        "projectId" | "compoundId" | "trackId" | "clipId"
+      >,
+    ) => {
+      if (!project) return null;
+      const fn = (client as ExtendedStudioClient).updateCompoundNestedClip;
+      if (!fn) return null;
+      const updated = await runAction(
+        () =>
+          fn({
+            projectId: project.id,
+            compoundId,
+            trackId,
+            clipId,
+            ...patch,
+          }),
+        "複合クリップ内のクリップを更新しました",
+      );
+      if (updated) {
+        setTimeline(updated);
+        const refreshedProject = await client.getProject(project.id).catch(() => null);
+        if (refreshedProject) setProject(refreshedProject);
+        setIsDirty(true);
+        return updated;
+      }
+      return null;
+    },
+    [client, project, runAction],
+  );
+
+  const decomposeCompoundClip = useCallback(
+    async (trackId: string, clipId: string) => {
+      if (!project) return null;
+      const fn = (client as ExtendedStudioClient).decomposeCompoundClip;
+      if (!fn) return null;
+      const result = await runAction(
+        () =>
+          fn({
+            projectId: project.id,
+            trackId,
+            clipId,
+          }),
+        "複合クリップを展開（分解）しました",
+      );
+      if (result) {
+        setTimeline(result.timeline);
+        const refreshedProject = await client.getProject(project.id).catch(() => null);
+        if (refreshedProject) setProject(refreshedProject);
+        setIsDirty(true);
+        return result;
+      }
+      return null;
+    },
+    [client, project, runAction],
+  );
+
+  const setClipSceneSettings = useCallback(
+    async (clipId: string, sceneSettingRefs: ClipSceneSettingRefsDto_Deserialize | null) => {
+      if (!project) return null;
+      const fn = (client as ExtendedStudioClient).setClipSceneSettings;
+      if (!fn) return null;
+      const updated = await runAction(
+        () =>
+          fn({
+            projectId: project.id,
+            clipId,
+            sceneSettingRefs,
+          }),
+        "カットの人物・場所・衣装設定を更新しました",
+      );
+      if (updated) {
+        setTimeline(updated);
+        const refreshedProject = await client.getProject(project.id).catch(() => null);
+        if (refreshedProject) setProject(refreshedProject);
+        setIsDirty(true);
+        return updated;
+      }
+      return null;
+    },
+    [client, project, runAction],
+  );
+
   const updateSelectedClipTransform = useCallback(
     async (next: ClipTransformDto) => {
       if (!project || !selectedTrackId || !selectedClipId) return;
@@ -5716,6 +5863,10 @@ export function useStudioState(
     splitClipAtPlayhead,
     removeTimelineClip,
     removeSelectedTimelineClip,
+    createCompoundClip,
+    updateCompoundNestedClip,
+    decomposeCompoundClip,
+    setClipSceneSettings,
     updateSelectedClipTransform,
     updateSelectedClipAdjustment,
     updateClipAdjustment,

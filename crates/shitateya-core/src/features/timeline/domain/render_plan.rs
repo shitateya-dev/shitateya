@@ -373,6 +373,8 @@ impl TimelineRenderPlan {
         min_total_duration_ms: u32,
     ) -> Result<Self, TimelineError> {
         spec.validate()?;
+        let expanded = sequence.expanded_for_evaluation();
+        let sequence = expanded.as_ref();
 
         let audible_track_ids = sequence.audible_track_ids(spec.mix_preset);
         let active_rules = sequence.active_ducking_rules(spec.mix_preset);

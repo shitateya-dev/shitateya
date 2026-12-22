@@ -573,11 +573,19 @@ function syncPrimarySequenceWithStudioTimeline(
   studioTimeline: TimelineSnapshotDto_Serialize,
 ): ProjectSequencesState | null {
   const primarySeq = current.sequences[0];
+  if (!primarySeq || current.activeSequenceId !== primarySeq.id) {
+    return null;
+  }
+  const hasServerCompounds = Boolean(
+    studioTimeline.compoundDefinitions &&
+      Object.keys(studioTimeline.compoundDefinitions).length > 0,
+  );
+  // Preserve pure client-local compounds when the studio snapshot carries no server definitions
+  // and revision has not advanced past the store's primary sequence.
   if (
-    !primarySeq ||
-    current.activeSequenceId !== primarySeq.id ||
-    current.breadcrumbStack.length > 0 ||
-    Object.keys(primarySeq.compoundClips).length > 0
+    !hasServerCompounds &&
+    Object.keys(primarySeq.compoundClips).length > 0 &&
+    studioTimeline.revision <= primarySeq.revision
   ) {
     return null;
   }
@@ -592,9 +600,22 @@ function syncPrimarySequenceWithStudioTimeline(
     reframeMeta: primarySeq.reframeMeta,
     revision: Math.max(primarySeq.revision, studioTimeline.revision),
   };
+  const nextBreadcrumbs = current.breadcrumbStack
+    .filter((entry) => Boolean(updatedPrimary.compoundClips[entry.compoundId]))
+    .map((entry) => {
+      const refreshed = updatedPrimary.compoundClips[entry.compoundId];
+      return {
+        ...entry,
+        name: refreshed.name,
+        hostTrackId: refreshed.hostTrackId,
+        startMs: refreshed.startMs,
+        durationMs: refreshed.durationMs,
+      };
+    });
   return {
     ...current,
     sequences: current.sequences.map((seq, idx) => (idx === 0 ? updatedPrimary : seq)),
+    breadcrumbStack: nextBreadcrumbs,
   };
 }
 
@@ -1007,7 +1028,36 @@ export function MultiTrackTimeline({
   };
 
   const handleCreateCompoundClip = (selectedClips: readonly SequenceClipRef[]) => {
-    if (!ensureStoreSyncedForProject()) return;
+    const current = ensureStoreSyncedForProject();
+    if (!current) return;
+    const isPrimaryRoot =
+      current.activeSequenceId === current.sequences[0]?.id && current.breadcrumbStack.length === 0;
+    if (isPrimaryRoot && studio.createCompoundClip) {
+      void studio.createCompoundClip(selectedClips).then((result) => {
+        if (!result) return;
+        const synced = syncPrimarySequenceWithStudioTimeline(
+          getCompoundSequenceState(),
+          result.timeline,
+        );
+        if (synced) {
+          lastSyncedTimelineRef.current = result.timeline;
+          compoundSequenceStoreActions.hydrate(synced);
+        }
+        const hostTrack =
+          result.timeline.tracks.find((track) =>
+            track.clips.some(
+              (clip) => clip.id === result.compoundId || clip.compoundClipId === result.compoundId,
+            ),
+          )?.id ?? selectedClips[0]?.trackId;
+        if (hostTrack) {
+          timelineEditingStoreActions.setSelectedClips([
+            { trackId: hostTrack, clipId: result.compoundId },
+          ]);
+          studio.selectClip(hostTrack, result.compoundId);
+        }
+      });
+      return;
+    }
     const created = compoundSequenceStoreActions.nestClipsIntoCompound(selectedClips);
     if (created) {
       timelineEditingStoreActions.setSelectedClips([
@@ -1026,7 +1076,33 @@ export function MultiTrackTimeline({
   };
 
   const handleDecomposeCompoundClip = (compoundId: string) => {
-    if (!ensureStoreSyncedForProject()) return;
+    const current = ensureStoreSyncedForProject();
+    if (!current) return;
+    const isPrimary = current.activeSequenceId === current.sequences[0]?.id;
+    const primaryCompound = current.sequences[0]?.compoundClips[compoundId];
+    if (isPrimary && primaryCompound && studio.decomposeCompoundClip) {
+      void studio
+        .decomposeCompoundClip(primaryCompound.hostTrackId, primaryCompound.hostClipId)
+        .then((result) => {
+          if (!result) return;
+          const synced = syncPrimarySequenceWithStudioTimeline(
+            getCompoundSequenceState(),
+            result.timeline,
+          );
+          if (synced) {
+            lastSyncedTimelineRef.current = result.timeline;
+            compoundSequenceStoreActions.hydrate(synced);
+          }
+          if (result.restoredClips.length > 0) {
+            timelineEditingStoreActions.setSelectedClips(result.restoredClips);
+            studio.selectClip(result.restoredClips[0].trackId, result.restoredClips[0].clipId);
+          } else {
+            timelineEditingStoreActions.clearClipSelection();
+            studio.clearClipSelection();
+          }
+        });
+      return;
+    }
     const restored = compoundSequenceStoreActions.decomposeCompoundClip(compoundId);
     if (restored.length > 0) {
       timelineEditingStoreActions.setSelectedClips(restored);
@@ -1071,6 +1147,15 @@ export function MultiTrackTimeline({
       return;
     }
     if (activeContext.currentCompound) {
+      if (activeContext.sequence.id === primarySequenceId && studio.updateCompoundNestedClip) {
+        const updated = await studio.updateCompoundNestedClip(
+          activeContext.currentCompound.id,
+          fromTrackId,
+          clipId,
+          { startMs: Math.max(0, Math.round(targetStartMs)) },
+        );
+        if (updated) return;
+      }
       compoundSequenceStoreActions.updateNestedClipInCompound(
         activeContext.currentCompound.id,
         fromTrackId,
@@ -1080,6 +1165,10 @@ export function MultiTrackTimeline({
       return;
     }
     if (activeContext.sequence.compoundClips[clipId]) {
+      if (activeContext.sequence.id === primarySequenceId) {
+        await studio.moveTimelineClip(fromTrackId, clipId, toTrackId, targetStartMs);
+        return;
+      }
       compoundSequenceStoreActions.moveCompoundClipOnParent(clipId, targetStartMs, toTrackId);
       return;
     }
@@ -1100,6 +1189,25 @@ export function MultiTrackTimeline({
       return;
     }
     if (activeContext.currentCompound) {
+      if (activeContext.sequence.id === primarySequenceId && studio.updateCompoundNestedClip) {
+        const updated = await studio.updateCompoundNestedClip(
+          activeContext.currentCompound.id,
+          trackId,
+          clipId,
+          {
+            ...(patch.startMs !== undefined
+              ? { startMs: Math.max(0, Math.round(patch.startMs)) }
+              : {}),
+            ...(patch.durationMs !== undefined
+              ? { durationMs: Math.max(100, Math.round(patch.durationMs)) }
+              : {}),
+            ...(patch.sourceInMs !== undefined
+              ? { sourceInMs: Math.max(0, Math.round(patch.sourceInMs)) }
+              : {}),
+          },
+        );
+        if (updated) return;
+      }
       compoundSequenceStoreActions.updateNestedClipInCompound(
         activeContext.currentCompound.id,
         trackId,
@@ -1245,6 +1353,12 @@ export function MultiTrackTimeline({
       return;
     }
     if (activeContext.currentCompound) {
+      if (activeContext.sequence.id === primarySequenceId && studio.updateCompoundNestedClip) {
+        void studio.updateCompoundNestedClip(activeContext.currentCompound.id, track.id, clip.id, {
+          muted: !clip.muted,
+        });
+        return;
+      }
       compoundSequenceStoreActions.updateNestedClipInCompound(
         activeContext.currentCompound.id,
         track.id,
