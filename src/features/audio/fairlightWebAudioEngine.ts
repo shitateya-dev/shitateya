@@ -72,7 +72,11 @@ export interface AudioParamLike {
 }
 
 export interface AudioNodeLike {
-  connect: (destination: AudioNodeLike | unknown) => unknown;
+  connect: (
+    destination: AudioNodeLike | unknown,
+    outputIndex?: number,
+    inputIndex?: number,
+  ) => unknown;
   disconnect: () => void;
 }
 
@@ -116,6 +120,7 @@ export interface AnalyserNodeLike extends AudioNodeLike {
   minDecibels: number;
   maxDecibels: number;
   getByteFrequencyData: (array: Uint8Array<ArrayBuffer>) => void;
+  getFloatFrequencyData?: (array: Float32Array<ArrayBuffer>) => void;
   getFloatTimeDomainData?: (array: Float32Array<ArrayBuffer>) => void;
   getByteTimeDomainData?: (array: Uint8Array<ArrayBuffer>) => void;
 }
@@ -145,6 +150,7 @@ export interface AudioContextLike {
   createDelay: (maxDelayTime?: number) => DelayNodeLike;
   createConvolver: () => ConvolverNodeLike;
   createStereoPanner?: () => StereoPannerNodeLike;
+  createChannelSplitter?: (numberOfOutputs?: number) => AudioNodeLike;
   createAnalyser: () => AnalyserNodeLike;
   createBuffer: (numberOfChannels: number, length: number, sampleRate: number) => AudioBufferLike;
   createBufferSource: () => AudioBufferSourceNodeLike;
@@ -196,6 +202,9 @@ export interface FairlightWebAudioNodes {
   masterGain: GainNodeLike;
   panner: StereoPannerNodeLike | null;
   analyser: AnalyserNodeLike;
+  channelSplitter: AudioNodeLike | null;
+  leftAnalyser: AnalyserNodeLike | null;
+  rightAnalyser: AnalyserNodeLike | null;
 }
 
 export interface FairlightWebAudioEngineOptions {
@@ -462,8 +471,11 @@ export class FairlightWebAudioEngine {
   private disposed = false;
   private reverbSignature = "";
   private freqDataBuffer: Uint8Array<ArrayBuffer>;
+  private freqFloatBuffer: Float32Array<ArrayBuffer>;
   private timeDataFloatBuffer: Float32Array<ArrayBuffer>;
   private timeDataByteBuffer: Uint8Array<ArrayBuffer>;
+  private stereoLeftFloatBuffer: Float32Array<ArrayBuffer>;
+  private stereoRightFloatBuffer: Float32Array<ArrayBuffer>;
 
   constructor(options: FairlightWebAudioEngineOptions = {}) {
     if (options.context) {
@@ -551,6 +563,7 @@ export class FairlightWebAudioEngine {
 
     // 5. Reverb -> Master Gain -> Stereo Panner -> Analyser -> Destination
     reverbSumGain.connect(masterGain);
+    const meterTapSource: AudioNodeLike = panner ?? masterGain;
     if (panner) {
       masterGain.connect(panner);
       panner.connect(analyser);
@@ -558,6 +571,29 @@ export class FairlightWebAudioEngine {
       masterGain.connect(analyser);
     }
     analyser.connect(this.ctx.destination);
+
+    // Optional stereo channel splitter tap for real-time L/R phase correlation metering
+    let channelSplitter: AudioNodeLike | null = null;
+    let leftAnalyser: AnalyserNodeLike | null = null;
+    let rightAnalyser: AnalyserNodeLike | null = null;
+    if (typeof this.ctx.createChannelSplitter === "function") {
+      try {
+        channelSplitter = this.ctx.createChannelSplitter(2);
+        leftAnalyser = this.ctx.createAnalyser();
+        rightAnalyser = this.ctx.createAnalyser();
+        leftAnalyser.fftSize = 1024;
+        rightAnalyser.fftSize = 1024;
+        leftAnalyser.smoothingTimeConstant = 0.6;
+        rightAnalyser.smoothingTimeConstant = 0.6;
+        meterTapSource.connect(channelSplitter);
+        channelSplitter.connect(leftAnalyser, 0);
+        channelSplitter.connect(rightAnalyser, 1);
+      } catch {
+        channelSplitter = null;
+        leftAnalyser = null;
+        rightAnalyser = null;
+      }
+    }
 
     this.nodes = {
       inputGain,
@@ -579,12 +615,19 @@ export class FairlightWebAudioEngine {
       masterGain,
       panner,
       analyser,
+      channelSplitter,
+      leftAnalyser,
+      rightAnalyser,
     };
 
     const binCount = Math.max(16, analyser.frequencyBinCount || analyser.fftSize / 2);
     this.freqDataBuffer = new Uint8Array(new ArrayBuffer(binCount));
+    this.freqFloatBuffer = new Float32Array(new ArrayBuffer(binCount * 4));
     this.timeDataFloatBuffer = new Float32Array(new ArrayBuffer(analyser.fftSize * 4));
     this.timeDataByteBuffer = new Uint8Array(new ArrayBuffer(analyser.fftSize));
+    const stereoSize = leftAnalyser?.fftSize ?? 1024;
+    this.stereoLeftFloatBuffer = new Float32Array(new ArrayBuffer(stereoSize * 4));
+    this.stereoRightFloatBuffer = new Float32Array(new ArrayBuffer(stereoSize * 4));
 
     this.currentChain = options.initialChain ?? createDefaultFairlightChain();
     this.applyChain(this.currentChain);
@@ -862,6 +905,91 @@ export class FairlightWebAudioEngine {
   }
 
   /**
+   * Reads raw FFT bin magnitudes in dBFS directly from `AnalyserNode` for
+   * high-resolution ISO 1/3-octave 31-band spectrum analysis.
+   */
+  getFftMagnitudesDb(): { magnitudesDb: Float32Array; sampleRate: number; fftSize: number } {
+    const analyser = this.nodes.analyser;
+    const binCount = Math.max(1, analyser.frequencyBinCount || Math.floor(analyser.fftSize / 2));
+    const sampleRate = this.getSampleRate();
+    const fftSize = Math.max(16, analyser.fftSize || binCount * 2);
+
+    if (typeof analyser.getFloatFrequencyData === "function") {
+      if (this.freqFloatBuffer.length !== binCount) {
+        this.freqFloatBuffer = new Float32Array(new ArrayBuffer(binCount * 4));
+      }
+      analyser.getFloatFrequencyData(this.freqFloatBuffer);
+      return {
+        magnitudesDb: new Float32Array(this.freqFloatBuffer),
+        sampleRate,
+        fftSize,
+      };
+    }
+
+    if (this.freqDataBuffer.length !== binCount) {
+      this.freqDataBuffer = new Uint8Array(new ArrayBuffer(binCount));
+    }
+    analyser.getByteFrequencyData(this.freqDataBuffer);
+    const minDb = Number.isFinite(analyser.minDecibels) ? analyser.minDecibels : -90;
+    const maxDb = Number.isFinite(analyser.maxDecibels) ? analyser.maxDecibels : -6;
+    const out = new Float32Array(binCount);
+    for (let i = 0; i < binCount; i += 1) {
+      out[i] = minDb + (this.freqDataBuffer[i] / 255) * (maxDb - minDb);
+    }
+    return {
+      magnitudesDb: out,
+      sampleRate,
+      fftSize,
+    };
+  }
+
+  /**
+   * Returns synchronized left/right time-domain float buffers for real-time stereo
+   * phase correlation and L/R balance metering.
+   */
+  getStereoTimeDomainSamples(): { left: Float32Array; right: Float32Array } {
+    const leftAnalyser = this.nodes.leftAnalyser;
+    const rightAnalyser = this.nodes.rightAnalyser;
+
+    if (
+      leftAnalyser &&
+      rightAnalyser &&
+      typeof leftAnalyser.getFloatTimeDomainData === "function" &&
+      typeof rightAnalyser.getFloatTimeDomainData === "function"
+    ) {
+      const size = Math.max(16, Math.min(leftAnalyser.fftSize, rightAnalyser.fftSize));
+      if (this.stereoLeftFloatBuffer.length !== size) {
+        this.stereoLeftFloatBuffer = new Float32Array(new ArrayBuffer(size * 4));
+      }
+      if (this.stereoRightFloatBuffer.length !== size) {
+        this.stereoRightFloatBuffer = new Float32Array(new ArrayBuffer(size * 4));
+      }
+      leftAnalyser.getFloatTimeDomainData(this.stereoLeftFloatBuffer);
+      rightAnalyser.getFloatTimeDomainData(this.stereoRightFloatBuffer);
+      return {
+        left: new Float32Array(this.stereoLeftFloatBuffer),
+        right: new Float32Array(this.stereoRightFloatBuffer),
+      };
+    }
+
+    const mono = this.getTimeDomainSamples();
+    if (mono.length === 0) {
+      return { left: new Float32Array(0), right: new Float32Array(0) };
+    }
+    const pan = clampFinite(this.nodes.panner?.pan.value ?? 0, -1, 1, 0);
+    const angle = ((pan + 1) * Math.PI) / 4;
+    const gainL = Math.cos(angle);
+    const gainR = Math.sin(angle);
+    const left = new Float32Array(mono.length);
+    const right = new Float32Array(mono.length);
+    for (let i = 0; i < mono.length; i += 1) {
+      left[i] = mono[i] * gainL;
+      right[i] = mono[i] * gainR;
+    }
+    return { left, right };
+  }
+
+  /**
    * Reads real-time FFT magnitude data from `AnalyserNode` and aggregates bins onto
    * logarithmically spaced frequency bars (20 Hz .. 20 kHz) aligned with the EQ graph.
    */
@@ -1000,6 +1128,9 @@ export class FairlightWebAudioEngine {
       this.nodes.masterGain,
       this.nodes.panner,
       this.nodes.analyser,
+      this.nodes.channelSplitter,
+      this.nodes.leftAnalyser,
+      this.nodes.rightAnalyser,
     ];
     for (const node of allNodes) {
       if (!node) continue;
