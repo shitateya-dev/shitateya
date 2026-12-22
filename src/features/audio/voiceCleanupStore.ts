@@ -318,6 +318,33 @@ export const voiceCleanupActions = {
     return DEFAULT_VOICE_CLEANUP_TRACK_STATE;
   },
 
+  hydrateProjectFromBackend(
+    projectId: string | null | undefined,
+    trackStates: Readonly<Record<string, VoiceCleanupTrackState>>,
+  ): VoiceCleanupStoreState {
+    const projectPrefix = makeVoiceCleanupStorageKey(projectId, "master").slice(
+      0,
+      -"master".length,
+    );
+    commitVoiceCleanupState((prev) => {
+      const nextEntries: Record<string, VoiceCleanupTrackState> = {};
+      for (const [key, value] of Object.entries(prev.entries)) {
+        if (!key.startsWith(projectPrefix)) {
+          nextEntries[key] = value;
+        }
+      }
+      for (const [trackId, entry] of Object.entries(trackStates)) {
+        const key = makeVoiceCleanupStorageKey(projectId, trackId);
+        nextEntries[key] = {
+          spec: normalizeVoiceCleanupSpec(entry.spec),
+          bypassCompare: Boolean(entry.bypassCompare),
+        };
+      }
+      return { entries: nextEntries };
+    });
+    return voiceCleanupState;
+  },
+
   hydrateFromStorage(): VoiceCleanupStoreState {
     voiceCleanupState = readPersistedStoreState();
     emitVoiceCleanupChange();

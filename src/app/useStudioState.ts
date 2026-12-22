@@ -1,4 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { VoiceCleanupSpec } from "../features/audio/voiceCleanupEngine";
+import {
+  hydrateVoiceCleanupFromTimeline,
+  voiceCleanupSpecToDto,
+} from "../features/audio/voiceCleanupSync";
 import type { ParsedLut } from "../features/color/lutCubeEngine";
 import {
   classifyPhotoError,
@@ -2014,6 +2019,11 @@ export interface StudioStateController {
     config: KaraokeSubtitleConfig | null,
     applyToExistingCues?: boolean,
   ) => Promise<void>;
+  syncTrackVoiceCleanup?: (
+    trackId: string,
+    spec: VoiceCleanupSpec | null,
+    bypassed?: boolean,
+  ) => Promise<void>;
   upsertClipKeyframe: (keyframe: KeyframeSpecDto) => Promise<void>;
   updateClipKeyframe?: (
     trackId: string,
@@ -2208,6 +2218,7 @@ export function useStudioState(
 
         setProject(activeProj);
         hydrateAdvancedEffectsFromTimeline(tl);
+        hydrateVoiceCleanupFromTimeline(tl);
         setTimeline(tl);
         setWorkspace(activeProj.activeWorkspace);
         setMonitorAspectId(
@@ -2264,6 +2275,7 @@ export function useStudioState(
               clearProjectMixerOverrides();
               setProject(refreshedProject);
               hydrateAdvancedEffectsFromTimeline(refreshedTimeline);
+              hydrateVoiceCleanupFromTimeline(refreshedTimeline);
               setTimeline(refreshedTimeline);
             })
             .catch(() => {});
@@ -2400,6 +2412,7 @@ export function useStudioState(
       clearProjectMixerOverrides();
       setProject(created);
       hydrateAdvancedEffectsFromTimeline(tl);
+      hydrateVoiceCleanupFromTimeline(tl);
       setTimeline(tl);
       setMonitorAspectId(preset.id);
       setSelectedLayerId(null);
@@ -2504,6 +2517,7 @@ export function useStudioState(
       clearProjectMixerOverrides();
       setProject(opened);
       hydrateAdvancedEffectsFromTimeline(tl);
+      hydrateVoiceCleanupFromTimeline(tl);
       setTimeline(tl);
       setWorkspace(opened.activeWorkspace);
       setMonitorAspectId(inferAspectPresetFromCanvas(opened.canvas.width, opened.canvas.height));
@@ -2632,6 +2646,7 @@ export function useStudioState(
         const tl = await runAction(() => client.getTimeline(project.id));
         if (tl) {
           hydrateAdvancedEffectsFromTimeline(tl);
+          hydrateVoiceCleanupFromTimeline(tl);
           setTimeline(tl);
         }
       }
@@ -4324,6 +4339,26 @@ export function useStudioState(
     [client, project, runAction],
   );
 
+  const syncTrackVoiceCleanup = useCallback(
+    async (trackId: string, spec: VoiceCleanupSpec | null, bypassed = false) => {
+      if (!project) return;
+      const setVoiceCleanupFn = (client as ExtendedStudioClient).setTrackVoiceCleanup;
+      if (!setVoiceCleanupFn) return;
+      const updated = await runAction(() =>
+        setVoiceCleanupFn({
+          projectId: project.id,
+          trackId,
+          voiceCleanup: spec ? voiceCleanupSpecToDto(spec, bypassed) : null,
+        }),
+      );
+      if (updated) {
+        setTimeline(updated);
+        setIsDirty(true);
+      }
+    },
+    [client, project, runAction],
+  );
+
   const upsertClipKeyframe = useCallback(
     async (keyframe: KeyframeSpecDto) => {
       if (!project || !selectedTrackId || !selectedClipId) return;
@@ -5116,6 +5151,7 @@ export function useStudioState(
     deleteCustomLut,
     syncSubtitleKaraoke,
     syncDefaultKaraokeSubtitle,
+    syncTrackVoiceCleanup,
     upsertClipKeyframe,
     updateClipKeyframe,
     removeClipKeyframe,
