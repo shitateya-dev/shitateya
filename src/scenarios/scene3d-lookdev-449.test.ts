@@ -619,8 +619,14 @@ describe("Issue #449 利用者シナリオ: 3Dスタジオ Look-Dev 検品・造
     expect(handoff.qualityNotes).toContain("寸法 W×H×D");
     expect(handoff.qualityNotes).toContain("法線・面の向き良好");
 
-    // 3D スタジオパネル自体にも Look-Dev 検品 UI と 4面図/共有ライブラリー導線が表示される
-    const panelHtml = renderToStaticMarkup(createElement(Scene3DStudioPanel, {}));
+    // 3D スタジオパネルに「検品」タブがあり、検品タブ選択時に Look-Dev 検品 UI と 4面図/共有ライブラリー導線が表示される
+    const defaultHtml = renderToStaticMarkup(createElement(Scene3DStudioPanel, {}));
+    expect(defaultHtml).toContain('data-testid="scene3d-inspector-tab-inspect"');
+    expect(defaultHtml).toContain("検品");
+
+    const panelHtml = renderToStaticMarkup(
+      createElement(Scene3DStudioPanel, { initialInspectorTab: "inspect" }),
+    );
     expect(panelHtml).toContain('data-testid="scene3d-lookdev-panel"');
     expect(panelHtml).toContain('data-testid="scene3d-shading-pbr"');
     expect(panelHtml).toContain('data-testid="scene3d-shading-clay"');
