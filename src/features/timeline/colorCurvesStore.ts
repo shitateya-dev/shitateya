@@ -16,9 +16,20 @@ import {
 } from "./colorCurvesEngine";
 
 export const COLOR_CURVES_STORAGE_KEY = "shitateya.timeline.colorCurves.v1";
+const MAX_COLOR_CURVES_HISTORY = 50;
+
+export interface ColorCurvesHistoryEntry {
+  readonly past: readonly ColorCurvesSpec[];
+  readonly future: readonly ColorCurvesSpec[];
+}
 
 export interface ColorCurvesStoreSnapshot {
   readonly specsByKey: Readonly<Record<string, ColorCurvesSpec>>;
+  readonly historyByKey?: Readonly<Record<string, ColorCurvesHistoryEntry>>;
+}
+
+function cloneCurvesSpec(spec: ColorCurvesSpec): ColorCurvesSpec {
+  return normalizeColorCurvesSpec(spec);
 }
 
 const DEFAULT_PROJECT_SCOPE = "default";
@@ -109,6 +120,7 @@ function clearPersistedColorCurves(): void {
 
 let currentSnapshot: ColorCurvesStoreSnapshot = {
   specsByKey: readPersistedColorCurves(),
+  historyByKey: {},
 };
 
 const listeners = new Set<() => void>();
@@ -185,13 +197,35 @@ function mutateClipColorCurves(
   if (!key) return DEFAULT_COLOR_CURVES;
   const current = currentSnapshot.specsByKey[key] ?? DEFAULT_COLOR_CURVES;
   const next = normalizeColorCurvesSpec(updater(current));
+  const prevHistory = currentSnapshot.historyByKey?.[key] ?? { past: [], future: [] };
   commitSnapshot({
     specsByKey: {
       ...currentSnapshot.specsByKey,
       [key]: next,
     },
+    historyByKey: {
+      ...(currentSnapshot.historyByKey ?? {}),
+      [key]: {
+        past: [...prevHistory.past, cloneCurvesSpec(current)].slice(-MAX_COLOR_CURVES_HISTORY),
+        future: [],
+      },
+    },
   });
   return next;
+}
+
+export function getClipColorCurvesHistoryCounts(
+  snapshot: ColorCurvesStoreSnapshot,
+  projectId: string | null | undefined,
+  clipId: string | null | undefined,
+): { undoCount: number; redoCount: number } {
+  const key = buildColorCurvesKey(projectId, clipId);
+  if (!key) return { undoCount: 0, redoCount: 0 };
+  const entry = snapshot.historyByKey?.[key];
+  return {
+    undoCount: entry?.past.length ?? 0,
+    redoCount: entry?.future.length ?? 0,
+  };
 }
 
 export const colorCurvesActions = {
@@ -311,24 +345,87 @@ export const colorCurvesActions = {
     }));
   },
 
+  undo(
+    projectId: string | null | undefined,
+    clipId: string | null | undefined,
+  ): ColorCurvesSpec | null {
+    const key = buildColorCurvesKey(projectId, clipId);
+    if (!key) return null;
+    const entry = currentSnapshot.historyByKey?.[key];
+    if (!entry || entry.past.length === 0) return null;
+    const current = currentSnapshot.specsByKey[key] ?? DEFAULT_COLOR_CURVES;
+    const restored = entry.past[entry.past.length - 1];
+    commitSnapshot({
+      specsByKey: {
+        ...currentSnapshot.specsByKey,
+        [key]: restored,
+      },
+      historyByKey: {
+        ...(currentSnapshot.historyByKey ?? {}),
+        [key]: {
+          past: entry.past.slice(0, -1),
+          future: [cloneCurvesSpec(current), ...entry.future].slice(0, MAX_COLOR_CURVES_HISTORY),
+        },
+      },
+    });
+    return restored;
+  },
+
+  redo(
+    projectId: string | null | undefined,
+    clipId: string | null | undefined,
+  ): ColorCurvesSpec | null {
+    const key = buildColorCurvesKey(projectId, clipId);
+    if (!key) return null;
+    const entry = currentSnapshot.historyByKey?.[key];
+    if (!entry || entry.future.length === 0) return null;
+    const current = currentSnapshot.specsByKey[key] ?? DEFAULT_COLOR_CURVES;
+    const restored = entry.future[0];
+    commitSnapshot({
+      specsByKey: {
+        ...currentSnapshot.specsByKey,
+        [key]: restored,
+      },
+      historyByKey: {
+        ...(currentSnapshot.historyByKey ?? {}),
+        [key]: {
+          past: [...entry.past, cloneCurvesSpec(current)].slice(-MAX_COLOR_CURVES_HISTORY),
+          future: entry.future.slice(1),
+        },
+      },
+    });
+    return restored;
+  },
+
   resetClipColorCurves(
     projectId: string | null | undefined,
     clipId: string | null | undefined,
   ): ColorCurvesSpec {
     const key = buildColorCurvesKey(projectId, clipId);
     if (!key) return DEFAULT_COLOR_CURVES;
-    if (!Object.hasOwn(currentSnapshot.specsByKey, key)) {
+    const current = currentSnapshot.specsByKey[key];
+    if (!current) {
       return DEFAULT_COLOR_CURVES;
     }
+    const prevHistory = currentSnapshot.historyByKey?.[key] ?? { past: [], future: [] };
     const nextMap = { ...currentSnapshot.specsByKey };
     delete nextMap[key];
-    commitSnapshot({ specsByKey: nextMap });
+    commitSnapshot({
+      specsByKey: nextMap,
+      historyByKey: {
+        ...(currentSnapshot.historyByKey ?? {}),
+        [key]: {
+          past: [...prevHistory.past, cloneCurvesSpec(current)].slice(-MAX_COLOR_CURVES_HISTORY),
+          future: [],
+        },
+      },
+    });
     return DEFAULT_COLOR_CURVES;
   },
 
   hydrateFromStorage(): ColorCurvesStoreSnapshot {
     const restored = readPersistedColorCurves();
-    return commitSnapshot({ specsByKey: restored }, false);
+    return commitSnapshot({ specsByKey: restored, historyByKey: {} }, false);
   },
 
   resetAll(
@@ -348,7 +445,7 @@ export const colorCurvesActions = {
     if (clearStorage) {
       clearPersistedColorCurves();
     }
-    commitSnapshot({ specsByKey: {} }, false);
+    commitSnapshot({ specsByKey: {}, historyByKey: {} }, false);
     return undefined;
   },
 };
