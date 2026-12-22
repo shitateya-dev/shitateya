@@ -32,7 +32,7 @@ pub const PREVIEW_CACHE_SEGMENT_DURATION_MS: u32 = 2_000;
 pub const DEFAULT_PREVIEW_CACHE_MAX_BYTES: u64 = 512 * 1024 * 1024;
 
 /// Schema version baked into segment hashes so rendering improvements invalidate old segments cleanly.
-const PREVIEW_CACHE_HASH_SCHEMA_VERSION: &str = "shitateya-preview-cache-v1";
+const PREVIEW_CACHE_HASH_SCHEMA_VERSION: &str = "shitateya-preview-cache-v2";
 
 /// Maximum lead-in kept natively when a complex clip (transition / speed ramp / animated keyframes)
 /// starts before a segment boundary; longer clips are head-trimmed via keyframe resampling so

@@ -755,6 +755,25 @@ impl TimelineRenderPlan {
             .max()
     }
 
+    /// 背面パーティクルを独立 FIFO ではなく多層カメラステージ内（背景直後・上位奥行き面の奥）へ
+    /// 統合合成すべきかを返す。確認画面・書き出し・FIFO 起動・音声入力番号計算のすべてがこの単一判定を共有する。
+    pub fn composites_behind_particles_in_depth_stage(&self) -> bool {
+        let has_behind = particles_active_frame_span(
+            &self.particle_layers,
+            ParticleLayerDepth::Behind,
+            self.fps,
+        )
+        .is_some();
+        should_composite_behind_particles_in_depth_stage(
+            self.has_active_depth_camera(),
+            has_behind,
+            self.video_layers
+                .iter()
+                .filter(|layer| layer.has_active_depth_plane())
+                .map(|layer| layer.track_order),
+        )
+    }
+
     /// `video_layers[layer_idx]` に対応する FFmpeg 映像入力インデックスを返す。
     /// 多層カメラに参加する奥行き面レイヤーは共有ステージ FIFO 側で描画するため `None`。
     pub fn video_input_index_for_layer(&self, layer_idx: usize) -> Option<usize> {
@@ -973,16 +992,20 @@ impl TimelineRenderPlan {
         particle_front_input_idx: Option<usize>,
         depth_camera_input_idx: Option<usize>,
     ) -> (Vec<String>, Vec<String>) {
-        let behind_particle_stream = match (
-            particle_behind_input_idx,
-            particles_active_frame_span(
-                &self.particle_layers,
-                ParticleLayerDepth::Behind,
-                self.fps,
-            ),
-        ) {
-            (Some(idx), Some((sf, ef))) => Some((idx, sf, ef)),
-            _ => None,
+        let behind_particle_stream = if self.composites_behind_particles_in_depth_stage() {
+            None
+        } else {
+            match (
+                particle_behind_input_idx,
+                particles_active_frame_span(
+                    &self.particle_layers,
+                    ParticleLayerDepth::Behind,
+                    self.fps,
+                ),
+            ) {
+                (Some(idx), Some((sf, ef))) => Some((idx, sf, ef)),
+                _ => None,
+            }
         };
         let depth_camera_active = self.has_active_depth_camera();
         let (mut graph, mut current_label, audio_filters) = if smooth_zoom_layers.is_empty()
@@ -1715,6 +1738,32 @@ pub(crate) fn build_video_cfr_retime_filter_rational(
 
 pub(crate) fn build_video_cfr_retime_filter(fps: u32, speed: f64, duration_ms: u32) -> String {
     build_video_cfr_retime_filter_rational(RationalFps::from_integer(fps), speed, duration_ms)
+}
+
+/// 最下層トラック（`track_order == 0`）と上位トラック（`track_order >= 1`）の両方に有効な奥行き面があり、
+/// かつ有効な背面パーティクルが存在するときに、背面パーティクルを多層カメラステージ内（`track_order == 0` 面直後）
+/// へ統合合成すべきかを返す単一ドメイン判定。
+pub fn should_composite_behind_particles_in_depth_stage(
+    depth_camera_active: bool,
+    has_behind_particles: bool,
+    depth_plane_track_orders: impl IntoIterator<Item = usize>,
+) -> bool {
+    if !depth_camera_active || !has_behind_particles {
+        return false;
+    }
+    let mut has_track_zero = false;
+    let mut has_upper_track = false;
+    for order in depth_plane_track_orders {
+        if order == 0 {
+            has_track_zero = true;
+        } else {
+            has_upper_track = true;
+        }
+        if has_track_zero && has_upper_track {
+            return true;
+        }
+    }
+    false
 }
 
 /// Length of the looped still picture that carries one cue's subtitle into

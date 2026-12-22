@@ -3233,6 +3233,7 @@ fn from_depth_camera_spec_dto(dto: DepthCameraSpecDto) -> DepthCameraSpec {
                 easing: from_easing_dto(kf.easing),
             })
             .collect(),
+        eval_time_offset_ms: 0,
     }
 }
 

@@ -178,8 +178,9 @@ pub use rational_time::{
 pub(crate) use render_plan::build_video_cfr_retime_filter;
 pub use render_plan::{
     audio_clip_source_duration_ms, build_clip_audio_decode_filter, format_missing_media_error,
-    format_unreadable_media_error, subtitle_overlay_duration_sec, AudioClipPlan, AudioTrackPlan,
-    DuckingWindow, FfmpegInputSpec, ReferencedMediaAsset, TimelineRenderPlan, VideoLayerPlan,
+    format_unreadable_media_error, should_composite_behind_particles_in_depth_stage,
+    subtitle_overlay_duration_sec, AudioClipPlan, AudioTrackPlan, DuckingWindow, FfmpegInputSpec,
+    ReferencedMediaAsset, TimelineRenderPlan, VideoLayerPlan,
 };
 pub use smooth_zoom::{
     evaluate_blur_radius_at_ms_with_fps, evaluate_keyframes_at_ms_f64,

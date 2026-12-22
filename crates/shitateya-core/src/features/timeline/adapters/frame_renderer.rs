@@ -11,7 +11,9 @@ use image::imageops::{self, FilterType};
 use image::{ColorType, ImageEncoder, ImageFormat, Rgba, RgbaImage};
 
 use super::adjustment_clip_renderer::apply_adjustment_clip;
-use super::depth_camera_renderer::composite_depth_camera_stage_onto_canvas;
+use super::depth_camera_renderer::{
+    composite_depth_camera_stage_onto_canvas, DepthBehindParticles,
+};
 use super::particle_renderer::composite_particle_layers_onto_canvas;
 use super::smooth_zoom_renderer::{render_smooth_zoom_frame, render_smooth_zoom_opaque_frame};
 use super::styled_transition_renderer::apply_styled_transition;
@@ -24,9 +26,10 @@ use crate::features::timeline::application::ports::{
 use crate::features::timeline::domain::{
     angled_wipe_mask_alpha, apply_clip_color_pipeline_rgba, apply_clip_keyer_rgba_scaled,
     apply_tracked_mosaic_blur_rgba, dip_to_color_channel, film_grain_frame_seed, fit_target_box,
-    is_model3d_path, slide_in_x_px, vignette_angle_for_intensity, ActiveFrameLayer, AdjustmentClip,
-    AdjustmentPlacement, ClipFitMode, ClipKeyerSpec, ClipTransform, CustomLutEntry, EffectKind,
-    EffectSpec, Model3dClipSpec, ParticleLayerDepth, PreviewTransitionMode, RenderedTimelineFrame,
+    is_model3d_path, should_composite_behind_particles_in_depth_stage, slide_in_x_px,
+    vignette_angle_for_intensity, ActiveFrameLayer, AdjustmentClip, AdjustmentPlacement,
+    ClipFitMode, ClipKeyerSpec, ClipTransform, CustomLutEntry, EffectKind, EffectSpec,
+    Model3dClipSpec, ParticleLayerDepth, PreviewTransitionMode, RenderedTimelineFrame,
     SmoothZoomMapping, SubtitleMotionPlan, TimelineBlendMode, TimelineError, TimelineFrameSpec,
 };
 use crate::media_binaries::{resolve_media_binary, MediaBinary};
@@ -189,9 +192,21 @@ impl RealTimelineFrameRenderer {
                 .max()
         });
         let skip_depth_planes = depth_stage_track_order.is_some();
+        let has_behind_particles = spec
+            .particle_layers
+            .iter()
+            .any(|layer| layer.enabled && layer.depth == ParticleLayerDepth::Behind);
+        let behind_in_depth_stage = should_composite_behind_particles_in_depth_stage(
+            skip_depth_planes,
+            has_behind_particles,
+            spec.layers
+                .iter()
+                .filter(|layer| layer.depth_plane.as_ref().is_some_and(|p| p.enabled))
+                .map(&resolve_layer_order),
+        );
 
         let mut layer_cursor = 0usize;
-        if track_count <= 1 {
+        if track_count <= 1 && !behind_in_depth_stage {
             composite_particle_layers_onto_canvas(
                 &mut canvas,
                 &spec.particle_layers,
@@ -240,10 +255,17 @@ impl RealTimelineFrameRenderer {
 
             if depth_stage_track_order == Some(track_order) {
                 if let Some(depth_cam) = active_depth_camera {
+                    let behind_particles = behind_in_depth_stage.then_some(DepthBehindParticles {
+                        layers: &spec.particle_layers,
+                        frame_index: spec.frame_index,
+                        fps: spec.fps,
+                        scale: preview_scale,
+                    });
                     composite_depth_camera_stage_onto_canvas(
                         &mut canvas,
                         spec,
                         depth_cam,
+                        behind_particles,
                         &mut active_clip_ids,
                     )?;
                 }
@@ -255,7 +277,7 @@ impl RealTimelineFrameRenderer {
                 }
             }
 
-            if track_count >= 2 && track_order == 0 {
+            if track_count >= 2 && track_order == 0 && !behind_in_depth_stage {
                 composite_particle_layers_onto_canvas(
                     &mut canvas,
                     &spec.particle_layers,
