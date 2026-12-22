@@ -398,9 +398,9 @@ shitateya cli apply ./reel.sht update_clip_transform '{
 
 ---
 
-## 5. MCP ツール一覧（全 106 ツール）
+## 5. MCP ツール一覧（全 112 ツール）
 
-`shitateya mcp` の `tools/list`（および `shitateya cli tools`）が返す全 106 ツールの一覧です。この一覧と実装の同期は CI（`scripts/arch-check.py` および `src/scenarios/mcp-docs-sync.test.ts`）で自動検証されます。
+`shitateya mcp` の `tools/list`（および `shitateya cli tools`）が返す全 112 ツールの一覧です。この一覧と実装の同期は CI（`scripts/arch-check.py` および `src/scenarios/mcp-docs-sync.test.ts`）で自動検証されます。
 
 | カテゴリ | ツール名 | 主な用途 |
 | :--- | :--- | :--- |
@@ -419,6 +419,7 @@ shitateya cli apply ./reel.sht update_clip_transform '{
 | **3D モデル合成・モーション** | `add_3d_layer`, `add_3d_timeline_clip`, `update_3d_clip_motion` | `.glb`/`.obj` 3D モデルを Photo の非破壊レイヤーとして配置（回転・拡大縮小・位置・カメラ・照明・質感指定、PNG/JPEG/WebP/PSD 書き出し対応）、タイムライン上への透過 3D オーバーレイ配置とキーフレーム回転・カメラワーク設定、既存 3D クリップの回転・正面停止・照明のその場更新（確認再生・MP4 書き出し一致） |
 | **共有素材ライブラリー** | `save_to_asset_library`, `search_asset_library`, `get_asset_library_recipe`, `import_from_asset_library` | 作品を横断して再利用できる共有素材ライブラリーへ 3D モデル（`.glb`/`.gltf`/`.obj`/`.stl`・付随 `.mtl`/テクスチャ同梱）・画像・動画・音声を自動サムネイル・造形スペック・制作レシピ（生成スクリプト／AI プロンプト／品質メモ／タグ）付きで保管、横断検索、完全なレシピカード取得、別作品への 1 ステップ取り込みと使用プロジェクト記録 |
 | **設定資料・外部連携** | `get_bible_context`, `propose_bible_change`, `list_bible_proposals`, `decide_bible_proposal`, `preview_bible_external_send` | 作品・話・場面・カットで有効な設定・採用版・例外・意図的除外の同一取得（別作品・未公開情報の自動除外）、差分プレビュー・重複防止・競合検出付きの変更提案キュー、明示的な採用・却下・取り消し・競合再確認、既定オフ・対象選択式の外部送信プレビュー |
+| **奥行き演出・型抜き合成・粒子演出** | `get_compositing_state`, `set_depth_camera`, `set_clip_depth_plane`, `set_clip_track_matte`, `upsert_particle_layer`, `remove_particle_layer` | 2.5D 奥行きカメラ＆被写界深度・キーフレームとクリップ別奥行き面（`#496`）、アルファ／輝度トラックマット型抜き（`#497`）、決定論的な雨／紙吹雪パーティクル演出と途中区間密度上書き（`#499`）の設定・部分更新・一覧確認・解除 |
 | **プレビュー・書き出し** | `render_timeline_frame`, `export_image`, `export_psd`, `export_video` | 任意時刻のタイムライン PNG プレビュー、PNG/JPEG/WebP 静止画書き出し、Photoshop 互換マルチレイヤー `.psd` 書き出し、FFmpeg MP4 動画書き出し |
 
 ---
