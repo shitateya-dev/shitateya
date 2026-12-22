@@ -26,6 +26,8 @@ import type {
   LayerTransformDto,
   ShapeKindDto,
 } from "../../generated/bindings";
+import { ColorSwatchesPanel, type SwatchApplyTarget } from "../photo/ColorSwatchesPanel";
+import { gradientPatternActions } from "../photo/gradientPatternStore";
 import {
   executeAddLayerEffect,
   executeRemoveLayerEffect,
@@ -36,6 +38,7 @@ import {
 import {
   createDefaultLayerEffect,
   DEFAULT_LAYER_TRANSFORM,
+  photoProActions,
   resolveEffectiveLayerEffects,
   resolveEffectiveLayerTransform,
   usePhotoProState,
@@ -870,8 +873,20 @@ export function LayerTransformEffectsPanel({
 
   if (!layer) {
     return (
-      <div className="px-2.5 py-3 text-[11px] text-[var(--text-muted)]">
-        レイヤーを選択すると自由変形とエフェクトを編集できます。
+      <div data-testid="layer-transform-effects-panel" className="space-y-2.5 px-2.5 py-2">
+        <div className="text-[11px] text-[var(--text-muted)]">
+          レイヤーを選択すると自由変形とエフェクトを編集できます。
+        </div>
+        <ColorSwatchesPanel
+          studio={studio}
+          layer={null}
+          currentLayerColorHex={proState.foregroundHex}
+          onApplyColorToTarget={(_target, hex) => {
+            photoProActions.setForegroundHex(hex);
+            photoProActions.setTextDraft({ colorHex: hex.toLowerCase() });
+            photoProActions.setShapeDraft({ fillHex: hex.toLowerCase() });
+          }}
+        />
       </div>
     );
   }
@@ -1006,6 +1021,61 @@ export function LayerTransformEffectsPanel({
 
   const scaleXPct = Math.round((transform.scaleX ?? 1) * 100);
   const scaleYPct = Math.round((transform.scaleY ?? 1) * 100);
+  const hasSolidFillTarget = !showTextEditor && !showShapeEditor && layer.kind === "solid_fill";
+  const currentLayerColorHex =
+    textEditorState?.colorHex ??
+    shapeEditorState?.fillHex ??
+    layer.fillHex ??
+    proState.foregroundHex;
+
+  const handleApplyColorSwatch = (target: SwatchApplyTarget, hex: string) => {
+    const lowerHex = hex.toLowerCase();
+    photoProActions.setForegroundHex(hex);
+    if (target === "text_color" && textEditorState) {
+      commitTextEdit({ colorHex: lowerHex });
+      return;
+    }
+    if (target === "text_outline" && textEditorState) {
+      commitTextEdit({
+        outlineEnabled: true,
+        outlineColorHex: lowerHex,
+        outlineWidth: Math.max(2, textEditorState.outlineWidth),
+      });
+      return;
+    }
+    if (target === "shape_fill" && shapeEditorState) {
+      commitShapeEdit({ fillEnabled: true, fillHex: lowerHex });
+      return;
+    }
+    if (target === "shape_stroke" && shapeEditorState) {
+      commitShapeEdit({
+        strokeEnabled: true,
+        strokeWidth: Math.max(2, shapeEditorState.strokeWidth),
+        strokeHex: lowerHex,
+      });
+      return;
+    }
+    if (target === "solid_fill" && hasSolidFillTarget && !disabled) {
+      gradientPatternActions.updateLayerGradient(
+        layer.id,
+        {
+          enabled: true,
+          kind: "linear",
+          opacity: 1,
+          blendMode: "normal",
+          reverse: false,
+          stops: [
+            { offset: 0, color: lowerHex, opacity: 1 },
+            { offset: 1, color: lowerHex, opacity: 1 },
+          ],
+        },
+        studio.project?.id ?? null,
+      );
+      return;
+    }
+    photoProActions.setTextDraft({ colorHex: lowerHex });
+    photoProActions.setShapeDraft({ fillHex: lowerHex });
+  };
 
   return (
     <div data-testid="layer-transform-effects-panel" className="space-y-2.5 px-2.5 py-2">
@@ -1057,6 +1127,19 @@ export function LayerTransformEffectsPanel({
           onChange={commitShapeEdit}
         />
       )}
+
+      {/* Photoshop-Grade Color Swatches, Dominant Extractor & WCAG Contrast Checker (Issue #328) */}
+      <ColorSwatchesPanel
+        studio={studio}
+        layer={effectiveLayer}
+        disabled={disabled}
+        hasTextTarget={Boolean(textEditorState)}
+        hasShapeTarget={Boolean(shapeEditorState)}
+        shapeIsLine={shapeEditorState?.kind === "line"}
+        hasSolidFillTarget={hasSolidFillTarget}
+        currentLayerColorHex={currentLayerColorHex}
+        onApplyColorToTarget={handleApplyColorSwatch}
+      />
 
       {/* Position X / Y */}
       <div className="space-y-1.5">
