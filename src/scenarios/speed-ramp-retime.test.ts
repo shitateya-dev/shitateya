@@ -323,4 +323,32 @@ describe("スピードランプ＆リタイムカーブ / 逆再生 / フリー�
     expect(onApply).toHaveBeenCalledWith(clipId, currentConfig, finalRetimedMs);
     expect(changeHistory).toHaveLength(5);
   });
+
+  it("シナリオ 4 (Issue #359): 10秒以上・1分以上のクリップでもスピードランプ見出しが途中改行されず、尺変化の矢印も単一記号「→」で分断されない", () => {
+    for (const longDurationMs of [12_000, 125_000]) {
+      const html = renderToStaticMarkup(
+        createElement(SpeedRampPanel, {
+          clipId: `clip_long_${longDurationMs}`,
+          sourceDurationMs: longDurationMs,
+          playheadOffsetMs: 3_000,
+          config: applySpeedRampPreset("montage-jump-in", longDurationMs),
+          onChange: () => {},
+        }),
+      );
+
+      expect(html).toContain('data-testid="speed-ramp-header"');
+      expect(html).toMatch(/data-testid="speed-ramp-header"[^>]*class="[^"]*flex-wrap[^"]*"/);
+      expect(html).toMatch(
+        /data-testid="speed-ramp-title"[^>]*class="[^"]*whitespace-nowrap[^"]*"[^>]*>スピードランプ<\/span>/,
+      );
+      expect(html).toMatch(
+        /data-testid="speed-ramp-duration-readout"[^>]*class="[^"]*whitespace-nowrap[^"]*"/,
+      );
+      expect(html).toMatch(
+        /data-testid="speed-ramp-duration-arrow"[^>]*class="[^"]*whitespace-nowrap[^"]*"[^>]*>→<\/span>/,
+      );
+      expect(html).not.toContain("-&gt;");
+      expect(html).not.toContain("スピードランプ / リタイム");
+    }
+  });
 });

@@ -254,6 +254,7 @@ export interface DeliverComplianceSuggestedAction {
   readonly type:
     | "open_project_settings"
     | "match_canvas_resolution"
+    | "match_preset_resolution"
     | "apply_loudness"
     | "trim_to_limit";
   readonly label: string;
@@ -282,6 +283,27 @@ export interface DeliverComplianceReport {
 
 export function getDeliverSocialPreset(id: DeliverSocialPresetId): DeliverSocialPresetSpec {
   return DELIVER_SOCIAL_PRESETS.find((preset) => preset.id === id) ?? DELIVER_SOCIAL_PRESETS[0];
+}
+
+export type DeliverSummaryPlatformId = "youtube_4k" | "youtube_1080p" | "tiktok_reels" | "x_post";
+
+/**
+ * Maps a delivery social preset to the legacy platform compliance badge ID it supersedes,
+ * preventing duplicate or contradictory badges for the same platform in the summary bar.
+ */
+export function mapDeliverPresetToSummaryPlatformId(
+  presetId: DeliverSocialPresetId,
+): DeliverSummaryPlatformId | null {
+  switch (presetId) {
+    case "youtube_1080p":
+      return "youtube_1080p";
+    case "shorts_tiktok_reels":
+      return "tiktok_reels";
+    case "x_twitter":
+      return "x_post";
+    default:
+      return null;
+  }
 }
 
 export function mapLegacySnsToDeliverPreset(
@@ -486,12 +508,34 @@ export function evaluateDeliverCompliance(
 
   const checks: DeliverComplianceCheck[] = [];
 
-  // 1. Aspect ratio match against project canvas
+  // 1. Aspect ratio match against BOTH platform preset requirement and project canvas
   const canvasRatio = canvasWidth / canvasHeight;
   const targetRatio = targetWidth / targetHeight;
-  const aspectDiffRatio = Math.abs(canvasRatio - targetRatio) / Math.max(canvasRatio, targetRatio);
+  const hasFixedPresetAspect =
+    preset.width != null && preset.height != null && !preset.adaptOrientationToCanvas;
+  const presetRatio = resolved.width / resolved.height;
+  const presetTargetDiffRatio = hasFixedPresetAspect
+    ? Math.abs(presetRatio - targetRatio) / Math.max(presetRatio, targetRatio)
+    : 0;
+  const canvasTargetDiffRatio =
+    Math.abs(canvasRatio - targetRatio) / Math.max(canvasRatio, targetRatio);
 
-  if (aspectDiffRatio > 0.06) {
+  if (presetTargetDiffRatio > 0.06) {
+    const presetDesc = describeAspect(resolved.width, resolved.height);
+    const targetDesc = describeAspect(targetWidth, targetHeight);
+    checks.push({
+      id: "aspect",
+      label: "縦横比",
+      status: "warn",
+      message: `出力比率（${targetDesc} ${targetWidth}×${targetHeight}）は ${preset.shortLabel} 推奨比率（${presetDesc} ${resolved.width}×${resolved.height}）と異なります。推奨比率で配信するにはプリセット解像度へ合わせるか、作品比率に合うプリセットへ切り替えてください`,
+      suggestedAction: {
+        type: "match_preset_resolution",
+        label: `${presetDesc}に合わせる`,
+        targetWidth: resolved.width,
+        targetHeight: resolved.height,
+      },
+    });
+  } else if (canvasTargetDiffRatio > 0.06) {
     const canvasDesc = describeAspect(canvasWidth, canvasHeight);
     const targetDesc = describeAspect(targetWidth, targetHeight);
     checks.push({

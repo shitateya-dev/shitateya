@@ -1,5 +1,5 @@
 import { ArrowLeftRight, ChevronRight, Palette, Plus, Sparkles, Trash2, Wand2 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import type { StudioStateController } from "../../app/useStudioState";
 import type { LayerDto_Serialize, ProjectSnapshotDto_Serialize } from "../../generated/bindings";
 import {
@@ -53,6 +53,25 @@ export interface ColorSwatchesPanelProps {
 interface TargetOption {
   readonly id: SwatchApplyTarget;
   readonly label: string;
+}
+
+export function resolveNextSwatchApplyTarget(params: {
+  readonly prevTarget: SwatchApplyTarget;
+  readonly prevLayerId: string | null;
+  readonly prevDefaultTarget: SwatchApplyTarget;
+  readonly nextLayerId: string | null;
+  readonly nextDefaultTarget: SwatchApplyTarget;
+  readonly nextTargetOptions: readonly { readonly id: SwatchApplyTarget }[];
+}): SwatchApplyTarget {
+  if (
+    params.prevLayerId !== params.nextLayerId ||
+    params.prevDefaultTarget !== params.nextDefaultTarget
+  ) {
+    return params.nextDefaultTarget;
+  }
+  return params.nextTargetOptions.some((opt) => opt.id === params.prevTarget)
+    ? params.prevTarget
+    : params.nextDefaultTarget;
 }
 
 function buildTargetOptions(
@@ -242,18 +261,38 @@ export function ColorSwatchesPanel({
   const [brandNameDraft, setBrandNameDraft] = useState("");
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
 
+  const layerId = layer?.id ?? null;
   const targetOptions = useMemo(
     () => buildTargetOptions(hasTextTarget, hasShapeTarget, shapeIsLine, hasSolidFillTarget),
     [hasTextTarget, hasShapeTarget, shapeIsLine, hasSolidFillTarget],
   );
   const defaultTarget = targetOptions[0]?.id ?? "foreground";
-  const [selectedTarget, setSelectedTarget] = useState<SwatchApplyTarget>(defaultTarget);
+  const [targetSelection, setTargetSelection] = useState<{
+    readonly layerId: string | null;
+    readonly defaultTarget: SwatchApplyTarget;
+    readonly target: SwatchApplyTarget;
+  }>({
+    layerId,
+    defaultTarget,
+    target: defaultTarget,
+  });
 
-  useEffect(() => {
-    setSelectedTarget((prev) =>
-      targetOptions.some((opt) => opt.id === prev) ? prev : defaultTarget,
-    );
-  }, [defaultTarget, targetOptions]);
+  const selectedTarget = resolveNextSwatchApplyTarget({
+    prevTarget: targetSelection.target,
+    prevLayerId: targetSelection.layerId,
+    prevDefaultTarget: targetSelection.defaultTarget,
+    nextLayerId: layerId,
+    nextDefaultTarget: defaultTarget,
+    nextTargetOptions: targetOptions,
+  });
+
+  const handleSelectTarget = (nextTarget: SwatchApplyTarget) => {
+    setTargetSelection({
+      layerId,
+      defaultTarget,
+      target: nextTarget,
+    });
+  };
 
   const activeBuiltinPalette = useMemo(
     () => findBuiltinPalette(store.selectedBuiltinPaletteId),
@@ -389,7 +428,7 @@ export function ColorSwatchesPanel({
                   data-testid={`color-swatches-target-${opt.id}`}
                   aria-pressed={active}
                   disabled={disabled && opt.id !== "contrast_bg" && opt.id !== "foreground"}
-                  onClick={() => setSelectedTarget(opt.id)}
+                  onClick={() => handleSelectTarget(opt.id)}
                   className={`h-[20px] shrink-0 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors disabled:opacity-45 ${
                     active
                       ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"

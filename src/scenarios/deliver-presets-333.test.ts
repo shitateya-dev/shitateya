@@ -8,6 +8,7 @@ import {
   estimateExportFileSize,
   evaluateDeliverCompliance,
   getDeliverSocialPreset,
+  mapDeliverPresetToSummaryPlatformId,
   resolveDeliverPresetForCanvas,
 } from "../features/topbar/deliverPresetsEngine";
 import { ExportModal } from "../features/topbar/ExportModal";
@@ -464,5 +465,81 @@ describe("ワンクリック配信プリセット・予想ファイル容量見�
     expect(bodyIdx).toBeGreaterThan(-1);
     expect(summaryIdx).toBeGreaterThan(bodyIdx);
     expect(footerIdx).toBeGreaterThan(summaryIdx);
+  });
+
+  it("シナリオ 5 (Issue #358): 縦型プリセットに対する横型出力の誤適合を防ぎ、下部サマリー行の重複・相反バッジを解消する", async () => {
+    const landscapeCanvas = { width: 1920, height: 1080, fps: 30 };
+
+    // 1. 縦型 Shorts プリセットに対して横型 1920×1080 出力を指定しても、絶対に「適合」と誤判定されない
+    const mismatchedHorizontalOnShorts = evaluateDeliverCompliance(
+      "shorts_tiktok_reels",
+      landscapeCanvas,
+      45_000,
+      "lufs_14",
+      { width: 1920, height: 1080 },
+    );
+    expect(mismatchedHorizontalOnShorts.overallStatus).toBe("warn");
+    expect(mismatchedHorizontalOnShorts.warningCount).toBeGreaterThanOrEqual(1);
+    const aspectCheck = mismatchedHorizontalOnShorts.checks.find((c) => c.id === "aspect");
+    expect(aspectCheck?.status).toBe("warn");
+    expect(aspectCheck?.message).toContain("9:16 縦型");
+    expect(aspectCheck?.suggestedAction?.type).toBe("match_preset_resolution");
+
+    // 2. 配信プリセットと旧プラットフォームバッジの対応マッピングが一貫している
+    expect(mapDeliverPresetToSummaryPlatformId("youtube_1080p")).toBe("youtube_1080p");
+    expect(mapDeliverPresetToSummaryPlatformId("shorts_tiktok_reels")).toBe("tiktok_reels");
+    expect(mapDeliverPresetToSummaryPlatformId("x_twitter")).toBe("x_post");
+    expect(mapDeliverPresetToSummaryPlatformId("archive_master")).toBeNull();
+
+    // 3. ExportModal の下部サマリー行で Shorts 選択時に「要確認」と緑の「TikTok・Reels 縦型」が同時出現しない
+    const client = createBrowserStudioClient();
+    const project = await client.createProject({
+      name: "Compliance_Consistency_358",
+      canvas: { width: 1920, height: 1080, fps: 30, backgroundHex: "#141518" },
+    });
+    const baseTimeline = await client.getTimeline(project.id);
+    const timeline: TimelineSnapshotDto_Serialize = {
+      ...baseTimeline,
+      totalDurationMs: 18_000,
+      fps: 30,
+    };
+    const studio = buildMockStudio(project, timeline, {
+      workspace: "timeline",
+      exportModalOpen: true,
+    });
+
+    const shortsHtml = renderToStaticMarkup(
+      createElement(ExportModal, {
+        studio,
+        initialTarget: "video",
+        initialDeliverPresetId: "shorts_tiktok_reels",
+        onOpenProjectSettings: () => {},
+      }),
+    );
+    const shortsSummarySlice = shortsHtml.slice(
+      shortsHtml.indexOf('data-testid="export-estimate-summary"'),
+      shortsHtml.indexOf('data-testid="export-modal-footer"'),
+    );
+    // tiktok_reels 判定は1件のみで、中央チェックと同じ warn（要確認）のみ表示され、緑の旧バッジと矛盾しない
+    expect(shortsSummarySlice.match(/data-compliance-platform="tiktok_reels"/g)).toHaveLength(1);
+    expect(shortsSummarySlice).toContain(
+      'data-compliance-platform="tiktok_reels" data-compliance-status="warn"',
+    );
+    expect(shortsSummarySlice).not.toContain("TikTok・Reels 縦型");
+
+    // 4. 初期 16:9 / YouTube 1080p 時も下部サマリー行に YouTube 1080p バッジが重複表示されない
+    const ytHtml = renderToStaticMarkup(
+      createElement(ExportModal, {
+        studio,
+        initialTarget: "video",
+        initialDeliverPresetId: "youtube_1080p",
+      }),
+    );
+    const ytSummarySlice = ytHtml.slice(
+      ytHtml.indexOf('data-testid="export-estimate-summary"'),
+      ytHtml.indexOf('data-testid="export-modal-footer"'),
+    );
+    expect(ytSummarySlice.match(/data-compliance-platform="youtube_1080p"/g)).toHaveLength(1);
+    expect(ytSummarySlice).not.toContain(">YouTube 1080p<");
   });
 });
