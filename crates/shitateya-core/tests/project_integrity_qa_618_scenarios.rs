@@ -466,7 +466,8 @@ fn scenario_a_bible_revision_visibility_scope_and_undo_guards() {
             .is_err());
     }
 
-    // Project スコープ省略時に episode_id ("ep_1") ではなく project_id へ保存される
+    // Project スコープ省略時に episode_id ("ep_1") ではなく project_id へ保存され、
+    // 作品全体の有効コンテキスト（未指定の話）に v1 採用・source="作品" として反映される
     let adoption_count_before = app
         .get_project(&pid)
         .unwrap()
@@ -486,7 +487,7 @@ fn scenario_a_bible_revision_visibility_scope_and_undo_guards() {
                 base_revision_hash: None,
                 idempotency_key: Some("idem_proj_adopt".to_string()),
                 payload: BibleProposalPayload {
-                    adopted_version_number: Some(2),
+                    adopted_version_number: Some(1),
                     ..Default::default()
                 },
                 reason: "作品既定版設定".to_string(),
@@ -512,13 +513,286 @@ fn scenario_a_bible_revision_visibility_scope_and_undo_guards() {
         a.entry_id == "entry_note"
             && a.scope_kind == BibleAdoptionScopeKind::Project
             && a.scope_id == pid
-            && a.adopted_version_number == 2
+            && a.adopted_version_number == 1
     }));
     assert!(!after_proj_adopt.adoptions.iter().any(|a| {
         a.entry_id == "entry_note"
             && a.scope_kind == BibleAdoptionScopeKind::Project
             && a.scope_id == "ep_1"
     }));
+    let proj_ctx = app
+        .get_bible_context(
+            &pid,
+            &BibleContextQuery {
+                episode_id: Some("ep_unlisted".to_string()),
+                include_internal: true,
+                ..Default::default()
+            },
+        )
+        .expect("context for unlisted episode");
+    let note_ctx = proj_ctx
+        .entries
+        .iter()
+        .find(|e| e.entry_id == "entry_note")
+        .expect("entry_note visible with include_internal");
+    assert_eq!(note_ctx.adopted_version_number, 1);
+    assert_eq!(note_ctx.adoption_source_kind, "作品");
+
+    // Series スコープ省略時の SetAdoption も project_id に保存され有効コンテキストへ反映される
+    let (_, series_adopt) = app
+        .propose_bible_change(
+            &pid,
+            ProposeBibleChangeRequest {
+                operation: BibleProposalOperation::SetAdoption,
+                target_entry_id: Some("entry_aoi".to_string()),
+                target_scope_kind: Some(BibleCastingScopeLevel::Series),
+                target_scope_id: None,
+                base_revision_hash: None,
+                idempotency_key: Some("idem_series_adopt".to_string()),
+                payload: BibleProposalPayload {
+                    adopted_version_number: Some(2),
+                    ..Default::default()
+                },
+                reason: "シリーズ既定版".to_string(),
+                source_label: "CLI".to_string(),
+                now_iso: String::new(),
+            },
+        )
+        .expect("propose series adoption");
+    app.decide_bible_proposal(
+        &pid,
+        DecideBibleProposalRequest {
+            proposal_id: series_adopt.proposal.proposal_id,
+            decision: BibleProposalDecision::Apply,
+            note: String::new(),
+            allow_unpin: false,
+            now_iso: String::new(),
+        },
+    )
+    .expect("apply series adoption");
+    let after_series_adopt = app.get_project(&pid).unwrap().document.bible.unwrap();
+    assert!(after_series_adopt.adoptions.iter().any(|a| {
+        a.entry_id == "entry_aoi"
+            && a.scope_kind == BibleAdoptionScopeKind::Project
+            && a.scope_id == pid
+            && a.adopted_version_number == 2
+    }));
+
+    // CreateEntry 後に UpdateEntry や pinned 参照が入った状態での CreateEntry Undo を拒否
+    let (_, created_prop) = app
+        .propose_bible_change(
+            &pid,
+            ProposeBibleChangeRequest {
+                operation: BibleProposalOperation::CreateEntry,
+                target_entry_id: None,
+                target_scope_kind: None,
+                target_scope_id: None,
+                base_revision_hash: None,
+                idempotency_key: Some("idem_create_then_edit".to_string()),
+                payload: BibleProposalPayload {
+                    kind: Some(BibleEntryKind::Prop),
+                    scope: Some(BibleEntryScope::Project),
+                    title: Some("ランタン".to_string()),
+                    summary: Some("初版".to_string()),
+                    ..Default::default()
+                },
+                reason: "新規小物".to_string(),
+                source_label: "CLI".to_string(),
+                now_iso: String::new(),
+            },
+        )
+        .expect("propose create");
+    let (_, applied_create) = app
+        .decide_bible_proposal(
+            &pid,
+            DecideBibleProposalRequest {
+                proposal_id: created_prop.proposal.proposal_id.clone(),
+                decision: BibleProposalDecision::Apply,
+                note: String::new(),
+                allow_unpin: false,
+                now_iso: String::new(),
+            },
+        )
+        .expect("apply create");
+    let new_eid = applied_create
+        .undo_snapshot
+        .as_ref()
+        .and_then(|u| u.created_entry_id.clone())
+        .expect("created_entry_id");
+    let (_, upd_new) = app
+        .propose_bible_change(
+            &pid,
+            ProposeBibleChangeRequest {
+                operation: BibleProposalOperation::UpdateEntry,
+                target_entry_id: Some(new_eid.clone()),
+                target_scope_kind: None,
+                target_scope_id: None,
+                base_revision_hash: None,
+                idempotency_key: Some("idem_upd_new_prop".to_string()),
+                payload: BibleProposalPayload {
+                    summary: Some("改訂版".to_string()),
+                    ..Default::default()
+                },
+                reason: "改訂".to_string(),
+                source_label: "CLI".to_string(),
+                now_iso: String::new(),
+            },
+        )
+        .expect("propose upd new");
+    app.decide_bible_proposal(
+        &pid,
+        DecideBibleProposalRequest {
+            proposal_id: upd_new.proposal.proposal_id,
+            decision: BibleProposalDecision::Apply,
+            note: String::new(),
+            allow_unpin: false,
+            now_iso: String::new(),
+        },
+    )
+    .expect("apply upd new");
+    assert!(app
+        .decide_bible_proposal(
+            &pid,
+            DecideBibleProposalRequest {
+                proposal_id: created_prop.proposal.proposal_id,
+                decision: BibleProposalDecision::Undo,
+                note: String::new(),
+                allow_unpin: false,
+                now_iso: String::new(),
+            },
+        )
+        .is_err());
+    assert!(app
+        .get_project(&pid)
+        .unwrap()
+        .document
+        .bible
+        .unwrap()
+        .entries
+        .iter()
+        .any(|e| e.entry_id == new_eid && e.current_version_number == 2));
+
+    // CreateEntry 後に pinned 採用版から参照されている場合も Undo を拒否
+    let (_, created_pinned) = app
+        .propose_bible_change(
+            &pid,
+            ProposeBibleChangeRequest {
+                operation: BibleProposalOperation::CreateEntry,
+                target_entry_id: None,
+                target_scope_kind: None,
+                target_scope_id: None,
+                base_revision_hash: None,
+                idempotency_key: Some("idem_create_then_pin".to_string()),
+                payload: BibleProposalPayload {
+                    kind: Some(BibleEntryKind::Prop),
+                    scope: Some(BibleEntryScope::Project),
+                    title: Some("コンパス".to_string()),
+                    summary: Some("初版".to_string()),
+                    ..Default::default()
+                },
+                reason: "固定参照テスト".to_string(),
+                source_label: "CLI".to_string(),
+                now_iso: String::new(),
+            },
+        )
+        .expect("propose create pinned");
+    let (_, applied_cp) = app
+        .decide_bible_proposal(
+            &pid,
+            DecideBibleProposalRequest {
+                proposal_id: created_pinned.proposal.proposal_id.clone(),
+                decision: BibleProposalDecision::Apply,
+                note: String::new(),
+                allow_unpin: false,
+                now_iso: String::new(),
+            },
+        )
+        .expect("apply create pinned");
+    let cp_eid = applied_cp
+        .undo_snapshot
+        .as_ref()
+        .and_then(|u| u.created_entry_id.clone())
+        .expect("created_entry_id");
+    let mut cp_doc = app.get_project(&pid).unwrap().document.bible.unwrap();
+    cp_doc.adoptions.push(BibleAdoptionSnapshot {
+        entry_id: cp_eid.clone(),
+        scope_kind: BibleAdoptionScopeKind::Episode,
+        scope_id: "ep_1".to_string(),
+        adopted_version_number: 1,
+        adopted_version_id: format!("{cp_eid}_v1"),
+        pinned: true,
+        approved: true,
+        reason: "第1話で固定参照".to_string(),
+    });
+    app.set_bible_document(&pid, Some(cp_doc)).unwrap();
+    assert!(app
+        .decide_bible_proposal(
+            &pid,
+            DecideBibleProposalRequest {
+                proposal_id: created_pinned.proposal.proposal_id,
+                decision: BibleProposalDecision::Undo,
+                note: String::new(),
+                allow_unpin: false,
+                now_iso: String::new(),
+            },
+        )
+        .is_err());
+
+    // UpdateEntry と SetAdoption の適用時スコープ変更拒否も確認
+    for (op, key, payload) in [
+        (
+            BibleProposalOperation::UpdateEntry,
+            "idem_scope_shift_upd",
+            BibleProposalPayload {
+                summary: Some("越境更新".to_string()),
+                ..Default::default()
+            },
+        ),
+        (
+            BibleProposalOperation::SetAdoption,
+            "idem_scope_shift_adopt",
+            BibleProposalPayload {
+                adopted_version_number: Some(2),
+                ..Default::default()
+            },
+        ),
+    ] {
+        let (_, p) = app
+            .propose_bible_change(
+                &pid,
+                ProposeBibleChangeRequest {
+                    operation: op,
+                    target_entry_id: Some("entry_note".to_string()),
+                    target_scope_kind: Some(BibleCastingScopeLevel::Episode),
+                    target_scope_id: Some("ep_2".to_string()),
+                    base_revision_hash: None,
+                    idempotency_key: Some(key.to_string()),
+                    payload,
+                    reason: "スコープ変更後適用".to_string(),
+                    source_label: "CLI".to_string(),
+                    now_iso: String::new(),
+                },
+            )
+            .expect("propose shifted");
+        let mut shifted = app.get_project(&pid).unwrap().document.bible.unwrap();
+        shifted.entries[1].owner_project_id = "other_proj".to_string();
+        app.set_bible_document(&pid, Some(shifted)).unwrap();
+        assert!(app
+            .decide_bible_proposal(
+                &pid,
+                DecideBibleProposalRequest {
+                    proposal_id: p.proposal.proposal_id,
+                    decision: BibleProposalDecision::Apply,
+                    note: String::new(),
+                    allow_unpin: false,
+                    now_iso: String::new(),
+                },
+            )
+            .is_err());
+        let mut restored = app.get_project(&pid).unwrap().document.bible.unwrap();
+        restored.entries[1].owner_project_id = pid.clone();
+        app.set_bible_document(&pid, Some(restored)).unwrap();
+    }
 
     // Episode スコープ省略時の AddCastingOverride が project_id ではなく ep_1 へ保存される
     let (_, ep_ov) = app
@@ -738,6 +1012,116 @@ fn scenario_a_bible_revision_visibility_scope_and_undo_guards() {
         .adoptions
         .iter()
         .any(|a| a.entry_id == "entry_aoi" && a.scope_id == "ep_2" && a.pinned));
+
+    // UpdateEntry 適用後に人手編集でハッシュが変化した場合も古い Undo を拒否
+    let (_, manual_prop) = app
+        .propose_bible_change(
+            &pid,
+            ProposeBibleChangeRequest {
+                operation: BibleProposalOperation::UpdateEntry,
+                target_entry_id: Some("entry_note".to_string()),
+                target_scope_kind: None,
+                target_scope_id: None,
+                base_revision_hash: None,
+                idempotency_key: Some("idem_manual_edit_undo".to_string()),
+                payload: BibleProposalPayload {
+                    summary: Some("提案更新版".to_string()),
+                    ..Default::default()
+                },
+                reason: "手動編集競合".to_string(),
+                source_label: "CLI".to_string(),
+                now_iso: String::new(),
+            },
+        )
+        .expect("propose manual");
+    app.decide_bible_proposal(
+        &pid,
+        DecideBibleProposalRequest {
+            proposal_id: manual_prop.proposal.proposal_id.clone(),
+            decision: BibleProposalDecision::Apply,
+            note: String::new(),
+            allow_unpin: false,
+            now_iso: String::new(),
+        },
+    )
+    .expect("apply manual");
+    let mut manual_doc = app.get_project(&pid).unwrap().document.bible.unwrap();
+    if let Some(e) = manual_doc
+        .entries
+        .iter_mut()
+        .find(|e| e.entry_id == "entry_note")
+    {
+        e.summary = "人手修正後の本文".to_string();
+        e.recompute_hash();
+    }
+    app.set_bible_document(&pid, Some(manual_doc)).unwrap();
+    assert!(app
+        .decide_bible_proposal(
+            &pid,
+            DecideBibleProposalRequest {
+                proposal_id: manual_prop.proposal.proposal_id,
+                decision: BibleProposalDecision::Undo,
+                note: String::new(),
+                allow_unpin: false,
+                now_iso: String::new(),
+            },
+        )
+        .is_err());
+
+    // SetAdoption 適用後に非固定のまま別版へ上書きされた場合も古い Undo を拒否
+    let (_, adopt_ow) = app
+        .propose_bible_change(
+            &pid,
+            ProposeBibleChangeRequest {
+                operation: BibleProposalOperation::SetAdoption,
+                target_entry_id: Some("entry_note".to_string()),
+                target_scope_kind: Some(BibleCastingScopeLevel::Episode),
+                target_scope_id: Some("ep_2".to_string()),
+                base_revision_hash: None,
+                idempotency_key: Some("idem_adopt_overwrite_undo".to_string()),
+                payload: BibleProposalPayload {
+                    adopted_version_number: Some(1),
+                    ..Default::default()
+                },
+                reason: "非固定上書きテスト".to_string(),
+                source_label: "CLI".to_string(),
+                now_iso: String::new(),
+            },
+        )
+        .expect("propose adopt ow");
+    app.decide_bible_proposal(
+        &pid,
+        DecideBibleProposalRequest {
+            proposal_id: adopt_ow.proposal.proposal_id.clone(),
+            decision: BibleProposalDecision::Apply,
+            note: String::new(),
+            allow_unpin: false,
+            now_iso: String::new(),
+        },
+    )
+    .expect("apply adopt ow");
+    let mut ow_doc = app.get_project(&pid).unwrap().document.bible.unwrap();
+    if let Some(a) = ow_doc
+        .adoptions
+        .iter_mut()
+        .find(|a| a.entry_id == "entry_note" && a.scope_id == "ep_2")
+    {
+        a.adopted_version_number = 2;
+        a.adopted_version_id = "entry_note_v2".to_string();
+    }
+    app.set_bible_document(&pid, Some(ow_doc)).unwrap();
+    assert!(app
+        .decide_bible_proposal(
+            &pid,
+            DecideBibleProposalRequest {
+                proposal_id: adopt_ow.proposal.proposal_id,
+                decision: BibleProposalDecision::Undo,
+                note: String::new(),
+                allow_unpin: false,
+                now_iso: String::new(),
+            },
+        )
+        .is_err());
 
     // AddCastingOverride 適用後に別値へ上書きされた場合も古い提案の Undo を拒否
     let (_, ov_prop) = app
@@ -1048,6 +1432,19 @@ fn scenario_c_psd_group_divider_trailing_nul_and_dimension_guard() {
     assert_eq!(imported.document.layers[2].name, "odd_and_nul Layer 3");
     assert!(!imported.document.layers[2].visible);
 
+    // 30,000 x 1 の上限ちょうど PSD は正常に読み込める
+    let max_ok_bytes = build_psd_v1_raw(
+        30_000,
+        1,
+        &[("境界OK".to_string(), false, false, [10, 20, 30, 255], false)],
+    );
+    let max_ok_path = ws.path("max_ok_30000x1.psd");
+    fs::write(&max_ok_path, max_ok_bytes).expect("write 30000x1 psd");
+    let max_imported = app
+        .import_psd(&pid, &s(&max_ok_path), "gui")
+        .expect("30000x1 PSD must succeed at boundary");
+    assert_eq!(max_imported.document.layers.last().unwrap().name, "境界OK");
+
     // 2. 30,000px を超える幅・高さの PSD はメモリ確保前に寸法上限エラーで拒否
     for (w, h, label) in [
         (16u32, 30_001u32, "too_tall.psd"),
@@ -1097,6 +1494,7 @@ fn scenario_d_save_path_validation_temp_cleanup_and_corrupted_sht_error() {
         ".",
         "..",
         "bad\0name.sht",
+        "/dir/ .sht",
     ] {
         assert!(
             normalize_project_save_path(bad).is_err(),
@@ -1130,22 +1528,20 @@ fn scenario_d_save_path_validation_temp_cleanup_and_corrupted_sht_error() {
         "expected Japanese recovery error mentioning filename, got: {msg}"
     );
 
-    // 3. 保存失敗時に一時ファイルが残らず、file_path も変更されない
+    // 3. 保存失敗時に一時ファイルが残らず、既存 .sht と file_path が変更されない
     let good_path = ws.path("good.sht");
     app.save_project_to_path(&pid, &s(&good_path))
         .expect("initial save");
+    let good_before = fs::read_to_string(&good_path).unwrap();
     let target_dir = ws.path("collision_dir.sht");
     fs::create_dir_all(&target_dir).unwrap();
     assert!(app.save_project_to_path(&pid, &s(&target_dir)).is_err());
+    assert_eq!(fs::read_to_string(&good_path).unwrap(), good_before);
     let after_fail = app.get_project(&pid).unwrap();
     assert_eq!(
         after_fail.file_path.as_deref(),
         Some(s(&good_path).as_str())
     );
-
-    let hub_app = ShitateyaApp::with_in_memory_presets()
-        .with_project_hub_paths(Some(target_dir.clone()), Some(ws.path("projects")));
-    let _ = hub_app.set_default_projects_dir(&s(&ws.path("projects")));
 
     let leftover: Vec<_> = fs::read_dir(&ws.root)
         .unwrap()

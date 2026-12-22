@@ -616,3 +616,23 @@ impl IdGeneratorPort for SequentialIdGenerator {
         format!("{prefix}_{next:04}")
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extra_data_is_group_divider_skips_odd_length_tagged_block_padding() {
+        let mut extra = Vec::new();
+        extra.extend_from_slice(&0u32.to_be_bytes()); // mask len
+        extra.extend_from_slice(&0u32.to_be_bytes()); // blending ranges len
+        extra.extend_from_slice(&[0u8, 0, 0, 0]); // empty Pascal name padded to 4 bytes
+        extra.extend_from_slice(b"8BIMtest");
+        extra.extend_from_slice(&3u32.to_be_bytes()); // odd length = 3
+        extra.extend_from_slice(&[1u8, 2, 3, 0]); // 3 data bytes + 1 even-padding byte
+        extra.extend_from_slice(b"8BIMlsct");
+        extra.extend_from_slice(&4u32.to_be_bytes());
+        extra.extend_from_slice(&1u32.to_be_bytes()); // OpenFolder divider
+        assert!(extra_data_is_group_divider(&extra));
+    }
+}

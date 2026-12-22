@@ -158,3 +158,30 @@ fn canonical_or_lexical(path: &Path) -> PathBuf {
 fn read_error(path: &str) -> impl Fn(io::Error) -> ProjectError + '_ {
     move |err| ProjectError::Storage(format!("Read '{path}' failed: {err}"))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn list_files_allows_exact_limit_and_rejects_limit_plus_one() {
+        let root =
+            std::env::temp_dir().join(format!("shitateya_list_files_limit_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("sub")).unwrap();
+        fs::write(root.join("a.png"), b"1").unwrap();
+        fs::write(root.join("b.png"), b"2").unwrap();
+        fs::write(root.join("sub/c.png"), b"3").unwrap();
+
+        let store = LocalAssetFileStore::default();
+        let exact = store
+            .list_files(root.to_str().unwrap(), 3)
+            .expect("exact limit of 3 files must succeed");
+        assert_eq!(exact.len(), 3);
+
+        fs::write(root.join("sub/d.png"), b"4").unwrap();
+        assert!(store.list_files(root.to_str().unwrap(), 3).is_err());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+}

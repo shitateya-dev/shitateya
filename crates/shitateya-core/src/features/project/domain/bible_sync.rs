@@ -965,6 +965,26 @@ fn scope_level_to_adoption_kind(level: BibleCastingScopeLevel) -> BibleAdoptionS
     }
 }
 
+fn resolve_adoption_scope_id(
+    bible: &ProjectBibleDocument,
+    adopt_kind: BibleAdoptionScopeKind,
+    explicit_scope_id: Option<&str>,
+) -> String {
+    if let Some(sid) = explicit_scope_id.map(str::trim).filter(|s| !s.is_empty()) {
+        return sid.to_string();
+    }
+    match adopt_kind {
+        BibleAdoptionScopeKind::Episode => bible
+            .scope
+            .episode_id
+            .clone()
+            .unwrap_or_else(|| bible.scope.project_id.clone()),
+        BibleAdoptionScopeKind::Project
+        | BibleAdoptionScopeKind::Scene
+        | BibleAdoptionScopeKind::Cut => bible.scope.project_id.clone(),
+    }
+}
+
 fn resolve_target_scope_id(
     bible: &ProjectBibleDocument,
     scope_level: BibleCastingScopeLevel,
@@ -1136,7 +1156,7 @@ pub fn propose_bible_change(
                 .unwrap_or(BibleCastingScopeLevel::Episode);
             let adopt_kind = scope_level_to_adoption_kind(scope_level);
             let scope_id =
-                resolve_target_scope_id(bible, scope_level, req.target_scope_id.as_deref());
+                resolve_adoption_scope_id(bible, adopt_kind, req.target_scope_id.as_deref());
             let prev = bible.adoptions.iter().find(|a| {
                 a.entry_id == target_id && a.scope_kind == adopt_kind && a.scope_id == scope_id
             });
@@ -1347,6 +1367,7 @@ pub fn decide_bible_proposal(
                         details: created.details.clone(),
                         visibility: created.visibility,
                     });
+                    let created_hash = created.revision_hash.clone();
                     bible.entries.push(created);
                     BibleUndoSnapshot {
                         created_entry_id: Some(entry_id),
@@ -1356,8 +1377,8 @@ pub fn decide_bible_proposal(
                         previous_override: None,
                         added_override_key: None,
                         added_adoption_key: None,
-                        applied_entry_version: None,
-                        applied_entry_hash: None,
+                        applied_entry_version: Some(1),
+                        applied_entry_hash: Some(created_hash),
                         applied_adoption: None,
                         applied_override: None,
                     }
@@ -1470,7 +1491,7 @@ pub fn decide_bible_proposal(
                     let scope_level = target_scope_kind.unwrap_or(BibleCastingScopeLevel::Episode);
                     let adopt_kind = scope_level_to_adoption_kind(scope_level);
                     let scope_id =
-                        resolve_target_scope_id(bible, scope_level, target_scope_id.as_deref());
+                        resolve_adoption_scope_id(bible, adopt_kind, target_scope_id.as_deref());
 
                     let existing_pos = bible.adoptions.iter().position(|a| {
                         a.entry_id == tid && a.scope_kind == adopt_kind && a.scope_id == scope_id
@@ -1591,6 +1612,36 @@ pub fn decide_bible_proposal(
                 )
             })?;
             // 変更適用後に後続の編集・固定・上書きが起きている場合は、黙って破壊せず拒否する。
+            if let Some(ref created_eid) = snap.created_entry_id {
+                if let Some(live) = bible.entries.iter().find(|e| e.entry_id == *created_eid) {
+                    let expected_ver = snap.applied_entry_version.unwrap_or(1);
+                    if live.current_version_number != expected_ver {
+                        return Err(ProjectError::InvalidSpec(
+                            "新規登録した設定の後に改訂が加えられているため、作成提案は取り消せません"
+                                .to_string(),
+                        ));
+                    }
+                    if let Some(ref expected_hash) = snap.applied_entry_hash {
+                        if compute_entry_revision_hash(live) != *expected_hash {
+                            return Err(ProjectError::InvalidSpec(
+                                "新規登録した設定の後に手動編集が加えられているため、作成提案は取り消せません"
+                                    .to_string(),
+                            ));
+                        }
+                    }
+                }
+                if !req.allow_unpin
+                    && bible
+                        .adoptions
+                        .iter()
+                        .any(|a| a.entry_id == *created_eid && a.pinned)
+                {
+                    return Err(ProjectError::InvalidSpec(
+                        "新規登録した設定が承認済み固定の採用版から参照されているため、作成提案は取り消せません"
+                            .to_string(),
+                    ));
+                }
+            }
             if let Some(ref prev_entry) = snap.previous_entry {
                 if let Some(live) = bible
                     .entries
