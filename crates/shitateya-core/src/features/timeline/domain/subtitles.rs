@@ -9,6 +9,7 @@ pub const MIN_SUBTITLE_FONT_WEIGHT: u16 = 100;
 pub const MAX_SUBTITLE_FONT_WEIGHT: u16 = 900;
 pub const MIN_SUBTITLE_LETTER_SPACING: f64 = -10.0;
 pub const MAX_SUBTITLE_LETTER_SPACING: f64 = 50.0;
+pub const DEFAULT_TYPEWRITER_REVEAL_RATIO: f64 = 0.6;
 
 fn default_subtitle_font_weight() -> u16 {
     DEFAULT_SUBTITLE_FONT_WEIGHT
@@ -31,6 +32,7 @@ pub enum SubtitleAnimation {
     Fade,
     SlideUp,
     Pop,
+    Typewriter,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -50,6 +52,8 @@ pub struct SubtitleStyle {
     #[serde(default)]
     pub letter_spacing: f64,
     pub animation: SubtitleAnimation,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub typewriter_reveal_ms: Option<u32>,
 }
 
 impl Default for SubtitleStyle {
@@ -68,6 +72,7 @@ impl Default for SubtitleStyle {
             offset_y: 0.0,
             letter_spacing: 0.0,
             animation: SubtitleAnimation::None,
+            typewriter_reveal_ms: None,
         }
     }
 }
@@ -116,6 +121,13 @@ impl SubtitleStyle {
                 "Subtitle letter_spacing must be between {MIN_SUBTITLE_LETTER_SPACING} and {MAX_SUBTITLE_LETTER_SPACING}"
             )));
         }
+        if let Some(reveal_ms) = self.typewriter_reveal_ms {
+            if reveal_ms == 0 {
+                return Err(TimelineError::InvalidSpec(
+                    "タイプライターの文字送り完了時間は 1ms 以上を指定してください".to_string(),
+                ));
+            }
+        }
         Ok(())
     }
 }
@@ -140,6 +152,16 @@ impl SubtitleCue {
             && has_visible_karaoke_text(&self.text)
     }
 
+    pub fn has_animated_typewriter(&self) -> bool {
+        self.style.animation == SubtitleAnimation::Typewriter
+            && !self.text.trim().is_empty()
+            && !self.has_animated_karaoke()
+    }
+
+    pub fn has_animated_frames(&self) -> bool {
+        self.has_animated_karaoke() || self.has_animated_typewriter()
+    }
+
     pub fn validate(&self) -> Result<(), TimelineError> {
         if self.id.trim().is_empty() {
             return Err(TimelineError::InvalidSpec(
@@ -156,8 +178,169 @@ impl SubtitleCue {
                 "Subtitle cue text must not be empty".to_string(),
             ));
         }
-        self.style.validate()
+        self.style.validate()?;
+        if self.style.animation == SubtitleAnimation::Typewriter {
+            let cue_duration_ms = self.end_ms.saturating_sub(self.start_ms);
+            if let Some(reveal_ms) = self.style.typewriter_reveal_ms {
+                if reveal_ms > cue_duration_ms {
+                    return Err(TimelineError::InvalidSpec(format!(
+                        "タイプライターの文字送り完了時間（{reveal_ms}ms）が字幕の表示時間（{cue_duration_ms}ms）を超えています"
+                    )));
+                }
+            }
+            if self.has_animated_karaoke() {
+                return Err(TimelineError::InvalidSpec(
+                    "タイプライター演出とカラオケ字幕アニメーションは同時に指定できません"
+                        .to_string(),
+                ));
+            }
+        }
+        Ok(())
     }
+}
+
+fn is_grapheme_extender(ch: char) -> bool {
+    let cp = ch as u32;
+    matches!(
+        cp,
+        0x0300..=0x036F
+            | 0x1AB0..=0x1AFF
+            | 0x1DC0..=0x1DFF
+            | 0x20D0..=0x20FF
+            | 0x3099..=0x309A
+            | 0xFE00..=0xFE0F
+            | 0xFE20..=0xFE2F
+            | 0x1F3FB..=0x1F3FF
+            | 0xE0100..=0xE01EF
+    )
+}
+
+/// Splits text into user-perceived character clusters so Japanese characters, combining dakuten,
+/// variation selectors, and ZWJ sequences reveal atomically one character at a time.
+pub fn split_typewriter_graphemes(text: &str) -> Vec<&str> {
+    let mut clusters = Vec::new();
+    let mut iter = text.char_indices().peekable();
+    while let Some((start, ch)) = iter.next() {
+        let mut end = start + ch.len_utf8();
+        let mut after_zwj = ch == '\u{200D}';
+        while let Some(&(next_idx, next_ch)) = iter.peek() {
+            if next_ch == '\u{200D}' {
+                end = next_idx + next_ch.len_utf8();
+                iter.next();
+                after_zwj = true;
+                continue;
+            }
+            if after_zwj || is_grapheme_extender(next_ch) {
+                end = next_idx + next_ch.len_utf8();
+                iter.next();
+                after_zwj = false;
+                continue;
+            }
+            break;
+        }
+        clusters.push(&text[start..end]);
+    }
+    clusters
+}
+
+/// Resolves the effective typewriter reveal completion duration (in ms from cue start).
+/// When omitted, defaults to 60% of the cue duration so the full headline holds cleanly afterward.
+pub fn resolve_typewriter_reveal_duration_ms(
+    cue_duration_ms: u32,
+    configured_reveal_ms: Option<u32>,
+) -> u32 {
+    let safe_cue_ms = cue_duration_ms.max(1);
+    match configured_reveal_ms {
+        Some(ms) if ms > 0 => ms.min(safe_cue_ms),
+        _ => ((f64::from(safe_cue_ms) * DEFAULT_TYPEWRITER_REVEAL_RATIO).round() as u32)
+            .clamp(1, safe_cue_ms),
+    }
+}
+
+/// Pure single-source-of-truth calculation of how many character clusters are visible at
+/// `elapsed_ms` for a headline with `total_graphemes` characters.
+///
+/// The first character appears at `elapsed_ms == 0`, subsequent characters appear at equal
+/// integer intervals, and the final character completes strictly at `elapsed_ms >= reveal_ms`.
+pub fn resolve_typewriter_visible_count_for_total(
+    total_graphemes: usize,
+    elapsed_ms: u32,
+    cue_duration_ms: u32,
+    reveal_duration_ms: Option<u32>,
+) -> usize {
+    if total_graphemes == 0 {
+        return 0;
+    }
+    if total_graphemes == 1 {
+        return 1;
+    }
+    let effective_reveal_ms =
+        resolve_typewriter_reveal_duration_ms(cue_duration_ms, reveal_duration_ms);
+    if elapsed_ms >= effective_reveal_ms {
+        return total_graphemes;
+    }
+    let intervals = (total_graphemes - 1) as u64;
+    let revealed_extra = (u64::from(elapsed_ms) * intervals) / u64::from(effective_reveal_ms);
+    1 + (revealed_extra as usize).min(total_graphemes - 1)
+}
+
+/// Pure single-source-of-truth calculation of visible character count for raw subtitle `text`.
+pub fn resolve_typewriter_visible_graphemes(
+    text: &str,
+    elapsed_ms: u32,
+    cue_duration_ms: u32,
+    reveal_duration_ms: Option<u32>,
+) -> usize {
+    let total: usize = text
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .trim()
+        .split('\n')
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(|line| split_typewriter_graphemes(line).len())
+        .sum();
+    resolve_typewriter_visible_count_for_total(
+        total,
+        elapsed_ms,
+        cue_duration_ms,
+        reveal_duration_ms,
+    )
+}
+
+/// Computes the wrapped-line-aligned visible character count for `cue` at timeline `time_ms`.
+pub fn evaluate_typewriter_cue_visible_count(
+    cue: &SubtitleCue,
+    time_ms: u32,
+    out_width: u32,
+    out_height: u32,
+) -> usize {
+    let w = out_width.max(16);
+    let h = out_height.max(16);
+    let scale = subtitle_scale(w, h);
+    let font_size_f = f64::from(cue.style.font_size) * scale;
+    let letter_spacing_px = if cue.style.letter_spacing.is_finite() {
+        cue.style
+            .letter_spacing
+            .clamp(MIN_SUBTITLE_LETTER_SPACING, MAX_SUBTITLE_LETTER_SPACING)
+            * scale
+    } else {
+        0.0
+    };
+    let max_text_width = (f64::from(w) * 0.86).max(font_size_f * 2.0);
+    let lines = wrap_subtitle_lines(&cue.text, font_size_f, letter_spacing_px, max_text_width);
+    let total_graphemes: usize = lines
+        .iter()
+        .map(|line| split_typewriter_graphemes(line).len())
+        .sum();
+    let elapsed_ms = time_ms.saturating_sub(cue.start_ms);
+    let cue_duration_ms = cue.end_ms.saturating_sub(cue.start_ms).max(1);
+    resolve_typewriter_visible_count_for_total(
+        total_graphemes,
+        elapsed_ms,
+        cue_duration_ms,
+        cue.style.typewriter_reveal_ms,
+    )
 }
 
 /// Pure domain SRT exporter: formats subtitle cues sorted chronologically.
@@ -315,7 +498,9 @@ impl SubtitleMotionPlan {
         let capped = |sec: f64| sec.min(duration_sec * MAX_FADE_SHARE);
         let scale = subtitle_scale(out_width, out_height);
         let (fade_in_sec, fade_out_sec, shift) = match cue.style.animation {
-            SubtitleAnimation::None => (0.0, 0.0, SubtitleShift::Still),
+            SubtitleAnimation::None | SubtitleAnimation::Typewriter => {
+                (0.0, 0.0, SubtitleShift::Still)
+            }
             SubtitleAnimation::Fade => (capped(FADE_SEC), capped(FADE_SEC), SubtitleShift::Still),
             SubtitleAnimation::SlideUp => (
                 capped(SLIDE_UP_FADE_IN_SEC),
@@ -435,6 +620,68 @@ pub fn build_subtitle_overlay_svg_with_font(
     resolved_font_family: &str,
     resolved_font_weight: u16,
 ) -> String {
+    build_subtitle_overlay_svg_with_visibility(
+        cue,
+        None,
+        out_width,
+        out_height,
+        resolved_font_family,
+        resolved_font_weight,
+    )
+}
+
+/// Renders a pure transparent-background SVG document for `cue` at timeline `time_ms`.
+/// When `cue.style.animation == SubtitleAnimation::Typewriter`, only the revealed prefix of
+/// characters is painted while unrevealed characters remain transparent placeholders so full-text
+/// centering and character X-coordinates stay locked from first frame to completion.
+pub fn build_subtitle_overlay_svg_at_ms_with_font(
+    cue: &SubtitleCue,
+    time_ms: u32,
+    out_width: u32,
+    out_height: u32,
+    resolved_font_family: &str,
+    resolved_font_weight: u16,
+) -> String {
+    let reveal_time = (cue.style.animation == SubtitleAnimation::Typewriter).then_some(time_ms);
+    build_subtitle_overlay_svg_with_visibility(
+        cue,
+        reveal_time,
+        out_width,
+        out_height,
+        resolved_font_family,
+        resolved_font_weight,
+    )
+}
+
+fn format_svg_line_for_typewriter(line: &str, visible_limit: Option<usize>) -> Option<String> {
+    let Some(limit) = visible_limit else {
+        return Some(escape_xml(line));
+    };
+    let clusters = split_typewriter_graphemes(line);
+    let shown = limit.min(clusters.len());
+    if shown == 0 {
+        return None;
+    }
+    if shown >= clusters.len() {
+        return Some(escape_xml(line));
+    }
+    let visible_part: String = clusters[..shown].concat();
+    let hidden_part: String = clusters[shown..].concat();
+    Some(format!(
+        r#"<tspan>{}</tspan><tspan fill-opacity="0" stroke-opacity="0">{}</tspan>"#,
+        escape_xml(&visible_part),
+        escape_xml(&hidden_part)
+    ))
+}
+
+fn build_subtitle_overlay_svg_with_visibility(
+    cue: &SubtitleCue,
+    typewriter_time_ms: Option<u32>,
+    out_width: u32,
+    out_height: u32,
+    resolved_font_family: &str,
+    resolved_font_weight: u16,
+) -> String {
     let w = out_width.max(16);
     let h = out_height.max(16);
     let style = &cue.style;
@@ -500,6 +747,21 @@ pub fn build_subtitle_overlay_svg_with_font(
         String::new()
     };
 
+    let mut remaining_visible: Option<usize> = typewriter_time_ms.map(|time_ms| {
+        let total_graphemes: usize = lines
+            .iter()
+            .map(|line| split_typewriter_graphemes(line).len())
+            .sum();
+        let elapsed_ms = time_ms.saturating_sub(cue.start_ms);
+        let cue_duration_ms = cue.end_ms.saturating_sub(cue.start_ms).max(1);
+        resolve_typewriter_visible_count_for_total(
+            total_graphemes,
+            elapsed_ms,
+            cue_duration_ms,
+            style.typewriter_reveal_ms,
+        )
+    });
+
     let mut svg = format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}">"#
     );
@@ -514,22 +776,30 @@ pub fn build_subtitle_overlay_svg_with_font(
     let first_baseline_y = box_y + pad_y + font_size_f * 0.92;
     let escaped_family = escape_xml(resolved_font_family);
     for (idx, line) in lines.iter().enumerate() {
+        let line_limit = remaining_visible.map(|rem| {
+            let line_len = split_typewriter_graphemes(line).len();
+            let take = rem.min(line_len);
+            remaining_visible = Some(rem.saturating_sub(line_len));
+            take
+        });
+        let Some(line_svg_content) = format_svg_line_for_typewriter(line, line_limit) else {
+            continue;
+        };
         let baseline_y = first_baseline_y + (idx as f64) * line_height;
-        let escaped_line = escape_xml(line);
         // Stroke first, then fill, so the outline never eats into the glyphs.
         if stroke_width > 0.1 {
             let total_outline = (stroke_width + faux_bold_px).clamp(0.0, 56.0);
             svg.push_str(&format!(
-                r#"<text x="{center_x:.1}" y="{baseline_y:.1}" text-anchor="middle" font-family="{escaped_family}" font-size="{font_size_f:.2}" font-weight="{resolved_w}"{letter_spacing_attr} fill="none" stroke="{outline_color}" stroke-width="{total_outline:.2}" stroke-linejoin="round" stroke-linecap="round">{escaped_line}</text>"#
+                r#"<text x="{center_x:.1}" y="{baseline_y:.1}" text-anchor="middle" font-family="{escaped_family}" font-size="{font_size_f:.2}" font-weight="{resolved_w}"{letter_spacing_attr} fill="none" stroke="{outline_color}" stroke-width="{total_outline:.2}" stroke-linejoin="round" stroke-linecap="round">{line_svg_content}</text>"#
             ));
         }
         if faux_bold_px > 0.05 {
             svg.push_str(&format!(
-                r#"<text x="{center_x:.1}" y="{baseline_y:.1}" text-anchor="middle" font-family="{escaped_family}" font-size="{font_size_f:.2}" font-weight="{resolved_w}"{letter_spacing_attr} fill="{text_color}" stroke="{text_color}" stroke-width="{faux_bold_px:.2}" stroke-linejoin="round" stroke-linecap="round">{escaped_line}</text>"#
+                r#"<text x="{center_x:.1}" y="{baseline_y:.1}" text-anchor="middle" font-family="{escaped_family}" font-size="{font_size_f:.2}" font-weight="{resolved_w}"{letter_spacing_attr} fill="{text_color}" stroke="{text_color}" stroke-width="{faux_bold_px:.2}" stroke-linejoin="round" stroke-linecap="round">{line_svg_content}</text>"#
             ));
         } else {
             svg.push_str(&format!(
-                r#"<text x="{center_x:.1}" y="{baseline_y:.1}" text-anchor="middle" font-family="{escaped_family}" font-size="{font_size_f:.2}" font-weight="{resolved_w}"{letter_spacing_attr} fill="{text_color}">{escaped_line}</text>"#
+                r#"<text x="{center_x:.1}" y="{baseline_y:.1}" text-anchor="middle" font-family="{escaped_family}" font-size="{font_size_f:.2}" font-weight="{resolved_w}"{letter_spacing_attr} fill="{text_color}">{line_svg_content}</text>"#
             ));
         }
     }

@@ -137,11 +137,15 @@ pub use subtitle_wrap::{
     wrap_subtitle_lines,
 };
 pub use subtitles::{
-    build_subtitle_overlay_svg, build_subtitle_overlay_svg_with_font, export_cues_to_srt,
-    format_srt_timestamp, import_cues_from_srt, subtitle_scale, SubtitleAnimation, SubtitleCue,
-    SubtitleMotion, SubtitleMotionPlan, SubtitlePosition, SubtitleShift, SubtitleStyle,
-    DEFAULT_SUBTITLE_FONT_WEIGHT, MAX_SUBTITLE_FONT_WEIGHT, MAX_SUBTITLE_LETTER_SPACING,
-    MIN_SUBTITLE_FONT_WEIGHT, MIN_SUBTITLE_LETTER_SPACING,
+    build_subtitle_overlay_svg, build_subtitle_overlay_svg_at_ms_with_font,
+    build_subtitle_overlay_svg_with_font, evaluate_typewriter_cue_visible_count,
+    export_cues_to_srt, format_srt_timestamp, import_cues_from_srt,
+    resolve_typewriter_reveal_duration_ms, resolve_typewriter_visible_count_for_total,
+    resolve_typewriter_visible_graphemes, split_typewriter_graphemes, subtitle_scale,
+    SubtitleAnimation, SubtitleCue, SubtitleMotion, SubtitleMotionPlan, SubtitlePosition,
+    SubtitleShift, SubtitleStyle, DEFAULT_SUBTITLE_FONT_WEIGHT, DEFAULT_TYPEWRITER_REVEAL_RATIO,
+    MAX_SUBTITLE_FONT_WEIGHT, MAX_SUBTITLE_LETTER_SPACING, MIN_SUBTITLE_FONT_WEIGHT,
+    MIN_SUBTITLE_LETTER_SPACING,
 };
 pub use transitions::{
     angled_wipe_mask_alpha, dip_to_color_channel, ffmpeg_angled_wipe_alpha_expr,

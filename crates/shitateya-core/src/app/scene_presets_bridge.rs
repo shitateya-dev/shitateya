@@ -1261,6 +1261,7 @@ fn template_to_subtitle_style(tpl: &PresetSubtitleTemplate) -> Result<SubtitleSt
         "fade" => SubtitleAnimation::Fade,
         "slide_up" => SubtitleAnimation::SlideUp,
         "pop" => SubtitleAnimation::Pop,
+        "typewriter" => SubtitleAnimation::Typewriter,
         other => {
             return Err(CoreError::Timeline(TimelineError::InvalidSpec(format!(
                 "Invalid subtitle animation '{other}'"
@@ -1281,6 +1282,7 @@ fn template_to_subtitle_style(tpl: &PresetSubtitleTemplate) -> Result<SubtitleSt
         offset_y: tpl.offset_y,
         letter_spacing: tpl.letter_spacing,
         animation,
+        typewriter_reveal_ms: None,
     };
     style.validate()?;
     Ok(style)
@@ -1297,6 +1299,7 @@ fn subtitle_style_to_template(style: &SubtitleStyle) -> PresetSubtitleTemplate {
         SubtitleAnimation::Fade => "fade",
         SubtitleAnimation::SlideUp => "slide_up",
         SubtitleAnimation::Pop => "pop",
+        SubtitleAnimation::Typewriter => "typewriter",
     };
     PresetSubtitleTemplate {
         font_family: style.font_family.clone(),

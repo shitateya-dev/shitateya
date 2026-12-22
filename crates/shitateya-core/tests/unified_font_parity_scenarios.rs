@@ -170,6 +170,7 @@ fn render_timeline_preview(
                 offset_y: 0.0,
                 letter_spacing: 0.0,
                 animation: SubtitleAnimation::None,
+                typewriter_reveal_ms: None,
             },
             karaoke: None,
         },
