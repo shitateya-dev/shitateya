@@ -23,7 +23,8 @@ import {
   User,
   X,
 } from "lucide-react";
-import { useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { isImeComposingKeyEvent } from "../../app/useStudioShortcuts";
 import type { AssetLibraryEntryDto_Serialize } from "../../generated/bindings";
 import {
   canUseSeriesScope,
@@ -39,6 +40,45 @@ import {
   type WorldBibleScope,
   type WorldBibleScopeFilter,
 } from "./worldBibleEngine";
+
+const MAX_SEARCH_LENGTH = 200;
+const MAX_BULK_TAG_LENGTH = 24;
+const NOTICE_ELEMENT_ID = "world-bible-sidebar-notice";
+const DISABLED_BTN_CLASS =
+  "disabled:cursor-not-allowed disabled:opacity-100 disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]";
+
+type SidebarNotice = {
+  readonly source: "search" | "bulkTag";
+  readonly tone: "alert" | "status";
+  readonly text: string;
+};
+
+function stripAndDetectControlChars(raw: string): { sanitized: string; hadControl: boolean } {
+  let sanitized = "";
+  let hadControl = false;
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) {
+      hadControl = true;
+      continue;
+    }
+    sanitized += raw[i];
+  }
+  return { sanitized, hadControl };
+}
+
+function buildUniqueKeys<T>(
+  items: readonly T[],
+  getKey: (item: T) => string,
+): Array<{ item: T; key: string }> {
+  const seen = new Map<string, number>();
+  return items.map((item) => {
+    const base = getKey(item);
+    const count = seen.get(base) ?? 0;
+    seen.set(base, count + 1);
+    return { item, key: count === 0 ? base : `${base}::dup${count}` };
+  });
+}
 
 export function WorldBibleKindIcon({
   kind,
@@ -149,6 +189,154 @@ export function WorldBibleSidebar({
   onLoadStarterEntries,
 }: WorldBibleSidebarProps) {
   const [bulkTagDraft, setBulkTagDraft] = useState("");
+  const [notice, setNotice] = useState<SidebarNotice | null>(null);
+
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const bulkTagInputRef = useRef<HTMLInputElement | null>(null);
+  const searchTextRef = useRef(searchText);
+  searchTextRef.current = searchText;
+  const bulkTagDraftRef = useRef(bulkTagDraft);
+  bulkTagDraftRef.current = bulkTagDraft;
+  const onChangeSearchTextRef = useRef(onChangeSearchText);
+  onChangeSearchTextRef.current = onChangeSearchText;
+
+  // Clear stale search-origin notices when searchText becomes empty externally or via Backspace.
+  useEffect(() => {
+    if (searchText.length === 0) {
+      setNotice((prev) => (prev?.source === "search" ? null : prev));
+    }
+  }, [searchText]);
+
+  // Clear stale bulkTag-origin notices when selection is cleared.
+  useEffect(() => {
+    if (selectedEntryIds.length === 0) {
+      setNotice((prev) => (prev?.source === "bulkTag" ? null : prev));
+    }
+  }, [selectedEntryIds.length]);
+
+  // Handle Escape on search/bulk-tag inputs in capture phase so non-empty drafts clear cleanly
+  // before bubbling or downstream capture listeners fire (leaving empty inputs to propagate).
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const handleCaptureKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      if (isImeComposingKeyEvent(event) || event.repeat) return;
+      const activeEl = typeof document !== "undefined" ? document.activeElement : null;
+      if (activeEl && activeEl === searchInputRef.current && searchTextRef.current.length > 0) {
+        event.preventDefault();
+        event.stopPropagation();
+        event.stopImmediatePropagation?.();
+        setNotice((prev) => (prev?.source === "search" ? null : prev));
+        onChangeSearchTextRef.current("");
+        return;
+      }
+      if (activeEl && activeEl === bulkTagInputRef.current && bulkTagDraftRef.current.length > 0) {
+        event.preventDefault();
+        event.stopPropagation();
+        event.stopImmediatePropagation?.();
+        setNotice((prev) => (prev?.source === "bulkTag" ? null : prev));
+        setBulkTagDraft("");
+      }
+    };
+    window.addEventListener("keydown", handleCaptureKeyDown, true);
+    return () => {
+      window.removeEventListener("keydown", handleCaptureKeyDown, true);
+    };
+  }, []);
+
+  const handleSearchChange = useCallback(
+    (raw: string) => {
+      const { sanitized, hadControl } = stripAndDetectControlChars(raw);
+      const exceeded = sanitized.length > MAX_SEARCH_LENGTH;
+      const finalText = exceeded ? sanitized.slice(0, MAX_SEARCH_LENGTH) : sanitized;
+
+      if (hadControl && exceeded) {
+        setNotice({
+          source: "search",
+          tone: "alert",
+          text: `検索語に制御文字が含まれており除去しました。また ${MAX_SEARCH_LENGTH} 文字の上限を超えたため切り詰めました。`,
+        });
+      } else if (hadControl) {
+        setNotice({
+          source: "search",
+          tone: "alert",
+          text: "検索語に制御文字は入力できません（自動除去しました）。",
+        });
+      } else if (exceeded) {
+        setNotice({
+          source: "search",
+          tone: "alert",
+          text: `検索語は ${MAX_SEARCH_LENGTH} 文字以内で入力してください（${MAX_SEARCH_LENGTH} 文字に切り詰めました）。`,
+        });
+      } else if (finalText.length > 0 && finalText.trim().length === 0) {
+        setNotice({
+          source: "search",
+          tone: "status",
+          text: "空白のみの検索条件です（絞り込みには適用されません）。",
+        });
+      } else {
+        setNotice((prev) => (prev?.source === "search" ? null : prev));
+      }
+
+      onChangeSearchText(finalText);
+    },
+    [onChangeSearchText],
+  );
+
+  const handleClearSearch = useCallback(() => {
+    setNotice((prev) => (prev?.source === "search" ? null : prev));
+    onChangeSearchText("");
+  }, [onChangeSearchText]);
+
+  const handleBulkTagAction = useCallback(
+    (mode: "add" | "remove") => {
+      const raw = bulkTagDraft;
+      const { hadControl } = stripAndDetectControlChars(raw);
+      const trimmed = raw.trim();
+      if (hadControl) {
+        setNotice({
+          source: "bulkTag",
+          tone: "alert",
+          text: "タグ名に制御文字は使用できません。",
+        });
+        return;
+      }
+      if (!trimmed) {
+        setNotice({
+          source: "bulkTag",
+          tone: "alert",
+          text: "一括操作するタグ名を入力してください。",
+        });
+        return;
+      }
+      if (trimmed.length > MAX_BULK_TAG_LENGTH) {
+        setNotice({
+          source: "bulkTag",
+          tone: "alert",
+          text: `タグ名は ${MAX_BULK_TAG_LENGTH} 文字以内で入力してください。`,
+        });
+        return;
+      }
+      if (mode === "add") {
+        onBulkAddTag?.(selectedEntryIds, trimmed);
+        setNotice({
+          source: "bulkTag",
+          tone: "status",
+          text: `選択中の ${selectedEntryIds.length} 件へタグ「${trimmed}」の付与を実行しました。`,
+        });
+      } else {
+        onBulkRemoveTag?.(selectedEntryIds, trimmed);
+        setNotice({
+          source: "bulkTag",
+          tone: "status",
+          text: `選択中の ${selectedEntryIds.length} 件からタグ「${trimmed}」の削除を実行しました。`,
+        });
+      }
+      setBulkTagDraft("");
+    },
+    [bulkTagDraft, onBulkAddTag, onBulkRemoveTag, selectedEntryIds],
+  );
+
   const seriesEnabled = canUseSeriesScope(context);
   const seriesCount = allVisibleEntries.filter((e) => e.scope === "series").length;
   const projectCount = allVisibleEntries.filter((e) => e.scope === "project").length;
@@ -162,19 +350,23 @@ export function WorldBibleSidebar({
     onlyWithMissingSamples;
 
   const quickCreateKind: WorldBibleEntryKind = kindFilter !== "all" ? kindFilter : "character";
+  const searchHasError = notice?.source === "search" && notice.tone === "alert";
+  const bulkTagHasError = notice?.source === "bulkTag" && notice.tone === "alert";
+  const keyedTags = buildUniqueKeys(availableTags, (item) => item.tag);
+  const keyedEntries = buildUniqueKeys(filteredEntries, (entry) => entry.entryId);
 
   return (
     <aside
       data-testid="world-bible-sidebar"
       aria-label="設定資料の一覧と絞り込み"
-      className="flex w-[320px] shrink-0 flex-col overflow-hidden border-r border-[var(--border-default)] bg-[var(--bg-panel)] xl:w-[360px]"
+      className="flex w-[min(220px,56vw)] min-w-0 shrink-0 flex-col overflow-hidden border-r border-[var(--border-default)] bg-[var(--bg-panel)] sm:w-[280px] md:w-[320px] xl:w-[360px]"
     >
       {/* Scope Switcher + Search */}
-      <div className="shrink-0 space-y-2 border-b border-[var(--border-default)] bg-[var(--bg-surface)] p-2.5">
+      <div className="shrink-0 space-y-2 border-b border-[var(--border-default)] bg-[var(--bg-surface)] p-2 sm:p-2.5">
         {/* Scope Tabs */}
         <fieldset
           aria-label="表示スコープ"
-          className="m-0 grid grid-cols-3 gap-0.5 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-[2px]"
+          className="m-0 flex flex-wrap gap-0.5 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-[2px] sm:grid sm:grid-cols-3"
         >
           {(
             [
@@ -191,14 +383,14 @@ export function WorldBibleSidebar({
                 data-testid={`world-bible-scope-filter-${tab.id}`}
                 aria-pressed={active}
                 onClick={() => onChangeScopeFilter(tab.id)}
-                className={`flex h-[24px] items-center justify-center gap-1 whitespace-nowrap rounded-[3px] px-1.5 text-[10.5px] font-medium transition-colors ${
+                className={`flex h-[24px] min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-[3px] px-1.5 text-[10px] font-medium transition-colors sm:flex-1 sm:text-[11px] ${
                   active
                     ? "bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
                     : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                 }`}
               >
-                <span>{tab.label}</span>
-                <span className="tabular-nums text-[10px]">{tab.count}</span>
+                <span className="truncate">{tab.label}</span>
+                <span className="shrink-0 tabular-nums text-[10px]">{tab.count}</span>
               </button>
             );
           })}
@@ -207,7 +399,7 @@ export function WorldBibleSidebar({
         {/* Active Scope Notice */}
         <div
           data-testid="world-bible-scope-banner"
-          className="flex items-center justify-between gap-1.5 rounded-[4px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1 text-[10px] text-[var(--text-secondary)]"
+          className="flex min-w-0 items-center justify-between gap-1.5 rounded-[4px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1 text-[10px] text-[var(--text-secondary)]"
         >
           <span className="flex min-w-0 items-center gap-1 truncate">
             <Layers className="h-3 w-3 shrink-0 text-[var(--accent-focus)]" />
@@ -223,24 +415,57 @@ export function WorldBibleSidebar({
         <div className="relative">
           <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
           <input
+            ref={searchInputRef}
             type="text"
+            aria-label="設定資料を検索"
+            aria-invalid={searchHasError ? "true" : undefined}
+            aria-describedby={searchHasError ? NOTICE_ELEMENT_ID : undefined}
             data-testid="world-bible-search-input"
             value={searchText}
-            onChange={(e) => onChangeSearchText(e.target.value)}
+            onChange={(e) => handleSearchChange(e.target.value)}
             placeholder="名称・区別メモ・決まり・見本名で検索..."
-            className="h-[28px] w-full rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-canvas)] pl-7 pr-7 text-[11px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
+            className={`h-[28px] w-full rounded-[4px] border bg-[var(--bg-canvas)] pl-7 pr-7 text-[11px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none ${
+              searchHasError
+                ? "border-[var(--btn-danger-border)] focus:border-[var(--btn-danger-border)]"
+                : "border-[var(--border-default)] focus:border-[var(--accent-focus)]"
+            }`}
           />
           {searchText && (
             <button
               type="button"
               aria-label="検索語をクリア"
-              onClick={() => onChangeSearchText("")}
+              onClick={handleClearSearch}
               className="absolute right-1.5 top-1/2 flex h-4 w-4 -translate-y-1/2 items-center justify-center rounded text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             >
               <X className="h-3 w-3" />
             </button>
           )}
         </div>
+
+        {/* Single Exclusive Sidebar Notice (alert / status mutually exclusive) */}
+        {notice && (
+          <div
+            id={NOTICE_ELEMENT_ID}
+            role={notice.tone === "alert" ? "alert" : "status"}
+            aria-live={notice.tone === "alert" ? "assertive" : "polite"}
+            data-testid="world-bible-sidebar-notice"
+            className={`flex min-w-0 items-start justify-between gap-2 rounded-[4px] border px-2 py-1.5 text-[11px] leading-snug ${
+              notice.tone === "alert"
+                ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
+                : "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
+            }`}
+          >
+            <span className="min-w-0 break-words">{notice.text}</span>
+            <button
+              type="button"
+              aria-label="通知を閉じる"
+              onClick={() => setNotice(null)}
+              className="shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            >
+              閉じる
+            </button>
+          </div>
+        )}
 
         {/* Kind Filter Chips */}
         <div data-testid="world-bible-kind-filters" className="flex flex-wrap items-center gap-1">
@@ -285,7 +510,7 @@ export function WorldBibleSidebar({
         </div>
 
         {/* Custom Tag Filter Chips */}
-        {availableTags.length > 0 && onChangeTagFilter && (
+        {keyedTags.length > 0 && onChangeTagFilter && (
           <div data-testid="world-bible-tag-filters" className="flex flex-wrap items-center gap-1">
             <Tag className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
             <button
@@ -301,23 +526,25 @@ export function WorldBibleSidebar({
             >
               全タグ
             </button>
-            {availableTags.map((item) => {
+            {keyedTags.map(({ item, key }) => {
               const active = tagFilter?.toLowerCase() === item.tag.toLowerCase();
               return (
                 <button
-                  key={item.tag}
+                  key={key}
                   type="button"
                   data-testid={`world-bible-tag-chip-${item.tag}`}
                   aria-pressed={active}
                   onClick={() => onChangeTagFilter(active ? null : item.tag)}
-                  className={`inline-flex h-[20px] items-center gap-1 whitespace-nowrap rounded-[3px] border px-1.5 text-[10px] font-medium transition-colors ${
+                  className={`inline-flex h-[20px] max-w-full items-center gap-1 whitespace-nowrap rounded-[3px] border px-1.5 text-[10px] font-medium transition-colors ${
                     active
                       ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                       : "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                   }`}
                 >
                   <span className="max-w-[110px] truncate">{item.tag}</span>
-                  <span className="tabular-nums text-[var(--text-muted)]">{item.count}</span>
+                  <span className="shrink-0 tabular-nums text-[var(--text-muted)]">
+                    {item.count}
+                  </span>
                 </button>
               );
             })}
@@ -326,19 +553,19 @@ export function WorldBibleSidebar({
 
         {/* Multi-select controls */}
         {hasMultiSelect && filteredEntries.length > 0 && (
-          <div className="flex items-center justify-between gap-1.5 text-[10px]">
+          <div className="flex flex-wrap items-center justify-between gap-1.5 text-[10px]">
             <span className="inline-flex items-center gap-1 text-[var(--text-muted)]">
-              <CheckSquare className="h-3 w-3" />
-              <span>
+              <CheckSquare className="h-3 w-3 shrink-0" />
+              <span className="tabular-nums">
                 複数選択 ({selectedEntryIds.length}/{filteredEntries.length})
               </span>
             </span>
-            <div className="flex items-center gap-1">
+            <div className="flex flex-wrap items-center gap-1">
               <button
                 type="button"
                 data-testid="world-bible-select-all-btn"
                 onClick={() => onSelectAllVisible?.(filteredEntries.map((entry) => entry.entryId))}
-                className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                className="whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
               >
                 表示中全選択
               </button>
@@ -347,7 +574,7 @@ export function WorldBibleSidebar({
                   type="button"
                   data-testid="world-bible-clear-selection-btn"
                   onClick={() => onClearSelection?.()}
-                  className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  className="whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                 >
                   解除
                 </button>
@@ -363,31 +590,32 @@ export function WorldBibleSidebar({
             data-testid="world-bible-missing-filter-btn"
             aria-pressed={onlyWithMissingSamples}
             onClick={onToggleOnlyMissing}
-            className={`flex w-full items-center justify-between rounded-[4px] border px-2 py-1 text-[10.5px] font-medium transition-colors ${
+            className={`flex w-full min-w-0 items-center justify-between gap-1.5 rounded-[4px] border px-2 py-1 text-[11px] font-medium transition-colors ${
               onlyWithMissingSamples
-                ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg-strong)] text-[var(--tone-amber-fg)] ring-1 ring-inset ring-[var(--tone-amber-border)]"
                 : "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)] hover:bg-[var(--tone-amber-bg-hover)]"
             }`}
           >
-            <span className="flex items-center gap-1.5">
+            <span className="flex min-w-0 items-center gap-1.5">
               <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-              <span>見本未検出のある設定のみ表示</span>
+              <span className="truncate">見本未検出のある設定のみ表示</span>
             </span>
-            <span className="rounded bg-[var(--tone-amber-bg)] px-1.5 py-0.5 text-[10px] font-bold tabular-nums">
+            <span className="shrink-0 whitespace-nowrap rounded bg-[var(--tone-amber-bg)] px-1.5 py-0.5 text-[10px] font-bold tabular-nums">
               {missingEntryCount} 件
             </span>
           </button>
         )}
+
         {selectedEntryIds.length > 0 && (
           <div
             data-testid="world-bible-bulk-bar"
             className="space-y-1.5 rounded-[4px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] p-2 text-[10px]"
           >
-            <div className="flex items-center justify-between gap-1">
+            <div className="flex flex-wrap items-center justify-between gap-1">
               <span className="font-semibold text-[var(--text-primary)]">
                 {selectedEntryIds.length} 件を一括操作
               </span>
-              <div className="flex items-center gap-1">
+              <div className="flex flex-wrap items-center gap-1">
                 <button
                   type="button"
                   data-testid="world-bible-bulk-duplicate-btn"
@@ -401,7 +629,7 @@ export function WorldBibleSidebar({
                   type="button"
                   data-testid="world-bible-bulk-delete-btn"
                   onClick={() => onBulkRemove?.(selectedEntryIds)}
-                  className="inline-flex h-[20px] items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-1.5 text-[10px] font-semibold text-[var(--btn-danger-fg)] enabled:hover:brightness-110"
+                  className="inline-flex h-[20px] items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-1.5 text-[10px] font-semibold text-[var(--btn-danger-fg)] transition-colors enabled:hover:bg-[var(--btn-danger-bg-hover)]"
                 >
                   <Trash2 className="h-2.5 w-2.5" />
                   <span>削除</span>
@@ -413,9 +641,10 @@ export function WorldBibleSidebar({
               <button
                 type="button"
                 disabled={!seriesEnabled}
+                title={seriesEnabled ? undefined : "単発作品ではシリーズ共通へ変更できません"}
                 data-testid="world-bible-bulk-scope-series-btn"
                 onClick={() => onBulkSetScope?.(selectedEntryIds, "series")}
-                className="h-[20px] whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                className={`h-[20px] whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
               >
                 シリーズ共通へ
               </button>
@@ -429,25 +658,34 @@ export function WorldBibleSidebar({
               </button>
             </div>
 
-            <div className="flex items-center gap-1">
+            <div className="flex flex-wrap items-center gap-1">
               <input
+                ref={bulkTagInputRef}
                 type="text"
                 aria-label="一括タグ名"
+                aria-invalid={bulkTagHasError ? "true" : undefined}
+                aria-describedby={bulkTagHasError ? NOTICE_ELEMENT_ID : undefined}
                 data-testid="world-bible-bulk-tag-input"
                 value={bulkTagDraft}
                 onChange={(e) => setBulkTagDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (isImeComposingKeyEvent(e) || e.repeat) return;
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    handleBulkTagAction("add");
+                  }
+                }}
                 placeholder="タグ名"
-                maxLength={24}
-                className="h-[22px] min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
+                className={`h-[22px] min-w-[72px] flex-1 rounded-[2px] border bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] outline-none ${
+                  bulkTagHasError
+                    ? "border-[var(--btn-danger-border)] focus:border-[var(--btn-danger-border)]"
+                    : "border-[var(--border-default)] focus:border-[var(--accent-focus)]"
+                }`}
               />
               <button
                 type="button"
                 data-testid="world-bible-bulk-tag-add-btn"
-                onClick={() => {
-                  if (!bulkTagDraft.trim()) return;
-                  onBulkAddTag?.(selectedEntryIds, bulkTagDraft);
-                  setBulkTagDraft("");
-                }}
+                onClick={() => handleBulkTagAction("add")}
                 className="h-[22px] shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
               >
                 + タグ
@@ -455,11 +693,7 @@ export function WorldBibleSidebar({
               <button
                 type="button"
                 data-testid="world-bible-bulk-tag-remove-btn"
-                onClick={() => {
-                  if (!bulkTagDraft.trim()) return;
-                  onBulkRemoveTag?.(selectedEntryIds, bulkTagDraft);
-                  setBulkTagDraft("");
-                }}
+                onClick={() => handleBulkTagAction("remove")}
                 className="h-[22px] shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
               >
                 - タグ
@@ -474,19 +708,19 @@ export function WorldBibleSidebar({
         data-testid="world-bible-entry-list"
         className="min-h-0 flex-1 space-y-1.5 overflow-y-auto p-2"
       >
-        {filteredEntries.length === 0 ? (
+        {keyedEntries.length === 0 ? (
           <div
             data-testid="world-bible-empty-list"
-            className="flex flex-col items-center justify-center gap-2.5 rounded-[6px] border border-dashed border-[var(--border-default)] bg-[var(--bg-canvas)] p-4 text-center"
+            className="flex flex-col items-center justify-center gap-2.5 rounded-[6px] border border-dashed border-[var(--border-default)] bg-[var(--bg-canvas)] p-3 text-center sm:p-4"
           >
             <BookMarked className="h-6 w-6 text-[var(--text-muted)]" strokeWidth={1.5} />
             <div className="space-y-1">
-              <p className="text-[11.5px] font-semibold text-[var(--text-primary)]">
+              <p className="text-[12px] font-semibold text-[var(--text-primary)]">
                 {allVisibleEntries.length === 0
                   ? "まだ設定資料がありません"
                   : "条件に一致する設定がありません"}
               </p>
-              <p className="text-[10.5px] leading-relaxed text-[var(--text-secondary)]">
+              <p className="text-[11px] leading-relaxed text-[var(--text-secondary)]">
                 {allVisibleEntries.length === 0
                   ? "人物・衣装・場所・小物・商品・画風・ブランドの決まりから、今の作品に必要な項目だけ登録できます。"
                   : "絞り込み条件を変更するか、新しい設定を追加してください。"}
@@ -498,7 +732,7 @@ export function WorldBibleSidebar({
                   type="button"
                   data-testid="world-bible-clear-filters-btn"
                   onClick={onClearFilters}
-                  className="h-[26px] rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2.5 text-[10.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                  className="h-[26px] whitespace-nowrap rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2.5 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                 >
                   絞り込みを解除
                 </button>
@@ -507,9 +741,9 @@ export function WorldBibleSidebar({
                 type="button"
                 data-testid="world-bible-empty-add-btn"
                 onClick={() => onCreateEntry(quickCreateKind)}
-                className="border border-transparent flex h-[26px] items-center gap-1 rounded-[4px] bg-[var(--accent-focus)] px-2.5 text-[10.5px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110"
+                className="flex h-[26px] items-center gap-1 whitespace-nowrap rounded-[4px] border border-transparent bg-[var(--accent-focus)] px-2.5 text-[11px] font-semibold text-[var(--accent-on-solid)] transition-opacity enabled:hover:opacity-90"
               >
-                <Plus className="h-3 w-3" />
+                <Plus className="h-3 w-3 shrink-0" />
                 <span>新しい設定を追加</span>
               </button>
               {allVisibleEntries.length === 0 && onLoadStarterEntries && (
@@ -517,16 +751,16 @@ export function WorldBibleSidebar({
                   type="button"
                   data-testid="world-bible-load-starter-btn"
                   onClick={onLoadStarterEntries}
-                  className="flex h-[26px] items-center gap-1 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-[10.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  className="flex h-[26px] items-center gap-1 whitespace-nowrap rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                 >
-                  <Sparkles className="h-3 w-3 text-[var(--accent-focus)]" />
+                  <Sparkles className="h-3 w-3 shrink-0 text-[var(--accent-focus)]" />
                   <span>見本付きサンプルを読む</span>
                 </button>
               )}
             </div>
           </div>
         ) : (
-          filteredEntries.map((entry) => {
+          keyedEntries.map(({ item: entry, key }) => {
             const isSelected = entry.entryId === selectedEntryId;
             const isChecked = selectedIdSet.has(entry.entryId);
             const entryTags = normalizeWorldBibleTags(entry.tags);
@@ -536,8 +770,8 @@ export function WorldBibleSidebar({
             const versionBadge = versionBadgeByEntryId?.[entry.entryId];
             return (
               <div
-                key={entry.entryId}
-                className={`flex items-start gap-1.5 rounded-[5px] border p-2 transition-colors ${
+                key={key}
+                className={`flex min-w-0 items-start gap-1.5 rounded-[5px] border p-2 transition-colors ${
                   isSelected
                     ? "border-[var(--accent-focus)] bg-[var(--accent-tint)]"
                     : "border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)]"
@@ -566,7 +800,7 @@ export function WorldBibleSidebar({
                       <span
                         className={`inline-flex items-center gap-1 rounded-[3px] border px-1.5 py-0.5 text-[10px] font-semibold ${kindMeta.badgeClass}`}
                       >
-                        <WorldBibleKindIcon kind={entry.kind} className="h-2.5 w-2.5" />
+                        <WorldBibleKindIcon kind={entry.kind} className="h-2.5 w-2.5 shrink-0" />
                         <span>{kindMeta.shortLabelJa}</span>
                       </span>
                       <span className="rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]">
@@ -595,7 +829,7 @@ export function WorldBibleSidebar({
                   {entry.disambiguationTag && (
                     <div
                       data-testid={`world-bible-disambig-${entry.entryId}`}
-                      className="mt-0.5 truncate text-[10.5px] font-medium text-[var(--tone-blue-fg)]"
+                      className="mt-0.5 truncate text-[11px] font-medium text-[var(--tone-blue-fg)]"
                     >
                       区別: {entry.disambiguationTag}
                     </div>
@@ -603,7 +837,7 @@ export function WorldBibleSidebar({
 
                   {/* Summary preview */}
                   {entry.summary && (
-                    <p className="mt-1 line-clamp-2 text-[10.5px] leading-snug text-[var(--text-secondary)]">
+                    <p className="mt-1 line-clamp-2 break-words text-[11px] leading-snug text-[var(--text-secondary)]">
                       {entry.summary}
                     </p>
                   )}
@@ -614,9 +848,9 @@ export function WorldBibleSidebar({
                       {entryTags.slice(0, 3).map((tag) => (
                         <span
                           key={tag}
-                          className="inline-flex items-center gap-0.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1 py-0 text-[10px] text-[var(--text-secondary)]"
+                          className="inline-flex max-w-full items-center gap-0.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1 py-0 text-[10px] text-[var(--text-secondary)]"
                         >
-                          <Tag className="h-2.5 w-2.5 text-[var(--text-muted)]" />
+                          <Tag className="h-2.5 w-2.5 shrink-0 text-[var(--text-muted)]" />
                           <span className="max-w-[90px] truncate">{tag}</span>
                         </span>
                       ))}
@@ -631,7 +865,7 @@ export function WorldBibleSidebar({
                   {/* Footer counts */}
                   <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[10px] text-[var(--text-muted)]">
                     <span className="inline-flex items-center gap-1 tabular-nums">
-                      <Link2 className="h-3 w-3" />
+                      <Link2 className="h-3 w-3 shrink-0" />
                       <span>見本 {entry.linkedSamples.length} 件</span>
                     </span>
                     {entry.rules.length > 0 && (
@@ -642,7 +876,7 @@ export function WorldBibleSidebar({
                         data-testid={`world-bible-missing-badge-${entry.entryId}`}
                         className="inline-flex items-center gap-1 rounded bg-[var(--tone-amber-bg)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--tone-amber-fg)]"
                       >
-                        <AlertTriangle className="h-2.5 w-2.5" />
+                        <AlertTriangle className="h-2.5 w-2.5 shrink-0" />
                         <span>未検出 {missingCount}</span>
                       </span>
                     )}
@@ -660,10 +894,10 @@ export function WorldBibleSidebar({
           type="button"
           data-testid="world-bible-add-entry-btn"
           onClick={() => onCreateEntry(quickCreateKind)}
-          className="border border-transparent flex h-[30px] w-full items-center justify-center gap-1.5 rounded-[4px] bg-[var(--accent-focus)] px-3 text-[11.5px] font-semibold text-[var(--accent-on-solid)] transition-opacity enabled:hover:brightness-110"
+          className="flex h-[30px] w-full items-center justify-center gap-1.5 rounded-[4px] border border-transparent bg-[var(--accent-focus)] px-3 text-[12px] font-semibold text-[var(--accent-on-solid)] transition-opacity enabled:hover:opacity-90"
         >
-          <Plus className="h-3.5 w-3.5" strokeWidth={2.2} />
-          <span>
+          <Plus className="h-3.5 w-3.5 shrink-0" strokeWidth={2.2} />
+          <span className="truncate">
             新しい設定を追加
             {kindFilter !== "all" ? `（${WORLD_BIBLE_KIND_META[kindFilter].shortLabelJa}）` : ""}
           </span>
