@@ -215,14 +215,27 @@ fn is_grapheme_extender(ch: char) -> bool {
     )
 }
 
+fn is_regional_indicator(ch: char) -> bool {
+    (0x1F1E6..=0x1F1FF).contains(&(ch as u32))
+}
+
 /// Splits text into user-perceived character clusters so Japanese characters, combining dakuten,
-/// variation selectors, and ZWJ sequences reveal atomically one character at a time.
+/// variation selectors, regional indicator flag pairs, and ZWJ sequences reveal atomically one
+/// character at a time.
 pub fn split_typewriter_graphemes(text: &str) -> Vec<&str> {
     let mut clusters = Vec::new();
     let mut iter = text.char_indices().peekable();
     while let Some((start, ch)) = iter.next() {
         let mut end = start + ch.len_utf8();
         let mut after_zwj = ch == '\u{200D}';
+        if is_regional_indicator(ch) {
+            if let Some(&(next_idx, next_ch)) = iter.peek() {
+                if is_regional_indicator(next_ch) {
+                    end = next_idx + next_ch.len_utf8();
+                    iter.next();
+                }
+            }
+        }
         while let Some(&(next_idx, next_ch)) = iter.peek() {
             if next_ch == '\u{200D}' {
                 end = next_idx + next_ch.len_utf8();
@@ -279,9 +292,9 @@ pub fn resolve_typewriter_visible_count_for_total(
     if elapsed_ms >= effective_reveal_ms {
         return total_graphemes;
     }
-    let intervals = (total_graphemes - 1) as u64;
-    let revealed_extra = (u64::from(elapsed_ms) * intervals) / u64::from(effective_reveal_ms);
-    1 + (revealed_extra as usize).min(total_graphemes - 1)
+    let intervals = (total_graphemes - 1) as u128;
+    let revealed_extra = (u128::from(elapsed_ms) * intervals) / u128::from(effective_reveal_ms);
+    1 + (revealed_extra.min(intervals) as usize)
 }
 
 /// Pure single-source-of-truth calculation of visible character count for raw subtitle `text`.
@@ -350,12 +363,21 @@ pub fn export_cues_to_srt(cues: &[SubtitleCue]) -> String {
 
     let mut out = String::new();
     for (index, cue) in sorted.iter().enumerate() {
+        let normalized_text = cue
+            .text
+            .replace("\r\n", "\n")
+            .replace('\r', "\n")
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n");
         out.push_str(&format!(
             "{}\n{} --> {}\n{}\n\n",
             index + 1,
             format_srt_timestamp(cue.start_ms),
             format_srt_timestamp(cue.end_ms),
-            cue.text.trim()
+            normalized_text
         ));
     }
     out
@@ -721,21 +743,26 @@ fn build_subtitle_overlay_svg_with_visibility(
     let box_w = (max_line_px + pad_x * 2.0).min(f64::from(w) * 0.96);
     let box_h = (text_block_h + pad_y * 2.0).min(f64::from(h) * 0.92);
 
-    let center_x = (f64::from(w) * (0.5 + style.offset_x))
-        .clamp(box_w * 0.5, (f64::from(w) - box_w * 0.5).max(0.0));
+    let offset_x = sanitize_f64(style.offset_x, 0.0, -1.0, 1.0);
+    let offset_y = sanitize_f64(style.offset_y, 0.0, -1.0, 1.0);
+    let outline_width = sanitize_f64(style.outline_width, 0.0, 0.0, 24.0);
+    let bg_opacity = sanitize_f64(style.background_opacity, 0.0, 0.0, 1.0);
+
+    let center_x =
+        (f64::from(w) * (0.5 + offset_x)).clamp(box_w * 0.5, (f64::from(w) - box_w * 0.5).max(0.0));
     let box_x = (center_x - box_w * 0.5).clamp(0.0, (f64::from(w) - box_w).max(0.0));
 
     let raw_box_y = match style.position {
-        SubtitlePosition::Top => f64::from(h) * (0.08 + style.offset_y),
-        SubtitlePosition::Center => f64::from(h) * (0.5 + style.offset_y) - box_h * 0.5,
-        SubtitlePosition::Bottom => f64::from(h) * (0.92 + style.offset_y) - box_h,
+        SubtitlePosition::Top => f64::from(h) * (0.08 + offset_y),
+        SubtitlePosition::Center => f64::from(h) * (0.5 + offset_y) - box_h * 0.5,
+        SubtitlePosition::Bottom => f64::from(h) * (0.92 + offset_y) - box_h,
     };
     let box_y = raw_box_y.clamp(0.0, (f64::from(h) - box_h).max(0.0));
 
     let text_color = normalize_svg_hex(&style.color_hex, "#ffffff");
     let outline_color = normalize_svg_hex(&style.outline_color_hex, "#000000");
     let bg_color = normalize_svg_hex(&style.background_hex, "#000000");
-    let stroke_width = (style.outline_width * 2.0 * scale).clamp(0.0, 48.0);
+    let stroke_width = (outline_width * 2.0 * scale).clamp(0.0, 48.0);
     let corner_r = (font_size_f * 0.24).clamp(4.0 * scale, 24.0 * scale);
     let resolved_w = resolved_font_weight.clamp(MIN_SUBTITLE_FONT_WEIGHT, MAX_SUBTITLE_FONT_WEIGHT);
     let target_w = style
@@ -775,10 +802,9 @@ fn build_subtitle_overlay_svg_with_visibility(
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}">"#
     );
 
-    if style.background_opacity > 0.01 {
+    if bg_opacity > 0.01 {
         svg.push_str(&format!(
-            r#"<rect x="{box_x:.1}" y="{box_y:.1}" width="{box_w:.1}" height="{box_h:.1}" rx="{corner_r:.1}" ry="{corner_r:.1}" fill="{bg_color}" fill-opacity="{:.2}"/>"#,
-            style.background_opacity.clamp(0.0, 1.0)
+            r#"<rect x="{box_x:.1}" y="{box_y:.1}" width="{box_w:.1}" height="{box_h:.1}" rx="{corner_r:.1}" ry="{corner_r:.1}" fill="{bg_color}" fill-opacity="{bg_opacity:.2}"/>"#
         ));
     }
 
@@ -825,6 +851,24 @@ pub fn format_srt_timestamp(ms: u32) -> String {
     format!("{hours:02}:{minutes:02}:{seconds:02},{millis:03}")
 }
 
+fn sanitize_f64(value: f64, fallback: f64, min: f64, max: f64) -> f64 {
+    if value.is_finite() {
+        value.clamp(min, max)
+    } else {
+        fallback
+    }
+}
+
+fn parse_ascii_u32_field(part: &str, label: &str, raw: &str) -> Result<u32, TimelineError> {
+    if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(TimelineError::InvalidSpec(format!(
+            "Invalid SRT {label} in '{raw}'"
+        )));
+    }
+    part.parse()
+        .map_err(|_| TimelineError::InvalidSpec(format!("Invalid SRT {label} in '{raw}'")))
+}
+
 fn parse_srt_timestamp(raw: &str) -> Result<u32, TimelineError> {
     let normalized = raw.replace('.', ",");
     let Some((hms, ms_str)) = normalized.split_once(',') else {
@@ -838,15 +882,9 @@ fn parse_srt_timestamp(raw: &str) -> Result<u32, TimelineError> {
             "Invalid SRT timestamp (expected HH:MM:SS,mmm): '{raw}'"
         )));
     }
-    let hours: u32 = parts[0]
-        .parse()
-        .map_err(|_| TimelineError::InvalidSpec(format!("Invalid SRT hours in '{raw}'")))?;
-    let minutes: u32 = parts[1]
-        .parse()
-        .map_err(|_| TimelineError::InvalidSpec(format!("Invalid SRT minutes in '{raw}'")))?;
-    let seconds: u32 = parts[2]
-        .parse()
-        .map_err(|_| TimelineError::InvalidSpec(format!("Invalid SRT seconds in '{raw}'")))?;
+    let hours = parse_ascii_u32_field(parts[0], "hours", raw)?;
+    let minutes = parse_ascii_u32_field(parts[1], "minutes", raw)?;
+    let seconds = parse_ascii_u32_field(parts[2], "seconds", raw)?;
     if ms_str.is_empty() || ms_str.len() > 3 || !ms_str.bytes().all(|b| b.is_ascii_digit()) {
         return Err(TimelineError::InvalidSpec(format!(
             "Invalid SRT millis in '{raw}'"
@@ -865,20 +903,43 @@ fn parse_srt_timestamp(raw: &str) -> Result<u32, TimelineError> {
             "Out-of-range SRT timestamp: '{raw}'"
         )));
     }
-    Ok(hours
-        .saturating_mul(3_600_000)
-        .saturating_add(minutes.saturating_mul(60_000))
-        .saturating_add(seconds.saturating_mul(1_000))
-        .saturating_add(millis))
+    let h_ms = hours
+        .checked_mul(3_600_000)
+        .ok_or_else(|| TimelineError::InvalidSpec(format!("SRT timestamp overflow: '{raw}'")))?;
+    let m_ms = minutes
+        .checked_mul(60_000)
+        .ok_or_else(|| TimelineError::InvalidSpec(format!("SRT timestamp overflow: '{raw}'")))?;
+    let s_ms = seconds
+        .checked_mul(1_000)
+        .ok_or_else(|| TimelineError::InvalidSpec(format!("SRT timestamp overflow: '{raw}'")))?;
+    h_ms.checked_add(m_ms)
+        .and_then(|v| v.checked_add(s_ms))
+        .and_then(|v| v.checked_add(millis))
+        .ok_or_else(|| TimelineError::InvalidSpec(format!("SRT timestamp overflow: '{raw}'")))
 }
 
 fn normalize_svg_hex(raw: &str, fallback: &str) -> String {
-    let hex = raw.trim().trim_start_matches('#').trim_start_matches("0x");
-    if hex.len() == 6 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
-        format!("#{hex}")
+    let trimmed = raw.trim();
+    let hex = if let Some(rest) = trimmed.strip_prefix('#') {
+        rest
+    } else if let Some(rest) = trimmed
+        .strip_prefix("0x")
+        .or_else(|| trimmed.strip_prefix("0X"))
+    {
+        rest
     } else {
-        fallback.to_string()
+        trimmed
+    };
+    if hex.len() == 6 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        return format!("#{hex}");
     }
+    if hex.len() == 3 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        let mut chars = hex.chars();
+        if let (Some(r), Some(g), Some(b)) = (chars.next(), chars.next(), chars.next()) {
+            return format!("#{r}{r}{g}{g}{b}{b}");
+        }
+    }
+    fallback.to_string()
 }
 
 const SANS_FALLBACK_STACK: &str = "Noto Sans CJK JP, Noto Sans JP, Source Han Sans JP, IPAexGothic, IPAGothic, TakaoGothic, VL Gothic, Hiragino Sans, Hiragino Kaku Gothic ProN, Yu Gothic, YuGothic, Meiryo, DejaVu Sans, Liberation Sans, Noto Sans, sans-serif";

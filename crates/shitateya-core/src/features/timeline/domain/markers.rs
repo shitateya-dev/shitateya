@@ -120,6 +120,11 @@ impl TimelineMarker {
                 "TimelineMarker id must not be empty".to_string(),
             ));
         }
+        if self.beat_in_bar == Some(0) {
+            return Err(TimelineError::InvalidSpec(
+                "TimelineMarker beat_in_bar must be 1 or greater when set".to_string(),
+            ));
+        }
         validate_hex_color("TimelineMarker color_hex", &self.color_hex)?;
         Ok(())
     }
@@ -287,11 +292,14 @@ pub fn estimate_beats_from_mono_pcm(
     let osf_norm: Vec<f64> = features.osf_beat.iter().map(|&v| v / osf_std).collect();
 
     let effective_max_bpm = if options.min_beat_interval_ms > 316 {
-        MAX_TEMPO_BPM.min(60_000.0 / f64::from(options.min_beat_interval_ms))
+        let max_allowed = MAX_TEMPO_BPM.min(60_000.0 / f64::from(options.min_beat_interval_ms));
+        if max_allowed < MIN_TEMPO_BPM {
+            return Ok(DetectedBeats::empty(source_path, analyzed_duration_ms));
+        }
+        max_allowed
     } else {
         MAX_TEMPO_BPM
-    }
-    .max(MIN_TEMPO_BPM);
+    };
 
     let Some(tempo_period_frames) = estimate_tempo_period_frames(
         &osf_norm[first_audible..=last_audible],
@@ -675,7 +683,7 @@ fn estimate_tempo_period_frames(osf: &[f64], fps: f64, min_bpm: f64, max_bpm: f6
     }
 
     let search_hi = lag_max_tempo.min(max_lag.saturating_sub(1));
-    if search_hi <= lag_min {
+    if search_hi < lag_min {
         return None;
     }
 
@@ -768,8 +776,11 @@ fn local_acf_peak(acf: &[f64], center: usize, radius: usize) -> (usize, f64) {
 }
 
 fn parabolic_peak_offset(left: f64, center: f64, right: f64) -> f64 {
+    if !left.is_finite() || !center.is_finite() || !right.is_finite() {
+        return 0.0;
+    }
     let denom = left - 2.0 * center + right;
-    if denom.abs() < 1e-12 || center < left || center < right {
+    if !denom.is_finite() || denom.abs() < 1e-12 || center < left || center < right {
         return 0.0;
     }
     (0.5 * (left - right) / denom).clamp(-0.5, 0.5)
@@ -942,7 +953,13 @@ fn gaussian_smooth(signal: &[f64], sigma: f64) -> Vec<f64> {
 }
 
 fn refine_bpm_from_grid(period_frames: f64, fps: f64, beat_times_ms: &[u32]) -> f64 {
+    if !period_frames.is_finite() || period_frames <= 0.0 || !fps.is_finite() || fps <= 0.0 {
+        return 0.0;
+    }
     let bpm_acf = (60.0 * fps) / period_frames;
+    if !bpm_acf.is_finite() || bpm_acf <= 0.0 {
+        return 0.0;
+    }
     let refined = if beat_times_ms.len() >= 4 {
         let m = beat_times_ms.len() as f64;
         let mean_x = (m - 1.0) * 0.5;
@@ -957,7 +974,10 @@ fn refine_bpm_from_grid(period_frames: f64, fps: f64, beat_times_ms: &[u32]) -> 
         if den > 0.0 && num > 0.0 {
             let slope_ms = num / den;
             let bpm_ols = 60_000.0 / slope_ms;
-            if ((bpm_ols - bpm_acf) / bpm_acf).abs() <= 0.03 {
+            if slope_ms > 0.0
+                && bpm_ols.is_finite()
+                && ((bpm_ols - bpm_acf) / bpm_acf).abs() <= 0.03
+            {
                 bpm_ols
             } else {
                 bpm_acf
@@ -968,7 +988,11 @@ fn refine_bpm_from_grid(period_frames: f64, fps: f64, beat_times_ms: &[u32]) -> 
     } else {
         bpm_acf
     };
-    (refined * 100.0).round() / 100.0
+    if refined.is_finite() && refined > 0.0 {
+        (refined * 100.0).round() / 100.0
+    } else {
+        0.0
+    }
 }
 
 /// Stage 4: Classify bar-head (downbeat / 1拍目) phase in 4/4 meter using kick onset strength,
