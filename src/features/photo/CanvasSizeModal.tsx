@@ -20,8 +20,9 @@ import { type ChangeEvent, useEffect, useMemo, useRef, useState } from "react";
 import {
   blurFocusedTextEntryInModal,
   createDualBackdropCloseGuard,
+  createLifoSubEditorStack,
 } from "../../app/modalFocusGuards";
-import { isImeComposingKeyEvent } from "../../app/pointerImeGuards";
+import { isImeComposingKeyEvent, normalizeNumericDraftText } from "../../app/pointerImeGuards";
 import { registerModalEscapeHandler } from "../../app/useStudioShortcuts";
 import type { StudioStateController } from "../../app/useStudioState";
 import type { LayerTransformDto, ProjectSnapshotDto_Serialize } from "../../generated/bindings";
@@ -207,17 +208,243 @@ function formatSignedPx(value: number): string {
 
 type ShareExportFormat = "markdown" | "csv" | "json";
 
-function triggerTextDownload(content: string, filename: string, mimeType: string): void {
-  if (typeof document === "undefined" || typeof URL === "undefined") return;
-  const blob = new Blob([content], { type: mimeType });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = filename;
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  URL.revokeObjectURL(url);
+const MAX_CANVAS_LABEL_BYTES = 180;
+const MAX_CANVAS_MEMO_BYTES = 600;
+const MAX_CANVAS_QUERY_BYTES = 240;
+const MAX_CANVAS_IMPORT_BYTES = 512 * 1024;
+const MAX_CANVAS_JSON_DEPTH = 32;
+const STRICT_NUMBER_TEXT_RE = /^[+-]?\d+(?:\.\d+)?$/;
+const UTF8_ENCODER = typeof TextEncoder !== "undefined" ? new TextEncoder() : null;
+
+interface PendingCanvasRevokeEntry {
+  url: string;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+function getUtf8ByteLength(text: string): number {
+  if (UTF8_ENCODER) return UTF8_ENCODER.encode(text).byteLength;
+  let bytes = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code < 0x80) bytes += 1;
+    else if (code < 0x800) bytes += 2;
+    else if (code >= 0xd800 && code <= 0xdbff) {
+      bytes += 4;
+      i += 1;
+    } else bytes += 3;
+  }
+  return bytes;
+}
+
+function hasForbiddenControlChar(raw: string): boolean {
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (
+      code <= 0x1f ||
+      (code >= 0x7f && code <= 0x9f) ||
+      code === 0x2028 ||
+      code === 0x2029 ||
+      code === 0xfeff
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function validateSingleLineText(
+  raw: string,
+  fieldLabel: string,
+  maxBytes: number,
+  options?: { allowEmpty?: boolean },
+): { ok: true; value: string } | { ok: false; error: string } {
+  if (hasForbiddenControlChar(raw)) {
+    return { ok: false, error: `${fieldLabel}に制御文字を含めることはできません。` };
+  }
+  if (getUtf8ByteLength(raw) > maxBytes) {
+    return {
+      ok: false,
+      error: `${fieldLabel}は UTF-8 で ${maxBytes} バイト以内で入力してください。`,
+    };
+  }
+  if (!options?.allowEmpty && raw.trim().length === 0) {
+    return { ok: false, error: `${fieldLabel}を入力してください。` };
+  }
+  return { ok: true, value: raw };
+}
+
+function parseStrictBoundedInteger(
+  rawText: string,
+  fieldLabel: string,
+  min: number,
+  max: number,
+): { ok: true; value: number } | { ok: false; error: string } {
+  const normalized = normalizeNumericDraftText(rawText);
+  if (normalized.length === 0) {
+    return { ok: false, error: `${fieldLabel}を入力してください。` };
+  }
+  if (!STRICT_NUMBER_TEXT_RE.test(normalized)) {
+    return { ok: false, error: `${fieldLabel}には有効な整数を入力してください。` };
+  }
+  const parsed = Number(normalized);
+  if (!Number.isFinite(parsed)) {
+    return { ok: false, error: `${fieldLabel}には有限の数値を入力してください。` };
+  }
+  if (parsed < min || parsed > max) {
+    return { ok: false, error: `${fieldLabel}は ${min}〜${max} px の範囲で入力してください。` };
+  }
+  if (!Number.isInteger(parsed)) {
+    return { ok: false, error: `${fieldLabel}は小数を含まない整数で入力してください。` };
+  }
+  return { ok: true, value: parsed };
+}
+
+function validateJsonImportText(raw: string): { ok: true } | { ok: false; error: string } {
+  if (!raw.trim()) {
+    return { ok: false, error: "取り込むJSONデータを入力または選択してください。" };
+  }
+  if (raw.charCodeAt(0) === 0xfeff) {
+    return { ok: false, error: "先頭のBOM文字を除去したJSONを入力してください。" };
+  }
+  if (getUtf8ByteLength(raw) > MAX_CANVAS_IMPORT_BYTES) {
+    return {
+      ok: false,
+      error: `JSONデータが上限（${MAX_CANVAS_IMPORT_BYTES / 1024} KB）を超えています。`,
+    };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return { ok: false, error: "JSONの形式が破損しているため取り込めませんでした。" };
+  }
+  const stack: Array<{ value: unknown; depth: number }> = [{ value: parsed, depth: 0 }];
+  while (stack.length > 0) {
+    const current = stack.pop();
+    if (!current) continue;
+    const { value, depth } = current;
+    if (depth > MAX_CANVAS_JSON_DEPTH) {
+      return { ok: false, error: "JSONの入れ子が深すぎるため取り込めませんでした。" };
+    }
+    if (typeof value === "string") {
+      if (hasForbiddenControlChar(value)) {
+        return {
+          ok: false,
+          error: "JSON内の文字列に制御文字が含まれているため取り込めませんでした。",
+        };
+      }
+      continue;
+    }
+    if (Array.isArray(value)) {
+      for (let i = value.length - 1; i >= 0; i -= 1) {
+        stack.push({ value: value[i], depth: depth + 1 });
+      }
+      continue;
+    }
+    if (value && typeof value === "object") {
+      for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+        if (hasForbiddenControlChar(k)) {
+          return {
+            ok: false,
+            error: "JSONのキーに制御文字が含まれているため取り込めませんでした。",
+          };
+        }
+        stack.push({ value: v, depth: depth + 1 });
+      }
+    }
+  }
+  return { ok: true };
+}
+
+function isAllowedJsonFile(file: File): { ok: true } | { ok: false; error: string } {
+  const lowerName = file.name.trim().toLowerCase();
+  if (!lowerName.endsWith(".json")) {
+    return { ok: false, error: "拡張子が .json のファイルを選択してください。" };
+  }
+  const mime = (file.type || "").trim().toLowerCase();
+  if (
+    mime.length > 0 &&
+    mime !== "application/json" &&
+    mime !== "text/json" &&
+    !(mime.startsWith("application/") && mime.endsWith("+json"))
+  ) {
+    return { ok: false, error: "JSON形式（application/json）のファイルを選択してください。" };
+  }
+  if (file.size <= 0) {
+    return { ok: false, error: "空のファイル（0バイト）は読み込めません。" };
+  }
+  if (file.size > MAX_CANVAS_IMPORT_BYTES) {
+    return {
+      ok: false,
+      error: `ファイルサイズが上限（${MAX_CANVAS_IMPORT_BYTES / 1024} KB）を超えています。`,
+    };
+  }
+  return { ok: true };
+}
+
+function createUniqueKeyTracker(): (rawKey: string) => string {
+  const counts = new Map<string, number>();
+  return (rawKey: string) => {
+    const seen = counts.get(rawKey) ?? 0;
+    counts.set(rawKey, seen + 1);
+    return seen === 0 ? rawKey : `${rawKey}__dup${seen}`;
+  };
+}
+
+function triggerTextDownload(
+  content: string,
+  filename: string,
+  mimeType: string,
+  pendingRevokes: Set<PendingCanvasRevokeEntry>,
+): { ok: true } | { ok: false; error: string } {
+  if (
+    typeof document === "undefined" ||
+    typeof URL === "undefined" ||
+    typeof URL.createObjectURL !== "function" ||
+    typeof URL.revokeObjectURL !== "function"
+  ) {
+    return { ok: false, error: "この環境ではファイルダウンロードを利用できません。" };
+  }
+  let url: string | null = null;
+  let link: HTMLAnchorElement | null = null;
+  try {
+    const blob = new Blob([content], { type: mimeType });
+    url = URL.createObjectURL(blob);
+    link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    link.style.display = "none";
+    document.body.appendChild(link);
+    link.click();
+    const urlToRevoke = url;
+    const entry: PendingCanvasRevokeEntry = {
+      url: urlToRevoke,
+      timer: setTimeout(() => {
+        pendingRevokes.delete(entry);
+        try {
+          URL.revokeObjectURL(urlToRevoke);
+        } catch {
+          // Ignore revoke failures on detached blobs
+        }
+      }, 1500),
+    };
+    pendingRevokes.add(entry);
+    url = null;
+    return { ok: true };
+  } catch {
+    if (url) {
+      try {
+        URL.revokeObjectURL(url);
+      } catch {
+        // Ignore cleanup failures
+      }
+    }
+    return { ok: false, error: "ファイルのダウンロードを開始できませんでした。" };
+  } finally {
+    if (link?.parentNode) {
+      link.parentNode.removeChild(link);
+    }
+  }
 }
 
 function makeInitialDraft(params: {
@@ -267,6 +494,11 @@ export function CanvasSizeModal({
   const [targetHeight, setTargetHeight] = useState<number>(currentHeight);
   const [deltaW, setDeltaW] = useState<number>(0);
   const [deltaH, setDeltaH] = useState<number>(0);
+  const [widthInputText, setWidthInputText] = useState<string>(String(currentWidth));
+  const [heightInputText, setHeightInputText] = useState<string>(String(currentHeight));
+  const [deltaWInputText, setDeltaWInputText] = useState<string>("0");
+  const [deltaHInputText, setDeltaHInputText] = useState<string>("0");
+  const [dimensionError, setDimensionError] = useState<string | null>(null);
   const [aspectLocked, setAspectLocked] = useState<boolean>(false);
   const [lockedRatio, setLockedRatio] = useState<number>(
     () => currentWidth / Math.max(1, currentHeight),
@@ -282,6 +514,15 @@ export function CanvasSizeModal({
   openRef.current = open;
   const scopeEpochRef = useRef(0);
   const applyRunIdRef = useRef(0);
+  const copyRunIdRef = useRef(0);
+  const copyResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const fileReadRunIdRef = useRef(0);
+  const activeFileReaderRef = useRef<FileReader | null>(null);
+  const pendingRevokesRef = useRef<Set<PendingCanvasRevokeEntry>>(new Set());
+  const actionLockRef = useRef<Set<string>>(new Set());
+  const escapeKeyHeldRef = useRef(false);
+  const suppressDimensionBlurRef = useRef(false);
+  const drawerStackRef = useRef(createLifoSubEditorStack<"specs" | "share">());
   const backdropMouseDownRef = useRef(false);
   const [customPresets, setCustomPresets] = useState<CanvasSizeCustomSpec[]>(
     () => loadCanvasSizeSpecs().specs,
@@ -301,6 +542,8 @@ export function CanvasSizeModal({
   const [customPresetError, setCustomPresetError] = useState<string | null>(null);
   const [specsDrawerOpen, setSpecsDrawerOpen] = useState<boolean>(false);
   const [specsQuery, setSpecsQuery] = useState<string>("");
+  const [specsQueryError, setSpecsQueryError] = useState<string | null>(null);
+  const [effectiveSpecsQuery, setEffectiveSpecsQuery] = useState<string>("");
   const [shareDrawerOpen, setShareDrawerOpen] = useState<boolean>(false);
   const [shareFormat, setShareFormat] = useState<ShareExportFormat>("markdown");
   const [conflictPolicy, setConflictPolicy] = useState<CanvasSizeImportConflictPolicy>("skip");
@@ -325,11 +568,76 @@ export function CanvasSizeModal({
   );
   const importFileRef = useRef<HTMLInputElement | null>(null);
 
+  const abortActiveFileReader = () => {
+    fileReadRunIdRef.current += 1;
+    const reader = activeFileReaderRef.current;
+    activeFileReaderRef.current = null;
+    if (reader) {
+      try {
+        reader.abort();
+      } catch {
+        // Ignore abort errors on finished readers
+      }
+    }
+  };
+
+  const clearCopyResetTimer = () => {
+    if (copyResetTimerRef.current !== null) {
+      clearTimeout(copyResetTimerRef.current);
+      copyResetTimerRef.current = null;
+    }
+  };
+
+  const runWithSyncLock = (key: string, action: () => void) => {
+    if (actionLockRef.current.has(key)) return;
+    actionLockRef.current.add(key);
+    try {
+      action();
+    } finally {
+      queueMicrotask(() => {
+        actionLockRef.current.delete(key);
+      });
+    }
+  };
+
+  useEffect(() => {
+    drawerStackRef.current.syncOpen("specs", specsDrawerOpen);
+  }, [specsDrawerOpen]);
+  useEffect(() => {
+    drawerStackRef.current.syncOpen("share", shareDrawerOpen);
+  }, [shareDrawerOpen]);
+
   useEffect(() => {
     mountedRef.current = true;
+    const revokes = pendingRevokesRef.current;
     return () => {
       mountedRef.current = false;
       scopeEpochRef.current += 1;
+      copyRunIdRef.current += 1;
+      fileReadRunIdRef.current += 1;
+      if (copyResetTimerRef.current !== null) {
+        clearTimeout(copyResetTimerRef.current);
+        copyResetTimerRef.current = null;
+      }
+      const reader = activeFileReaderRef.current;
+      activeFileReaderRef.current = null;
+      if (reader) {
+        try {
+          reader.abort();
+        } catch {
+          // Ignore abort errors on unmount
+        }
+      }
+      escapeKeyHeldRef.current = false;
+      for (const entry of revokes) {
+        clearTimeout(entry.timer);
+        try {
+          URL.revokeObjectURL(entry.url);
+        } catch {
+          // Ignore revoke failures on unmount
+        }
+      }
+      revokes.clear();
     };
   }, []);
 
@@ -337,14 +645,36 @@ export function CanvasSizeModal({
   useEffect(() => {
     if (!scopeKey) return;
     scopeEpochRef.current += 1;
+    copyRunIdRef.current += 1;
+    fileReadRunIdRef.current += 1;
+    if (copyResetTimerRef.current !== null) {
+      clearTimeout(copyResetTimerRef.current);
+      copyResetTimerRef.current = null;
+    }
+    const reader = activeFileReaderRef.current;
+    activeFileReaderRef.current = null;
+    if (reader) {
+      try {
+        reader.abort();
+      } catch {
+        // Ignore abort errors on scope switch
+      }
+    }
+    escapeKeyHeldRef.current = false;
+    suppressDimensionBlurRef.current = false;
+    actionLockRef.current.clear();
+    drawerStackRef.current.clear();
     busyRef.current = false;
     setBusy(false);
     setApplyError(null);
+    setDimensionError(null);
     setCustomPresetName("");
     setCustomPresetMemo("");
     setCustomPresetError(null);
     setSpecsDrawerOpen(false);
     setSpecsQuery("");
+    setSpecsQueryError(null);
+    setEffectiveSpecsQuery("");
     setShareDrawerOpen(false);
     setImportText("");
     setShareNotice(null);
@@ -364,6 +694,11 @@ export function CanvasSizeModal({
     setTargetHeight(currentHeight);
     setDeltaW(0);
     setDeltaH(0);
+    setWidthInputText(String(currentWidth));
+    setHeightInputText(String(currentHeight));
+    setDeltaWInputText("0");
+    setDeltaHInputText("0");
+    setDimensionError(null);
     setAspectLocked(false);
     setLockedRatio(currentWidth / Math.max(1, currentHeight));
     setAnchor(initialAnchor);
@@ -427,11 +762,76 @@ export function CanvasSizeModal({
     }),
   );
 
+  const targetWidthRef = useRef(targetWidth);
+  targetWidthRef.current = targetWidth;
+  const targetHeightRef = useRef(targetHeight);
+  targetHeightRef.current = targetHeight;
+  const deltaWRef = useRef(deltaW);
+  deltaWRef.current = deltaW;
+  const deltaHRef = useRef(deltaH);
+  deltaHRef.current = deltaH;
+
+  // Clear Escape hold latch on capture keyup / window blur / visibilitychange(hidden)
+  useEffect(() => {
+    if (!open || typeof window === "undefined") return;
+    const onKeyUp = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        escapeKeyHeldRef.current = false;
+      }
+    };
+    const onBlur = () => {
+      escapeKeyHeldRef.current = false;
+    };
+    const onVisibilityChange = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+        escapeKeyHeldRef.current = false;
+      }
+    };
+    window.addEventListener("keyup", onKeyUp, true);
+    window.addEventListener("blur", onBlur);
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibilityChange);
+    }
+    return () => {
+      window.removeEventListener("keyup", onKeyUp, true);
+      window.removeEventListener("blur", onBlur);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibilityChange);
+      }
+      escapeKeyHeldRef.current = false;
+    };
+  }, [open]);
+
   useEffect(() => {
     if (!open) return;
     return registerModalEscapeHandler(() => {
-      if (busyRef.current) return;
+      if (busyRef.current || escapeKeyHeldRef.current) return;
+      const activeEl = typeof document !== "undefined" ? document.activeElement : null;
+      const activeTestId =
+        activeEl instanceof HTMLElement ? activeEl.getAttribute("data-testid") : null;
+      if (
+        activeTestId === "canvas-size-width-input" ||
+        activeTestId === "canvas-size-height-input" ||
+        activeTestId === "canvas-size-delta-width" ||
+        activeTestId === "canvas-size-delta-height"
+      ) {
+        suppressDimensionBlurRef.current = true;
+        setWidthInputText(String(targetWidthRef.current));
+        setHeightInputText(String(targetHeightRef.current));
+        setDeltaWInputText(String(deltaWRef.current));
+        setDeltaHInputText(String(deltaHRef.current));
+        setDimensionError(null);
+      }
       if (blurFocusedTextEntryInModal(dialogRef.current)) return;
+      const latestDrawer = drawerStackRef.current.popLatest();
+      if (latestDrawer === "specs") {
+        setSpecsDrawerOpen(false);
+        return;
+      }
+      if (latestDrawer === "share") {
+        setShareDrawerOpen(false);
+        return;
+      }
       onCloseRef.current();
     });
   }, [open]);
@@ -482,8 +882,8 @@ export function CanvasSizeModal({
   );
 
   const filteredSpecs = useMemo(
-    () => filterCanvasSizeSpecs(customPresets, specsQuery),
-    [customPresets, specsQuery],
+    () => filterCanvasSizeSpecs(customPresets, effectiveSpecsQuery),
+    [customPresets, effectiveSpecsQuery],
   );
 
   const abDiff = useMemo(() => computeCanvasSizeDiff(snapshotA, snapshotB), [snapshotA, snapshotB]);
@@ -538,6 +938,11 @@ export function CanvasSizeModal({
     setTargetHeight(draft.targetHeight);
     setDeltaW(draft.deltaW);
     setDeltaH(draft.deltaH);
+    setWidthInputText(String(draft.targetWidth));
+    setHeightInputText(String(draft.targetHeight));
+    setDeltaWInputText(String(draft.deltaW));
+    setDeltaHInputText(String(draft.deltaH));
+    setDimensionError(null);
     setAspectLocked(draft.aspectLocked);
     setAnchor(draft.anchor);
     setFillMode(draft.fillMode);
@@ -546,6 +951,7 @@ export function CanvasSizeModal({
   };
 
   const commitDraftPatch = (patch: Partial<CanvasSizeDraftState>) => {
+    if (busyRef.current) return;
     const nextDraft: CanvasSizeDraftState = { ...currentDraft(), ...patch };
     applyDraftWithoutHistory(nextDraft);
     setHistory((prev) => pushCanvasSizeHistory(prev, nextDraft));
@@ -553,20 +959,24 @@ export function CanvasSizeModal({
 
   const handleUndo = () => {
     if (busyRef.current || !canUndo) return;
-    const nextHistory = undoCanvasSizeHistory(history);
-    const entry = nextHistory.entries[nextHistory.index];
-    if (!entry) return;
-    setHistory(nextHistory);
-    applyDraftWithoutHistory(entry);
+    runWithSyncLock("undo", () => {
+      const nextHistory = undoCanvasSizeHistory(history);
+      const entry = nextHistory.entries[nextHistory.index];
+      if (!entry) return;
+      setHistory(nextHistory);
+      applyDraftWithoutHistory(entry);
+    });
   };
 
   const handleRedo = () => {
     if (busyRef.current || !canRedo) return;
-    const nextHistory = redoCanvasSizeHistory(history);
-    const entry = nextHistory.entries[nextHistory.index];
-    if (!entry) return;
-    setHistory(nextHistory);
-    applyDraftWithoutHistory(entry);
+    runWithSyncLock("redo", () => {
+      const nextHistory = redoCanvasSizeHistory(history);
+      const entry = nextHistory.entries[nextHistory.index];
+      if (!entry) return;
+      setHistory(nextHistory);
+      applyDraftWithoutHistory(entry);
+    });
   };
 
   const captureSnapshot = (): CanvasSizeSnapshot => ({
@@ -583,101 +993,148 @@ export function CanvasSizeModal({
 
   const handleApplySnapshot = (snap: CanvasSizeSnapshot | null) => {
     if (busyRef.current || !snap) return;
-    commitDraftPatch({
-      relativeMode: false,
-      targetWidth: snap.width,
-      targetHeight: snap.height,
-      deltaW: snap.width - currentWidth,
-      deltaH: snap.height - currentHeight,
-      aspectLocked: snap.aspectLocked,
-      anchor: snap.anchor,
-      fillMode: snap.fillMode,
-      fillHex: snap.fillHex,
+    runWithSyncLock("apply-snap", () => {
+      commitDraftPatch({
+        relativeMode: false,
+        targetWidth: snap.width,
+        targetHeight: snap.height,
+        deltaW: snap.width - currentWidth,
+        deltaH: snap.height - currentHeight,
+        aspectLocked: snap.aspectLocked,
+        anchor: snap.anchor,
+        fillMode: snap.fillMode,
+        fillHex: snap.fillHex,
+      });
     });
   };
 
   const handleSelectPreset = (preset: Pick<CanvasSizePreset, "width" | "height">) => {
     if (busyRef.current) return;
-    commitDraftPatch({
-      relativeMode: false,
-      targetWidth: preset.width,
-      targetHeight: preset.height,
-      deltaW: preset.width - currentWidth,
-      deltaH: preset.height - currentHeight,
+    runWithSyncLock(`preset:${preset.width}x${preset.height}`, () => {
+      commitDraftPatch({
+        relativeMode: false,
+        targetWidth: preset.width,
+        targetHeight: preset.height,
+        deltaW: preset.width - currentWidth,
+        deltaH: preset.height - currentHeight,
+      });
     });
   };
 
   const handleApplyCustomSpec = (spec: CanvasSizeCustomSpec) => {
     if (busyRef.current) return;
-    if (spec.hasExtendedSpec) {
-      commitDraftPatch({
-        relativeMode: false,
-        targetWidth: spec.width,
-        targetHeight: spec.height,
-        deltaW: spec.width - currentWidth,
-        deltaH: spec.height - currentHeight,
-        anchor: spec.anchor,
-        fillMode: spec.fillMode,
-        fillHex: spec.fillHex,
-      });
-    } else {
-      handleSelectPreset(spec);
-    }
+    runWithSyncLock(`spec:${spec.id}`, () => {
+      if (spec.hasExtendedSpec) {
+        commitDraftPatch({
+          relativeMode: false,
+          targetWidth: spec.width,
+          targetHeight: spec.height,
+          deltaW: spec.width - currentWidth,
+          deltaH: spec.height - currentHeight,
+          anchor: spec.anchor,
+          fillMode: spec.fillMode,
+          fillHex: spec.fillHex,
+        });
+      } else {
+        commitDraftPatch({
+          relativeMode: false,
+          targetWidth: spec.width,
+          targetHeight: spec.height,
+          deltaW: spec.width - currentWidth,
+          deltaH: spec.height - currentHeight,
+        });
+      }
+    });
   };
 
   const handleApplyScaleShortcut = (scalePct: number) => {
     if (busyRef.current) return;
-    const scaled = computeScaledCanvasDimensions(currentWidth, currentHeight, scalePct);
-    commitDraftPatch({
-      relativeMode: false,
-      targetWidth: scaled.width,
-      targetHeight: scaled.height,
-      deltaW: scaled.width - currentWidth,
-      deltaH: scaled.height - currentHeight,
+    runWithSyncLock(`scale:${scalePct}`, () => {
+      const scaled = computeScaledCanvasDimensions(currentWidth, currentHeight, scalePct);
+      commitDraftPatch({
+        relativeMode: false,
+        targetWidth: scaled.width,
+        targetHeight: scaled.height,
+        deltaW: scaled.width - currentWidth,
+        deltaH: scaled.height - currentHeight,
+      });
     });
   };
 
   const handleSaveCustomPreset = () => {
     if (busyRef.current) return;
-    const result = createCanvasSizeSpec(
-      {
-        label: customPresetName,
-        memo: customPresetMemo,
-        width: plan.targetWidth,
-        height: plan.targetHeight,
-        anchor,
-        fillMode,
-        fillHex: plan.fillHex,
-      },
-      customPresets,
-    );
-    if (!result.ok) {
-      setCustomPresetError(result.error);
-      return;
-    }
-    setCustomPresets(result.nextSpecs);
-    saveCanvasSizeSpecs(result.nextSpecs);
-    setCustomPresetName("");
-    setCustomPresetMemo("");
-    setCustomPresetError(null);
+    runWithSyncLock("save-spec", () => {
+      const nameCheck = validateSingleLineText(customPresetName, "規格名", MAX_CANVAS_LABEL_BYTES);
+      if (!nameCheck.ok) {
+        setCustomPresetError(nameCheck.error);
+        return;
+      }
+      const memoCheck = validateSingleLineText(
+        customPresetMemo,
+        "用途メモ",
+        MAX_CANVAS_MEMO_BYTES,
+        {
+          allowEmpty: true,
+        },
+      );
+      if (!memoCheck.ok) {
+        setCustomPresetError(memoCheck.error);
+        return;
+      }
+      const result = createCanvasSizeSpec(
+        {
+          label: nameCheck.value,
+          memo: memoCheck.value,
+          width: plan.targetWidth,
+          height: plan.targetHeight,
+          anchor,
+          fillMode,
+          fillHex: plan.fillHex,
+        },
+        customPresets,
+      );
+      if (!result.ok) {
+        setCustomPresetError(result.error);
+        return;
+      }
+      setCustomPresets(result.nextSpecs);
+      saveCanvasSizeSpecs(result.nextSpecs);
+      setCustomPresetName("");
+      setCustomPresetMemo("");
+      setCustomPresetError(null);
+    });
   };
 
   const handleToggleFavoriteSpec = (specId: string) => {
     if (busyRef.current) return;
-    const next = toggleCanvasSizeSpecFavorite(customPresets, specId);
-    setCustomPresets(next);
-    saveCanvasSizeSpecs(next);
+    runWithSyncLock(`fav-spec:${specId}`, () => {
+      const next = toggleCanvasSizeSpecFavorite(customPresets, specId);
+      setCustomPresets(next);
+      saveCanvasSizeSpecs(next);
+    });
   };
 
   const handleDeleteCustomPreset = (presetId: string) => {
     if (busyRef.current) return;
-    const next = removeCanvasSizeSpec(customPresets, presetId);
-    setCustomPresets(next);
-    saveCanvasSizeSpecs(next);
+    runWithSyncLock(`del-spec:${presetId}`, () => {
+      const next = removeCanvasSizeSpec(customPresets, presetId);
+      setCustomPresets(next);
+      saveCanvasSizeSpecs(next);
+    });
   };
 
   const handleCopySharePreview = async () => {
     if (busyRef.current) return;
+    clearCopyResetTimer();
+    const epoch = scopeEpochRef.current;
+    const runId = copyRunIdRef.current + 1;
+    copyRunIdRef.current = runId;
+    const isCurrentCopy = () =>
+      mountedRef.current &&
+      openRef.current &&
+      scopeEpochRef.current === epoch &&
+      copyRunIdRef.current === runId;
+
     if (shareFormat === "json" && customPresets.length === 0) {
       setShareNotice({
         kind: "error",
@@ -685,12 +1142,25 @@ export function CanvasSizeModal({
       });
       return;
     }
+    setShareNotice(null);
+    if (typeof navigator === "undefined" || typeof navigator.clipboard?.writeText !== "function") {
+      setShareNotice({
+        kind: "error",
+        text: "クリップボードへアクセスできません。プレビュー欄から手動でコピーしてください。",
+      });
+      return;
+    }
     try {
-      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(sharePreview);
-      }
+      await navigator.clipboard.writeText(sharePreview);
+      if (!isCurrentCopy()) return;
       setShareNotice({ kind: "ok", text: "プレビュー内容をコピーしました。" });
+      copyResetTimerRef.current = setTimeout(() => {
+        if (!isCurrentCopy()) return;
+        setShareNotice((prev) => (prev?.text === "プレビュー内容をコピーしました。" ? null : prev));
+        copyResetTimerRef.current = null;
+      }, 3000);
     } catch {
+      if (!isCurrentCopy()) return;
       setShareNotice({
         kind: "error",
         text: "クリップボードへのコピーに失敗しました。プレビュー欄から手動でコピーしてください。",
@@ -700,84 +1170,193 @@ export function CanvasSizeModal({
 
   const handleDownloadSharePreview = () => {
     if (busyRef.current) return;
-    if (shareFormat === "markdown") {
-      const md = formatCanvasSizePlanMarkdown(plan, customPresets);
-      triggerTextDownload(md, "canvas-size-spec.md", "text/markdown;charset=utf-8");
-      setShareNotice({ kind: "ok", text: "仕様書（Markdown）を書き出しました。" });
-      return;
-    }
-    if (shareFormat === "csv") {
-      const csv = formatCanvasSizePlanCsv(plan, customPresets);
-      triggerTextDownload(csv, "canvas-size-spec.csv", "text/csv;charset=utf-8");
-      setShareNotice({ kind: "ok", text: "仕様書（CSV）を書き出しました。" });
-      return;
-    }
-    const packed = formatCanvasSizePackJson(customPresets);
-    if (!packed.ok) {
-      setShareNotice({
-        kind: "error",
-        text: packed.error ?? "保存済みの独自規格が0件のためJSON書き出しはできません。",
-      });
-      return;
-    }
-    triggerTextDownload(packed.json, "canvas-size-pack.json", "application/json;charset=utf-8");
-    setShareNotice({ kind: "ok", text: "独自規格パック（JSON）を書き出しました。" });
+    runWithSyncLock("download-share", () => {
+      clearCopyResetTimer();
+      if (shareFormat === "markdown") {
+        const md = formatCanvasSizePlanMarkdown(plan, customPresets);
+        const dl = triggerTextDownload(
+          md,
+          "canvas-size-spec.md",
+          "text/markdown;charset=utf-8",
+          pendingRevokesRef.current,
+        );
+        setShareNotice(
+          dl.ok
+            ? { kind: "ok", text: "仕様書（Markdown）を書き出しました。" }
+            : { kind: "error", text: dl.error },
+        );
+        return;
+      }
+      if (shareFormat === "csv") {
+        const csv = formatCanvasSizePlanCsv(plan, customPresets);
+        const dl = triggerTextDownload(
+          csv,
+          "canvas-size-spec.csv",
+          "text/csv;charset=utf-8",
+          pendingRevokesRef.current,
+        );
+        setShareNotice(
+          dl.ok
+            ? { kind: "ok", text: "仕様書（CSV）を書き出しました。" }
+            : { kind: "error", text: dl.error },
+        );
+        return;
+      }
+      const packed = formatCanvasSizePackJson(customPresets);
+      if (!packed.ok) {
+        setShareNotice({
+          kind: "error",
+          text: packed.error ?? "保存済みの独自規格が0件のためJSON書き出しはできません。",
+        });
+        return;
+      }
+      const dl = triggerTextDownload(
+        packed.json,
+        "canvas-size-pack.json",
+        "application/json;charset=utf-8",
+        pendingRevokesRef.current,
+      );
+      setShareNotice(
+        dl.ok
+          ? { kind: "ok", text: "独自規格パック（JSON）を書き出しました。" }
+          : { kind: "error", text: dl.error },
+      );
+    });
   };
 
   const handleImportJson = () => {
     if (busyRef.current) return;
-    const result = importCanvasSizePackJson(importText, customPresets, conflictPolicy);
-    if (!result.ok) {
-      setShareNotice({ kind: "error", text: result.error ?? "JSON取り込みに失敗しました。" });
-      return;
-    }
-    setCustomPresets(result.nextSpecs);
-    saveCanvasSizeSpecs(result.nextSpecs);
-    const { added, overwritten, renamed, skipped, rejected } = result.summary;
-    setShareNotice({
-      kind: "ok",
-      text: `取り込み完了: 追加 ${added} / 上書き ${overwritten} / 別名 ${renamed} / スキップ ${skipped} / 除外 ${rejected}`,
+    runWithSyncLock("import-json", () => {
+      clearCopyResetTimer();
+      const jsonCheck = validateJsonImportText(importText);
+      if (!jsonCheck.ok) {
+        setShareNotice({ kind: "error", text: jsonCheck.error });
+        return;
+      }
+      const result = importCanvasSizePackJson(importText, customPresets, conflictPolicy);
+      if (!result.ok) {
+        setShareNotice({ kind: "error", text: result.error ?? "JSON取り込みに失敗しました。" });
+        return;
+      }
+      const { added, overwritten, renamed, skipped, rejected } = result.summary;
+      const appliedCount = added + overwritten + renamed;
+      if (appliedCount === 0) {
+        setShareNotice({
+          kind: "error",
+          text: `取り込み可能な規格が0件でした（スキップ ${skipped} / 除外 ${rejected}）。下書きを保持しました。`,
+        });
+        return;
+      }
+      setCustomPresets(result.nextSpecs);
+      saveCanvasSizeSpecs(result.nextSpecs);
+      if (rejected > 0) {
+        setShareNotice({
+          kind: "error",
+          text: `一部除外あり（下書き保持）: 追加 ${added} / 上書き ${overwritten} / 別名 ${renamed} / スキップ ${skipped} / 除外 ${rejected}`,
+        });
+        return;
+      }
+      setShareNotice({
+        kind: "ok",
+        text: `取り込み完了: 追加 ${added} / 上書き ${overwritten} / 別名 ${renamed} / スキップ ${skipped} / 除外 ${rejected}`,
+      });
+      setImportText("");
     });
-    setImportText("");
   };
 
   const handleImportFileChange = (event: ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    if (!file) return;
+    const inputEl = event.currentTarget;
+    const file = inputEl.files?.[0];
+    inputEl.value = "";
+    if (!file || busyRef.current) return;
+    clearCopyResetTimer();
+    const fileCheck = isAllowedJsonFile(file);
+    if (!fileCheck.ok) {
+      setShareNotice({ kind: "error", text: fileCheck.error });
+      return;
+    }
+    if (typeof FileReader === "undefined") {
+      setShareNotice({ kind: "error", text: "この環境ではファイル読み込みを利用できません。" });
+      return;
+    }
+    abortActiveFileReader();
+    const epoch = scopeEpochRef.current;
+    const runId = fileReadRunIdRef.current;
+    const isCurrentRead = () =>
+      mountedRef.current &&
+      openRef.current &&
+      scopeEpochRef.current === epoch &&
+      fileReadRunIdRef.current === runId;
+
     const reader = new FileReader();
+    activeFileReaderRef.current = reader;
     reader.onload = () => {
-      if (typeof reader.result === "string") {
-        setImportText(reader.result);
-        setShareNotice({ kind: "ok", text: `ファイル「${file.name}」を読み込みました。` });
+      if (!isCurrentRead()) return;
+      activeFileReaderRef.current = null;
+      if (typeof reader.result !== "string") {
+        setShareNotice({
+          kind: "error",
+          text: "ファイル内容を文字列として読み込めませんでした。",
+        });
+        return;
       }
+      const textCheck = validateJsonImportText(reader.result);
+      if (!textCheck.ok) {
+        setShareNotice({ kind: "error", text: textCheck.error });
+        return;
+      }
+      setImportText(reader.result);
+      setShareNotice({ kind: "ok", text: `ファイル「${file.name}」を読み込みました。` });
     };
     reader.onerror = () => {
+      if (!isCurrentRead()) return;
+      activeFileReaderRef.current = null;
       setShareNotice({ kind: "error", text: "ファイルの読み込みに失敗しました。" });
     };
-    reader.readAsText(file, "utf-8");
-    event.target.value = "";
-  };
-
-  const handleSwitchMode = (nextRelative: boolean) => {
-    if (nextRelative === relativeMode) return;
-    if (nextRelative) {
-      commitDraftPatch({
-        relativeMode: true,
-        deltaW: plan.targetWidth - currentWidth,
-        deltaH: plan.targetHeight - currentHeight,
-      });
-    } else {
-      commitDraftPatch({
-        relativeMode: false,
-        targetWidth: plan.targetWidth,
-        targetHeight: plan.targetHeight,
-      });
+    reader.onabort = () => {
+      if (!isCurrentRead()) return;
+      activeFileReaderRef.current = null;
+      setShareNotice({ kind: "error", text: "ファイルの読み込みが中断されました。" });
+    };
+    try {
+      reader.readAsText(file, "utf-8");
+    } catch {
+      if (isCurrentRead()) {
+        activeFileReaderRef.current = null;
+        setShareNotice({ kind: "error", text: "ファイルの読み込みを開始できませんでした。" });
+      }
     }
   };
 
-  const handleAbsoluteWidthChange = (raw: number) => {
-    if (!Number.isFinite(raw)) return;
-    const nextW = Math.max(1, Math.round(raw));
+  const handleSwitchMode = (nextRelative: boolean) => {
+    if (busyRef.current || nextRelative === relativeMode) return;
+    runWithSyncLock(`mode:${nextRelative ? "rel" : "abs"}`, () => {
+      if (nextRelative) {
+        commitDraftPatch({
+          relativeMode: true,
+          deltaW: plan.targetWidth - currentWidth,
+          deltaH: plan.targetHeight - currentHeight,
+        });
+      } else {
+        commitDraftPatch({
+          relativeMode: false,
+          targetWidth: plan.targetWidth,
+          targetHeight: plan.targetHeight,
+        });
+      }
+    });
+  };
+
+  const handleAbsoluteWidthDraftChange = (rawText: string) => {
+    if (busyRef.current) return;
+    setWidthInputText(rawText);
+    const parsed = parseStrictBoundedInteger(rawText, "幅", MIN_CANVAS_SIZE_PX, MAX_CANVAS_SIZE_PX);
+    if (!parsed.ok) {
+      setDimensionError(parsed.error);
+      return;
+    }
+    setDimensionError(null);
+    const nextW = parsed.value;
     if (aspectLocked) {
       const nextH = clampCanvasDimension(nextW / Math.max(0.01, lockedRatio), currentHeight);
       commitDraftPatch({ targetWidth: nextW, targetHeight: nextH });
@@ -786,9 +1365,21 @@ export function CanvasSizeModal({
     }
   };
 
-  const handleAbsoluteHeightChange = (raw: number) => {
-    if (!Number.isFinite(raw)) return;
-    const nextH = Math.max(1, Math.round(raw));
+  const handleAbsoluteHeightDraftChange = (rawText: string) => {
+    if (busyRef.current) return;
+    setHeightInputText(rawText);
+    const parsed = parseStrictBoundedInteger(
+      rawText,
+      "高さ",
+      MIN_CANVAS_SIZE_PX,
+      MAX_CANVAS_SIZE_PX,
+    );
+    if (!parsed.ok) {
+      setDimensionError(parsed.error);
+      return;
+    }
+    setDimensionError(null);
+    const nextH = parsed.value;
     if (aspectLocked) {
       const nextW = clampCanvasDimension(nextH * Math.max(0.01, lockedRatio), currentWidth);
       commitDraftPatch({ targetWidth: nextW, targetHeight: nextH });
@@ -797,25 +1388,65 @@ export function CanvasSizeModal({
     }
   };
 
+  const handleDeltaWidthDraftChange = (rawText: string) => {
+    if (busyRef.current) return;
+    setDeltaWInputText(rawText);
+    const parsed = parseStrictBoundedInteger(
+      rawText,
+      "幅の増減",
+      -(currentWidth - MIN_CANVAS_SIZE_PX),
+      MAX_CANVAS_SIZE_PX - currentWidth,
+    );
+    if (!parsed.ok) {
+      setDimensionError(parsed.error);
+      return;
+    }
+    setDimensionError(null);
+    commitDraftPatch({ deltaW: parsed.value });
+  };
+
+  const handleDeltaHeightDraftChange = (rawText: string) => {
+    if (busyRef.current) return;
+    setDeltaHInputText(rawText);
+    const parsed = parseStrictBoundedInteger(
+      rawText,
+      "高さの増減",
+      -(currentHeight - MIN_CANVAS_SIZE_PX),
+      MAX_CANVAS_SIZE_PX - currentHeight,
+    );
+    if (!parsed.ok) {
+      setDimensionError(parsed.error);
+      return;
+    }
+    setDimensionError(null);
+    commitDraftPatch({ deltaH: parsed.value });
+  };
+
   const handleSwapDimensions = () => {
-    const nextW = plan.targetHeight;
-    const nextH = plan.targetWidth;
-    commitDraftPatch({
-      relativeMode: false,
-      targetWidth: nextW,
-      targetHeight: nextH,
-      deltaW: nextW - currentWidth,
-      deltaH: nextH - currentHeight,
+    if (busyRef.current) return;
+    runWithSyncLock("swap", () => {
+      const nextW = plan.targetHeight;
+      const nextH = plan.targetWidth;
+      commitDraftPatch({
+        relativeMode: false,
+        targetWidth: nextW,
+        targetHeight: nextH,
+        deltaW: nextW - currentWidth,
+        deltaH: nextH - currentHeight,
+      });
     });
   };
 
   const handleToggleAspectLock = () => {
-    const next = !aspectLocked;
-    commitDraftPatch({ aspectLocked: next });
+    if (busyRef.current) return;
+    runWithSyncLock("aspect-lock", () => {
+      const next = !aspectLocked;
+      commitDraftPatch({ aspectLocked: next });
+    });
   };
 
   const handleApply = async () => {
-    if (busyRef.current || isNoopApply) return;
+    if (busyRef.current || isNoopApply || dimensionError) return;
     const epoch = scopeEpochRef.current;
     const runId = applyRunIdRef.current + 1;
     applyRunIdRef.current = runId;
@@ -870,14 +1501,21 @@ export function CanvasSizeModal({
   const newRect = toSvgRect(plan.newBox);
   const anchorDotX = oldRect.x + oldRect.width * ax;
   const anchorDotY = oldRect.y + oldRect.height * ay;
+  const nextSpecCardKey = createUniqueKeyTracker();
+  const nextCustomChipKey = createUniqueKeyTracker();
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-3"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-2 sm:p-3"
       role="dialog"
       aria-modal="true"
       aria-label="キャンバスサイズ・余白変更"
       data-testid="canvas-size-modal"
+      onKeyDownCapture={(event) => {
+        if (event.key === "Escape" && !isImeComposingKeyEvent(event) && event.repeat) {
+          escapeKeyHeldRef.current = true;
+        }
+      }}
       onPointerDown={(event) => {
         backdropGuardRef.current.pointerDown({
           pointerId: event.pointerId,
@@ -1081,14 +1719,18 @@ export function CanvasSizeModal({
           {storageNotice && (
             <div
               role="status"
+              aria-live="polite"
               data-testid="canvas-size-storage-notice"
               className="flex items-center justify-between gap-2 rounded-[3px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-2.5 py-1 text-[10px] text-[var(--tone-amber-fg)]"
             >
-              <span>{storageNotice}</span>
+              <span className="min-w-0 flex-1 break-words">{storageNotice}</span>
               <button
                 type="button"
-                onClick={() => setStorageNotice(null)}
-                className="shrink-0 underline"
+                disabled={busy}
+                onClick={() => {
+                  if (!busyRef.current) setStorageNotice(null);
+                }}
+                className="shrink-0 whitespace-nowrap underline disabled:cursor-not-allowed disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 閉じる
               </button>
@@ -1105,19 +1747,50 @@ export function CanvasSizeModal({
                 <span className="text-[11px] font-medium text-[var(--text-primary)]">
                   独自規格管理（メモ・検索・★先頭固定）
                 </span>
-                <label className="flex min-w-0 items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5">
+                <label className="flex w-full min-w-0 items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 sm:w-auto">
                   <Search className="h-3 w-3 shrink-0 text-[var(--text-secondary)]" />
                   <input
                     type="search"
+                    disabled={busy}
                     aria-label="独自規格を検索"
+                    aria-invalid={specsQueryError ? "true" : undefined}
                     data-testid="canvas-size-specs-search"
                     value={specsQuery}
-                    onChange={(e) => setSpecsQuery(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (isImeComposingKeyEvent(e)) return;
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        e.currentTarget.blur();
+                      }
+                    }}
+                    onChange={(e) => {
+                      const raw = e.target.value;
+                      setSpecsQuery(raw);
+                      const check = validateSingleLineText(raw, "検索語", MAX_CANVAS_QUERY_BYTES, {
+                        allowEmpty: true,
+                      });
+                      if (!check.ok) {
+                        setSpecsQueryError(check.error);
+                        return;
+                      }
+                      setSpecsQueryError(null);
+                      setEffectiveSpecsQuery(raw);
+                    }}
                     placeholder="名前・メモ・寸法で検索"
-                    className="w-44 min-w-0 bg-transparent text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] outline-none"
+                    className="w-full min-w-0 bg-transparent text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] outline-none disabled:cursor-not-allowed disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 sm:w-44"
                   />
                 </label>
               </div>
+              {specsQueryError && (
+                <div
+                  data-testid="canvas-size-specs-search-error"
+                  role="alert"
+                  aria-live="assertive"
+                  className="rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-2 py-0.5 text-[10px] text-[var(--btn-danger-fg)]"
+                >
+                  {specsQueryError}
+                </div>
+              )}
 
               <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-[1fr_1.4fr_auto]">
                 <input
@@ -1126,12 +1799,19 @@ export function CanvasSizeModal({
                   aria-label="独自規格名（詳細）"
                   data-testid="canvas-size-spec-name-input"
                   value={customPresetName}
+                  onKeyDown={(e) => {
+                    if (isImeComposingKeyEvent(e)) return;
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      if (!busy) handleSaveCustomPreset();
+                    }
+                  }}
                   onChange={(e) => {
                     setCustomPresetName(e.target.value);
                     if (customPresetError) setCustomPresetError(null);
                   }}
                   placeholder="規格名（例: LPメインバナー）"
-                  className="h-[24px] min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] outline-none focus:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                  className="h-[24px] min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] outline-none focus:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                 />
                 <input
                   type="text"
@@ -1139,7 +1819,10 @@ export function CanvasSizeModal({
                   aria-label="独自規格メモ"
                   data-testid="canvas-size-spec-memo-input"
                   value={customPresetMemo}
-                  onChange={(e) => setCustomPresetMemo(e.target.value)}
+                  onChange={(e) => {
+                    setCustomPresetMemo(e.target.value);
+                    if (customPresetError) setCustomPresetError(null);
+                  }}
                   onKeyDown={(e) => {
                     if (isImeComposingKeyEvent(e)) return;
                     if (e.key === "Enter") {
@@ -1148,7 +1831,7 @@ export function CanvasSizeModal({
                     }
                   }}
                   placeholder="用途メモ（任意: 例 上部余白広め）"
-                  className="h-[24px] min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] outline-none focus:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                  className="h-[24px] min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] outline-none focus:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                 />
                 <button
                   type="button"
@@ -1161,6 +1844,16 @@ export function CanvasSizeModal({
                   <span>現在設定を保存</span>
                 </button>
               </div>
+              {customPresetError && (
+                <div
+                  data-testid="canvas-size-spec-error"
+                  role="alert"
+                  aria-live="assertive"
+                  className="rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-2 py-0.5 text-[10px] text-[var(--tone-amber-fg)]"
+                >
+                  {customPresetError}
+                </div>
+              )}
 
               {filteredSpecs.length === 0 ? (
                 <div className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-2 text-[10px] text-[var(--text-secondary)]">
@@ -1172,7 +1865,7 @@ export function CanvasSizeModal({
                 <div className="max-h-[168px] space-y-1 overflow-y-auto pr-0.5">
                   {filteredSpecs.map((spec) => (
                     <div
-                      key={spec.id}
+                      key={nextSpecCardKey(spec.id)}
                       data-testid={`canvas-size-spec-card-${spec.id}`}
                       className="flex items-center justify-between gap-2 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1"
                     >
@@ -1187,7 +1880,7 @@ export function CanvasSizeModal({
                             : `${spec.label} をお気に入り登録`
                         }
                         onClick={() => handleToggleFavoriteSpec(spec.id)}
-                        className={`shrink-0 rounded-[2px] border border-transparent p-0.5 hover:bg-[var(--bg-hover)] disabled:opacity-100 ${
+                        className={`shrink-0 rounded-[2px] border border-transparent p-0.5 hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                           spec.favorite
                             ? "text-[var(--tone-amber-fg)]"
                             : "text-[var(--text-secondary)]"
@@ -1200,7 +1893,7 @@ export function CanvasSizeModal({
                         disabled={busy}
                         data-testid={`canvas-size-spec-apply-${spec.id}`}
                         onClick={() => handleApplyCustomSpec(spec)}
-                        className="min-w-0 flex-1 text-left hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-100"
+                        className="min-w-0 flex-1 rounded-[2px] border border-transparent text-left hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                       >
                         <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
                           <span className="truncate font-medium text-[var(--text-primary)]">
@@ -1233,7 +1926,7 @@ export function CanvasSizeModal({
                         data-testid={`canvas-size-spec-delete-${spec.id}`}
                         aria-label={`${spec.label} を削除`}
                         onClick={() => handleDeleteCustomPreset(spec.id)}
-                        className="shrink-0 rounded-[2px] border border-transparent p-1 text-[var(--text-secondary)] hover:bg-[var(--btn-danger-bg)] hover:text-[var(--btn-danger-fg)] disabled:cursor-not-allowed disabled:opacity-100"
+                        className="shrink-0 rounded-[2px] border border-transparent p-1 text-[var(--text-secondary)] hover:bg-[var(--btn-danger-bg)] hover:text-[var(--btn-danger-fg)] disabled:cursor-not-allowed disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                       >
                         <Trash2 className="h-3 w-3" />
                       </button>
@@ -1269,7 +1962,7 @@ export function CanvasSizeModal({
                         setShareFormat(tab.id);
                         setShareNotice(null);
                       }}
-                      className={`h-[22px] rounded-[2px] border px-2 text-[10px] font-medium disabled:opacity-100 ${
+                      className={`h-[22px] rounded-[2px] border px-2 text-[10px] font-medium disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                         shareFormat === tab.id
                           ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                           : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -1285,7 +1978,7 @@ export function CanvasSizeModal({
                     disabled={busy}
                     data-testid="canvas-size-share-copy-btn"
                     onClick={() => void handleCopySharePreview()}
-                    className="inline-flex h-[22px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-100"
+                    className="inline-flex h-[22px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                   >
                     <Copy className="h-3 w-3" />
                     <span>コピー</span>
@@ -1295,7 +1988,7 @@ export function CanvasSizeModal({
                     disabled={busy}
                     data-testid="canvas-size-share-export-btn"
                     onClick={handleDownloadSharePreview}
-                    className="inline-flex h-[22px] items-center gap-1 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-100"
+                    className="inline-flex h-[22px] items-center gap-1 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                   >
                     <Download className="h-3 w-3 text-[var(--accent-focus)]" />
                     <span>書き出し</span>
@@ -1321,12 +2014,13 @@ export function CanvasSizeModal({
                     <label className="flex items-center gap-1 text-[10px] text-[var(--text-secondary)]">
                       <span>重複時の扱い:</span>
                       <select
+                        disabled={busy}
                         data-testid="canvas-size-conflict-policy"
                         value={conflictPolicy}
                         onChange={(e) =>
                           setConflictPolicy(e.target.value as CanvasSizeImportConflictPolicy)
                         }
-                        className="h-[22px] rounded-[2px] border px-1.5 text-[10px]"
+                        className="h-[22px] rounded-[2px] border border-[var(--select-border)] px-1.5 text-[10px] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                       >
                         <option value="skip">スキップ</option>
                         <option value="overwrite">上書き</option>
@@ -1336,6 +2030,8 @@ export function CanvasSizeModal({
                     <input
                       ref={importFileRef}
                       type="file"
+                      disabled={busy}
+                      data-testid="canvas-size-import-file-input"
                       accept=".json,application/json"
                       onChange={handleImportFileChange}
                       className="hidden"
@@ -1345,7 +2041,7 @@ export function CanvasSizeModal({
                       disabled={busy}
                       data-testid="canvas-size-import-file-btn"
                       onClick={() => importFileRef.current?.click()}
-                      className="inline-flex h-[22px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-100"
+                      className="inline-flex h-[22px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                     >
                       <Upload className="h-3 w-3" />
                       <span>ファイル選択</span>
@@ -1355,26 +2051,28 @@ export function CanvasSizeModal({
                       disabled={busy}
                       data-testid="canvas-size-import-run-btn"
                       onClick={handleImportJson}
-                      className="inline-flex h-[22px] items-center gap-1 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-100"
+                      className="inline-flex h-[22px] items-center gap-1 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                     >
                       <span>取り込み</span>
                     </button>
                   </div>
                 </div>
                 <textarea
+                  disabled={busy}
                   aria-label="取り込むJSONデータ"
                   data-testid="canvas-size-import-input"
                   rows={2}
                   value={importText}
                   onChange={(e) => setImportText(e.target.value)}
                   placeholder="ここにJSON規格パックを貼り付けるかファイルを選択してください"
-                  className="w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-1.5 font-mono text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] outline-none focus:border-[var(--accent-focus)]"
+                  className="w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-1.5 font-mono text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] outline-none focus:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                 />
               </div>
 
               {shareNotice && (
                 <div
                   role={shareNotice.kind === "error" ? "alert" : "status"}
+                  aria-live={shareNotice.kind === "error" ? "assertive" : "polite"}
                   data-testid="canvas-size-share-notice"
                   className={`rounded-[2px] border px-2 py-1 text-[10px] ${
                     shareNotice.kind === "error"
@@ -1449,7 +2147,7 @@ export function CanvasSizeModal({
                   ))}
                 </div>
 
-                <div className="flex min-w-0 flex-1 items-center justify-end gap-1 sm:max-w-[280px]">
+                <div className="flex w-full min-w-0 items-center justify-end gap-1 sm:w-auto sm:max-w-[280px] sm:flex-1">
                   <input
                     type="text"
                     disabled={busy}
@@ -1487,6 +2185,7 @@ export function CanvasSizeModal({
                 <div
                   data-testid="canvas-size-custom-error"
                   role="alert"
+                  aria-live="assertive"
                   className="rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-2 py-0.5 text-[10px] text-[var(--tone-amber-fg)]"
                 >
                   {customPresetError}
@@ -1500,7 +2199,7 @@ export function CanvasSizeModal({
                 >
                   {customPresets.map((preset) => (
                     <div
-                      key={preset.id}
+                      key={nextCustomChipKey(preset.id)}
                       data-testid={`canvas-size-custom-preset-${preset.id}`}
                       className="inline-flex items-center overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)]"
                     >
@@ -1618,13 +2317,13 @@ export function CanvasSizeModal({
                       幅の増減 (±px)
                     </span>
                     <input
-                      type="number"
+                      type="text"
+                      inputMode="numeric"
                       disabled={busy}
                       aria-label="幅の増減"
+                      aria-invalid={dimensionError ? "true" : undefined}
                       data-testid="canvas-size-delta-width"
-                      min={-(currentWidth - MIN_CANVAS_SIZE_PX)}
-                      max={MAX_CANVAS_SIZE_PX - currentWidth}
-                      value={deltaW}
+                      value={deltaWInputText}
                       onKeyDown={(e) => {
                         if (isImeComposingKeyEvent(e)) return;
                         if (e.key === "Enter") {
@@ -1632,10 +2331,24 @@ export function CanvasSizeModal({
                           e.currentTarget.blur();
                         }
                       }}
-                      onChange={(e) => {
-                        const v = Number(e.target.value);
-                        if (Number.isFinite(v)) commitDraftPatch({ deltaW: Math.round(v) });
+                      onBlur={() => {
+                        if (suppressDimensionBlurRef.current) {
+                          suppressDimensionBlurRef.current = false;
+                          return;
+                        }
+                        const parsed = parseStrictBoundedInteger(
+                          deltaWInputText,
+                          "幅の増減",
+                          -(currentWidth - MIN_CANVAS_SIZE_PX),
+                          MAX_CANVAS_SIZE_PX - currentWidth,
+                        );
+                        if (parsed.ok) {
+                          setDeltaWInputText(String(parsed.value));
+                        } else {
+                          setDimensionError(parsed.error);
+                        }
                       }}
+                      onChange={(e) => handleDeltaWidthDraftChange(e.target.value)}
                       className="w-20 min-w-0 bg-transparent text-right text-[11px] font-medium text-[var(--text-primary)] tabular-nums outline-none disabled:cursor-not-allowed disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                     />
                   </label>
@@ -1644,13 +2357,13 @@ export function CanvasSizeModal({
                       高さの増減 (±px)
                     </span>
                     <input
-                      type="number"
+                      type="text"
+                      inputMode="numeric"
                       disabled={busy}
                       aria-label="高さの増減"
+                      aria-invalid={dimensionError ? "true" : undefined}
                       data-testid="canvas-size-delta-height"
-                      min={-(currentHeight - MIN_CANVAS_SIZE_PX)}
-                      max={MAX_CANVAS_SIZE_PX - currentHeight}
-                      value={deltaH}
+                      value={deltaHInputText}
                       onKeyDown={(e) => {
                         if (isImeComposingKeyEvent(e)) return;
                         if (e.key === "Enter") {
@@ -1658,10 +2371,24 @@ export function CanvasSizeModal({
                           e.currentTarget.blur();
                         }
                       }}
-                      onChange={(e) => {
-                        const v = Number(e.target.value);
-                        if (Number.isFinite(v)) commitDraftPatch({ deltaH: Math.round(v) });
+                      onBlur={() => {
+                        if (suppressDimensionBlurRef.current) {
+                          suppressDimensionBlurRef.current = false;
+                          return;
+                        }
+                        const parsed = parseStrictBoundedInteger(
+                          deltaHInputText,
+                          "高さの増減",
+                          -(currentHeight - MIN_CANVAS_SIZE_PX),
+                          MAX_CANVAS_SIZE_PX - currentHeight,
+                        );
+                        if (parsed.ok) {
+                          setDeltaHInputText(String(parsed.value));
+                        } else {
+                          setDimensionError(parsed.error);
+                        }
                       }}
+                      onChange={(e) => handleDeltaHeightDraftChange(e.target.value)}
                       className="w-20 min-w-0 bg-transparent text-right text-[11px] font-medium text-[var(--text-primary)] tabular-nums outline-none disabled:cursor-not-allowed disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                     />
                   </label>
@@ -1673,13 +2400,13 @@ export function CanvasSizeModal({
                       幅 (px)
                     </span>
                     <input
-                      type="number"
+                      type="text"
+                      inputMode="numeric"
                       disabled={busy}
                       aria-label="キャンバス幅"
+                      aria-invalid={dimensionError ? "true" : undefined}
                       data-testid="canvas-size-width-input"
-                      min={MIN_CANVAS_SIZE_PX}
-                      max={MAX_CANVAS_SIZE_PX}
-                      value={targetWidth}
+                      value={widthInputText}
                       onKeyDown={(e) => {
                         if (isImeComposingKeyEvent(e)) return;
                         if (e.key === "Enter") {
@@ -1687,7 +2414,24 @@ export function CanvasSizeModal({
                           e.currentTarget.blur();
                         }
                       }}
-                      onChange={(e) => handleAbsoluteWidthChange(Number(e.target.value))}
+                      onBlur={() => {
+                        if (suppressDimensionBlurRef.current) {
+                          suppressDimensionBlurRef.current = false;
+                          return;
+                        }
+                        const parsed = parseStrictBoundedInteger(
+                          widthInputText,
+                          "幅",
+                          MIN_CANVAS_SIZE_PX,
+                          MAX_CANVAS_SIZE_PX,
+                        );
+                        if (parsed.ok) {
+                          setWidthInputText(String(parsed.value));
+                        } else {
+                          setDimensionError(parsed.error);
+                        }
+                      }}
+                      onChange={(e) => handleAbsoluteWidthDraftChange(e.target.value)}
                       className="w-20 min-w-0 bg-transparent text-right text-[11px] font-medium text-[var(--text-primary)] tabular-nums outline-none disabled:cursor-not-allowed disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                     />
                   </label>
@@ -1696,13 +2440,13 @@ export function CanvasSizeModal({
                       高さ (px)
                     </span>
                     <input
-                      type="number"
+                      type="text"
+                      inputMode="numeric"
                       disabled={busy}
                       aria-label="キャンバス高さ"
+                      aria-invalid={dimensionError ? "true" : undefined}
                       data-testid="canvas-size-height-input"
-                      min={MIN_CANVAS_SIZE_PX}
-                      max={MAX_CANVAS_SIZE_PX}
-                      value={targetHeight}
+                      value={heightInputText}
                       onKeyDown={(e) => {
                         if (isImeComposingKeyEvent(e)) return;
                         if (e.key === "Enter") {
@@ -1710,13 +2454,40 @@ export function CanvasSizeModal({
                           e.currentTarget.blur();
                         }
                       }}
-                      onChange={(e) => handleAbsoluteHeightChange(Number(e.target.value))}
+                      onBlur={() => {
+                        if (suppressDimensionBlurRef.current) {
+                          suppressDimensionBlurRef.current = false;
+                          return;
+                        }
+                        const parsed = parseStrictBoundedInteger(
+                          heightInputText,
+                          "高さ",
+                          MIN_CANVAS_SIZE_PX,
+                          MAX_CANVAS_SIZE_PX,
+                        );
+                        if (parsed.ok) {
+                          setHeightInputText(String(parsed.value));
+                        } else {
+                          setDimensionError(parsed.error);
+                        }
+                      }}
+                      onChange={(e) => handleAbsoluteHeightDraftChange(e.target.value)}
                       className="w-20 min-w-0 bg-transparent text-right text-[11px] font-medium text-[var(--text-primary)] tabular-nums outline-none disabled:cursor-not-allowed disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                     />
                   </label>
                 </>
               )}
             </div>
+            {dimensionError && (
+              <div
+                data-testid="canvas-size-dimension-error"
+                role="alert"
+                aria-live="assertive"
+                className="mt-1.5 rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-2 py-0.5 text-[10px] text-[var(--btn-danger-fg)]"
+              >
+                {dimensionError}
+              </div>
+            )}
           </div>
 
           {/* 3. 9-Point Anchor Grid + Live SVG Before/After Bounds Preview */}
@@ -1906,6 +2677,7 @@ export function CanvasSizeModal({
                 <div
                   data-testid="canvas-size-crop-warning"
                   role="alert"
+                  aria-live="assertive"
                   className="mt-1.5 flex items-start gap-1.5 rounded-[3px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-2 py-1 text-[10px] leading-snug text-[var(--tone-amber-fg)]"
                 >
                   <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0 text-[var(--tone-amber-fg)]" />
@@ -1919,7 +2691,7 @@ export function CanvasSizeModal({
 
           {/* 4. Extension Fill Background Selector */}
           <div className="rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-2.5">
-            <div className="mb-1.5 flex items-center justify-between">
+            <div className="mb-1.5 flex flex-wrap items-center justify-between gap-1.5">
               <span className="text-[11px] font-medium text-[var(--text-secondary)]">
                 余白の背景埋め
               </span>
@@ -1999,6 +2771,7 @@ export function CanvasSizeModal({
           {applyError && (
             <div
               role="alert"
+              aria-live="assertive"
               data-testid="canvas-size-apply-error"
               className="rounded-[3px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-2.5 py-1.5 text-[11px] text-[var(--btn-danger-fg)]"
             >
@@ -2030,7 +2803,7 @@ export function CanvasSizeModal({
             <button
               type="button"
               data-testid="canvas-size-apply-button"
-              disabled={busy || isNoopApply}
+              disabled={busy || isNoopApply || Boolean(dimensionError)}
               onClick={() => void handleApply()}
               className="whitespace-nowrap rounded-[3px] border border-transparent bg-[var(--accent-focus)] px-3.5 py-1 text-[11px] font-medium text-[var(--accent-on-solid)] enabled:hover:opacity-90 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
