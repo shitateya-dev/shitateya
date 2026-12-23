@@ -378,18 +378,74 @@ export function AudioAutomationEnvelopePanel({
     if (dragSessionRef.current) return;
     e.stopPropagation();
     setSelectedPointId(pointId);
+    const svgEl = svgRef.current;
+    const pointerId = e.pointerId;
     const originPoints = committedVolumePoints.map((pt) => ({ ...pt }));
     dragSessionRef.current = {
       pointId,
-      pointerId: e.pointerId,
+      pointerId,
       originPoints,
       draftPoints: originPoints,
-      target: svgRef.current,
+      target: svgEl,
     };
-    trySetPointerCapture(svgRef.current, e.pointerId);
-    abortCleanupRef.current = attachActiveDragAbortListeners({
+    const captured = trySetPointerCapture(svgEl, pointerId);
+    const cleanupAbort = attachActiveDragAbortListeners({
       onCancel: () => cancelActivePointDrag(),
     });
+    if (typeof window !== "undefined") {
+      const onWinMove = (ev: PointerEvent) => {
+        const active = dragSessionRef.current;
+        if (!active || !matchesActivePointerId(active.pointerId, ev.pointerId)) return;
+        if (!Number.isFinite(ev.clientX) || !Number.isFinite(ev.clientY)) return;
+        const rect = active.target.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) return;
+        const coords = computeAutomationPointFromPointer(
+          ev.clientX,
+          ev.clientY,
+          rect,
+          safeDurationMs,
+        );
+        const nextPoints = moveAutomationPoint(
+          active.originPoints,
+          active.pointId,
+          coords,
+          safeDurationMs,
+        );
+        active.draftPoints = nextPoints;
+        setDraftVolumePoints(nextPoints);
+      };
+      const onWinUp = (ev: PointerEvent) => {
+        const active = dragSessionRef.current;
+        if (!active || !matchesActivePointerId(active.pointerId, ev.pointerId)) return;
+        dragSessionRef.current = null;
+        clearAbortListeners();
+        releasePointerCaptureSafely(active.target, active.pointerId);
+        setDraftVolumePoints(null);
+        if (!areAutomationPointsEqual(active.originPoints, active.draftPoints)) {
+          latestOnVolumeChangeRef.current(active.draftPoints, true, { immediate: true });
+        }
+      };
+      const onWinCancel = (ev: PointerEvent) => {
+        const active = dragSessionRef.current;
+        if (!active || !matchesActivePointerId(active.pointerId, ev.pointerId)) return;
+        cancelActivePointDrag();
+      };
+      if (!captured) {
+        window.addEventListener("pointermove", onWinMove);
+      }
+      window.addEventListener("pointerup", onWinUp);
+      window.addEventListener("pointercancel", onWinCancel);
+      abortCleanupRef.current = () => {
+        if (!captured) {
+          window.removeEventListener("pointermove", onWinMove);
+        }
+        window.removeEventListener("pointerup", onWinUp);
+        window.removeEventListener("pointercancel", onWinCancel);
+        cleanupAbort();
+      };
+    } else {
+      abortCleanupRef.current = cleanupAbort;
+    }
   };
 
   const handleSvgPointerMove = (e: ReactPointerEvent<SVGSVGElement>) => {

@@ -271,7 +271,7 @@ export function AudioSpatialPitchPanel({
 
   useEffect(() => {
     if (disabled) {
-      rangeDrafts.cancelActive();
+      rangeDrafts.cancelActive(undefined, true);
     }
   }, [disabled, rangeDrafts]);
 
@@ -286,7 +286,7 @@ export function AudioSpatialPitchPanel({
     prevTrackScopeRef.current = trackScopeKey;
     if (scopeChanged) {
       copyScopeGenRef.current += 1;
-      rangeDrafts.cancelActive();
+      rangeDrafts.cancelActive(undefined, true);
       setUndoPast([]);
       setUndoFuture([]);
       setSlotA(null);
@@ -311,6 +311,7 @@ export function AudioSpatialPitchPanel({
   }, [currentSpatialParams, rangeDrafts, trackScopeKey]);
 
   const emitSpatialChange = (nextChain: FairlightAudioChain, immediate: boolean) => {
+    if (disabled) return;
     const nextParams = extractAudioSpatialParams(nextChain, safeDurationMs);
     lastEmittedRef.current = nextParams;
     if (!immediate) {

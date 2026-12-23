@@ -602,6 +602,9 @@ export function LoudnessMasteringPanel({
     setQcNotice({ tone: "ok", message: `取り込み完了（${parts.join(" / ")}）` });
   };
 
+  const applyImportJsonRef = useRef<(raw: string) => void>(() => {});
+  applyImportJsonRef.current = applyImportJson;
+
   const handleJsonFileChange = (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     event.target.value = "";
@@ -620,7 +623,7 @@ export function LoudnessMasteringPanel({
       if (!mountedRef.current || readerGenRef.current !== gen) return;
       const content = typeof reader.result === "string" ? reader.result : "";
       setJsonText(content);
-      applyImportJson(content);
+      applyImportJsonRef.current(content);
     };
     reader.onerror = () => {
       if (activeReaderRef.current === reader) activeReaderRef.current = null;
@@ -1386,6 +1389,7 @@ export function LoudnessMasteringPanel({
               readOnly
               rows={4}
               value={reportPreview}
+              onKeyDown={(e) => handleInputKeyDown(e)}
               className="w-full resize-y rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-1.5 font-mono text-[10px] text-[var(--text-primary)]"
             />
           </div>

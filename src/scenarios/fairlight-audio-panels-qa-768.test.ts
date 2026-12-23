@@ -184,6 +184,7 @@ class TestElement extends TestNode {
   namespaceURI: string;
   attributes = new Map<string, string>();
   style: Record<string, string> = {};
+  type = "";
   value = "";
   checked = false;
   selected = false;
@@ -568,14 +569,23 @@ describe("Issue #768: Fairlight 音声 6 パネルの直接操作・IME・非同
     expect(changes).toHaveLength(0);
     expect(Number(fader.getAttribute("data-gain-db"))).toBe(0);
 
-    // 取消後の再ドラッグ -> 解放時に 1 回だけ確定
+    // 取消後の再ドラッグ -> captureThrows=true 環境で window pointermove / pointerup フォールバックが 1 回だけ確定
     await act(async () => {
       getReactProps(fader).onPointerDown(makePointerEvent(fader, { pointerId: 8, clientY: 50 }));
-      getReactProps(fader).onPointerMove(makePointerEvent(fader, { pointerId: 8, clientY: 120 }));
-      getReactProps(fader).onPointerUp(makePointerEvent(fader, { pointerId: 8, clientY: 120 }));
+      h.dispatchWindow("pointermove", { pointerId: 8, clientY: 120 });
+      h.dispatchWindow("pointerup", { pointerId: 8, clientY: 120 });
     });
     expect(changes).toHaveLength(1);
     expect(changes[0].tracks[0].gainDb).toBeLessThan(0);
+
+    // captureThrows=true 環境での window pointercancel -> 0 コミット復元
+    changes.length = 0;
+    await act(async () => {
+      getReactProps(fader).onPointerDown(makePointerEvent(fader, { pointerId: 9, clientY: 50 }));
+      h.dispatchWindow("pointermove", { pointerId: 9, clientY: 160 });
+      h.dispatchWindow("pointercancel", { pointerId: 9, clientY: 160 });
+    });
+    expect(changes).toHaveLength(0);
 
     // パンダイヤルの Escape キャンセル & 0 時ダブルクリック 0 コミット
     changes.length = 0;
@@ -681,20 +691,14 @@ describe("Issue #768: Fairlight 音声 6 パネルの直接操作・IME・非同
     });
     expect(volumeChanges).toHaveLength(0);
 
-    // 連続移動 -> 再レンダー前 pointerup でも最新座標で 1 回確定（古い値にならない）
+    // 連続移動 -> captureThrows=true 環境でも window フォールバックの最新座標で 1 回確定（古い値にならない）
     await act(async () => {
       getReactProps(pt2Group).onPointerDown(
         makePointerEvent(pt2Group, { pointerId: 12, clientX: 280, clientY: 40 }),
       );
-      getReactProps(svg).onPointerMove(
-        makePointerEvent(svg, { pointerId: 12, clientX: 300, clientY: 80 }),
-      );
-      getReactProps(svg).onPointerMove(
-        makePointerEvent(svg, { pointerId: 12, clientX: 400, clientY: 120 }),
-      );
-      getReactProps(svg).onPointerUp(
-        makePointerEvent(svg, { pointerId: 12, clientX: 400, clientY: 120 }),
-      );
+      h.dispatchWindow("pointermove", { pointerId: 12, clientX: 300, clientY: 80 });
+      h.dispatchWindow("pointermove", { pointerId: 12, clientX: 400, clientY: 120 });
+      h.dispatchWindow("pointerup", { pointerId: 12, clientX: 400, clientY: 120 });
     });
     expect(volumeChanges).toHaveLength(1);
     expect(volumeChanges[0].immediate).toBe(true);
@@ -837,7 +841,37 @@ describe("Issue #768: Fairlight 音声 6 パネルの直接操作・IME・非同
     });
     expect(emitted).toHaveLength(0);
 
-    // pan SVG の右クリック & NaN 座標は 0 コミット
+    // disabled 遷移時の後続 change 抑止 & emit ガード -> 0 コミット
+    await act(async () => {
+      getReactProps(wetSlider).onPointerDown(makePointerEvent(wetSlider, { pointerId: 5 }));
+      getReactProps(wetSlider).onChange({ target: { value: "68" } });
+    });
+    await h.render(
+      createElement(AudioSpatialPitchPanel, {
+        chain,
+        durationMs: 10_000,
+        disabled: true,
+        defaultOpen: true,
+        defaultExchangeOpen: true,
+        onChangeChain: (next, opts) => emitted.push({ chain: next, immediate: opts?.immediate }),
+      }),
+    );
+    await act(async () => {
+      getReactProps(wetSlider).onChange({ target: { value: "90" } });
+      getReactProps(wetSlider).onPointerUp(makePointerEvent(wetSlider, { pointerId: 5 }));
+    });
+    expect(emitted).toHaveLength(0);
+
+    // pan SVG の右クリック & NaN 座標は 0 コミット (disabled 復帰)
+    await h.render(
+      createElement(AudioSpatialPitchPanel, {
+        chain,
+        durationMs: 10_000,
+        defaultOpen: true,
+        defaultExchangeOpen: true,
+        onChangeChain: (next, opts) => emitted.push({ chain: next, immediate: opts?.immediate }),
+      }),
+    );
     const panSvg = harness.container.findByTestId("spatial-pan-svg");
     if (!panSvg) throw new Error("pan svg missing");
     panSvg.rect = { left: 0, top: 0, width: 640, height: 104 };
@@ -950,6 +984,46 @@ describe("Issue #768: Fairlight 音声 6 パネルの直接操作・IME・非同
     expect(realEsc.stopPropagation).toHaveBeenCalledTimes(1);
     expect(specName.blurredCount).toBe(1);
 
+    // FileReader error / 連続選択 abort 耐性
+    const readers: Array<{
+      abort: ReturnType<typeof vi.fn>;
+      readAsText: ReturnType<typeof vi.fn>;
+      onload: (() => void) | null;
+      onerror: (() => void) | null;
+      onabort: (() => void) | null;
+      result: string | null;
+    }> = [];
+    vi.stubGlobal(
+      "FileReader",
+      class MockFileReader {
+        onload: (() => void) | null = null;
+        onerror: (() => void) | null = null;
+        onabort: (() => void) | null = null;
+        result: string | null = null;
+        abort = vi.fn(() => this.onabort?.());
+        readAsText = vi.fn();
+        constructor() {
+          readers.push(this);
+        }
+      },
+    );
+    const fileInput = harness.container.findAll(
+      (el) => el.tagName === "INPUT" && (el.type === "file" || el.getAttribute("type") === "file"),
+    )[0];
+    if (!fileInput) throw new Error("file input missing");
+    await act(async () => {
+      getReactProps(fileInput).onChange({ target: { files: [{ name: "a.json" }], value: "a" } });
+      getReactProps(fileInput).onChange({ target: { files: [{ name: "b.json" }], value: "b" } });
+    });
+    expect(readers).toHaveLength(2);
+    expect(readers[0].abort).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      readers[1].onerror?.();
+    });
+    expect(harness.container.findByTestId("loudness-qc-notice")?.getAttribute("role")).toBe(
+      "alert",
+    );
+
     // 余白・不透明無効・10px 以上
     const html = renderToStaticMarkup(
       createElement(LoudnessMasteringPanel, {
@@ -1025,6 +1099,29 @@ describe("Issue #768: Fairlight 音声 6 パネルの直接操作・IME・非同
       getReactProps(isoSlider).onPointerUp(makePointerEvent(isoSlider, { pointerId: 22 }));
     });
     expect(changes).toHaveLength(1);
+
+    // トラック切替中のドラッグは取消・ドラフト非漏洩（0 コミット）
+    changes.length = 0;
+    await act(async () => {
+      getReactProps(isoSlider).onPointerDown(makePointerEvent(isoSlider, { pointerId: 23 }));
+      getReactProps(isoSlider).onChange({ target: { value: "95" } });
+    });
+    await harness.render(
+      createElement(VoiceCleanupPanel, {
+        projectId: "proj-768",
+        trackId: "trk-2",
+        defaultOpen: true,
+        onVoiceCleanupChange: (_id, next) => changes.push(next),
+      }),
+    );
+    expect(harness.container.findByTestId("voice-cleanup-isolation-value")?.textContent).not.toBe(
+      "95%",
+    );
+    await act(async () => {
+      getReactProps(isoSlider).onChange({ target: { value: "96" } });
+      getReactProps(isoSlider).onPointerUp(makePointerEvent(isoSlider, { pointerId: 23 }));
+    });
+    expect(changes).toHaveLength(0);
 
     // IME 保護
     const saveName = harness.container.findByTestId("voice-cleanup-save-name-input");

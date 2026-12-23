@@ -315,23 +315,71 @@ function PanRotaryDial({ stripId, label, pan, onChange }: PanRotaryDialProps) {
   const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0 || dragOriginRef.current) return;
     event.preventDefault();
+    const pointerId = event.pointerId;
     dragOriginRef.current = {
-      pointerId: event.pointerId,
+      pointerId,
       x: event.clientX,
       y: event.clientY,
       startPan: committedPan,
       lastPan: committedPan,
       target: event.currentTarget,
     };
-    trySetPointerCapture(event.currentTarget, event.pointerId);
-    abortCleanupRef.current = attachActiveDragAbortListeners({
+    const captured = trySetPointerCapture(event.currentTarget, pointerId);
+    const cleanupAbort = attachActiveDragAbortListeners({
       onCancel: () => cancelDragRef.current(),
     });
+    if (typeof window !== "undefined") {
+      const onWinMove = (ev: PointerEvent) => {
+        const origin = dragOriginRef.current;
+        if (!origin || !matchesActivePointerId(origin.pointerId, ev.pointerId)) return;
+        if (!Number.isFinite(ev.clientX) || !Number.isFinite(ev.clientY)) return;
+        const nextPan = computePanFromPointerDelta(
+          origin.startPan,
+          ev.clientX - origin.x,
+          ev.clientY - origin.y,
+        );
+        if (nextPan === origin.lastPan) return;
+        origin.lastPan = nextPan;
+        setDraftPan(nextPan);
+      };
+      const onWinUp = (ev: PointerEvent) => {
+        const origin = dragOriginRef.current;
+        if (!origin || !matchesActivePointerId(origin.pointerId, ev.pointerId)) return;
+        dragOriginRef.current = null;
+        clearAbortListeners();
+        releasePointerCaptureSafely(origin.target, origin.pointerId);
+        setDraftPan(null);
+        if (origin.lastPan !== origin.startPan) {
+          latestOnChangeRef.current(origin.lastPan);
+        }
+      };
+      const onWinCancel = (ev: PointerEvent) => {
+        const origin = dragOriginRef.current;
+        if (!origin || !matchesActivePointerId(origin.pointerId, ev.pointerId)) return;
+        cancelDragRef.current();
+      };
+      if (!captured) {
+        window.addEventListener("pointermove", onWinMove);
+      }
+      window.addEventListener("pointerup", onWinUp);
+      window.addEventListener("pointercancel", onWinCancel);
+      abortCleanupRef.current = () => {
+        if (!captured) {
+          window.removeEventListener("pointermove", onWinMove);
+        }
+        window.removeEventListener("pointerup", onWinUp);
+        window.removeEventListener("pointercancel", onWinCancel);
+        cleanupAbort();
+      };
+    } else {
+      abortCleanupRef.current = cleanupAbort;
+    }
   };
 
   const handlePointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
     const origin = dragOriginRef.current;
     if (!origin || !matchesActivePointerId(origin.pointerId, event.pointerId)) return;
+    if (!Number.isFinite(event.clientX) || !Number.isFinite(event.clientY)) return;
     const nextPan = computePanFromPointerDelta(
       origin.startPan,
       event.clientX - origin.x,
@@ -519,16 +567,55 @@ function VerticalDbFader({
   const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0 || dragRef.current) return;
     event.preventDefault();
+    const pointerId = event.pointerId;
     dragRef.current = {
-      pointerId: event.pointerId,
+      pointerId,
       startGainDb: gainDb,
       lastGainDb: gainDb,
       target: event.currentTarget,
     };
-    trySetPointerCapture(event.currentTarget, event.pointerId);
-    abortCleanupRef.current = attachActiveDragAbortListeners({
+    const captured = trySetPointerCapture(event.currentTarget, pointerId);
+    const cleanupAbort = attachActiveDragAbortListeners({
       onCancel: () => cancelDragRef.current(),
     });
+    if (typeof window !== "undefined") {
+      const onWinMove = (ev: PointerEvent) => {
+        const active = dragRef.current;
+        if (!active || !matchesActivePointerId(active.pointerId, ev.pointerId)) return;
+        updateDraftFromClientY(ev.clientY);
+      };
+      const onWinUp = (ev: PointerEvent) => {
+        const active = dragRef.current;
+        if (!active || !matchesActivePointerId(active.pointerId, ev.pointerId)) return;
+        dragRef.current = null;
+        clearAbortListeners();
+        releasePointerCaptureSafely(active.target, active.pointerId);
+        setDraftGainDb(null);
+        if (Math.abs(active.lastGainDb - active.startGainDb) > 1e-4) {
+          latestOnChangeRef.current(active.lastGainDb);
+        }
+      };
+      const onWinCancel = (ev: PointerEvent) => {
+        const active = dragRef.current;
+        if (!active || !matchesActivePointerId(active.pointerId, ev.pointerId)) return;
+        cancelDragRef.current();
+      };
+      if (!captured) {
+        window.addEventListener("pointermove", onWinMove);
+      }
+      window.addEventListener("pointerup", onWinUp);
+      window.addEventListener("pointercancel", onWinCancel);
+      abortCleanupRef.current = () => {
+        if (!captured) {
+          window.removeEventListener("pointermove", onWinMove);
+        }
+        window.removeEventListener("pointerup", onWinUp);
+        window.removeEventListener("pointercancel", onWinCancel);
+        cleanupAbort();
+      };
+    } else {
+      abortCleanupRef.current = cleanupAbort;
+    }
     updateDraftFromClientY(event.clientY);
   };
 

@@ -18,7 +18,13 @@ import {
   Undo2,
   Upload,
 } from "lucide-react";
-import { type KeyboardEvent as ReactKeyboardEvent, useEffect, useMemo, useState } from "react";
+import {
+  type KeyboardEvent as ReactKeyboardEvent,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { isImeComposingKeyEvent } from "../../app/pointerImeGuards";
 import { useStudioRangeSliderDrafts } from "../../app/studioCanvasPointerGuards";
 import { DEFAULT_AUDIO_SAMPLE_RATE_HZ } from "./audioDspTypes";
@@ -137,13 +143,21 @@ export function VoiceCleanupPanel({
 
   useEffect(() => {
     if (disabled) {
-      rangeDrafts.cancelActive();
+      rangeDrafts.cancelActive(undefined, true);
     }
   }, [disabled, rangeDrafts]);
+
+  const prevTrackKeyRef = useRef<string | null>(null);
 
   const trackState = useVoiceCleanupTrackState(projectId, trackId);
   const presetStore = useVoiceCleanupPresetStore();
   const trackStorageKey = makeVoiceCleanupStorageKey(projectId, trackId);
+  useEffect(() => {
+    if (prevTrackKeyRef.current !== null && prevTrackKeyRef.current !== trackStorageKey) {
+      rangeDrafts.cancelActive(undefined, true);
+    }
+    prevTrackKeyRef.current = trackStorageKey;
+  }, [rangeDrafts, trackStorageKey]);
   const abState = presetStore.abByTrack[trackStorageKey] ?? EMPTY_VOICE_CLEANUP_AB_STATE;
   const historyState = presetStore.historyByTrack[trackStorageKey] ?? EMPTY_VOICE_CLEANUP_HISTORY;
   const hasClipboard = presetStore.clipboard !== null;
