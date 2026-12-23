@@ -69,13 +69,13 @@ pub struct ParsedSequenceFilename {
     pub extension: String,
 }
 
-/// Returns `true` when `path_or_name` has a `.png` extension (case-insensitive).
+/// Returns `true` when `path_or_name` has a non-empty stem and `.png` extension (case-insensitive).
 pub fn is_png_filename(path_or_name: &str) -> bool {
     let name = extract_filename(path_or_name);
-    let Some((_, ext)) = name.rsplit_once('.') else {
+    let Some((stem, ext)) = name.rsplit_once('.') else {
         return false;
     };
-    ext.eq_ignore_ascii_case("png")
+    !stem.is_empty() && ext.eq_ignore_ascii_case("png")
 }
 
 /// Parses the trailing numeric sequence index from a PNG filename or full path.
@@ -556,4 +556,5 @@ fn extract_filename(path_or_name: &str) -> &str {
         .rsplit(['/', '\\'])
         .next()
         .unwrap_or(path_or_name)
+        .trim()
 }
