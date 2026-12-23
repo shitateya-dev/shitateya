@@ -325,12 +325,15 @@ export function StoryboardAnimaticMonitor({
   const handleCameraUndo = () => {
     if (cameraHistory.past.length === 0) return;
     const prev = undoCameraHistory(cameraHistory);
-    if (activeCut && activeCameraMotion.locked) {
-      const wouldChange =
-        JSON.stringify(prev.present[activeCut.cutId] ?? createDefaultAnimaticCameraMotion()) !==
-        JSON.stringify(activeCameraMotion);
-      if (wouldChange) {
-        setOpsNotice({ kind: "error", text: "カメラロック中のカットは元に戻せません。" });
+    const defaultJson = JSON.stringify(createDefaultAnimaticCameraMotion());
+    for (const [cutId, curMotion] of Object.entries(cameraHistory.present)) {
+      if (!curMotion.locked) continue;
+      const targetJson = prev.present[cutId] ? JSON.stringify(prev.present[cutId]) : defaultJson;
+      if (targetJson !== JSON.stringify(curMotion)) {
+        setOpsNotice({
+          kind: "error",
+          text: `カメラロック中のカット（${cutId}）が変更されるため元に戻せません。`,
+        });
         return;
       }
     }
@@ -340,12 +343,15 @@ export function StoryboardAnimaticMonitor({
   const handleCameraRedo = () => {
     if (cameraHistory.future.length === 0) return;
     const next = redoCameraHistory(cameraHistory);
-    if (activeCut && activeCameraMotion.locked) {
-      const wouldChange =
-        JSON.stringify(next.present[activeCut.cutId] ?? createDefaultAnimaticCameraMotion()) !==
-        JSON.stringify(activeCameraMotion);
-      if (wouldChange) {
-        setOpsNotice({ kind: "error", text: "カメラロック中のカットはやり直せません。" });
+    const defaultJson = JSON.stringify(createDefaultAnimaticCameraMotion());
+    for (const [cutId, curMotion] of Object.entries(cameraHistory.present)) {
+      if (!curMotion.locked) continue;
+      const targetJson = next.present[cutId] ? JSON.stringify(next.present[cutId]) : defaultJson;
+      if (targetJson !== JSON.stringify(curMotion)) {
+        setOpsNotice({
+          kind: "error",
+          text: `カメラロック中のカット（${cutId}）が変更されるためやり直せません。`,
+        });
         return;
       }
     }
@@ -727,6 +733,8 @@ export function StoryboardAnimaticMonitor({
               />
 
               <AnimaticCameraOverlay
+                key={`${projectId ?? "default"}:${activeCut.cutId}`}
+                ownerKey={`${projectId ?? "default"}:${activeCut.cutId}`}
                 displayMode={cameraDisplayMode}
                 motion={activeCameraMotion}
                 evaluation={activeCameraEval}

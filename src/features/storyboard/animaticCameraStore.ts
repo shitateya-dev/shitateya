@@ -571,7 +571,13 @@ export function loadAnimaticCameraProject(
   }
 
   const cutsById: Record<string, AnimaticCameraMotion> = {};
-  if (obj.cuts && typeof obj.cuts === "object" && !Array.isArray(obj.cuts)) {
+  if (obj.cuts !== undefined) {
+    if (!obj.cuts || typeof obj.cuts !== "object" || Array.isArray(obj.cuts)) {
+      return {
+        data: empty,
+        warning: "保存済みカメラワークのカット一覧形式が不正なため初期状態へ復旧しました。",
+      };
+    }
     for (const [cutId, rawMotion] of Object.entries(obj.cuts as Record<string, unknown>)) {
       if (POLLUTION_KEYS.has(cutId) || hasControlChars(cutId) || cutId.length === 0) {
         return {
@@ -591,19 +597,38 @@ export function loadAnimaticCameraProject(
   }
 
   const customPresets: AnimaticCameraPreset[] = [];
-  if (Array.isArray(obj.customPresets)) {
+  let droppedPresetCount = 0;
+  if (obj.customPresets !== undefined) {
+    if (!Array.isArray(obj.customPresets)) {
+      return {
+        data: empty,
+        warning: "保存済みカメラワークの独自プリセット一覧形式が不正なため初期状態へ復旧しました。",
+      };
+    }
     const usedNames = new Set<string>(
       BUILTIN_ANIMATIC_CAMERA_PRESETS.map((p) => p.name.toLowerCase()),
     );
     const usedIds = new Set<string>(BUILTIN_CAMERA_PRESET_IDS);
     for (const item of obj.customPresets) {
-      if (customPresets.length >= MAX_CUSTOM_CAMERA_PRESETS) break;
-      if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+      if (customPresets.length >= MAX_CUSTOM_CAMERA_PRESETS) {
+        droppedPresetCount += 1;
+        continue;
+      }
+      if (!item || typeof item !== "object" || Array.isArray(item)) {
+        droppedPresetCount += 1;
+        continue;
+      }
       const rec = item as Record<string, unknown>;
       const name = sanitizeCameraText(rec.name, MAX_CAMERA_PRESET_NAME_LENGTH);
-      if (!name || usedNames.has(name.toLowerCase())) continue;
+      if (!name || usedNames.has(name.toLowerCase())) {
+        droppedPresetCount += 1;
+        continue;
+      }
       const specRes = validateAnimaticCameraMotionSpec(rec.motion);
-      if (!specRes.ok) continue;
+      if (!specRes.ok) {
+        droppedPresetCount += 1;
+        continue;
+      }
       const idRaw = typeof rec.id === "string" && rec.id.trim() ? rec.id.trim().slice(0, 64) : "";
       const id =
         idRaw && !usedIds.has(idRaw)
@@ -623,7 +648,13 @@ export function loadAnimaticCameraProject(
     }
   }
 
-  return { data: { cutsById, customPresets }, warning: null };
+  return {
+    data: { cutsById, customPresets },
+    warning:
+      droppedPresetCount > 0
+        ? `保存済みカメラワークの独自プリセット ${droppedPresetCount} 件が不正または上限超過のため除外して復旧しました。`
+        : null,
+  };
 }
 
 export interface PersistCameraResult {

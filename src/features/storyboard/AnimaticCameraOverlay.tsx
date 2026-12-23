@@ -25,6 +25,7 @@ import {
 export type AnimaticCameraDisplayMode = "stage" | "camera";
 
 export interface AnimaticCameraOverlayProps {
+  ownerKey?: string;
   displayMode: AnimaticCameraDisplayMode;
   motion: AnimaticCameraMotion;
   evaluation: AnimaticCameraEvaluation;
@@ -74,6 +75,7 @@ function buildFrameRectStyle(box: {
 }
 
 export function AnimaticCameraOverlay({
+  ownerKey,
   displayMode,
   motion,
   evaluation,
@@ -117,12 +119,15 @@ export function AnimaticCameraOverlay({
     };
   }, [stopActiveDrag]);
 
-  // Cancel active drag immediately if camera becomes locked or display mode switches away from stage
+  // Cancel active drag immediately if camera becomes locked, mode switches, or owning cut/project changes
+  const lastOwnerKeyRef = useRef(ownerKey);
   useEffect(() => {
-    if ((motion.locked || displayMode !== "stage") && dragRef.current) {
+    const ownerChanged = lastOwnerKeyRef.current !== ownerKey;
+    lastOwnerKeyRef.current = ownerKey;
+    if ((motion.locked || displayMode !== "stage" || ownerChanged) && dragRef.current) {
       stopActiveDrag(false);
     }
-  }, [motion.locked, displayMode, stopActiveDrag]);
+  }, [motion.locked, displayMode, ownerKey, stopActiveDrag]);
 
   const applyPointerDelta = useCallback(
     (active: ActiveHandleDragState, clientX: number, clientY: number) => {

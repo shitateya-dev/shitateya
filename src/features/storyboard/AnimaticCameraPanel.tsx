@@ -218,6 +218,10 @@ export function AnimaticCameraPanel({
       return;
     }
     const normalized = normalizeNumericDraftText(raw);
+    if (normalized.length === 0) {
+      onNotify({ kind: "error", text: "数値を空欄にはできません。有効な数値を入力してください。" });
+      return;
+    }
     const num = Number(normalized);
     if (!Number.isFinite(num)) {
       onNotify({ kind: "error", text: "有効な有限数値を入力してください。" });
@@ -239,8 +243,19 @@ export function AnimaticCameraPanel({
       onNotify({ kind: "error", text: "カメラロック中はタメを変更できません。" });
       return;
     }
-    const inPct = Number(normalizeNumericDraftText(nextInDraft));
-    const outPct = Number(normalizeNumericDraftText(nextOutDraft));
+    const inNorm = normalizeNumericDraftText(nextInDraft);
+    const outNorm = normalizeNumericDraftText(nextOutDraft);
+    if (inNorm.length === 0 || outNorm.length === 0) {
+      onNotify({
+        kind: "error",
+        text: "前後タメを空欄にはできません。数値（%）を入力してください。",
+      });
+      setHoldInDraft(String(Math.round(motion.holdInRatio * 100)));
+      setHoldOutDraft(String(Math.round(motion.holdOutRatio * 100)));
+      return;
+    }
+    const inPct = Number(inNorm);
+    const outPct = Number(outNorm);
     if (!Number.isFinite(inPct) || !Number.isFinite(outPct)) {
       onNotify({ kind: "error", text: "前後タメは有限の数値（%）で入力してください。" });
       setHoldInDraft(String(Math.round(motion.holdInRatio * 100)));
@@ -270,7 +285,15 @@ export function AnimaticCameraPanel({
       onNotify({ kind: "error", text: "カメラロック中はベジェ制御点を変更できません。" });
       return;
     }
-    const num = Number(normalizeNumericDraftText(raw));
+    const normalized = normalizeNumericDraftText(raw);
+    if (normalized.length === 0) {
+      onNotify({
+        kind: "error",
+        text: "ベジェ制御点を空欄にはできません。数値を指定してください。",
+      });
+      return;
+    }
+    const num = Number(normalized);
     if (!Number.isFinite(num)) {
       onNotify({ kind: "error", text: "ベジェ制御点は有限の数値で指定してください。" });
       return;
