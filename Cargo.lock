@@ -3822,7 +3822,7 @@ dependencies = [
 
 [[package]]
 name = "shitateya"
-version = "0.0.47"
+version = "0.0.48"
 dependencies = [
  "cpal",
  "image",
@@ -3840,7 +3840,7 @@ dependencies = [
 
 [[package]]
 name = "shitateya-core"
-version = "0.0.47"
+version = "0.0.48"
 dependencies = [
  "ab_glyph",
  "ab_glyph_rasterizer",
