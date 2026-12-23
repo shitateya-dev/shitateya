@@ -404,6 +404,105 @@ pub fn extract_gltf_companion_uris(bytes: &[u8]) -> Vec<String> {
     out
 }
 
+const OBJ_MTL_EXTENSIONS: &[&str] = &[".mtl"];
+const MTL_TEXTURE_EXTENSIONS: &[&str] = &[
+    ".png", ".jpg", ".jpeg", ".webp", ".tga", ".bmp", ".tif", ".tiff", ".exr", ".hdr", ".dds",
+    ".ktx", ".ktx2",
+];
+
+fn ends_with_any_ext_ignore_case(value: &str, exts: &[&str]) -> bool {
+    let trimmed = value.trim_end();
+    exts.iter().any(|ext| {
+        trimmed.len() >= ext.len()
+            && trimmed.is_char_boundary(trimmed.len() - ext.len())
+            && trimmed[trimmed.len() - ext.len()..].eq_ignore_ascii_case(ext)
+    })
+}
+
+/// 値に含まれるファイル名の一部としての `#` を保持しつつ、
+/// 既知の拡張子の後ろに空白付きで続く末尾 `#` コメントのみを除去する。
+fn strip_wavefront_inline_comment<'a>(raw: &'a str, known_exts: &[&str]) -> &'a str {
+    let trimmed = raw.trim();
+    for (idx, ch) in trimmed.char_indices() {
+        if ch != '#' {
+            continue;
+        }
+        let before = &trimmed[..idx];
+        if !before.chars().next_back().is_some_and(char::is_whitespace) {
+            continue;
+        }
+        let prefix = before.trim_end();
+        let after = trimmed[idx + 1..].trim_end();
+        if ends_with_any_ext_ignore_case(prefix, known_exts)
+            && !ends_with_any_ext_ignore_case(after, known_exts)
+        {
+            return prefix;
+        }
+    }
+    trimmed
+}
+
+/// 生スライスの先頭から 1 トークン（空白区切り）を切り出し、`(token, remainder)` を返す。
+fn split_first_token_preserve_rest(input: &str) -> Option<(&str, &str)> {
+    let trimmed = input.trim_start();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let end = trimmed
+        .char_indices()
+        .find(|(_, ch)| ch.is_whitespace())
+        .map_or(trimmed.len(), |(idx, _)| idx);
+    Some((&trimmed[..end], &trimmed[end..]))
+}
+
+/// `.mtl` の `map_*` オプション引数を生スライス上で読み飛ばし、ファイル名先頭以降のスライスを返す。
+/// 連続空白を含むファイル名を潰さないよう `split_whitespace().join(" ")` は使わない。
+fn skip_mtl_map_options(raw_args: &str) -> &str {
+    let mut cursor = raw_args.trim_start();
+    while let Some((tok, rest)) = split_first_token_preserve_rest(cursor) {
+        match tok {
+            "-blendu" | "-blendv" | "-clamp" | "-imfchan" | "-bm" | "-texres" => {
+                if let Some((_, after_val)) = split_first_token_preserve_rest(rest) {
+                    cursor = after_val.trim_start();
+                } else {
+                    return "";
+                }
+            }
+            "-mm" => {
+                let mut next = rest;
+                let mut skipped = 0;
+                while skipped < 2 {
+                    if let Some((_, after_val)) = split_first_token_preserve_rest(next) {
+                        next = after_val;
+                        skipped += 1;
+                    } else {
+                        return "";
+                    }
+                }
+                cursor = next.trim_start();
+            }
+            "-o" | "-s" | "-t" => {
+                let mut next = rest;
+                let mut consumed = 0;
+                while consumed < 3 {
+                    let Some((num_tok, after_num)) = split_first_token_preserve_rest(next) else {
+                        break;
+                    };
+                    if num_tok.parse::<f32>().is_ok() {
+                        next = after_num;
+                        consumed += 1;
+                    } else {
+                        break;
+                    }
+                }
+                cursor = next.trim_start();
+            }
+            _ => break,
+        }
+    }
+    cursor
+}
+
 /// `.obj` テキストが `mtllib` で参照している `.mtl` ファイルの安全な相対パスを抽出する。
 pub fn extract_obj_mtllib_uris(bytes: &[u8]) -> Vec<String> {
     let Ok(text) = std::str::from_utf8(bytes) else {
@@ -411,13 +510,18 @@ pub fn extract_obj_mtllib_uris(bytes: &[u8]) -> Vec<String> {
     };
     let mut out = Vec::new();
     for raw_line in text.lines() {
-        let line = raw_line.split('#').next().unwrap_or("").trim();
+        let line = raw_line.trim_start();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
         if let Some(rest) = line.strip_prefix("mtllib") {
-            let trimmed = rest.trim();
-            if !trimmed.is_empty() && rest.chars().next().is_some_and(char::is_whitespace) {
-                if let Some(rel) = safe_relative_companion_subpath(trimmed) {
-                    if !out.contains(&rel) {
-                        out.push(rel);
+            if rest.chars().next().is_some_and(char::is_whitespace) {
+                let cleaned = strip_wavefront_inline_comment(rest, OBJ_MTL_EXTENSIONS);
+                if !cleaned.is_empty() {
+                    if let Some(rel) = safe_relative_companion_subpath(cleaned) {
+                        if !out.contains(&rel) {
+                            out.push(rel);
+                        }
                     }
                 }
             }
@@ -433,12 +537,11 @@ pub fn extract_mtl_texture_uris(bytes: &[u8]) -> Vec<String> {
     };
     let mut out = Vec::new();
     for raw_line in text.lines() {
-        let line = raw_line.split('#').next().unwrap_or("").trim();
-        if line.is_empty() {
+        let line = raw_line.trim_start();
+        if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        let mut tokens = line.split_whitespace();
-        let Some(tag) = tokens.next() else {
+        let Some((tag, rest)) = split_first_token_preserve_rest(line) else {
             continue;
         };
         let is_map = tag.eq_ignore_ascii_case("map_Kd")
@@ -451,27 +554,10 @@ pub fn extract_mtl_texture_uris(bytes: &[u8]) -> Vec<String> {
         if !is_map {
             continue;
         }
-        let rest = line[tag.len()..].trim();
-        let parts: Vec<&str> = rest.split_whitespace().collect();
-        let mut i = 0;
-        while i < parts.len() {
-            match parts[i] {
-                "-blendu" | "-blendv" | "-clamp" | "-imfchan" | "-bm" | "-texres" => i += 2,
-                "-mm" => i += 3,
-                "-o" | "-s" | "-t" => {
-                    i += 1;
-                    let mut consumed = 0;
-                    while i < parts.len() && consumed < 3 && parts[i].parse::<f32>().is_ok() {
-                        i += 1;
-                        consumed += 1;
-                    }
-                }
-                _ => break,
-            }
-        }
-        if i < parts.len() {
-            let candidate = parts[i..].join(" ");
-            if let Some(rel) = safe_relative_companion_subpath(&candidate) {
+        let candidate_raw = skip_mtl_map_options(rest);
+        let candidate = strip_wavefront_inline_comment(candidate_raw, MTL_TEXTURE_EXTENSIONS);
+        if !candidate.is_empty() {
+            if let Some(rel) = safe_relative_companion_subpath(candidate) {
                 if !out.contains(&rel) {
                     out.push(rel);
                 }
