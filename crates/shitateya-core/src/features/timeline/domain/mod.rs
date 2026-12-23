@@ -17,6 +17,7 @@ pub mod markers;
 pub mod media_sources;
 pub mod model3d;
 pub mod motion_tracking;
+pub mod optical_flow;
 pub mod particle;
 pub mod preview_cache;
 pub mod pro_edits;
@@ -81,6 +82,13 @@ pub use karaoke::{
 pub use keying::{
     apply_clip_keyer_rgba, apply_clip_keyer_rgba_scaled, ClipKeyerSpec, KeyerMode, LumaKeyMode,
     DEFAULT_KEY_COLOR_RGB,
+};
+pub use optical_flow::{
+    compute_occlusion_mask, detect_scene_cut_score, estimate_optical_flow, interpolate_frame,
+    interpolate_frame_with_flow, plan_retime_frames, FrameInterpolationStats,
+    InterpolatedFrameResult, OpticalFlowConfig, OpticalFlowField, RetimeFrameSample,
+    DEFAULT_OCCLUSION_THRESHOLD_PX, DEFAULT_SCENE_CUT_THRESHOLD, MAX_OPTICAL_FLOW_PIXELS,
+    MAX_PYRAMID_LEVELS, MAX_RETIME_OUTPUT_FRAMES,
 };
 pub use track_matte::{
     hidden_track_matte_source_ids, matte_factor_from_channel, raw_matte_channel_value,
