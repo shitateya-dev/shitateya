@@ -248,7 +248,7 @@ describe("Issue #902: タイムライン中核 5 パネルの実務品質 QA シ
     expect(await persistTrackAudioMix(studio, "a_bgm", -3, 0.2, failingBackend)).toBeNull();
     expect(await persistClipAudioMix(studio, "a_clip_1", 0, 100, 200, failingBackend)).toBeNull();
 
-    // 3. 実描画契約: text draft 入力・aria-label 維持・DB_SCALE_TICKS 例外維持・狭幅 flex-wrap
+    // 3. 実描画契約: text draft 入力・aria-label 維持・VU目盛10px以上化・狭幅 flex-wrap
     const html = renderToStaticMarkup(createElement(AudioMixerPanel, { studio }));
     expect(html).toContain('type="text"');
     expect(html).toContain('inputMode="numeric"');
@@ -256,7 +256,8 @@ describe("Issue #902: タイムライン中核 5 パネルの実務品質 QA シ
     expect(html).toContain('aria-label="選択オーディオクリップのフェードアウト (ms)"');
     expect(html).not.toContain('disabled="" aria-label="選択オーディオクリップのフェードイン');
     expect(html).toContain("flex-wrap");
-    expect(html).toContain("text-[7px]");
+    expect(html).toContain('data-testid="audio-mixer-vu-scale"');
+    expect(html).not.toContain("text-[7px]");
 
     // 4. ソースレベル安全契約（世代番号・Escape後Blur抑止・パン用ドラフトフック・既存必須フック）
     const src = readRepoFile("src/features/timeline/AudioMixerPanel.tsx");
