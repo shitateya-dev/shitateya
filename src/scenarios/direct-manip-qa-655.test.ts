@@ -5,6 +5,7 @@ import { createBrowserStudioClient } from "../app/studioClient";
 import {
   handleStudioPriorityShortcutKeyDown,
   handleStudioShortcutKeyDown,
+  isImeComposingKeyEvent,
   type ShortcutKeyboardEventLike,
 } from "../app/useStudioShortcuts";
 import type { StudioStateController } from "../app/useStudioState";
@@ -14,6 +15,10 @@ import {
 } from "../features/photo/PhotoToolBar";
 import { resetRecoveryStore } from "../features/recovery/recoveryStore";
 import { parseStrictStoryboardDropIndex } from "../features/storyboard/StoryboardCutStrip";
+import {
+  haveBezierHandlesChanged,
+  mergeDraftKeyframeHandles,
+} from "../features/timeline/KeyframeGraphEditor";
 import { createMonitorOverlayPointerController } from "../features/timeline/MonitorTransformOverlay";
 import type { SubtitleCueDto, TimelineClipDto_Serialize } from "../generated/bindings";
 
@@ -191,24 +196,58 @@ describe("Issue #655: 直接操作・並べ替え・日本語入力・ショー�
     expect(onPreviewClipTransform).toHaveBeenLastCalledWith(null);
     expect(onCommitClipTransform).toHaveBeenCalledTimes(0);
 
-    // 4. Overlay listener safety: capture Escape, pointerId match on pointercancel, cleanup on unmount/enabled=false/selectedClip disappearance
+    // 4. Overlay listener safety: capture Escape, pointerId match, blur, subtitle disappearance, unmount/enabled=false/selectedClip cleanup
     const overlaySrc = readSrc("src/features/timeline/MonitorTransformOverlay.tsx");
     expect(overlaySrc).toContain('window.addEventListener("keydown", handleKeyDown, true)');
+    expect(overlaySrc).toContain('window.addEventListener("blur", handleWindowBlur)');
     expect(overlaySrc).toContain("event.stopImmediatePropagation()");
     expect(overlaySrc).toContain("activePointerId");
     expect(overlaySrc).toContain("cleanupWindowListeners");
+    expect(overlaySrc).toContain('active?.kind === "subtitle"');
+    expect(overlaySrc).toContain("activeSubtitleCues.some((cue) => cue.id === active.cueId)");
   });
 
-  it("シナリオ 2: KeyframeGraphEditor がベジェドラッグ中コミット連打せず、pointercancel/Escape/unmount/capture 非対応/IME に対応している", () => {
+  it("シナリオ 2: KeyframeGraphEditor がベジェドラッグ中リアルタイム曲線反映・無変更0回コミット・lostpointercapture/blur/Escape解放/pointerId照合/IMEに対応する", () => {
+    // Runtime checks for live curve draft merge & no-op commit guard
+    const sampleNodes = [
+      {
+        id: "k1",
+        property: "zoom" as const,
+        timeMs: 0,
+        value: 1,
+        easing: "ease_in_out" as const,
+        handles: [0.42, 0, 0.58, 1] as [number, number, number, number],
+      },
+      {
+        id: "k2",
+        property: "zoom" as const,
+        timeMs: 1000,
+        value: 2,
+        easing: "linear" as const,
+        handles: [0, 0, 1, 1] as [number, number, number, number],
+      },
+    ];
+    const merged = mergeDraftKeyframeHandles(sampleNodes, {
+      startNodeId: "k1",
+      handles: [0.1, 0.9, 0.2, 1],
+    });
+    expect(merged[0].handles).toEqual([0.1, 0.9, 0.2, 1]);
+    expect(merged[1].handles).toEqual([0, 0, 1, 1]);
+    expect(sampleNodes[0].handles).toEqual([0.42, 0, 0.58, 1]); // immutable
+    expect(haveBezierHandlesChanged([0.42, 0, 0.58, 1], [0.42, 0, 0.58, 1])).toBe(false);
+    expect(haveBezierHandlesChanged([0.42, 0, 0.58, 1], [0.42, 0.1, 0.58, 1])).toBe(true);
+
     const src = readSrc("src/features/timeline/KeyframeGraphEditor.tsx");
-    // Bezier handle drag must draft locally instead of committing on every pointermove
     expect(src).toContain("draftHandlesRef");
     expect(src).toContain("draftNodePosRef");
-    // Must handle pointercancel and window capture Escape with cleanup
-    expect(src).toContain("onPointerCancel={");
+    expect(src).toContain("activePointerIdRef");
+    expect(src).toContain("mergeDraftKeyframeHandles(withPos, draftHandles)");
+    expect(src).toContain("onPointerCancel={handleSvgPointerCancel}");
+    expect(src).toContain("onLostPointerCapture={handleSvgPointerCancel}");
     expect(src).toContain('window.addEventListener("keydown", handleDragEscapeKeyDown, true)');
+    expect(src).toContain('window.addEventListener("blur", handleWindowBlur)');
+    expect(src).toContain("releasePointerCaptureSafely(svgRef.current, pointerIdToRelease)");
     expect(src).toContain("isImeComposingKeyEvent");
-    // Pointer capture calls must be safely guarded for synthetic events
     expect(src).toContain('typeof el.setPointerCapture !== "function"');
   });
 
@@ -238,11 +277,52 @@ describe("Issue #655: 直接操作・並べ替え・日本語入力・ショー�
     const onDuplicate = vi.fn();
     const onDelete = vi.fn();
 
+    // Exhaustive runtime check for isImeComposingKeyEvent branches
+    expect(isImeComposingKeyEvent({ isComposing: false, keyCode: 65 })).toBe(false);
+    expect(isImeComposingKeyEvent({ isComposing: true, keyCode: 65 })).toBe(true);
+    expect(isImeComposingKeyEvent({ isComposing: false, keyCode: 229 })).toBe(true);
+    expect(
+      isImeComposingKeyEvent({
+        isComposing: false,
+        nativeEvent: { isComposing: true, keyCode: 65 },
+      }),
+    ).toBe(true);
+    expect(
+      isImeComposingKeyEvent({
+        isComposing: false,
+        nativeEvent: { isComposing: false, keyCode: 229 },
+      }),
+    ).toBe(true);
+
     // WebKit / Tauri Japanese IME quirk: isComposing === false, keyCode === 229
     const ime229Event = makeKeyEvent({ key: "v", code: "KeyV", isComposing: false, keyCode: 229 });
     expect(handleStudioPriorityShortcutKeyDown(ime229Event, studioPhoto)).toBe(false);
     expect(handleStudioShortcutKeyDown(ime229Event, studioPhoto)).toBe(false);
     expect(studioPhoto.setActiveTool).not.toHaveBeenCalled();
+
+    // Isolated activeStudioMode prevents hidden Photo/Timeline shortcuts even if workspace lags
+    for (const otherMode of ["audio", "scene3d", "storyboard", "bible"] as const) {
+      const hiddenPhoto = makeMinimalStudio({ workspace: "photo", activeStudioMode: otherMode });
+      const hiddenTimeline = makeMinimalStudio({
+        workspace: "timeline",
+        activeStudioMode: otherMode,
+      });
+      expect(
+        handleStudioShortcutKeyDown(makeKeyEvent({ key: "v", code: "KeyV" }), hiddenPhoto),
+      ).toBe(false);
+      expect(
+        handleStudioShortcutKeyDown(makeKeyEvent({ key: " ", code: "Space" }), hiddenTimeline),
+      ).toBe(false);
+      expect(
+        handlePhotoToolBarKeyDown(
+          makeKeyEvent({ key: "b", code: "KeyB" }),
+          hiddenPhoto,
+          selectTool,
+        ),
+      ).toBe(false);
+      expect(hiddenPhoto.setActiveTool).not.toHaveBeenCalled();
+      expect(hiddenTimeline.togglePlayback).not.toHaveBeenCalled();
+    }
 
     // PhotoToolBar shortcuts must ignore keyCode === 229 and React nativeEvent.isComposing
     expect(
@@ -314,8 +394,12 @@ describe("Issue #655: 直接操作・並べ替え・日本語入力・ショー�
     expect(parseStrictStoryboardDropIndex("NaN", 3)).toBeNull();
 
     const layersSrc = readSrc("src/features/layers/LayersPanel.tsx");
-    expect(layersSrc).toMatch(/data-layer-group-row=\{group\.id\}[\s\S]*?onDragLeave=/);
-    expect(layersSrc).toContain("setDropTargetGroupId(null)");
+    // Match strictly within the same <li data-layer-group-row=...> opening tag (cannot cross </li>)
+    const groupRowStartTagMatch = layersSrc.match(
+      /<li\b[^>]*data-layer-group-row=\{group\.id\}[\s\S]*?\n\s*className=/,
+    );
+    expect(groupRowStartTagMatch?.[0] ?? "").toContain("onDragLeave=");
+    expect(groupRowStartTagMatch?.[0] ?? "").toContain("setDropTargetGroupId(null)");
   });
 
   it("シナリオ 6: PhotoViewport の変形・クロップドラッグは blur で復元解除し、クロップ中の 1 回目 Escape は capture 先受けで startBox 復元のみ", () => {

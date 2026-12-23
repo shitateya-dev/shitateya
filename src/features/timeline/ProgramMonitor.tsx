@@ -1138,7 +1138,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
     }
     const onMulticamKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || isImeComposingKeyEvent(event)) return;
-      if (isStudioBlockingModalOpen(studio)) return;
+      if (isStudioBlockingModalOpen({ exportModalOpen: studio.exportModalOpen })) return;
       if (event.metaKey || event.ctrlKey || event.altKey) return;
       if (isEditableKeyboardTarget(event.target)) return;
       const slot = resolveMulticamAngleSlotFromKey(event.key);
@@ -1162,7 +1162,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
     multicamGroup,
     multicamTotalDurationMs,
     projectId,
-    studio,
+    studio.exportModalOpen,
   ]);
 
   // High-precision rAF playback loop for custom shuttle rates (0.5x / 2x / reverse -0.5x..-2x)

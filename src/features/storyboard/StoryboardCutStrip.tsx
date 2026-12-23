@@ -119,10 +119,10 @@ export function StoryboardCutStrip({
                 if (e.key === "Enter" || e.key === " ") {
                   e.preventDefault();
                   onSelectCut(cut.cutId);
-                } else if (e.key === "ArrowLeft") {
+                } else if (e.key === "ArrowLeft" && !e.metaKey && !e.ctrlKey && !e.altKey) {
                   e.preventDefault();
                   if (index > 0) onMoveCut(cut.cutId, -1);
-                } else if (e.key === "ArrowRight") {
+                } else if (e.key === "ArrowRight" && !e.metaKey && !e.ctrlKey && !e.altKey) {
                   e.preventDefault();
                   if (index < layout.entries.length - 1) onMoveCut(cut.cutId, 1);
                 }

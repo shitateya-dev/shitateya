@@ -151,6 +151,7 @@ export function LayerCompsPanel({
   };
 
   const commitInlineRename = (comp: LayerComp) => {
+    suppressCompBlurRef.current = true;
     const trimmed = renameDraft.trim();
     setEditingCompId(null);
     if (!trimmed || trimmed === comp.name) return;

@@ -309,8 +309,14 @@ export function MonitorTransformOverlay({
     if (active?.kind === "clip" && (!selectedClip || selectedClip.id !== active.clipId)) {
       cleanupWindowListeners();
       controllerRef.current?.cancelDrag();
+    } else if (
+      active?.kind === "subtitle" &&
+      !activeSubtitleCues.some((cue) => cue.id === active.cueId)
+    ) {
+      cleanupWindowListeners();
+      controllerRef.current?.cancelDrag();
     }
-  }, [cleanupWindowListeners, enabled, selectedClip]);
+  }, [activeSubtitleCues, cleanupWindowListeners, enabled, selectedClip]);
 
   const toOverlayPoint = useCallback((clientX: number, clientY: number): Point2D => {
     const el = overlayRef.current;
@@ -359,18 +365,24 @@ export function MonitorTransformOverlay({
         cleanupWindowListeners();
         controllerRef.current?.cancelDrag();
       };
+      const handleWindowBlur = () => {
+        cleanupWindowListeners();
+        controllerRef.current?.cancelDrag();
+      };
 
       cleanupWindowListenersRef.current = () => {
         window.removeEventListener("pointermove", handlePointerMove);
         window.removeEventListener("pointerup", handlePointerUp);
         window.removeEventListener("pointercancel", handlePointerCancel);
         window.removeEventListener("keydown", handleKeyDown, true);
+        window.removeEventListener("blur", handleWindowBlur);
       };
 
       window.addEventListener("pointermove", handlePointerMove);
       window.addEventListener("pointerup", handlePointerUp);
       window.addEventListener("pointercancel", handlePointerCancel);
       window.addEventListener("keydown", handleKeyDown, true);
+      window.addEventListener("blur", handleWindowBlur);
     },
     [cleanupWindowListeners, toOverlayPoint],
   );
