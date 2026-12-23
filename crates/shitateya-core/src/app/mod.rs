@@ -3480,7 +3480,7 @@ fn to_retouch_render_request(doc: &ProjectDocument) -> RetouchRenderRequest {
                     .collect(),
                 mask_disabled: layer.mask_disabled,
                 mask_inverted: layer.mask_inverted,
-                selection: selection.clone(),
+                selection: None,
                 vector: to_vector_layer_spec(layer.text_spec.as_ref(), layer.shape_spec.as_ref())
                     .map(|content| VectorLayerSpec {
                         layout_width: doc.canvas.width,
@@ -3713,6 +3713,7 @@ fn to_brush_stroke_spec(stroke: &LayerBrushStroke) -> BrushStrokeSpec {
         opacity: stroke.opacity as f32,
         color_hex: stroke.color_hex.clone(),
         spacing: 0.25,
+        selection: stroke.selection.as_ref().map(to_selection_spec),
     }
 }
 

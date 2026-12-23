@@ -295,6 +295,7 @@ fn s1_huge_offcanvas_brush_strokes_finish_fast_and_render_accurately() {
                     opacity: 1.0,
                     color_hex: "#00ff00".to_string(),
                     spacing: 0.1,
+                    selection: None,
                 },
             )
             .expect("case A brush stroke");
@@ -333,6 +334,7 @@ fn s1_huge_offcanvas_brush_strokes_finish_fast_and_render_accurately() {
                     opacity: 1.0,
                     color_hex: "#ff0000".to_string(),
                     spacing: 0.1,
+                    selection: None,
                 },
             )
             .expect("case B brush stroke");
@@ -363,6 +365,7 @@ fn s1_huge_offcanvas_brush_strokes_finish_fast_and_render_accurately() {
             opacity: 1.0,
             color_hex: "#00ff00".to_string(),
             spacing: 0.25,
+            selection: None,
         },
     )
     .expect("case C brush stroke");
@@ -391,6 +394,7 @@ fn s1_huge_offcanvas_brush_strokes_finish_fast_and_render_accurately() {
                     opacity: 1.0,
                     color_hex: "#00ff00".to_string(),
                     spacing: 0.2,
+                    selection: None,
                 },
             )
             .expect("case D brush stroke");
@@ -421,6 +425,7 @@ fn s1_huge_offcanvas_brush_strokes_finish_fast_and_render_accurately() {
                     opacity: 1.0,
                     color_hex: "#00ff00".to_string(),
                     spacing: 0.2,
+                    selection: None,
                 },
             )
             .expect("case E paint");
@@ -440,6 +445,7 @@ fn s1_huge_offcanvas_brush_strokes_finish_fast_and_render_accurately() {
                     opacity: 1.0,
                     color_hex: "#000000".to_string(),
                     spacing: 0.2,
+                    selection: None,
                 },
             )
             .expect("case E mask hide");

@@ -1113,6 +1113,7 @@ impl ShitateyaMcpExecutor<'_> {
             hardness,
             opacity,
             points,
+            selection: None,
         };
 
         self.app

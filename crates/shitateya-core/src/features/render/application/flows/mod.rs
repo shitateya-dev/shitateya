@@ -996,6 +996,13 @@ fn scale_brush_stroke(stroke: &mut BrushStrokeSpec, scale_x: f64, scale_y: f64, 
         pt.x = (pt.x as f64 * scale_x) as f32;
         pt.y = (pt.y as f64 * scale_y) as f32;
     }
+    if let Some(ref mut sel) = stroke.selection {
+        sel.x = (sel.x as f64 * scale_x) as f32;
+        sel.y = (sel.y as f64 * scale_y) as f32;
+        sel.width = ((sel.width as f64 * scale_x).max(1.0)) as f32;
+        sel.height = ((sel.height as f64 * scale_y).max(1.0)) as f32;
+        sel.feather_px = (sel.feather_px as f64 * scale_avg) as f32;
+    }
 }
 
 fn scale_rounded_masks(effects: &mut [LayerEffectSpec], scale: f64) {

@@ -65,7 +65,7 @@ impl McpSubprocess {
             .arg("mcp")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
+            .stderr(Stdio::null())
             .spawn()
             .expect("spawn shitateya mcp subprocess");
         let stdin = child.stdin.take().expect("mcp stdin");
@@ -181,6 +181,27 @@ fn region_mean_rgb(img: &RgbaImage, x0: u32, y0: u32, x1: u32, y1: u32) -> [f64;
     }
     let denom = count.max(1) as f64;
     [sums[0] / denom, sums[1] / denom, sums[2] / denom]
+}
+
+fn color_centroid(
+    img: &RgbaImage,
+    y_min: u32,
+    pred: impl Fn([u8; 4]) -> bool,
+) -> Option<(f64, f64, usize)> {
+    let mut sx = 0.0_f64;
+    let mut sy = 0.0_f64;
+    let mut n = 0usize;
+    for y in y_min..img.height() {
+        for x in 0..img.width() {
+            let px = img.get_pixel(x, y).0;
+            if pred(px) {
+                sx += f64::from(x);
+                sy += f64::from(y);
+                n += 1;
+            }
+        }
+    }
+    (n > 0).then(|| (sx / n as f64, sy / n as f64, n))
 }
 
 fn render_frame(
@@ -516,7 +537,7 @@ fn build_asymmetric_product_glb() -> Vec<u8> {
         bin.extend_from_slice(&idx.to_le_bytes());
     }
     let idx_len = bin.len() - idx_offset;
-    while bin.len() % 4 != 0 {
+    while !bin.len().is_multiple_of(4) {
         bin.push(0);
     }
 
@@ -549,7 +570,7 @@ fn build_asymmetric_product_glb() -> Vec<u8> {
         indices.len()
     );
     let mut json_bytes = json.into_bytes();
-    while json_bytes.len() % 4 != 0 {
+    while !json_bytes.len().is_multiple_of(4) {
         json_bytes.push(b' ');
     }
     let total_length = 12 + 8 + json_bytes.len() + 8 + bin.len();
@@ -733,7 +754,25 @@ fn production_1_commercial_spot_end_to_end_via_real_mcp() {
         {
             "op": "ensure_clip_on_track",
             "track_id": "a_sfx",
-            "clip": make_clip("clip_trig", &trig_asset_path, "Trigger")
+            "clip": {
+                "id": "clip_trig",
+                "name": "Trigger",
+                "source_path": trig_asset_path,
+                "start_ms": 600,
+                "duration_ms": 800,
+                "source_in_ms": 600,
+                "transform": {
+                    "crop_x": 0.0, "crop_y": 0.0, "crop_width": 1.0, "crop_height": 1.0,
+                    "zoom": 1.0, "pan_x": 0.0, "pan_y": 0.0, "rotation_deg": 0.0, "opacity": 1.0
+                },
+                "adjustment": {
+                    "exposure": 0.0, "contrast": 0.0, "highlights": 0.0, "shadows": 0.0,
+                    "saturation": 0.0, "temperature": 0.0, "tint": 0.0
+                },
+                "transition_in": null,
+                "volume_db": 0.0,
+                "muted": false
+            }
         }
     ]);
     let tx1 = mcp.call_ok(
@@ -814,6 +853,18 @@ fn production_1_commercial_spot_end_to_end_via_real_mcp() {
         pt_count >= 2,
         "motion track must yield >= 2 points, got {pt_count}"
     );
+    let track_xs: Vec<f64> = track_res["motion_track"]["points"]
+        .as_array()
+        .expect("motion_track points")
+        .iter()
+        .filter_map(|p| p["x"].as_f64())
+        .collect();
+    let track_dx = track_xs.iter().copied().fold(f64::MIN, f64::max)
+        - track_xs.iter().copied().fold(f64::MAX, f64::min);
+    assert!(
+        track_dx > 0.05,
+        "motion track must detect real horizontal displacement across moving subject (dx={track_dx:.4}, xs={track_xs:?})"
+    );
 
     let sticker_path = sticker_png.to_string_lossy().into_owned();
     mcp.call_ok(
@@ -827,6 +878,13 @@ fn production_1_commercial_spot_end_to_end_via_real_mcp() {
             "start_ms": 0,
             "duration_ms": 2000
         }),
+    );
+    // Same-timestamp comparison BEFORE vs AFTER enabling tracking attachment
+    let frame_sticker_untracked = render_frame(
+        &mut mcp,
+        &project_path,
+        500,
+        &scratch.path("p1_sticker_untracked_500.png"),
     );
     mcp.call_ok(
         "set_clip_motion_tracking",
@@ -844,6 +902,17 @@ fn production_1_commercial_spot_end_to_end_via_real_mcp() {
             }
         }),
     );
+    let frame_tracked_500 = render_frame(
+        &mut mcp,
+        &project_path,
+        500,
+        &scratch.path("p1_tracked_500.png"),
+    );
+    let attach_diff = mean_rgb_diff(&frame_sticker_untracked, &frame_tracked_500);
+    assert!(
+        attach_diff > 0.5,
+        "enabling motion track attachment must visibly move sticker at t=500ms (diff={attach_diff:.3})"
+    );
     let frame_tracked_t1 = render_frame(
         &mut mcp,
         &project_path,
@@ -856,21 +925,14 @@ fn production_1_commercial_spot_end_to_end_via_real_mcp() {
         1500,
         &scratch.path("p1_tracked_t2.png"),
     );
+    let is_magenta_sticker = |p: [u8; 4]| p[0] > 180 && p[1] < 90 && p[2] > 150;
+    let (mx1, _, mn1) = color_centroid(&frame_tracked_t1, 0, is_magenta_sticker)
+        .expect("tracked magenta sticker visible at 250ms");
+    let (mx2, _, mn2) = color_centroid(&frame_tracked_t2, 0, is_magenta_sticker)
+        .expect("tracked magenta sticker visible at 1500ms");
     assert!(
-        mean_rgb_diff(
-            &frame_keyed,
-            &render_frame(
-                &mut mcp,
-                &project_path,
-                500,
-                &scratch.path("p1_tracked_500.png")
-            )
-        ) > 1.5,
-        "tracking attachment must visibly render sticker"
-    );
-    assert!(
-        mean_rgb_diff(&frame_tracked_t1, &frame_tracked_t2) > 5.0,
-        "tracked scene must visibly change between t=250ms and t=1500ms"
+        mn1 > 100 && mn2 > 100 && (mx2 - mx1).abs() > 25.0,
+        "tracked magenta sticker centroid must follow moving subject (t250={mx1:.1}px/{mn1}, t1500={mx2:.1}px/{mn2})"
     );
 
     // Manual override shifts rendered sticker position visibly
@@ -1029,8 +1091,8 @@ fn production_1_commercial_spot_end_to_end_via_real_mcp() {
     let frame_pre_sub = render_frame(
         &mut mcp,
         &project_path,
-        450,
-        &scratch.path("p1_pre_sub.png"),
+        500,
+        &scratch.path("p1_pre_sub_500.png"),
     );
     mcp.call_ok(
         "upsert_subtitle_cue",
@@ -1062,28 +1124,50 @@ fn production_1_commercial_spot_end_to_end_via_real_mcp() {
     let frame_sub_early = render_frame(
         &mut mcp,
         &project_path,
-        450,
-        &scratch.path("p1_sub_450.png"),
+        500,
+        &scratch.path("p1_sub_500.png"),
     );
     let frame_sub_mid = render_frame(
         &mut mcp,
         &project_path,
-        850,
-        &scratch.path("p1_sub_850.png"),
+        1000,
+        &scratch.path("p1_sub_1000.png"),
     );
     let frame_sub_late = render_frame(
         &mut mcp,
         &project_path,
-        1450,
-        &scratch.path("p1_sub_1450.png"),
+        1500,
+        &scratch.path("p1_sub_1500.png"),
+    );
+    let sub_band_y = 240_u32;
+    let sub_band_diff = mean_rgb_diff(
+        &RgbaImage::from_fn(
+            frame_pre_sub.width(),
+            frame_pre_sub.height() - sub_band_y,
+            |x, y| *frame_pre_sub.get_pixel(x, y + sub_band_y),
+        ),
+        &RgbaImage::from_fn(
+            frame_sub_early.width(),
+            frame_sub_early.height() - sub_band_y,
+            |x, y| *frame_sub_early.get_pixel(x, y + sub_band_y),
+        ),
     );
     assert!(
-        mean_rgb_diff(&frame_pre_sub, &frame_sub_early) > 1.0,
-        "karaoke subtitle must visibly render"
+        sub_band_diff > 1.0,
+        "karaoke subtitle must visibly render in subtitle band at t=500ms (diff={sub_band_diff:.2})"
     );
+    let is_karaoke_accent = |p: [u8; 4]| {
+        // Active pill (#2563eb) or passed word (#00ff88) in subtitle band
+        (p[2] > 180 && p[0] < 110 && p[1] > 60 && p[1] < 160)
+            || (p[1] > 190 && p[0] < 90 && p[2] > 80 && p[2] < 190)
+    };
+    let (kx1, _, kn1) = color_centroid(&frame_sub_early, sub_band_y, is_karaoke_accent)
+        .expect("karaoke accent visible in subtitle band at 500ms");
+    let (kx2, _, kn2) = color_centroid(&frame_sub_late, sub_band_y, is_karaoke_accent)
+        .expect("karaoke accent visible in subtitle band at 1500ms");
     assert!(
-        mean_rgb_diff(&frame_sub_early, &frame_sub_late) > 0.3,
-        "karaoke word highlight must visibly advance over time"
+        kn1 > 30 && kn2 > 30 && (kx2 - kx1).abs() > 10.0,
+        "karaoke word highlight centroid must advance across subtitle band (t500={kx1:.1}px/{kn1}, t1500={kx2:.1}px/{kn2})"
     );
 
     // Step 6: Export final MP4 & verify ffprobe + audio bands + multi-timestamp parity
@@ -1121,8 +1205,8 @@ fn production_1_commercial_spot_end_to_end_via_real_mcp() {
         .parse()
         .expect("parse duration");
     assert!(
-        (duration_s - 2.0).abs() <= 0.35,
-        "expected ~2.0s duration, got {duration_s}"
+        (duration_s - 2.0).abs() <= 0.25,
+        "expected ~2.0s duration within ±0.25s, got {duration_s}"
     );
 
     // Audio verification: 50Hz hum attenuation + 440Hz ducking attenuation
@@ -1158,11 +1242,16 @@ fn production_1_commercial_spot_end_to_end_via_real_mcp() {
         "50Hz hum cleanup must attenuate 50Hz energy: base={hum_base:.5}, final={hum_final:.5}"
     );
 
-    // 440Hz BGM energy during trigger window (0.8s..1.2s) vs baseline
+    // 440Hz BGM energy during trigger window (0.8s..1.2s) vs BOTH baseline AND quiet window in pcm_final
     let d0 = (sample_rate as usize * 8) / 10;
     let d1 = (sample_rate as usize * 12) / 10;
     let bgm_440_base = goertzel_magnitude(
         &pcm_base[d0..d1.min(pcm_base.len())],
+        f64::from(sample_rate),
+        440.0,
+    );
+    let bgm_440_final_quiet = goertzel_magnitude(
+        &pcm_final[s0..s1.min(pcm_final.len())],
         f64::from(sample_rate),
         440.0,
     );
@@ -1173,14 +1262,18 @@ fn production_1_commercial_spot_end_to_end_via_real_mcp() {
     );
     assert!(
         bgm_440_final < bgm_440_base * 0.5,
-        "ducking rule must attenuate 440Hz BGM during trigger: base={bgm_440_base:.5}, final={bgm_440_final:.5}"
+        "ducking rule must attenuate 440Hz BGM vs baseline: base={bgm_440_base:.5}, final={bgm_440_final:.5}"
+    );
+    assert!(
+        bgm_440_final < bgm_440_final_quiet * 0.5,
+        "ducking rule must attenuate 440Hz BGM vs non-trigger window in final MP4: quiet={bgm_440_final_quiet:.5}, ducked={bgm_440_final:.5}"
     );
 
-    // Multi-timestamp preview vs export frame parity
+    // Multi-timestamp preview vs export frame parity on exact 12fps boundaries
     for (time_ms, preview_img) in [
-        (450_u32, &frame_sub_early),
-        (850_u32, &frame_sub_mid),
-        (1450_u32, &frame_sub_late),
+        (500_u32, &frame_sub_early),
+        (1000_u32, &frame_sub_mid),
+        (1500_u32, &frame_sub_late),
     ] {
         let extracted = extract_mp4_frame_png(
             &mp4_final,
@@ -1290,7 +1383,32 @@ fn production_1_commercial_spot_end_to_end_via_real_mcp() {
         preflight["ok"], true,
         "preflight must remain ok after tx1 force undo: {preflight}"
     );
-    let after_force = mcp_fresh.call_ok("inspect_project", json!({ "project_path": project_path }));
+    // Re-open in a third fresh MCP process to verify force-undo persistence
+    drop(mcp_fresh);
+    let mut mcp_after_undo = McpSubprocess::spawn();
+    let after_force =
+        mcp_after_undo.call_ok("inspect_project", json!({ "project_path": project_path }));
+    let remaining_clip_ids: Vec<&str> = after_force["timeline"]["tracks"]
+        .as_array()
+        .expect("tracks")
+        .iter()
+        .flat_map(|t| {
+            t["clips"]
+                .as_array()
+                .map(|cs| {
+                    cs.iter()
+                        .filter_map(|c| c["id"].as_str())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        })
+        .collect();
+    for removed in ["clip_bg", "clip_fg", "clip_bgm", "clip_trig"] {
+        assert!(
+            !remaining_clip_ids.contains(&removed),
+            "tx1 force undo must remove '{removed}', remaining: {remaining_clip_ids:?}"
+        );
+    }
     assert!(
         after_force["timeline"]["custom_luts"]
             .get("dogfood-warm-swap")
@@ -1302,6 +1420,21 @@ fn production_1_commercial_spot_end_to_end_via_real_mcp() {
             .as_array()
             .is_some_and(|r| r.iter().any(|d| d["id"] == "duck_bgm_by_trig")),
         "out-of-scope ducking_rules must remain intact"
+    );
+    assert_eq!(
+        after_force["timeline"]["track_voice_cleanup"]["a_bgm"]["hum_removal_mode"].as_str(),
+        Some("50hz_east_jp"),
+        "out-of-scope track_voice_cleanup must remain intact"
+    );
+    assert!(
+        after_force["timeline"]["tracks"]
+            .as_array()
+            .expect("tracks")
+            .iter()
+            .find(|t| t["id"] == "sub_1")
+            .and_then(|t| t["subtitle_cues"].as_array())
+            .is_some_and(|cues| cues.iter().any(|c| c["id"] == "cue_1")),
+        "out-of-scope subtitle_cues must remain intact"
     );
 }
 
@@ -1472,9 +1605,15 @@ fn production_2_vertical_reel_mograph_3d_cel_end_to_end_via_real_mcp() {
         300,
         &scratch.path("p2_post_move.png"),
     );
+    let is_child_magenta = |p: [u8; 4]| p[0] > 180 && p[1] < 95 && p[2] > 95;
+    let (cx1, cy1, cn1) = color_centroid(&f_pre_move, 0, is_child_magenta)
+        .expect("child magenta badge visible before parent move");
+    let (cx2, cy2, cn2) = color_centroid(&f_post_move, 0, is_child_magenta)
+        .expect("child magenta badge visible after parent move");
+    let child_shift = ((cx2 - cx1).powi(2) + (cy2 - cy1).powi(2)).sqrt();
     assert!(
-        mean_rgb_diff(&f_pre_move, &f_post_move) > 2.0,
-        "moving parent clip with attached child must visibly update frame"
+        cn1 > 20 && cn2 > 20 && child_shift > 20.0,
+        "child badge must follow parent transform (before=({cx1:.1},{cy1:.1})/{cn1}, after=({cx2:.1},{cy2:.1})/{cn2}, shift={child_shift:.1}px)"
     );
 
     // Trim path (verify pixel diff between two progress times)
@@ -1538,7 +1677,6 @@ fn production_2_vertical_reel_mograph_3d_cel_end_to_end_via_real_mcp() {
     );
     let pt_diff = mean_rgb_diff(&f_pre_pt, &f_post_pt);
     let pt_px = changed_pixel_count(&f_pre_pt, &f_post_pt, 5);
-    eprintln!("[prod2] particle diff={pt_diff:.3}, changed_px={pt_px}");
     assert!(
         pt_px > 50,
         "particle layer must visibly render on frame (diff={pt_diff:.3}, changed_px={pt_px})"
@@ -1576,11 +1714,17 @@ fn production_2_vertical_reel_mograph_3d_cel_end_to_end_via_real_mcp() {
             "rotation_end_deg": [25.0, 210.0, 10.0]
         }),
     );
-    let f_3d_t1 = render_frame(&mut mcp, &project_path, 200, &scratch.path("p2_3d_200.png"));
-    let f_3d_t2 = render_frame(&mut mcp, &project_path, 700, &scratch.path("p2_3d_700.png"));
+    // Same-timestamp 500ms comparison isolates 3D rotation motion from trim-path/particles
+    let f_3d_after_motion = render_frame(
+        &mut mcp,
+        &project_path,
+        500,
+        &scratch.path("p2_3d_after_500.png"),
+    );
+    let motion3d_diff = mean_rgb_diff(&f_3d_initial, &f_3d_after_motion);
     assert!(
-        mean_rgb_diff(&f_3d_t1, &f_3d_t2) > 0.5,
-        "3D clip motion must visibly change between 200ms and 700ms"
+        motion3d_diff > 0.3,
+        "3D clip motion must visibly alter 3D render at t=500ms (diff={motion3d_diff:.3})"
     );
 
     // Verify compositing & mograph inspection state
@@ -1719,15 +1863,25 @@ fn production_2_vertical_reel_mograph_3d_cel_end_to_end_via_real_mcp() {
         reflowed_text.contains('\n') && reflowed_text != long_caption,
         "long subtitle must be wrapped for 9:16 safe margin, got: {reflowed_text:?}"
     );
-    let blur_track_count = applied["timeline"]["tracks"]
+    let blur_tracks: Vec<&Value> = applied["timeline"]["tracks"]
         .as_array()
         .expect("tracks")
         .iter()
         .filter(|t| t["id"] == BLUR_FILL_TRACK_ID)
-        .count();
+        .collect();
     assert_eq!(
-        blur_track_count, 1,
+        blur_tracks.len(),
+        1,
         "blur fill bg track must exist exactly once"
+    );
+    let blur_clips = blur_tracks[0]["clips"].as_array().expect("blur fill clips");
+    assert!(
+        !blur_clips.is_empty(),
+        "blur fill track must have >= 1 clip"
+    );
+    assert!(
+        blur_clips.iter().all(|c| c["muted"] == true),
+        "all blur fill bg clips must be muted to avoid doubling audio: {blur_clips:?}"
     );
 
     // Idempotent re-apply MUST keep __reframe_blur_bg and leave .sht unchanged
@@ -1757,23 +1911,18 @@ fn production_2_vertical_reel_mograph_3d_cel_end_to_end_via_real_mcp() {
         1
     );
 
-    // Render 1080x1920 frames and verify non-black blurred top/bottom fill + foreground
-    let f_reel_200 = render_frame(
+    // Render 1080x1920 frames at 0ms & 500ms (shared by MP4 parity & PNG sequence parity for CI speed)
+    let f_reel_0 = render_frame(&mut mcp, &project_path, 0, &scratch.path("p2_reel_0.png"));
+    let f_reel_500 = render_frame(
         &mut mcp,
         &project_path,
-        200,
-        &scratch.path("p2_reel_200.png"),
+        500,
+        &scratch.path("p2_reel_500.png"),
     );
-    let f_reel_600 = render_frame(
-        &mut mcp,
-        &project_path,
-        600,
-        &scratch.path("p2_reel_600.png"),
-    );
-    assert_eq!(f_reel_200.dimensions(), (1080, 1920));
-    let top_bar = region_mean_rgb(&f_reel_200, 120, 80, 960, 260);
-    let bot_bar = region_mean_rgb(&f_reel_200, 120, 1660, 960, 1840);
-    let center = region_mean_rgb(&f_reel_200, 300, 760, 780, 1160);
+    assert_eq!(f_reel_0.dimensions(), (1080, 1920));
+    let top_bar = region_mean_rgb(&f_reel_0, 120, 80, 960, 260);
+    let bot_bar = region_mean_rgb(&f_reel_0, 120, 1660, 960, 1840);
+    let center = region_mean_rgb(&f_reel_0, 300, 760, 780, 1160);
     assert!(
         top_bar[0] + top_bar[1] + top_bar[2] > 60.0,
         "top blur_fill margin must be non-black, got {top_bar:?}"
@@ -1790,7 +1939,7 @@ fn production_2_vertical_reel_mograph_3d_cel_end_to_end_via_real_mcp() {
         "center foreground must be distinct from top blur fill: top={top_bar:?}, center={center:?}"
     );
 
-    // Export 1080x1920 MP4 (5fps = exact frames at 0/200/400/600/800ms, fast on CI debug builds)
+    // Export 1080x1920 MP4 (2fps = exact frames at 0ms & 500ms, fast on CI debug builds)
     let mp4_reel = scratch.path("prod2_reel.mp4");
     mcp.call_ok(
         "export_video",
@@ -1799,7 +1948,7 @@ fn production_2_vertical_reel_mograph_3d_cel_end_to_end_via_real_mcp() {
             "output_path": mp4_reel.to_string_lossy(),
             "width": 1080,
             "height": 1920,
-            "fps": 5,
+            "fps": 2,
             "encoder_preset": "ultrafast",
         }),
     );
@@ -1812,7 +1961,7 @@ fn production_2_vertical_reel_mograph_3d_cel_end_to_end_via_real_mcp() {
         .expect("video stream");
     assert_eq!(v_stream["width"], 1080);
     assert_eq!(v_stream["height"], 1920);
-    for (time_ms, preview_img) in [(200_u32, &f_reel_200), (600_u32, &f_reel_600)] {
+    for (time_ms, preview_img) in [(0_u32, &f_reel_0), (500_u32, &f_reel_500)] {
         let extracted = extract_mp4_frame_png(
             &mp4_reel,
             time_ms,
@@ -1825,7 +1974,7 @@ fn production_2_vertical_reel_mograph_3d_cel_end_to_end_via_real_mcp() {
         );
     }
 
-    // Export PNG sequence (2 frames covering start & step to verify exact parity quickly on CI)
+    // Export PNG sequence (2 frames: frame 0 reuses f_reel_0, frame 1 verifies exact parity)
     let seq_dir = scratch.path("png_seq");
     let seq_res = mcp.call_ok(
         "export_timeline_png_sequence",
@@ -1847,33 +1996,54 @@ fn production_2_vertical_reel_mograph_3d_cel_end_to_end_via_real_mcp() {
         seq_files, 2,
         "expected 2 exported png sequence frames: {seq_res}"
     );
-    for (idx, frame_num) in [(0_u64, 1_u32), (1_u64, 2_u32)] {
-        let p = seq_dir.join(format!("reel_{frame_num:04}.png"));
-        let seq_img = image::open(&p).expect("open seq frame").to_rgba8();
-        assert_eq!(seq_img.dimensions(), (1080, 1920));
-        let fps_val = seq_res["outcome"]["fps"].as_f64().unwrap_or(30.0);
-        let t_ms = ((idx as f64 / fps_val) * 1000.0).round() as u32;
-        let preview = render_frame(
-            &mut mcp,
-            &project_path,
-            t_ms,
-            &scratch.path(&format!("p2_seq_ref_{idx}.png")),
-        );
-        let diff = mean_rgb_diff(&preview, &seq_img);
-        assert!(
-            diff < 5.0,
-            "PNG sequence frame {idx} ({t_ms}ms) must match render_timeline_frame (diff={diff:.2})"
-        );
-    }
+    let seq_0 = image::open(seq_dir.join("reel_0001.png"))
+        .expect("open seq frame 0")
+        .to_rgba8();
+    let seq_1 = image::open(seq_dir.join("reel_0002.png"))
+        .expect("open seq frame 1")
+        .to_rgba8();
+    assert_eq!(seq_0.dimensions(), (1080, 1920));
+    assert_eq!(seq_1.dimensions(), (1080, 1920));
+    let seq_diff_0 = mean_rgb_diff(&f_reel_0, &seq_0);
+    assert!(
+        seq_diff_0 < 5.0,
+        "PNG sequence frame 0 (0ms) must match render_timeline_frame (diff={seq_diff_0:.2})"
+    );
+    let fps_val = seq_res["outcome"]["fps"].as_f64().unwrap_or(30.0);
+    let t1_ms = ((1.0 / fps_val) * 1000.0).round() as u32;
+    let preview_1 = render_frame(
+        &mut mcp,
+        &project_path,
+        t1_ms,
+        &scratch.path("p2_seq_ref_1.png"),
+    );
+    let seq_diff_1 = mean_rgb_diff(&preview_1, &seq_1);
+    assert!(
+        seq_diff_1 < 5.0,
+        "PNG sequence frame 1 ({t1_ms}ms) must match render_timeline_frame (diff={seq_diff_1:.2})"
+    );
 
-    // Preflight + collect_project_assets
+    // Preflight + collect_project_assets (assert real `missing` array and collected counts!)
     let pf = mcp.call_ok("preflight_project", json!({ "project_path": project_path }));
     assert_eq!(pf["ok"], true, "preflight failed: {pf}");
     let collected = mcp.call_ok(
         "collect_project_assets",
         json!({ "project_path": project_path }),
     );
-    assert_eq!(collected["missing_count"].as_u64().unwrap_or(0), 0);
+    let missing_assets = collected["missing"]
+        .as_array()
+        .expect("collect_project_assets must return `missing` array");
+    assert!(
+        missing_assets.is_empty(),
+        "collect_project_assets reported missing assets: {missing_assets:?}"
+    );
+    let copied_n = collected["copied"].as_array().map_or(0, Vec::len);
+    let reused_n = collected["reused"].as_array().map_or(0, Vec::len);
+    let inside_n = collected["already_inside_count"].as_u64().unwrap_or(0) as usize;
+    assert!(
+        copied_n + reused_n + inside_n > 0,
+        "collect_project_assets must account for >= 1 asset: {collected}"
+    );
 
     // Fresh subprocess reload parity
     drop(mcp);
@@ -2090,6 +2260,10 @@ fn production_3_multilayer_poster_retouch_psd_roundtrip_via_real_mcp() {
         mean_rgb_diff(&img_mask_normal, &img_mask_disabled) > 1.0,
         "disabling mask must restore hidden pixels"
     );
+    assert!(
+        mean_rgb_diff(&img_after_fx, &img_mask_disabled) < 0.5,
+        "disabling mask must match unmasked layer output"
+    );
 
     mcp.call_ok(
         "set_layer_mask_options",
@@ -2104,6 +2278,10 @@ fn production_3_multilayer_poster_retouch_psd_roundtrip_via_real_mcp() {
     assert!(
         mean_rgb_diff(&img_mask_normal, &img_mask_inverted) > 2.0,
         "inverting partial mask must swap visible/hidden regions"
+    );
+    assert!(
+        mean_rgb_diff(&img_mask_disabled, &img_mask_inverted) > 2.0,
+        "inverted mask must differ from disabled mask"
     );
 
     // Paint layer + selection clipping: brush crossing boundary MUST only paint inside selection!
@@ -2154,8 +2332,16 @@ fn production_3_multilayer_poster_retouch_psd_roundtrip_via_real_mcp() {
         "pixel outside selection must remain protected"
     );
 
-    // Clear selection before full-canvas PSD export, tone curve, and color wheels checks
+    // Clear selection: per-stroke selection snapshot MUST keep earlier brush stroke clipped!
     mcp.call_ok("clear_selection", json!({ "project_path": project_path }));
+    let px_out_after_clear = mcp.call_ok(
+        "sample_photo_pixel",
+        json!({ "project_path": project_path, "x": 115, "y": 55 }),
+    );
+    assert_eq!(
+        px_out_before["hex"], px_out_after_clear["hex"],
+        "pixel outside stroke's captured selection must stay protected even after clear_selection"
+    );
 
     // Export PSD BEFORE master tone_curve / color_wheels (documented PSD v1 boundary!)
     let psd_ref_png = export_png(&mut mcp, "p3_09_psd_ref.png");
@@ -2273,6 +2459,17 @@ fn production_3_multilayer_poster_retouch_psd_roundtrip_via_real_mcp() {
         rt_layers[1]["visible"], false,
         "PSD must preserve hidden layer polarity (visible: false)"
     );
+    for layer in rt_layers {
+        assert_eq!(
+            layer["blend_mode"], "normal",
+            "PSD must preserve blend_mode"
+        );
+        let opacity = layer["opacity"].as_f64().unwrap_or(0.0);
+        assert!(
+            (opacity - 1.0).abs() < 0.02,
+            "PSD must preserve layer opacity, got {opacity}"
+        );
+    }
     let rt_png_path = scratch.path("p3_rt.png");
     mcp.call_ok(
         "export_image",

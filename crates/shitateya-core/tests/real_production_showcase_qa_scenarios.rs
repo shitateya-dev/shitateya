@@ -2127,6 +2127,7 @@ fn production_3_photo_multilayer_blends_masks_selection_3d_psd_roundtrip_qa() {
             hardness: 1.0,
             opacity: 1.0,
             points: vec![(50.0, 50.0), (72.0, 50.0)],
+            selection: None,
         },
         "test",
     )
@@ -2153,6 +2154,7 @@ fn production_3_photo_multilayer_blends_masks_selection_3d_psd_roundtrip_qa() {
             hardness: 1.0,
             opacity: 1.0,
             points: vec![(80.0, 60.0), (110.0, 60.0)],
+            selection: None,
         },
         "test",
     )
@@ -2304,6 +2306,7 @@ fn production_3_photo_multilayer_blends_masks_selection_3d_psd_roundtrip_qa() {
                 y: 20.0,
                 pressure: 1.0,
             }],
+            selection: None,
         }];
         let req = RetouchRenderRequest {
             project_id: "p3_sel".to_string(),

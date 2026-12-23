@@ -980,9 +980,15 @@ impl ProjectDocument {
     pub fn append_layer_brush_stroke(
         &mut self,
         layer_id: &str,
-        stroke: LayerBrushStroke,
+        mut stroke: LayerBrushStroke,
     ) -> Result<(), ProjectError> {
+        if stroke.selection.is_none() {
+            stroke.selection = self.selection.clone();
+        }
         stroke.validate()?;
+        if let Some(ref sel) = stroke.selection {
+            sel.validate_against(&self.canvas)?;
+        }
         let layer = self.find_unlocked_layer_mut(layer_id, "painted or masked")?;
         if layer
             .brush_strokes

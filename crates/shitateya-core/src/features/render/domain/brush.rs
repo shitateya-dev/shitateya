@@ -58,6 +58,10 @@ pub struct BrushStrokeSpec {
     pub color_hex: String,
     #[serde(default = "default_spacing")]
     pub spacing: f32,
+    /// Optional per-stroke selection snapshot. When `Some`, overrides the session's
+    /// active selection mask for this stroke only so cleared selections stay bounded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selection: Option<SelectionSpec>,
 }
 
 impl BrushStrokeSpec {
@@ -275,7 +279,14 @@ impl LayerBrushSession {
         self.stroke_buffer.fill(0.0);
         rasterize_stroke_envelope(stroke, w, h, &mut self.stroke_buffer);
 
-        let sel_values = self.selection_mask.as_ref().map(SelectionMask::values);
+        let owned_stroke_mask = match stroke.selection.as_ref() {
+            Some(sel) => Some(build_selection_mask(w, h, sel)?),
+            None => None,
+        };
+        let sel_values = owned_stroke_mask
+            .as_ref()
+            .or(self.selection_mask.as_ref())
+            .map(SelectionMask::values);
         let stroke_opacity = stroke.opacity.clamp(0.0, 1.0);
 
         match stroke.target {
@@ -454,7 +465,14 @@ pub(crate) fn apply_mask_stroke_to_mask_canvas(
     let mut stroke_buffer = vec![0.0_f32; pixel_count];
     rasterize_stroke_envelope(stroke, w, h, &mut stroke_buffer);
 
-    let sel_values = selection_mask.map(SelectionMask::values);
+    let owned_stroke_mask = match stroke.selection.as_ref() {
+        Some(sel) => Some(build_selection_mask(w, h, sel)?),
+        None => None,
+    };
+    let sel_values = owned_stroke_mask
+        .as_ref()
+        .or(selection_mask)
+        .map(SelectionMask::values);
     let stroke_opacity = stroke.opacity.clamp(0.0, 1.0);
     let pixels = mask_canvas.pixels_mut();
     for i in 0..pixel_count {

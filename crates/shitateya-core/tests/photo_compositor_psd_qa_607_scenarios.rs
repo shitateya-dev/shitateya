@@ -441,6 +441,7 @@ fn s1_effect_stack_mask_reveal_and_selection_scoping_on_normal_and_adjustment_la
             opacity: 1.0,
             color_hex: "#000000".to_string(),
             spacing: 0.2,
+            selection: None,
         }]);
     // Effect-stack MaskReveal crosses:
     // - x=12 (outside selection, pre-masked by AlphaMask -> MUST stay blue!)
@@ -457,6 +458,7 @@ fn s1_effect_stack_mask_reveal_and_selection_scoping_on_normal_and_adjustment_la
             opacity: 1.0,
             color_hex: "#ffffff".to_string(),
             spacing: 0.2,
+            selection: None,
         }));
     // Separate Paint stroke crossing x=12 (outside selection -> MUST NOT paint green!)
     // and x=40,y=10 (inside selection -> MUST paint green!).
@@ -471,6 +473,7 @@ fn s1_effect_stack_mask_reveal_and_selection_scoping_on_normal_and_adjustment_la
             opacity: 1.0,
             color_hex: "#22c55e".to_string(),
             spacing: 0.2,
+            selection: None,
         }));
     // DropShadow AFTER mask ops must still run without erasing reveal or paint.
     normal_top.base.effects.push(LayerEffectSpec::DropShadow {
@@ -546,6 +549,7 @@ fn s1_effect_stack_mask_reveal_and_selection_scoping_on_normal_and_adjustment_la
             opacity: 1.0,
             color_hex: "#000000".to_string(),
             spacing: 0.2,
+            selection: None,
         }]);
     // Effect-stack MaskHide crosses selection boundary x=24
     mixed_layer
@@ -559,6 +563,7 @@ fn s1_effect_stack_mask_reveal_and_selection_scoping_on_normal_and_adjustment_la
             opacity: 1.0,
             color_hex: "#000000".to_string(),
             spacing: 0.2,
+            selection: None,
         }));
     // Overlapping Paint right on top of the hidden spot (x=40, y=32) while `cov[i] < 1.0`
     mixed_layer
@@ -572,6 +577,7 @@ fn s1_effect_stack_mask_reveal_and_selection_scoping_on_normal_and_adjustment_la
             opacity: 1.0,
             color_hex: "#22c55e".to_string(),
             spacing: 0.2,
+            selection: None,
         }));
     // Reveal the adjacent hidden region (x=54, y=32) after overlapping Paint
     mixed_layer
@@ -585,6 +591,7 @@ fn s1_effect_stack_mask_reveal_and_selection_scoping_on_normal_and_adjustment_la
             opacity: 1.0,
             color_hex: "#ffffff".to_string(),
             spacing: 0.2,
+            selection: None,
         }));
     // MaskHide at (x=32, y=50) right before DropShadow, then DropShadow (flushes mask phase),
     // then post-DropShadow MaskReveal at (x=32, y=50) which MUST NOT resurrect the flushed pre-shadow mask.
@@ -599,6 +606,7 @@ fn s1_effect_stack_mask_reveal_and_selection_scoping_on_normal_and_adjustment_la
             opacity: 1.0,
             color_hex: "#000000".to_string(),
             spacing: 0.2,
+            selection: None,
         }));
     mixed_layer.base.effects.push(LayerEffectSpec::DropShadow {
         offset_x: 6.0,
@@ -618,6 +626,7 @@ fn s1_effect_stack_mask_reveal_and_selection_scoping_on_normal_and_adjustment_la
             opacity: 1.0,
             color_hex: "#ffffff".to_string(),
             spacing: 0.2,
+            selection: None,
         }));
     let mixed_out = composite_retouch_scene(
         &RetouchRenderRequest {
@@ -684,6 +693,7 @@ fn s1_effect_stack_mask_reveal_and_selection_scoping_on_normal_and_adjustment_la
             opacity: 1.0,
             color_hex: "#000000".to_string(),
             spacing: 0.2,
+            selection: None,
         }]);
     feathered_layer
         .base
@@ -696,6 +706,7 @@ fn s1_effect_stack_mask_reveal_and_selection_scoping_on_normal_and_adjustment_la
             opacity: 1.0,
             color_hex: "#ffffff".to_string(),
             spacing: 0.2,
+            selection: None,
         }));
     let feathered_out = composite_retouch_scene(
         &RetouchRenderRequest {
@@ -747,6 +758,7 @@ fn s1_effect_stack_mask_reveal_and_selection_scoping_on_normal_and_adjustment_la
             opacity: 1.0,
             color_hex: "#000000".to_string(),
             spacing: 0.2,
+            selection: None,
         }]);
     adj_case_a.base.adjustment.exposure = 1.5;
     adj_case_a
@@ -760,6 +772,7 @@ fn s1_effect_stack_mask_reveal_and_selection_scoping_on_normal_and_adjustment_la
             opacity: 1.0,
             color_hex: "#ffffff".to_string(),
             spacing: 0.2,
+            selection: None,
         }));
     let adj_a_out = composite_retouch_scene(
         &RetouchRenderRequest {
@@ -820,6 +833,7 @@ fn s1_effect_stack_mask_reveal_and_selection_scoping_on_normal_and_adjustment_la
             opacity: 1.0,
             color_hex: "#ffffff".to_string(),
             spacing: 0.2,
+            selection: None,
         }));
     let adj_b_req = RetouchRenderRequest {
         project_id: "s1_adj_b".to_string(),
@@ -1489,6 +1503,7 @@ fn s4_multilayer_photo_export_parity_strict_psd_and_sht_reload_determinism() {
             hardness: 0.8,
             opacity: 1.0,
             color_hex: "#000000".to_string(),
+            selection: None,
         },
         "gui",
     )
@@ -1504,6 +1519,7 @@ fn s4_multilayer_photo_export_parity_strict_psd_and_sht_reload_determinism() {
             hardness: 0.9,
             opacity: 1.0,
             color_hex: "#ffffff".to_string(),
+            selection: None,
         },
         "gui",
     )

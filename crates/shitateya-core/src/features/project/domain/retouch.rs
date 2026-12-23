@@ -218,6 +218,10 @@ pub struct LayerBrushStroke {
     pub opacity: f64,
     #[serde(default)]
     pub points: Vec<(f64, f64)>,
+    /// Optional canvas selection snapshot captured when this stroke was applied so later
+    /// `clear_selection` calls never cause painted or masked strokes to spill outside.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selection: Option<CanvasSelection>,
 }
 
 impl LayerBrushStroke {
@@ -259,6 +263,9 @@ impl LayerBrushStroke {
                         .to_string(),
                 ));
             }
+        }
+        if let Some(ref sel) = self.selection {
+            sel.validate()?;
         }
         Ok(())
     }
