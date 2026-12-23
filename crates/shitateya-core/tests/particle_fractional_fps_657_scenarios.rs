@@ -343,18 +343,23 @@ fn issue_657_particle_fifo_framerates_and_long_form_enable_windows() {
     .unwrap();
     let graph = plan.build_video_filter_complex_with_overlays(&[], &[], None, None, Some(1), None);
     let (start_sec, _en_start, en_end) = parse_enable_bounds(&graph, "particles_front");
-    let expected_start_frame = (3_600_000u64 * 24) / 1000;
+    let expected_start_frame = rate.time_ms_to_frame(3_600_000);
     let expected_rational_start = expected_start_frame as f64 / rate.as_f64();
-    let wrong_integer_start = expected_start_frame as f64 / 24.0;
+    let legacy_int_start_frame = (3_600_000u64 * 24) / 1000;
+    let wrong_legacy_start = legacy_int_start_frame as f64 / rate.as_f64();
     assert!(
         (start_sec - expected_rational_start).abs() < 1e-4,
         "expected rational start_sec={expected_rational_start:.6}, got {start_sec:.6}"
     );
     assert!(
-        (start_sec - wrong_integer_start).abs() > 3.5,
-        "must eliminate ~3.6s drift vs integer 24.0 ({wrong_integer_start:.6} vs {start_sec:.6})"
+        (start_sec - 3_600.0).abs() < 0.05,
+        "1-hour particle overlay must start at ~3600.0s, got {start_sec:.6}"
     );
-    let expected_end_frame = (3_605_000u64 * 24) / 1000;
+    assert!(
+        (wrong_legacy_start - start_sec).abs() > 3.5,
+        "must eliminate ~3.6s drift vs legacy integer-frame span ({wrong_legacy_start:.6} vs {start_sec:.6})"
+    );
+    let expected_end_frame = expected_start_frame + rate.duration_ms_to_frame_count(5_000);
     let expected_rational_end = (expected_end_frame as f64 - 0.5) / rate.as_f64();
     assert!(
         (en_end - expected_rational_end).abs() < 1e-4,

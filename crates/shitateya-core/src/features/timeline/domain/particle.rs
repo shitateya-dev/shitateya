@@ -10,7 +10,7 @@ use std::f64::consts::TAU;
 
 use serde::{Deserialize, Serialize};
 
-use super::{TimelineError, TimelineSequence};
+use super::{RationalFps, TimelineError};
 
 pub const MAX_PARTICLE_DENSITY: u32 = 2000;
 pub const MIN_PARTICLE_ANGLE_DEG: f64 = -75.0;
@@ -165,14 +165,25 @@ impl ParticleLayer {
         self.start_ms.saturating_add(self.duration_ms)
     }
 
+    /// 開始フレーム番号（0 始まり・整数 fps 基準）。
     pub fn start_frame_index(&self, fps: u32) -> u64 {
-        TimelineSequence::frame_index_for_time_ms(self.start_ms, fps.max(1))
+        self.start_frame_index_rational(RationalFps::from_integer(fps.max(1)))
     }
 
+    /// 開始フレーム番号（0 始まり・有理数 fps 基準）。
+    pub fn start_frame_index_rational(&self, rate: RationalFps) -> u64 {
+        rate.time_ms_to_frame(self.start_ms)
+    }
+
+    /// 終了フレーム番号（排他上限・整数 fps 基準）。
     pub fn end_frame_index(&self, fps: u32) -> u64 {
-        let start_frame = self.start_frame_index(fps);
-        let dur_frames =
-            TimelineSequence::frame_count_for_duration_ms(self.duration_ms, fps.max(1));
+        self.end_frame_index_rational(RationalFps::from_integer(fps.max(1)))
+    }
+
+    /// 終了フレーム番号（排他上限・有理数 fps 基準）。
+    pub fn end_frame_index_rational(&self, rate: RationalFps) -> u64 {
+        let start_frame = self.start_frame_index_rational(rate);
+        let dur_frames = rate.duration_ms_to_frame_count(self.duration_ms);
         start_frame.saturating_add(dur_frames)
     }
 
@@ -290,20 +301,29 @@ pub struct EvaluatedParticle {
 }
 
 /// 指定の前後区分に属する有効パーティクルレイヤー全体のアクティブフレーム範囲 `[start, end)` を返す。
+/// 有効なパーティクルレイヤー群全体を覆う最小開始・最大終了フレーム範囲を返す（整数 fps 基準）。
 pub fn particles_active_frame_span(
     layers: &[ParticleLayer],
     depth: ParticleLayerDepth,
     fps: u32,
 ) -> Option<(u64, u64)> {
-    let safe_fps = fps.max(1);
+    particles_active_frame_span_rational(layers, depth, RationalFps::from_integer(fps.max(1)))
+}
+
+/// 有効なパーティクルレイヤー群全体を覆う最小開始・最大終了フレーム範囲を返す（有理数 fps 基準）。
+pub fn particles_active_frame_span_rational(
+    layers: &[ParticleLayer],
+    depth: ParticleLayerDepth,
+    rate: RationalFps,
+) -> Option<(u64, u64)> {
     let mut min_start = u64::MAX;
     let mut max_end = 0u64;
     for layer in layers {
         if !layer.enabled || layer.depth != depth || layer.duration_ms == 0 {
             continue;
         }
-        let s = layer.start_frame_index(safe_fps);
-        let e = layer.end_frame_index(safe_fps);
+        let s = layer.start_frame_index_rational(rate);
+        let e = layer.end_frame_index_rational(rate);
         if e > s {
             min_start = min_start.min(s);
             max_end = max_end.max(e);
@@ -316,7 +336,7 @@ pub fn particles_active_frame_span(
     }
 }
 
-/// 指定フレームにおける 1 パーティクルレイヤー内の全粒を閉形式で評価する。
+/// 指定フレームにおける 1 パーティクルレイヤー内の全粒を閉形式で評価する（整数 fps 基準）。
 ///
 /// 粒の並びは常に `0..effective_density` の決定論的順序で、
 /// 再生履歴やランダムシーク順序には一切影響されない。
@@ -328,18 +348,36 @@ pub fn evaluate_particle_layer_at_frame(
     height: u32,
     scale: f64,
 ) -> Vec<EvaluatedParticle> {
+    evaluate_particle_layer_at_frame_rational(
+        layer,
+        frame_index,
+        RationalFps::from_integer(fps.max(1)),
+        width,
+        height,
+        scale,
+    )
+}
+
+/// 指定フレームにおける 1 パーティクルレイヤー内の全粒を閉形式で評価する（有理数 fps 基準）。
+pub fn evaluate_particle_layer_at_frame_rational(
+    layer: &ParticleLayer,
+    frame_index: u64,
+    rate: RationalFps,
+    width: u32,
+    height: u32,
+    scale: f64,
+) -> Vec<EvaluatedParticle> {
     if !layer.enabled || layer.duration_ms == 0 || width == 0 || height == 0 || layer.opacity <= 0.0
     {
         return Vec::new();
     }
-    let safe_fps = fps.max(1);
-    let start_frame = layer.start_frame_index(safe_fps);
-    let end_frame = layer.end_frame_index(safe_fps);
+    let start_frame = layer.start_frame_index_rational(rate);
+    let end_frame = layer.end_frame_index_rational(rate);
     if frame_index < start_frame || frame_index >= end_frame {
         return Vec::new();
     }
 
-    let time_ms = TimelineSequence::time_ms_for_frame_index(frame_index, safe_fps);
+    let time_ms = rate.frame_to_time_ms(frame_index);
     let active_count = layer.effective_density_at_ms(time_ms);
     if active_count == 0 {
         return Vec::new();
@@ -348,7 +386,7 @@ pub fn evaluate_particle_layer_at_frame(
     let safe_scale = scale.clamp(1e-3, 16.0);
     let w = f64::from(width);
     let h = f64::from(height);
-    let t_sec = ((frame_index.saturating_sub(start_frame)) as f64) / f64::from(safe_fps);
+    let t_sec = ((frame_index.saturating_sub(start_frame)) as f64) / rate.as_f64();
     let angle_rad = layer.angle_deg.to_radians();
     let cos_a = angle_rad.cos();
     let sin_a = angle_rad.sin();

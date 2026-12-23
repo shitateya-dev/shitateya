@@ -16,29 +16,29 @@ use image::RgbaImage;
 use resvg::tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Transform};
 
 use crate::features::timeline::domain::{
-    evaluate_particle_layer_at_frame, particles_active_frame_span, ParticleKind, ParticleLayer,
-    ParticleLayerDepth, TimelineError,
+    evaluate_particle_layer_at_frame_rational, particles_active_frame_span_rational, ParticleKind,
+    ParticleLayer, ParticleLayerDepth, RationalFps, TimelineError,
 };
 
 static PARTICLE_FIFO_COUNTER: AtomicU64 = AtomicU64::new(1);
 
-/// 確認再生キャンバスへ、指定前後区分（`Behind` / `Front`）の有効パーティクルを直接合成する。
-pub fn composite_particle_layers_onto_canvas(
+/// 確認再生キャンバスへ、指定前後区分（`Behind` / `Front`）の有効パーティクルを直接合成する（有理数 fps 基準）。
+pub fn composite_particle_layers_onto_canvas_rational(
     canvas: &mut RgbaImage,
     layers: &[ParticleLayer],
     depth: ParticleLayerDepth,
     frame_index: u64,
-    fps: u32,
+    rate: RationalFps,
     scale: f64,
 ) -> Result<(), TimelineError> {
     if layers.is_empty() {
         return Ok(());
     }
-    let Some(rendered) = render_particle_layers_frame_rgba(
+    let Some(rendered) = render_particle_layers_frame_rgba_rational(
         layers,
         depth,
         frame_index,
-        fps,
+        rate,
         canvas.width(),
         canvas.height(),
         scale,
@@ -50,14 +50,14 @@ pub fn composite_particle_layers_onto_canvas(
     Ok(())
 }
 
-/// 指定前後区分（`Behind` / `Front`）の全有効パーティクルを透過フルキャンバス直アルファ RGBA 画像として描画する。
+/// 指定前後区分（`Behind` / `Front`）の全有効パーティクルを透過フルキャンバス直アルファ RGBA 画像として描画する（有理数 fps 基準）。
 ///
 /// 該当フレーム・該当区分に描画すべき粒が 1 つも無い場合は `Ok(None)` を返す。
-pub fn render_particle_layers_frame_rgba(
+pub fn render_particle_layers_frame_rgba_rational(
     layers: &[ParticleLayer],
     depth: ParticleLayerDepth,
     frame_index: u64,
-    fps: u32,
+    rate: RationalFps,
     width: u32,
     height: u32,
     scale: f64,
@@ -72,8 +72,14 @@ pub fn render_particle_layers_frame_rgba(
         if !layer.enabled || layer.depth != depth {
             continue;
         }
-        let particles =
-            evaluate_particle_layer_at_frame(layer, frame_index, fps, width, height, scale);
+        let particles = evaluate_particle_layer_at_frame_rational(
+            layer,
+            frame_index,
+            rate,
+            width,
+            height,
+            scale,
+        );
         if !particles.is_empty() {
             has_any = true;
             evaluated.push(particles);
@@ -188,7 +194,7 @@ pub(crate) struct ParticleFifoSession {
     end_frame: u64,
     width: u32,
     height: u32,
-    fps: u32,
+    rate: RationalFps,
     scale: f64,
     cancel: Arc<AtomicBool>,
     handle: Option<JoinHandle<Result<(), String>>>,
@@ -201,10 +207,12 @@ impl ParticleFifoSession {
         depth: ParticleLayerDepth,
         width: u32,
         height: u32,
-        fps: u32,
+        rate: RationalFps,
         scale: f64,
     ) -> Result<Option<Self>, TimelineError> {
-        let Some((start_frame, end_frame)) = particles_active_frame_span(layers, depth, fps) else {
+        let Some((start_frame, end_frame)) =
+            particles_active_frame_span_rational(layers, depth, rate)
+        else {
             return Ok(None);
         };
         let depth_tag = match depth {
@@ -234,7 +242,7 @@ impl ParticleFifoSession {
             end_frame,
             width,
             height,
-            fps: fps.max(1),
+            rate,
             scale,
             cancel: Arc::new(AtomicBool::new(false)),
             handle: None,
@@ -253,7 +261,7 @@ impl ParticleFifoSession {
         let end_frame = self.end_frame;
         let width = self.width;
         let height = self.height;
-        let fps = self.fps;
+        let rate = self.rate;
         let scale = self.scale;
         let cancel = Arc::clone(&self.cancel);
         let handle = thread::spawn(move || {
@@ -265,7 +273,7 @@ impl ParticleFifoSession {
                 end_frame,
                 width,
                 height,
-                fps,
+                rate,
                 scale,
                 &cancel,
             )
@@ -343,7 +351,7 @@ fn feed_particles_to_fifo(
     end_frame: u64,
     width: u32,
     height: u32,
-    fps: u32,
+    rate: RationalFps,
     scale: f64,
     cancel: &AtomicBool,
 ) -> Result<(), String> {
@@ -362,9 +370,10 @@ fn feed_particles_to_fifo(
         if cancel.load(Ordering::SeqCst) {
             return Ok(());
         }
-        let write_result =
-            render_particle_layers_frame_rgba(layers, depth, frame_idx, fps, width, height, scale)
-                .map_err(|err| err.to_string())?;
+        let write_result = render_particle_layers_frame_rgba_rational(
+            layers, depth, frame_idx, rate, width, height, scale,
+        )
+        .map_err(|err| err.to_string())?;
         let res = match write_result {
             Some(img) => writer.write_all(img.as_raw()),
             None => writer.write_all(&transparent_frame),

@@ -7,7 +7,7 @@ use super::depth_camera::{ClipDepthPlaneSpec, DepthCameraSpec};
 use super::image_sequence::ImageSequenceClipSpec;
 use super::keying::ClipKeyerSpec;
 use super::motion_tracking::{ClipMotionTrackSpec, ClipStabilizationSpec, ResolvedTrackPin};
-use super::particle::{particles_active_frame_span, ParticleLayer, ParticleLayerDepth};
+use super::particle::{particles_active_frame_span_rational, ParticleLayer, ParticleLayerDepth};
 use super::rational_time::RationalFps;
 use super::smooth_zoom::{evaluate_blur_radius_at_ms_with_fps, is_smooth_zoom_eligible};
 use super::subtitles::{SubtitleCue, SubtitleMotionPlan};
@@ -760,10 +760,10 @@ impl TimelineRenderPlan {
     /// 背面パーティクルを独立 FIFO ではなく多層カメラステージ内（背景直後・上位奥行き面の奥）へ
     /// 統合合成すべきかを返す。確認画面・書き出し・FIFO 起動・音声入力番号計算のすべてがこの単一判定を共有する。
     pub fn composites_behind_particles_in_depth_stage(&self) -> bool {
-        let has_behind = particles_active_frame_span(
+        let has_behind = particles_active_frame_span_rational(
             &self.particle_layers,
             ParticleLayerDepth::Behind,
-            self.fps,
+            self.rational_fps(),
         )
         .is_some();
         should_composite_behind_particles_in_depth_stage(
@@ -999,10 +999,10 @@ impl TimelineRenderPlan {
         } else {
             match (
                 particle_behind_input_idx,
-                particles_active_frame_span(
+                particles_active_frame_span_rational(
                     &self.particle_layers,
                     ParticleLayerDepth::Behind,
-                    self.fps,
+                    self.rational_fps(),
                 ),
             ) {
                 (Some(idx), Some((sf, ef))) => Some((idx, sf, ef)),
@@ -1047,7 +1047,11 @@ impl TimelineRenderPlan {
 
         if let (Some(front_idx), Some((min_start_frame, max_end_frame))) = (
             particle_front_input_idx,
-            particles_active_frame_span(&self.particle_layers, ParticleLayerDepth::Front, self.fps),
+            particles_active_frame_span_rational(
+                &self.particle_layers,
+                ParticleLayerDepth::Front,
+                self.rational_fps(),
+            ),
         ) {
             append_rgba_fifo_overlay_filter(
                 &mut graph,
