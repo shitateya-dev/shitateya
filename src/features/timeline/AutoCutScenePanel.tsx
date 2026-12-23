@@ -1,11 +1,22 @@
 import {
+  Bookmark,
   BookmarkPlus,
   ChevronDown,
   ChevronRight,
+  Copy,
+  Download,
   Film,
+  Redo2,
   Scissors,
+  Search,
+  Share2,
   Sparkles,
+  Star,
+  Trash2,
+  Undo2,
+  Upload,
   VolumeX,
+  X,
 } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { isTextEntryFocusTarget } from "../../app/modalFocusGuards";
@@ -31,6 +42,36 @@ import {
   type SilenceDetectionResult,
   sampleVideoFrameHistograms,
 } from "./autoCutSceneEngine";
+import {
+  type AutoCutAbSlot,
+  type AutoCutAbState,
+  type AutoCutDuplicatePolicy,
+  type AutoCutExportFormat,
+  type AutoCutHistoryState,
+  type AutoCutPresetParams,
+  type AutoCutRecipe,
+  countAutoCutParamDiffs,
+  createAutoCutHistory,
+  createAutoCutRecipe,
+  deleteAutoCutRecipe,
+  filterAndSortAutoCutRecipes,
+  formatAutoCutCsv,
+  formatAutoCutJsonPack,
+  formatAutoCutMarkdown,
+  formatAutoCutParamSummary,
+  importAutoCutJsonPack,
+  listAutoCutParamDiffLabels,
+  loadAutoCutAbSlots,
+  loadCustomAutoCutRecipes,
+  loadFavoriteAutoCutRecipeIds,
+  pushAutoCutHistory,
+  redoAutoCutHistory,
+  saveAutoCutAbSlots,
+  saveCustomAutoCutRecipes,
+  saveFavoriteAutoCutRecipeIds,
+  toggleFavoriteAutoCutRecipe,
+  undoAutoCutHistory,
+} from "./autoCutScenePresetStore";
 import { proEditsStoreActions } from "./proEditsStore";
 import { timelineMarkersStoreActions } from "./timelineMarkersStore";
 
@@ -72,7 +113,7 @@ function SilenceEnvelopeChart({
     return (
       <div
         data-testid="silence-envelope-placeholder"
-        className="flex h-[64px] w-full items-center justify-center rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 text-center text-[10px] text-[var(--text-muted)]"
+        className="flex h-[64px] w-full items-center justify-center rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 text-center text-[10px] text-[var(--text-secondary)]"
       >
         「無音を解析」を実行すると発話と無音区間を波形表示します
       </div>
@@ -233,7 +274,7 @@ function SceneCutSparkline({
     return (
       <div
         data-testid="scene-cut-placeholder"
-        className="flex h-[64px] w-full items-center justify-center rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 text-center text-[10px] text-[var(--text-muted)]"
+        className="flex h-[64px] w-full items-center justify-center rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 text-center text-[10px] text-[var(--text-secondary)]"
       >
         「シーン切替を解析」を実行すると場面変化スコアを表示します
       </div>
@@ -353,6 +394,86 @@ export function AutoCutScenePanel({
     readonly frames: readonly FrameLumaHistogram[];
     readonly sourceMode: SceneAnalysisSourceMode;
   } | null>(null);
+  // 独自検出レシピ・専用50段階履歴・2案A/B比較・3形式共有
+  const [historyState, setHistoryState] = useState<AutoCutHistoryState>(() =>
+    createAutoCutHistory({
+      thresholdDb: DEFAULT_SILENCE_DETECTION_PARAMS.thresholdDb,
+      minSilenceMs: DEFAULT_SILENCE_DETECTION_PARAMS.minSilenceMs,
+      paddingMs: DEFAULT_SILENCE_DETECTION_PARAMS.paddingMs,
+      sensitivityPct: Math.round(DEFAULT_SCENE_CUT_PARAMS.sensitivity * 100),
+      minShotMs: DEFAULT_SCENE_CUT_PARAMS.minShotMs,
+    }),
+  );
+  const [customRecipes, setCustomRecipes] = useState<readonly AutoCutRecipe[]>(() =>
+    loadCustomAutoCutRecipes(),
+  );
+  const [favoriteIds, setFavoriteIds] = useState<readonly string[]>(() =>
+    loadFavoriteAutoCutRecipeIds(),
+  );
+  const [abState, setAbState] = useState<AutoCutAbState>(() => loadAutoCutAbSlots());
+  const [recipesOpen, setRecipesOpen] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
+  const [recipeNameInput, setRecipeNameInput] = useState("");
+  const [recipeMemoInput, setRecipeMemoInput] = useState("");
+  const [recipeSearchQuery, setRecipeSearchQuery] = useState("");
+  const [exportFormat, setExportFormat] = useState<AutoCutExportFormat>("markdown");
+  const [importPolicy, setImportPolicy] = useState<AutoCutDuplicatePolicy>("skip");
+  const [importJsonText, setImportJsonText] = useState("");
+  const importFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const commitParams = (patch: Partial<AutoCutPresetParams>) => {
+    const next: AutoCutPresetParams = {
+      thresholdDb: patch.thresholdDb ?? thresholdDb,
+      minSilenceMs: patch.minSilenceMs ?? minSilenceMs,
+      paddingMs: patch.paddingMs ?? paddingMs,
+      sensitivityPct: patch.sensitivityPct ?? sensitivityPct,
+      minShotMs: patch.minShotMs ?? minShotMs,
+    };
+    setThresholdDb(next.thresholdDb);
+    setMinSilenceMs(next.minSilenceMs);
+    setPaddingMs(next.paddingMs);
+    setSensitivityPct(next.sensitivityPct);
+    setMinShotMs(next.minShotMs);
+    setHistoryState((prev) => pushAutoCutHistory(prev, next));
+  };
+
+  const applyParamsDirect = (next: AutoCutPresetParams) => {
+    setThresholdDb(next.thresholdDb);
+    setMinSilenceMs(next.minSilenceMs);
+    setPaddingMs(next.paddingMs);
+    setSensitivityPct(next.sensitivityPct);
+    setMinShotMs(next.minShotMs);
+  };
+
+  const currentParams: AutoCutPresetParams = useMemo(
+    () => ({
+      thresholdDb,
+      minSilenceMs,
+      paddingMs,
+      sensitivityPct,
+      minShotMs,
+    }),
+    [thresholdDb, minSilenceMs, paddingMs, sensitivityPct, minShotMs],
+  );
+
+  const recipeListView = useMemo(
+    () => filterAndSortAutoCutRecipes(customRecipes, favoriteIds, recipeSearchQuery),
+    [customRecipes, favoriteIds, recipeSearchQuery],
+  );
+
+  const abDiffCount = useMemo(
+    () => countAutoCutParamDiffs(abState.slotA, abState.slotB),
+    [abState.slotA, abState.slotB],
+  );
+
+  const abDiffLabels = useMemo(
+    () => listAutoCutParamDiffLabels(abState.slotA, abState.slotB),
+    [abState.slotA, abState.slotB],
+  );
+
+  const canUndoParams = historyState.past.length > 0;
+  const canRedoParams = historyState.future.length > 0;
+
   const [cutOverridesState, setCutOverridesState] = useState<{
     readonly clipId: string;
     readonly map: Record<string, boolean>;
@@ -789,6 +910,238 @@ export function AutoCutScenePanel({
     setFeedbackNote(`タイムラインマーカーを ${enabledSceneCuts.length} 件追加しました。`);
   };
 
+  const sharePreview = useMemo(() => {
+    const silenceItems = silenceResult?.silenceSegments.map((seg) => ({
+      startMs: seg.startMs,
+      endMs: seg.endMs,
+      durationMs: seg.durationMs,
+      avgDb: seg.avgDb,
+    }));
+    const sceneItems = resolvedSceneCuts.map((cut) => ({
+      offsetMs: cut.offsetMs,
+      confidence: cut.confidence,
+      enabled: cut.enabled,
+    }));
+    if (exportFormat === "markdown") {
+      return {
+        text: formatAutoCutMarkdown({
+          params: currentParams,
+          activeMode,
+          clipName: selectedClip?.name,
+          clipDurationMs: selectedClip?.durationMs,
+          silenceSegments: silenceItems,
+          sceneCuts: sceneItems,
+          customRecipes,
+        }),
+        canExport: true,
+        guardReason: null as string | null,
+      };
+    }
+    if (exportFormat === "csv") {
+      return {
+        text: formatAutoCutCsv({
+          params: currentParams,
+          activeMode,
+          clipName: selectedClip?.name,
+          clipDurationMs: selectedClip?.durationMs,
+          silenceSegments: silenceItems,
+          sceneCuts: sceneItems,
+          customRecipes,
+        }),
+        canExport: true,
+        guardReason: null as string | null,
+      };
+    }
+    const jsonRes = formatAutoCutJsonPack(customRecipes, favoriteIds);
+    if (!jsonRes.ok) {
+      return {
+        text: "",
+        canExport: false,
+        guardReason: jsonRes.error,
+      };
+    }
+    return {
+      text: jsonRes.text,
+      canExport: true,
+      guardReason: null as string | null,
+    };
+  }, [
+    activeMode,
+    currentParams,
+    customRecipes,
+    exportFormat,
+    favoriteIds,
+    resolvedSceneCuts,
+    selectedClip?.durationMs,
+    selectedClip?.name,
+    silenceResult,
+  ]);
+
+  const handleUndoParams = () => {
+    if (!canUndoParams || isBusy) return;
+    const nextHist = undoAutoCutHistory(historyState);
+    setHistoryState(nextHist);
+    applyParamsDirect(nextHist.present);
+    setFeedbackNote(`検出条件を1段階戻しました（残り ${nextHist.past.length} 段）。`, false);
+  };
+
+  const handleRedoParams = () => {
+    if (!canRedoParams || isBusy) return;
+    const nextHist = redoAutoCutHistory(historyState);
+    setHistoryState(nextHist);
+    applyParamsDirect(nextHist.present);
+    setFeedbackNote("検出条件をやり直しました。", false);
+  };
+
+  const handleRecordAbSlot = (slot: AutoCutAbSlot) => {
+    if (isBusy) return;
+    const next: AutoCutAbState =
+      slot === "A"
+        ? { ...abState, slotA: currentParams, activeSlot: "A" }
+        : { ...abState, slotB: currentParams, activeSlot: "B" };
+    setAbState(next);
+    saveAutoCutAbSlots(next);
+    setFeedbackNote(`${slot}案に現在の検出条件を記録しました。`, false);
+  };
+
+  const handleApplyAbSlot = (slot: AutoCutAbSlot) => {
+    if (isBusy) return;
+    const target = slot === "A" ? abState.slotA : abState.slotB;
+    if (!target) return;
+    commitParams(target);
+    const next: AutoCutAbState = { ...abState, activeSlot: slot };
+    setAbState(next);
+    saveAutoCutAbSlots(next);
+    setFeedbackNote(`${slot}案の検出条件を適用しました。`, false);
+  };
+
+  const handleSaveRecipe = () => {
+    const res = createAutoCutRecipe(customRecipes, {
+      name: recipeNameInput,
+      memo: recipeMemoInput,
+      params: currentParams,
+    });
+    if (!res.ok) {
+      setFeedbackNote(res.error, true);
+      return;
+    }
+    setCustomRecipes(res.recipes);
+    saveCustomAutoCutRecipes(res.recipes);
+    setRecipeNameInput("");
+    setRecipeMemoInput("");
+    setFeedbackNote(`独自レシピ「${res.recipe.name}」を保存しました。`, false);
+  };
+
+  const handleApplyRecipe = (recipe: AutoCutRecipe) => {
+    if (isBusy) return;
+    commitParams(recipe.params);
+    setFeedbackNote(`レシピ「${recipe.name}」を適用しました。`, false);
+  };
+
+  const handleToggleFavorite = (recipeId: string) => {
+    const next = toggleFavoriteAutoCutRecipe(favoriteIds, recipeId);
+    setFavoriteIds(next);
+    saveFavoriteAutoCutRecipeIds(next);
+  };
+
+  const handleDeleteRecipe = (recipe: AutoCutRecipe) => {
+    const res = deleteAutoCutRecipe(customRecipes, recipe.id);
+    if (!res.ok) {
+      setFeedbackNote(res.error, true);
+      return;
+    }
+    setCustomRecipes(res.recipes);
+    saveCustomAutoCutRecipes(res.recipes);
+    if (favoriteIds.includes(recipe.id)) {
+      const nextFavs = favoriteIds.filter((id) => id !== recipe.id);
+      setFavoriteIds(nextFavs);
+      saveFavoriteAutoCutRecipeIds(nextFavs);
+    }
+    setFeedbackNote(`独自レシピ「${recipe.name}」を削除しました。`, false);
+  };
+
+  const handleCopyShareText = async () => {
+    if (!sharePreview.canExport || !sharePreview.text) {
+      setFeedbackNote(sharePreview.guardReason ?? "書き出す内容がありません。", true);
+      return;
+    }
+    try {
+      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(sharePreview.text);
+      }
+      setFeedbackNote(
+        `${exportFormat === "markdown" ? "Markdown" : exportFormat.toUpperCase()} をコピーしました。`,
+        false,
+      );
+    } catch {
+      setFeedbackNote("クリップボードへのコピーに失敗しました。", true);
+    }
+  };
+
+  const handleDownloadShareText = () => {
+    if (!sharePreview.canExport || !sharePreview.text) {
+      setFeedbackNote(sharePreview.guardReason ?? "書き出す内容がありません。", true);
+      return;
+    }
+    if (typeof document === "undefined" || typeof URL === "undefined") return;
+    const ext = exportFormat === "markdown" ? "md" : exportFormat;
+    const mime =
+      exportFormat === "csv"
+        ? "text/csv;charset=utf-8"
+        : exportFormat === "json"
+          ? "application/json;charset=utf-8"
+          : "text/markdown;charset=utf-8";
+    const blob = new Blob([sharePreview.text], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `auto-cut-scene-sheet.${ext}`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+    setFeedbackNote(`カット点指示表（${ext.toUpperCase()}）を書き出しました。`, false);
+  };
+
+  const handleImportJson = () => {
+    const res = importAutoCutJsonPack(importJsonText, customRecipes, favoriteIds, importPolicy);
+    if (!res.ok) {
+      setFeedbackNote(res.error ?? "JSON の取り込みに失敗しました。", true);
+      return;
+    }
+    setCustomRecipes(res.recipes);
+    saveCustomAutoCutRecipes(res.recipes);
+    setFavoriteIds(res.importedFavorites);
+    saveFavoriteAutoCutRecipeIds(res.importedFavorites);
+    setImportJsonText("");
+    const parts = [
+      `追加 ${res.addedCount}`,
+      res.overwrittenCount > 0 ? `上書き ${res.overwrittenCount}` : null,
+      res.renamedCount > 0 ? `別名 ${res.renamedCount}` : null,
+      res.skippedCount > 0 ? `スキップ ${res.skippedCount}` : null,
+      res.builtinProtectedCount > 0 ? `既定保護 ${res.builtinProtectedCount}` : null,
+      res.sanitizedCount > 0 ? `補正 ${res.sanitizedCount}` : null,
+    ].filter(Boolean);
+    setFeedbackNote(`JSON を取り込みました（${parts.join("・")}）。`, false);
+  };
+
+  const handleImportFileSelect = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === "string") {
+        setImportJsonText(reader.result);
+        setFeedbackNote("JSON ファイルを読み込みました。「取込実行」を押してください。", false);
+      }
+    };
+    reader.onerror = () => {
+      setFeedbackNote("JSON ファイルの読み込みに失敗しました。", true);
+    };
+    reader.readAsText(file, "utf-8");
+    event.target.value = "";
+  };
+
   const summaryBadge =
     activeMode === "silence"
       ? silenceResult
@@ -818,7 +1171,7 @@ export function AutoCutScenePanel({
           <Scissors className="h-3 w-3 shrink-0 text-[#10b981]" />
           <span className="truncate">無音カット・シーン自動分割</span>
         </span>
-        <span className="shrink-0 whitespace-nowrap text-[10px] font-normal text-[var(--text-muted)] tabular-nums">
+        <span className="shrink-0 whitespace-nowrap text-[10px] font-normal text-[var(--text-secondary)] tabular-nums">
           {summaryBadge}
         </span>
       </summary>
@@ -883,8 +1236,418 @@ export function AutoCutScenePanel({
           </button>
         </div>
 
+        {/* 専用履歴・レシピ・共有・2案比較コンパクト操作バー */}
+        <div className="min-w-0 max-w-full space-y-1">
+          <div className="grid grid-cols-4 gap-1">
+            <button
+              type="button"
+              data-testid="auto-cut-undo-btn"
+              aria-label="検出条件を1段階戻す"
+              disabled={isBusy || !canUndoParams}
+              onClick={handleUndoParams}
+              className="flex h-[22px] min-w-0 items-center justify-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-0.5 text-[10px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+            >
+              <Undo2 className="h-2.5 w-2.5 shrink-0" />
+              <span>戻す</span>
+            </button>
+            <button
+              type="button"
+              data-testid="auto-cut-redo-btn"
+              aria-label="検出条件をやり直す"
+              disabled={isBusy || !canRedoParams}
+              onClick={handleRedoParams}
+              className="flex h-[22px] min-w-0 items-center justify-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-0.5 text-[10px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+            >
+              <Redo2 className="h-2.5 w-2.5 shrink-0" />
+              <span>やり直し</span>
+            </button>
+            <button
+              type="button"
+              data-testid="auto-cut-recipes-toggle-btn"
+              aria-expanded={recipesOpen}
+              onClick={() => setRecipesOpen((prev) => !prev)}
+              className={`flex h-[22px] min-w-0 items-center justify-center gap-0.5 whitespace-nowrap rounded-[2px] border px-0.5 text-[10px] transition-colors ${
+                recipesOpen
+                  ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] font-medium text-[var(--text-primary)]"
+                  : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <Bookmark className="h-2.5 w-2.5 shrink-0" />
+              <span>レシピ</span>
+            </button>
+            <button
+              type="button"
+              data-testid="auto-cut-share-toggle-btn"
+              aria-expanded={shareOpen}
+              onClick={() => setShareOpen((prev) => !prev)}
+              className={`flex h-[22px] min-w-0 items-center justify-center gap-0.5 whitespace-nowrap rounded-[2px] border px-0.5 text-[10px] transition-colors ${
+                shareOpen
+                  ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] font-medium text-[var(--text-primary)]"
+                  : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <Share2 className="h-2.5 w-2.5 shrink-0" />
+              <span>共有</span>
+            </button>
+          </div>
+
+          <div
+            data-testid="auto-cut-ab-bar"
+            className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)_auto_auto] items-center gap-1"
+          >
+            <button
+              type="button"
+              data-testid="auto-cut-ab-apply-a"
+              aria-label="A案の検出条件へ切替"
+              disabled={isBusy || !abState.slotA}
+              onClick={() => handleApplyAbSlot("A")}
+              className={`flex h-[22px] min-w-0 items-center justify-center whitespace-nowrap rounded-[2px] border px-1 text-[10px] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
+                abState.activeSlot === "A" && abState.slotA
+                  ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] font-semibold text-[var(--text-primary)]"
+                  : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              A案
+            </button>
+            <button
+              type="button"
+              data-testid="auto-cut-ab-record-a"
+              aria-label="現在の条件をA案へ記録"
+              disabled={isBusy}
+              onClick={() => handleRecordAbSlot("A")}
+              className="flex h-[22px] shrink-0 items-center justify-center whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+            >
+              記録
+            </button>
+            <button
+              type="button"
+              data-testid="auto-cut-ab-apply-b"
+              aria-label="B案の検出条件へ切替"
+              disabled={isBusy || !abState.slotB}
+              onClick={() => handleApplyAbSlot("B")}
+              className={`flex h-[22px] min-w-0 items-center justify-center whitespace-nowrap rounded-[2px] border px-1 text-[10px] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
+                abState.activeSlot === "B" && abState.slotB
+                  ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] font-semibold text-[var(--text-primary)]"
+                  : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              B案
+            </button>
+            <button
+              type="button"
+              data-testid="auto-cut-ab-record-b"
+              aria-label="現在の条件をB案へ記録"
+              disabled={isBusy}
+              onClick={() => handleRecordAbSlot("B")}
+              className="flex h-[22px] shrink-0 items-center justify-center whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+            >
+              記録
+            </button>
+            <span
+              data-testid="auto-cut-ab-diff-badge"
+              title={
+                abDiffLabels.length > 0 ? `差分項目: ${abDiffLabels.join(" / ")}` : "A/B 差分なし"
+              }
+              className={`flex h-[22px] shrink-0 items-center justify-center whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-medium tabular-nums ${
+                abDiffCount > 0
+                  ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                  : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
+              }`}
+            >
+              差分 {abDiffCount}
+            </span>
+          </div>
+        </div>
+
+        {/* 独自検出レシピ引き出し */}
+        {recipesOpen && (
+          <div
+            data-testid="auto-cut-recipe-drawer"
+            className="min-w-0 max-w-full space-y-1.5 overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2"
+          >
+            <div className="space-y-1">
+              <input
+                type="text"
+                data-testid="auto-cut-recipe-name-input"
+                value={recipeNameInput}
+                onChange={(event) => setRecipeNameInput(event.target.value)}
+                placeholder="レシピ名（例: 朝活トーク）"
+                aria-label="保存するレシピ名"
+                className="h-[24px] w-full min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)] focus:outline-none"
+              />
+              <div className="flex min-w-0 gap-1">
+                <input
+                  type="text"
+                  data-testid="auto-cut-recipe-memo-input"
+                  value={recipeMemoInput}
+                  onChange={(event) => setRecipeMemoInput(event.target.value)}
+                  placeholder="メモ（任意）"
+                  aria-label="レシピのメモ"
+                  className="h-[24px] min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)] focus:outline-none"
+                />
+                <button
+                  type="button"
+                  data-testid="auto-cut-recipe-save-btn"
+                  onClick={handleSaveRecipe}
+                  className="h-[24px] shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                >
+                  保存
+                </button>
+              </div>
+            </div>
+
+            <div className="flex min-w-0 items-center gap-1">
+              <div className="relative min-w-0 flex-1">
+                <Search className="pointer-events-none absolute top-1/2 left-1.5 h-3 w-3 -translate-y-1/2 text-[var(--text-secondary)]" />
+                <input
+                  type="text"
+                  data-testid="auto-cut-recipe-search-input"
+                  value={recipeSearchQuery}
+                  onChange={(event) => setRecipeSearchQuery(event.target.value)}
+                  placeholder="レシピを検索"
+                  aria-label="レシピを検索"
+                  className="h-[22px] w-full min-w-0 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] pr-5 pl-5 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)] focus:outline-none"
+                />
+                {recipeSearchQuery && (
+                  <button
+                    type="button"
+                    data-testid="auto-cut-recipe-search-clear"
+                    aria-label="検索をクリア"
+                    onClick={() => setRecipeSearchQuery("")}
+                    className="absolute top-1/2 right-1 -translate-y-1/2 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                )}
+              </div>
+              <span
+                data-testid="auto-cut-recipe-count"
+                className="shrink-0 whitespace-nowrap text-[10px] text-[var(--text-secondary)] tabular-nums"
+              >
+                表示 {recipeListView.items.length} / {recipeListView.totalCount} 件
+              </span>
+            </div>
+
+            <div
+              data-testid="auto-cut-recipe-list"
+              className="max-h-[164px] space-y-1 overflow-y-auto pr-0.5"
+            >
+              {recipeListView.items.length === 0 ? (
+                <p className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-2 text-center text-[10px] text-[var(--text-secondary)]">
+                  一致するレシピが見つかりませんでした。
+                </p>
+              ) : (
+                recipeListView.items.map((recipe) => {
+                  const isFav = favoriteIds.includes(recipe.id);
+                  return (
+                    <div
+                      key={recipe.id}
+                      data-testid={`auto-cut-recipe-item-${recipe.id}`}
+                      className="min-w-0 space-y-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-1.5"
+                    >
+                      <div className="flex min-w-0 items-center gap-1">
+                        <button
+                          type="button"
+                          data-testid={`auto-cut-recipe-fav-${recipe.id}`}
+                          aria-label={`${recipe.name}をお気に入り${isFav ? "解除" : "登録"}`}
+                          aria-pressed={isFav}
+                          onClick={() => handleToggleFavorite(recipe.id)}
+                          className={`shrink-0 rounded-[2px] p-0.5 ${
+                            isFav
+                              ? "text-[var(--tone-amber-fg)]"
+                              : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                          }`}
+                        >
+                          <Star className="h-3 w-3" fill={isFav ? "currentColor" : "none"} />
+                        </button>
+                        <span className="min-w-0 flex-1 truncate text-[10px] font-medium text-[var(--text-primary)]">
+                          {recipe.name}
+                        </span>
+                        {recipe.builtin && (
+                          <span className="shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 text-[10px] text-[var(--text-secondary)]">
+                            既定
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          data-testid={`auto-cut-recipe-delete-${recipe.id}`}
+                          aria-label={
+                            recipe.builtin ? `${recipe.name}は削除保護中` : `${recipe.name}を削除`
+                          }
+                          disabled={recipe.builtin}
+                          onClick={() => handleDeleteRecipe(recipe)}
+                          className="shrink-0 rounded-[2px] border border-transparent p-0.5 text-[var(--btn-danger-fg)] hover:border-[var(--btn-danger-border)] hover:bg-[var(--btn-danger-bg)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </button>
+                      </div>
+                      <p className="truncate text-[10px] text-[var(--text-secondary)] tabular-nums">
+                        {formatAutoCutParamSummary(recipe.params)}
+                      </p>
+                      {recipe.memo && (
+                        <p className="truncate text-[10px] text-[var(--text-secondary)]">
+                          {recipe.memo}
+                        </p>
+                      )}
+                      <button
+                        type="button"
+                        data-testid={`auto-cut-recipe-apply-${recipe.id}`}
+                        disabled={isBusy}
+                        onClick={() => handleApplyRecipe(recipe)}
+                        className="flex h-[20px] w-full items-center justify-center whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                      >
+                        適用
+                      </button>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* 3形式カット点指示表・レシピパック共有引き出し */}
+        {shareOpen && (
+          <div
+            data-testid="auto-cut-share-drawer"
+            className="min-w-0 max-w-full space-y-1.5 overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2"
+          >
+            <div className="grid grid-cols-3 gap-1">
+              {(
+                [
+                  ["markdown", "Markdown"],
+                  ["csv", "CSV"],
+                  ["json", "JSON"],
+                ] as const
+              ).map(([fmt, label]) => (
+                <button
+                  key={fmt}
+                  type="button"
+                  data-testid={`auto-cut-share-fmt-${fmt}`}
+                  aria-pressed={exportFormat === fmt}
+                  onClick={() => setExportFormat(fmt)}
+                  className={`h-[22px] whitespace-nowrap rounded-[2px] border text-[10px] font-medium ${
+                    exportFormat === fmt
+                      ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                      : "border-[var(--border-default)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            {sharePreview.guardReason ? (
+              <p
+                role="alert"
+                data-testid="auto-cut-share-guard"
+                className="rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-2 py-1.5 text-[10px] text-[var(--btn-danger-fg)]"
+              >
+                {sharePreview.guardReason}
+              </p>
+            ) : (
+              <textarea
+                readOnly
+                rows={4}
+                data-testid="auto-cut-share-preview"
+                aria-label="書き出しプレビュー"
+                value={sharePreview.text}
+                className="w-full min-w-0 resize-none rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-1.5 font-mono text-[10px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+              />
+            )}
+
+            <div className="grid grid-cols-2 gap-1">
+              <button
+                type="button"
+                data-testid="auto-cut-share-copy-btn"
+                disabled={!sharePreview.canExport}
+                onClick={() => void handleCopyShareText()}
+                className="flex h-[22px] items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] hover:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+              >
+                <Copy className="h-3 w-3 shrink-0" />
+                <span>コピー</span>
+              </button>
+              <button
+                type="button"
+                data-testid="auto-cut-share-download-btn"
+                disabled={!sharePreview.canExport}
+                onClick={handleDownloadShareText}
+                className="flex h-[22px] items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+              >
+                <Download className="h-3 w-3 shrink-0" />
+                <span>書出</span>
+              </button>
+            </div>
+
+            <div className="space-y-1 border-t border-[var(--border-subtle)] pt-1.5">
+              <div
+                data-testid="auto-cut-import-policy-row"
+                className="flex min-w-0 items-center justify-between gap-1.5"
+              >
+                <label
+                  htmlFor="auto-cut-import-policy"
+                  className="shrink-0 whitespace-nowrap text-[10px] font-medium text-[var(--text-secondary)]"
+                >
+                  重複時
+                </label>
+                <select
+                  id="auto-cut-import-policy"
+                  data-testid="auto-cut-import-policy-select"
+                  value={importPolicy}
+                  onChange={(event) =>
+                    setImportPolicy(event.target.value as AutoCutDuplicatePolicy)
+                  }
+                  className="h-[22px] min-w-0 flex-1 rounded-[2px] border border-[var(--select-border)] bg-[var(--select-bg)] px-1.5 text-[10px] text-[var(--select-fg)]"
+                >
+                  <option value="skip">スキップ</option>
+                  <option value="overwrite">上書き</option>
+                  <option value="rename">別名保存</option>
+                </select>
+              </div>
+
+              <textarea
+                rows={3}
+                data-testid="auto-cut-import-textarea"
+                value={importJsonText}
+                onChange={(event) => setImportJsonText(event.target.value)}
+                placeholder="取り込む JSON パックを貼り付け"
+                aria-label="取り込む JSON データ"
+                className="w-full min-w-0 resize-none rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-1.5 font-mono text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)] focus:outline-none"
+              />
+
+              <input
+                ref={importFileInputRef}
+                type="file"
+                accept=".json,application/json"
+                onChange={handleImportFileSelect}
+                className="hidden"
+              />
+
+              <div className="grid grid-cols-2 gap-1">
+                <button
+                  type="button"
+                  data-testid="auto-cut-import-file-btn"
+                  onClick={() => importFileInputRef.current?.click()}
+                  className="flex h-[22px] items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)]"
+                >
+                  <Upload className="h-3 w-3 shrink-0" />
+                  <span>ファイル</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="auto-cut-import-apply-btn"
+                  onClick={handleImportJson}
+                  className="flex h-[22px] items-center justify-center whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                >
+                  取込実行
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
         {!selectedClip ? (
-          <p className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 px-2 py-2.5 text-center text-[10px] text-[var(--text-muted)]">
+          <p className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 px-2 py-2.5 text-center text-[10px] text-[var(--text-secondary)]">
             対象となるクリップをタイムライン上で選択してください。
           </p>
         ) : activeMode === "silence" ? (
@@ -900,7 +1663,7 @@ export function AutoCutScenePanel({
                 precision={0}
                 unit=" dB"
                 disabled={isBusy}
-                onChange={setThresholdDb}
+                onChange={(val) => commitParams({ thresholdDb: val })}
               />
               <PrecisionSlider
                 label="最短無音時間"
@@ -912,7 +1675,7 @@ export function AutoCutScenePanel({
                 precision={0}
                 unit=" ms"
                 disabled={isBusy}
-                onChange={setMinSilenceMs}
+                onChange={(val) => commitParams({ minSilenceMs: val })}
               />
               <PrecisionSlider
                 label="発話の前後余白"
@@ -924,7 +1687,7 @@ export function AutoCutScenePanel({
                 precision={0}
                 unit=" ms"
                 disabled={isBusy}
-                onChange={setPaddingMs}
+                onChange={(val) => commitParams({ paddingMs: val })}
               />
             </div>
 
@@ -965,7 +1728,7 @@ export function AutoCutScenePanel({
                       <span className="h-2 w-2 shrink-0 rounded-[1px] bg-[#f43f5e]" />
                       <span className="font-medium text-[var(--text-primary)]">無音 {idx + 1}</span>
                     </span>
-                    <span className="whitespace-nowrap text-[10px] text-[var(--text-muted)] tabular-nums">
+                    <span className="whitespace-nowrap text-[10px] text-[var(--text-secondary)] tabular-nums">
                       {formatRulerLabel(selectedClip.startMs + seg.startMs)} –{" "}
                       {formatRulerLabel(selectedClip.startMs + seg.endMs)} (
                       {(seg.durationMs / 1000).toFixed(2)}秒)
@@ -1028,7 +1791,7 @@ export function AutoCutScenePanel({
                 precision={0}
                 unit="%"
                 disabled={isBusy}
-                onChange={setSensitivityPct}
+                onChange={(val) => commitParams({ sensitivityPct: val })}
               />
               <PrecisionSlider
                 label="最短カット長"
@@ -1040,7 +1803,7 @@ export function AutoCutScenePanel({
                 precision={0}
                 unit=" ms"
                 disabled={isBusy}
-                onChange={setMinShotMs}
+                onChange={(val) => commitParams({ minShotMs: val })}
               />
             </div>
 
@@ -1103,7 +1866,7 @@ export function AutoCutScenePanel({
                     >
                       {formatTimecode(selectedClip.startMs + cut.offsetMs, fps)}
                     </button>
-                    <span className="shrink-0 whitespace-nowrap text-[10px] text-[var(--text-muted)] tabular-nums">
+                    <span className="shrink-0 whitespace-nowrap text-[10px] text-[var(--text-secondary)] tabular-nums">
                       信頼度 {Math.round(cut.confidence * 100)}%
                     </span>
                   </div>
