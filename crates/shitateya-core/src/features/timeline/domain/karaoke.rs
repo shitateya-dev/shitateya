@@ -7,9 +7,18 @@ use super::subtitle_wrap::{
     wrap_subtitle_lines,
 };
 use super::subtitles::{
-    subtitle_scale, SubtitleCue, SubtitlePosition, SubtitleStyle, MAX_SUBTITLE_FONT_WEIGHT,
-    MAX_SUBTITLE_LETTER_SPACING, MIN_SUBTITLE_FONT_WEIGHT, MIN_SUBTITLE_LETTER_SPACING,
+    split_typewriter_graphemes, subtitle_scale, SubtitleCue, SubtitlePosition, SubtitleStyle,
+    MAX_SUBTITLE_FONT_WEIGHT, MAX_SUBTITLE_LETTER_SPACING, MIN_SUBTITLE_FONT_WEIGHT,
+    MIN_SUBTITLE_LETTER_SPACING,
 };
+
+fn sanitize_f64(value: f64, fallback: f64, min: f64, max: f64) -> f64 {
+    if value.is_finite() {
+        value.clamp(min, max)
+    } else {
+        fallback
+    }
+}
 
 fn default_highlight_color() -> String {
     "#ffe436".to_string()
@@ -361,13 +370,13 @@ fn tokenize_line_char_mode(line: &str, line_index: usize) -> Vec<RawTokenDraft> 
     }
     let mut out = Vec::new();
     let mut pending_space = false;
-    for ch in cleaned.chars() {
-        if ch.is_whitespace() {
+    for cluster in split_typewriter_graphemes(&cleaned) {
+        if cluster.chars().all(char::is_whitespace) {
             pending_space = true;
             continue;
         }
         out.push(RawTokenDraft {
-            text: ch.to_string(),
+            text: cluster.to_string(),
             line_index,
             leading_space: !out.is_empty() && pending_space,
         });
@@ -423,6 +432,7 @@ pub fn tokenize_subtitle_for_karaoke(
     let total_weight: f64 = weights.iter().sum::<f64>().max(f64::EPSILON);
     let mut cursor_weight = 0.0_f64;
     let total_drafts = drafts.len();
+    let mut prev_end = start_ms;
 
     drafts
         .into_iter()
@@ -431,17 +441,23 @@ pub fn tokenize_subtitle_for_karaoke(
             let token_start = if index == 0 {
                 start_ms
             } else {
-                (f64::from(start_ms) + (cursor_weight / total_weight) * total_duration).round()
-                    as u32
+                let raw_start = (f64::from(start_ms)
+                    + (cursor_weight / total_weight) * total_duration)
+                    .round() as u32;
+                raw_start.clamp(prev_end, safe_end)
             };
             cursor_weight += weights[index];
             let token_end = if index + 1 == total_drafts {
                 safe_end
             } else {
-                let raw = (f64::from(start_ms) + (cursor_weight / total_weight) * total_duration)
+                let raw_end = (f64::from(start_ms)
+                    + (cursor_weight / total_weight) * total_duration)
                     .round() as u32;
-                raw.max(token_start.saturating_add(1))
+                raw_end
+                    .max(token_start.saturating_add(1))
+                    .clamp(token_start, safe_end)
             };
+            prev_end = token_end;
             KaraokeToken {
                 index,
                 text: draft.text,
@@ -462,7 +478,7 @@ pub fn evaluate_karaoke_cue_state(
 ) -> KaraokeCueEvaluation {
     let safe_start = cue.start_ms;
     let safe_end = cue.end_ms.max(safe_start.saturating_add(1));
-    let duration = f64::from(safe_end - safe_start);
+    let duration = f64::from((safe_end - safe_start).max(1));
     let cue_progress =
         ((f64::from(playhead_ms) - f64::from(safe_start)) / duration).clamp(0.0, 1.0);
     let is_within_cue = playhead_ms >= safe_start && playhead_ms < safe_end;
@@ -590,12 +606,13 @@ pub struct KaraokeSweepRenderPlan {
 }
 
 fn normalize_hex(raw: &str, fallback: &str) -> String {
-    let trimmed = raw.trim().trim_start_matches('#');
-    if trimmed.len() == 6 && trimmed.chars().all(|c| c.is_ascii_hexdigit()) {
-        return format!("#{trimmed}");
+    let trimmed = raw.trim();
+    let hex = trimmed.strip_prefix('#').unwrap_or(trimmed);
+    if hex.len() == 6 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        return format!("#{hex}");
     }
-    if trimmed.len() == 3 && trimmed.chars().all(|c| c.is_ascii_hexdigit()) {
-        let chars: Vec<char> = trimmed.chars().collect();
+    if hex.len() == 3 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        let chars: Vec<char> = hex.chars().collect();
         return format!("#{0}{0}{1}{1}{2}{2}", chars[0], chars[1], chars[2]);
     }
     fallback.to_string()
@@ -645,7 +662,7 @@ pub(crate) fn effective_karaoke_letter_spacing_px(
     font_size_f: f64,
     scale: f64,
 ) -> f64 {
-    if spec.letter_spacing_em.abs() > 1e-4 {
+    if spec.letter_spacing_em.is_finite() && spec.letter_spacing_em.abs() > 1e-4 {
         spec.letter_spacing_em.clamp(-0.02, 0.3) * font_size_f
     } else if style.letter_spacing.is_finite() {
         style
@@ -659,7 +676,7 @@ pub(crate) fn effective_karaoke_letter_spacing_px(
 
 fn karaoke_pill_pad_x(spec: &KaraokeSubtitleSpec, font_size_f: f64, scale: f64) -> f64 {
     if matches!(spec.karaoke_mode, KaraokeMode::Word | KaraokeMode::Char)
-        && spec.active_pill_opacity.clamp(0.0, 1.0) > 0.01
+        && sanitize_f64(spec.active_pill_opacity, 0.0, 0.0, 1.0) > 0.01
     {
         (font_size_f * 0.16).max(3.0 * scale)
     } else {
@@ -691,7 +708,7 @@ fn estimate_karaoke_line_width_px(
         return plain_w;
     }
     let space_w = font_size_f * 0.34;
-    let active_scale = spec.active_scale.clamp(1.0, 1.25);
+    let active_scale = sanitize_f64(spec.active_scale, 1.0, 1.0, 1.25);
     let pill_pad_x = karaoke_pill_pad_x(spec, font_size_f, scale);
 
     let mut base_sum = 0.0_f64;
@@ -726,7 +743,8 @@ fn compute_karaoke_safe_text_width(
     } else {
         0.0
     };
-    let stroke_w = (style.outline_width * 2.0 * scale).clamp(0.0, 48.0);
+    let stroke_w =
+        (sanitize_f64(style.outline_width, 0.0, 0.0, 24.0) * 2.0 * scale).clamp(0.0, 48.0);
     let glow_w = if spec.karaoke_mode != KaraokeMode::Off
         && spec
             .active_glow_color
@@ -1017,9 +1035,13 @@ fn style_scaled_to_font(base: &SubtitleStyle, target_font: u32) -> SubtitleStyle
     let orig = base.font_size.max(8);
     let ratio = f64::from(target_font) / f64::from(orig);
     scaled.font_size = target_font;
-    scaled.outline_width = (base.outline_width * ratio).clamp(0.0, 24.0);
-    scaled.letter_spacing = (base.letter_spacing * ratio)
-        .clamp(MIN_SUBTITLE_LETTER_SPACING, MAX_SUBTITLE_LETTER_SPACING);
+    scaled.outline_width = sanitize_f64(base.outline_width * ratio, 0.0, 0.0, 24.0);
+    scaled.letter_spacing = sanitize_f64(
+        base.letter_spacing * ratio,
+        0.0,
+        MIN_SUBTITLE_LETTER_SPACING,
+        MAX_SUBTITLE_LETTER_SPACING,
+    );
     scaled
 }
 
@@ -1120,6 +1142,10 @@ pub(crate) fn reflow_karaoke_cue_for_safe_margin(
     if !spec.is_active() || !has_visible_karaoke_text(&cue.text) {
         return;
     }
+    if !dst_sub_scale.is_finite() || dst_sub_scale <= 0.0 {
+        return;
+    }
+    let safe_width_ratio = sanitize_f64(safe_width_ratio, 0.86, 0.1, 1.0);
 
     if spec.karaoke_mode == KaraokeMode::Off {
         let rendered_font_px = f64::from(cue.style.font_size) * dst_sub_scale;
@@ -1225,7 +1251,7 @@ pub(crate) fn reflow_karaoke_cue_for_safe_margin(
         let letter_spacing_px =
             effective_karaoke_letter_spacing_px(&cue.style, &spec, font_size_f, dst_sub_scale);
         let active_scale = if spec.karaoke_mode == KaraokeMode::Word {
-            spec.active_scale.clamp(1.0, 1.25)
+            sanitize_f64(spec.active_scale, 1.0, 1.0, 1.25)
         } else {
             1.0
         };
@@ -1472,7 +1498,7 @@ fn compute_karaoke_layout(
     let letter_spacing_px = effective_karaoke_letter_spacing_px(style, spec, font_size_f, scale);
     let line_height = font_size_f * 1.32;
     let extra_pill_pad = if matches!(spec.karaoke_mode, KaraokeMode::Word | KaraokeMode::Char)
-        && spec.active_pill_opacity > 0.01
+        && sanitize_f64(spec.active_pill_opacity, 0.0, 0.0, 1.0) > 0.01
     {
         font_size_f * 0.35
     } else {
@@ -1490,18 +1516,22 @@ fn compute_karaoke_layout(
     let box_w = (max_line_px + pad_x * 2.0).min(f64::from(w) * 0.96);
     let box_h = (text_block_h + pad_y * 2.0).min(f64::from(h) * 0.92);
 
-    let center_x = (f64::from(w) * (0.5 + style.offset_x))
-        .clamp(box_w * 0.5, (f64::from(w) - box_w * 0.5).max(0.0));
+    let offset_x = sanitize_f64(style.offset_x, 0.0, -1.0, 1.0);
+    let offset_y = sanitize_f64(style.offset_y, 0.0, -1.0, 1.0);
+    let outline_width = sanitize_f64(style.outline_width, 0.0, 0.0, 24.0);
+
+    let center_x =
+        (f64::from(w) * (0.5 + offset_x)).clamp(box_w * 0.5, (f64::from(w) - box_w * 0.5).max(0.0));
     let box_x = (center_x - box_w * 0.5).clamp(0.0, (f64::from(w) - box_w).max(0.0));
 
     let raw_box_y = match style.position {
-        SubtitlePosition::Top => f64::from(h) * (0.08 + style.offset_y),
-        SubtitlePosition::Center => f64::from(h) * (0.5 + style.offset_y) - box_h * 0.5,
-        SubtitlePosition::Bottom => f64::from(h) * (0.92 + style.offset_y) - box_h,
+        SubtitlePosition::Top => f64::from(h) * (0.08 + offset_y),
+        SubtitlePosition::Center => f64::from(h) * (0.5 + offset_y) - box_h * 0.5,
+        SubtitlePosition::Bottom => f64::from(h) * (0.92 + offset_y) - box_h,
     };
     let box_y = raw_box_y.clamp(0.0, (f64::from(h) - box_h).max(0.0));
 
-    let stroke_width = (style.outline_width * 2.0 * scale).clamp(0.0, 48.0);
+    let stroke_width = (outline_width * 2.0 * scale).clamp(0.0, 48.0);
     let resolved_w = resolved_font_weight.clamp(MIN_SUBTITLE_FONT_WEIGHT, MAX_SUBTITLE_FONT_WEIGHT);
     let target_w = spec
         .font_weight
@@ -1548,7 +1578,7 @@ fn push_broadcast_box(
 ) {
     let style = &cue.style;
     let bg_color = normalize_hex(&style.background_hex, "#000000");
-    let bg_opacity = style.background_opacity.clamp(0.0, 1.0);
+    let bg_opacity = sanitize_f64(style.background_opacity, 0.0, 0.0, 1.0);
     let border_color = spec
         .box_border_color
         .as_deref()
@@ -1590,8 +1620,15 @@ fn push_styled_text_element(
     glow_color: Option<&str>,
     escaped_text: &str,
 ) {
+    let fill_opacity = sanitize_f64(fill_opacity, 1.0, 0.0, 1.0);
+    let stroke_width = sanitize_f64(stroke_width, 0.0, 0.0, 48.0);
+    let font_size = if font_size.is_finite() {
+        font_size.max(0.0)
+    } else {
+        0.0
+    };
     let opacity_attr = if fill_opacity < 0.995 {
-        format!(r#" opacity="{:.3}""#, fill_opacity.clamp(0.0, 1.0))
+        format!(r#" opacity="{fill_opacity:.3}""#)
     } else {
         String::new()
     };
@@ -1679,7 +1716,7 @@ pub fn build_karaoke_sweep_render_plan(
         .as_deref()
         .filter(|s| !s.trim().is_empty())
         .map(|s| normalize_hex(s, &active_color));
-    let unreached_op = spec.unreached_opacity.clamp(0.2, 1.0);
+    let unreached_op = sanitize_f64(spec.unreached_opacity, 0.62, 0.2, 1.0);
 
     let mut base_svg = format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="{}" height="{}" viewBox="0 0 {} {}">"#,
@@ -1773,14 +1810,27 @@ pub fn composite_karaoke_sweep_frame_rgba(
     time_ms: u32,
     out_rgba: &mut [u8],
 ) {
-    debug_assert_eq!(base_rgba.len(), highlight_rgba.len());
-    debug_assert_eq!(base_rgba.len(), out_rgba.len());
-    out_rgba.copy_from_slice(base_rgba);
-
     let w = width as usize;
     let h = height as usize;
+    let Some(expected_len) = w.checked_mul(h).and_then(|pixels| pixels.checked_mul(4)) else {
+        return;
+    };
+    if base_rgba.len() != expected_len
+        || highlight_rgba.len() != expected_len
+        || out_rgba.len() != expected_len
+    {
+        return;
+    }
+    out_rgba.copy_from_slice(base_rgba);
 
     for line in lines {
+        if !line.left_x.is_finite()
+            || !line.right_x.is_finite()
+            || !line.top_y.is_finite()
+            || !line.bottom_y.is_finite()
+        {
+            continue;
+        }
         let dur = f64::from(line.end_ms.saturating_sub(line.start_ms).max(1));
         let progress = ((f64::from(time_ms) - f64::from(line.start_ms)) / dur).clamp(0.0, 1.0);
         if progress <= 0.0001 {
@@ -1916,9 +1966,9 @@ pub fn build_karaoke_subtitle_svg_with_font(
         .as_deref()
         .filter(|s| !s.trim().is_empty())
         .map(|s| normalize_hex(s, &active_color));
-    let unreached_op = spec.unreached_opacity.clamp(0.2, 1.0);
-    let pill_op = spec.active_pill_opacity.clamp(0.0, 1.0);
-    let active_scale = spec.active_scale.clamp(1.0, 1.25);
+    let unreached_op = sanitize_f64(spec.unreached_opacity, 0.62, 0.2, 1.0);
+    let pill_op = sanitize_f64(spec.active_pill_opacity, 0.0, 0.0, 1.0);
+    let active_scale = sanitize_f64(spec.active_scale, 1.0, 1.0, 1.25);
     let active_suppress_outline = pill_op > 0.5 && is_dark_hex_color(&active_color);
 
     let mut svg = format!(
