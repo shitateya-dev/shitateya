@@ -26,6 +26,97 @@ pub const MAX_SEARCH_SUMMARY_CHARS: usize = 120;
 /// Maximum number of raw entries accepted in `describe_tool`'s `names` array.
 pub const MAX_DESCRIBE_TOOLS_BATCH: usize = 10;
 
+/// Maximum Unicode scalar characters emitted when echoing rejected user inputs in errors.
+const MAX_ERROR_PREVIEW_CHARS: usize = 80;
+
+/// Maximum Unicode scalar characters passed into fuzzy Levenshtein suggestion lookup.
+const MAX_SUGGEST_INPUT_CHARS: usize = 128;
+
+fn is_disallowed_identifier_char(ch: char) -> bool {
+    ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}' | '\u{feff}')
+}
+
+fn is_search_separator(ch: char) -> bool {
+    ch.is_whitespace() || ch.is_control() || ch == '\u{feff}'
+}
+
+fn sanitize_error_preview(raw: &str) -> String {
+    let mut out = String::new();
+    let mut used_chars = 0usize;
+    let mut truncated = false;
+
+    for ch in raw.chars() {
+        let chunk = if is_disallowed_identifier_char(ch) {
+            format!("\\u{{{:x}}}", ch as u32)
+        } else {
+            ch.to_string()
+        };
+        let chunk_chars = chunk.chars().count();
+        if used_chars + chunk_chars > MAX_ERROR_PREVIEW_CHARS {
+            truncated = true;
+            break;
+        }
+        out.push_str(&chunk);
+        used_chars += chunk_chars;
+    }
+
+    if truncated {
+        out.push('…');
+    }
+    out
+}
+
+fn sanitize_json_value_preview(value: &Value) -> String {
+    match value {
+        Value::String(s) => format!("\"{}\"", sanitize_error_preview(s)),
+        other => sanitize_error_preview(&other.to_string()),
+    }
+}
+
+fn reject_disallowed_identifier_chars(label: &str, raw: &str) -> Result<(), AgentBridgeError> {
+    if raw.chars().any(is_disallowed_identifier_char) {
+        return Err(AgentBridgeError::InvalidRequest(format!(
+            "{label} に制御文字または不正な書式文字を含められません: '{}'",
+            sanitize_error_preview(raw)
+        )));
+    }
+    Ok(())
+}
+
+fn safe_suggest_candidates(input: &str, candidates: &[&str], max_n: usize) -> Vec<String> {
+    if input.chars().count() > MAX_SUGGEST_INPUT_CHARS
+        || input.chars().any(is_disallowed_identifier_char)
+    {
+        return Vec::new();
+    }
+    suggest_candidates(input, candidates, max_n)
+}
+
+fn validate_meta_unknown_keys(
+    meta: &McpToolDescriptor,
+    args: &Map<String, Value>,
+) -> Result<(), AgentBridgeError> {
+    let accepted = accepted_tool_keys(meta);
+    let mut incoming: Vec<&str> = args.keys().map(String::as_str).collect();
+    incoming.sort_unstable();
+    for key in incoming {
+        if !accepted.iter().any(|allowed| allowed == key) {
+            let preview = sanitize_error_preview(key);
+            if key.chars().any(is_disallowed_identifier_char)
+                || key.chars().count() > MAX_SUGGEST_INPUT_CHARS
+            {
+                return Err(AgentBridgeError::InvalidRequest(format!(
+                    "Unknown parameter '{preview}' for tool '{}' (accepted parameters: [{}])",
+                    meta.name,
+                    accepted.join(", ")
+                )));
+            }
+            return validate_tool_arguments_against_schema(meta, args);
+        }
+    }
+    Ok(())
+}
+
 /// The 3 resident progressive-discovery meta-tools (always included in `tools/list`).
 pub const DISCOVERY_META_TOOL_NAMES: &[&str] = &["search_tools", "describe_tool", "call_tool"];
 
@@ -60,11 +151,13 @@ impl McpToolExposure {
     }
 
     pub fn parse(raw: &str) -> Result<Self, AgentBridgeError> {
+        reject_disallowed_identifier_chars("公開モード", raw)?;
         match raw.trim().to_ascii_lowercase().as_str() {
             "compact" => Ok(Self::Compact),
             "full" => Ok(Self::Full),
             other => Err(AgentBridgeError::InvalidRequest(format!(
-                "不正な公開モード '{other}' です。'compact' または 'full' を指定してください。"
+                "不正な公開モード '{}' です。'compact' または 'full' を指定してください。",
+                sanitize_error_preview(other)
             ))),
         }
     }
@@ -126,7 +219,14 @@ impl McpToolExposureConfig {
 
         let resolved_exposure = match explicit_cli_exposure {
             Some(mode) => mode,
-            None => match env_exposure.map(str::trim).filter(|s| !s.is_empty()) {
+            None => match env_exposure.filter(|s| {
+                !s.chars().all(|ch| {
+                    matches!(
+                        ch,
+                        ' ' | '\u{3000}' | '\t' | '\n' | '\r' | '\u{2028}' | '\u{2029}'
+                    )
+                })
+            }) {
                 Some(raw) => McpToolExposure::parse(raw)?,
                 None => McpToolExposure::Compact,
             },
@@ -480,6 +580,7 @@ pub fn valid_toolset_names() -> Vec<&'static str> {
 /// Parses and validates a comma-separated `--toolset` list.
 /// Rejects empty strings, trailing/empty segments, and unknown toolset names.
 pub fn parse_toolset_csv(raw: &str) -> Result<Vec<String>, AgentBridgeError> {
+    reject_disallowed_identifier_chars("--toolset", raw)?;
     let valid = valid_toolset_names();
     if raw.trim().is_empty() {
         return Err(AgentBridgeError::InvalidRequest(format!(
@@ -492,19 +593,21 @@ pub fn parse_toolset_csv(raw: &str) -> Result<Vec<String>, AgentBridgeError> {
         let trimmed = segment.trim().to_ascii_lowercase();
         if trimmed.is_empty() {
             return Err(AgentBridgeError::InvalidRequest(format!(
-                "--toolset '{raw}' に空の要素が含まれています。指定可能な値: {}",
+                "--toolset '{}' に空の要素が含まれています。指定可能な値: {}",
+                sanitize_error_preview(raw),
                 valid.join(", ")
             )));
         }
         if !valid.contains(&trimmed.as_str()) {
-            let suggestions = suggest_candidates(&trimmed, &valid, 3);
+            let suggestions = safe_suggest_candidates(&trimmed, &valid, 3);
             let hint = if suggestions.is_empty() {
                 String::new()
             } else {
                 format!("（近い候補: {}）", suggestions.join(", "))
             };
             return Err(AgentBridgeError::InvalidRequest(format!(
-                "不明な toolset '{trimmed}' が指定されました{hint}。指定可能な値: {}",
+                "不明な toolset '{}' が指定されました{hint}。指定可能な値: {}",
+                sanitize_error_preview(&trimmed),
                 valid.join(", ")
             )));
         }
@@ -597,14 +700,22 @@ pub fn exposed_tools_for_config(
 
     match config.exposure {
         McpToolExposure::Compact => {
+            let mut seen: HashSet<&str> = DISCOVERY_META_TOOL_NAMES.iter().copied().collect();
             for core_name in CORE_RESIDENT_TOOL_NAMES {
                 if let Some(tool) = catalog.iter().find(|t| t.name == *core_name) {
-                    exposed.push(tool.clone());
+                    if seen.insert(tool.name.as_str()) {
+                        exposed.push(tool.clone());
+                    }
                 }
             }
         }
         McpToolExposure::Full => {
-            exposed.extend(catalog.iter().cloned());
+            let mut seen: HashSet<&str> = DISCOVERY_META_TOOL_NAMES.iter().copied().collect();
+            for tool in catalog {
+                if seen.insert(tool.name.as_str()) {
+                    exposed.push(tool.clone());
+                }
+            }
         }
     }
 
@@ -648,7 +759,11 @@ fn usage_note_ja(name: &str, category: Option<McpToolCategory>, is_meta: bool) -
 }
 
 fn truncate_summary(description: &str) -> String {
-    let single_line = description.split_whitespace().collect::<Vec<_>>().join(" ");
+    let single_line = description
+        .split(is_search_separator)
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
     let first_sentence = single_line
         .split(". ")
         .next()
@@ -701,7 +816,7 @@ fn extract_required_and_optional_keys(
 }
 
 fn expand_query_token(token: &str) -> Vec<String> {
-    let lowered = token.to_ascii_lowercase();
+    let lowered = token.to_lowercase();
     let mut terms = vec![lowered.clone()];
     let synonym_groups: &[&[&str]] = &[
         &[
@@ -770,7 +885,7 @@ fn expand_query_token(token: &str) -> Vec<String> {
         });
         if matched {
             for &peer in *group {
-                let peer_lower = peer.to_ascii_lowercase();
+                let peer_lower = peer.to_lowercase();
                 if !terms.contains(&peer_lower) {
                     terms.push(peer_lower);
                 }
@@ -782,12 +897,12 @@ fn expand_query_token(token: &str) -> Vec<String> {
 
 fn build_tool_search_haystack(descriptor: &McpToolDescriptor, category: McpToolCategory) -> String {
     let mut parts = vec![
-        descriptor.name.to_ascii_lowercase(),
+        descriptor.name.to_lowercase(),
         category.as_str().to_string(),
-        category.label_ja().to_ascii_lowercase(),
-        category.description_ja().to_ascii_lowercase(),
-        category.search_terms_ja().to_ascii_lowercase(),
-        descriptor.description.to_ascii_lowercase(),
+        category.label_ja().to_lowercase(),
+        category.description_ja().to_lowercase(),
+        category.search_terms_ja().to_lowercase(),
+        descriptor.description.to_lowercase(),
     ];
     if let Some(props) = descriptor
         .input_schema
@@ -795,19 +910,35 @@ fn build_tool_search_haystack(descriptor: &McpToolDescriptor, category: McpToolC
         .and_then(Value::as_object)
     {
         for key in props.keys() {
-            parts.push(key.to_ascii_lowercase());
+            parts.push(key.to_lowercase());
         }
     }
     parts.join(" ")
 }
 
-fn category_overview_json(catalog: &[McpToolDescriptor]) -> Vec<Value> {
+fn deduplicated_categorized_catalog(
+    catalog: &[McpToolDescriptor],
+) -> Vec<(&McpToolDescriptor, McpToolCategory)> {
+    let mut seen: HashSet<&str> = HashSet::with_capacity(catalog.len());
+    let mut unique = Vec::with_capacity(catalog.len());
+    for descriptor in catalog {
+        let Some(cat) = categorize_mcp_tool(&descriptor.name) else {
+            continue;
+        };
+        if seen.insert(descriptor.name.as_str()) {
+            unique.push((descriptor, cat));
+        }
+    }
+    unique
+}
+
+fn category_overview_json(unique_catalog: &[(&McpToolDescriptor, McpToolCategory)]) -> Vec<Value> {
     McpToolCategory::ALL
         .iter()
         .map(|&cat| {
-            let count = catalog
+            let count = unique_catalog
                 .iter()
-                .filter(|tool| categorize_mcp_tool(&tool.name) == Some(cat))
+                .filter(|(_, tool_cat)| *tool_cat == cat)
                 .count();
             json!({
                 "id": cat.as_str(),
@@ -829,6 +960,7 @@ pub fn search_catalog_tools(
 ) -> Result<Value, AgentBridgeError> {
     let selected_category = match category_filter {
         Some(raw) => {
+            reject_disallowed_identifier_chars("カテゴリ", raw)?;
             let trimmed = raw.trim();
             if trimmed.is_empty() {
                 return Err(AgentBridgeError::InvalidRequest(format!(
@@ -838,7 +970,8 @@ pub fn search_catalog_tools(
             }
             Some(McpToolCategory::parse_canonical(trimmed).ok_or_else(|| {
                 AgentBridgeError::InvalidRequest(format!(
-                    "不明なカテゴリ '{trimmed}' です。指定可能な14カテゴリ: {}",
+                    "不明なカテゴリ '{}' です。指定可能な14カテゴリ: {}",
+                    sanitize_error_preview(trimmed),
                     McpToolCategory::canonical_list_csv()
                 ))
             })?)
@@ -846,13 +979,15 @@ pub fn search_catalog_tools(
         None => None,
     };
 
+    let unique_catalog = deduplicated_categorized_catalog(catalog);
+
     let mut seen_tokens: HashSet<String> = HashSet::new();
     let expanded_tokens: Vec<(String, Vec<String>)> = query
         .map(|q| {
-            q.split_whitespace()
+            q.split(is_search_separator)
                 .filter(|t| !t.is_empty())
                 .filter_map(|t| {
-                    let lower = t.to_ascii_lowercase();
+                    let lower = t.to_lowercase();
                     seen_tokens
                         .insert(lower.clone())
                         .then(|| (lower, expand_query_token(t)))
@@ -861,11 +996,8 @@ pub fn search_catalog_tools(
         })
         .unwrap_or_default();
 
-    let mut scored_matches: Vec<(u32, usize, Value)> = Vec::new();
-    for (order_idx, descriptor) in catalog.iter().enumerate() {
-        let Some(cat) = categorize_mcp_tool(&descriptor.name) else {
-            continue;
-        };
+    let mut scored_matches: Vec<(u32, &str, Value)> = Vec::new();
+    for &(descriptor, cat) in &unique_catalog {
         if let Some(req_cat) = selected_category {
             if cat != req_cat {
                 continue;
@@ -873,10 +1005,10 @@ pub fn search_catalog_tools(
         }
         let mut score = 0u32;
         if !expanded_tokens.is_empty() {
-            let name_lower = descriptor.name.to_ascii_lowercase();
-            let desc_lower = descriptor.description.to_ascii_lowercase();
+            let name_lower = descriptor.name.to_lowercase();
+            let desc_lower = descriptor.description.to_lowercase();
             let cat_lower = cat.as_str();
-            let cat_label_lower = cat.label_ja().to_ascii_lowercase();
+            let cat_label_lower = cat.label_ja().to_lowercase();
             let haystack = build_tool_search_haystack(descriptor, cat);
             let mut all_match = true;
             for (token_lower, expanded) in &expanded_tokens {
@@ -914,7 +1046,7 @@ pub fn search_catalog_tools(
         let (required_keys, optional_keys) = extract_required_and_optional_keys(descriptor);
         scored_matches.push((
             score,
-            order_idx,
+            descriptor.name.as_str(),
             json!({
                 "name": descriptor.name,
                 "category": cat.as_str(),
@@ -925,9 +1057,7 @@ pub fn search_catalog_tools(
         ));
     }
 
-    if !expanded_tokens.is_empty() {
-        scored_matches.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-    }
+    scored_matches.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(b.1)));
     let mut matched: Vec<Value> = scored_matches.into_iter().map(|(_, _, val)| val).collect();
 
     let total_matches = matched.len();
@@ -938,14 +1068,17 @@ pub fn search_catalog_tools(
     let returned_count = matched.len();
 
     let mut payload = Map::new();
-    payload.insert("total_catalog_count".to_string(), json!(catalog.len()));
+    payload.insert(
+        "total_catalog_count".to_string(),
+        json!(unique_catalog.len()),
+    );
     payload.insert("total_matches".to_string(), json!(total_matches));
     payload.insert("returned_count".to_string(), json!(returned_count));
     payload.insert("truncated".to_string(), json!(truncated));
     if expanded_tokens.is_empty() && selected_category.is_none() {
         payload.insert(
             "categories".to_string(),
-            Value::Array(category_overview_json(catalog)),
+            Value::Array(category_overview_json(&unique_catalog)),
         );
     }
     if total_matches == 0 {
@@ -971,26 +1104,38 @@ pub fn execute_search_tools(
         )
     })?;
     let meta = find_meta_tool("search_tools").expect("search_tools meta descriptor exists");
-    validate_tool_arguments_against_schema(&meta, args)?;
+    validate_meta_unknown_keys(&meta, args)?;
 
     let query = match args.get("query") {
         None | Some(Value::Null) => None,
         Some(Value::String(s)) => Some(s.as_str()),
-        Some(_) => unreachable!("validated by schema"),
+        Some(other) => {
+            return Err(AgentBridgeError::InvalidRequest(format!(
+                "parameter 'query' は文字列で指定してください（指定値: {}）。",
+                sanitize_json_value_preview(other)
+            )));
+        }
     };
     let category = match args.get("category") {
         None | Some(Value::Null) => None,
         Some(Value::String(s)) => Some(s.as_str()),
-        Some(_) => unreachable!("validated by schema"),
+        Some(other) => {
+            return Err(AgentBridgeError::InvalidRequest(format!(
+                "parameter 'category' は文字列で指定してください（指定値: {}）。",
+                sanitize_json_value_preview(other)
+            )));
+        }
     };
-    let max_limit = catalog.len().max(1);
+    let unique_count = deduplicated_categorized_catalog(catalog).len();
+    let max_limit = unique_count.max(1);
     let limit = match args.get("limit") {
         None | Some(Value::Null) => DEFAULT_SEARCH_LIMIT.min(max_limit),
         Some(val) => {
             let n = val.as_u64().ok_or_else(|| {
-                AgentBridgeError::InvalidRequest(
-                    "parameter 'limit' は 1 以上の整数で指定してください。".to_string(),
-                )
+                AgentBridgeError::InvalidRequest(format!(
+                    "parameter 'limit' は 1 以上の整数で指定してください（指定値: {}）。",
+                    sanitize_json_value_preview(val)
+                ))
             })?;
             let parsed = usize::try_from(n).unwrap_or(usize::MAX);
             if parsed == 0 || parsed > max_limit {
@@ -1002,6 +1147,7 @@ pub fn execute_search_tools(
         }
     };
 
+    validate_tool_arguments_against_schema(&meta, args)?;
     search_catalog_tools(catalog, query, category, Some(limit))
 }
 
@@ -1035,16 +1181,17 @@ fn unknown_tool_error_ja(
     catalog: &[McpToolDescriptor],
     include_meta: bool,
 ) -> AgentBridgeError {
+    let preview = sanitize_error_preview(unknown);
     let mut known: Vec<&str> = catalog.iter().map(|t| t.name.as_str()).collect();
     if include_meta {
         known.extend(DISCOVERY_META_TOOL_NAMES.iter().copied());
     }
-    let suggestions = suggest_candidates(unknown, &known, 3);
+    let suggestions = safe_suggest_candidates(unknown, &known, 3);
     if suggestions.is_empty() {
-        AgentBridgeError::InvalidRequest(format!("不明なツール名です: '{unknown}'"))
+        AgentBridgeError::InvalidRequest(format!("不明なツール名です: '{preview}'"))
     } else {
         AgentBridgeError::InvalidRequest(format!(
-            "不明なツール名です: '{unknown}'（近い候補: {}）",
+            "不明なツール名です: '{preview}'（近い候補: {}）",
             suggestions.join(", ")
         ))
     }
@@ -1055,6 +1202,7 @@ pub fn describe_catalog_op(
     catalog: &[McpToolDescriptor],
     name: &str,
 ) -> Result<Value, AgentBridgeError> {
+    reject_disallowed_identifier_chars("操作名", name)?;
     let trimmed = name.trim();
     if trimmed.is_empty() {
         return Err(AgentBridgeError::InvalidRequest(
@@ -1078,18 +1226,30 @@ pub fn execute_describe_tool(
         )
     })?;
     let meta = find_meta_tool("describe_tool").expect("describe_tool meta descriptor exists");
-    validate_tool_arguments_against_schema(&meta, args)?;
+    validate_meta_unknown_keys(&meta, args)?;
 
     let single = match args.get("name") {
         None | Some(Value::Null) => None,
         Some(Value::String(s)) => Some(s.as_str()),
-        Some(_) => unreachable!("validated by schema"),
+        Some(other) => {
+            return Err(AgentBridgeError::InvalidRequest(format!(
+                "parameter 'name' は文字列で指定してください（指定値: {}）。",
+                sanitize_json_value_preview(other)
+            )));
+        }
     };
     let batch = match args.get("names") {
         None | Some(Value::Null) => None,
         Some(Value::Array(arr)) => Some(arr),
-        Some(_) => unreachable!("validated by schema"),
+        Some(other) => {
+            return Err(AgentBridgeError::InvalidRequest(format!(
+                "parameter 'names' は配列で指定してください（指定値: {}）。",
+                sanitize_json_value_preview(other)
+            )));
+        }
     };
+
+    validate_tool_arguments_against_schema(&meta, args)?;
 
     if single.is_some() && batch.is_some() {
         return Err(AgentBridgeError::InvalidRequest(
@@ -1100,6 +1260,7 @@ pub fn execute_describe_tool(
 
     let raw_names: Vec<String> = match (single, batch) {
         (Some(name), None) => {
+            reject_disallowed_identifier_chars("parameter 'name'", name)?;
             let trimmed = name.trim();
             if trimmed.is_empty() {
                 return Err(AgentBridgeError::InvalidRequest(
@@ -1124,9 +1285,11 @@ pub fn execute_describe_tool(
             for (idx, item) in arr.iter().enumerate() {
                 let Some(text) = item.as_str() else {
                     return Err(AgentBridgeError::InvalidRequest(format!(
-                        "parameter 'names[{idx}]' は文字列で指定してください。"
+                        "parameter 'names[{idx}]' は文字列で指定してください（指定値: {}）。",
+                        sanitize_json_value_preview(item)
                     )));
                 };
+                reject_disallowed_identifier_chars(&format!("parameter 'names[{idx}]'"), text)?;
                 let trimmed = text.trim();
                 if trimmed.is_empty() {
                     return Err(AgentBridgeError::InvalidRequest(format!(
@@ -1172,11 +1335,12 @@ pub fn execute_describe_tool(
         let details: Vec<String> = missing
             .iter()
             .map(|unknown| {
-                let suggestions = suggest_candidates(unknown, &known, 3);
+                let preview = sanitize_error_preview(unknown);
+                let suggestions = safe_suggest_candidates(unknown, &known, 3);
                 if suggestions.is_empty() {
-                    format!("'{unknown}'")
+                    format!("'{preview}'")
                 } else {
-                    format!("'{unknown}'（近い候補: {}）", suggestions.join(", "))
+                    format!("'{preview}'（近い候補: {}）", suggestions.join(", "))
                 }
             })
             .collect();
@@ -1208,17 +1372,39 @@ pub fn validate_call_tool_arguments(
         )
     })?;
     let meta = find_meta_tool("call_tool").expect("call_tool meta descriptor exists");
-    validate_tool_arguments_against_schema(&meta, args)?;
+    validate_meta_unknown_keys(&meta, args)?;
 
-    let name_raw = match args.get("name") {
-        Some(Value::String(s)) => s.trim(),
-        _ => {
+    let target_arguments = match args.get("arguments") {
+        None => json!({}),
+        Some(val) if val.is_object() => val.clone(),
+        Some(other) => {
+            return Err(AgentBridgeError::InvalidRequest(format!(
+                "call_tool の 'arguments' は JSON オブジェクトで指定してください（指定値: {}）。",
+                sanitize_json_value_preview(other)
+            )));
+        }
+    };
+
+    let name_untrimmed = match args.get("name") {
+        Some(Value::String(s)) => s.as_str(),
+        Some(other) => {
+            return Err(AgentBridgeError::InvalidRequest(format!(
+                "call_tool の必須パラメータ 'name' は文字列で指定してください（指定値: {}）。",
+                sanitize_json_value_preview(other)
+            )));
+        }
+        None => {
             return Err(AgentBridgeError::InvalidRequest(
                 "call_tool の必須パラメータ 'name' を空でない文字列で指定してください。"
                     .to_string(),
             ));
         }
     };
+
+    validate_tool_arguments_against_schema(&meta, args)?;
+    reject_disallowed_identifier_chars("call_tool の 'name'", name_untrimmed)?;
+
+    let name_raw = name_untrimmed.trim();
     if name_raw.is_empty() {
         return Err(AgentBridgeError::InvalidRequest(
             "call_tool の必須パラメータ 'name' を空でない文字列で指定してください。".to_string(),
@@ -1233,16 +1419,6 @@ pub fn validate_call_tool_arguments(
         return Err(unknown_tool_error_ja(name_raw, catalog, false));
     }
 
-    let target_arguments = match args.get("arguments") {
-        None => json!({}),
-        Some(val) if val.is_object() => val.clone(),
-        Some(other) => {
-            return Err(AgentBridgeError::InvalidRequest(format!(
-                "call_tool の 'arguments' は JSON オブジェクトで指定してください（指定値: {other}）。"
-            )));
-        }
-    };
-
     Ok((name_raw.to_string(), target_arguments))
 }
 
@@ -1250,19 +1426,32 @@ pub fn validate_call_tool_arguments(
 pub fn format_cli_ops_text(result: &Value) -> String {
     let total_catalog = result["total_catalog_count"].as_u64().unwrap_or(0);
     let total_matches = result["total_matches"].as_u64().unwrap_or(0);
+    let truncated = result["truncated"].as_bool().unwrap_or(false);
     let Some(tools) = result["tools"].as_array() else {
         return String::new();
     };
     if tools.is_empty() {
+        if truncated && total_matches > 0 {
+            return format!(
+                "条件に一致する操作は {total_matches} 件ありますが、上限により表示は 0 件です（全 {total_catalog} 操作中）。"
+            );
+        }
         return format!(
             "該当する操作は 0 件です（全 {total_catalog} 操作中）。キーワードを短くするか --category を外して再確認してください。"
         );
     }
 
     let mut lines = Vec::with_capacity(tools.len() + 1);
-    lines.push(format!(
-        "Shitateya 操作一覧（{total_matches} / {total_catalog} 件）:"
-    ));
+    if truncated {
+        lines.push(format!(
+            "Shitateya 操作一覧（{total_matches} / {total_catalog} 件中・先頭 {} 件を表示）:",
+            tools.len()
+        ));
+    } else {
+        lines.push(format!(
+            "Shitateya 操作一覧（{total_matches} / {total_catalog} 件）:"
+        ));
+    }
     for entry in tools {
         let name = entry["name"].as_str().unwrap_or("");
         let cat = entry["category"].as_str().unwrap_or("");

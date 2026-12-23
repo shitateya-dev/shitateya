@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::OnceLock;
 
 use super::{
     CreativePreset, CubicBezierCurve, PresetCategory, PresetColorTemplate, PresetEffectTemplate,
@@ -6,11 +7,10 @@ use super::{
     PresetSubtitleTemplate,
 };
 
-/// Returns the complete built-in Shitateya preset catalog (35 standard presets across
-/// transitions, animations, effects, color grades, crop/masks, subtitles, and audio mix).
-/// Every preset is decomposed into editable curves, parameters, keyframes, and effects.
-pub fn builtin_presets() -> Vec<CreativePreset> {
-    let mut catalog = Vec::with_capacity(36);
+static BUILTIN_PRESET_CATALOG: OnceLock<Vec<CreativePreset>> = OnceLock::new();
+
+fn build_builtin_presets() -> Vec<CreativePreset> {
+    let mut catalog = Vec::with_capacity(35);
     catalog.extend(transition_presets());
     catalog.extend(animation_presets());
     catalog.extend(effect_and_look_presets());
@@ -20,12 +20,28 @@ pub fn builtin_presets() -> Vec<CreativePreset> {
     catalog
 }
 
+fn builtin_catalog_ref() -> &'static [CreativePreset] {
+    BUILTIN_PRESET_CATALOG
+        .get_or_init(build_builtin_presets)
+        .as_slice()
+}
+
+/// Returns the complete built-in Shitateya preset catalog (35 standard presets across
+/// transitions, animations, effects, color grades, crop/masks, subtitles, and audio mix).
+/// Every preset is decomposed into editable curves, parameters, keyframes, and effects.
+pub fn builtin_presets() -> Vec<CreativePreset> {
+    builtin_catalog_ref().to_vec()
+}
+
 pub fn find_builtin_preset(id: &str) -> Option<CreativePreset> {
-    builtin_presets().into_iter().find(|preset| preset.id == id)
+    builtin_catalog_ref()
+        .iter()
+        .find(|preset| preset.id == id)
+        .cloned()
 }
 
 pub fn is_builtin_preset_id(id: &str) -> bool {
-    builtin_presets().iter().any(|preset| preset.id == id)
+    builtin_catalog_ref().iter().any(|preset| preset.id == id)
 }
 
 fn params(items: Vec<(&str, PresetParamValue)>) -> BTreeMap<String, PresetParamValue> {
