@@ -25,6 +25,10 @@ pub struct LayerTransformSpec {
     pub flip_y: bool,
 }
 
+/// Minimum allowed positive layer transform scale (matches bounded-preview clamping and prevents
+/// `f32` underflow to `0.0` / division-by-zero `NaN` during inverse mapping).
+pub const MIN_TRANSFORM_SCALE: f64 = 1e-4;
+
 fn default_scale() -> f64 {
     1.0
 }
@@ -62,14 +66,14 @@ impl LayerTransformSpec {
         }
         if !self.scale_x.is_finite()
             || !self.scale_y.is_finite()
-            || self.scale_x <= 0.0
-            || self.scale_y <= 0.0
+            || self.scale_x < MIN_TRANSFORM_SCALE
+            || self.scale_y < MIN_TRANSFORM_SCALE
             || self.scale_x > 100.0
             || self.scale_y > 100.0
         {
-            return Err(RenderError::InvalidRequest(
-                "Transform scale_x and scale_y must be finite and within (0.0, 100.0]".to_string(),
-            ));
+            return Err(RenderError::InvalidRequest(format!(
+                "Transform scale_x and scale_y must be finite and within [{MIN_TRANSFORM_SCALE}, 100.0]"
+            )));
         }
         if !self.rotation_deg.is_finite() {
             return Err(RenderError::InvalidRequest(
@@ -119,6 +123,36 @@ impl LayerTransformSpec {
         let src_cx = src_width as f32 * 0.5;
         let src_cy = src_height as f32 * 0.5;
         (sx_rel + src_cx, sy_rel + src_cy)
+    }
+
+    /// Converts a local-space signed distance measured along unit normal `(nx, ny)` into
+    /// canvas pixel distance using the inverse-transpose Jacobian (`1 / |A^-T n|`).
+    #[inline]
+    pub(crate) fn canvas_distance_along_normal(
+        &self,
+        local_distance: f32,
+        nx: f32,
+        ny: f32,
+    ) -> f32 {
+        let sx = self.scale_x as f32 * if self.flip_x { -1.0 } else { 1.0 };
+        let sy = self.scale_y as f32 * if self.flip_y { -1.0 } else { 1.0 };
+        let (sin_t, cos_t) = (self.rotation_deg as f32).to_radians().sin_cos();
+        let a = cos_t * sx;
+        let b = -sin_t * sy;
+        let c = sin_t * sx;
+        let d = cos_t * sy;
+        let det = a * d - b * c;
+        if !det.is_finite() || det.abs() <= 1e-12 {
+            return local_distance;
+        }
+        let tx = (d * nx - c * ny) / det;
+        let ty = (-b * nx + a * ny) / det;
+        let norm = tx.hypot(ty);
+        if !norm.is_finite() || norm <= 1e-9 {
+            local_distance * det.abs().sqrt()
+        } else {
+            local_distance / norm
+        }
     }
 }
 

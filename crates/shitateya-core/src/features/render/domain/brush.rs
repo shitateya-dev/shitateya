@@ -479,14 +479,41 @@ pub(crate) fn apply_mask_stroke_to_mask_canvas(
 
 /// Rasterizes evenly arc-length-spaced brush stamps into a single-stroke maximum-coverage envelope
 /// (`0.0..=1.0`), avoiding unintended opacity buildup where adjacent stamps overlap.
+///
+/// Segments are clipped in `f64` against the padded canvas bounding box before stamp generation so
+/// off-canvas coordinates can never stall `f32` step accumulation or allocate unbounded stamps.
 fn rasterize_stroke_envelope(stroke: &BrushStrokeSpec, width: u32, height: u32, out: &mut [f32]) {
-    let stamps = interpolate_stamps(&stroke.points, stroke.radius_px, stroke.spacing);
     let radius = stroke.radius_px;
     let hardness = stroke.hardness;
     let w_i = width as i32;
     let h_i = height as i32;
     let w_usize = width as usize;
     let pad = radius.ceil() as i32 + 1;
+
+    let min_bx = -(pad as f64);
+    let max_bx = (w_i as f64) + (pad as f64);
+    let min_by = -(pad as f64);
+    let max_by = (h_i as f64) + (pad as f64);
+
+    let stamps = if stroke.points.len() == 1 {
+        let p = stroke.points[0];
+        if f64::from(p.x) >= min_bx
+            && f64::from(p.x) <= max_bx
+            && f64::from(p.y) >= min_by
+            && f64::from(p.y) <= max_by
+        {
+            vec![p]
+        } else {
+            return;
+        }
+    } else {
+        interpolate_stamps_clipped(
+            &stroke.points,
+            radius,
+            stroke.spacing,
+            (min_bx, min_by, max_bx, max_by),
+        )
+    };
 
     for stamp in stamps {
         let pressure = stamp.pressure.clamp(0.0, 1.0);
@@ -522,46 +549,150 @@ fn rasterize_stroke_envelope(stroke: &BrushStrokeSpec, width: u32, height: u32, 
     }
 }
 
-fn interpolate_stamps(points: &[BrushPoint], radius_px: f32, spacing: f32) -> Vec<BrushPoint> {
+/// Liang-Barsky clip of a 2D line segment against an axis-aligned box in `f64`.
+/// Returns `Some((t_enter, t_exit))` in `[0.0, 1.0]` when the segment intersects the box.
+fn clip_segment_to_box(
+    x0: f64,
+    y0: f64,
+    dx: f64,
+    dy: f64,
+    (min_x, min_y, max_x, max_y): (f64, f64, f64, f64),
+) -> Option<(f64, f64)> {
+    let mut t0 = 0.0_f64;
+    let mut t1 = 1.0_f64;
+    let edges = [
+        (-dx, x0 - min_x),
+        (dx, max_x - x0),
+        (-dy, y0 - min_y),
+        (dy, max_y - y0),
+    ];
+    for (p, q) in edges {
+        if p == 0.0 {
+            if q < 0.0 {
+                return None;
+            }
+        } else {
+            let r = q / p;
+            if p < 0.0 {
+                if r > t1 {
+                    return None;
+                }
+                if r > t0 {
+                    t0 = r;
+                }
+            } else {
+                if r < t0 {
+                    return None;
+                }
+                if r < t1 {
+                    t1 = r;
+                }
+            }
+        }
+    }
+    (t0 <= t1).then_some((t0, t1))
+}
+
+fn interpolate_stamps_clipped(
+    points: &[BrushPoint],
+    radius_px: f32,
+    spacing: f32,
+    bounds: (f64, f64, f64, f64),
+) -> Vec<BrushPoint> {
     if points.is_empty() {
         return Vec::new();
     }
-    if points.len() == 1 {
-        return vec![points[0]];
-    }
-
-    let step = (radius_px * 2.0 * spacing).max(0.5);
+    let step = (f64::from(radius_px) * 2.0 * f64::from(spacing)).max(0.5);
     let mut stamps = Vec::with_capacity(points.len() * 4);
-    stamps.push(points[0]);
-    let mut dist_since_last = 0.0_f32;
+    let mut dist_since_last = 0.0_f64;
+
+    let in_bounds = |x: f64, y: f64| -> bool {
+        x >= bounds.0 && x <= bounds.2 && y >= bounds.1 && y <= bounds.3
+    };
+
+    if in_bounds(f64::from(points[0].x), f64::from(points[0].y)) {
+        stamps.push(points[0]);
+    }
 
     for segment in points.windows(2) {
         let p0 = segment[0];
         let p1 = segment[1];
-        let dx = p1.x - p0.x;
-        let dy = p1.y - p0.y;
+        let x0 = f64::from(p0.x);
+        let y0 = f64::from(p0.y);
+        let dx = f64::from(p1.x) - x0;
+        let dy = f64::from(p1.y) - y0;
         let seg_len = dx.hypot(dy);
-        if seg_len <= 1e-6 {
+        if seg_len <= 1e-6 || !seg_len.is_finite() {
             continue;
         }
 
-        let mut pos = step - dist_since_last;
-        while pos <= seg_len {
+        let Some((t_enter, t_exit)) = clip_segment_to_box(x0, y0, dx, dy, bounds) else {
+            dist_since_last = (dist_since_last + seg_len).rem_euclid(step);
+            continue;
+        };
+
+        let start_dist = t_enter * seg_len;
+        let end_dist = t_exit * seg_len;
+
+        // Jump straight to the first stamp position at or past `start_dist` in O(1),
+        // preserving exact phase alignment with unclipped in-canvas segments.
+        let mut pos = if start_dist <= 0.0 {
+            step - dist_since_last
+        } else {
+            let k = ((start_dist + dist_since_last) / step).ceil();
+            let candidate = k * step - dist_since_last;
+            if candidate < start_dist {
+                candidate + step
+            } else {
+                candidate
+            }
+        };
+
+        let pr0 = f64::from(p0.pressure);
+        let dpr = f64::from(p1.pressure) - pr0;
+
+        if t_enter > 0.0 && pos > start_dist + 0.5 {
+            stamps.push(BrushPoint {
+                x: (x0 + dx * t_enter) as f32,
+                y: (y0 + dy * t_enter) as f32,
+                pressure: (pr0 + dpr * t_enter) as f32,
+            });
+        }
+
+        while pos <= end_dist {
             let t = (pos / seg_len).clamp(0.0, 1.0);
             stamps.push(BrushPoint {
-                x: p0.x + dx * t,
-                y: p0.y + dy * t,
-                pressure: p0.pressure + (p1.pressure - p0.pressure) * t,
+                x: (x0 + dx * t) as f32,
+                y: (y0 + dy * t) as f32,
+                pressure: (pr0 + dpr * t) as f32,
             });
-            pos += step;
+            let next_pos = pos + step;
+            if next_pos <= pos {
+                break;
+            }
+            pos = next_pos;
         }
-        dist_since_last = (seg_len - (pos - step)).max(0.0);
+
+        let last_emitted_dist = pos - step;
+        if t_exit < 1.0 && end_dist - last_emitted_dist > 0.5 {
+            stamps.push(BrushPoint {
+                x: (x0 + dx * t_exit) as f32,
+                y: (y0 + dy * t_exit) as f32,
+                pressure: (pr0 + dpr * t_exit) as f32,
+            });
+        }
+        dist_since_last = (seg_len - last_emitted_dist).rem_euclid(step);
     }
 
-    // Ensure the final stroke endpoint is stamped when it moved noticeably past the last sample.
-    if let (Some(last_emitted), Some(end_pt)) = (stamps.last().copied(), points.last().copied()) {
-        if (end_pt.x - last_emitted.x).hypot(end_pt.y - last_emitted.y) > 0.5 {
-            stamps.push(end_pt);
+    // Ensure the final stroke endpoint is stamped when visible and noticeably past the last sample.
+    if let Some(end_pt) = points.last().copied() {
+        if in_bounds(f64::from(end_pt.x), f64::from(end_pt.y)) {
+            let should_push = stamps.last().is_none_or(|last_emitted| {
+                (end_pt.x - last_emitted.x).hypot(end_pt.y - last_emitted.y) > 0.5
+            });
+            if should_push {
+                stamps.push(end_pt);
+            }
         }
     }
 

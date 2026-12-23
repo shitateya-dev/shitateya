@@ -49,7 +49,7 @@ pub fn blend_separable_channel(mode: RenderBlendMode, dst: f32, src: f32) -> f32
     let d = dst.clamp(0.0, 1.0);
     let s = src.clamp(0.0, 1.0);
     match mode {
-        RenderBlendMode::Normal => src,
+        RenderBlendMode::Normal => s,
         RenderBlendMode::Multiply => d * s,
         RenderBlendMode::Screen => 1.0 - (1.0 - d) * (1.0 - s),
         RenderBlendMode::Overlay => {

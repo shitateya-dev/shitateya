@@ -196,6 +196,9 @@ impl VectorPlacement {
     /// Maps a continuous canvas point back into continuous layout coordinates.
     fn unmap(&self, x: f32, y: f32) -> (f32, f32) {
         let det = self.a * self.d - self.b * self.c;
+        if !det.is_finite() || det.abs() <= 1e-12 {
+            return (f32::INFINITY, f32::INFINITY);
+        }
         let dx = x - self.dst_cx;
         let dy = y - self.dst_cy;
         let u = (self.d * dx - self.b * dy) / det;
@@ -215,10 +218,13 @@ impl VectorPlacement {
     fn canvas_distance(&self, layout_distance: f32, nx: f32, ny: f32) -> f32 {
         // For dst = A * src, a level-set distance scales by 1 / |A^-T n|.
         let det = self.a * self.d - self.b * self.c;
+        if !det.is_finite() || det.abs() <= 1e-12 {
+            return layout_distance * self.mean_scale();
+        }
         let tx = (self.d * nx - self.c * ny) / det;
         let ty = (-self.b * nx + self.a * ny) / det;
         let norm = (tx * tx + ty * ty).sqrt();
-        if norm <= 1e-9 {
+        if !norm.is_finite() || norm <= 1e-9 {
             layout_distance * self.mean_scale()
         } else {
             layout_distance / norm
@@ -329,10 +335,17 @@ pub fn paint_text_layer(
     placement: &VectorPlacement,
 ) -> Result<LinearCanvas, RenderError> {
     let (width, height) = placement.canvas_size();
-    if mask.width != width || mask.height != height {
+    let expected_len = (width as usize)
+        .checked_mul(height as usize)
+        .ok_or_else(|| RenderError::InvalidRequest("Text coverage dimensions overflow".into()))?;
+    if mask.width != width || mask.height != height || mask.coverage.len() != expected_len {
         return Err(RenderError::InvalidRequest(format!(
-            "Text coverage {}x{} does not match canvas {}x{}",
-            mask.width, mask.height, width, height
+            "Text coverage {}x{} ({} samples) does not match canvas {}x{} ({expected_len} samples)",
+            mask.width,
+            mask.height,
+            mask.coverage.len(),
+            width,
+            height
         )));
     }
     let fill = parse_hex_rgba(&spec.color_hex);
@@ -598,11 +611,18 @@ fn dilate_coverage(mask: &TextCoverageMask, radius: f32) -> Vec<f32> {
     let Some((gx0, gy0, gx1, gy1)) = coverage_bounds(mask) else {
         return out;
     };
-    let pad = radius.ceil() as usize + 2;
+    let max_span = width.max(height);
+    let pad = if !radius.is_finite() || radius >= max_span as f32 {
+        max_span
+    } else {
+        (radius.max(0.0).ceil() as usize)
+            .saturating_add(2)
+            .min(max_span)
+    };
     let x0 = gx0.saturating_sub(pad);
     let y0 = gy0.saturating_sub(pad);
-    let x1 = (gx1 + pad).min(width);
-    let y1 = (gy1 + pad).min(height);
+    let x1 = gx1.saturating_add(pad).min(width);
+    let y1 = gy1.saturating_add(pad).min(height);
     let region_w = x1 - x0;
     let region_h = y1 - y0;
 
