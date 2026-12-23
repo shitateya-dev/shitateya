@@ -6,6 +6,7 @@ import {
   ClipboardCopy,
   ClipboardPaste,
   Download,
+  FileDown,
   Mic,
   Power,
   Redo2,
@@ -61,6 +62,11 @@ import {
   type VoiceCleanupDuplicateMode,
   voiceCleanupPresetActions,
 } from "./voiceCleanupPresetStore";
+import {
+  buildVoiceCleanupCsvReport,
+  buildVoiceCleanupMarkdownReport,
+  type VoiceCleanupShareFormat,
+} from "./voiceCleanupReport";
 import {
   DEFAULT_VOICE_CLEANUP_TRACK_STATE,
   makeVoiceCleanupStorageKey,
@@ -136,6 +142,7 @@ export function VoiceCleanupPanel({
   const [presetSearch, setPresetSearch] = useState<string>("");
   const [favoritesOnly, setFavoritesOnly] = useState<boolean>(false);
   const [exchangeOpen, setExchangeOpen] = useState<boolean>(false);
+  const [exchangeFormat, setExchangeFormat] = useState<VoiceCleanupShareFormat>("json");
   const [exchangeText, setExchangeText] = useState<string>("");
   const [duplicateMode, setDuplicateMode] = useState<VoiceCleanupDuplicateMode>("skip");
   const [feedback, setFeedback] = useState<PanelFeedback | null>(null);
@@ -481,8 +488,33 @@ export function VoiceCleanupPanel({
     }
   };
 
-  const handleExportPack = () => {
+  const handleExportPack = (overrideFormat?: VoiceCleanupShareFormat) => {
     if (disabled) return;
+    const fmt = overrideFormat ?? exchangeFormat;
+    if (fmt === "markdown") {
+      const md = buildVoiceCleanupMarkdownReport({
+        presetLabel: resolveActivePresetLabel(spec),
+        spec,
+        bypassCompare,
+        readouts: readoutMetrics,
+        customPresets: presetStore.presets,
+      });
+      setExchangeText(md);
+      setFeedback({ tone: "ok", text: "整音検品報告書（Markdown）を生成しました。" });
+      return;
+    }
+    if (fmt === "csv") {
+      const csv = buildVoiceCleanupCsvReport({
+        presetLabel: resolveActivePresetLabel(spec),
+        spec,
+        bypassCompare,
+        readouts: readoutMetrics,
+        customPresets: presetStore.presets,
+      });
+      setExchangeText(csv);
+      setFeedback({ tone: "ok", text: "整音検品報告書（CSV・BOM付）を生成しました。" });
+      return;
+    }
     const exported = exportVoiceCleanupPresetPackJson(presetStore.presets);
     if (!exported.ok || !exported.json) {
       setFeedback({ tone: "error", text: exported.error ?? "共有データを書き出せませんでした。" });
@@ -493,6 +525,52 @@ export function VoiceCleanupPanel({
       tone: "ok",
       text: `自作設定 ${exported.count ?? 0}件を共有用データに書き出しました。`,
     });
+  };
+
+  const handleCopyExchangeText = () => {
+    if (disabled) return;
+    if (!exchangeText.trim()) {
+      setFeedback({ tone: "error", text: "先に書き出しを実行してください。" });
+      return;
+    }
+    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(exchangeText).then(
+        () => setFeedback({ tone: "ok", text: "内容をクリップボードへコピーしました。" }),
+        () => setFeedback({ tone: "error", text: "下のテキスト欄から手動でコピーしてください。" }),
+      );
+      return;
+    }
+    setFeedback({ tone: "error", text: "下のテキスト欄から手動でコピーしてください。" });
+  };
+
+  const handleDownloadExchangeFile = () => {
+    if (disabled) return;
+    if (!exchangeText.trim()) {
+      setFeedback({ tone: "error", text: "先に書き出しを実行してください。" });
+      return;
+    }
+    if (typeof document === "undefined" || typeof URL === "undefined") return;
+    const ext = exchangeFormat === "markdown" ? "md" : exchangeFormat === "csv" ? "csv" : "json";
+    const mime =
+      exchangeFormat === "markdown"
+        ? "text/markdown;charset=utf-8"
+        : exchangeFormat === "csv"
+          ? "text/csv;charset=utf-8"
+          : "application/json;charset=utf-8";
+    const blob = new Blob([exchangeText], { type: mime });
+    const objectUrl = URL.createObjectURL(blob);
+    try {
+      const a = document.createElement("a");
+      a.href = objectUrl;
+      a.download = `voice_cleanup_report.${ext}`;
+      a.style.display = "none";
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setFeedback({ tone: "ok", text: `voice_cleanup_report.${ext} をダウンロードしました。` });
+    } finally {
+      setTimeout(() => URL.revokeObjectURL(objectUrl), 1500);
+    }
   };
 
   const handleImportPack = () => {
@@ -519,7 +597,7 @@ export function VoiceCleanupPanel({
     ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
     : spec.enabled
       ? "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
-      : "border-[var(--border-subtle)] bg-[var(--bg-subbar)] text-[var(--text-muted)]";
+      : "border-[var(--border-subtle)] bg-[var(--bg-subbar)] text-[var(--text-secondary)]";
 
   return (
     <details
@@ -546,7 +624,7 @@ export function VoiceCleanupPanel({
           <span className="whitespace-nowrap text-[10px] font-semibold tracking-[0.04em] text-[var(--text-primary)]">
             音声クリア化・ノイズ除去
           </span>
-          <span className="hidden truncate rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-1.5 py-[1px] text-[10px] text-[var(--text-muted)] sm:inline">
+          <span className="hidden truncate rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-1.5 py-[1px] text-[10px] text-[var(--text-secondary)] sm:inline">
             話し声強調 · 歯擦音低減 · 50/60Hzハム除去 · 風切り音
           </span>
         </div>
@@ -608,7 +686,7 @@ export function VoiceCleanupPanel({
               className={`flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border px-2 text-[10px] font-semibold transition-colors ${
                 spec.enabled
                   ? "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
-                  : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                  : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
               } disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100`}
             >
               <Power className="h-2.5 w-2.5 shrink-0" />
@@ -795,9 +873,34 @@ export function VoiceCleanupPanel({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="whitespace-nowrap text-[10px] font-semibold text-[var(--text-primary)]">
-                  設定パック共有（書き出し・取り込み）
+                  設定パック共有・整音検品報告書
                 </span>
-                <span className="whitespace-nowrap text-[10px] text-[var(--text-muted)]">
+                <div className="flex items-center gap-0.5">
+                  {(["json", "markdown", "csv"] as const).map((fmt) => {
+                    const active = exchangeFormat === fmt;
+                    return (
+                      <button
+                        key={fmt}
+                        type="button"
+                        data-testid={`voice-cleanup-share-format-${fmt}`}
+                        aria-pressed={active}
+                        disabled={disabled}
+                        onClick={() => {
+                          setExchangeFormat(fmt);
+                          handleExportPack(fmt);
+                        }}
+                        className={`shrink-0 whitespace-nowrap rounded-[2px] border px-1.5 py-[2px] text-[10px] font-medium transition-colors ${
+                          active
+                            ? "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
+                            : "border-[var(--border-default)] bg-[var(--bg-subbar)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                        } ${DISABLED_BTN_CLASS}`}
+                      >
+                        {fmt === "json" ? "JSON" : fmt === "markdown" ? "Markdown" : "CSV"}
+                      </button>
+                    );
+                  })}
+                </div>
+                <span className="whitespace-nowrap text-[10px] text-[var(--text-secondary)]">
                   重複時の扱い:
                 </span>
                 <fieldset
@@ -831,7 +934,7 @@ export function VoiceCleanupPanel({
                   type="button"
                   data-testid="voice-cleanup-export-pack-btn"
                   disabled={disabled}
-                  onClick={handleExportPack}
+                  onClick={() => handleExportPack()}
                   className={COMPACT_ACTION_BTN_CLASS}
                 >
                   <Download className="h-2.5 w-2.5 shrink-0" />
@@ -839,10 +942,30 @@ export function VoiceCleanupPanel({
                 </button>
                 <button
                   type="button"
+                  data-testid="voice-cleanup-copy-report-btn"
+                  disabled={disabled}
+                  onClick={handleCopyExchangeText}
+                  className={COMPACT_ACTION_BTN_CLASS}
+                >
+                  <ClipboardCopy className="h-2.5 w-2.5 shrink-0" />
+                  <span>コピー</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="voice-cleanup-download-report-btn"
+                  disabled={disabled}
+                  onClick={handleDownloadExchangeFile}
+                  className={COMPACT_ACTION_BTN_CLASS}
+                >
+                  <FileDown className="h-2.5 w-2.5 shrink-0" />
+                  <span>ファイル保存</span>
+                </button>
+                <button
+                  type="button"
                   data-testid="voice-cleanup-import-pack-btn"
                   disabled={disabled}
                   onClick={handleImportPack}
-                  className={`flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-2 text-[10px] font-semibold text-[var(--accent-on-solid)] transition-colors hover:brightness-110 ${DISABLED_BTN_CLASS}`}
+                  className={`flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-2 text-[10px] font-semibold text-[var(--accent-on-solid)] transition-colors enabled:hover:brightness-110 ${DISABLED_BTN_CLASS}`}
                 >
                   <Upload className="h-2.5 w-2.5 shrink-0" />
                   <span>パック取り込み</span>
@@ -856,9 +979,9 @@ export function VoiceCleanupPanel({
               rows={4}
               onChange={(e) => setExchangeText(e.currentTarget.value)}
               onKeyDown={(e) => handleInputKeyDown(e)}
-              placeholder="ここに共有用データを貼り付けて取り込むか、「パック書き出し」で生成してください"
+              placeholder="ここに共有用データを貼り付けて取り込むか、「パック書き出し」または形式タブで生成してください"
               aria-label="整音設定パックの共有データ"
-              className="w-full resize-y rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-1.5 font-timecode text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+              className="w-full resize-y rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-1.5 font-timecode text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)] focus:outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             />
           </div>
         )}
@@ -919,13 +1042,13 @@ export function VoiceCleanupPanel({
           >
             <defs>
               <linearGradient id="voiceCleanupCurveFill" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor="#4ad18d" stopOpacity="0.34" />
-                <stop offset="100%" stopColor="#4ad18d" stopOpacity="0.06" />
+                <stop offset="0%" stopColor="var(--tone-emerald-fg)" stopOpacity="0.28" />
+                <stop offset="100%" stopColor="var(--tone-emerald-fg)" stopOpacity="0.04" />
               </linearGradient>
             </defs>
 
-            {/* Always-dark instrument background applied ONLY to SVG so HTML headers remain theme-aware */}
-            <rect x={0} y={0} width={SVG_WIDTH} height={SVG_HEIGHT} fill="var(--meter-well-bg)" />
+            {/* Theme-adaptive instrument background (matches both Dark and Light themes) */}
+            <rect x={0} y={0} width={SVG_WIDTH} height={SVG_HEIGHT} fill="var(--bg-panel)" />
 
             {/* Vocal formant band highlight (250Hz – 3.8kHz) */}
             <rect
@@ -933,7 +1056,8 @@ export function VoiceCleanupPanel({
               y={PAD_TOP}
               width={Math.max(1, vocalBandRightX - vocalBandLeftX)}
               height={SVG_HEIGHT - PAD_TOP - PAD_BOTTOM}
-              fill="rgba(74, 209, 141, 0.11)"
+              fill="var(--tone-emerald-bg)"
+              fillOpacity="0.55"
             />
 
             {/* Vertical frequency grid ticks */}
@@ -946,10 +1070,16 @@ export function VoiceCleanupPanel({
                     y1={PAD_TOP}
                     x2={x}
                     y2={SVG_HEIGHT - PAD_BOTTOM}
-                    stroke="rgba(148, 163, 184, 0.22)"
+                    stroke="var(--border-subtle)"
                     strokeWidth="1"
                   />
-                  <text x={x} y={SVG_HEIGHT - 5} textAnchor="middle" fontSize="10" fill="#cbd5e1">
+                  <text
+                    x={x}
+                    y={SVG_HEIGHT - 5}
+                    textAnchor="middle"
+                    fontSize="10"
+                    fill="var(--text-secondary)"
+                  >
                     {tick.label}
                   </text>
                 </g>
@@ -973,11 +1103,17 @@ export function VoiceCleanupPanel({
                     y1={y}
                     x2={SVG_WIDTH - PAD_RIGHT}
                     y2={y}
-                    stroke={db === 0 ? "rgba(203, 213, 225, 0.5)" : "rgba(148, 163, 184, 0.2)"}
+                    stroke={db === 0 ? "var(--border-default)" : "var(--border-subtle)"}
                     strokeDasharray={db === 0 ? undefined : "2 3"}
                     strokeWidth="1"
                   />
-                  <text x={PAD_LEFT - 4} y={y + 3.5} textAnchor="end" fontSize="10" fill="#cbd5e1">
+                  <text
+                    x={PAD_LEFT - 4}
+                    y={y + 3.5}
+                    textAnchor="end"
+                    fontSize="10"
+                    fill="var(--text-secondary)"
+                  >
                     {db > 0 ? `+${db}` : db}
                   </text>
                 </g>
@@ -991,7 +1127,8 @@ export function VoiceCleanupPanel({
                 y1={PAD_TOP}
                 x2={frequencyToSvgX(spec.rumbleCutHz, SVG_WIDTH, PAD_LEFT, PAD_RIGHT)}
                 y2={SVG_HEIGHT - PAD_BOTTOM}
-                stroke="rgba(56, 189, 248, 0.55)"
+                stroke="var(--tone-cyan-fg)"
+                strokeOpacity="0.65"
                 strokeDasharray="3 2"
                 strokeWidth="1"
               />
@@ -1008,7 +1145,8 @@ export function VoiceCleanupPanel({
                     y1={PAD_TOP}
                     x2={x}
                     y2={SVG_HEIGHT - PAD_BOTTOM}
-                    stroke="rgba(244, 114, 182, 0.55)"
+                    stroke="var(--tone-purple-fg)"
+                    strokeOpacity="0.65"
                     strokeDasharray="2 2"
                     strokeWidth="1"
                   />
@@ -1022,7 +1160,8 @@ export function VoiceCleanupPanel({
                 y1={PAD_TOP}
                 x2={frequencyToSvgX(spec.deEsserFreqHz, SVG_WIDTH, PAD_LEFT, PAD_RIGHT)}
                 y2={SVG_HEIGHT - PAD_BOTTOM}
-                stroke="rgba(240, 180, 76, 0.65)"
+                stroke="var(--tone-amber-fg)"
+                strokeOpacity="0.75"
                 strokeDasharray="3 2"
                 strokeWidth="1"
               />
@@ -1034,7 +1173,8 @@ export function VoiceCleanupPanel({
                 data-testid="voice-cleanup-ghost-curve"
                 d={ghostPaths.strokePath}
                 fill="none"
-                stroke="rgba(74, 209, 141, 0.38)"
+                stroke="var(--tone-emerald-fg)"
+                strokeOpacity="0.45"
                 strokeDasharray="4 3"
                 strokeWidth="1.25"
               />
@@ -1052,8 +1192,8 @@ export function VoiceCleanupPanel({
               data-testid="voice-cleanup-response-curve"
               d={activePaths.strokePath}
               fill="none"
-              stroke={effectivelyActive ? "#4ad18d" : "#cbd5e1"}
-              strokeOpacity={effectivelyActive ? 1 : 0.75}
+              stroke={effectivelyActive ? "var(--tone-emerald-fg)" : "var(--text-secondary)"}
+              strokeOpacity={effectivelyActive ? 1 : 0.85}
               strokeDasharray={effectivelyActive ? undefined : "4 3"}
               strokeWidth="1.8"
             />
@@ -1071,8 +1211,8 @@ export function VoiceCleanupPanel({
                   PAD_BOTTOM,
                 )}
                 r="3"
-                fill="#f0b44c"
-                stroke="#101318"
+                fill="var(--tone-amber-fg)"
+                stroke="var(--bg-panel)"
                 strokeWidth="1"
               />
             )}
@@ -1083,7 +1223,7 @@ export function VoiceCleanupPanel({
               y1={zeroY}
               x2={PAD_LEFT + 4}
               y2={zeroY}
-              stroke="rgba(226, 232, 240, 0.5)"
+              stroke="var(--border-default)"
               strokeWidth="1"
             />
           </svg>
@@ -1120,9 +1260,9 @@ export function VoiceCleanupPanel({
                   "voiceIsolationPct",
                   (nextVal) => handleSliderCommit("voiceIsolationPct", nextVal),
                 )}
-                className="h-1.5 w-full cursor-pointer accent-[#4ad18d] disabled:cursor-not-allowed disabled:opacity-100"
+                className="h-1.5 w-full cursor-pointer accent-[var(--tone-emerald-fg)] disabled:cursor-not-allowed disabled:opacity-100"
               />
-              <p className="text-[10px] text-[var(--text-muted)]">
+              <p className="text-[10px] text-[var(--text-secondary)]">
                 250Hz〜3.8kHz の声帯域を保ち、空調・低音・高域ヒスを抑えます
               </p>
             </label>
@@ -1237,7 +1377,7 @@ export function VoiceCleanupPanel({
                   "deEsserReductionDb",
                   (nextVal) => handleSliderCommit("deEsserReductionDb", nextVal),
                 )}
-                className="h-1.5 w-full cursor-pointer accent-[#f0b44c] disabled:cursor-not-allowed disabled:opacity-100"
+                className="h-1.5 w-full cursor-pointer accent-[var(--tone-amber-fg)] disabled:cursor-not-allowed disabled:opacity-100"
               />
             </label>
           </div>
@@ -1271,7 +1411,7 @@ export function VoiceCleanupPanel({
                   "deEsserFreqHz",
                   (nextVal) => handleSliderCommit("deEsserFreqHz", nextVal),
                 )}
-                className="h-1.5 w-full cursor-pointer accent-[#f0b44c] disabled:cursor-not-allowed disabled:opacity-100"
+                className="h-1.5 w-full cursor-pointer accent-[var(--tone-amber-fg)] disabled:cursor-not-allowed disabled:opacity-100"
               />
             </label>
           </div>
@@ -1305,7 +1445,7 @@ export function VoiceCleanupPanel({
                   "clarityBoostDb",
                   (nextVal) => handleSliderCommit("clarityBoostDb", nextVal),
                 )}
-                className="h-1.5 w-full cursor-pointer accent-[#a78bfa] disabled:cursor-not-allowed disabled:opacity-100"
+                className="h-1.5 w-full cursor-pointer accent-[var(--tone-purple-fg)] disabled:cursor-not-allowed disabled:opacity-100"
               />
             </label>
           </div>
@@ -1332,7 +1472,7 @@ export function VoiceCleanupPanel({
             <div className="flex flex-wrap items-center gap-1.5">
               <label className="relative flex items-center">
                 <Search
-                  className="pointer-events-none absolute left-1.5 h-2.5 w-2.5 text-[var(--text-muted)]"
+                  className="pointer-events-none absolute left-1.5 h-2.5 w-2.5 text-[var(--text-secondary)]"
                   aria-hidden="true"
                 />
                 <input
@@ -1344,7 +1484,7 @@ export function VoiceCleanupPanel({
                   onKeyDown={(e) => handleInputKeyDown(e)}
                   placeholder="設定名・メモ検索"
                   aria-label="自作設定を検索"
-                  className="h-[22px] w-36 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] pl-5 pr-1.5 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                  className="h-[22px] w-36 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] pl-5 pr-1.5 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)] focus:outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                 />
               </label>
 
@@ -1376,7 +1516,7 @@ export function VoiceCleanupPanel({
               onKeyDown={(e) => handleInputKeyDown(e, handleSaveCustomPreset)}
               placeholder="設定名（例: ナレーターA・自宅）"
               aria-label="保存する整音設定名"
-              className="h-[24px] min-w-[160px] flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+              className="h-[24px] min-w-[160px] flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)] focus:outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             />
             <input
               type="text"
@@ -1387,14 +1527,14 @@ export function VoiceCleanupPanel({
               onKeyDown={(e) => handleInputKeyDown(e, handleSaveCustomPreset)}
               placeholder="収録メモ（例: 近接マイク・歯擦音強め）"
               aria-label="保存する収録環境メモ"
-              className="h-[24px] min-w-[180px] flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+              className="h-[24px] min-w-[180px] flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)] focus:outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             />
             <button
               type="button"
               data-testid="voice-cleanup-save-preset-btn"
               disabled={disabled}
               onClick={handleSaveCustomPreset}
-              className={`flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-2.5 text-[10px] font-semibold text-[var(--accent-on-solid)] transition-colors hover:brightness-110 ${DISABLED_BTN_CLASS}`}
+              className={`flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-2.5 text-[10px] font-semibold text-[var(--accent-on-solid)] transition-colors enabled:hover:brightness-110 ${DISABLED_BTN_CLASS}`}
             >
               <span>現在の設定を保存</span>
             </button>
@@ -1403,7 +1543,7 @@ export function VoiceCleanupPanel({
           {filteredCustomPresets.length === 0 ? (
             <p
               data-testid="voice-cleanup-custom-empty"
-              className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-2 py-1.5 text-[10px] text-[var(--text-muted)]"
+              className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-2 py-1.5 text-[10px] text-[var(--text-secondary)]"
             >
               {presetStore.presets.length === 0
                 ? "まだ自作設定がありません。現在の調整に名前とメモを付けて保存すると、別トラックや次回作業でワンクリック適用できます。"
@@ -1437,7 +1577,7 @@ export function VoiceCleanupPanel({
                         {preset.note}
                       </p>
                     )}
-                    <p className="truncate font-timecode text-[10px] text-[var(--text-muted)]">
+                    <p className="truncate font-timecode text-[10px] text-[var(--text-secondary)]">
                       強調 {preset.params.voiceIsolationPct}% · 低域{" "}
                       {preset.params.rumbleCutHz === 0 ? "切" : `${preset.params.rumbleCutHz}Hz`}
                       {preset.params.humRemovalMode !== "off"
@@ -1468,7 +1608,7 @@ export function VoiceCleanupPanel({
                       className={`flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-[2px] border transition-colors ${
                         preset.favorite
                           ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
-                          : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                          : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                       } ${DISABLED_BTN_CLASS}`}
                     >
                       <Star className={`h-2.5 w-2.5 ${preset.favorite ? "fill-current" : ""}`} />

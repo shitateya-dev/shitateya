@@ -1138,7 +1138,7 @@ describe("Issue #768: Fairlight 音声 6 パネルの直接操作・IME・非同
     // 暗面背景は SVG <rect> のみに適用され、外枠 HTML には付かない
     const html = renderToStaticMarkup(createElement(VoiceCleanupPanel, { defaultOpen: true }));
     expect(html).not.toContain("bg-[var(--meter-well-bg)]");
-    expect(html).toContain('fill="var(--meter-well-bg)"');
+    expect(html).toContain('fill="var(--bg-panel)"');
     expect(html).not.toContain("rgba(148, 163, 184, 0.72)");
   });
 });
