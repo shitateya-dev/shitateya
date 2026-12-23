@@ -1219,6 +1219,21 @@ export function editSceneIndependently(
   const nextNote =
     typeof patch.localNoteJa === "string" ? patch.localNoteJa : targetScene.localNoteJa;
 
+  if (
+    nextAngles.shoulderDeg === targetScene.angles.shoulderDeg &&
+    nextAngles.elbowDeg === targetScene.angles.elbowDeg &&
+    nextAngles.wristDeg === targetScene.angles.wristDeg &&
+    nextCorrection === targetScene.sleeveCorrection &&
+    nextNote === targetScene.localNoteJa
+  ) {
+    return {
+      ok: true,
+      reasonCode: "ok",
+      messageJa: "",
+      state,
+    };
+  }
+
   const nextScenes = state.scenes.map((sc, idx) =>
     idx === sceneIndex
       ? {
@@ -1305,21 +1320,40 @@ export function adjustCostumeComparisonSlot(
 ): BoneGuardResult {
   const costumeDef = state.costumeCatalog[costumeId];
   const prev = state.costumeSlots[costumeId];
+  const nextPivotX =
+    typeof patch.trialPivotOffsetX === "number" && Number.isFinite(patch.trialPivotOffsetX)
+      ? round1(clamp(patch.trialPivotOffsetX, -12, 12))
+      : prev.trialPivotOffsetX;
+  const nextPivotY =
+    typeof patch.trialPivotOffsetY === "number" && Number.isFinite(patch.trialPivotOffsetY)
+      ? round1(clamp(patch.trialPivotOffsetY, -12, 12))
+      : prev.trialPivotOffsetY;
+  const nextCorrection =
+    typeof patch.sleeveCorrection === "number" && Number.isFinite(patch.sleeveCorrection)
+      ? round2(clamp(patch.sleeveCorrection, 0, 1))
+      : prev.sleeveCorrection;
+  const nextNote = typeof patch.trialNoteJa === "string" ? patch.trialNoteJa : prev.trialNoteJa;
+
+  if (
+    nextPivotX === prev.trialPivotOffsetX &&
+    nextPivotY === prev.trialPivotOffsetY &&
+    nextCorrection === prev.sleeveCorrection &&
+    nextNote === prev.trialNoteJa
+  ) {
+    return {
+      ok: true,
+      reasonCode: "ok",
+      messageJa: "",
+      state,
+    };
+  }
+
   const nextSlot: BoneCostumeComparisonSlot = {
     ...prev,
-    trialPivotOffsetX:
-      typeof patch.trialPivotOffsetX === "number" && Number.isFinite(patch.trialPivotOffsetX)
-        ? round1(clamp(patch.trialPivotOffsetX, -12, 12))
-        : prev.trialPivotOffsetX,
-    trialPivotOffsetY:
-      typeof patch.trialPivotOffsetY === "number" && Number.isFinite(patch.trialPivotOffsetY)
-        ? round1(clamp(patch.trialPivotOffsetY, -12, 12))
-        : prev.trialPivotOffsetY,
-    sleeveCorrection:
-      typeof patch.sleeveCorrection === "number" && Number.isFinite(patch.sleeveCorrection)
-        ? round2(clamp(patch.sleeveCorrection, 0, 1))
-        : prev.sleeveCorrection,
-    trialNoteJa: typeof patch.trialNoteJa === "string" ? patch.trialNoteJa : prev.trialNoteJa,
+    trialPivotOffsetX: nextPivotX,
+    trialPivotOffsetY: nextPivotY,
+    sleeveCorrection: nextCorrection,
+    trialNoteJa: nextNote,
     trialAdjusted: true,
   };
   return {

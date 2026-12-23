@@ -1,6 +1,12 @@
 import { Eye, EyeOff, Grid, RotateCcw, Sparkles, Undo2, Waves } from "lucide-react";
 import { type PointerEvent, useEffect, useMemo, useRef, useState } from "react";
 import {
+  createStudioDragSessionController,
+  isPrimaryPointerEvent,
+  type StudioDragSessionController,
+  useStudioRangeSliderDrafts,
+} from "../../app/studioCanvasPointerGuards";
+import {
   appendLiquifyStroke,
   applyLiquifyPreset,
   applyLiquifyWarpToRgba,
@@ -102,6 +108,14 @@ interface CompactLiquifySliderProps {
   suffix?: string;
   disabled: boolean;
   onChange: (value: number) => void;
+  rangeBindings?: Partial<{
+    onPointerDown: (e: PointerEvent<HTMLInputElement>) => void;
+    onChange: (e: React.ChangeEvent<HTMLInputElement>) => void;
+    onPointerUp: (e: PointerEvent<HTMLInputElement>) => void;
+    onPointerCancel: (e: PointerEvent<HTMLInputElement>) => void;
+    onLostPointerCapture: (e: PointerEvent<HTMLInputElement>) => void;
+    onKeyDown: (e: React.KeyboardEvent<HTMLInputElement>) => void;
+  }>;
 }
 
 function CompactLiquifySlider({
@@ -114,6 +128,7 @@ function CompactLiquifySlider({
   suffix = "%",
   disabled,
   onChange,
+  rangeBindings,
 }: CompactLiquifySliderProps) {
   const ratio = Math.max(0, Math.min(1, (value - min) / Math.max(1e-6, max - min)));
   return (
@@ -150,7 +165,12 @@ function CompactLiquifySlider({
           step={step}
           value={value}
           disabled={disabled}
-          onChange={(e) => onChange(Number.parseFloat(e.target.value))}
+          onChange={rangeBindings?.onChange ?? ((e) => onChange(Number.parseFloat(e.target.value)))}
+          onPointerDown={rangeBindings?.onPointerDown}
+          onPointerUp={rangeBindings?.onPointerUp}
+          onPointerCancel={rangeBindings?.onPointerCancel}
+          onLostPointerCapture={rangeBindings?.onLostPointerCapture}
+          onKeyDown={rangeBindings?.onKeyDown}
           className="st-range absolute inset-0 h-full w-full disabled:cursor-not-allowed disabled:opacity-100"
         />
       </div>
@@ -177,12 +197,32 @@ export function LiquifyPanel({
   const [brushStrength, setBrushStrength] = useState<number>(LIQUIFY_DEFAULT_STRENGTH);
   const [showMeshGrid, setShowMeshGrid] = useState<boolean>(true);
   const [cursorNorm, setCursorNorm] = useState<{ x: number; y: number } | null>(null);
+  const [draftConfig, setDraftConfig] = useState<LiquifyConfig | null>(null);
+  const intensityDrafts = useStudioRangeSliderDrafts();
+  const { cancelActive: cancelIntensityDrag } = intensityDrafts;
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const padRef = useRef<HTMLDivElement | null>(null);
-  const dragAnchorRef = useRef<{ x: number; y: number } | null>(null);
-  const latestConfigRef = useRef<LiquifyConfig>(safeConfig);
-  latestConfigRef.current = safeConfig;
+  const activeModeRef = useRef(activeMode);
+  const brushRadiusRef = useRef(brushRadius);
+  const brushStrengthRef = useRef(brushStrength);
+  const onChangeRef = useRef(onChange);
+  activeModeRef.current = activeMode;
+  brushRadiusRef.current = brushRadius;
+  brushStrengthRef.current = brushStrength;
+  onChangeRef.current = onChange;
+
+  const dragControllerRef = useRef<StudioDragSessionController<
+    LiquifyConfig,
+    { config: LiquifyConfig; anchor: { x: number; y: number } }
+  > | null>(null);
+
+  const displayIntensity = intensityDrafts.getValue("liquify.intensity", safeConfig.intensity);
+  const displayConfig = useMemo<LiquifyConfig>(() => {
+    const base = draftConfig ?? safeConfig;
+    if (base.intensity === displayIntensity) return base;
+    return { ...base, intensity: displayIntensity };
+  }, [displayIntensity, draftConfig, safeConfig]);
 
   const hasCustomSample = Boolean(
     sampleRgba &&
@@ -206,14 +246,14 @@ export function LiquifyPanel({
         previewSource.rgba,
         previewSource.width,
         previewSource.height,
-        safeConfig,
+        displayConfig,
       ),
-    [previewSource, safeConfig],
+    [previewSource, displayConfig],
   );
 
   const compiledField = useMemo(
-    () => compileLiquifyDisplacementField(safeConfig, 17, 17),
-    [safeConfig],
+    () => compileLiquifyDisplacementField(displayConfig, 17, 17),
+    [displayConfig],
   );
 
   useEffect(() => {
@@ -228,11 +268,11 @@ export function LiquifyPanel({
     ctx.putImageData(imageData, 0, 0);
   }, [previewSource.width, previewSource.height, warpedPreviewRgba]);
 
-  const isActive = hasActiveLiquify(safeConfig);
-  const isIdentity = isIdentityLiquifyConfig(safeConfig);
-  const activePresetId = detectActiveLiquifyPreset(safeConfig);
+  const isActive = hasActiveLiquify(displayConfig);
+  const isIdentity = isIdentityLiquifyConfig(displayConfig);
+  const activePresetId = detectActiveLiquifyPreset(displayConfig);
   const controlsDisabled = disabled || !safeConfig.enabled;
-  const strokeCount = safeConfig.strokes.length;
+  const strokeCount = displayConfig.strokes.length;
 
   // Build compact warped SVG mesh lines to visualize live deformation on the drag pad
   const meshPaths = useMemo(() => {
@@ -272,56 +312,132 @@ export function LiquifyPanel({
     };
   };
 
-  const commitStroke = (x: number, y: number, dx: number, dy: number) => {
-    const next = appendLiquifyStroke(latestConfigRef.current, {
-      mode: activeMode,
-      x,
-      y,
-      dx,
-      dy,
-      radius: brushRadius,
-      strength: brushStrength,
-      pinEdges: latestConfigRef.current.pinEdges,
-    });
-    latestConfigRef.current = next;
-    onChange(next);
-  };
-
-  const handlePadPointerDown = (e: PointerEvent<HTMLDivElement>) => {
-    if (controlsDisabled) return;
-    const pt = toNormalizedPadCoords(e.clientX, e.clientY);
+  const stepDraftStroke = (
+    pointerId: number,
+    clientX: number,
+    clientY: number,
+    origin: LiquifyConfig,
+    prevDraft: { config: LiquifyConfig; anchor: { x: number; y: number } },
+  ) => {
+    const pt = toNormalizedPadCoords(clientX, clientY);
     if (!pt) return;
-    e.currentTarget.setPointerCapture?.(e.pointerId);
-    dragAnchorRef.current = pt;
     setCursorNorm(pt);
-
-    if (activeMode !== "push") {
-      commitStroke(pt.x, pt.y, 0, 0);
-    }
-  };
-
-  const handlePadPointerMove = (e: PointerEvent<HTMLDivElement>) => {
-    const pt = toNormalizedPadCoords(e.clientX, e.clientY);
-    if (pt) {
-      setCursorNorm(pt);
-    }
-    if (controlsDisabled || !dragAnchorRef.current || !pt) return;
-    const prev = dragAnchorRef.current;
+    const prev = prevDraft.anchor;
     const dx = pt.x - prev.x;
     const dy = pt.y - prev.y;
     const dist = Math.hypot(dx, dy);
-    const minStep = activeMode === "push" ? 0.015 : 0.035;
+    const mode = activeModeRef.current;
+    const minStep = mode === "push" ? 0.015 : 0.035;
     if (dist < minStep) return;
 
-    commitStroke(prev.x, prev.y, activeMode === "push" ? dx : 0, activeMode === "push" ? dy : 0);
-    dragAnchorRef.current = pt;
+    const nextConfig = appendLiquifyStroke(prevDraft.config, {
+      mode,
+      x: prev.x,
+      y: prev.y,
+      dx: mode === "push" ? dx : 0,
+      dy: mode === "push" ? dy : 0,
+      radius: brushRadiusRef.current,
+      strength: brushStrengthRef.current,
+      pinEdges: origin.pinEdges,
+    });
+    dragControllerRef.current?.update(pointerId, { config: nextConfig, anchor: pt });
+    setDraftConfig(nextConfig);
+  };
+
+  if (!dragControllerRef.current) {
+    dragControllerRef.current = createStudioDragSessionController({
+      hasChanged: (origin, draft) =>
+        draft.config.strokes.length !== origin.strokes.length ||
+        draft.config.strokes.some((stroke, idx) => stroke.id !== origin.strokes[idx]?.id),
+      onWindowPointerMove: (event, session) => {
+        stepDraftStroke(
+          event.pointerId,
+          event.clientX,
+          event.clientY,
+          session.origin,
+          session.draft,
+        );
+      },
+      onCommit: (draft) => {
+        setDraftConfig(null);
+        onChangeRef.current(draft.config);
+      },
+      onCancel: () => {
+        setDraftConfig(null);
+        setCursorNorm(null);
+      },
+      onRestore: () => {
+        setDraftConfig(null);
+      },
+    });
+  }
+
+  useEffect(() => {
+    return () => {
+      dragControllerRef.current?.dispose();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (controlsDisabled) {
+      dragControllerRef.current?.cancel();
+      cancelIntensityDrag();
+    }
+  }, [cancelIntensityDrag, controlsDisabled]);
+
+  const handlePadPointerDown = (e: PointerEvent<HTMLDivElement>) => {
+    const controller = dragControllerRef.current;
+    if (controlsDisabled || !isPrimaryPointerEvent(e) || !controller || controller.isActive()) {
+      return;
+    }
+    const pt = toNormalizedPadCoords(e.clientX, e.clientY);
+    if (!pt) return;
+
+    const mode = activeModeRef.current;
+    const initialConfig =
+      mode === "push"
+        ? safeConfig
+        : appendLiquifyStroke(safeConfig, {
+            mode,
+            x: pt.x,
+            y: pt.y,
+            dx: 0,
+            dy: 0,
+            radius: brushRadiusRef.current,
+            strength: brushStrengthRef.current,
+            pinEdges: safeConfig.pinEdges,
+          });
+
+    const started = controller.begin({
+      pointerId: e.pointerId,
+      button: e.button,
+      origin: safeConfig,
+      initialDraft: { config: initialConfig, anchor: pt },
+      target: e.currentTarget,
+    });
+    if (!started) return;
+    setCursorNorm(pt);
+    setDraftConfig(initialConfig);
+  };
+
+  const handlePadPointerMove = (e: PointerEvent<HTMLDivElement>) => {
+    const controller = dragControllerRef.current;
+    const active = controller?.getActive();
+    if (!active) {
+      const pt = toNormalizedPadCoords(e.clientX, e.clientY);
+      if (pt) setCursorNorm(pt);
+      return;
+    }
+    if (controlsDisabled || active.pointerId !== e.pointerId) return;
+    stepDraftStroke(e.pointerId, e.clientX, e.clientY, active.origin, active.draft);
   };
 
   const handlePadPointerUp = (e: PointerEvent<HTMLDivElement>) => {
-    if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
-      e.currentTarget.releasePointerCapture(e.pointerId);
-    }
-    dragAnchorRef.current = null;
+    dragControllerRef.current?.commit(e.pointerId);
+  };
+
+  const handlePadPointerCancel = (e: PointerEvent<HTMLDivElement>) => {
+    dragControllerRef.current?.cancel(e.pointerId);
   };
 
   const handleToggleMaster = () => {
@@ -528,10 +644,12 @@ export function LiquifyPanel({
           onPointerDown={handlePadPointerDown}
           onPointerMove={handlePadPointerMove}
           onPointerUp={handlePadPointerUp}
-          onPointerCancel={handlePadPointerUp}
+          onPointerCancel={handlePadPointerCancel}
+          onLostPointerCapture={handlePadPointerCancel}
           onPointerLeave={() => {
-            dragAnchorRef.current = null;
-            setCursorNorm(null);
+            if (!dragControllerRef.current?.isActive()) {
+              setCursorNorm(null);
+            }
           }}
           className={`relative h-[96px] w-full select-none overflow-hidden rounded-[2px] border bg-[var(--meter-well-bg)] touch-none ${
             controlsDisabled
@@ -617,7 +735,7 @@ export function LiquifyPanel({
         <CompactLiquifySlider
           testId="liquify-intensity-slider"
           label="全体強度"
-          value={safeConfig.intensity}
+          value={displayIntensity}
           min={LIQUIFY_INTENSITY_MIN}
           max={LIQUIFY_INTENSITY_MAX}
           step={1}
@@ -628,6 +746,16 @@ export function LiquifyPanel({
               intensity: clampLiquifyIntensity(v),
             })
           }
+          rangeBindings={intensityDrafts.bindRange(
+            "liquify.intensity",
+            safeConfig.intensity,
+            undefined,
+            (val) =>
+              onChange({
+                ...safeConfig,
+                intensity: clampLiquifyIntensity(val),
+              }),
+          )}
         />
 
         <label className="flex cursor-pointer items-center justify-between gap-2 pt-0.5 text-[10px] text-[var(--text-secondary)]">

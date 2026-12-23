@@ -127,6 +127,78 @@ function normalizePlane(raw?: Partial<ClipDepthPlaneConfig> | null): ClipDepthPl
   };
 }
 
+function areVec3Equal(
+  a: readonly [number, number, number],
+  b: readonly [number, number, number],
+): boolean {
+  return (
+    Math.abs(a[0] - b[0]) < 1e-6 && Math.abs(a[1] - b[1]) < 1e-6 && Math.abs(a[2] - b[2]) < 1e-6
+  );
+}
+
+function areCamerasEqual(a: DepthCameraConfig, b: DepthCameraConfig): boolean {
+  if (
+    a.enabled !== b.enabled ||
+    !areVec3Equal(a.cameraPosition, b.cameraPosition) ||
+    !areVec3Equal(a.cameraTarget, b.cameraTarget) ||
+    Math.abs(a.cameraFovYDeg - b.cameraFovYDeg) >= 1e-6 ||
+    Math.abs(a.cameraRollDeg - b.cameraRollDeg) >= 1e-6 ||
+    a.dofEnabled !== b.dofEnabled ||
+    Math.abs(a.dofFocusDistance - b.dofFocusDistance) >= 1e-6 ||
+    Math.abs(a.dofFocusRange - b.dofFocusRange) >= 1e-6 ||
+    Math.abs(a.dofBlurRadius - b.dofBlurRadius) >= 1e-6 ||
+    a.dofFocusMode !== b.dofFocusMode ||
+    a.dofFocusTargetClipId !== b.dofFocusTargetClipId ||
+    a.cameraKeyframes.length !== b.cameraKeyframes.length ||
+    a.focusKeyframes.length !== b.focusKeyframes.length
+  ) {
+    return false;
+  }
+  for (let i = 0; i < a.cameraKeyframes.length; i += 1) {
+    const ka = a.cameraKeyframes[i];
+    const kb = b.cameraKeyframes[i];
+    if (
+      ka.timeMs !== kb.timeMs ||
+      !areVec3Equal(ka.position, kb.position) ||
+      !areVec3Equal(ka.target, kb.target) ||
+      Math.abs(ka.fovYDeg - kb.fovYDeg) >= 1e-6 ||
+      Math.abs(ka.rollDeg - kb.rollDeg) >= 1e-6 ||
+      JSON.stringify(ka.easing) !== JSON.stringify(kb.easing)
+    ) {
+      return false;
+    }
+  }
+  for (let i = 0; i < a.focusKeyframes.length; i += 1) {
+    const ka = a.focusKeyframes[i];
+    const kb = b.focusKeyframes[i];
+    if (
+      ka.timeMs !== kb.timeMs ||
+      Math.abs(ka.focusDistance - kb.focusDistance) >= 1e-6 ||
+      Math.abs(ka.focusRange - kb.focusRange) >= 1e-6 ||
+      Math.abs(ka.blurRadius - kb.blurRadius) >= 1e-6 ||
+      ka.focusTargetClipId !== kb.focusTargetClipId ||
+      JSON.stringify(ka.easing) !== JSON.stringify(kb.easing)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function arePlanesEqual(a: ClipDepthPlaneConfig, b: ClipDepthPlaneConfig): boolean {
+  return (
+    a.enabled === b.enabled &&
+    Math.abs(a.depthZ - b.depthZ) < 1e-6 &&
+    Math.abs(a.offsetX - b.offsetX) < 1e-6 &&
+    Math.abs(a.offsetY - b.offsetY) < 1e-6 &&
+    Math.abs(a.scale - b.scale) < 1e-6 &&
+    Math.abs(a.rotationXDeg - b.rotationXDeg) < 1e-6 &&
+    Math.abs(a.rotationYDeg - b.rotationYDeg) < 1e-6 &&
+    Math.abs(a.rotationZDeg - b.rotationZDeg) < 1e-6 &&
+    a.autoScaleForDepth === b.autoScaleForDepth
+  );
+}
+
 function syncCameraToBridge(camera: DepthCameraConfig): void {
   if (!ipcBridge) return;
   void ipcBridge.setDepthCamera(camera);
@@ -198,6 +270,7 @@ export const depthCameraStoreActions = {
 
   updateCamera(patch: Partial<DepthCameraConfig>): void {
     const nextCamera = normalizeCamera({ ...state.camera, ...patch });
+    if (areCamerasEqual(state.camera, nextCamera)) return;
     state = { ...state, camera: nextCamera };
     emit();
     syncCameraToBridge(nextCamera);
@@ -208,18 +281,22 @@ export const depthCameraStoreActions = {
   },
 
   setClipPlane(clipId: string, plane: Partial<ClipDepthPlaneConfig> | null): void {
-    const nextPlanes = { ...state.clipPlanes };
     if (!plane) {
+      if (!Object.hasOwn(state.clipPlanes, clipId)) return;
+      const nextPlanes = { ...state.clipPlanes };
       delete nextPlanes[clipId];
       state = { ...state, clipPlanes: nextPlanes };
       emit();
       syncPlaneToBridge(clipId, null);
       return;
     }
-    const existing = nextPlanes[clipId] ?? createDefaultClipDepthPlaneConfig();
-    const merged = normalizePlane({ ...existing, ...plane });
-    nextPlanes[clipId] = merged;
-    state = { ...state, clipPlanes: nextPlanes };
+    const existing = state.clipPlanes[clipId];
+    const merged = normalizePlane({
+      ...(existing ?? createDefaultClipDepthPlaneConfig()),
+      ...plane,
+    });
+    if (existing && arePlanesEqual(existing, merged)) return;
+    state = { ...state, clipPlanes: { ...state.clipPlanes, [clipId]: merged } };
     emit();
     syncPlaneToBridge(clipId, merged);
   },

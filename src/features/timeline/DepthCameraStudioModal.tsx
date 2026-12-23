@@ -14,6 +14,10 @@ import {
   X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  useStudioBackdropCloseGuard,
+  useStudioRangeSliderDrafts,
+} from "../../app/studioCanvasPointerGuards";
 import { formatRulerLabel } from "../../app/timecode";
 import { registerModalEscapeHandler } from "../../app/useStudioShortcuts";
 import type { StudioStateController } from "../../app/useStudioState";
@@ -147,6 +151,8 @@ export function DepthCameraStudioModal({ studio, open, onClose }: DepthCameraStu
   const [activeControlTab, setActiveControlTab] = useState<"layers" | "camera" | "focus">("layers");
   const [playing, setPlaying] = useState(false);
   const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const sliderDrafts = useStudioRangeSliderDrafts();
+  const { cancelActive: cancelSliderDrag } = sliderDrafts;
 
   const timeline = studio.timeline;
   const durationMs = Math.max(3000, timeline?.totalDurationMs ?? 3000);
@@ -161,55 +167,6 @@ export function DepthCameraStudioModal({ studio, open, onClose }: DepthCameraStu
     ];
   }, [videoEntries.length]);
 
-  const effectiveClipPlanes = useMemo<Record<string, ClipDepthPlaneConfig>>(() => {
-    if (videoEntries.length > 0) return depthState.clipPlanes;
-    const merged: Record<string, ClipDepthPlaneConfig> = { ...depthState.clipPlanes };
-    for (const demo of demoFallbackLayers ?? []) {
-      if (!merged[demo.id]) {
-        merged[demo.id] = {
-          enabled: true,
-          depthZ: demo.depthZ,
-          offsetX: 0,
-          offsetY: 0,
-          scale: 1,
-          rotationXDeg: 0,
-          rotationYDeg: 0,
-          rotationZDeg: 0,
-          autoScaleForDepth: true,
-        };
-      }
-    }
-    return merged;
-  }, [demoFallbackLayers, depthState.clipPlanes, videoEntries.length]);
-
-  const evaluatedCamera = useMemo(
-    () =>
-      evaluateDepthCameraAtMs(
-        depthState.camera,
-        studio.playheadMs,
-        effectiveClipPlanes,
-        timeline?.width ?? 1280,
-        timeline?.height ?? 720,
-      ),
-    [depthState.camera, effectiveClipPlanes, studio.playheadMs, timeline?.height, timeline?.width],
-  );
-
-  const planeDepths = useMemo(() => {
-    const pose = evaluateDepthCameraPoseAtMs(depthState.camera, studio.playheadMs);
-    return computePlaneDepthsAtPose(
-      pose,
-      effectiveClipPlanes,
-      timeline?.width ?? 1280,
-      timeline?.height ?? 720,
-    );
-  }, [
-    depthState.camera,
-    effectiveClipPlanes,
-    studio.playheadMs,
-    timeline?.height,
-    timeline?.width,
-  ]);
-
   const selectedEntry = useMemo(() => {
     const targetId = depthState.selectedClipId ?? studio.selectedClipId;
     return (
@@ -218,6 +175,98 @@ export function DepthCameraStudioModal({ studio, open, onClose }: DepthCameraStu
       null
     );
   }, [depthState.selectedClipId, studio.selectedClipId, videoEntries]);
+
+  const draftCamera = useMemo(() => {
+    const cam = depthState.camera;
+    const posX = sliderDrafts.getValue("cam.pos.0", cam.cameraPosition[0]);
+    const posY = sliderDrafts.getValue("cam.pos.1", cam.cameraPosition[1]);
+    const posZ = sliderDrafts.getValue("cam.pos.2", cam.cameraPosition[2]);
+    const targetX = posX !== cam.cameraPosition[0] ? posX : cam.cameraTarget[0];
+    const targetY = posY !== cam.cameraPosition[1] ? posY : cam.cameraTarget[1];
+    return {
+      ...cam,
+      cameraPosition: [posX, posY, posZ] as [number, number, number],
+      cameraTarget: [targetX, targetY, cam.cameraTarget[2]] as [number, number, number],
+      cameraFovYDeg: sliderDrafts.getValue("cam.fov", cam.cameraFovYDeg),
+      dofFocusDistance: sliderDrafts.getValue("dof.distance", cam.dofFocusDistance),
+      dofFocusRange: sliderDrafts.getValue("dof.range", cam.dofFocusRange),
+      dofBlurRadius: sliderDrafts.getValue("dof.blur", cam.dofBlurRadius),
+    };
+  }, [depthState.camera, sliderDrafts]);
+
+  const effectiveClipPlanes = useMemo<Record<string, ClipDepthPlaneConfig>>(() => {
+    const merged: Record<string, ClipDepthPlaneConfig> = { ...depthState.clipPlanes };
+    if (videoEntries.length === 0) {
+      for (const demo of demoFallbackLayers ?? []) {
+        if (!merged[demo.id]) {
+          merged[demo.id] = {
+            enabled: true,
+            depthZ: demo.depthZ,
+            offsetX: 0,
+            offsetY: 0,
+            scale: 1,
+            rotationXDeg: 0,
+            rotationYDeg: 0,
+            rotationZDeg: 0,
+            autoScaleForDepth: true,
+          };
+        }
+      }
+    }
+    if (selectedEntry && merged[selectedEntry.clip.id]) {
+      const id = selectedEntry.clip.id;
+      const basePlane = merged[id];
+      merged[id] = {
+        ...basePlane,
+        depthZ: sliderDrafts.getValue(`plane.${id}.depthZ`, basePlane.depthZ),
+        scale: sliderDrafts.getValue(`plane.${id}.scale`, basePlane.scale),
+        offsetX: sliderDrafts.getValue(`plane.${id}.offsetX`, basePlane.offsetX),
+      };
+    }
+    return merged;
+  }, [demoFallbackLayers, depthState.clipPlanes, selectedEntry, sliderDrafts, videoEntries.length]);
+
+  const evaluatedCamera = useMemo(
+    () =>
+      evaluateDepthCameraAtMs(
+        draftCamera,
+        studio.playheadMs,
+        effectiveClipPlanes,
+        timeline?.width ?? 1280,
+        timeline?.height ?? 720,
+      ),
+    [draftCamera, effectiveClipPlanes, studio.playheadMs, timeline?.height, timeline?.width],
+  );
+
+  const planeDepths = useMemo(() => {
+    const pose = evaluateDepthCameraPoseAtMs(draftCamera, studio.playheadMs);
+    return computePlaneDepthsAtPose(
+      pose,
+      effectiveClipPlanes,
+      timeline?.width ?? 1280,
+      timeline?.height ?? 720,
+    );
+  }, [draftCamera, effectiveClipPlanes, studio.playheadMs, timeline?.height, timeline?.width]);
+
+  // モーダル閉鎖・タブ切替・選択クリップ切替時は再生停止＆未確定スライダードラッグを破棄
+  useEffect(() => {
+    if (!open) {
+      setPlaying(false);
+      cancelSliderDrag();
+    }
+  }, [cancelSliderDrag, open]);
+
+  const prevTabClipRef = useRef({ tab: activeControlTab, clipId: selectedEntry?.clip.id ?? null });
+  useEffect(() => {
+    const nextClipId = selectedEntry?.clip.id ?? null;
+    if (
+      prevTabClipRef.current.tab !== activeControlTab ||
+      prevTabClipRef.current.clipId !== nextClipId
+    ) {
+      prevTabClipRef.current = { tab: activeControlTab, clipId: nextClipId };
+      cancelSliderDrag();
+    }
+  }, [activeControlTab, cancelSliderDrag, selectedEntry?.clip.id]);
 
   // 簡易再生タイマー（モーダル内で視差とピント移動を即確認できる）
   useEffect(() => {
@@ -333,6 +382,7 @@ export function DepthCameraStudioModal({ studio, open, onClose }: DepthCameraStu
 
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+  const backdropGuard = useStudioBackdropCloseGuard(open, onCloseRef);
 
   useEffect(() => {
     if (!open) return;
@@ -390,9 +440,12 @@ export function DepthCameraStudioModal({ studio, open, onClose }: DepthCameraStu
       className="fixed inset-0 z-[120] flex items-center justify-center bg-black/60 p-4 backdrop-blur-[2px]"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) {
-          onClose();
+          backdropGuard.onMouseDown(event);
         }
       }}
+      onPointerDown={backdropGuard.onPointerDown}
+      onPointerUp={backdropGuard.onPointerUp}
+      onPointerCancel={backdropGuard.onPointerCancel}
     >
       <div className="flex max-h-[90vh] w-full max-w-[1160px] flex-col overflow-hidden rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] shadow-2xl">
         {/* ヘッダー */}
@@ -824,72 +877,104 @@ export function DepthCameraStudioModal({ studio, open, onClose }: DepthCameraStu
 
                       {depthState.clipPlanes[selectedEntry.clip.id]?.enabled && (
                         <div className="space-y-2 pt-1">
-                          <label className="block space-y-1">
-                            <div className="flex justify-between text-[10px] text-[var(--text-secondary)] tabular-nums">
-                              <span>奥行き距離（Z：奥 ← 0 → 手前）</span>
-                              <span className="font-semibold text-[var(--text-primary)]">
-                                {depthState.clipPlanes[selectedEntry.clip.id].depthZ.toFixed(2)}
-                              </span>
-                            </div>
-                            <input
-                              type="range"
-                              min={-8}
-                              max={3.2}
-                              step={0.1}
-                              value={depthState.clipPlanes[selectedEntry.clip.id].depthZ}
-                              onChange={(e) =>
-                                depthCameraStoreActions.setClipPlane(selectedEntry.clip.id, {
-                                  depthZ: Number(e.target.value),
-                                })
-                              }
-                              className="w-full accent-[var(--accent-focus)]"
-                            />
-                          </label>
+                          {(() => {
+                            const clipId = selectedEntry.clip.id;
+                            const committedPlane = depthState.clipPlanes[clipId];
+                            const depthZVal = sliderDrafts.getValue(
+                              `plane.${clipId}.depthZ`,
+                              committedPlane.depthZ,
+                            );
+                            const scaleVal = sliderDrafts.getValue(
+                              `plane.${clipId}.scale`,
+                              committedPlane.scale,
+                            );
+                            const offsetXVal = sliderDrafts.getValue(
+                              `plane.${clipId}.offsetX`,
+                              committedPlane.offsetX,
+                            );
+                            return (
+                              <>
+                                <label className="block space-y-1">
+                                  <div className="flex justify-between text-[10px] text-[var(--text-secondary)] tabular-nums">
+                                    <span>奥行き距離（Z：奥 ← 0 → 手前）</span>
+                                    <span className="font-semibold text-[var(--text-primary)]">
+                                      {depthZVal.toFixed(2)}
+                                    </span>
+                                  </div>
+                                  <input
+                                    type="range"
+                                    min={-8}
+                                    max={3.2}
+                                    step={0.1}
+                                    value={depthZVal}
+                                    {...sliderDrafts.bindRange(
+                                      `plane.${clipId}.depthZ`,
+                                      committedPlane.depthZ,
+                                      undefined,
+                                      (nextVal) =>
+                                        depthCameraStoreActions.setClipPlane(clipId, {
+                                          depthZ: nextVal,
+                                        }),
+                                    )}
+                                    className="w-full accent-[var(--accent-focus)]"
+                                  />
+                                </label>
 
-                          <div className="grid grid-cols-2 gap-2">
-                            <label className="block space-y-1">
-                              <div className="flex justify-between text-[10px] text-[var(--text-secondary)] tabular-nums">
-                                <span>拡大倍率</span>
-                                <span className="font-semibold text-[var(--text-primary)]">
-                                  {depthState.clipPlanes[selectedEntry.clip.id].scale.toFixed(2)}x
-                                </span>
-                              </div>
-                              <input
-                                type="range"
-                                min={0.25}
-                                max={3.0}
-                                step={0.05}
-                                value={depthState.clipPlanes[selectedEntry.clip.id].scale}
-                                onChange={(e) =>
-                                  depthCameraStoreActions.setClipPlane(selectedEntry.clip.id, {
-                                    scale: Number(e.target.value),
-                                  })
-                                }
-                                className="w-full accent-[var(--accent-focus)]"
-                              />
-                            </label>
-                            <label className="block space-y-1">
-                              <div className="flex justify-between text-[10px] text-[var(--text-secondary)] tabular-nums">
-                                <span>左右オフセット</span>
-                                <span className="font-semibold text-[var(--text-primary)]">
-                                  {depthState.clipPlanes[selectedEntry.clip.id].offsetX.toFixed(2)}
-                                </span>
-                              </div>
-                              <input
-                                type="range"
-                                min={-2}
-                                max={2}
-                                step={0.05}
-                                value={depthState.clipPlanes[selectedEntry.clip.id].offsetX}
-                                onChange={(e) =>
-                                  depthCameraStoreActions.setClipPlane(selectedEntry.clip.id, {
-                                    offsetX: Number(e.target.value),
-                                  })
-                                }
-                                className="w-full accent-[var(--accent-focus)]"
-                              />
-                            </label>
-                          </div>
+                                <div className="grid grid-cols-2 gap-2">
+                                  <label className="block space-y-1">
+                                    <div className="flex justify-between text-[10px] text-[var(--text-secondary)] tabular-nums">
+                                      <span>拡大倍率</span>
+                                      <span className="font-semibold text-[var(--text-primary)]">
+                                        {scaleVal.toFixed(2)}x
+                                      </span>
+                                    </div>
+                                    <input
+                                      type="range"
+                                      min={0.25}
+                                      max={3.0}
+                                      step={0.05}
+                                      value={scaleVal}
+                                      {...sliderDrafts.bindRange(
+                                        `plane.${clipId}.scale`,
+                                        committedPlane.scale,
+                                        undefined,
+                                        (nextVal) =>
+                                          depthCameraStoreActions.setClipPlane(clipId, {
+                                            scale: nextVal,
+                                          }),
+                                      )}
+                                      className="w-full accent-[var(--accent-focus)]"
+                                    />
+                                  </label>
+                                  <label className="block space-y-1">
+                                    <div className="flex justify-between text-[10px] text-[var(--text-secondary)] tabular-nums">
+                                      <span>左右オフセット</span>
+                                      <span className="font-semibold text-[var(--text-primary)]">
+                                        {offsetXVal.toFixed(2)}
+                                      </span>
+                                    </div>
+                                    <input
+                                      type="range"
+                                      min={-2}
+                                      max={2}
+                                      step={0.05}
+                                      value={offsetXVal}
+                                      {...sliderDrafts.bindRange(
+                                        `plane.${clipId}.offsetX`,
+                                        committedPlane.offsetX,
+                                        undefined,
+                                        (nextVal) =>
+                                          depthCameraStoreActions.setClipPlane(clipId, {
+                                            offsetX: nextVal,
+                                          }),
+                                      )}
+                                      className="w-full accent-[var(--accent-focus)]"
+                                    />
+                                  </label>
+                                </div>
+                              </>
+                            );
+                          })()}
 
                           <label className="flex items-center gap-2 text-[10.5px] text-[var(--text-secondary)]">
                             <input
@@ -924,48 +1009,56 @@ export function DepthCameraStudioModal({ studio, open, onClose }: DepthCameraStu
                         { label: "上下移動（Y）", axis: 1, min: -2, max: 2, step: 0.05 },
                         { label: "寄り・引き（Z）", axis: 2, min: 1.5, max: 12, step: 0.1 },
                       ] as const
-                    ).map(({ label, axis, min, max, step }) => (
-                      <label key={label} className="block space-y-1">
-                        <div className="flex justify-between text-[10px] text-[var(--text-secondary)] tabular-nums">
-                          <span>{label}</span>
-                          <span className="font-semibold text-[var(--text-primary)]">
-                            {depthState.camera.cameraPosition[axis].toFixed(2)}
-                          </span>
-                        </div>
-                        <input
-                          type="range"
-                          min={min}
-                          max={max}
-                          step={step}
-                          value={depthState.camera.cameraPosition[axis]}
-                          onChange={(e) => {
-                            const nextPos: [number, number, number] = [
-                              ...depthState.camera.cameraPosition,
-                            ];
-                            const nextTarget: [number, number, number] = [
-                              ...depthState.camera.cameraTarget,
-                            ];
-                            const val = Number(e.target.value);
-                            nextPos[axis] = val;
-                            if (axis === 0 || axis === 1) {
-                              nextTarget[axis] = val;
-                            }
-                            depthCameraStoreActions.updateCamera({
-                              enabled: true,
-                              cameraPosition: nextPos,
-                              cameraTarget: nextTarget,
-                            });
-                          }}
-                          className="w-full accent-[var(--accent-focus)]"
-                        />
-                      </label>
-                    ))}
+                    ).map(({ label, axis, min, max, step }) => {
+                      const committedVal = depthState.camera.cameraPosition[axis];
+                      const displayVal = sliderDrafts.getValue(`cam.pos.${axis}`, committedVal);
+                      return (
+                        <label key={label} className="block space-y-1">
+                          <div className="flex justify-between text-[10px] text-[var(--text-secondary)] tabular-nums">
+                            <span>{label}</span>
+                            <span className="font-semibold text-[var(--text-primary)]">
+                              {displayVal.toFixed(2)}
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            min={min}
+                            max={max}
+                            step={step}
+                            value={displayVal}
+                            {...sliderDrafts.bindRange(
+                              `cam.pos.${axis}`,
+                              committedVal,
+                              undefined,
+                              (val) => {
+                                const nextPos: [number, number, number] = [
+                                  ...depthState.camera.cameraPosition,
+                                ];
+                                const nextTarget: [number, number, number] = [
+                                  ...depthState.camera.cameraTarget,
+                                ];
+                                nextPos[axis] = val;
+                                if (axis === 0 || axis === 1) {
+                                  nextTarget[axis] = val;
+                                }
+                                depthCameraStoreActions.updateCamera({
+                                  enabled: true,
+                                  cameraPosition: nextPos,
+                                  cameraTarget: nextTarget,
+                                });
+                              },
+                            )}
+                            className="w-full accent-[var(--accent-focus)]"
+                          />
+                        </label>
+                      );
+                    })}
 
                     <label className="block space-y-1">
                       <div className="flex justify-between text-[10px] text-[var(--text-secondary)] tabular-nums">
                         <span>レンズ画角（FOV）</span>
                         <span className="font-semibold text-[var(--text-primary)]">
-                          {depthState.camera.cameraFovYDeg.toFixed(0)}°
+                          {draftCamera.cameraFovYDeg.toFixed(0)}°
                         </span>
                       </div>
                       <input
@@ -973,12 +1066,16 @@ export function DepthCameraStudioModal({ studio, open, onClose }: DepthCameraStu
                         min={20}
                         max={85}
                         step={1}
-                        value={depthState.camera.cameraFovYDeg}
-                        onChange={(e) =>
-                          depthCameraStoreActions.updateCamera({
-                            cameraFovYDeg: Number(e.target.value),
-                          })
-                        }
+                        value={draftCamera.cameraFovYDeg}
+                        {...sliderDrafts.bindRange(
+                          "cam.fov",
+                          depthState.camera.cameraFovYDeg,
+                          undefined,
+                          (val) =>
+                            depthCameraStoreActions.updateCamera({
+                              cameraFovYDeg: val,
+                            }),
+                        )}
                         className="w-full accent-[var(--accent-focus)]"
                       />
                     </label>
@@ -1127,7 +1224,7 @@ export function DepthCameraStudioModal({ studio, open, onClose }: DepthCameraStu
                       <div className="flex justify-between text-[10px] text-[var(--text-secondary)] tabular-nums">
                         <span>ピント距離</span>
                         <span className="font-semibold text-[var(--text-primary)]">
-                          {depthState.camera.dofFocusDistance.toFixed(2)}
+                          {draftCamera.dofFocusDistance.toFixed(2)}
                         </span>
                       </div>
                       <input
@@ -1135,13 +1232,17 @@ export function DepthCameraStudioModal({ studio, open, onClose }: DepthCameraStu
                         min={1.0}
                         max={14.0}
                         step={0.1}
-                        value={depthState.camera.dofFocusDistance}
-                        onChange={(e) =>
-                          depthCameraStoreActions.updateCamera({
-                            dofFocusMode: "manual",
-                            dofFocusDistance: Number(e.target.value),
-                          })
-                        }
+                        value={draftCamera.dofFocusDistance}
+                        {...sliderDrafts.bindRange(
+                          "dof.distance",
+                          depthState.camera.dofFocusDistance,
+                          undefined,
+                          (val) =>
+                            depthCameraStoreActions.updateCamera({
+                              dofFocusMode: "manual",
+                              dofFocusDistance: val,
+                            }),
+                        )}
                         className="w-full accent-[var(--accent-focus)]"
                       />
                     </label>
@@ -1151,7 +1252,7 @@ export function DepthCameraStudioModal({ studio, open, onClose }: DepthCameraStu
                         <div className="flex justify-between text-[10px] text-[var(--text-secondary)] tabular-nums">
                           <span>ピント幅</span>
                           <span className="font-semibold text-[var(--text-primary)]">
-                            {depthState.camera.dofFocusRange.toFixed(2)}
+                            {draftCamera.dofFocusRange.toFixed(2)}
                           </span>
                         </div>
                         <input
@@ -1159,12 +1260,16 @@ export function DepthCameraStudioModal({ studio, open, onClose }: DepthCameraStu
                           min={0.2}
                           max={4.0}
                           step={0.05}
-                          value={depthState.camera.dofFocusRange}
-                          onChange={(e) =>
-                            depthCameraStoreActions.updateCamera({
-                              dofFocusRange: Number(e.target.value),
-                            })
-                          }
+                          value={draftCamera.dofFocusRange}
+                          {...sliderDrafts.bindRange(
+                            "dof.range",
+                            depthState.camera.dofFocusRange,
+                            undefined,
+                            (val) =>
+                              depthCameraStoreActions.updateCamera({
+                                dofFocusRange: val,
+                              }),
+                          )}
                           className="w-full accent-[var(--accent-focus)]"
                         />
                       </label>
@@ -1173,7 +1278,7 @@ export function DepthCameraStudioModal({ studio, open, onClose }: DepthCameraStu
                         <div className="flex justify-between text-[10px] text-[var(--text-secondary)] tabular-nums">
                           <span>ボケの強さ</span>
                           <span className="font-semibold text-[var(--text-primary)]">
-                            {depthState.camera.dofBlurRadius.toFixed(1)}px
+                            {draftCamera.dofBlurRadius.toFixed(1)}px
                           </span>
                         </div>
                         <input
@@ -1181,12 +1286,16 @@ export function DepthCameraStudioModal({ studio, open, onClose }: DepthCameraStu
                           min={0}
                           max={20}
                           step={0.5}
-                          value={depthState.camera.dofBlurRadius}
-                          onChange={(e) =>
-                            depthCameraStoreActions.updateCamera({
-                              dofBlurRadius: Number(e.target.value),
-                            })
-                          }
+                          value={draftCamera.dofBlurRadius}
+                          {...sliderDrafts.bindRange(
+                            "dof.blur",
+                            depthState.camera.dofBlurRadius,
+                            undefined,
+                            (val) =>
+                              depthCameraStoreActions.updateCamera({
+                                dofBlurRadius: val,
+                              }),
+                          )}
                           className="w-full accent-[var(--accent-focus)]"
                         />
                       </label>

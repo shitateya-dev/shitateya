@@ -15,10 +15,17 @@ import {
 import {
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
+  useEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
+import {
+  createStudioDragSessionController,
+  isImeComposingStudioKey,
+  isPrimaryPointerEvent,
+  type StudioDragSessionController,
+} from "../../app/studioCanvasPointerGuards";
 import {
   addSpeedPointAtTime,
   applySpeedRampPreset,
@@ -217,7 +224,6 @@ export function SpeedRampPanel({
   disabled = false,
 }: SpeedRampPanelProps) {
   const svgRef = useRef<SVGSVGElement>(null);
-  const draggingPointIdRef = useRef<string | null>(null);
   const [selectedPointId, setSelectedPointId] = useState<string | null>(
     config.points[0]?.id ?? null,
   );
@@ -227,6 +233,14 @@ export function SpeedRampPanel({
     sourceTimeMs: number;
     speed: number;
   } | null>(null);
+  const actionsRef = useRef<SpeedRampPanelActions | null>(null);
+  const viewportRef = useRef<ReturnType<typeof generateSpeedRampCurveSvgPath>["viewport"] | null>(
+    null,
+  );
+  const dragControllerRef = useRef<StudioDragSessionController<
+    { id: string; sourceTimeMs: number; speed: number },
+    { id: string; sourceTimeMs: number; speed: number }
+  > | null>(null);
 
   const safeDurationMs = Math.max(100, Number.isFinite(sourceDurationMs) ? sourceDurationMs : 1000);
   const clampedPlayheadMs = clampSourceTimeMs(playheadOffsetMs, safeDurationMs);
@@ -311,70 +325,122 @@ export function SpeedRampPanel({
   const accentFill = liveConfig.reverse ? "rgba(167, 139, 250, 0.14)" : "rgba(245, 158, 11, 0.14)";
   const accentTextToken = liveConfig.reverse ? "var(--tone-purple-fg)" : "var(--tone-amber-fg)";
 
-  const pointerToSvgCoords = (clientX: number, clientY: number) => {
+  const { viewport } = curveGeometry;
+  actionsRef.current = actions;
+  viewportRef.current = viewport;
+
+  const clientToSpeedRamp = (clientX: number, clientY: number) => {
     const svg = svgRef.current;
-    const { viewport } = curveGeometry;
-    if (!svg) return { svgX: viewport.padLeft, svgY: viewport.padTop };
+    const activeViewport = viewportRef.current ?? viewport;
+    if (!svg) return { sourceTimeMs: 0, speed: 1 };
     const rect = svg.getBoundingClientRect();
-    return {
-      svgX: ((clientX - rect.left) / Math.max(1, rect.width)) * viewport.width,
-      svgY: ((clientY - rect.top) / Math.max(1, rect.height)) * viewport.height,
-    };
+    const svgX = ((clientX - rect.left) / Math.max(1, rect.width)) * activeViewport.width;
+    const svgY = ((clientY - rect.top) / Math.max(1, rect.height)) * activeViewport.height;
+    return svgPointToSpeedRamp(svgX, svgY, activeViewport);
   };
 
+  if (!dragControllerRef.current) {
+    dragControllerRef.current = createStudioDragSessionController({
+      hasChanged: (origin, draft) =>
+        origin.sourceTimeMs !== draft.sourceTimeMs || Math.abs(origin.speed - draft.speed) > 1e-6,
+      onWindowPointerMove: (event, session) => {
+        const next = clientToSpeedRamp(event.clientX, event.clientY);
+        const updated = {
+          id: session.origin.id,
+          sourceTimeMs: next.sourceTimeMs,
+          speed: next.speed,
+        };
+        dragControllerRef.current?.update(event.pointerId, updated);
+        setDraftDrag(updated);
+      },
+      onCommit: (draft) => {
+        setDraftDrag(null);
+        actionsRef.current?.updatePoint(draft.id, {
+          sourceTimeMs: draft.sourceTimeMs,
+          speed: draft.speed,
+        });
+      },
+      onCancel: () => {
+        setDraftDrag(null);
+      },
+      onRestore: () => {
+        setDraftDrag(null);
+      },
+    });
+  }
+
+  useEffect(() => {
+    return () => {
+      dragControllerRef.current?.dispose();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (disabled) {
+      dragControllerRef.current?.cancel();
+    }
+  }, [disabled]);
+
+  // clipId 切替時は進行中ドラッグを無確定で破棄・復元する
+  const prevClipIdRef = useRef(clipId);
+  useEffect(() => {
+    if (prevClipIdRef.current !== clipId) {
+      prevClipIdRef.current = clipId;
+      dragControllerRef.current?.cancel();
+    }
+  }, [clipId]);
+
   const handlePointPointerDown = (e: ReactPointerEvent<SVGCircleElement>, point: SpeedPoint) => {
-    if (disabled || e.button !== 0) return;
+    const controller = dragControllerRef.current;
+    if (disabled || !isPrimaryPointerEvent(e) || !controller || controller.isActive()) return;
     e.stopPropagation();
-    setSelectedPointId(point.id);
-    draggingPointIdRef.current = point.id;
-    setDraftDrag({
+    const initial = {
       id: point.id,
       sourceTimeMs: point.sourceTimeMs,
       speed: point.speed,
+    };
+    const started = controller.begin({
+      pointerId: e.pointerId,
+      button: e.button,
+      origin: initial,
+      initialDraft: initial,
+      target: svgRef.current,
     });
-    svgRef.current?.setPointerCapture(e.pointerId);
+    if (!started) return;
+    setSelectedPointId(point.id);
+    setDraftDrag(initial);
   };
 
   const handleSvgPointerDown = (e: ReactPointerEvent<SVGSVGElement>) => {
-    if (disabled || e.button !== 0 || draggingPointIdRef.current !== null) return;
-    const { svgX, svgY } = pointerToSvgCoords(e.clientX, e.clientY);
-    const { sourceTimeMs } = svgPointToSpeedRamp(svgX, svgY, curveGeometry.viewport);
+    if (disabled || !isPrimaryPointerEvent(e) || dragControllerRef.current?.isActive()) return;
+    const { sourceTimeMs } = clientToSpeedRamp(e.clientX, e.clientY);
     onSeekOffsetMs?.(sourceTimeMs);
   };
 
   const handleSvgPointerMove = (e: ReactPointerEvent<SVGSVGElement>) => {
-    const draggingId = draggingPointIdRef.current;
-    if (!draggingId || disabled) return;
-    const { svgX, svgY } = pointerToSvgCoords(e.clientX, e.clientY);
-    const next = svgPointToSpeedRamp(svgX, svgY, curveGeometry.viewport);
-    setDraftDrag({
-      id: draggingId,
+    const controller = dragControllerRef.current;
+    const active = controller?.getActive();
+    if (!controller || !active || active.pointerId !== e.pointerId || disabled) return;
+    const next = clientToSpeedRamp(e.clientX, e.clientY);
+    const updated = {
+      id: active.origin.id,
       sourceTimeMs: next.sourceTimeMs,
       speed: next.speed,
-    });
+    };
+    controller.update(e.pointerId, updated);
+    setDraftDrag(updated);
   };
 
   const handleSvgPointerUp = (e: ReactPointerEvent<SVGSVGElement>) => {
-    const draggingId = draggingPointIdRef.current;
-    if (!draggingId) return;
-    draggingPointIdRef.current = null;
-    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-      e.currentTarget.releasePointerCapture(e.pointerId);
-    }
-    if (draftDrag && draftDrag.id === draggingId) {
-      const committed = draftDrag;
-      setDraftDrag(null);
-      actions.updatePoint(draggingId, {
-        sourceTimeMs: committed.sourceTimeMs,
-        speed: committed.speed,
-      });
-    } else {
-      setDraftDrag(null);
-    }
+    dragControllerRef.current?.commit(e.pointerId);
+  };
+
+  const handleSvgPointerCancel = (e: ReactPointerEvent<SVGSVGElement>) => {
+    dragControllerRef.current?.cancel(e.pointerId);
   };
 
   const handlePointKeyDown = (e: ReactKeyboardEvent<SVGCircleElement>, point: SpeedPoint) => {
-    if (disabled) return;
+    if (disabled || isImeComposingStudioKey(e)) return;
     const timeStep = e.shiftKey ? 250 : 50;
     const speedStep = e.shiftKey ? 0.5 : 0.1;
 
@@ -396,7 +462,6 @@ export function SpeedRampPanel({
     }
   };
 
-  const { viewport } = curveGeometry;
   const plotLeft = viewport.padLeft;
   const plotRight = viewport.width - viewport.padRight;
   const plotTop = viewport.padTop;
@@ -591,6 +656,8 @@ export function SpeedRampPanel({
           onPointerDown={handleSvgPointerDown}
           onPointerMove={handleSvgPointerMove}
           onPointerUp={handleSvgPointerUp}
+          onPointerCancel={handleSvgPointerCancel}
+          onLostPointerCapture={handleSvgPointerCancel}
           className="block h-[168px] w-full touch-none select-none"
         >
           <defs>

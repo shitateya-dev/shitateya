@@ -10,6 +10,10 @@ import {
   X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  useStudioBackdropCloseGuard,
+  useStudioRangeSliderDrafts,
+} from "../../app/studioCanvasPointerGuards";
 import { formatRulerLabel } from "../../app/timecode";
 import { registerModalEscapeHandler } from "../../app/useStudioShortcuts";
 import type { StudioStateController } from "../../app/useStudioState";
@@ -146,6 +150,8 @@ export function TrackMatteStudioModal({ studio }: TrackMatteStudioModalProps) {
   const matteState = useTrackMatteState();
   const [playing, setPlaying] = useState(false);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const sliderDrafts = useStudioRangeSliderDrafts();
+  const { cancelActive: cancelSliderDrag } = sliderDrafts;
   const open = matteState.studioModalOpen;
   const timeline = studio.timeline;
 
@@ -166,13 +172,34 @@ export function TrackMatteStudioModal({ studio }: TrackMatteStudioModalProps) {
   const effectiveMode: TrackMatteMode = isDemoMode
     ? matteState.demoMode
     : (currentSpec?.mode ?? "alpha");
-  const effectiveFeatherPx: number = isDemoMode
+  const committedFeatherPx: number = isDemoMode
     ? matteState.demoFeatherPx
     : (currentSpec?.featherPx ?? 0);
+  const featherDraftKey = isDemoMode
+    ? "demo.feather"
+    : `clip.${selectedFillEntry?.clip.id ?? "none"}.feather`;
+  const effectiveFeatherPx: number = sliderDrafts.getValue(featherDraftKey, committedFeatherPx);
   const effectiveHideMatte: boolean = isDemoMode
     ? matteState.demoHideMatteSource
     : (currentSpec?.hideMatteSource ?? true);
   const effectiveMatteClipId: string = isDemoMode ? "" : (currentSpec?.matteClipId ?? "");
+
+  // モーダル閉鎖時は再生停止＆未確定スライダードラッグを破棄
+  useEffect(() => {
+    if (!open) {
+      setPlaying(false);
+      cancelSliderDrag();
+    }
+  }, [cancelSliderDrag, open]);
+
+  // モード切替・対象クリップ切替時は未確定スライダードラッグを破棄
+  const prevTargetKeyRef = useRef(featherDraftKey);
+  useEffect(() => {
+    if (prevTargetKeyRef.current !== featherDraftKey) {
+      prevTargetKeyRef.current = featherDraftKey;
+      cancelSliderDrag();
+    }
+  }, [cancelSliderDrag, featherDraftKey]);
 
   const eligibleMatteEntries = useMemo(
     () =>
@@ -200,6 +227,7 @@ export function TrackMatteStudioModal({ studio }: TrackMatteStudioModalProps) {
   const onCloseRef = useRef(() => {
     trackMatteStoreActions.closeStudioModal();
   });
+  const backdropGuard = useStudioBackdropCloseGuard(open, onCloseRef);
 
   // 共通の Escape スタックへ登録（他モーダル重なり順と裏ショートカット抑止を統一）
   useEffect(() => {
@@ -278,7 +306,7 @@ export function TrackMatteStudioModal({ studio }: TrackMatteStudioModalProps) {
           enabled: true,
         }
       : currentSpec && isTrackMatteActive(currentSpec)
-        ? currentSpec
+        ? { ...currentSpec, featherPx: effectiveFeatherPx }
         : null;
 
     if (matteState.previewViewMode === "split_compare") {
@@ -391,9 +419,12 @@ export function TrackMatteStudioModal({ studio }: TrackMatteStudioModalProps) {
       data-testid="track-matte-studio-modal"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) {
-          onCloseRef.current();
+          backdropGuard.onMouseDown(e);
         }
       }}
+      onPointerDown={backdropGuard.onPointerDown}
+      onPointerUp={backdropGuard.onPointerUp}
+      onPointerCancel={backdropGuard.onPointerCancel}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4"
     >
       <div className="flex max-h-[90vh] w-full max-w-[1140px] flex-col overflow-hidden rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-panel)] shadow-2xl">
@@ -713,7 +744,12 @@ export function TrackMatteStudioModal({ studio }: TrackMatteStudioModalProps) {
                   max={MAX_TRACK_MATTE_FEATHER_PX}
                   step={0.5}
                   value={effectiveFeatherPx}
-                  onChange={(e) => applyPatch({ featherPx: Number(e.target.value) })}
+                  {...sliderDrafts.bindRange(
+                    featherDraftKey,
+                    committedFeatherPx,
+                    undefined,
+                    (nextVal) => applyPatch({ featherPx: nextVal }),
+                  )}
                   className="w-full accent-[var(--accent-focus)]"
                 />
                 <p className="text-[10px] text-[var(--text-secondary)]">

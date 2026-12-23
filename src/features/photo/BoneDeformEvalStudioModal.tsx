@@ -19,6 +19,10 @@ import {
   X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  isPrimaryPointerEvent,
+  useStudioRangeSliderDrafts,
+} from "../../app/studioCanvasPointerGuards";
 import { registerModalEscapeHandler } from "../../app/useStudioShortcuts";
 import {
   BONE_COSTUME_ORDER,
@@ -513,6 +517,9 @@ export function BoneDeformEvalStudioModal({
     projectState.savedPoses[0]?.poseId ?? "",
   );
   const [copiedReport, setCopiedReport] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+  const sliderDrafts = useStudioRangeSliderDrafts();
+  const { cancelActive: cancelSliderDrag, isKeyDragging } = sliderDrafts;
 
   const effectiveSelectedPoseId = useMemo(() => {
     if (projectState.savedPoses.some((p) => p.poseId === selectedPoseId)) {
@@ -525,18 +532,44 @@ export function BoneDeformEvalStudioModal({
   const activeScene = projectState.scenes[projectState.activeSceneIndex] ?? projectState.scenes[0];
   const activeCostumeSlot = projectState.costumeSlots[projectState.activeCostumeId];
 
+  const liveAnglesWithDraft = useMemo<JointAngles>(
+    () => ({
+      shoulderDeg: sliderDrafts.getValue("joint.shoulderDeg", projectState.liveAngles.shoulderDeg),
+      elbowDeg: sliderDrafts.getValue("joint.elbowDeg", projectState.liveAngles.elbowDeg),
+      wristDeg: sliderDrafts.getValue("joint.wristDeg", projectState.liveAngles.wristDeg),
+    }),
+    [projectState.liveAngles, sliderDrafts],
+  );
+  const displaySplitPercent = sliderDrafts.getValue("splitPercent", projectState.splitPercent);
+  const displaySceneElbow = activeScene
+    ? sliderDrafts.getValue(
+        `scene.${projectState.activeSceneIndex}.elbow`,
+        activeScene.angles.elbowDeg,
+      )
+    : 0;
+  const displaySceneSleeve = activeScene
+    ? sliderDrafts.getValue(
+        `scene.${projectState.activeSceneIndex}.sleeve`,
+        Math.round(activeScene.sleeveCorrection * 100),
+      )
+    : 0;
+  const displayCostumePivotX = sliderDrafts.getValue(
+    `costume.${projectState.activeCostumeId}.pivotX`,
+    activeCostumeSlot.trialPivotOffsetX,
+  );
+  const displayCostumeSleeve = sliderDrafts.getValue(
+    `costume.${projectState.activeCostumeId}.sleeve`,
+    Math.round(activeCostumeSlot.sleeveCorrection * 100),
+  );
+
   const geometriesByMethod = useMemo(() => {
     const map: Record<BoneDeformMethod, BoneDeformVisualGeometry> = {
-      parent_child: evaluateBoneDeformation("parent_child", activeCostume, projectState.liveAngles),
-      bone: evaluateBoneDeformation("bone", activeCostume, projectState.liveAngles),
-      weighted_mesh: evaluateBoneDeformation(
-        "weighted_mesh",
-        activeCostume,
-        projectState.liveAngles,
-      ),
+      parent_child: evaluateBoneDeformation("parent_child", activeCostume, liveAnglesWithDraft),
+      bone: evaluateBoneDeformation("bone", activeCostume, liveAnglesWithDraft),
+      weighted_mesh: evaluateBoneDeformation("weighted_mesh", activeCostume, liveAnglesWithDraft),
     };
     return map;
-  }, [activeCostume, projectState.liveAngles]);
+  }, [activeCostume, liveAnglesWithDraft]);
 
   const baseCostumeGeometry = useMemo(
     () =>
@@ -555,20 +588,86 @@ export function BoneDeformEvalStudioModal({
   const activeCostumeComparisonGeometry = useMemo(
     () =>
       evaluateBoneDeformation(projectState.activeMethod, activeCostume, activeCostumeSlot.angles, {
-        pivotOffsetX: activeCostumeSlot.trialPivotOffsetX,
+        pivotOffsetX: displayCostumePivotX,
         pivotOffsetY: activeCostumeSlot.trialPivotOffsetY,
-        sleeveCorrection: activeCostumeSlot.sleeveCorrection,
+        sleeveCorrection: displayCostumeSleeve / 100,
       }),
-    [projectState.activeMethod, activeCostume, activeCostumeSlot],
+    [
+      projectState.activeMethod,
+      activeCostume,
+      activeCostumeSlot,
+      displayCostumePivotX,
+      displayCostumeSleeve,
+    ],
   );
 
   const report = useMemo(() => buildBoneEvaluationReport(projectState), [projectState]);
+  const displayReuseCount = sliderDrafts.getValue("eval.reuseCount", report.effectiveReuseCount);
 
   const onCloseRef = useRef(onClose);
   useEffect(() => {
     onCloseRef.current = onClose;
   }, [onClose]);
   const backdropMouseDownRef = useRef(false);
+  const backdropPointerIdRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (!open) {
+      backdropMouseDownRef.current = false;
+      backdropPointerIdRef.current = null;
+      cancelSliderDrag();
+      return;
+    }
+    const handleBlur = () => {
+      backdropMouseDownRef.current = false;
+      backdropPointerIdRef.current = null;
+    };
+    window.addEventListener("blur", handleBlur);
+    return () => {
+      window.removeEventListener("blur", handleBlur);
+      backdropMouseDownRef.current = false;
+      backdropPointerIdRef.current = null;
+    };
+  }, [cancelSliderDrag, open]);
+
+  // タブ・対象切替時は未確定スライダードラッグを破棄
+  const prevScopeRef = useRef({
+    rightTab,
+    projectId,
+    sceneIndex: projectState.activeSceneIndex,
+    costumeId: projectState.activeCostumeId,
+  });
+  useEffect(() => {
+    const prev = prevScopeRef.current;
+    if (
+      prev.rightTab !== rightTab ||
+      prev.projectId !== projectId ||
+      prev.sceneIndex !== projectState.activeSceneIndex ||
+      prev.costumeId !== projectState.activeCostumeId
+    ) {
+      prevScopeRef.current = {
+        rightTab,
+        projectId,
+        sceneIndex: projectState.activeSceneIndex,
+        costumeId: projectState.activeCostumeId,
+      };
+      cancelSliderDrag();
+    }
+  }, [
+    cancelSliderDrag,
+    projectId,
+    projectState.activeCostumeId,
+    projectState.activeSceneIndex,
+    rightTab,
+  ]);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!open) return;
@@ -585,11 +684,25 @@ export function BoneDeformEvalStudioModal({
       projectState.activeMotionPreset === "custom" ? "bend" : projectState.activeMotionPreset,
     );
     const timer = window.setInterval(() => {
+      // 関節スライダードラッグ中は往復自動切替をスキップして仮表示と復元を保護する
+      if (
+        isKeyDragging("joint.shoulderDeg") ||
+        isKeyDragging("joint.elbowDeg") ||
+        isKeyDragging("joint.wristDeg")
+      ) {
+        return;
+      }
       step = (step + 1) % sequence.length;
       boneDeformEvalActions.applyMotionPreset(sequence[step], projectId);
     }, 950);
     return () => window.clearInterval(timer);
-  }, [open, storeState.playingMotionLoop, projectId, projectState.activeMotionPreset]);
+  }, [
+    isKeyDragging,
+    open,
+    storeState.playingMotionLoop,
+    projectId,
+    projectState.activeMotionPreset,
+  ]);
 
   if (!open) return null;
 
@@ -597,7 +710,13 @@ export function BoneDeformEvalStudioModal({
     try {
       await navigator.clipboard.writeText(report.formattedMarkdownJa);
       setCopiedReport(true);
-      window.setTimeout(() => setCopiedReport(false), 1800);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
+        setCopiedReport(false);
+      }, 1800);
     } catch {
       setCopiedReport(false);
     }
@@ -628,16 +747,38 @@ export function BoneDeformEvalStudioModal({
       role="dialog"
       aria-modal="true"
       aria-label="切り絵ボーン・重み付きメッシュ変形 比較評価スタジオ"
-      onMouseDown={(e) => {
-        backdropMouseDownRef.current = e.button === 0 && e.target === e.currentTarget;
+      onPointerDown={(e) => {
+        const isBackdrop = e.button === 0 && e.target === e.currentTarget;
+        if (!isBackdrop) {
+          backdropMouseDownRef.current = false;
+          backdropPointerIdRef.current = null;
+          return;
+        }
+        if (backdropPointerIdRef.current !== null) return;
+        backdropMouseDownRef.current = true;
+        backdropPointerIdRef.current = e.pointerId;
       }}
-      onMouseUp={(e) => {
+      onPointerUp={(e) => {
+        const matchesPointer =
+          backdropPointerIdRef.current !== null && backdropPointerIdRef.current === e.pointerId;
         const shouldClose =
-          backdropMouseDownRef.current && e.button === 0 && e.target === e.currentTarget;
-        backdropMouseDownRef.current = false;
+          matchesPointer &&
+          backdropMouseDownRef.current &&
+          isPrimaryPointerEvent(e) &&
+          e.target === e.currentTarget;
+        if (matchesPointer) {
+          backdropMouseDownRef.current = false;
+          backdropPointerIdRef.current = null;
+        }
         if (shouldClose) {
           boneDeformEvalActions.setPlayingMotionLoop(false);
           onCloseRef.current();
+        }
+      }}
+      onPointerCancel={(e) => {
+        if (backdropPointerIdRef.current === e.pointerId) {
+          backdropMouseDownRef.current = false;
+          backdropPointerIdRef.current = null;
         }
       }}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-3 backdrop-blur-[1px]"
@@ -902,7 +1043,7 @@ export function BoneDeformEvalStudioModal({
                   }
                   costume={activeCostume}
                   baseTorsoContour={projectState.baseArtwork.baseTorsoContour}
-                  splitPercent={projectState.splitPercent}
+                  splitPercent={displaySplitPercent}
                   showBoneOverlay={projectState.showBoneOverlay}
                   showMeshGrid={projectState.showMeshGrid}
                   showDefectOverlay={projectState.showDefectOverlay}
@@ -914,14 +1055,17 @@ export function BoneDeformEvalStudioModal({
                     min={10}
                     max={90}
                     step={5}
-                    value={projectState.splitPercent}
-                    onChange={(e) =>
-                      boneDeformEvalActions.setSplitPercent(Number(e.target.value), projectId)
-                    }
+                    value={displaySplitPercent}
+                    {...sliderDrafts.bindRange(
+                      "splitPercent",
+                      projectState.splitPercent,
+                      undefined,
+                      (val) => boneDeformEvalActions.setSplitPercent(val, projectId),
+                    )}
                     className="w-full accent-[var(--accent-focus)]"
                   />
                   <span className="w-9 shrink-0 text-right font-mono tabular-nums">
-                    {projectState.splitPercent}%
+                    {displaySplitPercent}%
                   </span>
                 </label>
               </div>
@@ -987,7 +1131,7 @@ export function BoneDeformEvalStudioModal({
                         {slider.labelJa}
                       </span>
                       <span className="font-mono text-[10.5px] font-semibold text-[var(--text-primary)] tabular-nums">
-                        {projectState.liveAngles[slider.key]}°
+                        {liveAnglesWithDraft[slider.key]}°
                       </span>
                     </span>
                     <input
@@ -996,13 +1140,14 @@ export function BoneDeformEvalStudioModal({
                       min={slider.min}
                       max={slider.max}
                       step={1}
-                      value={projectState.liveAngles[slider.key]}
-                      onChange={(e) =>
-                        boneDeformEvalActions.setLiveAngles(
-                          { [slider.key]: Number(e.target.value) },
-                          projectId,
-                        )
-                      }
+                      value={liveAnglesWithDraft[slider.key]}
+                      {...sliderDrafts.bindRange(
+                        `joint.${slider.key}`,
+                        projectState.liveAngles[slider.key],
+                        undefined,
+                        (val) =>
+                          boneDeformEvalActions.setLiveAngles({ [slider.key]: val }, projectId),
+                      )}
                       className="w-full accent-[var(--accent-focus)]"
                     />
                   </label>
@@ -1220,9 +1365,7 @@ export function BoneDeformEvalStudioModal({
                       <label className="flex flex-col gap-0.5 text-[var(--text-secondary)]">
                         <span className="flex justify-between">
                           <span>この場面だけひじ角度を微調整</span>
-                          <span className="font-mono tabular-nums">
-                            {activeScene.angles.elbowDeg}°
-                          </span>
+                          <span className="font-mono tabular-nums">{displaySceneElbow}°</span>
                         </span>
                         <input
                           type="range"
@@ -1230,37 +1373,43 @@ export function BoneDeformEvalStudioModal({
                           min={-135}
                           max={10}
                           step={1}
-                          value={activeScene.angles.elbowDeg}
-                          onChange={(e) =>
-                            boneDeformEvalActions.editScenePose(
-                              projectState.activeSceneIndex,
-                              { angles: { elbowDeg: Number(e.target.value) } },
-                              projectId,
-                            )
-                          }
+                          value={displaySceneElbow}
+                          {...sliderDrafts.bindRange(
+                            `scene.${projectState.activeSceneIndex}.elbow`,
+                            activeScene.angles.elbowDeg,
+                            undefined,
+                            (val) =>
+                              boneDeformEvalActions.editScenePose(
+                                projectState.activeSceneIndex,
+                                { angles: { elbowDeg: val } },
+                                projectId,
+                              ),
+                          )}
                           className="w-full accent-[var(--accent-focus)]"
                         />
                       </label>
                       <label className="flex flex-col gap-0.5 text-[var(--text-secondary)]">
                         <span className="flex justify-between">
                           <span>袖ライン手直し補正</span>
-                          <span className="font-mono tabular-nums">
-                            {Math.round(activeScene.sleeveCorrection * 100)}%
-                          </span>
+                          <span className="font-mono tabular-nums">{displaySceneSleeve}%</span>
                         </span>
                         <input
                           type="range"
                           min={0}
                           max={100}
                           step={10}
-                          value={Math.round(activeScene.sleeveCorrection * 100)}
-                          onChange={(e) =>
-                            boneDeformEvalActions.editScenePose(
-                              projectState.activeSceneIndex,
-                              { sleeveCorrection: Number(e.target.value) / 100 },
-                              projectId,
-                            )
-                          }
+                          value={displaySceneSleeve}
+                          {...sliderDrafts.bindRange(
+                            `scene.${projectState.activeSceneIndex}.sleeve`,
+                            Math.round(activeScene.sleeveCorrection * 100),
+                            undefined,
+                            (val) =>
+                              boneDeformEvalActions.editScenePose(
+                                projectState.activeSceneIndex,
+                                { sleeveCorrection: val / 100 },
+                                projectId,
+                              ),
+                          )}
                           className="w-full accent-[var(--accent-focus)]"
                         />
                       </label>
@@ -1382,9 +1531,7 @@ export function BoneDeformEvalStudioModal({
                     <label className="flex flex-col gap-0.5 text-[var(--text-secondary)]">
                       <span className="flex justify-between">
                         <span>肩支点 X 補正</span>
-                        <span className="font-mono tabular-nums">
-                          {activeCostumeSlot.trialPivotOffsetX}px
-                        </span>
+                        <span className="font-mono tabular-nums">{displayCostumePivotX}px</span>
                       </span>
                       <input
                         type="range"
@@ -1392,37 +1539,43 @@ export function BoneDeformEvalStudioModal({
                         min={-10}
                         max={10}
                         step={1}
-                        value={activeCostumeSlot.trialPivotOffsetX}
-                        onChange={(e) =>
-                          boneDeformEvalActions.adjustCostumeTrial(
-                            projectState.activeCostumeId,
-                            { trialPivotOffsetX: Number(e.target.value) },
-                            projectId,
-                          )
-                        }
+                        value={displayCostumePivotX}
+                        {...sliderDrafts.bindRange(
+                          `costume.${projectState.activeCostumeId}.pivotX`,
+                          activeCostumeSlot.trialPivotOffsetX,
+                          undefined,
+                          (val) =>
+                            boneDeformEvalActions.adjustCostumeTrial(
+                              projectState.activeCostumeId,
+                              { trialPivotOffsetX: val },
+                              projectId,
+                            ),
+                        )}
                         className="w-full accent-[var(--accent-focus)]"
                       />
                     </label>
                     <label className="flex flex-col gap-0.5 text-[var(--text-secondary)]">
                       <span className="flex justify-between">
                         <span>衣装袖のゆとり補正</span>
-                        <span className="font-mono tabular-nums">
-                          {Math.round(activeCostumeSlot.sleeveCorrection * 100)}%
-                        </span>
+                        <span className="font-mono tabular-nums">{displayCostumeSleeve}%</span>
                       </span>
                       <input
                         type="range"
                         min={0}
                         max={100}
                         step={10}
-                        value={Math.round(activeCostumeSlot.sleeveCorrection * 100)}
-                        onChange={(e) =>
-                          boneDeformEvalActions.adjustCostumeTrial(
-                            projectState.activeCostumeId,
-                            { sleeveCorrection: Number(e.target.value) / 100 },
-                            projectId,
-                          )
-                        }
+                        value={displayCostumeSleeve}
+                        {...sliderDrafts.bindRange(
+                          `costume.${projectState.activeCostumeId}.sleeve`,
+                          Math.round(activeCostumeSlot.sleeveCorrection * 100),
+                          undefined,
+                          (val) =>
+                            boneDeformEvalActions.adjustCostumeTrial(
+                              projectState.activeCostumeId,
+                              { sleeveCorrection: val / 100 },
+                              projectId,
+                            ),
+                        )}
                         className="w-full accent-[var(--accent-focus)]"
                       />
                     </label>
@@ -1487,7 +1640,7 @@ export function BoneDeformEvalStudioModal({
                       <span className="flex justify-between">
                         <span>評価再利用回数</span>
                         <span className="font-mono font-semibold text-[var(--text-primary)]">
-                          {report.effectiveReuseCount} 回
+                          {displayReuseCount} 回
                         </span>
                       </span>
                       <input
@@ -1496,13 +1649,13 @@ export function BoneDeformEvalStudioModal({
                         min={1}
                         max={12}
                         step={1}
-                        value={report.effectiveReuseCount}
-                        onChange={(e) =>
-                          boneDeformEvalActions.setSimulationReuseCount(
-                            Number(e.target.value),
-                            projectId,
-                          )
-                        }
+                        value={displayReuseCount}
+                        {...sliderDrafts.bindRange(
+                          "eval.reuseCount",
+                          report.effectiveReuseCount,
+                          undefined,
+                          (val) => boneDeformEvalActions.setSimulationReuseCount(val, projectId),
+                        )}
                         className="w-full accent-[var(--accent-focus)]"
                       />
                     </label>
