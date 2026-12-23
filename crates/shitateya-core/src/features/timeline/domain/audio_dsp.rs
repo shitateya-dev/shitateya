@@ -627,14 +627,14 @@ impl ClipAudioDspSpec {
     /// Splits DSP settings when a clip is cut at `split_offset_ms` (`left_dur = split_offset_ms`,
     /// `right_dur = orig_dur - split_offset_ms`).
     pub fn split_at(&self, split_offset_ms: u32, right_duration_ms: u32) -> (Self, Self) {
-        let left_kfs: Vec<AudioVolumeKeyframe> = self
-            .volume_keyframes
+        let mut sorted_vol = self.volume_keyframes.clone();
+        sorted_vol.sort_by_key(|kf| kf.time_ms);
+        let mut left_kfs: Vec<AudioVolumeKeyframe> = sorted_vol
             .iter()
             .filter(|kf| kf.time_ms <= split_offset_ms)
             .cloned()
             .collect();
-        let right_kfs: Vec<AudioVolumeKeyframe> = self
-            .volume_keyframes
+        let mut right_kfs: Vec<AudioVolumeKeyframe> = sorted_vol
             .iter()
             .filter(|kf| kf.time_ms >= split_offset_ms)
             .map(|kf| AudioVolumeKeyframe {
@@ -643,16 +643,44 @@ impl ClipAudioDspSpec {
                 interpolation: kf.interpolation,
             })
             .collect();
+        if let (Some(first), Some(last)) = (sorted_vol.first(), sorted_vol.last()) {
+            let has_exact = sorted_vol.iter().any(|kf| kf.time_ms == split_offset_ms);
+            if !has_exact && first.time_ms < split_offset_ms && split_offset_ms < last.time_ms {
+                let interp = sorted_vol
+                    .windows(2)
+                    .find(|pair| {
+                        pair[0].time_ms < split_offset_ms && split_offset_ms < pair[1].time_ms
+                    })
+                    .map_or(AudioVolumeInterpolation::Linear, |pair| {
+                        pair[0].interpolation
+                    });
+                let boundary_db =
+                    evaluate_volume_keyframes_db(&sorted_vol, f64::from(split_offset_ms) / 1_000.0);
+                left_kfs.push(AudioVolumeKeyframe {
+                    time_ms: split_offset_ms,
+                    gain_db: boundary_db,
+                    interpolation: interp,
+                });
+                right_kfs.insert(
+                    0,
+                    AudioVolumeKeyframe {
+                        time_ms: 0,
+                        gain_db: boundary_db,
+                        interpolation: interp,
+                    },
+                );
+            }
+        }
 
         let split_u64 = u64::from(split_offset_ms);
-        let left_pan_kfs: Vec<AudioPanKeyframe> = self
-            .pan_keyframes
+        let mut sorted_pan = self.pan_keyframes.clone();
+        sorted_pan.sort_by_key(|kf| kf.offset_ms);
+        let mut left_pan_kfs: Vec<AudioPanKeyframe> = sorted_pan
             .iter()
             .filter(|kf| kf.offset_ms <= split_u64)
             .cloned()
             .collect();
-        let right_pan_kfs: Vec<AudioPanKeyframe> = self
-            .pan_keyframes
+        let mut right_pan_kfs: Vec<AudioPanKeyframe> = sorted_pan
             .iter()
             .filter(|kf| kf.offset_ms >= split_u64)
             .map(|kf| AudioPanKeyframe {
@@ -661,6 +689,30 @@ impl ClipAudioDspSpec {
                 easing: kf.easing.clone(),
             })
             .collect();
+        if let (Some(first), Some(last)) = (sorted_pan.first(), sorted_pan.last()) {
+            let has_exact = sorted_pan.iter().any(|kf| kf.offset_ms == split_u64);
+            if !has_exact && first.offset_ms < split_u64 && split_u64 < last.offset_ms {
+                let easing = sorted_pan
+                    .windows(2)
+                    .find(|pair| pair[0].offset_ms < split_u64 && split_u64 < pair[1].offset_ms)
+                    .map_or_else(default_pan_easing, |pair| pair[0].easing.clone());
+                let boundary_pan =
+                    evaluate_pan_keyframes(&sorted_pan, split_u64 as f64 / 1_000.0) as f32;
+                left_pan_kfs.push(AudioPanKeyframe {
+                    offset_ms: split_u64,
+                    pan: boundary_pan,
+                    easing: easing.clone(),
+                });
+                right_pan_kfs.insert(
+                    0,
+                    AudioPanKeyframe {
+                        offset_ms: 0,
+                        pan: boundary_pan,
+                        easing,
+                    },
+                );
+            }
+        }
 
         let left = Self {
             volume_keyframes: left_kfs,
