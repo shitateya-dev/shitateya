@@ -343,14 +343,19 @@ function round2(value: number): number {
 }
 
 function clamp(value: number, min: number, max: number): number {
+  if (!Number.isFinite(value)) return min;
   return Math.max(min, Math.min(max, value));
+}
+
+function finiteOr(value: number | undefined, fallback: number): number {
+  return typeof value === "number" && Number.isFinite(value) ? value : fallback;
 }
 
 export function clampJointAngles(angles: JointAngles): JointAngles {
   return {
-    shoulderDeg: round1(clamp(angles.shoulderDeg, -115, 35)),
-    elbowDeg: round1(clamp(angles.elbowDeg, -135, 10)),
-    wristDeg: round1(clamp(angles.wristDeg, -60, 45)),
+    shoulderDeg: round1(clamp(finiteOr(angles.shoulderDeg, 0), -115, 35)),
+    elbowDeg: round1(clamp(finiteOr(angles.elbowDeg, 0), -135, 10)),
+    wristDeg: round1(clamp(finiteOr(angles.wristDeg, 0), -60, 45)),
   };
 }
 
@@ -609,9 +614,9 @@ export function evaluateBoneDeformation(
   },
 ): BoneDeformVisualGeometry {
   const angles = clampJointAngles(rawAngles);
-  const pivotOffsetX = options?.pivotOffsetX ?? 0;
-  const pivotOffsetY = options?.pivotOffsetY ?? 0;
-  const sleeveCorrection = clamp(options?.sleeveCorrection ?? 0, 0, 1);
+  const pivotOffsetX = finiteOr(options?.pivotOffsetX, 0);
+  const pivotOffsetY = finiteOr(options?.pivotOffsetY, 0);
+  const sleeveCorrection = clamp(finiteOr(options?.sleeveCorrection, 0), 0, 1);
 
   const shoulder: Point2D = {
     x: round2(costume.pivots.shoulder.x + pivotOffsetX),
@@ -1203,12 +1208,12 @@ export function editSceneIndependently(
     };
   }
   const nextAngles = clampJointAngles({
-    shoulderDeg: patch.angles?.shoulderDeg ?? targetScene.angles.shoulderDeg,
-    elbowDeg: patch.angles?.elbowDeg ?? targetScene.angles.elbowDeg,
-    wristDeg: patch.angles?.wristDeg ?? targetScene.angles.wristDeg,
+    shoulderDeg: finiteOr(patch.angles?.shoulderDeg, targetScene.angles.shoulderDeg),
+    elbowDeg: finiteOr(patch.angles?.elbowDeg, targetScene.angles.elbowDeg),
+    wristDeg: finiteOr(patch.angles?.wristDeg, targetScene.angles.wristDeg),
   });
   const nextCorrection =
-    typeof patch.sleeveCorrection === "number"
+    typeof patch.sleeveCorrection === "number" && Number.isFinite(patch.sleeveCorrection)
       ? clamp(round2(patch.sleeveCorrection), 0, 1)
       : targetScene.sleeveCorrection;
   const nextNote =
@@ -1303,15 +1308,15 @@ export function adjustCostumeComparisonSlot(
   const nextSlot: BoneCostumeComparisonSlot = {
     ...prev,
     trialPivotOffsetX:
-      typeof patch.trialPivotOffsetX === "number"
+      typeof patch.trialPivotOffsetX === "number" && Number.isFinite(patch.trialPivotOffsetX)
         ? round1(clamp(patch.trialPivotOffsetX, -12, 12))
         : prev.trialPivotOffsetX,
     trialPivotOffsetY:
-      typeof patch.trialPivotOffsetY === "number"
+      typeof patch.trialPivotOffsetY === "number" && Number.isFinite(patch.trialPivotOffsetY)
         ? round1(clamp(patch.trialPivotOffsetY, -12, 12))
         : prev.trialPivotOffsetY,
     sleeveCorrection:
-      typeof patch.sleeveCorrection === "number"
+      typeof patch.sleeveCorrection === "number" && Number.isFinite(patch.sleeveCorrection)
         ? round2(clamp(patch.sleeveCorrection, 0, 1))
         : prev.sleeveCorrection,
     trialNoteJa: typeof patch.trialNoteJa === "string" ? patch.trialNoteJa : prev.trialNoteJa,

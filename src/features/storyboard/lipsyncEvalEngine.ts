@@ -776,6 +776,10 @@ export function formatFrameTimecode24(frameIndex: number): string {
   return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}+${String(remFrames).padStart(2, "0")}`;
 }
 
+function finiteOr(value: number | undefined, fallback: number): number {
+  return typeof value === "number" && Number.isFinite(value) ? value : fallback;
+}
+
 /**
  * ローカル完結の音声振幅・第1/第2フォルマント帯域から母音口形を推定する。
  * 外部通信・外部 API 呼び出しは一切行わない。
@@ -784,12 +788,18 @@ export function classifyAcousticMouthViseme(
   frame: DialogueAudioFrame,
   params: MouthProposalParams,
 ): MouthViseme {
-  const gate = Math.max(0.005, params.silenceGateThreshold);
+  const gate = Math.max(
+    0.005,
+    finiteOr(params.silenceGateThreshold, DEFAULT_MOUTH_PARAMS.silenceGateThreshold),
+  );
   if (frame.rmsAmplitude < gate) {
     return "closed";
   }
 
-  const sensitivity = Math.max(0.4, Math.min(2.0, params.vowelSensitivity));
+  const sensitivity = Math.max(
+    0.4,
+    Math.min(2.0, finiteOr(params.vowelSensitivity, DEFAULT_MOUTH_PARAMS.vowelSensitivity)),
+  );
   const candidates: readonly MouthViseme[] = ["a", "i", "u", "e", "o"];
   let best: MouthViseme = "a";
   let bestScore = Number.POSITIVE_INFINITY;
@@ -850,7 +860,10 @@ export function generateMouthProposal(
 
   // 2. Smooth 1-frame chatter while preserving real transitions (minHoldFrames)
   const smoothed = [...rawVisemes];
-  const minHold = Math.max(1, Math.min(6, Math.round(params.minHoldFrames)));
+  const minHold = Math.max(
+    1,
+    Math.min(6, Math.round(finiteOr(params.minHoldFrames, DEFAULT_MOUTH_PARAMS.minHoldFrames))),
+  );
   if (minHold > 1) {
     let runStart = 0;
     while (runStart < smoothed.length) {
@@ -944,10 +957,25 @@ export function generateBlinkProposal(
 
   const effectiveMinPause = Math.max(
     4,
-    Math.round(params.minPauseFrames / Math.max(0.5, Math.min(1.8, params.blinkSensitivity))),
+    Math.round(
+      finiteOr(params.minPauseFrames, DEFAULT_BLINK_PARAMS.minPauseFrames) /
+        Math.max(
+          0.5,
+          Math.min(1.8, finiteOr(params.blinkSensitivity, DEFAULT_BLINK_PARAMS.blinkSensitivity)),
+        ),
+    ),
   );
-  const cadence = Math.max(12, Math.round(params.blinkCadenceFrames));
-  const duration = Math.max(2, Math.min(6, Math.round(params.blinkDurationFrames)));
+  const cadence = Math.max(
+    12,
+    Math.round(finiteOr(params.blinkCadenceFrames, DEFAULT_BLINK_PARAMS.blinkCadenceFrames)),
+  );
+  const duration = Math.max(
+    2,
+    Math.min(
+      6,
+      Math.round(finiteOr(params.blinkDurationFrames, DEFAULT_BLINK_PARAMS.blinkDurationFrames)),
+    ),
+  );
 
   // Detect natural acting pauses from low-energy acoustic spans (local-only, independent of mouth state)
   const silenceThresholdForBlink = 0.085;
@@ -1116,9 +1144,12 @@ export function reproposeMouthChannel(
   nextParams: Partial<MouthProposalParams>,
 ): LipsyncEvalDocument {
   const mouthParams: MouthProposalParams = {
-    silenceGateThreshold: nextParams.silenceGateThreshold ?? doc.mouthParams.silenceGateThreshold,
-    vowelSensitivity: nextParams.vowelSensitivity ?? doc.mouthParams.vowelSensitivity,
-    minHoldFrames: nextParams.minHoldFrames ?? doc.mouthParams.minHoldFrames,
+    silenceGateThreshold: finiteOr(
+      nextParams.silenceGateThreshold,
+      doc.mouthParams.silenceGateThreshold,
+    ),
+    vowelSensitivity: finiteOr(nextParams.vowelSensitivity, doc.mouthParams.vowelSensitivity),
+    minHoldFrames: finiteOr(nextParams.minHoldFrames, doc.mouthParams.minHoldFrames),
   };
   const { character, expression } = resolveActiveCharacterAndExpression(
     doc.characters,
@@ -1150,10 +1181,13 @@ export function reproposeBlinkChannel(
   nextParams: Partial<BlinkProposalParams>,
 ): LipsyncEvalDocument {
   const blinkParams: BlinkProposalParams = {
-    minPauseFrames: nextParams.minPauseFrames ?? doc.blinkParams.minPauseFrames,
-    blinkCadenceFrames: nextParams.blinkCadenceFrames ?? doc.blinkParams.blinkCadenceFrames,
-    blinkDurationFrames: nextParams.blinkDurationFrames ?? doc.blinkParams.blinkDurationFrames,
-    blinkSensitivity: nextParams.blinkSensitivity ?? doc.blinkParams.blinkSensitivity,
+    minPauseFrames: finiteOr(nextParams.minPauseFrames, doc.blinkParams.minPauseFrames),
+    blinkCadenceFrames: finiteOr(nextParams.blinkCadenceFrames, doc.blinkParams.blinkCadenceFrames),
+    blinkDurationFrames: finiteOr(
+      nextParams.blinkDurationFrames,
+      doc.blinkParams.blinkDurationFrames,
+    ),
+    blinkSensitivity: finiteOr(nextParams.blinkSensitivity, doc.blinkParams.blinkSensitivity),
   };
   const { character, expression } = resolveActiveCharacterAndExpression(
     doc.characters,
@@ -1275,7 +1309,9 @@ export function applyManualMouthEdit(
   frameIndex: number,
   viseme: MouthViseme,
 ): LipsyncEvalDocument {
-  if (frameIndex < 0 || frameIndex >= doc.sample.totalFrames) return doc;
+  if (!Number.isInteger(frameIndex) || frameIndex < 0 || frameIndex >= doc.sample.totalFrames) {
+    return doc;
+  }
   const { character, expression } = resolveActiveCharacterAndExpression(
     doc.characters,
     doc.selectedCharacterId,
@@ -1317,7 +1353,9 @@ export function applyManualBlinkEdit(
   frameIndex: number,
   blinkState: BlinkState,
 ): LipsyncEvalDocument {
-  if (frameIndex < 0 || frameIndex >= doc.sample.totalFrames) return doc;
+  if (!Number.isInteger(frameIndex) || frameIndex < 0 || frameIndex >= doc.sample.totalFrames) {
+    return doc;
+  }
   const { character, expression } = resolveActiveCharacterAndExpression(
     doc.characters,
     doc.selectedCharacterId,
@@ -1358,7 +1396,9 @@ export function toggleLockedHoldFrame(
   frameIndex: number,
   noteJa = "演出確定の手決め止めコマ",
 ): LipsyncEvalDocument {
-  if (frameIndex < 0 || frameIndex >= doc.sample.totalFrames) return doc;
+  if (!Number.isInteger(frameIndex) || frameIndex < 0 || frameIndex >= doc.sample.totalFrames) {
+    return doc;
+  }
   const { character, expression } = resolveActiveCharacterAndExpression(
     doc.characters,
     doc.selectedCharacterId,

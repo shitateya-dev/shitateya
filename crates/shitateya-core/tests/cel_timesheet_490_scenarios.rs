@@ -70,7 +70,7 @@ fn decode_mp4_frame_rgb(mp4: &Path, frame_index: u32, out_png: &Path) -> RgbaIma
     let out = Command::new(&ffmpeg.path)
         .args(["-y", "-i"])
         .arg(mp4)
-        .args(["-vf", &expr, "-vsync", "0", "-frames:v", "1"])
+        .args(["-vf", &expr, "-fps_mode", "passthrough", "-frames:v", "1"])
         .arg(out_png)
         .output()
         .expect("run ffmpeg extract");

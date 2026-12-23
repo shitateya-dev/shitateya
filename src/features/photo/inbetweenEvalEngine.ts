@@ -2090,7 +2090,14 @@ export function resolveComparisonFrameStrokes(
   readonly candidateStrokes: readonly InbetweenStroke[];
   readonly activeAnomalies: readonly InbetweenAnomaly[];
 } {
-  const safeIndex = Math.max(0, Math.min(scene.frames.length - 1, Math.floor(frameIndex)));
+  const maxIndex = Math.max(0, scene.frames.length - 1);
+  const safeIndex = Number.isNaN(frameIndex)
+    ? 0
+    : frameIndex === Number.POSITIVE_INFINITY
+      ? maxIndex
+      : frameIndex === Number.NEGATIVE_INFINITY
+        ? 0
+        : Math.max(0, Math.min(maxIndex, Math.floor(frameIndex)));
   const frame = scene.frames[safeIndex];
   if (frame.role === "inbetween" && frame.candidate) {
     return {
