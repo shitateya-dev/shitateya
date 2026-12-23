@@ -210,13 +210,14 @@ export interface StrictSubtitleNumberOptions {
   readonly max?: number;
   readonly integer?: boolean;
   readonly allowNegative?: boolean;
+  readonly allowZero?: boolean;
   readonly clamp?: boolean;
 }
 
 /**
  * 字幕パネル用の厳密数値パーサー。
  * 空欄・部分数値（`50px`, `100abc`）・指数表記（`1e3`）・16進表記（`0x10`）・NaN/Infinity を拒否し、
- * `clamp: true` なら境界クランプ、`false` なら範囲外を `null` で返す。
+ * `allowZero: false` なら `0` を拒否、`clamp: true` なら境界クランプ、`false` なら範囲外を `null` で返す。
  */
 export function parseStrictSubtitleNumber(
   raw: string,
@@ -229,6 +230,7 @@ export function parseStrictSubtitleNumber(
   if (!Number.isFinite(parsed)) return null;
   const allowNegative = options.allowNegative ?? (options.min !== undefined && options.min < 0);
   if (!allowNegative && parsed < 0) return null;
+  if (options.allowZero === false && parsed === 0) return null;
   if (options.integer && !Number.isInteger(parsed)) return null;
 
   let value = Object.is(parsed, -0) ? 0 : parsed;
@@ -346,6 +348,7 @@ interface DraftNumberInputProps {
   readonly step?: number;
   readonly integer?: boolean;
   readonly allowNegative?: boolean;
+  readonly allowZero?: boolean;
   readonly clamp?: boolean;
   readonly disabled?: boolean;
   readonly ariaLabel: string;
@@ -369,6 +372,7 @@ function DraftNumberInput({
   step = 1,
   integer = false,
   allowNegative,
+  allowZero = true,
   clamp = true,
   disabled = false,
   ariaLabel,
@@ -383,15 +387,18 @@ function DraftNumberInput({
   const [focused, setFocused] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const skipBlurRef = useRef<"enter" | "escape" | null>(null);
+  const draftRef = useRef(formatted);
 
   useEffect(() => {
     if (!focused) {
+      draftRef.current = formatted;
       setDraft(formatted);
     }
   }, [formatted, focused]);
 
   useEffect(() => {
     if (disabled) {
+      draftRef.current = formatted;
       setFocused(false);
       setDraft(formatted);
       skipBlurRef.current = null;
@@ -400,6 +407,7 @@ function DraftNumberInput({
 
   const revert = useCallback(() => {
     skipBlurRef.current = "escape";
+    draftRef.current = formatted;
     setDraft(formatted);
     setFocused(false);
     inputRef.current?.blur();
@@ -409,15 +417,25 @@ function DraftNumberInput({
 
   const commitRaw = (raw: string) => {
     if (disabled) return;
-    const parsed = parseStrictSubtitleNumber(raw, { min, max, integer, allowNegative, clamp });
+    const parsed = parseStrictSubtitleNumber(raw, {
+      min,
+      max,
+      integer,
+      allowNegative,
+      allowZero,
+      clamp,
+    });
     if (parsed === null) {
+      draftRef.current = formatted;
       setDraft(formatted);
       if (raw.trim() !== "") {
         onInvalid?.(raw);
       }
       return;
     }
-    setDraft(formatValue(parsed));
+    const nextFormatted = formatValue(parsed);
+    draftRef.current = nextFormatted;
+    setDraft(nextFormatted);
     if (Math.abs(parsed - value) > 1e-9) {
       onCommit(parsed);
     }
@@ -435,10 +453,15 @@ function DraftNumberInput({
       data-step={step}
       value={focused ? draft : formatted}
       onFocus={() => {
+        skipBlurRef.current = null;
+        draftRef.current = formatted;
         setFocused(true);
         setDraft(formatted);
       }}
-      onChange={(e) => setDraft(e.target.value)}
+      onChange={(e) => {
+        draftRef.current = e.target.value;
+        setDraft(e.target.value);
+      }}
       onKeyDown={(e: KeyboardEvent<HTMLInputElement>) => {
         if (isImeComposingStudioKey(e) || e.repeat) return;
         const inputEl = e.currentTarget;
@@ -446,7 +469,7 @@ function DraftNumberInput({
           e.preventDefault();
           e.stopPropagation();
           skipBlurRef.current = "enter";
-          const currentDraft = draft;
+          const currentDraft = draftRef.current;
           setFocused(false);
           commitRaw(currentDraft);
           inputEl.blur();
@@ -454,6 +477,7 @@ function DraftNumberInput({
           e.preventDefault();
           e.stopPropagation();
           skipBlurRef.current = "escape";
+          draftRef.current = formatted;
           setDraft(formatted);
           setFocused(false);
           inputEl.blur();
@@ -466,7 +490,7 @@ function DraftNumberInput({
         if (skipReason === "enter" || skipReason === "escape") {
           return;
         }
-        commitRaw(draft);
+        commitRaw(draftRef.current);
       }}
       className={className}
     />
@@ -511,7 +535,8 @@ export async function insertTitleTemplateToTimeline(
   if (!studio.timeline) return null;
   const subtitleTrack = studio.timeline.tracks.find((track) => track.kind === "subtitle") ?? null;
   if (!subtitleTrack) {
-    await studio.addTrack("subtitle");
+    const added = await studio.addTrack("subtitle");
+    if (added === null) return null;
   }
 
   const existingCues = subtitleTrack?.subtitleCues ?? [];
@@ -522,7 +547,8 @@ export async function insertTitleTemplateToTimeline(
     style: { ...payload.subtitleCue.style },
   };
 
-  await studio.upsertSubtitleCue(cue);
+  const up = await studio.upsertSubtitleCue(cue);
+  if (up === null) return null;
   studio.setSelectedSubtitleCueId(cue.id);
 
   const durationLabel = (payload.durationMs / 1000).toFixed(1);
@@ -576,7 +602,8 @@ export async function applyAutoAlignedSubtitlesToTimeline(
   if (!studio.timeline || cues.length === 0) return null;
   const subtitleTrack = studio.timeline.tracks.find((track) => track.kind === "subtitle") ?? null;
   if (!subtitleTrack) {
-    await studio.addTrack("subtitle");
+    const added = await studio.addTrack("subtitle");
+    if (added === null) return null;
   }
 
   const runningExisting: SubtitleCueDto[] = [...(subtitleTrack?.subtitleCues ?? [])];
@@ -589,7 +616,8 @@ export async function applyAutoAlignedSubtitlesToTimeline(
       id: uniqueId,
       style: { ...draft.style },
     };
-    await studio.upsertSubtitleCue(cue);
+    const up = await studio.upsertSubtitleCue(cue);
+    if (up === null) return null;
     runningExisting.push(cue);
     inserted.push(cue);
   }
@@ -969,7 +997,7 @@ export function SubtitleInspectorTab({
   const mountedRef = useRef(true);
   const asyncTokenRef = useRef(0);
   const audioTokenRef = useRef(0);
-  const downloadTimersRef = useRef<Set<number>>(new Set());
+  const downloadTimersRef = useRef<Map<number, string>>(new Map());
   const batchStyleUndoRef = useRef<Array<Record<string, SubtitleCueDto["style"]>>>([]);
   const batchStyleRedoRef = useRef<Array<Record<string, SubtitleCueDto["style"]>>>([]);
   const [batchStyleHistory, setBatchStyleHistory] = useState({ undo: 0, redo: 0 });
@@ -1005,6 +1033,7 @@ export function SubtitleInspectorTab({
     cues.find((c) => c.id === studio.selectedSubtitleCueId) ?? cues[0] ?? null;
   const selectedCueId = selectedCue?.id ?? null;
   const prevSelectedCueIdRef = useRef<string | null>(selectedCueId);
+  const fileLockRef = useRef(false);
   const isBusy = batchBusy || autoCapBusy;
 
   useEffect(() => {
@@ -1012,8 +1041,13 @@ export function SubtitleInspectorTab({
     return () => {
       mountedRef.current = false;
       if (typeof window !== "undefined") {
-        for (const id of downloadTimersRef.current) {
+        for (const [id, url] of downloadTimersRef.current) {
           window.clearTimeout(id);
+          try {
+            URL.revokeObjectURL(url);
+          } catch {
+            // Ignore revoke failures on detached URLs
+          }
         }
         downloadTimersRef.current.clear();
       }
@@ -1028,6 +1062,7 @@ export function SubtitleInspectorTab({
     audioTokenRef.current += 1;
     setBatchBusy(false);
     setAutoCapBusy(false);
+    fileLockRef.current = false;
     setTypewriterDraft(null);
     setPendingAnimationError(null);
     setSrtBuffer("");
@@ -1056,28 +1091,55 @@ export function SubtitleInspectorTab({
     prevSelectedCueIdRef.current = selectedCueId;
     setTypewriterDraft(null);
     setPendingAnimationError(null);
+    setFocusedField((cur) => (cur === "typewriter" ? null : cur));
   }, [selectedCueId]);
 
-  // Focus-only LIFO Escape handlers (released on blur, unmount, or disabled)
-  useFocusOnlyEscape(focusedField === "newText", isBusy, () => {
-    setNewText("");
-    newTextInputRef.current?.blur();
-  });
-  useFocusOnlyEscape(focusedField === "search", false, () => {
+  const isTypewriterVisible =
+    activeView === "editor" &&
+    !isBusy &&
+    Boolean(selectedCue) &&
+    selectedCue?.style.animation === "typewriter";
+
+  // Clear focusedField if its backing element unmounts due to view/animation change
+  useEffect(() => {
+    if (activeView !== "editor") {
+      setFocusedField(null);
+    }
+  }, [activeView]);
+  useEffect(() => {
+    if (!isTypewriterVisible) {
+      setFocusedField((cur) => (cur === "typewriter" ? null : cur));
+    }
+  }, [isTypewriterVisible]);
+
+  // Focus-only LIFO Escape handlers (strictly aligned with mount + disabled state)
+  useFocusOnlyEscape(
+    activeView === "editor" && focusedField === "newText",
+    isBusy || !timeline,
+    () => {
+      setNewText("");
+      newTextInputRef.current?.blur();
+    },
+  );
+  useFocusOnlyEscape(activeView === "editor" && focusedField === "search", false, () => {
     setSearchQuery("");
     setBatchEditNotice(null);
     searchInputRef.current?.blur();
   });
-  useFocusOnlyEscape(focusedField === "replace", false, () => {
+  useFocusOnlyEscape(activeView === "editor" && focusedField === "replace", false, () => {
     setReplaceText("");
     setBatchEditNotice(null);
     replaceInputRef.current?.blur();
   });
-  useFocusOnlyEscape(focusedField === "offset", isBusy, () => {
-    setOffsetInputMs("500");
-    offsetInputRef.current?.blur();
-  });
-  useFocusOnlyEscape(focusedField === "typewriter", false, () => {
+  useFocusOnlyEscape(
+    activeView === "editor" && focusedField === "offset",
+    isBusy || cues.length === 0,
+    () => {
+      setOffsetInputMs("500");
+      offsetInputRef.current?.blur();
+    },
+  );
+  useFocusOnlyEscape(isTypewriterVisible && focusedField === "typewriter", false, () => {
     setTypewriterDraft(null);
     setPendingAnimationError(null);
     typewriterInputRef.current?.blur();
@@ -1195,7 +1257,7 @@ export function SubtitleInspectorTab({
             // Ignore revoke failures on detached URLs
           }
         }, 1000);
-        downloadTimersRef.current.add(timerId);
+        downloadTimersRef.current.set(timerId, url);
       }
       return true;
     } catch {
@@ -1304,7 +1366,13 @@ export function SubtitleInspectorTab({
       }
       if (applyDefaultToExisting && cues.length > 0) {
         for (const cue of cues) {
-          if (!mountedRef.current || activeProjectIdRef.current !== startProjectId) return;
+          if (
+            !mountedRef.current ||
+            activeProjectIdRef.current !== startProjectId ||
+            asyncTokenRef.current !== token
+          ) {
+            return;
+          }
           const up = await studio.upsertSubtitleCue({
             ...cue,
             style: { ...result.style },
@@ -1350,7 +1418,7 @@ export function SubtitleInspectorTab({
   };
 
   const updateSelectedCue = (patch: Partial<SubtitleCueDto>) => {
-    if (!selectedCue) return;
+    if (!selectedCue || isBusy) return;
     const rawStart = patch.startMs ?? selectedCue.startMs;
     const rawEnd = patch.endMs ?? selectedCue.endMs;
     const nextStart = Math.max(
@@ -1384,7 +1452,7 @@ export function SubtitleInspectorTab({
   };
 
   const updateSelectedStyle = (patch: Partial<SubtitleCueDto["style"]>) => {
-    if (!selectedCue) return;
+    if (!selectedCue || isBusy) return;
     const nextStyle = {
       ...selectedCue.style,
       ...patch,
@@ -1485,7 +1553,7 @@ export function SubtitleInspectorTab({
   }, [selectedCue, studio.playheadMs]);
 
   const handleTypewriterRevealDraftChange = (rawValue: string) => {
-    if (!selectedCue) return;
+    if (!selectedCue || isBusy) return;
     setTypewriterDraft({ cueId: selectedCue.id, rawValue });
     const trimmed = rawValue.trim();
     if (trimmed === "") {
@@ -1494,13 +1562,14 @@ export function SubtitleInspectorTab({
       return;
     }
     const parsed = parseStrictSubtitleNumber(trimmed, {
+      integer: true,
       allowNegative: true,
       clamp: false,
     });
     if (parsed === null) {
       setPendingAnimationError({
         cueId: selectedCue.id,
-        message: "タイプライターの文字送り完了時間は 1ms 以上の数値で指定してください",
+        message: "タイプライターの文字送り完了時間は 1ms 以上の整数で指定してください",
       });
       return;
     }
@@ -1517,18 +1586,20 @@ export function SubtitleInspectorTab({
       return;
     }
     setPendingAnimationError(null);
-    updateSelectedStyle({ typewriterRevealMs: Math.round(parsed) });
+    updateSelectedStyle({ typewriterRevealMs: parsed });
   };
 
   const handleImportSubtitleText = async (
     rawText: string,
     fileName?: string,
     replace = replaceOnImport,
+    existingLock?: { readonly startProjectId: string | null; readonly token: number },
   ) => {
-    if (!rawText.trim() || isBusy) return;
-    const startProjectId = activeProjectIdRef.current;
-    const token = ++asyncTokenRef.current;
-    setBatchBusy(true);
+    if (!rawText.trim()) return;
+    if (!existingLock && isBusy) return;
+    const startProjectId = existingLock ? existingLock.startProjectId : activeProjectIdRef.current;
+    const token = existingLock ? existingLock.token : ++asyncTokenRef.current;
+    if (!existingLock) setBatchBusy(true);
     try {
       const parsed = parseSubtitleFile(rawText, {
         fileName,
@@ -1562,26 +1633,51 @@ export function SubtitleInspectorTab({
       const label = parsed.format.toUpperCase();
       setSrtStatus(`${label} から ${parsed.cues.length} 件を読み込みました${skipNote}`, "ok");
     } catch {
-      if (mountedRef.current && activeProjectIdRef.current === startProjectId) {
+      if (
+        mountedRef.current &&
+        activeProjectIdRef.current === startProjectId &&
+        asyncTokenRef.current === token
+      ) {
         setSrtStatus("字幕ファイルの解析または読み込みに失敗しました", "error");
       }
     } finally {
-      if (mountedRef.current && asyncTokenRef.current === token) {
+      if (!existingLock && mountedRef.current && asyncTokenRef.current === token) {
         setBatchBusy(false);
       }
     }
   };
 
   const handleSubtitleFile = async (file: File | null | undefined) => {
-    if (!file || isBusy) return;
+    if (!file || isBusy || fileLockRef.current) return;
+    fileLockRef.current = true;
     const startProjectId = activeProjectIdRef.current;
-    const read = await readSubtitleTextFileSafely(file);
-    if (!mountedRef.current || activeProjectIdRef.current !== startProjectId) return;
-    if (!read.ok) {
-      setSrtStatus(`ファイルの読み込みに失敗しました: ${file.name}（${read.message}）`, "error");
-      return;
+    const token = ++asyncTokenRef.current;
+    setBatchBusy(true);
+    try {
+      const read = await readSubtitleTextFileSafely(file);
+      if (
+        !mountedRef.current ||
+        activeProjectIdRef.current !== startProjectId ||
+        asyncTokenRef.current !== token
+      ) {
+        return;
+      }
+      if (!read.ok) {
+        setSrtStatus(`ファイルの読み込みに失敗しました: ${file.name}（${read.message}）`, "error");
+        return;
+      }
+      await handleImportSubtitleText(read.text, file.name, replaceOnImport, {
+        startProjectId,
+        token,
+      });
+    } finally {
+      if (asyncTokenRef.current === token) {
+        fileLockRef.current = false;
+      }
+      if (mountedRef.current && asyncTokenRef.current === token) {
+        setBatchBusy(false);
+      }
     }
-    await handleImportSubtitleText(read.text, file.name, replaceOnImport);
   };
 
   const handleFileInputChange = (event: ChangeEvent<HTMLInputElement>) => {
@@ -1693,7 +1789,13 @@ export function SubtitleInspectorTab({
     try {
       const styledCues = applyStyleToAllCues(cues, selectedCue.style);
       for (const cue of styledCues) {
-        if (!mountedRef.current || activeProjectIdRef.current !== startProjectId) return;
+        if (
+          !mountedRef.current ||
+          activeProjectIdRef.current !== startProjectId ||
+          asyncTokenRef.current !== token
+        ) {
+          return;
+        }
         const res = await studio.upsertSubtitleCue(cue);
         if (res === null) {
           setSrtStatus("一部字幕へのスタイル一括適用に失敗しました", "error");
@@ -1729,7 +1831,13 @@ export function SubtitleInspectorTab({
       for (const cue of shifted) {
         const orig = originalById.get(cue.id);
         if (!orig || orig.startMs !== cue.startMs || orig.endMs !== cue.endMs) {
-          if (!mountedRef.current || activeProjectIdRef.current !== startProjectId) return;
+          if (
+            !mountedRef.current ||
+            activeProjectIdRef.current !== startProjectId ||
+            asyncTokenRef.current !== token
+          ) {
+            return;
+          }
           const res = await studio.upsertSubtitleCue(cue);
           if (res === null) {
             setSrtStatus("一部字幕の時間オフセット反映に失敗しました", "error");
@@ -1768,7 +1876,13 @@ export function SubtitleInspectorTab({
       for (const cue of resolved) {
         const orig = originalById.get(cue.id);
         if (!orig || orig.startMs !== cue.startMs || orig.endMs !== cue.endMs) {
-          if (!mountedRef.current || activeProjectIdRef.current !== startProjectId) return;
+          if (
+            !mountedRef.current ||
+            activeProjectIdRef.current !== startProjectId ||
+            asyncTokenRef.current !== token
+          ) {
+            return;
+          }
           const res = await studio.upsertSubtitleCue(cue);
           if (res === null) {
             setSrtStatus("重なり字幕の整理中に反映失敗が発生しました", "error");
@@ -1865,18 +1979,29 @@ export function SubtitleInspectorTab({
 
   const handleUndoBatchStyle = async () => {
     if (isBusy) return false;
-    const prevMap = batchStyleUndoRef.current.pop();
+    const prevMap = batchStyleUndoRef.current[batchStyleUndoRef.current.length - 1];
     if (!prevMap) return false;
     const startProjectId = activeProjectIdRef.current;
     const token = ++asyncTokenRef.current;
     const { cues: restored, currentStyles } = restoreSubtitleCueStyles(cues, prevMap);
-    batchStyleRedoRef.current = [...batchStyleRedoRef.current.slice(-19), currentStyles];
     setBatchBusy(true);
     try {
       for (const cue of restored) {
-        if (!mountedRef.current || activeProjectIdRef.current !== startProjectId) return false;
-        await studio.upsertSubtitleCue(cue);
+        if (
+          !mountedRef.current ||
+          activeProjectIdRef.current !== startProjectId ||
+          asyncTokenRef.current !== token
+        ) {
+          return false;
+        }
+        const res = await studio.upsertSubtitleCue(cue);
+        if (res === null) {
+          setSrtStatus("スタイル復元に失敗しました", "error");
+          return false;
+        }
       }
+      batchStyleUndoRef.current.pop();
+      batchStyleRedoRef.current = [...batchStyleRedoRef.current.slice(-19), currentStyles];
       setBatchStyleHistory({
         undo: batchStyleUndoRef.current.length,
         redo: batchStyleRedoRef.current.length,
@@ -1897,18 +2022,29 @@ export function SubtitleInspectorTab({
 
   const handleRedoBatchStyle = async () => {
     if (isBusy) return false;
-    const nextMap = batchStyleRedoRef.current.pop();
+    const nextMap = batchStyleRedoRef.current[batchStyleRedoRef.current.length - 1];
     if (!nextMap) return false;
     const startProjectId = activeProjectIdRef.current;
     const token = ++asyncTokenRef.current;
     const { cues: restored, currentStyles } = restoreSubtitleCueStyles(cues, nextMap);
-    batchStyleUndoRef.current = [...batchStyleUndoRef.current.slice(-19), currentStyles];
     setBatchBusy(true);
     try {
       for (const cue of restored) {
-        if (!mountedRef.current || activeProjectIdRef.current !== startProjectId) return false;
-        await studio.upsertSubtitleCue(cue);
+        if (
+          !mountedRef.current ||
+          activeProjectIdRef.current !== startProjectId ||
+          asyncTokenRef.current !== token
+        ) {
+          return false;
+        }
+        const res = await studio.upsertSubtitleCue(cue);
+        if (res === null) {
+          setSrtStatus("スタイルやり直しに失敗しました", "error");
+          return false;
+        }
       }
+      batchStyleRedoRef.current.pop();
+      batchStyleUndoRef.current = [...batchStyleUndoRef.current.slice(-19), currentStyles];
       setBatchStyleHistory({
         undo: batchStyleUndoRef.current.length,
         redo: batchStyleRedoRef.current.length,
@@ -2054,20 +2190,28 @@ export function SubtitleInspectorTab({
       );
       const stylePatch = presetToSubtitleStylePatch(presetId);
       if (selectedCue && stylePatch) {
-        await studio.upsertSubtitleCue({
+        const up = await studio.upsertSubtitleCue({
           ...selectedCue,
           style: {
             ...selectedCue.style,
             ...stylePatch,
           },
         });
+        if (up === null) {
+          setKaraokeStatus("カラオケプリセットの反映に失敗しました", "error");
+          return;
+        }
       }
-      await syncKaraokeToBackend(nextConfig, selectedCue?.id ?? null);
+      const syncRes = await syncKaraokeToBackend(nextConfig, selectedCue?.id ?? null);
       if (
         !mountedRef.current ||
         activeProjectIdRef.current !== startProjectId ||
         asyncTokenRef.current !== token
       ) {
+        return;
+      }
+      if (syncRes === null) {
+        setKaraokeStatus("カラオケプリセットの同期に失敗しました", "error");
         return;
       }
       setKaraokeStatus(`「${preset.name}」を選択中の字幕へ適用しました`, "ok");
@@ -2083,6 +2227,7 @@ export function SubtitleInspectorTab({
   };
 
   const handlePatchKaraokeConfig = (patch: Partial<KaraokeSubtitleConfig>) => {
+    if (isBusy) return;
     const startProjectId = activeProjectIdRef.current;
     const nextConfig = karaokeSubtitleActions.patchCueConfig(
       projectId,
@@ -2113,21 +2258,29 @@ export function SubtitleInspectorTab({
       if (activeKaraokeConfig.presetId) {
         const stylePatch = presetToSubtitleStylePatch(activeKaraokeConfig.presetId);
         if (stylePatch) {
-          await studio.upsertSubtitleCue({
+          const up = await studio.upsertSubtitleCue({
             ...selectedCue,
             style: {
               ...selectedCue.style,
               ...stylePatch,
             },
           });
+          if (up === null) {
+            setKaraokeStatus("選択字幕へのカラオケ設定反映に失敗しました", "error");
+            return;
+          }
         }
       }
-      await syncKaraokeToBackend(nextConfig, selectedCue.id);
+      const syncRes = await syncKaraokeToBackend(nextConfig, selectedCue.id);
       if (
         !mountedRef.current ||
         activeProjectIdRef.current !== startProjectId ||
         asyncTokenRef.current !== token
       ) {
+        return;
+      }
+      if (syncRes === null) {
+        setKaraokeStatus("選択字幕へのカラオケ設定同期に失敗しました", "error");
         return;
       }
       setKaraokeStatus("選択中の字幕へカラオケ・装飾設定を反映しました", "ok");
@@ -2159,28 +2312,52 @@ export function SubtitleInspectorTab({
         : null;
       if (stylePatch) {
         for (const cue of cues) {
-          if (!mountedRef.current || activeProjectIdRef.current !== startProjectId) return;
-          await studio.upsertSubtitleCue({
+          if (
+            !mountedRef.current ||
+            activeProjectIdRef.current !== startProjectId ||
+            asyncTokenRef.current !== token
+          ) {
+            return;
+          }
+          const up = await studio.upsertSubtitleCue({
             ...cue,
             style: {
               ...cue.style,
               ...stylePatch,
             },
           });
+          if (up === null) {
+            setKaraokeStatus("全字幕へのカラオケ設定一括適用に失敗しました", "error");
+            return;
+          }
         }
       } else if (selectedCue) {
         const styledCues = applyStyleToAllCues(cues, selectedCue.style);
         for (const cue of styledCues) {
-          if (!mountedRef.current || activeProjectIdRef.current !== startProjectId) return;
-          await studio.upsertSubtitleCue(cue);
+          if (
+            !mountedRef.current ||
+            activeProjectIdRef.current !== startProjectId ||
+            asyncTokenRef.current !== token
+          ) {
+            return;
+          }
+          const up = await studio.upsertSubtitleCue(cue);
+          if (up === null) {
+            setKaraokeStatus("全字幕へのカラオケ設定一括適用に失敗しました", "error");
+            return;
+          }
         }
       }
-      await studio.syncDefaultKaraokeSubtitle?.(nextConfig, true);
+      const syncRes = await studio.syncDefaultKaraokeSubtitle?.(nextConfig, true);
       if (
         !mountedRef.current ||
         activeProjectIdRef.current !== startProjectId ||
         asyncTokenRef.current !== token
       ) {
+        return;
+      }
+      if (syncRes === null) {
+        setKaraokeStatus("全字幕へのカラオケ設定同期に失敗しました", "error");
         return;
       }
       if (selectedCue) {
@@ -2201,6 +2378,7 @@ export function SubtitleInspectorTab({
   };
 
   const handleResetKaraoke = () => {
+    if (isBusy) return;
     const startProjectId = activeProjectIdRef.current;
     karaokeSubtitleActions.resetCueConfig(projectId, selectedCue?.id ?? null);
     void Promise.resolve()
@@ -2330,7 +2508,13 @@ export function SubtitleInspectorTab({
     setBatchBusy(true);
     try {
       for (const updated of result.updatedCues) {
-        if (!mountedRef.current || activeProjectIdRef.current !== startProjectId) return;
+        if (
+          !mountedRef.current ||
+          activeProjectIdRef.current !== startProjectId ||
+          asyncTokenRef.current !== token
+        ) {
+          return;
+        }
         const res = await studio.upsertSubtitleCue(updated);
         if (res === null) {
           setBatchEditNotice({ tone: "error", message: "一括置換の途中で反映に失敗しました" });
@@ -2580,7 +2764,7 @@ export function SubtitleInspectorTab({
               initialSelectedTemplateId={initialSelectedTemplateId}
               initialCategory={initialTemplateCategory}
               initialOverrides={initialTemplateOverrides}
-              disabled={!timeline}
+              disabled={!timeline || isBusy}
               subtitleCount={cues.length}
               onApplyStyleToSubtitles={handleApplyStyleToSubtitles}
               onUndoBatchStyle={handleUndoBatchStyle}
@@ -2639,18 +2823,20 @@ export function SubtitleInspectorTab({
                   </button>
                   <button
                     type="button"
+                    disabled={isBusy}
                     onClick={() => void handleExportSrt()}
                     title="SRT 形式でワンクリック書き出し"
-                    className="flex h-[20px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-primary)] hover:border-[var(--accent-focus)]"
+                    className={`flex h-[20px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-primary)] hover:border-[var(--accent-focus)] ${DISABLED_CONTROL_CLASS}`}
                   >
                     <Download className="h-3 w-3 text-[var(--accent-focus)]" />
                     <span>SRT 書き出し</span>
                   </button>
                   <button
                     type="button"
+                    disabled={isBusy}
                     onClick={handleExportVtt}
                     title="WebVTT 形式でワンクリック書き出し"
-                    className="flex h-[20px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-primary)] hover:border-[var(--accent-focus)]"
+                    className={`flex h-[20px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-primary)] hover:border-[var(--accent-focus)] ${DISABLED_CONTROL_CLASS}`}
                   >
                     <Download className="h-3 w-3 text-[var(--tone-blue-fg)]" />
                     <span>VTT 書き出し</span>
@@ -2822,8 +3008,9 @@ export function SubtitleInspectorTab({
                 <div className="flex items-center justify-end gap-1">
                   <button
                     type="button"
+                    disabled={!srtBuffer || isBusy}
                     onClick={() => void handleCopySrt()}
-                    className="flex h-[22px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                    className={`flex h-[22px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] ${DISABLED_CONTROL_CLASS}`}
                   >
                     <Copy className="h-3 w-3" />
                     <span>コピー</span>
@@ -2911,7 +3098,9 @@ export function SubtitleInspectorTab({
                   playheadMs={currentPlayheadMs}
                   busy={isBusy}
                   statusMessage={
-                    karaokeNotice?.tone === "error" ? null : (karaokeNotice?.message ?? null)
+                    karaokeNotice?.tone === "error" || karaokeNotice?.tone === "warn"
+                      ? null
+                      : (karaokeNotice?.message ?? null)
                   }
                   onSelectPreset={(presetId) => {
                     void handleSelectKaraokePreset(presetId);
@@ -2925,11 +3114,15 @@ export function SubtitleInspectorTab({
                   }}
                   onReset={handleResetKaraoke}
                 />
-                {karaokeNotice?.tone === "error" && (
+                {(karaokeNotice?.tone === "error" || karaokeNotice?.tone === "warn") && (
                   <p
                     role="alert"
                     data-testid="karaoke-subtitle-error"
-                    className="mt-1.5 rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-2 py-1 text-[10px] text-[var(--btn-danger-fg)]"
+                    className={`mt-1.5 rounded-[2px] border px-2 py-1 text-[10px] ${
+                      karaokeNotice.tone === "warn"
+                        ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                        : "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
+                    }`}
                   >
                     {karaokeNotice.message}
                   </p>
@@ -2994,9 +3187,9 @@ export function SubtitleInspectorTab({
                   <button
                     key={delta}
                     type="button"
-                    disabled={cues.length === 0 || batchBusy}
+                    disabled={cues.length === 0 || isBusy}
                     onClick={() => void handleShiftAllTiming(delta)}
-                    className="h-[20px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] text-[10px] text-[var(--text-secondary)] tabular-nums hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                    className={`h-[20px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] text-[10px] text-[var(--text-secondary)] tabular-nums hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] ${DISABLED_CONTROL_CLASS}`}
                   >
                     {delta > 0 ? `+${delta}ms` : `${delta}ms`}
                   </button>
@@ -3005,9 +3198,9 @@ export function SubtitleInspectorTab({
 
               <button
                 type="button"
-                disabled={cues.length < 2 || batchBusy}
+                disabled={cues.length < 2 || isBusy}
                 onClick={() => void handleResolveOverlaps()}
-                className="flex h-[24px] w-full items-center justify-center gap-1.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                className={`flex h-[24px] w-full items-center justify-center gap-1.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] ${DISABLED_CONTROL_CLASS}`}
               >
                 <Sparkles className="h-3 w-3 text-[var(--status-warn)]" />
                 <span>重なり字幕を自動整理</span>
@@ -3112,6 +3305,7 @@ export function SubtitleInspectorTab({
                       max={40}
                       step={0.5}
                       allowNegative={false}
+                      allowZero={false}
                       clamp
                       value={qcMaxCps}
                       ariaLabel="上限(字/秒)"
@@ -3129,6 +3323,7 @@ export function SubtitleInspectorTab({
                       step={1}
                       integer
                       allowNegative={false}
+                      allowZero={false}
                       clamp
                       value={qcMaxCharsPerLine}
                       ariaLabel="1行上限字"
@@ -3146,6 +3341,7 @@ export function SubtitleInspectorTab({
                       step={100}
                       integer
                       allowNegative={false}
+                      allowZero={false}
                       clamp
                       value={qcMinDurationMs}
                       ariaLabel="最短(ms)"
@@ -3397,10 +3593,10 @@ export function SubtitleInspectorTab({
                     <button
                       type="button"
                       data-testid="subtitle-split-btn"
-                      disabled={batchBusy}
+                      disabled={isBusy}
                       onClick={() => void handleSplitSelectedCue()}
                       title="再生位置（区間内）または本文の中央・句読点で 2 件に分割"
-                      className="inline-flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                      className={`inline-flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] ${DISABLED_CONTROL_CLASS}`}
                     >
                       <Scissors className="h-3 w-3 shrink-0" />
                       <span>分割</span>
@@ -3408,10 +3604,10 @@ export function SubtitleInspectorTab({
                     <button
                       type="button"
                       data-testid="subtitle-merge-next-btn"
-                      disabled={!nextAdjacentCue || batchBusy}
+                      disabled={!nextAdjacentCue || isBusy}
                       onClick={() => void handleMergeSelectedWithNext()}
                       title="直後の字幕と 1 件に結合"
-                      className="inline-flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                      className={`inline-flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] ${DISABLED_CONTROL_CLASS}`}
                     >
                       <Merge className="h-3 w-3 shrink-0" />
                       <span>次と結合</span>

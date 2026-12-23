@@ -354,7 +354,11 @@ export function LutBrowserPanel({
   const fileTokenRef = useRef(0);
   const copyTokenRef = useRef(0);
   const copiedTimerRef = useRef<number | null>(null);
-  const revokeTimersRef = useRef<Set<number>>(new Set());
+  const revokeTimersRef = useRef<Map<number, string>>(new Map());
+  const fileLockRef = useRef(false);
+  const copyLockRef = useRef(false);
+  const disabledRef = useRef(disabled);
+  disabledRef.current = disabled;
   const skipRenameBlurRef = useRef(false);
   const skipNoteBlurRef = useRef(false);
   const lastEmittedSelectionRef = useRef<LutGradingState>({
@@ -380,8 +384,13 @@ export function LutBrowserPanel({
       mountedRef.current = false;
       clearCopiedTimer();
       if (typeof window !== "undefined") {
-        for (const id of revokeTimersRef.current) {
+        for (const [id, url] of revokeTimersRef.current) {
           window.clearTimeout(id);
+          try {
+            URL.revokeObjectURL(url);
+          } catch {
+            // Ignore revoke failures on detached URLs
+          }
         }
         revokeTimersRef.current.clear();
       }
@@ -455,6 +464,7 @@ export function LutBrowserPanel({
     setNoteDraft(activeLutId ? (presetState.usageNotes[activeLutId] ?? "") : "");
     setRenameDraft(activeLut ? activeLut.title : "");
     setRenaming(false);
+    setFocusedInput((cur) => (cur === "rename" || cur === "note" ? null : cur));
     skipRenameBlurRef.current = false;
     skipNoteBlurRef.current = false;
   }, [activeLutId, activeLut, presetState.usageNotes]);
@@ -566,6 +576,8 @@ export function LutBrowserPanel({
       setFocusedInput(null);
       setFileBusy(false);
       setCopyBusy(false);
+      fileLockRef.current = false;
+      copyLockRef.current = false;
       skipRenameBlurRef.current = false;
       skipNoteBlurRef.current = false;
       prevActiveLutIdRef.current = activeLut?.id ?? null;
@@ -658,6 +670,7 @@ export function LutBrowserPanel({
   };
 
   const handleClearAb = () => {
+    if (disabled) return;
     setSlotA(null);
     setSlotB(null);
     setActiveSlot("B");
@@ -703,8 +716,9 @@ export function LutBrowserPanel({
     const inputEl = event.currentTarget;
     const file = inputEl.files?.[0];
     inputEl.value = "";
-    if (!file || disabled || fileBusy) return;
+    if (!file || disabled || fileBusy || fileLockRef.current) return;
 
+    fileLockRef.current = true;
     const token = ++fileTokenRef.current;
     const startScope = scopeKeyRef.current;
     setFileBusy(true);
@@ -712,12 +726,14 @@ export function LutBrowserPanel({
       const read = await readLutTextFileSafely(file);
       if (
         !mountedRef.current ||
+        disabledRef.current ||
         fileTokenRef.current !== token ||
         scopeKeyRef.current !== startScope
       ) {
         return;
       }
       if (!read.ok) {
+        setExportNotice(null);
         setLocalImportError(read.message);
         return;
       }
@@ -757,6 +773,9 @@ export function LutBrowserPanel({
         ".cube ファイルの読み取り中にエラーが発生しました。ファイルのアクセス権限と形式を確認してください。",
       );
     } finally {
+      if (fileTokenRef.current === token) {
+        fileLockRef.current = false;
+      }
       if (mountedRef.current && fileTokenRef.current === token) {
         setFileBusy(false);
       }
@@ -790,7 +809,7 @@ export function LutBrowserPanel({
           // Ignore revoke failures on detached URLs
         }
       }, 1000);
-      revokeTimersRef.current.add(timerId);
+      revokeTimersRef.current.set(timerId, objectUrl);
       return true;
     } catch {
       return false;
@@ -808,6 +827,7 @@ export function LutBrowserPanel({
         "text/plain;charset=utf-8",
       );
       if (!ok) {
+        setExportNotice(null);
         setLocalImportError(
           "ファイルの書き出しを開始できませんでした。ブラウザ環境を確認してください。",
         );
@@ -816,6 +836,7 @@ export function LutBrowserPanel({
       setLocalImportError(null);
       setExportNotice(`${activeLut.title}.cube を書き出しました`);
     } catch {
+      setExportNotice(null);
       setLocalImportError("LUT の書き出し中にエラーが発生しました。");
     }
   };
@@ -845,14 +866,22 @@ export function LutBrowserPanel({
     searchInputRef.current?.blur();
   }, []);
 
-  useFocusOnlyEscape(focusedInput === "rename" && renaming, disabled, handleCancelRename);
-  useFocusOnlyEscape(focusedInput === "note", disabled, handleCancelNote);
+  useFocusOnlyEscape(
+    focusedInput === "rename" &&
+      renaming &&
+      Boolean(activeLut) &&
+      !isBuiltinLutId(activeLut?.id ?? ""),
+    disabled,
+    handleCancelRename,
+  );
+  useFocusOnlyEscape(focusedInput === "note" && Boolean(activeLut), disabled, handleCancelNote);
   useFocusOnlyEscape(focusedInput === "search", disabled, handleClearSearch);
 
   const handleCommitRename = () => {
     if (!activeLut || disabled) return;
     const outcome = lutPresetActions.renameCustomLut(activeLut.id, renameDraft, mergedCustomLuts);
     if (!outcome.ok) {
+      setExportNotice(null);
       setLocalImportError(outcome.message);
       return;
     }
@@ -862,7 +891,7 @@ export function LutBrowserPanel({
   };
 
   const handleRenameKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (isImeComposingStudioKey(event) || event.repeat) return;
+    if (disabled || isImeComposingStudioKey(event) || event.repeat) return;
     const inputEl = event.currentTarget;
     if (event.key === "Enter") {
       event.preventDefault();
@@ -881,7 +910,7 @@ export function LutBrowserPanel({
   };
 
   const handleNoteKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (isImeComposingStudioKey(event) || event.repeat) return;
+    if (disabled || isImeComposingStudioKey(event) || event.repeat) return;
     const inputEl = event.currentTarget;
     if (event.key === "Enter") {
       event.preventDefault();
@@ -899,7 +928,7 @@ export function LutBrowserPanel({
   };
 
   const handleSearchKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (isImeComposingStudioKey(event) || event.repeat) return;
+    if (disabled || isImeComposingStudioKey(event) || event.repeat) return;
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
@@ -912,6 +941,7 @@ export function LutBrowserPanel({
     if (!activeLut || disabled) return;
     const outcome = lutPresetActions.duplicateCustomLut(activeLut, mergedCustomLuts);
     if (!outcome.ok || !outcome.lut) {
+      setExportNotice(null);
       setLocalImportError(outcome.message);
       return;
     }
@@ -925,6 +955,7 @@ export function LutBrowserPanel({
     if (!activeLut || disabled) return;
     const outcome = lutPresetActions.deleteCustomLut(activeLut.id, mergedCustomLuts);
     if (!outcome.ok) {
+      setExportNotice(null);
       setLocalImportError(outcome.message);
       return;
     }
@@ -935,11 +966,13 @@ export function LutBrowserPanel({
   };
 
   const handleCopyCollection = async () => {
-    if (disabled || copyBusy) return;
+    if (disabled || copyBusy || copyLockRef.current) return;
     if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
+      setExportNotice(null);
       setLocalImportError("クリップボード機能が利用できません。");
       return;
     }
+    copyLockRef.current = true;
     const token = ++copyTokenRef.current;
     const startScope = scopeKeyRef.current;
     setCopyBusy(true);
@@ -947,6 +980,7 @@ export function LutBrowserPanel({
       await navigator.clipboard.writeText(collectionJsonPreview);
       if (
         !mountedRef.current ||
+        disabledRef.current ||
         copyTokenRef.current !== token ||
         scopeKeyRef.current !== startScope
       ) {
@@ -970,8 +1004,12 @@ export function LutBrowserPanel({
       ) {
         return;
       }
+      setExportNotice(null);
       setLocalImportError("クリップボードへのコピーに失敗しました。");
     } finally {
+      if (copyTokenRef.current === token) {
+        copyLockRef.current = false;
+      }
       if (mountedRef.current && copyTokenRef.current === token) {
         setCopyBusy(false);
       }
@@ -986,6 +1024,7 @@ export function LutBrowserPanel({
       "application/json;charset=utf-8",
     );
     if (!ok) {
+      setExportNotice(null);
       setLocalImportError("JSON ファイルの保存を開始できませんでした。");
       return;
     }
@@ -1006,12 +1045,14 @@ export function LutBrowserPanel({
       const read = await readLutTextFileSafely(file);
       if (
         !mountedRef.current ||
+        disabledRef.current ||
         fileTokenRef.current !== token ||
         scopeKeyRef.current !== startScope
       ) {
         return;
       }
       if (!read.ok) {
+        setExportNotice(null);
         setLocalImportError(read.message);
         return;
       }
@@ -1026,6 +1067,7 @@ export function LutBrowserPanel({
       ) {
         return;
       }
+      setExportNotice(null);
       setLocalImportError("JSON ファイルの読み取りに失敗しました。");
     } finally {
       if (mountedRef.current && fileTokenRef.current === token) {
@@ -1042,6 +1084,7 @@ export function LutBrowserPanel({
       mergedCustomLuts,
     );
     if (!outcome.ok) {
+      setExportNotice(null);
       setLocalImportError(outcome.message);
       return;
     }
@@ -1266,7 +1309,10 @@ export function LutBrowserPanel({
             type="button"
             disabled={disabled || fileBusy}
             data-testid="lut-import-button"
-            onClick={() => fileInputRef.current?.click()}
+            onClick={() => {
+              if (disabled || fileBusy) return;
+              fileInputRef.current?.click();
+            }}
             className={`flex flex-1 items-center justify-center gap-1.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1 text-[11px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
           >
             <Upload className="h-3 w-3 text-[var(--accent-focus)]" strokeWidth={1.75} />
@@ -1370,6 +1416,7 @@ export function LutBrowserPanel({
                   disabled={disabled}
                   data-testid="lut-rename-toggle-btn"
                   onClick={() => {
+                    if (disabled) return;
                     setRenameDraft(activeLut.title);
                     setRenaming((v) => !v);
                   }}
@@ -1512,7 +1559,10 @@ export function LutBrowserPanel({
               disabled={disabled}
               aria-pressed={onlyFavorites}
               data-testid="lut-filter-favorites-btn"
-              onClick={() => setOnlyFavorites((v) => !v)}
+              onClick={() => {
+                if (disabled) return;
+                setOnlyFavorites((v) => !v);
+              }}
               className={`flex h-[22px] items-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors ${
                 onlyFavorites
                   ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
@@ -1527,7 +1577,10 @@ export function LutBrowserPanel({
               disabled={disabled}
               aria-pressed={collectionOpen}
               data-testid="lut-collection-toggle-btn"
-              onClick={() => setCollectionOpen((v) => !v)}
+              onClick={() => {
+                if (disabled) return;
+                setCollectionOpen((v) => !v);
+              }}
               className={`flex h-[22px] items-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors ${
                 collectionOpen
                   ? "border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
@@ -1545,6 +1598,7 @@ export function LutBrowserPanel({
               data-testid="lut-undo-btn"
               disabled={disabled || presetState.historyPast.length === 0}
               onClick={() => {
+                if (disabled) return;
                 if (lutPresetActions.undo()) {
                   setExportNotice("直前の LUT 操作を元に戻しました");
                 }
@@ -1560,6 +1614,7 @@ export function LutBrowserPanel({
               data-testid="lut-redo-btn"
               disabled={disabled || presetState.historyFuture.length === 0}
               onClick={() => {
+                if (disabled) return;
                 if (lutPresetActions.redo()) {
                   setExportNotice("LUT 操作をやり直しました");
                 }
@@ -1585,7 +1640,10 @@ export function LutBrowserPanel({
                   disabled={disabled}
                   data-testid="lut-collection-tab-export"
                   aria-pressed={collectionTab === "export"}
-                  onClick={() => setCollectionTab("export")}
+                  onClick={() => {
+                    if (disabled) return;
+                    setCollectionTab("export");
+                  }}
                   className={`h-[20px] rounded-[2px] border px-1.5 text-[10px] font-medium ${
                     collectionTab === "export"
                       ? "border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
@@ -1599,7 +1657,10 @@ export function LutBrowserPanel({
                   disabled={disabled}
                   data-testid="lut-collection-tab-import"
                   aria-pressed={collectionTab === "import"}
-                  onClick={() => setCollectionTab("import")}
+                  onClick={() => {
+                    if (disabled) return;
+                    setCollectionTab("import");
+                  }}
                   className={`h-[20px] rounded-[2px] border px-1.5 text-[10px] font-medium ${
                     collectionTab === "import"
                       ? "border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
@@ -1669,7 +1730,10 @@ export function LutBrowserPanel({
                     type="button"
                     disabled={disabled || fileBusy}
                     data-testid="lut-collection-file-btn"
-                    onClick={() => collectionFileInputRef.current?.click()}
+                    onClick={() => {
+                      if (disabled || fileBusy) return;
+                      collectionFileInputRef.current?.click();
+                    }}
                     className={`h-[22px] shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
                   >
                     ファイル
@@ -1718,7 +1782,10 @@ export function LutBrowserPanel({
               aria-selected={isSelected}
               data-lut-category={cat.id}
               disabled={disabled}
-              onClick={() => setCategoryFilter(cat.id)}
+              onClick={() => {
+                if (disabled) return;
+                setCategoryFilter(cat.id);
+              }}
               className={`flex items-center gap-1 rounded-[2px] border border-transparent px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
                 isSelected
                   ? "bg-[var(--bg-active)] text-[var(--text-primary)] shadow-[inset_0_-1px_0_var(--accent-focus)]"
@@ -1822,6 +1889,7 @@ export function LutBrowserPanel({
                 data-testid={`lut-fav-${lut.id}`}
                 onClick={(e) => {
                   e.stopPropagation();
+                  if (disabled) return;
                   lutPresetActions.toggleFavorite(lut.id);
                 }}
                 className={`absolute bottom-1.5 right-1.5 flex h-[18px] w-[18px] items-center justify-center rounded-[2px] border transition-colors ${
