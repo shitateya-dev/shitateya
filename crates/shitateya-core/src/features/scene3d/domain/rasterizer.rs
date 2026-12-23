@@ -67,10 +67,14 @@ pub struct RgbaImageBuffer {
 
 impl RgbaImageBuffer {
     pub fn new_transparent(width: u32, height: u32, alpha_mode: AlphaMode) -> Self {
+        let byte_len = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|n| n.checked_mul(4))
+            .expect("image dimensions overflow RGBA buffer size");
         Self {
             width,
             height,
-            pixels: vec![0; (width as usize) * (height as usize) * 4],
+            pixels: vec![0; byte_len],
             alpha_mode,
         }
     }
@@ -212,16 +216,28 @@ struct ClipVertex {
 
 impl ClipVertex {
     #[inline]
-    fn lerp(self, other: Self, t: f32) -> Self {
+    fn lerp(self, other: Self, t: f64) -> Self {
+        let omt = 1.0 - t;
+        let t32 = t as f32;
+        let lerp_f64 = |a: f32, b: f32| -> f32 { (f64::from(a) * omt + f64::from(b) * t) as f32 };
         Self {
-            clip: self.clip.lerp(other.clip, t),
-            world_pos: self.world_pos.lerp(other.world_pos, t),
-            world_normal: self.world_normal.lerp(other.world_normal, t),
-            uv: Vec2::new(
-                self.uv.x + (other.uv.x - self.uv.x) * t,
-                self.uv.y + (other.uv.y - self.uv.y) * t,
+            clip: Vec4::new(
+                lerp_f64(self.clip.x, other.clip.x),
+                lerp_f64(self.clip.y, other.clip.y),
+                lerp_f64(self.clip.z, other.clip.z),
+                lerp_f64(self.clip.w, other.clip.w),
             ),
-            color: self.color.lerp(other.color, t),
+            world_pos: Vec3::new(
+                lerp_f64(self.world_pos.x, other.world_pos.x),
+                lerp_f64(self.world_pos.y, other.world_pos.y),
+                lerp_f64(self.world_pos.z, other.world_pos.z),
+            ),
+            world_normal: self.world_normal.lerp(other.world_normal, t32),
+            uv: Vec2::new(
+                self.uv.x + (other.uv.x - self.uv.x) * t32,
+                self.uv.y + (other.uv.y - self.uv.y) * t32,
+            ),
+            color: self.color.lerp(other.color, t32),
         }
     }
 }
@@ -273,11 +289,19 @@ struct PreparedLighting {
 
 impl PreparedLighting {
     fn from_rig(lighting: &LightingRig) -> Self {
-        let ambient_linear = lighting.ambient.color.to_linear() * lighting.ambient.intensity;
+        let amb_int = if lighting.ambient.intensity.is_finite() && lighting.ambient.intensity > 0.0
+        {
+            lighting.ambient.intensity
+        } else {
+            0.0
+        };
+        let ambient_linear = lighting.ambient.color.to_linear() * amb_int;
         let directional = lighting
             .directional_lights
             .iter()
-            .filter(|l| l.enabled && l.intensity > 0.0)
+            .filter(|l| {
+                l.enabled && l.intensity.is_finite() && l.intensity > 0.0 && l.direction.is_finite()
+            })
             .map(|l| PreparedDirectionalLight {
                 light_dir: (-l.direction).normalize_or(Vec3::UNIT_Z),
                 radiance: l.color.to_linear() * l.intensity,
@@ -286,7 +310,14 @@ impl PreparedLighting {
         let point = lighting
             .point_lights
             .iter()
-            .filter(|l| l.enabled && l.intensity > 0.0)
+            .filter(|l| {
+                l.enabled
+                    && l.intensity.is_finite()
+                    && l.intensity > 0.0
+                    && l.range.is_finite()
+                    && l.range > 0.0
+                    && l.position.is_finite()
+            })
             .map(|l| {
                 let r = l.range.max(0.01);
                 PreparedPointLight {
@@ -297,12 +328,17 @@ impl PreparedLighting {
             })
             .collect();
         let environment_preset = lighting.environment_preset;
-        let environment_intensity = lighting.environment_intensity.clamp(0.0, 2.0);
-        let effective_rim_intensity = if lighting.rim_light_intensity > 0.0 {
-            lighting.rim_light_intensity.clamp(0.0, 2.0)
+        let environment_intensity = if lighting.environment_intensity.is_finite() {
+            lighting.environment_intensity.clamp(0.0, 2.0)
         } else {
-            environment_preset.default_rim_intensity()
+            0.0
         };
+        let effective_rim_intensity =
+            if lighting.rim_light_intensity.is_finite() && lighting.rim_light_intensity > 0.0 {
+                lighting.rim_light_intensity.clamp(0.0, 2.0)
+            } else {
+                environment_preset.default_rim_intensity()
+            };
         let has_studio_ibl = (environment_preset != StudioEnvPreset::None
             && environment_intensity > 0.0)
             || effective_rim_intensity > 0.0;
@@ -334,7 +370,7 @@ struct PreparedTriangle<'a> {
     dw1_dy: f32,
     dw2_dx: f32,
     dw2_dy: f32,
-    ddepth_dx: f32,
+    ddepth_dx_64: f64,
     resolved: ResolvedTriangleMaterial<'a>,
     base_albedo: Vec3,
     base_alpha: f32,
@@ -611,8 +647,10 @@ fn render_objects_into_rgba(
                 .iter()
                 .map(|mesh_mat| {
                     let ef = mesh_mat.emissive_factor;
-                    let emissive_linear = if ef[0] > 0.0 || ef[1] > 0.0 || ef[2] > 0.0 {
-                        Vec3::new(ef[0], ef[1], ef[2])
+                    let san_ef = |v: f32| if v.is_finite() && v > 0.0 { v } else { 0.0 };
+                    let ef_s = [san_ef(ef[0]), san_ef(ef[1]), san_ef(ef[2])];
+                    let emissive_linear = if ef_s[0] > 0.0 || ef_s[1] > 0.0 || ef_s[2] > 0.0 {
+                        Vec3::new(ef_s[0], ef_s[1], ef_s[2])
                     } else {
                         mesh_mat.emissive.to_linear()
                     };
@@ -775,7 +813,9 @@ fn render_objects_into_rgba(
         let key_ray_dir = lighting_rig
             .directional_lights
             .iter()
-            .find(|l| l.enabled && l.intensity > 0.0)
+            .find(|l| {
+                l.enabled && l.intensity.is_finite() && l.intensity > 0.0 && l.direction.is_finite()
+            })
             .map(|l| l.direction)
             .unwrap_or(Vec3::new(-0.35, -0.55, -0.75));
         PreparedGroundShadow::build(
@@ -1278,11 +1318,15 @@ fn rasterize_opaque_depth_id_in_strip(
                 let mut w0 = w0_row + tri.dw0_dx * off_f;
                 let mut w1 = w1_row + tri.dw1_dx * off_f;
                 let mut w2 = w2_row + tri.dw2_dx * off_f;
-                let mut depth = (w0 * a.sz + w1 * b.sz + w2 * c.sz) * inv_area;
+                let mut depth_64 = (f64::from(w0) * f64::from(a.sz)
+                    + f64::from(w1) * f64::from(b.sz)
+                    + f64::from(w2) * f64::from(c.sz))
+                    * f64::from(inv_area);
                 let idx_start = local_row_offset + ((tri.min_x + off_start - tile_ox) as usize);
                 let idx_end = idx_start + ((off_end - off_start) as usize);
 
                 for idx in idx_start..=idx_end {
+                    let depth = depth_64 as f32;
                     if w0 >= -1e-5
                         && w1 >= -1e-5
                         && w2 >= -1e-5
@@ -1295,7 +1339,7 @@ fn rasterize_opaque_depth_id_in_strip(
                     w0 += tri.dw0_dx;
                     w1 += tri.dw1_dx;
                     w2 += tri.dw2_dx;
-                    depth += tri.ddepth_dx;
+                    depth_64 += tri.ddepth_dx_64;
                 }
             }
         }
@@ -1886,6 +1930,19 @@ pub fn composite_rgba_over(
             foreground.width, foreground.height, background.width, background.height
         )));
     }
+    let expected = (background.width as usize)
+        .checked_mul(background.height as usize)
+        .and_then(|n| n.checked_mul(4))
+        .ok_or_else(|| {
+            Scene3DError::RenderError("composite image dimensions overflow buffer size".to_string())
+        })?;
+    if background.pixels.len() != expected || foreground.pixels.len() != expected {
+        return Err(Scene3DError::RenderError(format!(
+            "composite buffer length mismatch: bg={}, fg={}, expected={expected}",
+            background.pixels.len(),
+            foreground.pixels.len()
+        )));
+    }
 
     let mut out = vec![0_u8; background.pixels.len()];
     let target_mode = background.alpha_mode;
@@ -2052,9 +2109,11 @@ fn clip_polygon_halfspace(
             len += 1;
         }
         if cur_in != next_in && len < out.len() {
-            let denom = d_cur - d_next;
-            if denom.is_finite() && denom.abs() > 1e-12 {
-                let t = (d_cur / denom).clamp(0.0, 1.0);
+            let d_cur_64 = f64::from(d_cur);
+            let d_next_64 = f64::from(d_next);
+            let denom_64 = d_cur_64 - d_next_64;
+            if denom_64.is_finite() && denom_64.abs() > 1e-12 {
+                let t = (d_cur_64 / denom_64).clamp(0.0, 1.0);
                 if t.is_finite() {
                     let interp = cur.lerp(next, t);
                     if interp.clip.x.is_finite()
@@ -2188,6 +2247,12 @@ fn prepare_triangle<'a>(
         return None;
     }
 
+    if !resolved.material.base_color.a.is_finite()
+        || !resolved.material.metallic.is_finite()
+        || !resolved.material.roughness.is_finite()
+    {
+        return None;
+    }
     let base_alpha = if matches!(resolved.alpha_mode, AlphaMode3D::Opaque) {
         1.0
     } else {
@@ -2218,7 +2283,10 @@ fn prepare_triangle<'a>(
     let dw1_dy = c.sx - a.sx;
     let dw2_dx = b.sy - a.sy;
     let dw2_dy = a.sx - b.sx;
-    let ddepth_dx = (dw0_dx * a.sz + dw1_dx * b.sz + dw2_dx * c.sz) * inv_area;
+    let ddepth_dx_64 = (f64::from(dw0_dx) * f64::from(a.sz)
+        + f64::from(dw1_dx) * f64::from(b.sz)
+        + f64::from(dw2_dx) * f64::from(c.sz))
+        * f64::from(inv_area);
     let view_depth = ((1.0 / v0.inv_w) + (1.0 / v1.inv_w) + (1.0 / v2.inv_w)) * (1.0 / 3.0);
     if !dw0_dx.is_finite()
         || !dw0_dy.is_finite()
@@ -2226,7 +2294,7 @@ fn prepare_triangle<'a>(
         || !dw1_dy.is_finite()
         || !dw2_dx.is_finite()
         || !dw2_dy.is_finite()
-        || !ddepth_dx.is_finite()
+        || !ddepth_dx_64.is_finite()
         || !view_depth.is_finite()
     {
         return None;
@@ -2248,7 +2316,7 @@ fn prepare_triangle<'a>(
         dw1_dy,
         dw2_dx,
         dw2_dy,
-        ddepth_dx,
+        ddepth_dx_64,
         resolved,
         base_albedo,
         base_alpha,
@@ -2565,7 +2633,12 @@ fn shade_prepared_fragment(
     }
 
     if lighting.has_studio_ibl {
-        let n_dot_v = normal.dot(view_dir).clamp(0.0, 1.0);
+        let raw_ndv = normal.dot(view_dir);
+        let n_dot_v = if raw_ndv.is_finite() {
+            raw_ndv.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         if lighting.environment_preset != StudioEnvPreset::None
             && lighting.environment_intensity > 0.0
         {
