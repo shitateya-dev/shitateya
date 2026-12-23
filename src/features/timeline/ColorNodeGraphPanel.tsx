@@ -1,15 +1,26 @@
 import {
+  ChevronDown,
+  ChevronRight,
+  ClipboardCopy,
+  ClipboardPaste,
+  Copy,
+  Download,
+  FileJson,
   GitBranch,
   Layers,
   Plus,
   Power,
   Redo2,
   RotateCcw,
+  Save,
+  Search,
   Sparkles,
+  Star,
   Trash2,
   Undo2,
+  Upload,
 } from "lucide-react";
-import { useMemo } from "react";
+import { type ChangeEvent, useEffect, useMemo, useRef, useState } from "react";
 import { PrecisionSlider } from "../../app/PrecisionSlider";
 import {
   COLOR_NODE_TEMPLATES,
@@ -18,6 +29,7 @@ import {
   type ColorNodeTemplateId,
   type ColorNodeTopology,
   type ColorPipelineNode,
+  cloneColorNodeGraphWithFreshIds,
   computeColorNodeGraphLayout,
   isSerialCustomDeltaModified,
   MAX_COLOR_PIPELINE_NODES,
@@ -25,6 +37,50 @@ import {
   summarizeColorNodePipeline,
   ZERO_SERIAL_CUSTOM_DELTA,
 } from "./colorNodeGraphEngine";
+import {
+  type ColorNodeCustomPreset,
+  type ColorNodeDuplicateMode,
+  type ColorNodePresetState,
+  copyColorNodeGraphToClipboard,
+  countActiveColorNodeFavorites,
+  deleteColorNodePreset,
+  exportColorNodePresetPackJson,
+  filterAndSortColorNodePresets,
+  getColorNodeClipboard,
+  getColorNodeClipboardSummary,
+  importColorNodePresetPackJson,
+  loadColorNodePresetState,
+  saveColorNodePreset,
+  saveColorNodePresetState,
+  subscribeColorNodeClipboard,
+  toggleColorNodePresetFavorite,
+} from "./colorNodeGraphPresetStore";
+
+const NODE_DISABLED_BTN_CLASS =
+  "disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]";
+
+type NodeFeedbackTone = "ok" | "warn" | "error";
+
+const NODE_FEEDBACK_TONE_CLASS: Record<NodeFeedbackTone, string> = {
+  ok: "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]",
+  warn: "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]",
+  error: "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]",
+};
+
+function deltasMatch(
+  a: SerialCustomGradeDelta | undefined,
+  b: SerialCustomGradeDelta | undefined,
+): boolean {
+  const da = a ?? ZERO_SERIAL_CUSTOM_DELTA;
+  const db = b ?? ZERO_SERIAL_CUSTOM_DELTA;
+  return (
+    Math.abs(da.exposure - db.exposure) < 0.001 &&
+    Math.abs(da.contrast - db.contrast) < 0.001 &&
+    Math.abs(da.saturation - db.saturation) < 0.001 &&
+    Math.abs(da.temperature - db.temperature) < 0.001 &&
+    Math.abs(da.tint - db.tint) < 0.001
+  );
+}
 
 export interface ColorNodeLiveStatus {
   readonly primaryModified: boolean;
@@ -51,6 +107,12 @@ export interface ColorNodeGraphPanelProps {
   readonly canRedo?: boolean;
   readonly onUndo?: () => void;
   readonly onRedo?: () => void;
+  /** Optional atomic replacement callback (records a single Undo entry when connected). */
+  readonly onReplaceGraph?: (next: ColorNodeGraphSpec) => void;
+  /** Optional initial state for the JSON share pack drawer. */
+  readonly defaultShareOpen?: boolean;
+  /** Optional storage override for isolated tests. */
+  readonly presetStorage?: Storage | null;
 }
 
 function resolveNodeAccentColor(kind: ColorNodeKind): string {
@@ -127,9 +189,276 @@ export function ColorNodeGraphPanel({
   canRedo = false,
   onUndo,
   onRedo,
+  onReplaceGraph,
+  defaultShareOpen = false,
+  presetStorage,
 }: ColorNodeGraphPanelProps) {
   const layout = useMemo(() => computeColorNodeGraphLayout(graph), [graph]);
   const summary = useMemo(() => summarizeColorNodePipeline(graph), [graph]);
+
+  // Persistent custom node-tree presets state.
+  const [presetState, setPresetState] = useState<ColorNodePresetState>(() =>
+    loadColorNodePresetState(presetStorage),
+  );
+  const [presetName, setPresetName] = useState("");
+  const [presetMemo, setPresetMemo] = useState("");
+  const [presetQuery, setPresetQuery] = useState("");
+  const [favoritesOnly, setFavoritesOnly] = useState(false);
+
+  // JSON pack exchange drawer state.
+  const [shareOpen, setShareOpen] = useState(defaultShareOpen);
+  const [jsonText, setJsonText] = useState("");
+  const [duplicateMode, setDuplicateMode] = useState<ColorNodeDuplicateMode>("skip");
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Cross-clip clipboard summary & feedback banner.
+  const [clipboardSummary, setClipboardSummary] = useState(() => getColorNodeClipboardSummary());
+  const [feedback, setFeedback] = useState<{ tone: NodeFeedbackTone; message: string } | null>(
+    null,
+  );
+
+  // Stepwise reconciliation queue when parent does not provide atomic onReplaceGraph.
+  const pendingApplyRef = useRef<{
+    target: ColorNodeGraphSpec;
+    stepsRemaining: number;
+    successMessage: string;
+  } | null>(null);
+
+  useEffect(() => {
+    setClipboardSummary(getColorNodeClipboardSummary());
+    return subscribeColorNodeClipboard(() => {
+      setClipboardSummary(getColorNodeClipboardSummary());
+    });
+  }, []);
+
+  useEffect(() => {
+    if (presetStorage !== undefined) {
+      setPresetState(loadColorNodePresetState(presetStorage));
+    }
+  }, [presetStorage]);
+
+  const runNextReconciliationStep = useMemo(() => {
+    return () => {
+      const pending = pendingApplyRef.current;
+      if (!pending) return;
+      if (disabled || pending.stepsRemaining <= 0) {
+        pendingApplyRef.current = null;
+        return;
+      }
+
+      const target = pending.target;
+      pending.stepsRemaining -= 1;
+
+      if (Boolean(graph.allBypassed) !== Boolean(target.allBypassed) && onToggleAllBypass) {
+        onToggleAllBypass();
+        return;
+      }
+
+      if (graph.topology !== target.topology) {
+        onSetTopology(target.topology);
+        return;
+      }
+
+      const currentSerials = graph.nodes.filter((n) => n.kind === "serial_custom");
+      const targetSerials = target.nodes.filter((n) => n.kind === "serial_custom");
+      if (currentSerials.length > targetSerials.length) {
+        const extra = currentSerials[currentSerials.length - 1];
+        if (extra) {
+          onRemoveNode(extra.id);
+          return;
+        }
+      }
+      if (
+        currentSerials.length < targetSerials.length &&
+        graph.nodes.length < MAX_COLOR_PIPELINE_NODES
+      ) {
+        onAddSerialNode();
+        return;
+      }
+
+      for (const kind of ["primary", "hsl_qualifier", "power_window", "lut_film"] as const) {
+        const curNode = graph.nodes.find((n) => n.kind === kind);
+        const tgtNode = target.nodes.find((n) => n.kind === kind);
+        if (curNode && tgtNode && curNode.bypassed !== tgtNode.bypassed) {
+          onToggleNodeBypass(curNode.id);
+          return;
+        }
+      }
+
+      const pairCount = Math.min(currentSerials.length, targetSerials.length);
+      for (let i = 0; i < pairCount; i += 1) {
+        const cur = currentSerials[i];
+        const tgt = targetSerials[i];
+        if (cur && tgt) {
+          if (cur.bypassed !== tgt.bypassed) {
+            onToggleNodeBypass(cur.id);
+            return;
+          }
+          if (!deltasMatch(cur.gradeDelta, tgt.gradeDelta)) {
+            onUpdateSerialGrade(cur.id, { ...(tgt.gradeDelta ?? ZERO_SERIAL_CUSTOM_DELTA) });
+            return;
+          }
+        }
+      }
+
+      const msg = pending.successMessage;
+      pendingApplyRef.current = null;
+      setFeedback({ tone: "ok", message: msg });
+    };
+  }, [
+    disabled,
+    graph,
+    onAddSerialNode,
+    onRemoveNode,
+    onSetTopology,
+    onToggleAllBypass,
+    onToggleNodeBypass,
+    onUpdateSerialGrade,
+  ]);
+
+  // Execute at most ONE callback per render cycle to prevent stale graph closure overwrites.
+  useEffect(() => {
+    runNextReconciliationStep();
+  }, [runNextReconciliationStep]);
+
+  const favoriteSet = useMemo(() => new Set(presetState.favoriteIds), [presetState.favoriteIds]);
+  const favoriteCount = useMemo(() => countActiveColorNodeFavorites(presetState), [presetState]);
+  const visiblePresets = useMemo(
+    () => filterAndSortColorNodePresets(presetState, presetQuery, favoritesOnly),
+    [presetState, presetQuery, favoritesOnly],
+  );
+
+  const persistPresets = (next: ColorNodePresetState) => {
+    setPresetState(next);
+    saveColorNodePresetState(next, presetStorage);
+  };
+
+  const applyGraphTarget = (target: ColorNodeGraphSpec, successMessage: string) => {
+    if (disabled) return;
+    const cloned = cloneColorNodeGraphWithFreshIds(target);
+    if (onReplaceGraph) {
+      onReplaceGraph(cloned);
+      setFeedback({ tone: "ok", message: successMessage });
+      return;
+    }
+    pendingApplyRef.current = {
+      target: cloned,
+      stepsRemaining: 32,
+      successMessage,
+    };
+    runNextReconciliationStep();
+  };
+
+  const handleCopyGraph = () => {
+    const res = copyColorNodeGraphToClipboard(graph);
+    const topo = res.topology === "parallel" ? "並列" : "直列";
+    setFeedback({
+      tone: "ok",
+      message: `ノード構成（${topo}・${res.nodeCount}段）をコピーしました`,
+    });
+  };
+
+  const handlePasteGraph = () => {
+    if (disabled) return;
+    const copied = getColorNodeClipboard();
+    if (!copied) {
+      setFeedback({ tone: "warn", message: "先にノード構成をコピーしてください" });
+      return;
+    }
+    const topo = copied.topology === "parallel" ? "並列" : "直列";
+    applyGraphTarget(copied, `コピー構成（${topo}・${copied.nodes.length}段）を貼り付けました`);
+  };
+
+  const handleSavePreset = () => {
+    const res = saveColorNodePreset(presetState, {
+      name: presetName,
+      memo: presetMemo,
+      graph,
+    });
+    if (!res.ok) {
+      setFeedback({ tone: "error", message: res.error });
+      return;
+    }
+    persistPresets(res.state);
+    setPresetName("");
+    setPresetMemo("");
+    setFeedback({ tone: "ok", message: `ノード構成「${res.preset.name}」を保存しました` });
+  };
+
+  const handleApplyPreset = (preset: ColorNodeCustomPreset) => {
+    applyGraphTarget(preset.graph, `ノード構成「${preset.name}」を適用しました`);
+  };
+
+  const handleDeletePreset = (preset: ColorNodeCustomPreset) => {
+    persistPresets(deleteColorNodePreset(presetState, preset.id));
+    setFeedback({ tone: "warn", message: `ノード構成「${preset.name}」を削除しました` });
+  };
+
+  const handleToggleFavorite = (presetId: string) => {
+    persistPresets(toggleColorNodePresetFavorite(presetState, presetId));
+  };
+
+  const handleExportJson = async () => {
+    const res = exportColorNodePresetPackJson(presetState.presets);
+    if (!res.ok) {
+      setFeedback({ tone: "warn", message: res.error });
+      return;
+    }
+    setJsonText(res.json);
+    setShareOpen(true);
+    try {
+      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(res.json);
+      }
+    } catch {
+      // Ignore clipboard failures in restricted environments.
+    }
+    setFeedback({ tone: "ok", message: `自作ノード構成 ${res.count}件の JSON を書き出しました` });
+  };
+
+  const handleDownloadJson = () => {
+    const res = exportColorNodePresetPackJson(presetState.presets);
+    if (!res.ok) {
+      setFeedback({ tone: "warn", message: res.error });
+      return;
+    }
+    setJsonText(res.json);
+    const blob = new Blob([res.json], { type: "application/json;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = "color-node-presets.json";
+    anchor.click();
+    URL.revokeObjectURL(url);
+    setFeedback({ tone: "ok", message: `自作ノード構成 ${res.count}件をファイル保存しました` });
+  };
+
+  const handleImportJson = (raw: string) => {
+    const res = importColorNodePresetPackJson(presetState, raw, duplicateMode);
+    if (!res.ok) {
+      setFeedback({ tone: "error", message: res.error ?? "取り込みに失敗しました" });
+      return;
+    }
+    persistPresets(res.state);
+    const truncNote = res.truncatedNodes > 0 ? ` / 超過段切詰 ${res.truncatedNodes}` : "";
+    setFeedback({
+      tone: res.rejected > 0 || res.truncatedNodes > 0 ? "warn" : "ok",
+      message: `取込完了: 追加 ${res.added} / 上書 ${res.overwritten} / 省略 ${res.skipped} / 除外 ${res.rejected}${truncNote}`,
+    });
+  };
+
+  const handleImportFile = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file || disabled) return;
+    try {
+      const content = await file.text();
+      setJsonText(content);
+      handleImportJson(content);
+    } catch {
+      setFeedback({ tone: "error", message: "ファイルの読み込みに失敗しました" });
+    }
+  };
 
   const selectedNode =
     graph.nodes.find((node) => node.id === graph.selectedNodeId) ?? graph.nodes[0] ?? null;
@@ -722,7 +1051,8 @@ export function ColorNodeGraphPanel({
         </div>
         <div data-testid="color-node-templates" className="grid grid-cols-1 gap-1">
           {COLOR_NODE_TEMPLATES.map((template) => {
-            const isActive = graph.activeTemplateId === template.id;
+            const isActive =
+              graph.activeTemplateId === template.id && graph.topology === template.topology;
             return (
               <button
                 key={template.id}
@@ -751,6 +1081,338 @@ export function ColorNodeGraphPanel({
               </button>
             );
           })}
+        </div>
+      </div>
+
+      {/* Cross-clip Node Graph Copy / Paste Bar */}
+      <div
+        data-testid="color-node-clipboard-bar"
+        className="flex flex-wrap items-center justify-between gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/60 px-1.5 py-1"
+      >
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            disabled={disabled}
+            data-testid="color-node-copy-btn"
+            onClick={handleCopyGraph}
+            className={`flex h-[22px] items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${NODE_DISABLED_BTN_CLASS}`}
+          >
+            <ClipboardCopy className="h-3 w-3 shrink-0" />
+            <span>構成コピー</span>
+          </button>
+          <button
+            type="button"
+            disabled={disabled || !clipboardSummary}
+            data-testid="color-node-paste-btn"
+            onClick={handlePasteGraph}
+            className={`flex h-[22px] items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${NODE_DISABLED_BTN_CLASS}`}
+          >
+            <ClipboardPaste className="h-3 w-3 shrink-0" />
+            <span>貼付</span>
+          </button>
+        </div>
+        {clipboardSummary && (
+          <span
+            data-testid="color-node-clipboard-badge"
+            className="whitespace-nowrap rounded-[2px] border border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] px-1.5 py-0 text-[10px] font-medium text-[var(--tone-blue-fg)] tabular-nums"
+          >
+            {clipboardSummary.topology === "parallel" ? "並列" : "直列"}・
+            {clipboardSummary.nodeCount}段
+          </span>
+        )}
+      </div>
+
+      {/* Inline Feedback Banner */}
+      {feedback && (
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="color-node-feedback"
+          className={`rounded-[2px] border px-1.5 py-1 text-[10px] leading-snug ${NODE_FEEDBACK_TONE_CLASS[feedback.tone]}`}
+        >
+          {feedback.message}
+        </div>
+      )}
+
+      {/* Custom Node-Tree Presets Library (Built-in 4 templates remain protected) */}
+      <div
+        data-testid="color-node-custom-presets"
+        className="space-y-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/60 p-1.5"
+      >
+        <div className="flex items-center justify-between gap-1">
+          <span className="flex items-center gap-1 text-[10px] font-semibold text-[var(--text-primary)]">
+            <span>自作ノード構成</span>
+            <span
+              data-testid="color-node-custom-count"
+              className="rounded-[2px] bg-[var(--bg-panel)] px-1 text-[10px] font-mono tabular-nums text-[var(--text-secondary)]"
+            >
+              {presetState.presets.length}
+            </span>
+          </span>
+          <button
+            type="button"
+            disabled={disabled}
+            data-testid="color-node-fav-filter"
+            aria-pressed={favoritesOnly}
+            onClick={() => setFavoritesOnly((v) => !v)}
+            className={`flex h-[20px] items-center gap-0.5 rounded-[2px] border px-1.5 text-[10px] font-medium ${NODE_DISABLED_BTN_CLASS} ${
+              favoritesOnly
+                ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                : "border-[var(--border-default)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+            }`}
+          >
+            <Star className={`h-2.5 w-2.5 ${favoritesOnly ? "fill-current" : ""}`} />
+            <span className="tabular-nums">{favoriteCount}</span>
+          </button>
+        </div>
+
+        <div className="flex items-center gap-1">
+          <input
+            type="text"
+            disabled={disabled}
+            value={presetName}
+            onChange={(e) => setPresetName(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                handleSavePreset();
+              }
+            }}
+            placeholder="構成名（例：肌保護並列）"
+            aria-label="保存するノード構成名"
+            data-testid="color-node-preset-name"
+            className={`h-[22px] min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none ${NODE_DISABLED_BTN_CLASS}`}
+          />
+          <button
+            type="button"
+            disabled={disabled}
+            data-testid="color-node-preset-save"
+            onClick={handleSavePreset}
+            className={`flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${NODE_DISABLED_BTN_CLASS}`}
+          >
+            <Save className="h-3 w-3 shrink-0" />
+            <span>構成保存</span>
+          </button>
+        </div>
+
+        <input
+          type="text"
+          disabled={disabled}
+          value={presetMemo}
+          onChange={(e) => setPresetMemo(e.target.value)}
+          placeholder="用途メモ（任意：夜間ロケ・商品用など）"
+          aria-label="ノード構成の用途メモ"
+          data-testid="color-node-preset-memo"
+          className={`h-[20px] w-full rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none ${NODE_DISABLED_BTN_CLASS}`}
+        />
+
+        <label className="flex h-[20px] items-center gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5">
+          <Search className="h-2.5 w-2.5 shrink-0 text-[var(--text-muted)]" />
+          <input
+            type="search"
+            disabled={disabled}
+            value={presetQuery}
+            onChange={(e) => setPresetQuery(e.target.value)}
+            placeholder="自作構成を検索"
+            aria-label="自作ノード構成を検索"
+            data-testid="color-node-preset-search"
+            className={`min-w-0 flex-1 border border-transparent bg-transparent text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none ${NODE_DISABLED_BTN_CLASS}`}
+          />
+        </label>
+
+        {visiblePresets.length === 0 ? (
+          <div
+            data-testid="color-node-custom-empty"
+            className="rounded-[2px] border border-dashed border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-2 text-center text-[10px] text-[var(--text-muted)]"
+          >
+            {presetState.presets.length === 0
+              ? "保存済みの自作ノード構成はありません（既定4種は保護されます）。"
+              : "条件に一致する自作構成がありません。"}
+          </div>
+        ) : (
+          <div
+            data-testid="color-node-custom-list"
+            className="max-h-40 space-y-1 overflow-y-auto pr-0.5"
+          >
+            {visiblePresets.map((preset) => {
+              const isFav = favoriteSet.has(preset.id);
+              const isParallel = preset.graph.topology === "parallel";
+              return (
+                <div
+                  key={preset.id}
+                  data-testid="color-node-custom-item"
+                  className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 py-1 text-[10px]"
+                >
+                  <div className="flex items-center justify-between gap-1">
+                    <div className="flex min-w-0 items-center gap-1">
+                      <button
+                        type="button"
+                        disabled={disabled}
+                        aria-label={`${preset.name} のお気に入り切替`}
+                        aria-pressed={isFav}
+                        data-testid="color-node-custom-fav-btn"
+                        onClick={() => handleToggleFavorite(preset.id)}
+                        className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-[2px] border border-transparent hover:bg-[var(--bg-hover)] ${NODE_DISABLED_BTN_CLASS} ${
+                          isFav
+                            ? "text-[var(--tone-amber-fg)]"
+                            : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                        }`}
+                      >
+                        <Star className={`h-3 w-3 ${isFav ? "fill-current" : ""}`} />
+                      </button>
+                      <span className="truncate font-medium text-[var(--text-primary)]">
+                        {preset.name}
+                      </span>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1">
+                      <button
+                        type="button"
+                        disabled={disabled}
+                        data-testid="color-node-custom-apply"
+                        onClick={() => handleApplyPreset(preset)}
+                        className={`rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] ${NODE_DISABLED_BTN_CLASS}`}
+                      >
+                        適用
+                      </button>
+                      <button
+                        type="button"
+                        disabled={disabled}
+                        aria-label={`${preset.name} を削除`}
+                        data-testid="color-node-custom-delete"
+                        onClick={() => handleDeletePreset(preset)}
+                        className={`rounded-[2px] border border-transparent p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--btn-danger-fg)] ${NODE_DISABLED_BTN_CLASS}`}
+                      >
+                        <Trash2 className="h-2.5 w-2.5" />
+                      </button>
+                    </div>
+                  </div>
+                  <div className="mt-0.5 flex items-center justify-between gap-1 pl-5 text-[10px] text-[var(--text-muted)]">
+                    <span className="truncate">{preset.memo || "メモなし"}</span>
+                    <span className="flex shrink-0 items-center gap-1 tabular-nums">
+                      <span
+                        className={`rounded-[2px] border px-1 text-[10px] ${
+                          isParallel
+                            ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                            : "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)]"
+                        }`}
+                      >
+                        {isParallel ? "並列" : "直列"}
+                      </span>
+                      <span className="font-mono">{preset.graph.nodes.length}段</span>
+                    </span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {/* JSON Pack Exchange Drawer */}
+        <div className="border-t border-[var(--border-subtle)] pt-1">
+          <button
+            type="button"
+            aria-expanded={shareOpen}
+            data-testid="color-node-json-toggle"
+            onClick={() => setShareOpen((v) => !v)}
+            className="flex w-full items-center justify-between gap-1 rounded-[2px] px-1 py-1 text-[10px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          >
+            <span className="flex items-center gap-1">
+              <FileJson className="h-3 w-3 shrink-0" />
+              <span>構成パック共有（JSON）</span>
+            </span>
+            {shareOpen ? (
+              <ChevronDown className="h-3 w-3 shrink-0" />
+            ) : (
+              <ChevronRight className="h-3 w-3 shrink-0" />
+            )}
+          </button>
+
+          {shareOpen && (
+            <div
+              data-testid="color-node-json-drawer"
+              className="mt-1 space-y-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-1.5"
+            >
+              <div className="grid grid-cols-2 gap-1">
+                <button
+                  type="button"
+                  disabled={presetState.presets.length === 0}
+                  data-testid="color-node-json-export"
+                  onClick={() => {
+                    void handleExportJson();
+                  }}
+                  className={`flex h-[22px] items-center justify-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${NODE_DISABLED_BTN_CLASS}`}
+                >
+                  <Copy className="h-3 w-3 shrink-0" />
+                  <span>JSON 書出</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={presetState.presets.length === 0}
+                  data-testid="color-node-json-download"
+                  onClick={handleDownloadJson}
+                  className={`flex h-[22px] items-center justify-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${NODE_DISABLED_BTN_CLASS}`}
+                >
+                  <Download className="h-3 w-3 shrink-0" />
+                  <span>ファイル保存</span>
+                </button>
+              </div>
+              <div className="flex items-center gap-1">
+                <label className="flex min-w-0 flex-1 items-center gap-1 text-[10px] text-[var(--text-secondary)]">
+                  <span className="shrink-0">重複時</span>
+                  <select
+                    value={duplicateMode}
+                    onChange={(e) => setDuplicateMode(e.target.value as ColorNodeDuplicateMode)}
+                    aria-label="重複ノード構成の取り込み方法"
+                    data-testid="color-node-json-duplicate-mode"
+                    className="h-[22px] min-w-0 flex-1 rounded-[2px] border border-[var(--select-border)] bg-[var(--select-bg)] px-1 text-[10px] text-[var(--select-fg)] focus:border-[var(--accent-focus)] focus:outline-none"
+                  >
+                    <option value="skip">スキップ</option>
+                    <option value="rename">別名追加</option>
+                    <option value="overwrite">上書き</option>
+                  </select>
+                </label>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept=".json,application/json"
+                  className="hidden"
+                  aria-label="ノード構成パック JSON ファイルを選択"
+                  onChange={(e) => {
+                    void handleImportFile(e);
+                  }}
+                />
+                <button
+                  type="button"
+                  disabled={disabled}
+                  data-testid="color-node-json-file-btn"
+                  onClick={() => fileInputRef.current?.click()}
+                  className={`flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${NODE_DISABLED_BTN_CLASS}`}
+                >
+                  <Upload className="h-3 w-3 shrink-0" />
+                  <span>ファイル</span>
+                </button>
+              </div>
+              <textarea
+                value={jsonText}
+                onChange={(e) => setJsonText(e.target.value)}
+                rows={4}
+                placeholder="書き出した JSON をコピー、またはここに貼り付けて取り込み"
+                aria-label="ノード構成共有パック JSON テキスト"
+                data-testid="color-node-json-textarea"
+                className="w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-1.5 font-mono text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
+              />
+              <button
+                type="button"
+                disabled={jsonText.trim().length === 0}
+                data-testid="color-node-json-import"
+                onClick={() => handleImportJson(jsonText)}
+                className={`flex h-[22px] w-full items-center justify-center gap-1 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${NODE_DISABLED_BTN_CLASS}`}
+              >
+                <Upload className="h-3 w-3 shrink-0" />
+                <span>JSON を取り込み</span>
+              </button>
+            </div>
+          )}
         </div>
       </div>
     </div>
