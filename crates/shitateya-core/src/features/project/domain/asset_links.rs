@@ -405,6 +405,10 @@ pub fn extract_gltf_companion_uris(bytes: &[u8]) -> Vec<String> {
 }
 
 const OBJ_MTL_EXTENSIONS: &[&str] = &[".mtl"];
+const MTL_TEXTURE_DIRECTIVES: &[&str] = &[
+    "map_kd", "map_ka", "map_ks", "map_ns", "map_d", "map_bump", "bump", "norm", "disp", "decal",
+    "refl", "map_pr", "map_pm", "map_ps", "map_ke",
+];
 const MTL_TEXTURE_EXTENSIONS: &[&str] = &[
     ".png", ".jpg", ".jpeg", ".webp", ".tga", ".bmp", ".tif", ".tiff", ".exr", ".hdr", ".dds",
     ".ktx", ".ktx2",
@@ -461,7 +465,8 @@ fn skip_mtl_map_options(raw_args: &str) -> &str {
     let mut cursor = raw_args.trim_start();
     while let Some((tok, rest)) = split_first_token_preserve_rest(cursor) {
         match tok {
-            "-blendu" | "-blendv" | "-clamp" | "-imfchan" | "-bm" | "-texres" => {
+            "-blendu" | "-blendv" | "-bm" | "-boost" | "-cc" | "-clamp" | "-imfchan"
+            | "-texres" => {
                 if let Some((_, after_val)) = split_first_token_preserve_rest(rest) {
                     cursor = after_val.trim_start();
                 } else {
@@ -488,7 +493,7 @@ fn skip_mtl_map_options(raw_args: &str) -> &str {
                     let Some((num_tok, after_num)) = split_first_token_preserve_rest(next) else {
                         break;
                     };
-                    if num_tok.parse::<f32>().is_ok() {
+                    if num_tok.parse::<f32>().is_ok_and(f32::is_finite) {
                         next = after_num;
                         consumed += 1;
                     } else {
@@ -544,14 +549,7 @@ pub fn extract_mtl_texture_uris(bytes: &[u8]) -> Vec<String> {
         let Some((tag, rest)) = split_first_token_preserve_rest(line) else {
             continue;
         };
-        let is_map = tag.eq_ignore_ascii_case("map_Kd")
-            || tag.eq_ignore_ascii_case("map_Ka")
-            || tag.eq_ignore_ascii_case("map_Ks")
-            || tag.eq_ignore_ascii_case("map_Ke")
-            || tag.eq_ignore_ascii_case("map_d")
-            || tag.eq_ignore_ascii_case("map_Bump")
-            || tag.eq_ignore_ascii_case("bump");
-        if !is_map {
+        if !MTL_TEXTURE_DIRECTIVES.contains(&tag.to_ascii_lowercase().as_str()) {
             continue;
         }
         let candidate_raw = skip_mtl_map_options(rest);
