@@ -981,7 +981,7 @@ fn run_export_ffmpeg(
                 ffmpeg_path,
                 plan,
                 &raw_stream_layers,
-                model3d_renderer,
+                model3d_renderer.clone(),
             )?)
         } else {
             None
@@ -1023,7 +1023,8 @@ fn run_export_ffmpeg(
         } else {
             None
         };
-        let mut depth_camera_session = DepthCameraFifoSession::prepare(plan)?;
+        let mut depth_camera_session =
+            DepthCameraFifoSession::prepare(plan, model3d_renderer.clone())?;
         if video_session.is_some()
             || karaoke_session.is_some()
             || trim_path_session.is_some()
