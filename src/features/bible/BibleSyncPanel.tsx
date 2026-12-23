@@ -1,17 +1,28 @@
 import {
   AlertTriangle,
   ArrowRight,
+  Bookmark,
   CheckCircle2,
+  Copy,
+  Download,
   EyeOff,
+  FileDown,
+  GitCompare,
   GitPullRequest,
   Lock,
+  Redo2,
   RefreshCw,
+  Search,
   Send,
+  Share2,
   ShieldAlert,
+  Star,
+  Trash2,
   Undo2,
+  Upload,
   XCircle,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   BIBLE_PROPOSAL_OP_LABEL_JA,
   BIBLE_PROPOSAL_STATUS_LABEL_JA,
@@ -25,6 +36,38 @@ import {
   isEntryInActiveScope,
   resolveVisibilityForEntry,
 } from "./bibleSyncEngine";
+import {
+  addBibleSyncScope,
+  type BibleSyncAbSnapshot,
+  type BibleSyncExportFormat,
+  type BibleSyncHistoryState,
+  type BibleSyncImportPolicy,
+  type BibleSyncScopePayload,
+  type BibleSyncScopePreset,
+  type BibleSyncVisibilityFilter,
+  buildBibleSyncCsvLedger,
+  buildBibleSyncJsonPack,
+  buildBibleSyncMarkdownLedger,
+  captureBibleSyncSnapshot,
+  computeBibleSyncAbDiff,
+  createBibleSyncHistory,
+  createInitialBibleSyncScopes,
+  deleteBibleSyncScope,
+  filterAndSortBibleSyncScopes,
+  filterBibleSyncEntries,
+  formatBibleSyncScopeSummary,
+  importBibleSyncJsonPack,
+  isBibleSyncPayloadEqual,
+  loadBibleSyncScopes,
+  MAX_BIBLE_SYNC_HISTORY,
+  MAX_BIBLE_SYNC_MEMO_LEN,
+  MAX_BIBLE_SYNC_NAME_LEN,
+  pushBibleSyncHistory,
+  redoBibleSyncHistory,
+  saveBibleSyncScopes,
+  toggleFavoriteBibleSyncScope,
+  undoBibleSyncHistory,
+} from "./bibleSyncPresetStore";
 import { bibleSyncActions, useBibleSyncState } from "./bibleSyncStore";
 import type { BibleVersionDocument } from "./bibleVersionEngine";
 import type { WorldBibleContext, WorldBibleEntry } from "./worldBibleEngine";
@@ -56,6 +99,30 @@ export function BibleSyncPanel({
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [actionFeedback, setActionFeedback] = useState<string | null>(null);
 
+  // Entry search & visibility filter
+  const [entrySearch, setEntrySearch] = useState("");
+  const [visibilityFilter, setVisibilityFilter] = useState<BibleSyncVisibilityFilter>("all");
+
+  // Saved scopes, 50-step Undo/Redo, A/B compare & 3-format ledger share
+  const [scopes, setScopes] = useState<BibleSyncScopePreset[]>(() =>
+    createInitialBibleSyncScopes(),
+  );
+  const [scopesOpen, setScopesOpen] = useState(false);
+  const [compareOpen, setCompareOpen] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
+  const [scopeName, setScopeName] = useState("");
+  const [scopeMemo, setScopeMemo] = useState("");
+  const [scopeSearch, setScopeSearch] = useState("");
+  const [snapshotA, setSnapshotA] = useState<BibleSyncAbSnapshot | null>(null);
+  const [snapshotB, setSnapshotB] = useState<BibleSyncAbSnapshot | null>(null);
+  const [shareFormat, setShareFormat] = useState<BibleSyncExportFormat>("markdown");
+  const [importPolicy, setImportPolicy] = useState<BibleSyncImportPolicy>("skip");
+  const [shareText, setShareText] = useState("");
+  const [presetFeedback, setPresetFeedback] = useState<{
+    tone: "ok" | "warn" | "error";
+    text: string;
+  } | null>(null);
+
   const effectiveContext = useMemo(
     () =>
       buildBibleSyncContext({
@@ -85,6 +152,236 @@ export function BibleSyncPanel({
 
   const pendingCount = syncState.proposals.filter((p) => p.status === "pending").length;
   const conflictCount = syncState.proposals.filter((p) => p.status === "conflicted").length;
+
+  const filteredEntries = useMemo(
+    () => filterBibleSyncEntries(effectiveContext.entries, entrySearch, visibilityFilter),
+    [effectiveContext.entries, entrySearch, visibilityFilter],
+  );
+
+  const currentScopePayload = useMemo<BibleSyncScopePayload>(() => {
+    const titles: string[] = [];
+    for (const id of syncState.selectedExternalEntryIds) {
+      const match = allEntries.find((e) => e.entryId === id);
+      if (match) titles.push(match.title);
+    }
+    return {
+      selectedTitles: titles,
+      includeInternalNotes: syncState.includeInternalNotes,
+    };
+  }, [allEntries, syncState.includeInternalNotes, syncState.selectedExternalEntryIds]);
+
+  const [history, setHistory] = useState<BibleSyncHistoryState<BibleSyncScopePayload>>(() =>
+    createBibleSyncHistory(currentScopePayload),
+  );
+  const skipNextHistoryPushRef = useRef(false);
+
+  useEffect(() => {
+    setScopes(loadBibleSyncScopes());
+  }, []);
+
+  useEffect(() => {
+    if (skipNextHistoryPushRef.current) {
+      skipNextHistoryPushRef.current = false;
+      return;
+    }
+    setHistory((prev) =>
+      isBibleSyncPayloadEqual(prev.present, currentScopePayload)
+        ? prev
+        : pushBibleSyncHistory(prev, currentScopePayload, MAX_BIBLE_SYNC_HISTORY),
+    );
+  }, [currentScopePayload]);
+
+  const filteredScopes = useMemo(
+    () => filterAndSortBibleSyncScopes(scopes, scopeSearch),
+    [scopes, scopeSearch],
+  );
+  const abDiff = useMemo(
+    () => computeBibleSyncAbDiff(snapshotA, snapshotB),
+    [snapshotA, snapshotB],
+  );
+
+  const pushPresetFeedback = (tone: "ok" | "warn" | "error", text: string) => {
+    setPresetFeedback({ tone, text });
+  };
+
+  const applyScopePayloadSafely = (target: BibleSyncScopePayload, pushHist: boolean) => {
+    skipNextHistoryPushRef.current = true;
+    bibleSyncActions.setIncludeInternalNotes(target.includeInternalNotes);
+    bibleSyncActions.clearExternalSelection();
+    const wanted = new Set(target.selectedTitles);
+    const appliedTitles: string[] = [];
+    for (const entry of allEntries) {
+      if (!wanted.has(entry.title)) continue;
+      const inScope = isEntryInActiveScope(entry, context);
+      const vis = resolveVisibilityForEntry(entry.entryId, syncState.visibilityByEntryId);
+      const allowed =
+        inScope && vis !== "restricted" && (vis !== "internal" || target.includeInternalNotes);
+      if (allowed) {
+        bibleSyncActions.toggleExternalSelection(entry.entryId, true);
+        appliedTitles.push(entry.title);
+      }
+    }
+    if (pushHist) {
+      setHistory((prev) =>
+        pushBibleSyncHistory(
+          prev,
+          { selectedTitles: appliedTitles, includeInternalNotes: target.includeInternalNotes },
+          MAX_BIBLE_SYNC_HISTORY,
+        ),
+      );
+    }
+  };
+
+  const handleUndoScope = () => {
+    if (history.past.length === 0) return;
+    const next = undoBibleSyncHistory(history);
+    setHistory(next);
+    applyScopePayloadSafely(next.present, false);
+    pushPresetFeedback("ok", "送信範囲を1つ戻しました。");
+  };
+
+  const handleRedoScope = () => {
+    if (history.future.length === 0) return;
+    const next = redoBibleSyncHistory(history);
+    setHistory(next);
+    applyScopePayloadSafely(next.present, false);
+    pushPresetFeedback("ok", "送信範囲を1つ進めました。");
+  };
+
+  const handleCaptureSnapshot = (slot: "A" | "B") => {
+    const snap = captureBibleSyncSnapshot(`案${slot}`, currentScopePayload);
+    if (slot === "A") setSnapshotA(snap);
+    else setSnapshotB(snap);
+    setCompareOpen(true);
+    setShareOpen(false);
+    pushPresetFeedback(
+      "ok",
+      `比較用の案${slot}（対象 ${snap.payload.selectedTitles.length}件）を記録しました。`,
+    );
+  };
+
+  const handleSaveScope = () => {
+    const res = addBibleSyncScope(scopes, {
+      name: scopeName,
+      memo: scopeMemo,
+      payload: currentScopePayload,
+    });
+    if (!res.ok) {
+      pushPresetFeedback("error", res.message);
+      return;
+    }
+    setScopes(res.presets);
+    saveBibleSyncScopes(res.presets);
+    setScopeName("");
+    setScopeMemo("");
+    pushPresetFeedback("ok", res.message);
+  };
+
+  const handleToggleScopeFavorite = (id: string) => {
+    const res = toggleFavoriteBibleSyncScope(scopes, id);
+    if (!res.ok) return;
+    setScopes(res.presets);
+    saveBibleSyncScopes(res.presets);
+    pushPresetFeedback("ok", res.message);
+  };
+
+  const handleDeleteScope = (id: string) => {
+    const res = deleteBibleSyncScope(scopes, id);
+    if (!res.ok) {
+      pushPresetFeedback("warn", res.message);
+      return;
+    }
+    setScopes(res.presets);
+    saveBibleSyncScopes(res.presets);
+    pushPresetFeedback("ok", res.message);
+  };
+
+  const handleExportLedger = (overrideFormat?: BibleSyncExportFormat) => {
+    const fmt = overrideFormat ?? shareFormat;
+    const input = {
+      scopeLabel: context.episodeTitle || context.projectTitle || "現在の作品",
+      entries: effectiveContext.entries,
+      currentScope: currentScopePayload,
+      proposals: syncState.proposals,
+      presets: scopes,
+      snapshotA,
+      snapshotB,
+    };
+    if (fmt === "markdown") {
+      setShareText(buildBibleSyncMarkdownLedger(input));
+      pushPresetFeedback("ok", "外部連携台帳（Markdown）を書き出しました。");
+    } else if (fmt === "csv") {
+      setShareText(buildBibleSyncCsvLedger(input));
+      pushPresetFeedback("ok", "外部連携台帳（CSV・BOM付）を書き出しました。");
+    } else {
+      const pack = buildBibleSyncJsonPack(input);
+      setShareText(pack.json);
+      if (pack.warning) {
+        pushPresetFeedback("warn", pack.warning);
+      } else {
+        pushPresetFeedback("ok", `共有パック（独自 ${pack.customCount} 件）を書き出しました。`);
+      }
+    }
+  };
+
+  const handleCopyShareText = () => {
+    if (!shareText.trim()) {
+      pushPresetFeedback("warn", "先に「書出」で台帳を生成してください。");
+      return;
+    }
+    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(shareText).then(
+        () => pushPresetFeedback("ok", "書き出し内容をクリップボードへコピーしました。"),
+        () => pushPresetFeedback("warn", "下のテキスト欄から手動でコピーしてください。"),
+      );
+      return;
+    }
+    pushPresetFeedback("warn", "下のテキスト欄から手動でコピーしてください。");
+  };
+
+  const handleDownloadShareFile = () => {
+    if (!shareText.trim()) {
+      pushPresetFeedback("warn", "先に「書出」で台帳を生成してください。");
+      return;
+    }
+    if (typeof document === "undefined" || typeof URL === "undefined") return;
+    const ext = shareFormat === "markdown" ? "md" : shareFormat === "csv" ? "csv" : "json";
+    const mime =
+      shareFormat === "markdown"
+        ? "text/markdown;charset=utf-8"
+        : shareFormat === "csv"
+          ? "text/csv;charset=utf-8"
+          : "application/json;charset=utf-8";
+    const blob = new Blob([shareText], { type: mime });
+    const objectUrl = URL.createObjectURL(blob);
+    try {
+      const a = document.createElement("a");
+      a.href = objectUrl;
+      a.download = `bible_sync_ledger.${ext}`;
+      a.style.display = "none";
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      pushPresetFeedback("ok", `bible_sync_ledger.${ext} をダウンロードしました。`);
+    } finally {
+      setTimeout(() => URL.revokeObjectURL(objectUrl), 1500);
+    }
+  };
+
+  const handleImportScopePack = () => {
+    const res = importBibleSyncJsonPack(shareText, scopes, importPolicy);
+    if (!res.ok) {
+      pushPresetFeedback("error", res.message);
+      return;
+    }
+    setScopes(res.presets);
+    saveBibleSyncScopes(res.presets);
+    if (res.warnings.length > 0) {
+      pushPresetFeedback("warn", `${res.message}（${res.warnings[0]}）`);
+    } else {
+      pushPresetFeedback("ok", res.message);
+    }
+  };
 
   const handleQueueProposal = () => {
     if (!activeDraftTarget) {
@@ -226,6 +523,441 @@ export function BibleSyncPanel({
         </span>
       </div>
 
+      {/* スコープ管理・50段履歴・A/B比較・3形式連携台帳バー */}
+      <div
+        data-testid="bible-sync-ops-bar"
+        className="flex flex-wrap items-center justify-between gap-2 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 py-1.5"
+      >
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            data-testid="bible-sync-undo-btn"
+            disabled={history.past.length === 0}
+            onClick={handleUndoScope}
+            className="flex h-[22px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:bg-[var(--bg-surface)] disabled:text-[var(--text-secondary)]"
+          >
+            <Undo2 className="h-3 w-3" />
+            <span>戻す</span>
+          </button>
+          <button
+            type="button"
+            data-testid="bible-sync-redo-btn"
+            disabled={history.future.length === 0}
+            onClick={handleRedoScope}
+            className="flex h-[22px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:bg-[var(--bg-surface)] disabled:text-[var(--text-secondary)]"
+          >
+            <Redo2 className="h-3 w-3" />
+            <span>進む</span>
+          </button>
+          <span
+            data-testid="bible-sync-history-count"
+            className="px-0.5 text-[10px] tabular-nums text-[var(--text-secondary)]"
+          >
+            {history.past.length}/{MAX_BIBLE_SYNC_HISTORY}
+          </span>
+          <span className="h-3.5 w-px bg-[var(--border-subtle)]" aria-hidden="true" />
+          <button
+            type="button"
+            data-testid="bible-sync-capture-a-btn"
+            onClick={() => handleCaptureSnapshot("A")}
+            className={`h-[22px] rounded-[2px] border px-2 text-[10px] font-medium ${
+              snapshotA
+                ? "border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
+                : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            }`}
+          >
+            A記録
+          </button>
+          <button
+            type="button"
+            data-testid="bible-sync-capture-b-btn"
+            onClick={() => handleCaptureSnapshot("B")}
+            className={`h-[22px] rounded-[2px] border px-2 text-[10px] font-medium ${
+              snapshotB
+                ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            }`}
+          >
+            B記録
+          </button>
+          <button
+            type="button"
+            data-testid="bible-sync-compare-toggle-btn"
+            aria-expanded={compareOpen}
+            onClick={() => {
+              setCompareOpen((prev) => !prev);
+              setShareOpen(false);
+            }}
+            className={`flex h-[22px] items-center gap-1 rounded-[2px] border px-2 text-[10px] font-medium ${
+              compareOpen
+                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            }`}
+          >
+            <GitCompare className="h-3 w-3" />
+            <span>比較</span>
+          </button>
+          {abDiff && (
+            <span
+              data-testid="bible-sync-ab-diff-badge"
+              className="rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-[var(--tone-amber-fg)]"
+            >
+              差分 {abDiff.changedCount}項目
+            </span>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            data-testid="bible-sync-scopes-toggle-btn"
+            aria-expanded={scopesOpen}
+            onClick={() => {
+              setScopesOpen((prev) => !prev);
+              setShareOpen(false);
+            }}
+            className={`flex h-[22px] items-center gap-1 rounded-[2px] border px-2 text-[10px] font-medium ${
+              scopesOpen
+                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            }`}
+          >
+            <Bookmark className="h-3 w-3" />
+            <span>送信スコープ ({scopes.length})</span>
+          </button>
+          <button
+            type="button"
+            data-testid="bible-sync-share-toggle-btn"
+            aria-expanded={shareOpen}
+            onClick={() => {
+              const next = !shareOpen;
+              setShareOpen(next);
+              if (next) {
+                setScopesOpen(false);
+                setCompareOpen(false);
+                if (!shareText.trim()) handleExportLedger(shareFormat);
+              }
+            }}
+            className={`flex h-[22px] items-center gap-1 rounded-[2px] border px-2 text-[10px] font-medium ${
+              shareOpen
+                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            }`}
+          >
+            <Share2 className="h-3 w-3" />
+            <span>連携台帳・共有</span>
+          </button>
+        </div>
+      </div>
+
+      {presetFeedback && (
+        <div
+          data-testid="bible-sync-preset-feedback"
+          role="status"
+          className={`flex items-center justify-between gap-2 rounded-[3px] border px-3 py-1 text-[10px] ${
+            presetFeedback.tone === "error"
+              ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
+              : presetFeedback.tone === "warn"
+                ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                : "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
+          }`}
+        >
+          <span className="min-w-0 flex-1 truncate">{presetFeedback.text}</span>
+          <button
+            type="button"
+            onClick={() => setPresetFeedback(null)}
+            className="shrink-0 rounded-[2px] px-1 text-[10px] hover:underline"
+          >
+            閉じる
+          </button>
+        </div>
+      )}
+
+      {compareOpen && (
+        <div
+          data-testid="bible-sync-compare-drawer"
+          className="space-y-1.5 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2.5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="flex items-center gap-1 text-[10px] font-semibold text-[var(--text-primary)]">
+              <GitCompare className="h-3 w-3 text-[var(--tone-amber-fg)]" />
+              2案比較（A / B）
+            </span>
+            {abDiff && (
+              <span className="text-[10px] font-semibold tabular-nums text-[var(--tone-amber-fg)]">
+                {abDiff.summary}
+              </span>
+            )}
+          </div>
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <div className="flex items-center justify-between gap-2 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2.5 py-1.5 text-[10px]">
+              <div className="min-w-0">
+                <strong className="text-[var(--tone-blue-fg)]">案A</strong>{" "}
+                <span className="text-[var(--text-secondary)]">
+                  {snapshotA ? formatBibleSyncScopeSummary(snapshotA.payload) : "未記録"}
+                </span>
+              </div>
+              {snapshotA && (
+                <button
+                  type="button"
+                  data-testid="bible-sync-recall-a-btn"
+                  onClick={() => {
+                    applyScopePayloadSafely(snapshotA.payload, true);
+                    pushPresetFeedback("ok", "比較案Aの送信範囲を適用しました。");
+                  }}
+                  className="shrink-0 rounded-[2px] border border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] px-2 py-0.5 text-[10px] text-[var(--tone-blue-fg)] hover:bg-[var(--tone-blue-bg-hover)]"
+                >
+                  呼出
+                </button>
+              )}
+            </div>
+            <div className="flex items-center justify-between gap-2 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2.5 py-1.5 text-[10px]">
+              <div className="min-w-0">
+                <strong className="text-[var(--tone-amber-fg)]">案B</strong>{" "}
+                <span className="text-[var(--text-secondary)]">
+                  {snapshotB ? formatBibleSyncScopeSummary(snapshotB.payload) : "未記録"}
+                </span>
+              </div>
+              {snapshotB && (
+                <button
+                  type="button"
+                  data-testid="bible-sync-recall-b-btn"
+                  onClick={() => {
+                    applyScopePayloadSafely(snapshotB.payload, true);
+                    pushPresetFeedback("ok", "比較案Bの送信範囲を適用しました。");
+                  }}
+                  className="shrink-0 rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-2 py-0.5 text-[10px] text-[var(--tone-amber-fg)] hover:bg-[var(--tone-amber-bg-hover)]"
+                >
+                  呼出
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {scopesOpen && (
+        <div
+          data-testid="bible-sync-scopes-drawer"
+          className="space-y-2 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2.5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-1 flex-wrap items-center gap-1.5">
+              <input
+                type="text"
+                data-testid="bible-sync-scope-name-input"
+                aria-label="新しい送信スコープ名"
+                maxLength={MAX_BIBLE_SYNC_NAME_LEN}
+                value={scopeName}
+                onChange={(e) => setScopeName(e.target.value)}
+                placeholder="スコープ名（例: 作画チーム向け）"
+                className="h-[24px] w-52 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
+              />
+              <input
+                type="text"
+                data-testid="bible-sync-scope-memo-input"
+                aria-label="送信スコープのメモ"
+                maxLength={MAX_BIBLE_SYNC_MEMO_LEN}
+                value={scopeMemo}
+                onChange={(e) => setScopeMemo(e.target.value)}
+                placeholder="用途メモ（任意・対象工程や注意点）"
+                className="h-[24px] min-w-[180px] flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
+              />
+              <button
+                type="button"
+                data-testid="bible-sync-scope-save-btn"
+                onClick={handleSaveScope}
+                className="h-[24px] shrink-0 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2.5 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              >
+                現在の範囲を保存
+              </button>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <div className="flex items-center gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5">
+                <Search className="h-3 w-3 shrink-0 text-[var(--text-secondary)]" />
+                <input
+                  type="text"
+                  data-testid="bible-sync-scope-search-input"
+                  aria-label="送信スコープを検索"
+                  value={scopeSearch}
+                  onChange={(e) => setScopeSearch(e.target.value)}
+                  placeholder="スコープ名・メモで検索"
+                  className="h-[22px] w-40 bg-transparent text-[10px] text-[var(--text-primary)] outline-none"
+                />
+              </div>
+              <span className="shrink-0 text-[10px] tabular-nums text-[var(--text-secondary)]">
+                {filteredScopes.length} / {scopes.length} 件
+              </span>
+            </div>
+          </div>
+
+          {filteredScopes.length === 0 ? (
+            <p className="py-1 text-center text-[10px] text-[var(--text-secondary)]">
+              該当する送信スコープはありません。
+            </p>
+          ) : (
+            <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2 lg:grid-cols-4">
+              {filteredScopes.map((scope) => (
+                <div
+                  key={scope.id}
+                  data-testid="bible-sync-scope-card"
+                  className="rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-2"
+                >
+                  <div className="flex items-center justify-between gap-1">
+                    <div className="flex min-w-0 items-center gap-1">
+                      <button
+                        type="button"
+                        aria-label={`${scope.name}を先頭固定`}
+                        onClick={() => handleToggleScopeFavorite(scope.id)}
+                        className={`flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-[2px] hover:bg-[var(--bg-hover)] ${
+                          scope.favorite
+                            ? "text-[var(--tone-amber-fg)]"
+                            : "text-[var(--text-secondary)]"
+                        }`}
+                      >
+                        <Star
+                          className="h-2.5 w-2.5"
+                          fill={scope.favorite ? "currentColor" : "none"}
+                        />
+                      </button>
+                      <span className="truncate text-[10px] font-semibold text-[var(--text-primary)]">
+                        {scope.name}
+                      </span>
+                      {scope.builtIn && (
+                        <span className="shrink-0 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 text-[10px] text-[var(--text-secondary)]">
+                          既定
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex shrink-0 items-center gap-0.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          applyScopePayloadSafely(scope.payload, true);
+                          pushPresetFeedback("ok", `「${scope.name}」の送信範囲を適用しました。`);
+                        }}
+                        className="h-[18px] rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-1.5 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                      >
+                        適用
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`${scope.name}を削除`}
+                        disabled={scope.builtIn}
+                        onClick={() => handleDeleteScope(scope.id)}
+                        className="flex h-[18px] w-[18px] items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:text-[var(--btn-danger-fg)] disabled:cursor-not-allowed disabled:text-[var(--select-fg-disabled)]"
+                      >
+                        <Trash2 className="h-2.5 w-2.5" />
+                      </button>
+                    </div>
+                  </div>
+                  <div className="mt-0.5 truncate text-[10px] text-[var(--text-secondary)]">
+                    {formatBibleSyncScopeSummary(scope.payload)}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {shareOpen && (
+        <div
+          data-testid="bible-sync-share-drawer"
+          className="space-y-2 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2.5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5">
+              <span className="flex items-center gap-1 text-[10px] font-semibold text-[var(--text-primary)]">
+                <Share2 className="h-3 w-3 text-[var(--accent-focus)]" />
+                外部連携台帳の書出・共有パック読込
+              </span>
+              <div className="flex items-center gap-0.5">
+                {(["markdown", "csv", "json"] as const).map((fmt) => (
+                  <button
+                    key={fmt}
+                    type="button"
+                    data-testid={`bible-sync-share-format-${fmt}`}
+                    onClick={() => {
+                      setShareFormat(fmt);
+                      handleExportLedger(fmt);
+                    }}
+                    className={`h-[20px] rounded-[2px] border px-2 text-[10px] font-medium ${
+                      shareFormat === fmt
+                        ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                        : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                    }`}
+                  >
+                    {fmt === "markdown" ? "Markdown" : fmt === "csv" ? "CSV" : "JSON"}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <label className="flex items-center gap-1 text-[10px] text-[var(--text-secondary)]">
+                <span>重複時の扱い</span>
+                <select
+                  data-testid="bible-sync-import-policy-select"
+                  value={importPolicy}
+                  onChange={(e) => setImportPolicy(e.target.value as BibleSyncImportPolicy)}
+                  className="h-[22px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)]"
+                >
+                  <option value="skip">スキップ</option>
+                  <option value="overwrite">上書き</option>
+                  <option value="rename">別名保存</option>
+                </select>
+              </label>
+              <button
+                type="button"
+                data-testid="bible-sync-share-export-btn"
+                onClick={() => handleExportLedger()}
+                className="flex h-[22px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              >
+                <Download className="h-3 w-3" />
+                <span>書出</span>
+              </button>
+              <button
+                type="button"
+                data-testid="bible-sync-share-copy-btn"
+                onClick={handleCopyShareText}
+                className="flex h-[22px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              >
+                <Copy className="h-3 w-3" />
+                <span>コピー</span>
+              </button>
+              <button
+                type="button"
+                data-testid="bible-sync-share-download-btn"
+                onClick={handleDownloadShareFile}
+                className="flex h-[22px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              >
+                <FileDown className="h-3 w-3" />
+                <span>保存</span>
+              </button>
+              <button
+                type="button"
+                data-testid="bible-sync-share-import-btn"
+                onClick={handleImportScopePack}
+                className="flex h-[22px] items-center gap-1 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              >
+                <Upload className="h-3 w-3" />
+                <span>読込</span>
+              </button>
+            </div>
+          </div>
+
+          <textarea
+            data-testid="bible-sync-share-textarea"
+            rows={4}
+            value={shareText}
+            onChange={(e) => setShareText(e.target.value)}
+            placeholder="ここに外部連携台帳・共有パックが表示されます。JSON を貼り付けて「読込」で復元できます。"
+            className="w-full resize-y rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 py-1.5 font-mono text-[10px] leading-relaxed text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
+          />
+        </div>
+      )}
+
       {/* メイン 2 カラム（幅 1366px 以上でも横はみ出し 0px） */}
       <div className="grid min-w-0 grid-cols-1 gap-3 xl:grid-cols-2">
         {/* セクション 1: 場面の有効設定・採用版（外部連携ツールと同一結果） */}
@@ -246,13 +978,62 @@ export function BibleSyncPanel({
               <span>内部メモも表示する</span>
             </label>
           </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <div className="flex min-w-[160px] flex-1 items-center gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5">
+              <Search className="h-3 w-3 shrink-0 text-[var(--text-secondary)]" />
+              <input
+                type="text"
+                data-testid="bible-sync-entry-search-input"
+                aria-label="設定資料を検索"
+                value={entrySearch}
+                onChange={(e) => setEntrySearch(e.target.value)}
+                placeholder="タイトル・要点で検索"
+                className="h-[22px] min-w-0 flex-1 bg-transparent text-[10px] text-[var(--text-primary)] outline-none"
+              />
+            </div>
+            <select
+              data-testid="bible-sync-visibility-filter-select"
+              aria-label="公開区分で絞り込み"
+              value={visibilityFilter}
+              onChange={(e) => setVisibilityFilter(e.target.value as BibleSyncVisibilityFilter)}
+              className="h-[24px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-primary)]"
+            >
+              <option value="all">すべて</option>
+              <option value="public">{BIBLE_VISIBILITY_LABEL_JA.public}</option>
+              <option value="internal">{BIBLE_VISIBILITY_LABEL_JA.internal}</option>
+              <option value="restricted">{BIBLE_VISIBILITY_LABEL_JA.restricted}</option>
+            </select>
+            <span
+              data-testid="bible-sync-entry-filter-count"
+              className="shrink-0 text-[10px] tabular-nums text-[var(--text-secondary)]"
+            >
+              {filteredEntries.length} / {effectiveContext.entries.length} 件
+            </span>
+            {(entrySearch || visibilityFilter !== "all") && (
+              <button
+                type="button"
+                data-testid="bible-sync-entry-filter-clear-btn"
+                onClick={() => {
+                  setEntrySearch("");
+                  setVisibilityFilter("all");
+                }}
+                className="h-[22px] shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              >
+                クリア
+              </button>
+            )}
+          </div>
           {effectiveContext.entries.length === 0 ? (
             <p className="rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-3 text-[11px] text-[var(--text-secondary)]">
               この範囲で公開可能な設定資料はまだありません。設定資料タブから登録してください。
             </p>
+          ) : filteredEntries.length === 0 ? (
+            <p className="rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-3 text-[11px] text-[var(--text-secondary)]">
+              検索条件・公開区分に一致する設定資料はありません。
+            </p>
           ) : (
             <div className="flex flex-col gap-2">
-              {effectiveContext.entries.map((entry) => (
+              {filteredEntries.map((entry) => (
                 <div
                   key={entry.entryId}
                   data-testid="bible-sync-entry-row"
