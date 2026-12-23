@@ -2026,48 +2026,94 @@ pub fn decode_wav_pcm(
     })
 }
 
-/// Redacts Unix, macOS, Windows drive, UNC, `~/`, and `file://` (including percent-encoded) absolute paths.
+fn is_path_delimiter(c: char) -> bool {
+    c.is_whitespace()
+        || matches!(
+            c,
+            '"' | '\''
+                | ','
+                | ')'
+                | ']'
+                | ';'
+                | '|'
+                | '<'
+                | '>'
+                | '、'
+                | '。'
+                | '）'
+                | '」'
+                | '』'
+                | '】'
+                | '（'
+                | '「'
+                | '『'
+                | '【'
+        )
+}
+
+fn find_ascii_case_insensitive_from(
+    haystack: &str,
+    needle_lower: &str,
+    from: usize,
+) -> Option<usize> {
+    let h_bytes = haystack.as_bytes();
+    let n_bytes = needle_lower.as_bytes();
+    if n_bytes.is_empty() || from >= h_bytes.len() || h_bytes.len() - from < n_bytes.len() {
+        return None;
+    }
+    let end_limit = h_bytes.len() - n_bytes.len();
+    let mut i = from;
+    while i <= end_limit {
+        if haystack.is_char_boundary(i)
+            && h_bytes[i..i + n_bytes.len()].eq_ignore_ascii_case(n_bytes)
+        {
+            return Some(i);
+        }
+        i += 1;
+    }
+    None
+}
+
+fn redact_prefix_case_insensitive(s: &mut String, prefix_lower: &str) {
+    let mut search_from = 0usize;
+    while let Some(idx) = find_ascii_case_insensitive_from(s, prefix_lower, search_from) {
+        let end = s[idx..]
+            .find(is_path_delimiter)
+            .map(|rel| idx + rel)
+            .unwrap_or(s.len());
+        s.replace_range(idx..end, "[REDACTED_PATH]");
+        search_from = idx + "[REDACTED_PATH]".len();
+    }
+}
+
+/// Redacts Unix, macOS, Windows drive, UNC, `~/`, and `file://` (including case-insensitive
+/// and percent-encoded variants) absolute paths while preserving surrounding Japanese prose.
 pub fn redact_local_paths(text: &str) -> String {
     let mut s = text.to_string();
-    for marker in [
-        "file://",
-        "FILE://",
-        "file%3a%2f%2f",
-        "FILE%3A%2F%2F",
-        "file%3A%2F%2F",
-    ] {
-        while let Some(idx) = s.find(marker) {
-            let end = s[idx..]
-                .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | ')' | ']'))
-                .map(|rel| idx + rel)
-                .unwrap_or(s.len());
-            s.replace_range(idx..end, "[REDACTED_PATH]");
-        }
+    for marker in ["file://", "file%3a%2f%2f"] {
+        redact_prefix_case_insensitive(&mut s, marker);
     }
     for prefix in [
-        "/Users/",
+        "/users/",
         "/home/",
         "/tmp/",
         "/var/",
         "/private/",
-        "/Volumes/",
+        "/volumes/",
         "~/",
     ] {
-        while let Some(idx) = s.find(prefix) {
-            let end = s[idx..]
-                .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | ')' | ']'))
-                .map(|rel| idx + rel)
-                .unwrap_or(s.len());
-            s.replace_range(idx..end, "[REDACTED_PATH]");
-        }
+        redact_prefix_case_insensitive(&mut s, prefix);
     }
     // Windows UNC paths (\\server\share\...)
-    while let Some(idx) = s.find("\\\\") {
+    let mut unc_from = 0usize;
+    while let Some(rel) = s[unc_from..].find("\\\\") {
+        let idx = unc_from + rel;
         let end = s[idx..]
-            .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | ')' | ']'))
-            .map(|rel| idx + rel)
+            .find(is_path_delimiter)
+            .map(|r| idx + r)
             .unwrap_or(s.len());
         s.replace_range(idx..end, "[REDACTED_PATH]");
+        unc_from = idx + "[REDACTED_PATH]".len();
     }
     // Windows drive paths (e.g. C:\... or C:/...)
     let mut scan = 0usize;
@@ -2093,7 +2139,7 @@ pub fn redact_local_paths(text: &str) -> String {
                     .is_some_and(|prev| !prev.is_ascii_alphanumeric()));
         if is_drive_start {
             let end = s[scan..]
-                .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | ')' | ']'))
+                .find(is_path_delimiter)
                 .map(|rel| scan + rel)
                 .unwrap_or(s.len());
             s.replace_range(scan..end, "[REDACTED_PATH]");
@@ -2174,20 +2220,36 @@ pub fn sanitize_markdown_cell(raw: &str) -> String {
 }
 
 fn neutralize_dangerous_schemes(input: &str) -> String {
-    let mut out = input.to_string();
-    // Collapse whitespace inside potential scheme obfuscations like "j a v a s c r i p t :"
-    let compacted: String = out
+    // Normalize whitespace, control chars, fullwidth colons, and common HTML colon entities
+    // so CommonMark/GFM link-destination decoding cannot resurrect `javascript:`/`data:`/`vbscript:`.
+    let normalized = input
+        .to_ascii_lowercase()
+        .replace("&#58;", ":")
+        .replace("&#058;", ":")
+        .replace("&#x3a;", ":")
+        .replace("&#x03a;", ":")
+        .replace("&colon;", ":")
+        .replace('：', ":");
+    let compacted: String = normalized
         .chars()
         .filter(|c| !c.is_whitespace() && !c.is_control())
-        .collect::<String>()
-        .to_ascii_lowercase();
-    for scheme in ["javascript:", "data:", "vbscript:"] {
-        if compacted.contains(scheme) {
-            out = format!("[blocked-scheme] {}", out.replace(':', "&#58;"));
-            break;
-        }
+        .collect();
+    if ["javascript:", "data:", "vbscript:"]
+        .iter()
+        .any(|scheme| compacted.contains(scheme))
+    {
+        let neutered = normalized
+            .replace("javascript", "js_blocked")
+            .replace("vbscript", "vbs_blocked")
+            .replace(':', "_")
+            .replace('[', "\\[")
+            .replace(']', "\\]")
+            .replace('(', "\\(")
+            .replace(')', "\\)");
+        format!("[blocked-scheme] {neutered}")
+    } else {
+        input.to_string()
     }
-    out
 }
 
 /// Returns a path-redacted copy of `StemCheckSheet` safe for external delivery.
@@ -2248,6 +2310,22 @@ pub fn render_checksheet_csv(sheet: &StemCheckSheet) -> String {
     let mut out = String::from("\u{FEFF}");
     out.push_str("role,file_name,sample_rate_hz,bit_depth,frames,duration_sec,active_tracks,post_quant_lufs,target_lufs,lufs_delta_db,lufs_pass,post_quant_sample_peak_dbfs,post_quant_true_peak_dbtp,ceiling_dbtp,ceiling_pass,leakage_max_abs,is_silent,is_short_ungated,pass,warnings,failure_reasons\r\n");
     for stem in &clean.stems {
+        let mut combined_warnings = stem.warnings.clone();
+        for w in &clean.global_warnings {
+            combined_warnings.push(w.clone());
+        }
+        for cls in &clean.classifications {
+            let applies = match stem.role {
+                StemRole::FullMix => true,
+                StemRole::MeMix => cls.role != StemRole::Dialogue,
+                specific => cls.role == specific,
+            };
+            if applies {
+                for w in &cls.warnings {
+                    combined_warnings.push(w.clone());
+                }
+            }
+        }
         let cols = [
             sanitize_csv_cell(stem.role.slug()),
             sanitize_csv_cell(&stem.file_name),
@@ -2268,7 +2346,7 @@ pub fn render_checksheet_csv(sheet: &StemCheckSheet) -> String {
             stem.is_silent.to_string(),
             stem.is_short_ungated.to_string(),
             stem.pass.to_string(),
-            sanitize_csv_cell(&stem.warnings.join("; ")),
+            sanitize_csv_cell(&combined_warnings.join("; ")),
             sanitize_csv_cell(&stem.failure_reasons.join("; ")),
         ];
         out.push_str(&cols.join(","));
@@ -2296,6 +2374,18 @@ pub fn render_checksheet_markdown(sheet: &StemCheckSheet) -> String {
     if !clean.global_warnings.is_empty() {
         out.push_str("## 全体警告\n\n");
         for w in &clean.global_warnings {
+            out.push_str(&format!("- {}\n", sanitize_markdown_cell(w)));
+        }
+        out.push('\n');
+    }
+    let classification_warnings: Vec<&str> = clean
+        .classifications
+        .iter()
+        .flat_map(|c| c.warnings.iter().map(String::as_str))
+        .collect();
+    if !classification_warnings.is_empty() {
+        out.push_str("## 分類警告\n\n");
+        for w in classification_warnings {
             out.push_str(&format!("- {}\n", sanitize_markdown_cell(w)));
         }
         out.push('\n');

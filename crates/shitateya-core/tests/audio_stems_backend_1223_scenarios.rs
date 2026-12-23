@@ -635,7 +635,7 @@ fn scenario_3_lufs_antiphase_multirate_4x_dbtp_limiter_and_short_sfx() {
         .expect("normalize + limit");
     assert!(hot
         .iter()
-        .all(|s| s.is_finite() && !(s.to_bits() == (-0.0_f32).to_bits())));
+        .all(|s| s.is_finite() && s.to_bits() != (-0.0_f32).to_bits()));
     let wav16 = encode_wav_pcm(&hot, sr, StemBitDepth::Pcm16).expect("encode 16-bit");
     let rb16 = decode_wav_pcm(&wav16, 16 * 1024 * 1024).expect("decode back 16-bit");
     let post = measure_stereo_loudness(&rb16.samples, sr).expect("measure post-quant");
@@ -739,15 +739,41 @@ fn scenario_4_and_5_wav_boundaries_checksheet_security_collisions_and_rollback()
     assert!(!md_safe.contains('\n'));
     assert!(!md_safe.contains("<script>"));
     assert!(md_safe.contains("[blocked-scheme]"));
+    assert!(!md_safe.contains("&#58;"));
+    for obfuscated in [
+        "[click](javascript&#58;alert(1))",
+        "[click](javascript&#x3a;alert(1))",
+        "[click](javascript&colon;alert(1))",
+        "[click](data&#58;text/html,<svg/onload=alert(1)>)",
+        "[click](vbscript：msgbox(1))",
+    ] {
+        let safe = sanitize_markdown_cell(obfuscated);
+        assert!(
+            safe.contains("[blocked-scheme]"),
+            "scheme must be blocked for {obfuscated}: got {safe}"
+        );
+        assert!(
+            !safe.contains("&#58;") && !safe.contains("&#x3a;") && !safe.contains("&colon;"),
+            "colon entity must not survive in {safe}"
+        );
+    }
+
     let redacted = redact_local_paths(
-        "err at /Users/alice/a.wav /tmp/b.wav ~/c.wav C:\\dir\\d.wav \\\\srv\\s file%3A%2F%2F%2Fx",
+        "err at /Users/alice/a.wav /users/bob/u.wav /volumes/SSD/v.wav /tmp/b.wav ~/c.wav C:\\dir\\d.wav \\\\srv\\s File:///etc/passwd file%3a%2F%2F%2Fx 警告（/Users/alice/w.wav）を確認",
     );
     assert!(!redacted.contains("/Users/"));
+    assert!(!redacted.contains("/users/"));
+    assert!(!redacted.contains("/volumes/"));
     assert!(!redacted.contains("/tmp/"));
     assert!(!redacted.contains("~/"));
     assert!(!redacted.contains("C:\\dir\\"));
     assert!(!redacted.contains("\\\\srv\\"));
-    assert!(!redacted.contains("file%3A%2F%2F"));
+    assert!(!redacted.contains("File:///"));
+    assert!(!redacted.contains("file%3a%2F%2F"));
+    assert!(
+        redacted.contains("警告（[REDACTED_PATH]）を確認"),
+        "Japanese prose around path must be preserved: got {redacted}"
+    );
 
     // Silent stem produces RFC 8259 strict JSON (`null`, never `-inf`) and overall_pass = false.
     let dir_silent = TempDirGuard::new("silent");
@@ -770,7 +796,7 @@ fn scenario_4_and_5_wav_boundaries_checksheet_security_collisions_and_rollback()
             },
             tracks: vec![StemTrackInput {
                 track_id: "t1".to_string(),
-                name: "Unknown /Users/secret/path/voice.wav".to_string(),
+                name: "Track01 /Users/secret/path/raw.wav".to_string(),
                 clips: vec![StemClipInput {
                     clip_id: "c_zero".to_string(),
                     ..Default::default()
@@ -793,9 +819,17 @@ fn scenario_4_and_5_wav_boundaries_checksheet_security_collisions_and_rollback()
     let csv = render_checksheet_csv(&silent_res.checksheet);
     assert!(csv.starts_with('\u{FEFF}'));
     assert!(!csv.contains("/Users/"));
+    assert!(
+        csv.contains("unclassified_fallback"),
+        "classification warning must appear in CSV"
+    );
 
     let md = render_checksheet_markdown(&silent_res.checksheet);
     assert!(!md.contains("/Users/"));
+    assert!(
+        md.contains("## 分類警告") && md.contains("unclassified_fallback"),
+        "classification warning section must appear in Markdown"
+    );
 
     // Overwriting input WAV (direct & symlink/hardlink) must be rejected.
     let dir_sec = TempDirGuard::new("sec");
@@ -828,7 +862,7 @@ fn scenario_4_and_5_wav_boundaries_checksheet_security_collisions_and_rollback()
     };
     assert!(flow.export_batch(&same_req).is_err());
 
-    // Symlink escaping output_dir must be rejected.
+    // Symlink escaping output_dir, output_dir symlink itself, and hardlink overwrite must be rejected.
     #[cfg(unix)]
     {
         let outside = TempDirGuard::new("outside");
@@ -844,7 +878,177 @@ fn scenario_4_and_5_wav_boundaries_checksheet_security_collisions_and_rollback()
         );
         assert!(res.is_err());
         assert_eq!(fs::read(&outside_file).unwrap(), b"keep");
+
+        // output_dir itself as a symlink (pointing to outside dir) must be rejected.
+        let dir_parent = TempDirGuard::new("outlinkparent");
+        let out_symlink = dir_parent.path().join("linked_out");
+        std::os::unix::fs::symlink(outside.path(), &out_symlink).unwrap();
+        assert!(io
+            .validate_output_targets(&out_symlink, &[], &["safe.wav".to_string()])
+            .is_err());
+
+        // Broken symlink as output_dir must be rejected without creating anything.
+        let broken_link = dir_parent.path().join("broken_out");
+        std::os::unix::fs::symlink(outside.path().join("does_not_exist"), &broken_link).unwrap();
+        assert!(io
+            .validate_output_targets(&broken_link, &[], &["safe.wav".to_string()])
+            .is_err());
+
+        // Hardlink alias pointing to input WAV must be rejected as same-file overwrite.
+        let hl_target = dir_sec.path().join("alias_dialogue.wav");
+        fs::hard_link(&src_wav, &hl_target).unwrap();
+        let hl_res = io.validate_output_targets(
+            dir_sec.path(),
+            std::slice::from_ref(&src_wav),
+            &["alias_dialogue.wav".to_string()],
+        );
+        assert!(hl_res.is_err());
     }
+
+    // Huge start_ms must fail pre-read budget check before touching missing WAV path.
+    let dir_huge = TempDirGuard::new("huge_start");
+    let huge_req = StemBatchExportRequest {
+        config: StemExportConfig {
+            project_name: "huge".to_string(),
+            roles: vec![StemRole::Dialogue],
+            max_buffer_bytes: 1024 * 1024,
+            ..Default::default()
+        },
+        tracks: vec![StemTrackInput {
+            track_id: "t1".to_string(),
+            name: "Dialogue".to_string(),
+            clips: vec![StemClipInput {
+                clip_id: "c_huge".to_string(),
+                source_path: Some(
+                    dir_huge
+                        .path()
+                        .join("nonexistent.wav")
+                        .to_string_lossy()
+                        .to_string(),
+                ),
+                start_ms: 10_000_000_000,
+                ..Default::default()
+            }],
+            ..Default::default()
+        }],
+        output_dir: dir_huge.path().join("never_created"),
+        inline_pcm_by_clip_id: HashMap::new(),
+    };
+    let huge_err = flow
+        .export_batch(&huge_req)
+        .expect_err("huge start_ms must fail");
+    assert!(
+        !huge_err.to_string().contains("cannot read WAV"),
+        "huge start_ms must be rejected BEFORE reading WAV: got {huge_err}"
+    );
+    assert!(
+        !dir_huge.path().join("never_created").exists(),
+        "failed pre-validation must not create output_dir"
+    );
+
+    // Fader cutoff boundary (-60.0 dB excludes track) & dialogue-excluded ducking auto-skip.
+    let dir_cutoff = TempDirGuard::new("cutoff");
+    let mut inline_cutoff = HashMap::new();
+    inline_cutoff.insert(
+        "c_dlg".to_string(),
+        sine_stereo(48_000, 48_000, 440.0, 0.25),
+    );
+    inline_cutoff.insert(
+        "c_bgm".to_string(),
+        sine_stereo(48_000, 48_000, 220.0, 0.20),
+    );
+    let cutoff_res = flow
+        .export_batch(&StemBatchExportRequest {
+            config: StemExportConfig {
+                project_name: "cut".to_string(),
+                roles: vec![StemRole::Bgm],
+                ducking_mode: StemDuckingMode::PostDucking,
+                keep_ducking_when_dialogue_excluded: false,
+                ducking_windows: vec![StemDuckingWindow {
+                    start_ms: 100,
+                    end_ms: 500,
+                    attack_ms: 10,
+                    release_ms: 10,
+                    attenuation_db: -12.0,
+                }],
+                normalize_enabled: false,
+                limiter_enabled: false,
+                ..Default::default()
+            },
+            tracks: vec![
+                StemTrackInput {
+                    track_id: "dlg".to_string(),
+                    name: "Dialogue".to_string(),
+                    gain_db: -60.0, // exact cutoff boundary -> excluded
+                    clips: vec![StemClipInput {
+                        clip_id: "c_dlg".to_string(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+                StemTrackInput {
+                    track_id: "bgm".to_string(),
+                    name: "BGM".to_string(),
+                    clips: vec![StemClipInput {
+                        clip_id: "c_bgm".to_string(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+            ],
+            output_dir: dir_cutoff.path().to_path_buf(),
+            inline_pcm_by_clip_id: inline_cutoff,
+        })
+        .expect("cutoff export");
+    assert!(cutoff_res
+        .checksheet
+        .global_warnings
+        .iter()
+        .any(|w| w.contains("ducking_skipped_dialogue_excluded")));
+
+    // High-crest impulse triggers ceiling limiter and causes lufs_pass == false when target cannot be reached.
+    let dir_lufs_fail = TempDirGuard::new("lufs_fail");
+    let mut crest_samples = vec![0.02_f32; 48_000 * 2];
+    for f in (0..48_000).step_by(2_400) {
+        crest_samples[f * 2] = 0.95;
+        crest_samples[f * 2 + 1] = 0.95;
+    }
+    let mut inline_crest = HashMap::new();
+    inline_crest.insert(
+        "c_crest".to_string(),
+        StereoPcmBuffer {
+            sample_rate_hz: 48_000,
+            samples: crest_samples,
+        },
+    );
+    let crest_res = flow
+        .export_batch(&StemBatchExportRequest {
+            config: StemExportConfig {
+                project_name: "crest".to_string(),
+                roles: vec![StemRole::Sfx],
+                normalize_enabled: true,
+                target_lufs: -10.0,
+                lufs_tolerance_db: 0.5,
+                limiter_enabled: true,
+                ceiling_dbtp: -3.0,
+                ..Default::default()
+            },
+            tracks: vec![StemTrackInput {
+                track_id: "sfx".to_string(),
+                name: "SFX".to_string(),
+                clips: vec![StemClipInput {
+                    clip_id: "c_crest".to_string(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            output_dir: dir_lufs_fail.path().to_path_buf(),
+            inline_pcm_by_clip_id: inline_crest,
+        })
+        .expect("crest export");
+    assert!(!crest_res.checksheet.stems[0].lufs_pass);
+    assert!(crest_res.checksheet.stems[0].ceiling_pass);
+    assert!(!crest_res.checksheet.overall_pass);
 
     // 2-phase commit rollback: failing second rename restores original first file and cleans temps.
     let dir_rb = TempDirGuard::new("rollback");

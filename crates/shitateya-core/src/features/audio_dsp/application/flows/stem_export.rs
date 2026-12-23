@@ -194,6 +194,23 @@ impl<'a> StemExportFlow<'a> {
             }
         };
 
+        // Pre-validate clip timeline offsets BEFORE reading/resampling WAV files from disk.
+        for track in &request.tracks {
+            for clip in &track.clips {
+                let start_frame = ms_to_frames_checked(clip.start_ms, cfg.sample_rate_hz)?;
+                check_riff_wav_byte_limit(start_frame.max(1), 2, cfg.bit_depth)?;
+                check_pcm_buffer_budget(start_frame.max(1), cfg.max_buffer_bytes)?;
+                if let Some(dur_ms) = clip.duration_ms {
+                    let dur_frames = ms_to_frames_checked(dur_ms, cfg.sample_rate_hz)?;
+                    let end_frame = start_frame.checked_add(dur_frames).ok_or_else(|| {
+                        AudioDspError::InvalidConfig("timeline end frame overflow".to_string())
+                    })?;
+                    check_riff_wav_byte_limit(end_frame, 2, cfg.bit_depth)?;
+                    check_pcm_buffer_budget(end_frame, cfg.max_buffer_bytes)?;
+                }
+            }
+        }
+
         // Load & resample clips (real WAV via port or inline PCM).
         let mut clip_pcm_map: HashMap<String, StereoPcmBuffer> = HashMap::new();
         let mut total_frames: u64 = 0;
@@ -375,7 +392,10 @@ impl<'a> StemExportFlow<'a> {
                             }
                             ok
                         }
-                        None => false,
+                        None => {
+                            failure_reasons.push("lufs_measurement_unavailable".to_string());
+                            false
+                        }
                     }
                 } else {
                     true
