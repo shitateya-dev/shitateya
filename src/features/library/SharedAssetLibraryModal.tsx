@@ -403,13 +403,24 @@ export function SharedAssetLibraryModal({
   confirmBatchDeleteRef.current = confirmBatchDelete;
   const registerFormOpenRef = useRef(state.registerFormOpen);
   registerFormOpenRef.current = state.registerFormOpen;
-  const mutatingRef = useRef(state.mutating);
+  const stateMutatingRef = useRef(state.mutating);
+  stateMutatingRef.current = state.mutating;
+  const mutatingRef = useRef(state.mutating || actionBusyRef.current);
   mutatingRef.current = state.mutating || actionBusyRef.current;
+
+  const isBusySync = useCallback(
+    () => stateMutatingRef.current || actionBusyRef.current || mutatingRef.current,
+    [],
+  );
+  const setActionBusySync = useCallback((next: boolean) => {
+    actionBusyRef.current = next;
+    mutatingRef.current = stateMutatingRef.current || next;
+  }, []);
 
   const backdropGuardRef = useRef<ReturnType<typeof createDualBackdropCloseGuard> | null>(null);
   if (!backdropGuardRef.current) {
     backdropGuardRef.current = createDualBackdropCloseGuard({
-      isBusy: () => mutatingRef.current,
+      isBusy: () => isBusySync(),
       onClose: () => onCloseRef.current(),
       onInvalidateMouseRef: () => {
         backdropMouseDownRef.current = false;
@@ -453,7 +464,7 @@ export function SharedAssetLibraryModal({
   useEffect(() => {
     if (!open) return;
     return registerModalEscapeHandler(() => {
-      if (mutatingRef.current) return;
+      if (isBusySync()) return;
       if (isSelectElementFocused()) return;
       if (escapeLatchRef.current) return;
       escapeLatchRef.current = true;
@@ -483,7 +494,7 @@ export function SharedAssetLibraryModal({
       if (blurFocusedTextEntryInModal(modalRef.current)) return;
       onCloseRef.current();
     });
-  }, [open]);
+  }, [open, isBusySync]);
 
   const favoriteIdSet = useMemo(() => new Set(state.favoriteEntryIds), [state.favoriteEntryIds]);
 
@@ -697,7 +708,7 @@ export function SharedAssetLibraryModal({
   };
 
   const handleRegisterSubmit = async () => {
-    if (mutatingRef.current) return;
+    if (isBusySync()) return;
     const err =
       validateAssetTextField(registerDraft.sourcePath, "素材パス", 1024, { required: true }) ??
       validateAssetTextField(registerDraft.title, "タイトル", 240, { required: true }) ??
@@ -720,7 +731,7 @@ export function SharedAssetLibraryModal({
       return;
     }
     setFormValidationError(null);
-    actionBusyRef.current = true;
+    setActionBusySync(true);
     try {
       await assetLibraryActions.saveEntry({
         sourcePath: registerDraft.sourcePath.trim(),
@@ -736,7 +747,7 @@ export function SharedAssetLibraryModal({
         sourceProject: projectName,
       });
     } finally {
-      actionBusyRef.current = false;
+      setActionBusySync(false);
     }
   };
 
@@ -748,7 +759,7 @@ export function SharedAssetLibraryModal({
   };
 
   const handleSaveEdit = async () => {
-    if (!selectedEntry || !editDraft || mutatingRef.current) return;
+    if (!selectedEntry || !editDraft || isBusySync()) return;
     const err =
       validateAssetTextField(editDraft.title, "タイトル", 240, { required: true }) ??
       validateAssetTextField(editDraft.styleSummary, "テイスト要約", 1000, {
@@ -770,7 +781,7 @@ export function SharedAssetLibraryModal({
       return;
     }
     setEditValidationError(null);
-    actionBusyRef.current = true;
+    setActionBusySync(true);
     try {
       const updated = await assetLibraryActions.updateEntry({
         entryId: selectedEntry.id,
@@ -788,7 +799,7 @@ export function SharedAssetLibraryModal({
         setEditDraft(null);
       }
     } finally {
-      actionBusyRef.current = false;
+      setActionBusySync(false);
     }
   };
 
@@ -808,6 +819,8 @@ export function SharedAssetLibraryModal({
     const ok = await copyTextSafe(text);
     if (!mountedRef.current) return;
     if (!ok) {
+      clearCopiedTimer();
+      setCopiedMode(null);
       assetLibraryActions.setStatusBanner({
         tone: "error",
         message: "クリップボードへのコピーに失敗しました。",
@@ -826,6 +839,8 @@ export function SharedAssetLibraryModal({
     const ok = await copyTextSafe(entry.recipe.script);
     if (!mountedRef.current) return;
     if (!ok) {
+      clearCopiedTimer();
+      setCopiedMode(null);
       assetLibraryActions.setStatusBanner({
         tone: "error",
         message: "生成スクリプトのコピーに失敗しました。",
@@ -843,6 +858,8 @@ export function SharedAssetLibraryModal({
     const ok = await copyTextSafe(markdown);
     if (!mountedRef.current) return;
     if (!ok) {
+      clearCopiedTimer();
+      setCopiedMode(null);
       assetLibraryActions.setStatusBanner({
         tone: "error",
         message: "統一スタイルバイブルのコピーに失敗しました。",
@@ -873,8 +890,8 @@ export function SharedAssetLibraryModal({
   };
 
   const handleImportToCurrentProject = async (entry: AssetLibraryEntryDto_Serialize) => {
-    if (mutatingRef.current) return;
-    actionBusyRef.current = true;
+    if (isBusySync()) return;
+    setActionBusySync(true);
     try {
       const result = await assetLibraryActions.importEntryToProject({
         projectId,
@@ -892,15 +909,15 @@ export function SharedAssetLibraryModal({
         await studio.addMediaAssetsFromPaths([result.importedPath]);
       }
     } finally {
-      actionBusyRef.current = false;
+      setActionBusySync(false);
     }
   };
 
   const handleBatchImportToCurrentProject = async (
     entriesToImport: readonly AssetLibraryEntryDto_Serialize[],
   ) => {
-    if (entriesToImport.length < 2 || mutatingRef.current) return;
-    actionBusyRef.current = true;
+    if (entriesToImport.length < 2 || isBusySync()) return;
+    setActionBusySync(true);
     try {
       const batch = await assetLibraryActions.importEntriesToProject({
         projectId,
@@ -919,13 +936,13 @@ export function SharedAssetLibraryModal({
         await studio.addMediaAssetsFromPaths(batch.succeeded.map((res) => res.importedPath));
       }
     } finally {
-      actionBusyRef.current = false;
+      setActionBusySync(false);
     }
   };
 
   const handleConfirmDelete = async (entryId: string) => {
-    if (mutatingRef.current) return;
-    actionBusyRef.current = true;
+    if (isBusySync()) return;
+    setActionBusySync(true);
     try {
       const ok = await assetLibraryActions.deleteEntry(entryId);
       if (ok && mountedRef.current) {
@@ -934,7 +951,7 @@ export function SharedAssetLibraryModal({
         setEditDraft(null);
       }
     } finally {
-      actionBusyRef.current = false;
+      setActionBusySync(false);
     }
   };
 
@@ -942,7 +959,7 @@ export function SharedAssetLibraryModal({
     rawJson: string,
     mode: Parameters<typeof assetLibraryActions.importCatalogPack>[1],
   ) => {
-    if (mutatingRef.current) return;
+    if (isBusySync()) return;
     if (!rawJson.trim()) {
       assetLibraryActions.setStatusBanner({
         tone: "error",
@@ -972,11 +989,31 @@ export function SharedAssetLibraryModal({
       assetLibraryActions.setStatusBanner({ tone: "error", message: validationErr });
       return;
     }
-    actionBusyRef.current = true;
+    setActionBusySync(true);
     try {
       await assetLibraryActions.importCatalogPack(rawJson, mode);
     } finally {
-      actionBusyRef.current = false;
+      setActionBusySync(false);
+    }
+  };
+
+  const handleUndoLibrary = async () => {
+    if (isBusySync() || state.historyPast.length === 0) return;
+    setActionBusySync(true);
+    try {
+      await assetLibraryActions.undoLibraryHistory();
+    } finally {
+      setActionBusySync(false);
+    }
+  };
+
+  const handleRedoLibrary = async () => {
+    if (isBusySync() || state.historyFuture.length === 0) return;
+    setActionBusySync(true);
+    try {
+      await assetLibraryActions.redoLibraryHistory();
+    } finally {
+      setActionBusySync(false);
     }
   };
 
@@ -1065,7 +1102,7 @@ export function SharedAssetLibraryModal({
                 type="button"
                 data-testid="asset-library-undo-btn"
                 disabled={state.mutating || state.historyPast.length === 0}
-                onClick={() => void assetLibraryActions.undoLibraryHistory()}
+                onClick={() => void handleUndoLibrary()}
                 title={
                   state.historyPast.length > 0
                     ? `元に戻す: ${state.historyPast[state.historyPast.length - 1].label}`
@@ -1080,7 +1117,7 @@ export function SharedAssetLibraryModal({
                 type="button"
                 data-testid="asset-library-redo-btn"
                 disabled={state.mutating || state.historyFuture.length === 0}
-                onClick={() => void assetLibraryActions.redoLibraryHistory()}
+                onClick={() => void handleRedoLibrary()}
                 title={
                   state.historyFuture.length > 0
                     ? `やり直す: ${state.historyFuture[0].label}`
@@ -1133,7 +1170,7 @@ export function SharedAssetLibraryModal({
               data-testid="asset-library-close-btn"
               disabled={state.mutating}
               onClick={() => {
-                if (!state.mutating) onClose();
+                if (!isBusySync()) onClose();
               }}
               aria-label="共有素材ライブラリーを閉じる"
               className="flex h-[28px] w-[28px] shrink-0 items-center justify-center rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
@@ -1717,7 +1754,7 @@ export function SharedAssetLibraryModal({
                       data-testid="asset-library-bulk-add-tag-btn"
                       disabled={state.mutating || bulkTagInput.trim().length === 0}
                       onClick={() => {
-                        if (mutatingRef.current) return;
+                        if (isBusySync()) return;
                         const err = validateAssetTextField(bulkTagInput, "一括タグ", 512, {
                           required: true,
                         });
@@ -1726,7 +1763,7 @@ export function SharedAssetLibraryModal({
                           return;
                         }
                         setBulkTagError(null);
-                        actionBusyRef.current = true;
+                        setActionBusySync(true);
                         void assetLibraryActions
                           .batchAddTags(
                             pickedEntries.map((e) => e.id),
@@ -1736,7 +1773,7 @@ export function SharedAssetLibraryModal({
                             if (res.updatedCount > 0 && mountedRef.current) setBulkTagInput("");
                           })
                           .finally(() => {
-                            actionBusyRef.current = false;
+                            setActionBusySync(false);
                           });
                       }}
                       className="h-[24px] whitespace-nowrap rounded-[3px] border border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] px-2 text-[10px] font-medium text-[var(--tone-blue-fg)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
@@ -1748,7 +1785,7 @@ export function SharedAssetLibraryModal({
                       data-testid="asset-library-bulk-remove-tag-btn"
                       disabled={state.mutating || bulkTagInput.trim().length === 0}
                       onClick={() => {
-                        if (mutatingRef.current) return;
+                        if (isBusySync()) return;
                         const err = validateAssetTextField(bulkTagInput, "一括タグ", 512, {
                           required: true,
                         });
@@ -1757,7 +1794,7 @@ export function SharedAssetLibraryModal({
                           return;
                         }
                         setBulkTagError(null);
-                        actionBusyRef.current = true;
+                        setActionBusySync(true);
                         void assetLibraryActions
                           .batchRemoveTags(
                             pickedEntries.map((e) => e.id),
@@ -1767,7 +1804,7 @@ export function SharedAssetLibraryModal({
                             if (res.updatedCount > 0 && mountedRef.current) setBulkTagInput("");
                           })
                           .finally(() => {
-                            actionBusyRef.current = false;
+                            setActionBusySync(false);
                           });
                       }}
                       className="h-[24px] whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
@@ -1794,15 +1831,15 @@ export function SharedAssetLibraryModal({
                         data-testid={`asset-library-bulk-rating-${star}`}
                         disabled={state.mutating}
                         onClick={() => {
-                          if (mutatingRef.current) return;
-                          actionBusyRef.current = true;
+                          if (isBusySync()) return;
+                          setActionBusySync(true);
                           void assetLibraryActions
                             .batchSetRating(
                               pickedEntries.map((e) => e.id),
                               star,
                             )
                             .finally(() => {
-                              actionBusyRef.current = false;
+                              setActionBusySync(false);
                             });
                         }}
                         className="flex h-[24px] items-center gap-0.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] tabular-nums text-[var(--tone-amber-fg)] hover:border-[var(--tone-amber-border)] hover:bg-[var(--tone-amber-bg)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
@@ -1818,13 +1855,13 @@ export function SharedAssetLibraryModal({
                         data-testid="asset-library-bulk-delete-confirm-btn"
                         disabled={state.mutating}
                         onClick={() => {
-                          if (mutatingRef.current) return;
+                          if (isBusySync()) return;
                           setConfirmBatchDelete(false);
-                          actionBusyRef.current = true;
+                          setActionBusySync(true);
                           void assetLibraryActions
                             .batchDeleteEntries(pickedEntries.map((e) => e.id))
                             .finally(() => {
-                              actionBusyRef.current = false;
+                              setActionBusySync(false);
                             });
                         }}
                         className="flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg-hover)] px-2 text-[10px] font-semibold text-[var(--btn-danger-fg)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
@@ -2295,6 +2332,8 @@ export function SharedAssetLibraryModal({
                         message: "統一評価テキストをクリップボードへコピーしました",
                       });
                     } else {
+                      clearCopiedTimer();
+                      setCopiedMode(null);
                       assetLibraryActions.setStatusBanner({
                         tone: "error",
                         message: "クリップボードへのコピーに失敗しました。",

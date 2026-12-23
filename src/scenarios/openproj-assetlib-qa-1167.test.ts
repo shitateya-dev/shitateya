@@ -760,6 +760,25 @@ describe("Issue #1167: OpenProjectModal & SharedAssetLibraryModal UX・安全性
     });
     expect(importTa.value).toBe(prettyJson);
 
+    // 非世代上書き onabort（単独中断で下書き保持＋role="alert"）
+    await sendFile(new File(["{}"], "abort.json", { type: "application/json" }));
+    const rAbort = MockFileReader.instances[MockFileReader.instances.length - 1];
+    await act(async () => {
+      rAbort.abort();
+    });
+    expect(importTa.value).toBe(prettyJson);
+    expect(findByTestId(container, "project-hub-share-error")?.getAttribute("role")).toBe("alert");
+    expect(findByTestId(container, "project-hub-share-error")?.textContent).toContain("中断");
+
+    // onload 後の UTF-8 2MB 再検証（file.size が小さくてもデコード結果が 2MB 超なら拒否＋下書き保持）
+    await sendFile(new File(["{}"], "utf8big.json", { type: "application/json" }));
+    const rUtf8Big = MockFileReader.instances[MockFileReader.instances.length - 1];
+    await act(async () => {
+      rUtf8Big.resolveText("あ".repeat(700_000));
+    });
+    expect(importTa.value).toBe(prettyJson);
+    expect(findByTestId(container, "project-hub-share-error")?.textContent).toContain("2MB");
+
     // 逆順 resolve 世代管理: 先の読込が後から完了しても新しいファイル内容を上書きしない
     await sendFile(new File(['{"old":true}'], "old.json", { type: "application/json" }));
     const rOld = MockFileReader.instances[MockFileReader.instances.length - 1];
@@ -831,16 +850,6 @@ describe("Issue #1167: OpenProjectModal & SharedAssetLibraryModal UX・安全性
     // 重複タグがあっても React key 警告ゼロ
     expect(localStorage.getItem(PROJECT_HUB_META_STORAGE_KEY)).toBeTruthy();
 
-    // サブドロワーを順に開いて Escape 長押し抑止を実順序で確認
-    await act(async () => {
-      requireByTestId(container, "project-hub-share-toggle-btn").click();
-    });
-    await act(async () => {
-      requireByTestId(container, "project-hub-custom-template-toggle-btn").click();
-    });
-    expect(findByTestId(container, "project-hub-share-drawer")).not.toBeNull();
-    expect(findByTestId(container, "project-hub-custom-template-drawer")).not.toBeNull();
-
     const triggerEsc = async (repeat = false, target: TestElement = doc.body) => {
       await act(async () => {
         handleStudioPriorityShortcutKeyDown(
@@ -862,12 +871,78 @@ describe("Issue #1167: OpenProjectModal & SharedAssetLibraryModal UX・安全性
       });
     };
 
+    // IME 変換中（isComposing: true / keyCode: 229）の Enter・Escape は確定/閉鎖しない
+    await act(async () => {
+      requireByTestId(container, "project-hub-tag-toggle-btn").click();
+    });
+    const tagInputIme = requireByTestId(container, "project-hub-tag-input");
+    await act(async () => {
+      setInputVal(tagInputIme, "変換中タグ");
+    });
+    await act(async () => {
+      fireProp(tagInputIme, "onKeyDown", { key: "Enter", isComposing: true });
+      fireProp(tagInputIme, "onKeyDown", { key: "Enter", keyCode: 229 });
+    });
+    expect(findByTestId(container, "project-hub-card-tag")?.textContent).not.toContain(
+      "変換中タグ",
+    );
+    await act(async () => {
+      handleStudioPriorityShortcutKeyDown(
+        {
+          key: "Escape",
+          code: "Escape",
+          metaKey: false,
+          ctrlKey: false,
+          shiftKey: false,
+          altKey: false,
+          repeat: false,
+          isComposing: true,
+          target: tagInputIme as unknown as EventTarget,
+          preventDefault() {},
+          stopImmediatePropagation() {},
+        },
+        studio,
+      );
+      handleStudioPriorityShortcutKeyDown(
+        {
+          key: "Escape",
+          code: "Escape",
+          metaKey: false,
+          ctrlKey: false,
+          shiftKey: false,
+          altKey: false,
+          repeat: false,
+          keyCode: 229,
+          target: tagInputIme as unknown as EventTarget,
+          preventDefault() {},
+          stopImmediatePropagation() {},
+        },
+        studio,
+      );
+    });
+    expect(findByTestId(container, "project-hub-tag-input")).not.toBeNull();
+    await triggerEsc(false);
+    expect(findByTestId(container, "project-hub-tag-input")).toBeNull();
+    await act(async () => {
+      win.dispatchListeners("keyup", { key: "Escape" }, true);
+    });
+
+    // サブドロワーを順に開いて Escape 長押し抑止を実順序で確認
+    await act(async () => {
+      requireByTestId(container, "project-hub-share-toggle-btn").click();
+    });
+    await act(async () => {
+      requireByTestId(container, "project-hub-custom-template-toggle-btn").click();
+    });
+    expect(findByTestId(container, "project-hub-share-drawer")).not.toBeNull();
+    expect(findByTestId(container, "project-hub-custom-template-drawer")).not.toBeNull();
+
     // 1回目押下 → 最前面 customTemplate のみ閉じる
     await triggerEsc(false);
     expect(findByTestId(container, "project-hub-custom-template-drawer")).toBeNull();
     expect(findByTestId(container, "project-hub-share-drawer")).not.toBeNull();
 
-    // keyup を挟まない repeat: true 長押し → 2段目は閉じない！
+    // keyup を挟まない repeat: true 長押し → 2段目は閉じない
     await triggerEsc(true);
     expect(findByTestId(container, "project-hub-share-drawer")).not.toBeNull();
 
@@ -879,27 +954,55 @@ describe("Issue #1167: OpenProjectModal & SharedAssetLibraryModal UX・安全性
     expect(findByTestId(container, "project-hub-share-drawer")).toBeNull();
     expect(onClose).not.toHaveBeenCalled();
 
-    // window blur でラッチ解除 & select フォーカス中は閉じない
+    // ラッチ中（keyup 未送出）は repeat: true 抑止 → visibilitychange(hidden) で確実に解除
+    await triggerEsc(true);
+    expect(onClose).not.toHaveBeenCalled();
+    doc.hidden = true;
+    await act(async () => {
+      doc.dispatchListeners("visibilitychange", {});
+    });
+    doc.hidden = false;
+
+    // select フォーカス中は閉じない（ラッチ解除済みでも select 保護が優先）
     const sortSelect = requireByTestId(container, "project-hub-sort-select");
     sortSelect.focus();
-    await act(async () => {
-      win.dispatchListeners("blur", {});
-    });
     await triggerEsc(false, sortSelect);
     expect(onClose).not.toHaveBeenCalled();
 
-    // visibilitychange(hidden) 解除後にモーダル閉鎖
+    // フォーカスを body へ戻して 1 回でモーダル閉鎖（visibilitychange 解除が効いている証明）
     doc.body.focus();
-    await triggerEsc(true); // まだラッチ解除済みなので閉じる前の1回で閉じるか確認
+    await triggerEsc(false);
     expect(onClose).toHaveBeenCalledTimes(1);
 
-    // 連打二重実行防止（busyRef）
+    // window blur でラッチ解除
+    await act(async () => {
+      win.dispatchListeners("blur", {});
+    });
+
+    // 連打二重実行防止（busyRef）＆ busy 処理中の Escape・背景クリック保護
     const openBtn = requireByTestId(container, "project-hub-open-card-btn");
     await act(async () => {
       openBtn.click();
       openBtn.click();
     });
     expect(onOpenPath).toHaveBeenCalledTimes(1);
+    const backdropEl = requireByTestId(container, "open-project-modal-backdrop");
+    await triggerEsc(false);
+    await act(async () => {
+      fireProp(backdropEl, "onPointerDown", {
+        target: backdropEl,
+        currentTarget: backdropEl,
+        button: 0,
+        pointerId: 11,
+      });
+      fireProp(backdropEl, "onPointerUp", {
+        target: backdropEl,
+        currentTarget: backdropEl,
+        button: 0,
+        pointerId: 11,
+      });
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
     await act(async () => {
       resolveOpen();
     });
@@ -931,7 +1034,17 @@ describe("Issue #1167: OpenProjectModal & SharedAssetLibraryModal UX・安全性
       root.render(createElement(SharedAssetLibraryModal, { open: true, studio, onClose }));
     });
 
-    // 1. コピー失敗時は success バナーを出さず role="alert" の error バナーを出す
+    // 1. コピー成功直後にコピー失敗 → copiedMode（「コピー済み」）がクリアされ role="alert" 表示
+    win.navigator.clipboard = { writeText: vi.fn(async () => undefined) };
+    await act(async () => {
+      requireByTestId(container, "asset-library-copy-handoff-btn").click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(requireByTestId(container, "asset-library-copy-handoff-btn").textContent).toContain(
+      "コピー済み",
+    );
+
     doc.execCommand.mockReturnValue(false);
     win.navigator.clipboard = {
       writeText: vi.fn(async () => Promise.reject(new Error("blocked"))),
@@ -941,16 +1054,43 @@ describe("Issue #1167: OpenProjectModal & SharedAssetLibraryModal UX・安全性
       await Promise.resolve();
       await Promise.resolve();
     });
+    expect(requireByTestId(container, "asset-library-copy-handoff-btn").textContent).not.toContain(
+      "コピー済み",
+    );
     const banner = findByTestId(container, "asset-library-status-banner");
     expect(banner?.getAttribute("role")).toBe("alert");
     expect(banner?.getAttribute("aria-live")).toBe("assertive");
     expect(banner?.textContent).toContain("失敗");
 
-    // 2. 編集タイトルを空白/制御文字にして保存 → 無言フォールバックせず role="alert" 拒否 & 下書き保持
+    // スクリプト単体コピー失敗も role="alert" + copiedMode 非残存
+    if (findByTestId(container, "asset-library-copy-script-btn")) {
+      await act(async () => {
+        requireByTestId(container, "asset-library-copy-script-btn").click();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(findByTestId(container, "asset-library-copy-script-btn")?.textContent).not.toContain(
+        "コピー済",
+      );
+      expect(findByTestId(container, "asset-library-status-banner")?.getAttribute("role")).toBe(
+        "alert",
+      );
+    }
+
+    // 2. 編集タイトルを「空白のみ」および「制御文字」で保存 → 無言フォールバックせず role="alert" 拒否 & 下書き保持
     await act(async () => {
       requireByTestId(container, "asset-library-edit-btn").click();
     });
     const editTitle = requireByTestId(container, "asset-library-edit-title-input");
+    await act(async () => {
+      setInputVal(editTitle, "    ");
+    });
+    await act(async () => {
+      requireByTestId(container, "asset-library-edit-save-btn").click();
+    });
+    expect(findByTestId(container, "asset-library-edit-error")?.getAttribute("role")).toBe("alert");
+    expect(editTitle.value).toBe("    ");
+
     await act(async () => {
       setInputVal(editTitle, "   \u0007  ");
     });
@@ -960,9 +1100,66 @@ describe("Issue #1167: OpenProjectModal & SharedAssetLibraryModal UX・安全性
     expect(findByTestId(container, "asset-library-edit-error")?.getAttribute("role")).toBe("alert");
     expect(editTitle.value).toBe("   \u0007  ");
 
-    // 3. Escape LIFO: 編集 → 台帳入出力 → 削除確認 → モーダル閉鎖 + 長押し抑止
+    // 2b. handleImportCatalogJsonSafe 検証（整形済み正規 JSON 誤警告ゼロ・制御文字拒否・2MB超拒否）
     await act(async () => {
       requireByTestId(container, "asset-library-exchange-toggle-btn").click();
+    });
+    await act(async () => {
+      requireByTestId(container, "asset-library-exchange-tab-import").click();
+    });
+    const catTa = requireByTestId(container, "asset-library-import-textarea");
+    await act(async () => {
+      setInputVal(catTa, JSON.stringify({ entries: [{ title: "NG\u0085" }] }, null, 2));
+    });
+    await act(async () => {
+      requireByTestId(container, "asset-library-import-submit-btn").click();
+    });
+    expect(findByTestId(container, "asset-library-status-banner")?.getAttribute("role")).toBe(
+      "alert",
+    );
+    expect(findByTestId(container, "asset-library-status-banner")?.textContent).toContain(
+      "制御文字",
+    );
+
+    await act(async () => {
+      setInputVal(catTa, "あ".repeat(700_000));
+    });
+    await act(async () => {
+      requireByTestId(container, "asset-library-import-submit-btn").click();
+    });
+    expect(findByTestId(container, "asset-library-status-banner")?.textContent).toContain("2MB");
+
+    await act(async () => {
+      setInputVal(
+        catTa,
+        JSON.stringify(
+          {
+            schema: "shitateya.asset_library_catalog.v1",
+            entries: [
+              {
+                title: "正規整形カタログ",
+                kind: "image",
+                rating: 4,
+                tags: ["背景"],
+                styleSummary: "1行目\n2行目\tOK",
+                qualityNotes: "改行OK\nタブ\tOK",
+              },
+            ],
+          },
+          null,
+          2,
+        ),
+      );
+    });
+    await act(async () => {
+      requireByTestId(container, "asset-library-import-submit-btn").click();
+    });
+    expect(findByTestId(container, "asset-library-status-banner")?.textContent).not.toContain(
+      "制御文字",
+    );
+
+    // 3. Escape LIFO: 削除確認 → 台帳入出力 → 編集 → モーダル閉鎖 + 長押し抑止
+    await act(async () => {
       requireByTestId(container, "asset-library-delete-btn").click();
     });
     const fireEsc = async (repeat = false) => {
@@ -1010,7 +1207,7 @@ describe("Issue #1167: OpenProjectModal & SharedAssetLibraryModal UX・安全性
     await fireEsc();
     expect(onClose).toHaveBeenCalledTimes(1);
 
-    // 4. 背景クリック保護: 内側クリックは閉じず誤エラーも出さない
+    // 4. 背景クリック保護: 内側クリックは閉じず誤エラーも出さない + pointercancel + blur + 二重閉鎖防止
     const alertsBefore = findByRole(container, "alert").length;
     const modalInner = requireByTestId(container, "asset-library-modal");
     const backdrop = requireByTestId(container, "asset-library-modal-backdrop");
@@ -1021,7 +1218,108 @@ describe("Issue #1167: OpenProjectModal & SharedAssetLibraryModal UX・安全性
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(findByRole(container, "alert").length).toBe(alertsBefore);
 
-    // 5. 音声試聴プレビュー契約維持（Issue #988: 切替・非アクティブ・アンマウントで stop 呼び出し）
+    await act(async () => {
+      fireProp(backdrop, "onPointerDown", {
+        target: backdrop,
+        currentTarget: backdrop,
+        button: 0,
+        pointerId: 5,
+      });
+      fireProp(backdrop, "onPointerCancel", {
+        target: backdrop,
+        currentTarget: backdrop,
+        pointerId: 5,
+      });
+      fireProp(backdrop, "onPointerUp", {
+        target: backdrop,
+        currentTarget: backdrop,
+        button: 0,
+        pointerId: 5,
+      });
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      fireProp(backdrop, "onPointerDown", {
+        target: backdrop,
+        currentTarget: backdrop,
+        button: 0,
+        pointerId: 6,
+      });
+      win.dispatchListeners("blur", {});
+      fireProp(backdrop, "onPointerUp", {
+        target: backdrop,
+        currentTarget: backdrop,
+        button: 0,
+        pointerId: 6,
+      });
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    // pointerDown + mouseDown → pointerUp + mouseUp で二重閉鎖せず 1 回のみ
+    await act(async () => {
+      fireProp(backdrop, "onPointerDown", {
+        target: backdrop,
+        currentTarget: backdrop,
+        button: 0,
+        pointerId: 7,
+      });
+      fireProp(backdrop, "onMouseDown", { target: backdrop, currentTarget: backdrop, button: 0 });
+      fireProp(backdrop, "onPointerUp", {
+        target: backdrop,
+        currentTarget: backdrop,
+        button: 0,
+        pointerId: 7,
+      });
+      fireProp(backdrop, "onMouseUp", { target: backdrop, currentTarget: backdrop, button: 0 });
+    });
+    expect(onClose).toHaveBeenCalledTimes(2);
+
+    // 4b. 同期連打ガード（同一 tick 2 回連打で 1 回のみ実行・処理中は Escape 非閉鎖）
+    let resolveImport!: () => void;
+    const importSpy = vi.spyOn(assetLibraryActions, "importEntryToProject").mockImplementation(
+      () =>
+        new Promise((res) => {
+          resolveImport = () => res(null);
+        }),
+    );
+    const importBtn = requireByTestId(container, "asset-library-import-btn");
+    await act(async () => {
+      importBtn.click();
+      importBtn.click();
+    });
+    expect(importSpy).toHaveBeenCalledTimes(1);
+    await releaseEsc();
+    await fireEsc();
+    expect(onClose).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      resolveImport();
+    });
+    importSpy.mockRestore();
+
+    // 4c. Undo 同期連打ガード（同一 tick 2 回連打で 1 回のみ実行）
+    await act(async () => {
+      await assetLibraryActions.batchSetRating([patchedSeed[0].id], 3);
+    });
+    let resolveUndo!: () => void;
+    const undoSpy = vi.spyOn(assetLibraryActions, "undoLibraryHistory").mockImplementation(
+      () =>
+        new Promise((res) => {
+          resolveUndo = () => res(true);
+        }),
+    );
+    const undoBtn = requireByTestId(container, "asset-library-undo-btn");
+    await act(async () => {
+      undoBtn.click();
+      undoBtn.click();
+    });
+    expect(undoSpy).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      resolveUndo();
+    });
+    undoSpy.mockRestore();
+
+    // 5. 音声試聴プレビュー契約維持（Issue #988: open=false / entry切替 / registerFormOpen / inspectorMode / unmount 全 5 契機停止）
     const audioEntry = seed.find((e) => e.kind === "audio") as AssetLibraryEntryDto_Serialize;
     const otherEntry = seed.find((e) => e.kind !== "audio") as AssetLibraryEntryDto_Serialize;
     const statusOk: NativeAudioStatusDto_Serialize = {
@@ -1058,6 +1356,8 @@ describe("Issue #1167: OpenProjectModal & SharedAssetLibraryModal UX・安全性
       stop: vi.fn(async () => ({ ...statusOk, isPlaying: false, positionMs: 0 })),
       getStatus: vi.fn(async () => statusOk),
     };
+    const stopCount = () => (adapter.stop as ReturnType<typeof vi.fn>).mock.calls.length;
+
     await act(async () => {
       root?.render(
         createElement(AudioAssetPreviewBar, {
@@ -1074,7 +1374,8 @@ describe("Issue #1167: OpenProjectModal & SharedAssetLibraryModal UX・安全性
       await Promise.resolve();
     });
     expect(adapter.start).toHaveBeenCalledTimes(1);
-    // active=false で停止
+
+    const sBeforeClose = stopCount();
     await act(async () => {
       root?.render(
         createElement(AudioAssetPreviewBar, {
@@ -1085,9 +1386,19 @@ describe("Issue #1167: OpenProjectModal & SharedAssetLibraryModal UX・安全性
         }),
       );
     });
-    expect(adapter.stop).toHaveBeenCalled();
-    // 別素材切替で停止
-    const stopsAfterDeactivate = (adapter.stop as ReturnType<typeof vi.fn>).mock.calls.length;
+    expect(stopCount()).toBeGreaterThan(sBeforeClose);
+
+    await act(async () => {
+      root?.render(
+        createElement(AudioAssetPreviewBar, {
+          entry: audioEntry,
+          active: true,
+          useNativeAudio: true,
+          nativeAudioAdapter: adapter,
+        }),
+      );
+    });
+    const sBeforeSwitch = stopCount();
     await act(async () => {
       root?.render(
         createElement(AudioAssetPreviewBar, {
@@ -1098,9 +1409,29 @@ describe("Issue #1167: OpenProjectModal & SharedAssetLibraryModal UX・安全性
         }),
       );
     });
-    expect((adapter.stop as ReturnType<typeof vi.fn>).mock.calls.length).toBeGreaterThan(
-      stopsAfterDeactivate,
+    expect(stopCount()).toBeGreaterThan(sBeforeSwitch);
+
+    // 契機3/4/5: SharedAssetLibraryModal の active 条件契約 + unmount 停止
+    const libSrc = readFileSync(LIB_MODAL_SRC, "utf8");
+    expect(libSrc).toContain(
+      'active={open && !state.registerFormOpen && state.inspectorMode === "detail"}',
     );
+    await act(async () => {
+      root?.render(
+        createElement(AudioAssetPreviewBar, {
+          entry: audioEntry,
+          active: true,
+          useNativeAudio: true,
+          nativeAudioAdapter: adapter,
+        }),
+      );
+    });
+    const sBeforeUnmount = stopCount();
+    await act(async () => {
+      root?.unmount();
+    });
+    root = null;
+    expect(stopCount()).toBeGreaterThan(sBeforeUnmount);
 
     assertNoConsoleNoise();
   });
