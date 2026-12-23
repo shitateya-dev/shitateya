@@ -537,17 +537,123 @@ pub fn normalize_tags(tags: Vec<String>) -> Vec<String> {
     out
 }
 
+const OBJ_MTL_EXTENSIONS: &[&str] = &[".mtl"];
+const MTL_TEXTURE_EXTENSIONS: &[&str] = &[
+    ".png", ".jpg", ".jpeg", ".webp", ".tga", ".bmp", ".tif", ".tiff", ".exr", ".hdr", ".dds",
+    ".ktx", ".ktx2",
+];
+
+fn ends_with_any_ext_ignore_case(value: &str, exts: &[&str]) -> bool {
+    let trimmed = value.trim_end();
+    exts.iter().any(|ext| {
+        trimmed.len() >= ext.len()
+            && trimmed.is_char_boundary(trimmed.len() - ext.len())
+            && trimmed[trimmed.len() - ext.len()..].eq_ignore_ascii_case(ext)
+    })
+}
+
+/// Preserves `#` characters that belong to filenames while removing only trailing `#`
+/// inline comments that appear after whitespace following a known companion extension.
+fn strip_wavefront_inline_comment<'a>(raw: &'a str, known_exts: &[&str]) -> &'a str {
+    let trimmed = raw.trim();
+    for (idx, ch) in trimmed.char_indices() {
+        if ch != '#' {
+            continue;
+        }
+        let before = &trimmed[..idx];
+        if !before.chars().next_back().is_some_and(char::is_whitespace) {
+            continue;
+        }
+        let prefix = before.trim_end();
+        let after = trimmed[idx + 1..].trim_end();
+        if ends_with_any_ext_ignore_case(prefix, known_exts)
+            && !ends_with_any_ext_ignore_case(after, known_exts)
+        {
+            return prefix;
+        }
+    }
+    trimmed
+}
+
+/// Splits off the first whitespace-delimited token while preserving the exact remaining slice
+/// (including consecutive spaces inside filenames).
+fn split_first_token_preserve_rest(input: &str) -> Option<(&str, &str)> {
+    let trimmed = input.trim_start();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let end = trimmed
+        .char_indices()
+        .find(|(_, ch)| ch.is_whitespace())
+        .map_or(trimmed.len(), |(idx, _)| idx);
+    Some((&trimmed[..end], &trimmed[end..]))
+}
+
+/// Skips Wavefront `.mtl` texture option flags on the raw slice so consecutive spaces
+/// inside texture filenames are preserved verbatim.
+fn skip_mtl_map_options(raw_args: &str) -> &str {
+    let mut cursor = raw_args.trim_start();
+    while let Some((tok, rest)) = split_first_token_preserve_rest(cursor) {
+        match tok {
+            "-blendu" | "-blendv" | "-bm" | "-boost" | "-cc" | "-clamp" | "-imfchan"
+            | "-texres" => {
+                if let Some((_, after_val)) = split_first_token_preserve_rest(rest) {
+                    cursor = after_val.trim_start();
+                } else {
+                    return "";
+                }
+            }
+            "-mm" => {
+                let mut next = rest;
+                let mut skipped = 0;
+                while skipped < 2 {
+                    if let Some((_, after_val)) = split_first_token_preserve_rest(next) {
+                        next = after_val;
+                        skipped += 1;
+                    } else {
+                        return "";
+                    }
+                }
+                cursor = next.trim_start();
+            }
+            "-o" | "-s" | "-t" => {
+                let mut next = rest;
+                let mut consumed = 0;
+                while consumed < 3 {
+                    let Some((num_tok, after_num)) = split_first_token_preserve_rest(next) else {
+                        break;
+                    };
+                    if num_tok.parse::<f32>().is_ok() {
+                        next = after_num;
+                        consumed += 1;
+                    } else {
+                        break;
+                    }
+                }
+                cursor = next.trim_start();
+            }
+            _ => break,
+        }
+    }
+    cursor
+}
+
 /// Extracts safe relative `mtllib` companion filenames from a Wavefront `.obj` file.
 pub fn extract_obj_companion_refs(obj_text: &str) -> Vec<String> {
     let mut refs = Vec::new();
     for raw_line in obj_text.lines() {
-        let line = raw_line.split('#').next().unwrap_or("").trim();
+        let line = raw_line.trim_start();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
         if let Some(rest) = line.strip_prefix("mtllib") {
             if rest.starts_with(char::is_whitespace) {
-                let candidate = rest.trim();
-                if let Ok(safe) = validate_safe_rel_path(candidate) {
-                    if !refs.contains(&safe) {
-                        refs.push(safe);
+                let candidate = strip_wavefront_inline_comment(rest, OBJ_MTL_EXTENSIONS);
+                if !candidate.is_empty() {
+                    if let Ok(safe) = validate_safe_rel_path(candidate) {
+                        if !refs.contains(&safe) {
+                            refs.push(safe);
+                        }
                     }
                 }
             }
@@ -560,20 +666,20 @@ pub fn extract_obj_companion_refs(obj_text: &str) -> Vec<String> {
 pub fn extract_mtl_texture_refs(mtl_text: &str) -> Vec<String> {
     let mut refs = Vec::new();
     for raw_line in mtl_text.lines() {
-        let line = raw_line.split('#').next().unwrap_or("").trim();
-        if line.is_empty() {
+        let line = raw_line.trim_start();
+        if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        let mut parts = line.split_whitespace();
-        let Some(directive) = parts.next() else {
+        let Some((directive, rest)) = split_first_token_preserve_rest(line) else {
             continue;
         };
         if !MTL_TEXTURE_DIRECTIVES.contains(&directive.to_ascii_lowercase().as_str()) {
             continue;
         }
-        let rest_tokens: Vec<&str> = parts.collect();
-        if let Some(tex_rel) = parse_mtl_texture_token(&rest_tokens) {
-            if let Ok(safe) = validate_safe_rel_path(&tex_rel) {
+        let candidate_raw = skip_mtl_map_options(rest);
+        let candidate = strip_wavefront_inline_comment(candidate_raw, MTL_TEXTURE_EXTENSIONS);
+        if !candidate.is_empty() {
+            if let Ok(safe) = validate_safe_rel_path(candidate) {
                 if !refs.contains(&safe) {
                     refs.push(safe);
                 }
@@ -581,30 +687,6 @@ pub fn extract_mtl_texture_refs(mtl_text: &str) -> Vec<String> {
         }
     }
     refs
-}
-
-fn parse_mtl_texture_token(tokens: &[&str]) -> Option<String> {
-    let mut idx = 0usize;
-    while idx < tokens.len() {
-        let tok = tokens[idx];
-        if tok.starts_with('-') {
-            idx += match tok {
-                "-o" | "-s" | "-t" => 4,
-                "-mm" => 3,
-                "-blendu" | "-blendv" | "-bm" | "-boost" | "-cc" | "-clamp" | "-imfchan"
-                | "-texres" => 2,
-                _ => 1,
-            };
-            continue;
-        }
-        let joined = tokens[idx..].join(" ");
-        let trimmed = joined.trim();
-        if !trimmed.is_empty() {
-            return Some(trimmed.to_string());
-        }
-        break;
-    }
-    None
 }
 
 /// Extracts safe relative external buffer/image URIs from a glTF 2.0 `.gltf` JSON document.
