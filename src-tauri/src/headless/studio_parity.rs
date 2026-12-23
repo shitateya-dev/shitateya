@@ -25,7 +25,7 @@ use shitateya_core::features::timeline::domain::{
     MIN_VOICE_ISOLATION_PCT, VOICE_CLEANUP_PRESET_IDS,
 };
 
-use super::args::{opt_bool, opt_object, project_bundle_response};
+use super::args::{opt_object, project_bundle_response};
 use super::ShitateyaMcpExecutor;
 
 const ALLOWED_MANAGE_ACTIONS: &[&str] = &["inspect_usages", "unlink", "decompose"];
@@ -262,14 +262,16 @@ impl ShitateyaMcpExecutor<'_> {
 
         let clip_id = opt_non_empty_ja(args, "clip_id", "place_compound_clip_reference")?;
         if let Some(ref cid) = clip_id {
-            if timeline.find_clip(cid).is_some()
+            if is_compound_source_path(cid)
+                || timeline.compound_definitions.contains_key(cid)
+                || timeline.find_clip(cid).is_some()
                 || timeline
                     .compound_definitions
                     .values()
                     .any(|d| d.find_clip(cid).is_some())
             {
                 return Err(AgentBridgeError::InvalidRequest(format!(
-                    "クリップ ID '{cid}' はすでに使用されています"
+                    "クリップ ID '{cid}' はすでに使用中か無効な形式です（'compound://' 始まり・既存複合クリップ ID は指定不可）"
                 )));
             }
         }
@@ -351,7 +353,7 @@ impl ShitateyaMcpExecutor<'_> {
             )));
         };
 
-        let has_any_update = [
+        let non_nullable_keys = [
             "name",
             "source_path",
             "start_ms",
@@ -362,11 +364,12 @@ impl ShitateyaMcpExecutor<'_> {
             "muted",
             "volume_db",
             "audio_gain_db",
-            "fit_mode",
-            "scene_settings",
-        ]
-        .iter()
-        .any(|k| args.contains_key(*k));
+        ];
+        let has_any_update = non_nullable_keys
+            .iter()
+            .any(|k| args.get(*k).is_some_and(|v| !v.is_null()))
+            || args.contains_key("fit_mode")
+            || args.contains_key("scene_settings");
         if !has_any_update {
             return Err(AgentBridgeError::InvalidRequest(
                 "更新する項目（name / source_path / start_ms / duration_ms / source_in_ms / transform / adjustment / muted / volume_db / audio_gain_db / fit_mode / scene_settings）を少なくとも 1 つ指定してください"
@@ -402,7 +405,7 @@ impl ShitateyaMcpExecutor<'_> {
             Some(obj) => Some(merge_clip_adjustment_ja(&existing_clip.adjustment, obj)?),
             None => None,
         };
-        let muted = opt_bool(args, "muted")?;
+        let muted = opt_bool_ja(args, "muted", "update_compound_nested_clip")?;
         let volume_db = opt_f64_ja(args, "volume_db", "update_compound_nested_clip")?;
         if let Some(vol) = volume_db {
             check_range_ja("volume_db", vol, MIN_AUDIO_GAIN_DB, MAX_AUDIO_GAIN_DB, "dB")?;
@@ -623,8 +626,8 @@ impl ShitateyaMcpExecutor<'_> {
     ) -> Result<Value, AgentBridgeError> {
         let project_id = self.ensure_loaded(project_path)?;
         let layer_id = required_non_empty_ja(args, "layer_id")?;
-        let mask_disabled_arg = opt_bool(args, "mask_disabled")?;
-        let mask_inverted_arg = opt_bool(args, "mask_inverted")?;
+        let mask_disabled_arg = opt_bool_ja(args, "mask_disabled", "set_layer_mask_options")?;
+        let mask_inverted_arg = opt_bool_ja(args, "mask_inverted", "set_layer_mask_options")?;
         if mask_disabled_arg.is_none() && mask_inverted_arg.is_none() {
             return Err(AgentBridgeError::InvalidRequest(
                 "'mask_disabled' または 'mask_inverted' を少なくとも 1 つ指定してください"
@@ -746,7 +749,7 @@ impl ShitateyaMcpExecutor<'_> {
 
         let apply_to_clip_id = opt_non_empty_ja(args, "apply_to_clip_id", "upsert_custom_lut")?;
         let intensity_arg = opt_f64_ja(args, "intensity", "upsert_custom_lut")?;
-        let bypassed_arg = opt_bool(args, "bypassed")?;
+        let bypassed_arg = opt_bool_ja(args, "bypassed", "upsert_custom_lut")?;
         if apply_to_clip_id.is_none() && (intensity_arg.is_some() || bypassed_arg.is_some()) {
             return Err(AgentBridgeError::InvalidRequest(
                 "'intensity' や 'bypassed' を指定する場合は 'apply_to_clip_id' もあわせて指定してください"
@@ -767,9 +770,10 @@ impl ShitateyaMcpExecutor<'_> {
             apply_to_clip_id
         {
             let Some((track, _)) = timeline.find_clip(clip_id) else {
-                let top_clip_ids: Vec<String> = timeline
+                let video_clip_ids: Vec<String> = timeline
                     .tracks
                     .iter()
+                    .filter(|t| t.kind == TrackKind::Video)
                     .flat_map(|t| t.clips.iter().map(|c| c.id.clone()))
                     .collect();
                 let is_nested = timeline
@@ -777,15 +781,22 @@ impl ShitateyaMcpExecutor<'_> {
                     .values()
                     .any(|d| d.find_clip(clip_id).is_some());
                 if is_nested {
+                    let hint = if video_clip_ids.is_empty() {
+                        "親タイムライン上に利用可能な映像クリップがありません".to_string()
+                    } else {
+                        format!(
+                            "親タイムライン上の映像クリップを指定してください（候補: {}）",
+                            video_clip_ids.join(", ")
+                        )
+                    };
                     return Err(AgentBridgeError::InvalidRequest(format!(
-                            "複合クリップ内部のクリップ '{clip_id}' には直接 LUT を適用できません。親タイムライン上の映像クリップを指定してください（候補: {}）",
-                            top_clip_ids.join(", ")
-                        )));
+                        "複合クリップ内部のクリップ '{clip_id}' には直接 LUT を適用できません。{hint}"
+                    )));
                 }
                 return Err(AgentBridgeError::InvalidRequest(format_missing_id_hint(
                     "クリップ",
                     clip_id,
-                    &top_clip_ids,
+                    &video_clip_ids,
                     3,
                 )));
             };
@@ -949,7 +960,7 @@ impl ShitateyaMcpExecutor<'_> {
             }
         }
 
-        let clear = opt_bool(args, "clear")?.unwrap_or(false);
+        let clear = opt_bool_ja(args, "clear", "set_track_voice_cleanup")?.unwrap_or(false);
         let spec_keys = [
             "preset_id",
             "enabled",
@@ -986,7 +997,10 @@ impl ShitateyaMcpExecutor<'_> {
             return Ok(resp);
         }
 
-        if !spec_keys.iter().any(|k| args.contains_key(*k)) {
+        if !spec_keys
+            .iter()
+            .any(|k| args.get(*k).is_some_and(|v| !v.is_null()))
+        {
             return Err(AgentBridgeError::InvalidRequest(
                 "整音設定の項目（preset_id / enabled / bypassed / voice_isolation_pct / rumble_cut_hz / de_esser_reduction_db / de_esser_freq_hz / hum_removal_mode / clarity_boost_db）または clear: true を指定してください"
                     .to_string(),
@@ -1020,10 +1034,10 @@ impl ShitateyaMcpExecutor<'_> {
             })
         };
 
-        if let Some(enabled) = opt_bool(args, "enabled")? {
+        if let Some(enabled) = opt_bool_ja(args, "enabled", "set_track_voice_cleanup")? {
             next.enabled = enabled;
         }
-        if let Some(bypassed) = opt_bool(args, "bypassed")? {
+        if let Some(bypassed) = opt_bool_ja(args, "bypassed", "set_track_voice_cleanup")? {
             next.bypassed = bypassed;
         }
         if let Some(val) = opt_f64_ja(args, "voice_isolation_pct", "set_track_voice_cleanup")? {
@@ -1301,6 +1315,20 @@ fn opt_u32_ja(
                 "{context} の '{key}' は 0 以上の整数で指定してください（受け取った値: {val}）"
             ))),
         },
+    }
+}
+
+fn opt_bool_ja(
+    map: &Map<String, Value>,
+    key: &str,
+    context: &str,
+) -> Result<Option<bool>, AgentBridgeError> {
+    match map.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Bool(flag)) => Ok(Some(*flag)),
+        Some(other) => Err(AgentBridgeError::InvalidRequest(format!(
+            "{context} の '{key}' は真偽値（true / false）で指定してください（受け取った値: {other}）"
+        ))),
     }
 }
 

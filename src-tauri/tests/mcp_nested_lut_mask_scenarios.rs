@@ -664,6 +664,68 @@ fn scenario_1_compound_clips_full_lifecycle_propagation_unlink_decompose_and_aud
         "untrimmed proxy duration must sync with nested clip duration"
     );
 
+    // Partial update of transform, adjustment, fit_mode, and scene_settings + idempotent no-op
+    let styled = mcp.call_ok(
+        "update_compound_nested_clip",
+        json!({
+            "project_path": project_path,
+            "compound_id": "scene_shared",
+            "track_id": "v1",
+            "clip_id": "v_clip_1",
+            "transform": { "zoom": 1.25 },
+            "adjustment": { "exposure": 0.3 },
+            "fit_mode": "cover",
+            "scene_settings": {
+                "character_ids": ["hero"],
+                "location_id": "station"
+            },
+        }),
+    );
+    assert_eq!(styled["changed"], true);
+    let styled_v = styled["timeline"]["compound_definitions"]["scene_shared"]["tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|t| t["clips"].as_array().unwrap())
+        .find(|c| c["id"] == "v_clip_1")
+        .unwrap();
+    assert_eq!(styled_v["transform"]["zoom"], 1.25);
+    assert_eq!(styled_v["transform"]["opacity"], 1.0); // omitted transform field kept
+    assert_eq!(styled_v["adjustment"]["exposure"], 0.3);
+    assert_eq!(styled_v["fit_mode"], "cover");
+    assert_eq!(
+        styled["timeline"]["compound_definitions"]["scene_shared"]["clip_scene_settings"]
+            ["v_clip_1"]["location_id"],
+        "station"
+    );
+    // Idempotency with non-empty Redo stack
+    mcp.call_ok(
+        "update_compound_nested_clip",
+        json!({
+            "project_path": project_path,
+            "compound_id": "scene_shared",
+            "track_id": "v1",
+            "clip_id": "v_clip_1",
+            "fit_mode": "contain",
+        }),
+    );
+    mcp.call_ok("undo_project", json!({ "project_path": project_path }));
+    let pre_idem_nested = fs::read(&project_path).unwrap();
+    let nested_idem = mcp.call_ok(
+        "update_compound_nested_clip",
+        json!({
+            "project_path": project_path,
+            "compound_id": "scene_shared",
+            "track_id": "v1",
+            "clip_id": "v_clip_1",
+            "fit_mode": "cover",
+            "transform": { "zoom": 1.25 },
+        }),
+    );
+    assert_eq!(nested_idem["changed"], false);
+    assert_eq!(nested_idem["can_redo"], true);
+    assert_eq!(fs::read(&project_path).unwrap(), pre_idem_nested);
+
     // Unlink second reference instance -> gets a NEW compound_id != scene_shared
     let unlinked = mcp.call_ok(
         "manage_compound_clip",
@@ -1072,6 +1134,42 @@ fn scenario_3_custom_cube_luts_3d_1d_intensity_bypass_multiple_refs_and_guards()
         "base must be red: {base_rgb:?}"
     );
 
+    // TITLE precedence 3-tier check:
+    // (a) .cube TITLE wins over explicit title arg
+    let cube_titled = swap_rb_cube_3d("内部タイトル優先");
+    let t1 = mcp.call_ok(
+        "upsert_custom_lut",
+        json!({
+            "project_path": project_path,
+            "lut_id": "title_tier_a",
+            "title": "外部指定タイトル",
+            "cube_text": cube_titled,
+        }),
+    );
+    assert_eq!(t1["lut"]["title"], "内部タイトル優先");
+    // (b) no TITLE in .cube -> explicit title arg wins
+    let cube_no_title = "LUT_3D_SIZE 2\n0 0 0\n0 0 1\n0 1 0\n0 1 1\n1 0 0\n1 0 1\n1 1 0\n1 1 1\n";
+    let t2 = mcp.call_ok(
+        "upsert_custom_lut",
+        json!({
+            "project_path": project_path,
+            "lut_id": "title_tier_b",
+            "title": "フォールバック名",
+            "cube_text": cube_no_title,
+        }),
+    );
+    assert_eq!(t2["lut"]["title"], "フォールバック名");
+    // (c) no TITLE in .cube and title omitted -> falls back to lut_id
+    let t3 = mcp.call_ok(
+        "upsert_custom_lut",
+        json!({
+            "project_path": project_path,
+            "lut_id": "title_tier_c",
+            "cube_text": cube_no_title,
+        }),
+    );
+    assert_eq!(t3["lut"]["title"], "title_tier_c");
+
     // Upsert 3D LUT (red<->blue swap) and apply to clip_a simultaneously (2 undo steps)
     let swap_cube = swap_rb_cube_3d("赤青入替");
     let up = mcp.call_ok(
@@ -1085,7 +1183,17 @@ fn scenario_3_custom_cube_luts_3d_1d_intensity_bypass_multiple_refs_and_guards()
         }),
     );
     assert_eq!(up["changed"], true);
-    assert_eq!(up["lut"]["title"], "赤青入替"); // title omitted -> falls back to .cube TITLE
+    assert_eq!(up["lut"]["title"], "赤青入替");
+    // Verify 2 undo steps undo clip binding then LUT registration!
+    let u1 = mcp.call_ok("undo_project", json!({ "project_path": project_path }));
+    assert!(u1["timeline"]["custom_luts"].get("my_swap_lut").is_some());
+    assert!(u1["timeline"]["clip_advanced_color"]
+        .get("clip_a")
+        .is_none());
+    let u2 = mcp.call_ok("undo_project", json!({ "project_path": project_path }));
+    assert!(u2["timeline"]["custom_luts"].get("my_swap_lut").is_none());
+    mcp.call_ok("redo_project", json!({ "project_path": project_path }));
+    mcp.call_ok("redo_project", json!({ "project_path": project_path }));
 
     // Apply same LUT to clip_b (only clip binding changes -> 1 undo step)
     mcp.call_ok(
@@ -1098,6 +1206,12 @@ fn scenario_3_custom_cube_luts_3d_1d_intensity_bypass_multiple_refs_and_guards()
             "intensity": 1.0,
         }),
     );
+    let ub1 = mcp.call_ok("undo_project", json!({ "project_path": project_path }));
+    assert!(ub1["timeline"]["custom_luts"].get("my_swap_lut").is_some());
+    assert!(ub1["timeline"]["clip_advanced_color"]
+        .get("clip_b")
+        .is_none());
+    mcp.call_ok("redo_project", json!({ "project_path": project_path }));
 
     // Preview PNG + Export MP4 parity at full intensity
     let lut_png = render_png(&mcp, &project_path, &dir.path("lut_full.png"), 500);
@@ -1187,6 +1301,28 @@ fn scenario_3_custom_cube_luts_3d_1d_intensity_bypass_multiple_refs_and_guards()
         "1D LUT must visibly shift colors"
     );
 
+    // CLI replaces existing lut_id .cube content in place
+    let replaced_cube = warm_bright_cube_1d("差替LUT");
+    let replace_payload = json!({
+        "project_path": project_path,
+        "lut_id": "my_1d_lut",
+        "cube_text": replaced_cube,
+    })
+    .to_string();
+    let (rcode, _, rerr) = run_cli(&[
+        "cli",
+        "apply",
+        &project_path,
+        "upsert_custom_lut",
+        &replace_payload,
+    ]);
+    assert_eq!(rcode, 0, "CLI replace custom LUT failed: {rerr}");
+    let after_replace = mcp.call_ok("inspect_project", json!({ "project_path": project_path }));
+    assert_eq!(
+        after_replace["timeline"]["custom_luts"]["my_1d_lut"]["title"],
+        "差替LUT"
+    );
+
     // Re-bind clip_a to my_swap_lut then delete my_swap_lut -> BOTH clip_a and clip_b cleared!
     mcp.call_ok(
         "upsert_custom_lut",
@@ -1215,6 +1351,13 @@ fn scenario_3_custom_cube_luts_3d_1d_intensity_bypass_multiple_refs_and_guards()
     }
     let after_del_png = render_png(&mcp, &project_path, &dir.path("after_del.png"), 500);
     assert!(mean_rgb_diff(&base_png, &after_del_png) < 1.0);
+    let after_del_mp4 = dir.path("after_del.mp4");
+    export_mp4(&mcp, &project_path, &after_del_mp4);
+    let after_del_mp4_frame = extract_mp4_frame_at_sec(&after_del_mp4, 0.5);
+    assert!(
+        psnr_rgb(&base_png, &after_del_mp4_frame) >= 26.0,
+        "deleted LUT MP4 frame must revert to baseline"
+    );
 
     // Undo/Redo delete
     mcp.call_ok("undo_project", json!({ "project_path": project_path }));
@@ -1422,7 +1565,7 @@ fn scenario_4_voice_cleanup_band_dsp_master_bypass_preset_overlay_and_idempotenc
         .map(|(a, b)| (a - b).abs())
         .fold(0.0_f64, f64::max);
     assert!(
-        max_diff <= 1e-4,
+        max_diff <= 1e-5,
         "bypassed voice cleanup must match baseline WAV: max_diff={max_diff}"
     );
 
@@ -1513,6 +1656,22 @@ fn scenario_4_voice_cleanup_band_dsp_master_bypass_preset_overlay_and_idempotenc
         "master bus voice cleanup must attenuate 60Hz"
     );
 
+    // Explicit clear: true on an ACTIVE configured track ("master") removes it
+    let cleared_active = mcp.call_ok(
+        "set_track_voice_cleanup",
+        json!({
+            "project_path": project_path,
+            "track_id": "master",
+            "clear": true,
+        }),
+    );
+    assert_eq!(cleared_active["changed"], true);
+    assert!(cleared_active["timeline"]["track_voice_cleanup"]
+        .get("master")
+        .is_none());
+    // Restore via undo so reload check verifies persistence
+    mcp.call_ok("undo_project", json!({ "project_path": project_path }));
+
     // Reload persistence
     let fresh = ShitateyaApp::with_in_memory_presets();
     let snap = fresh
@@ -1550,6 +1709,45 @@ fn scenario_5_strict_japanese_validation_non_destructive_mcp_and_cli() {
             "track_id": "v1",
             "id": "v_other",
             "name": "Other",
+            "source_path": red_png.to_string_lossy(),
+            "start_ms": 1500,
+            "duration_ms": 1000,
+        }),
+    );
+    let tone_wav = dir.path("tone.wav");
+    write_multitone_wav(&tone_wav, 48_000, 0.5, &[(440.0, 0.2)]);
+    mcp.call_ok(
+        "add_timeline_clip",
+        json!({
+            "project_path": project_path,
+            "track_id": "a_bgm",
+            "id": "a_val",
+            "name": "Audio",
+            "source_path": tone_wav.to_string_lossy(),
+            "start_ms": 0,
+            "duration_ms": 500,
+        }),
+    );
+    // Setup unselected overlap blocker on v1 & v2 for create_compound_clip host-track guard
+    mcp.call_ok(
+        "add_timeline_clip",
+        json!({
+            "project_path": project_path,
+            "track_id": "v2",
+            "id": "v2_left",
+            "name": "V2L",
+            "source_path": red_png.to_string_lossy(),
+            "start_ms": 0,
+            "duration_ms": 500,
+        }),
+    );
+    mcp.call_ok(
+        "add_timeline_clip",
+        json!({
+            "project_path": project_path,
+            "track_id": "v2",
+            "id": "v2_right",
+            "name": "V2R",
             "source_path": red_png.to_string_lossy(),
             "start_ms": 1500,
             "duration_ms": 1000,
@@ -1595,11 +1793,31 @@ fn scenario_5_strict_japanese_validation_non_destructive_mcp_and_cli() {
             json!({ "project_path": project_path, "compound_id": "compound://bad", "selections": [{ "track_id": "v1", "clip_id": "v_other" }] }),
             "compound:// id",
         ),
+        (
+            "create_compound_clip",
+            json!({ "project_path": project_path, "selections": [{ "track_id": "v1", "clip_id": "cmp1" }] }),
+            "2-level nesting rejected",
+        ),
+        (
+            "create_compound_clip",
+            json!({ "project_path": project_path, "selections": [{ "track_id": "v1", "clip_id": "v_other" }, { "track_id": "v2", "clip_id": "v2_left" }] }),
+            "unselected overlap blocks all candidate hosts",
+        ),
         // place_compound_clip_reference
         (
             "place_compound_clip_reference",
             json!({ "project_path": project_path, "compound_id": "missing_cmp", "target_track_id": "v1", "start_ms": 3000 }),
             "missing compound",
+        ),
+        (
+            "place_compound_clip_reference",
+            json!({ "project_path": project_path, "compound_id": "cmp1", "target_track_id": "v1", "clip_id": "cmp1", "start_ms": 3000 }),
+            "clip_id collides with compound_id",
+        ),
+        (
+            "place_compound_clip_reference",
+            json!({ "project_path": project_path, "compound_id": "cmp1", "target_track_id": "v1", "clip_id": "v_other", "start_ms": 3000 }),
+            "duplicate clip_id",
         ),
         (
             "place_compound_clip_reference",
@@ -1621,6 +1839,26 @@ fn scenario_5_strict_japanese_validation_non_destructive_mcp_and_cli() {
             "update_compound_nested_clip",
             json!({ "project_path": project_path, "compound_id": "cmp1", "track_id": "v1", "clip_id": "v_ok" }),
             "no update fields",
+        ),
+        (
+            "update_compound_nested_clip",
+            json!({ "project_path": project_path, "compound_id": "cmp1", "track_id": "v1", "clip_id": "v_ok", "name": null }),
+            "null-only non-nullable field",
+        ),
+        (
+            "update_compound_nested_clip",
+            json!({ "project_path": project_path, "compound_id": "cmp1", "track_id": "v1", "clip_id": "v_ok", "transform": { "unknown_key": 1.0 } }),
+            "transform unknown key",
+        ),
+        (
+            "update_compound_nested_clip",
+            json!({ "project_path": project_path, "compound_id": "cmp1", "track_id": "v1", "clip_id": "v_ok", "transform": { "zoom": 99.0 } }),
+            "transform zoom out of range",
+        ),
+        (
+            "update_compound_nested_clip",
+            json!({ "project_path": project_path, "compound_id": "cmp1", "track_id": "v1", "clip_id": "v_ok", "adjustment": { "exposure": 99.0 } }),
+            "adjustment exposure out of range",
         ),
         (
             "update_compound_nested_clip",
@@ -1670,6 +1908,16 @@ fn scenario_5_strict_japanese_validation_non_destructive_mcp_and_cli() {
         ),
         (
             "manage_compound_clip",
+            json!({ "project_path": project_path, "action": "unlink", "track_id": "v1", "clip_id": "cmp1", "compound_id": "cmp1" }),
+            "unlink conflicting compound_id",
+        ),
+        (
+            "manage_compound_clip",
+            json!({ "project_path": project_path, "action": "decompose", "track_id": "v1", "clip_id": "v_other" }),
+            "decompose non-compound",
+        ),
+        (
+            "manage_compound_clip",
             json!({ "project_path": project_path, "action": "inspect_usages", "compound_id": "missing_cmp" }),
             "inspect missing compound",
         ),
@@ -1707,6 +1955,11 @@ fn scenario_5_strict_japanese_validation_non_destructive_mcp_and_cli() {
         ),
         (
             "upsert_custom_lut",
+            json!({ "project_path": project_path, "lut_id": "ok", "cube_text": "DOMAIN_MIN 1 1 1\nDOMAIN_MAX 0 0 0\nLUT_3D_SIZE 2\n0 0 0\n0 0 1\n0 1 0\n0 1 1\n1 0 0\n1 0 1\n1 1 0\n1 1 1\n" }),
+            "invalid domain min >= max",
+        ),
+        (
+            "upsert_custom_lut",
             json!({ "project_path": project_path, "lut_id": "kodak-2383", "cube_text": swap_rb_cube_3d("clash") }),
             "builtin lut collision",
         ),
@@ -1719,6 +1972,11 @@ fn scenario_5_strict_japanese_validation_non_destructive_mcp_and_cli() {
             "upsert_custom_lut",
             json!({ "project_path": project_path, "lut_id": "ok", "cube_text": swap_rb_cube_3d("t"), "apply_to_clip_id": "v_ok" }),
             "apply to nested clip",
+        ),
+        (
+            "upsert_custom_lut",
+            json!({ "project_path": project_path, "lut_id": "ok", "cube_text": swap_rb_cube_3d("t"), "apply_to_clip_id": "a_val" }),
+            "apply to non-video clip",
         ),
         (
             "upsert_custom_lut",
@@ -1756,6 +2014,11 @@ fn scenario_5_strict_japanese_validation_non_destructive_mcp_and_cli() {
             "set_track_voice_cleanup",
             json!({ "project_path": project_path, "track_id": "a_bgm" }),
             "no fields",
+        ),
+        (
+            "set_track_voice_cleanup",
+            json!({ "project_path": project_path, "track_id": "a_bgm", "rumble_cut_hz": null }),
+            "null-only field",
         ),
         (
             "set_track_voice_cleanup",
