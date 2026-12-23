@@ -19,6 +19,13 @@ import {
   useRef,
   useState,
 } from "react";
+import {
+  attachActiveDragAbortListeners,
+  isImeComposingKeyEvent,
+  matchesActivePointerId,
+  releasePointerCaptureSafely,
+  trySetPointerCapture,
+} from "../../app/pointerImeGuards";
 import { clampFinite } from "./audioDspTypes";
 import {
   clampMixerPan,
@@ -259,7 +266,17 @@ interface PanRotaryDialProps {
 }
 
 function PanRotaryDial({ stripId, label, pan, onChange }: PanRotaryDialProps) {
-  const dragOriginRef = useRef<{ x: number; y: number; startPan: number } | null>(null);
+  const dragOriginRef = useRef<{
+    pointerId: number;
+    x: number;
+    y: number;
+    startPan: number;
+    lastPan: number;
+    target: HTMLDivElement;
+  } | null>(null);
+  const abortCleanupRef = useRef<(() => void) | null>(null);
+  const latestOnChangeRef = useRef(onChange);
+  latestOnChangeRef.current = onChange;
   const clamped = clampMixerPan(pan);
   const angleDeg = (clamped / 100) * 135;
 
@@ -270,25 +287,68 @@ function PanRotaryDial({ stripId, label, pan, onChange }: PanRotaryDialProps) {
   const px = cx + Math.cos(pointerRad) * (r - 2.5);
   const py = cy + Math.sin(pointerRad) * (r - 2.5);
 
+  const clearAbortListeners = () => {
+    const cleanup = abortCleanupRef.current;
+    abortCleanupRef.current = null;
+    cleanup?.();
+  };
+
+  const cancelDrag = () => {
+    const origin = dragOriginRef.current;
+    if (!origin) return;
+    dragOriginRef.current = null;
+    clearAbortListeners();
+    releasePointerCaptureSafely(origin.target, origin.pointerId);
+    if (origin.lastPan !== origin.startPan) {
+      latestOnChangeRef.current(origin.startPan);
+    }
+  };
+  const cancelDragRef = useRef(cancelDrag);
+  cancelDragRef.current = cancelDrag;
+
+  useEffect(() => () => cancelDragRef.current(), []);
+
   const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0 || dragOriginRef.current) return;
     event.preventDefault();
-    event.currentTarget.setPointerCapture?.(event.pointerId);
-    dragOriginRef.current = { x: event.clientX, y: event.clientY, startPan: clamped };
+    dragOriginRef.current = {
+      pointerId: event.pointerId,
+      x: event.clientX,
+      y: event.clientY,
+      startPan: clamped,
+      lastPan: clamped,
+      target: event.currentTarget,
+    };
+    trySetPointerCapture(event.currentTarget, event.pointerId);
+    abortCleanupRef.current = attachActiveDragAbortListeners({
+      onCancel: () => cancelDragRef.current(),
+    });
   };
 
   const handlePointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
     const origin = dragOriginRef.current;
-    if (!origin) return;
+    if (!origin || !matchesActivePointerId(origin.pointerId, event.pointerId)) return;
     const nextPan = computePanFromPointerDelta(
       origin.startPan,
       event.clientX - origin.x,
       event.clientY - origin.y,
     );
+    origin.lastPan = nextPan;
     onChange(nextPan);
   };
 
-  const handlePointerUp = () => {
+  const handlePointerUp = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const origin = dragOriginRef.current;
+    if (!origin || !matchesActivePointerId(origin.pointerId, event.pointerId)) return;
     dragOriginRef.current = null;
+    clearAbortListeners();
+    releasePointerCaptureSafely(origin.target, origin.pointerId);
+  };
+
+  const handlePointerCancel = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const origin = dragOriginRef.current;
+    if (!origin || !matchesActivePointerId(origin.pointerId, event.pointerId)) return;
+    cancelDrag();
   };
 
   const handleWheel = (event: ReactWheelEvent<HTMLDivElement>) => {
@@ -298,6 +358,7 @@ function PanRotaryDial({ stripId, label, pan, onChange }: PanRotaryDialProps) {
   };
 
   const handleKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (isImeComposingKeyEvent(event)) return;
     if (event.key === "ArrowRight" || event.key === "ArrowUp") {
       event.preventDefault();
       onChange(clampMixerPan(clamped + (event.shiftKey ? 10 : 5)));
@@ -334,7 +395,8 @@ function PanRotaryDial({ stripId, label, pan, onChange }: PanRotaryDialProps) {
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
-        onPointerCancel={handlePointerUp}
+        onPointerCancel={handlePointerCancel}
+        onLostPointerCapture={handlePointerCancel}
         onWheel={handleWheel}
         onKeyDown={handleKeyDown}
         onDoubleClick={() => onChange(0)}
@@ -390,33 +452,85 @@ function VerticalDbFader({
   onResetUnity,
 }: VerticalDbFaderProps) {
   const trackRef = useRef<HTMLDivElement | null>(null);
-  const draggingRef = useRef(false);
+  const dragRef = useRef<{
+    pointerId: number;
+    startGainDb: number;
+    lastGainDb: number;
+    target: HTMLDivElement;
+  } | null>(null);
+  const abortCleanupRef = useRef<(() => void) | null>(null);
+  const latestOnChangeRef = useRef(onChange);
+  latestOnChangeRef.current = onChange;
 
   const ratio = dbToFaderRatio(gainDb);
   const thumbTopPct = (1 - ratio) * 100;
   const zeroTopPct = (1 - dbToFaderRatio(0)) * 100;
 
+  const clearAbortListeners = () => {
+    const cleanup = abortCleanupRef.current;
+    abortCleanupRef.current = null;
+    cleanup?.();
+  };
+
+  const cancelDrag = () => {
+    const active = dragRef.current;
+    if (!active) return;
+    dragRef.current = null;
+    clearAbortListeners();
+    releasePointerCaptureSafely(active.target, active.pointerId);
+    if (Math.abs(active.lastGainDb - active.startGainDb) > 1e-4) {
+      latestOnChangeRef.current(active.startGainDb);
+    }
+  };
+  const cancelDragRef = useRef(cancelDrag);
+  cancelDragRef.current = cancelDrag;
+
+  useEffect(() => () => cancelDragRef.current(), []);
+
   const updateFromClientY = (clientY: number) => {
     const el = trackRef.current;
     if (!el) return;
     const nextDb = computeFaderGainFromPointerY(clientY, el.getBoundingClientRect(), true);
+    if (dragRef.current) {
+      dragRef.current.lastGainDb = nextDb;
+    }
     onChange(nextDb);
   };
 
   const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0 || dragRef.current) return;
     event.preventDefault();
-    event.currentTarget.setPointerCapture?.(event.pointerId);
-    draggingRef.current = true;
+    dragRef.current = {
+      pointerId: event.pointerId,
+      startGainDb: gainDb,
+      lastGainDb: gainDb,
+      target: event.currentTarget,
+    };
+    trySetPointerCapture(event.currentTarget, event.pointerId);
+    abortCleanupRef.current = attachActiveDragAbortListeners({
+      onCancel: () => cancelDragRef.current(),
+    });
     updateFromClientY(event.clientY);
   };
 
   const handlePointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (!draggingRef.current) return;
+    const active = dragRef.current;
+    if (!active || !matchesActivePointerId(active.pointerId, event.pointerId)) return;
     updateFromClientY(event.clientY);
   };
 
-  const handlePointerUp = () => {
-    draggingRef.current = false;
+  const handlePointerUp = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const active = dragRef.current;
+    if (!active || !matchesActivePointerId(active.pointerId, event.pointerId)) return;
+    dragRef.current = null;
+    clearAbortListeners();
+    releasePointerCaptureSafely(active.target, active.pointerId);
+  };
+
+  const handlePointerCancel = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const active = dragRef.current;
+    if (!active || !matchesActivePointerId(active.pointerId, event.pointerId)) return;
+    cancelDrag();
   };
 
   const handleWheel = (event: ReactWheelEvent<HTMLDivElement>) => {
@@ -426,6 +540,7 @@ function VerticalDbFader({
   };
 
   const handleKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (isImeComposingKeyEvent(event)) return;
     if (event.key === "ArrowUp" || event.key === "ArrowRight") {
       event.preventDefault();
       onChange(snapMixerGainDb(gainDb + (event.shiftKey ? 3 : 0.5)));
@@ -482,7 +597,8 @@ function VerticalDbFader({
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
-        onPointerCancel={handlePointerUp}
+        onPointerCancel={handlePointerCancel}
+        onLostPointerCapture={handlePointerCancel}
         onWheel={handleWheel}
         onKeyDown={handleKeyDown}
         onDoubleClick={onResetUnity}
