@@ -349,24 +349,51 @@ function parseStrictOverrideTimeMs(
 function computeSeedOverrideTimes(
   currentLocalTimeMs: number | undefined,
   clipDurationMs: number | undefined,
+  fallbackDurationMs = 100,
 ): { readonly startMs: number; readonly endMs: number } {
-  const seed =
-    typeof currentLocalTimeMs === "number" && Number.isFinite(currentLocalTimeMs)
-      ? currentLocalTimeMs
-      : 1000;
-  const start = Math.max(0, Math.round(seed));
-  const safeDur =
-    typeof clipDurationMs === "number" && Number.isFinite(clipDurationMs) && clipDurationMs > 0
-      ? Math.round(clipDurationMs)
-      : 3000;
-  if (clipDurationMs !== undefined && Number.isFinite(clipDurationMs) && clipDurationMs <= 0) {
+  const hasExplicitClipDur = typeof clipDurationMs === "number" && Number.isFinite(clipDurationMs);
+  if (hasExplicitClipDur && clipDurationMs <= 0) {
     return { startMs: 0, endMs: 0 };
   }
-  const maxDur = Math.max(start, safeDur);
-  return {
-    startMs: Math.min(start, maxDur),
-    endMs: Math.min(maxDur, start + 1000),
-  };
+  const maxDur = hasExplicitClipDur
+    ? Math.max(0, Math.round(clipDurationMs))
+    : Math.max(100, Math.round(fallbackDurationMs));
+  const seed =
+    typeof currentLocalTimeMs === "number" && Number.isFinite(currentLocalTimeMs)
+      ? Math.round(currentLocalTimeMs)
+      : 0;
+  const startMs = Math.max(0, Math.min(maxDur, seed));
+  const endMs = Math.max(startMs, Math.min(maxDur, startMs + 1000));
+  return { startMs, endMs };
+}
+
+function isSameStoredRecipeSettings(raw: unknown, exp: MotionTrackingRecipeSettings): boolean {
+  if (!isPlainObject(raw)) return false;
+  if (!isPlainObject(raw.tracking) || !isPlainObject(raw.stabilization)) return false;
+  if (!isPlainObject(raw.tracking.region)) return false;
+  const t = raw.tracking;
+  const r = raw.tracking.region;
+  const s = raw.stabilization;
+  return (
+    r.x === exp.tracking.region.x &&
+    r.y === exp.tracking.region.y &&
+    r.width === exp.tracking.region.width &&
+    r.height === exp.tracking.region.height &&
+    t.searchRadius === exp.tracking.searchRadius &&
+    t.matchMetric === exp.tracking.matchMetric &&
+    t.subpixelRefinement === exp.tracking.subpixelRefinement &&
+    t.targetKind === exp.tracking.targetKind &&
+    t.offsetX === exp.tracking.offsetX &&
+    t.offsetY === exp.tracking.offsetY &&
+    t.mosaicBlockPx === exp.tracking.mosaicBlockPx &&
+    t.scaleMultiplier === exp.tracking.scaleMultiplier &&
+    s.mode === exp.stabilization.mode &&
+    s.strength === exp.stabilization.strength &&
+    s.maxZoom === exp.stabilization.maxZoom &&
+    s.autoCrop === exp.stabilization.autoCrop &&
+    s.cameraLock === exp.stabilization.cameraLock &&
+    s.smoothingKernel === exp.stabilization.smoothingKernel
+  );
 }
 
 function verifyPersistedRecipes(expected: readonly MotionTrackingRecipe[]): boolean {
@@ -393,6 +420,9 @@ function verifyPersistedRecipes(expected: readonly MotionTrackingRecipe[]): bool
         typeof got.note !== "string" ||
         got.note !== exp.note.trim().slice(0, MAX_RECIPE_NOTE_LEN)
       ) {
+        return false;
+      }
+      if (!isSameStoredRecipeSettings(got.settings, exp.settings)) {
         return false;
       }
     }
@@ -627,17 +657,32 @@ export function MotionTrackingPanel({
   const [internalManualOverrides, setInternalManualOverrides] = useState<
     readonly MotionTrackManualOverride[]
   >(() => (defaultManualOverrides ?? []).map((ov) => normalizeManualOverride(ov, clipDurationMs)));
+  const initialFallbackDurationMs = useMemo(
+    () =>
+      activeFrames.length > 1
+        ? Math.max(100, Math.floor(((activeFrames.length - 1) * 1000) / 30))
+        : 100,
+    [activeFrames.length],
+  );
   const [draftOverrideStartMs, setDraftOverrideStartMs] = useState<number>(
-    () => computeSeedOverrideTimes(currentLocalTimeMs, clipDurationMs).startMs,
+    () =>
+      computeSeedOverrideTimes(currentLocalTimeMs, clipDurationMs, initialFallbackDurationMs)
+        .startMs,
   );
   const [draftOverrideEndMs, setDraftOverrideEndMs] = useState<number>(
-    () => computeSeedOverrideTimes(currentLocalTimeMs, clipDurationMs).endMs,
+    () =>
+      computeSeedOverrideTimes(currentLocalTimeMs, clipDurationMs, initialFallbackDurationMs).endMs,
   );
   const [draftOverrideStartText, setDraftOverrideStartText] = useState<string>(() =>
-    String(computeSeedOverrideTimes(currentLocalTimeMs, clipDurationMs).startMs),
+    String(
+      computeSeedOverrideTimes(currentLocalTimeMs, clipDurationMs, initialFallbackDurationMs)
+        .startMs,
+    ),
   );
   const [draftOverrideEndText, setDraftOverrideEndText] = useState<string>(() =>
-    String(computeSeedOverrideTimes(currentLocalTimeMs, clipDurationMs).endMs),
+    String(
+      computeSeedOverrideTimes(currentLocalTimeMs, clipDurationMs, initialFallbackDurationMs).endMs,
+    ),
   );
   const [draftStartError, setDraftStartError] = useState<string | null>(null);
   const [draftEndError, setDraftEndError] = useState<string | null>(null);
@@ -654,12 +699,17 @@ export function MotionTrackingPanel({
   );
   const draftStartOriginRef = useRef<number>(draftOverrideStartMs);
   const draftEndOriginRef = useRef<number>(draftOverrideEndMs);
+  const skipNextStartBlurRef = useRef<boolean>(false);
+  const skipNextEndBlurRef = useRef<boolean>(false);
+  const recipeNameOriginRef = useRef<string>("");
+  const recipeNoteOriginRef = useRef<string>("");
+  const shareJsonOriginRef = useRef<string>("");
   const mountedRef = useRef<boolean>(true);
   const syncLocksRef = useRef<Set<string>>(new Set());
   const asyncLocksRef = useRef<Set<string>>(new Set());
   const [asyncBusyKeys, setAsyncBusyKeys] = useState<ReadonlySet<string>>(() => new Set());
   const lastValidRecipeSearchRef = useRef<string>("");
-  const pendingEchoSigsRef = useRef<Set<string>>(new Set());
+  const pendingEchoCountsRef = useRef<Map<string, number>>(new Map());
 
   useEffect(() => {
     mountedRef.current = true;
@@ -809,10 +859,11 @@ export function MotionTrackingPanel({
   const recordEmittedSig = (sig: string, isUndoRedoOrEcho = false) => {
     lastEmittedSettingsSigRef.current = sig;
     if (isUndoRedoOrEcho) {
-      pendingEchoSigsRef.current.add(sig);
-      if (pendingEchoSigsRef.current.size > 100) {
-        const first = pendingEchoSigsRef.current.values().next().value;
-        if (first !== undefined) pendingEchoSigsRef.current.delete(first);
+      const nextCount = (pendingEchoCountsRef.current.get(sig) ?? 0) + 1;
+      pendingEchoCountsRef.current.set(sig, nextCount);
+      if (pendingEchoCountsRef.current.size > 100) {
+        const first = pendingEchoCountsRef.current.keys().next().value;
+        if (first !== undefined) pendingEchoCountsRef.current.delete(first);
       }
     }
   };
@@ -836,7 +887,7 @@ export function MotionTrackingPanel({
       prevScopeKeyRef.current = scopeKey;
       prevExternalSettingsSigRef.current = currentSettingsSig;
       lastEmittedSettingsSigRef.current = null;
-      pendingEchoSigsRef.current.clear();
+      pendingEchoCountsRef.current.clear();
       historyPastRef.current = [];
       historyFutureRef.current = [];
       setHistoryCounts({ past: 0, future: 0 });
@@ -846,13 +897,19 @@ export function MotionTrackingPanel({
       setActiveSlot("A");
       setInternalTrackResult(null);
       setLastBakedCount(null);
-      const seed = computeSeedOverrideTimes(currentLocalTimeMs, clipDurationMs);
+      const seed = computeSeedOverrideTimes(
+        currentLocalTimeMs,
+        clipDurationMs,
+        initialFallbackDurationMs,
+      );
       setDraftOverrideStartMs(seed.startMs);
       setDraftOverrideEndMs(seed.endMs);
       setDraftOverrideStartText(String(seed.startMs));
       setDraftOverrideEndText(String(seed.endMs));
       draftStartOriginRef.current = seed.startMs;
       draftEndOriginRef.current = seed.endMs;
+      skipNextStartBlurRef.current = false;
+      skipNextEndBlurRef.current = false;
       setDraftStartError(null);
       setDraftEndError(null);
       setRecipeNameError(null);
@@ -868,17 +925,20 @@ export function MotionTrackingPanel({
       return;
     }
     prevExternalSettingsSigRef.current = currentSettingsSig;
-    if (
-      lastEmittedSettingsSigRef.current === currentSettingsSig ||
-      pendingEchoSigsRef.current.has(currentSettingsSig)
-    ) {
+    const echoCount = pendingEchoCountsRef.current.get(currentSettingsSig) ?? 0;
+    if (lastEmittedSettingsSigRef.current === currentSettingsSig || echoCount > 0) {
       if (lastEmittedSettingsSigRef.current === currentSettingsSig) {
         lastEmittedSettingsSigRef.current = null;
+      }
+      if (echoCount > 1) {
+        pendingEchoCountsRef.current.set(currentSettingsSig, echoCount - 1);
+      } else if (echoCount === 1) {
+        pendingEchoCountsRef.current.delete(currentSettingsSig);
       }
       return;
     }
     lastEmittedSettingsSigRef.current = null;
-    pendingEchoSigsRef.current.clear();
+    pendingEchoCountsRef.current.clear();
     historyPastRef.current = [];
     historyFutureRef.current = [];
     setHistoryCounts({ past: 0, future: 0 });
@@ -891,6 +951,7 @@ export function MotionTrackingPanel({
     currentSettings,
     currentLocalTimeMs,
     clipDurationMs,
+    initialFallbackDurationMs,
     activeStabConfig,
   ]);
 
@@ -1147,38 +1208,57 @@ export function MotionTrackingPanel({
       attachment: nextAttachment,
       stabilization: nextStab,
     });
-    if (record) {
-      pushHistory(prev, nextNormalized);
-    } else {
-      recordEmittedSig(JSON.stringify(nextNormalized), true);
-    }
-
     const regionChanged = !isSameTrackingRegion(activeRegion, nextRegion);
     const attachmentChanged = !isSameFollowAttachment(activeAttachment, nextAttachment);
     const stabChanged = !isSameStabilizationConfig(activeStabConfig, nextStab);
 
     if (regionChanged) {
       onRegionChange?.(nextRegion);
-      if (!region) setInternalRegion(nextRegion);
     }
     if (attachmentChanged) {
       onAttachmentChange?.(nextAttachment);
-      if (!attachment) setInternalAttachment(nextAttachment);
     }
+    if (stabChanged) {
+      const nextResult = computeStabilizationPath(activeCameraSamples, nextStab);
+      lastEmittedLiveStabRef.current = nextStab;
+      try {
+        onStabilizationChange?.(nextStab, nextResult);
+        onStabilizationCommit?.(nextStab, nextResult);
+        stabCommitTrackerRef.current?.markCommitted(nextStab);
+      } finally {
+        lastEmittedLiveStabRef.current = null;
+      }
+      if (!stabilization) setInternalStabilization(nextStab);
+    }
+
+    const intermediateSig = JSON.stringify(
+      extractMotionTrackingSettings({
+        region: activeRegion,
+        searchRadius: nextNormalized.tracking.searchRadius,
+        matchMetric: nextNormalized.tracking.matchMetric,
+        subpixelRefinement: nextNormalized.tracking.subpixelRefinement,
+        attachment: activeAttachment,
+        stabilization: activeStabConfig,
+      }),
+    );
+    const finalSig = JSON.stringify(nextNormalized);
+    if (intermediateSig !== currentSettingsSig && intermediateSig !== finalSig) {
+      recordEmittedSig(intermediateSig, true);
+    }
+
+    if (record) {
+      pushHistory(prev, nextNormalized);
+    } else {
+      recordEmittedSig(finalSig, true);
+    }
+
+    if (regionChanged && !region) setInternalRegion(nextRegion);
+    if (attachmentChanged && !attachment) setInternalAttachment(nextAttachment);
     setSearchRadius(nextNormalized.tracking.searchRadius);
     setMatchMetric(nextNormalized.tracking.matchMetric);
     setSubpixelRefinement(nextNormalized.tracking.subpixelRefinement);
     setInternalTrackResult(null);
 
-    if (stabChanged) {
-      const nextResult = computeStabilizationPath(activeCameraSamples, nextStab);
-      lastEmittedLiveStabRef.current = nextStab;
-      onStabilizationChange?.(nextStab, nextResult);
-      if (!stabilization) setInternalStabilization(nextStab);
-      stabCommitTrackerRef.current?.markCommitted(nextStab);
-      lastEmittedLiveStabRef.current = null;
-      onStabilizationCommit?.(nextStab, nextResult);
-    }
     if (options?.label) {
       setToolsFeedback({ tone: "ok", text: options.label });
     }
@@ -1727,13 +1807,16 @@ export function MotionTrackingPanel({
         const shouldCommit = stabCommitTrackerRef.current?.shouldEmitCommit(nextStab) ?? true;
         if (!liveChanged && !shouldCommit) return;
         const nextResult = computeStabilizationPath(activeCameraSamples, nextStab);
-        if (liveChanged) {
-          lastEmittedLiveStabRef.current = nextStab;
-          onStabilizationChange?.(nextStab, nextResult);
-        }
-        if (shouldCommit) {
-          onStabilizationCommit?.(nextStab, nextResult);
-          stabCommitTrackerRef.current?.markCommitted(nextStab);
+        try {
+          if (liveChanged) {
+            lastEmittedLiveStabRef.current = nextStab;
+            onStabilizationChange?.(nextStab, nextResult);
+          }
+          if (shouldCommit) {
+            onStabilizationCommit?.(nextStab, nextResult);
+            stabCommitTrackerRef.current?.markCommitted(nextStab);
+          }
+        } finally {
           lastEmittedLiveStabRef.current = null;
         }
         if (liveChanged) {
@@ -2040,6 +2123,9 @@ export function MotionTrackingPanel({
                 aria-invalid={recipeNameError !== null}
                 placeholder="レシピ名（例：歩き撮り広角）"
                 value={recipeNameDraft}
+                onFocus={() => {
+                  if (recipeNameError === null) recipeNameOriginRef.current = recipeNameDraft;
+                }}
                 onChange={(e) => {
                   const nextVal = e.target.value;
                   setRecipeNameDraft(nextVal);
@@ -2054,7 +2140,12 @@ export function MotionTrackingPanel({
                   } else if (e.key === "Escape") {
                     e.preventDefault();
                     e.stopPropagation();
-                    if (!e.repeat) setRecipeNameError(null);
+                    if (!e.repeat) {
+                      if (recipeNameError !== null) {
+                        setRecipeNameDraft(recipeNameOriginRef.current);
+                      }
+                      setRecipeNameError(null);
+                    }
                   }
                 }}
                 className={`h-[24px] w-full rounded-[2px] border bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-secondary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
@@ -2080,6 +2171,9 @@ export function MotionTrackingPanel({
                   aria-invalid={recipeNoteError !== null}
                   placeholder="用途メモ（任意）"
                   value={recipeNoteDraft}
+                  onFocus={() => {
+                    if (recipeNoteError === null) recipeNoteOriginRef.current = recipeNoteDraft;
+                  }}
                   onChange={(e) => {
                     const nextVal = e.target.value;
                     setRecipeNoteDraft(nextVal);
@@ -2094,7 +2188,12 @@ export function MotionTrackingPanel({
                     } else if (e.key === "Escape") {
                       e.preventDefault();
                       e.stopPropagation();
-                      if (!e.repeat) setRecipeNoteError(null);
+                      if (!e.repeat) {
+                        if (recipeNoteError !== null) {
+                          setRecipeNoteDraft(recipeNoteOriginRef.current);
+                        }
+                        setRecipeNoteError(null);
+                      }
                     }
                   }}
                   className={`h-[24px] min-w-0 flex-1 rounded-[2px] border bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-secondary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
@@ -2360,6 +2459,9 @@ export function MotionTrackingPanel({
               rows={4}
               placeholder="書き出した設定パック JSON または受け取った JSON を貼り付け"
               value={shareJsonText}
+              onFocus={() => {
+                if (!shareJsonInvalid) shareJsonOriginRef.current = shareJsonText;
+              }}
               onChange={(e) => {
                 setShareJsonText(e.target.value);
                 if (shareJsonInvalid) setShareJsonInvalid(false);
@@ -2369,7 +2471,10 @@ export function MotionTrackingPanel({
                 if (e.key === "Escape") {
                   e.preventDefault();
                   e.stopPropagation();
-                  if (!e.repeat) setShareJsonInvalid(false);
+                  if (!e.repeat) {
+                    if (shareJsonInvalid) setShareJsonText(shareJsonOriginRef.current);
+                    setShareJsonInvalid(false);
+                  }
                 }
               }}
               className={`w-full resize-y rounded-[2px] border bg-[var(--bg-surface)] p-1.5 font-timecode text-[10px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-secondary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
@@ -2831,10 +2936,15 @@ export function MotionTrackingPanel({
                       setDraftOverrideStartMs(originVal);
                       setDraftOverrideStartText(String(originVal));
                       setDraftStartError(null);
+                      skipNextStartBlurRef.current = true;
                       e.currentTarget.blur();
                     }
                   }}
                   onBlur={() => {
+                    if (skipNextStartBlurRef.current) {
+                      skipNextStartBlurRef.current = false;
+                      return;
+                    }
                     const parsed = parseStrictOverrideTimeMs(
                       draftOverrideStartText,
                       trackDurationMs,
@@ -2859,9 +2969,16 @@ export function MotionTrackingPanel({
                       setDraftStartError(parsed.message);
                       return;
                     }
-                    setDraftStartError(null);
                     setDraftOverrideStartMs(parsed.value);
-                    draftStartOriginRef.current = parsed.value;
+                    const endParsed = parseStrictOverrideTimeMs(
+                      draftOverrideEndText,
+                      trackDurationMs,
+                    );
+                    if (endParsed.ok && parsed.value > endParsed.value) {
+                      setDraftStartError("開始時刻は終了時刻以下で指定してください。");
+                      return;
+                    }
+                    setDraftStartError(null);
                   }}
                   className={`h-[24px] w-full rounded-[2px] border bg-[var(--bg-panel)] px-1.5 font-timecode text-[10px] text-[var(--text-primary)] outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                     draftStartError
@@ -2909,10 +3026,15 @@ export function MotionTrackingPanel({
                       setDraftOverrideEndMs(originVal);
                       setDraftOverrideEndText(String(originVal));
                       setDraftEndError(null);
+                      skipNextEndBlurRef.current = true;
                       e.currentTarget.blur();
                     }
                   }}
                   onBlur={() => {
+                    if (skipNextEndBlurRef.current) {
+                      skipNextEndBlurRef.current = false;
+                      return;
+                    }
                     const parsed = parseStrictOverrideTimeMs(draftOverrideEndText, trackDurationMs);
                     if (!parsed.ok) {
                       const fallback = draftEndOriginRef.current;
@@ -2936,7 +3058,17 @@ export function MotionTrackingPanel({
                     }
                     setDraftEndError(null);
                     setDraftOverrideEndMs(parsed.value);
-                    draftEndOriginRef.current = parsed.value;
+                    const startParsed = parseStrictOverrideTimeMs(
+                      draftOverrideStartText,
+                      trackDurationMs,
+                    );
+                    if (
+                      startParsed.ok &&
+                      startParsed.value <= parsed.value &&
+                      draftStartError === "開始時刻は終了時刻以下で指定してください。"
+                    ) {
+                      setDraftStartError(null);
+                    }
                   }}
                   className={`h-[24px] w-full rounded-[2px] border bg-[var(--bg-panel)] px-1.5 font-timecode text-[10px] text-[var(--text-primary)] outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                     draftEndError

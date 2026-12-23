@@ -1811,6 +1811,9 @@ export function FairlightMixerConsole({
   const [sceneNameError, setSceneNameError] = useState<string | null>(null);
   const [sceneMemoError, setSceneMemoError] = useState<string | null>(null);
   const [sceneSearchError, setSceneSearchError] = useState<string | null>(null);
+  const sceneNameOriginRef = useRef<string>("");
+  const sceneMemoOriginRef = useRef<string>("");
+  const shareTextOriginRef = useRef<string>("");
   const lastValidSceneSearchRef = useRef<string>("");
   const [sceneFeedback, setSceneFeedback] = useState<{ text: string; isError: boolean } | null>(
     null,
@@ -2224,7 +2227,7 @@ export function FairlightMixerConsole({
         if (gate.duplicateNames.length > 0) {
           notes.push(`パック内に重複シーン名 ${gate.duplicateNames.length}件を含みます`);
         }
-        const detail = notes.length > 0 ? `（${notes[0]}）` : "";
+        const detail = notes.length > 0 ? `（${notes.join(" / ")}）` : "";
         setShareFeedback({ text: `${res.message}${detail}`, isError: false });
       },
       "JSON の取り込みに失敗しました。",
@@ -2683,6 +2686,9 @@ export function FairlightMixerConsole({
                 type="text"
                 aria-invalid={sceneNameError !== null}
                 value={sceneNameDraft}
+                onFocus={() => {
+                  if (sceneNameError === null) sceneNameOriginRef.current = sceneNameDraft;
+                }}
                 onChange={(e) => {
                   const val = e.target.value;
                   setSceneNameDraft(val);
@@ -2697,7 +2703,12 @@ export function FairlightMixerConsole({
                   } else if (e.key === "Escape") {
                     e.preventDefault();
                     e.stopPropagation();
-                    if (!e.repeat) setSceneNameError(null);
+                    if (!e.repeat) {
+                      if (sceneNameError !== null) {
+                        setSceneNameDraft(sceneNameOriginRef.current);
+                      }
+                      setSceneNameError(null);
+                    }
                   }
                 }}
                 placeholder="シーン名（例：対談BGM控えめ）"
@@ -2712,6 +2723,9 @@ export function FairlightMixerConsole({
                 type="text"
                 aria-invalid={sceneMemoError !== null}
                 value={sceneMemoDraft}
+                onFocus={() => {
+                  if (sceneMemoError === null) sceneMemoOriginRef.current = sceneMemoDraft;
+                }}
                 onChange={(e) => {
                   const val = e.target.value;
                   setSceneMemoDraft(val);
@@ -2726,7 +2740,12 @@ export function FairlightMixerConsole({
                   } else if (e.key === "Escape") {
                     e.preventDefault();
                     e.stopPropagation();
-                    if (!e.repeat) setSceneMemoError(null);
+                    if (!e.repeat) {
+                      if (sceneMemoError !== null) {
+                        setSceneMemoDraft(sceneMemoOriginRef.current);
+                      }
+                      setSceneMemoError(null);
+                    }
                   }
                 }}
                 placeholder="用途メモ（任意）"
@@ -3011,6 +3030,9 @@ export function FairlightMixerConsole({
             aria-invalid={shareJsonInvalid}
             rows={4}
             value={shareText}
+            onFocus={() => {
+              if (!shareJsonInvalid) shareTextOriginRef.current = shareText;
+            }}
             onChange={(e) => {
               setShareText(e.target.value);
               if (shareJsonInvalid) setShareJsonInvalid(false);
@@ -3020,7 +3042,10 @@ export function FairlightMixerConsole({
               if (e.key === "Escape") {
                 e.preventDefault();
                 e.stopPropagation();
-                if (!e.repeat) setShareJsonInvalid(false);
+                if (!e.repeat) {
+                  if (shareJsonInvalid) setShareText(shareTextOriginRef.current);
+                  setShareJsonInvalid(false);
+                }
               }
             }}
             placeholder="バランス表プレビュー、または取り込む JSON シーンパックをここへ貼り付け"

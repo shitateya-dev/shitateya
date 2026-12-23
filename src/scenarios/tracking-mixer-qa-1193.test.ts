@@ -884,11 +884,12 @@ describe("Issue #1193: 被写体追従・手ブレ補正画面とミキサーコ
     expect(startInput.value).toBe("500");
     expect(startInput.getAttribute("aria-invalid")).toBe("false");
     expect(harness.container.findByTestId("tracking-override-start-error")).toBeNull();
-    await changeInput(startInput, "2000");
-    expect(startInput.value).toBe("2000");
+    await changeInput(startInput, "1000");
+    expect(startInput.value).toBe("1000");
     expect(startInput.getAttribute("aria-invalid")).toBe("false");
 
     // start (2000) > end (1500) で無言入れ替えせず拒否
+    await changeInput(startInput, "2000");
     await changeInput(endInput, "1500");
     await clickEl(mustFindByTestId("tracking-add-override-button"));
     expect(onOverrides).not.toHaveBeenCalled();
@@ -1493,5 +1494,382 @@ describe("Issue #1193: 被写体追従・手ブレ補正画面とミキサーコ
     strictOnChange.mockClear();
     await clickEl(mustFindByTestId("mixer-local-redo-btn"));
     expect(strictOnChange).toHaveBeenCalledTimes(1);
+  });
+
+  it("監査追試 B1-B5: 設定上書き保存失敗・Escape原点復帰・start<=end自動解除・シード上限クランプ・遅延順不同エコー・深さ24/25・ノード10000/10001・UTF-8 1MiB境界・重複警告全件・例外時履歴無汚染", async () => {
+    const buildDeepObjPack = (
+      schema: string,
+      version: number,
+      listKey: string,
+      maxDepth: number,
+    ) => {
+      let node: unknown = 1;
+      for (let d = maxDepth; d >= 1; d -= 1) {
+        node = { a: node };
+      }
+      return JSON.stringify({ schema, version, [listKey]: [], nested: node });
+    };
+
+    const buildExactNodesPack = (
+      schema: string,
+      version: number,
+      listKey: string,
+      totalNodes: number,
+    ) => {
+      // root(1) + schema(1) + version(1) + list[](1) + extra[](1) = 5 nodes base
+      const extraLen = totalNodes - 5;
+      return JSON.stringify({
+        schema,
+        version,
+        [listKey]: [],
+        extra: Array.from({ length: extraLen }, () => 0),
+      });
+    };
+
+    // [B1] 既存自作レシピと同名で設定値のみ変えて上書き保存 -> localStorage 書込失敗を偽成功にしない
+    await harness.render(
+      createElement(MotionTrackingPanel, {
+        key: "b1-b2-b5-panel",
+        tab: "tracking",
+        clipDurationMs: undefined,
+      }),
+    );
+    // [B2] clipDurationMs 未指定時の初期シード値が trackDurationMs (367ms) 以内
+    const initStart = Number(mustFindByTestId("tracking-override-start-input").value);
+    const initEnd = Number(mustFindByTestId("tracking-override-end-input").value);
+    expect(initStart).toBeGreaterThanOrEqual(0);
+    expect(initEnd).toBeGreaterThanOrEqual(initStart);
+    expect(initEnd).toBeLessThanOrEqual(367);
+
+    // [B1] まず自作レシピを保存 → searchRadius を変更 → silentDropSet=true で同名上書き
+    await clickEl(mustFindByTestId("tracking-recipes-toggle"));
+    await changeInput(mustFindByTestId("tracking-recipe-name-input"), "上書き検証");
+    await clickEl(mustFindByTestId("tracking-recipe-save-btn"));
+    const storedBefore = harness.storage.getItem(MOTION_TRACKING_RECIPE_STORAGE_KEY);
+    expect(storedBefore).not.toBeNull();
+    await clickEl(mustFindByTestId("tracking-subpixel-toggle"));
+    harness.storage.setSilentDropSet(true);
+    await changeInput(mustFindByTestId("tracking-recipe-name-input"), "上書き検証");
+    await clickEl(mustFindByTestId("tracking-recipe-save-btn"));
+    expect(mustFindByTestId("tracking-tools-feedback").getAttribute("role")).toBe("alert");
+    expect(harness.storage.getItem(MOTION_TRACKING_RECIPE_STORAGE_KEY)).toBe(storedBefore);
+    harness.storage.setSilentDropSet(false);
+
+    // [B5] テキスト入力欄で不正値入力後に Escape -> 不正下書きを直前有効値へ復帰 & aria-invalid="false"
+    const rNameEl = mustFindByTestId("tracking-recipe-name-input");
+    await changeInput(rNameEl, "");
+    await act(async () => {
+      getReactProps(rNameEl).onFocus?.({ target: rNameEl, currentTarget: rNameEl });
+    });
+    await changeInput(rNameEl, "x".repeat(61));
+    expect(rNameEl.getAttribute("aria-invalid")).toBe("true");
+    await keyDownEl(rNameEl, "Escape");
+    expect(rNameEl.value).toBe("");
+    expect(rNameEl.getAttribute("aria-invalid")).toBe("false");
+
+    // [B2] 開始時刻 500 フォーカス -> 1200 に変更 -> Escape で 500 へ厳密復帰 & start>end を end 拡張で自動解除
+    await harness.render(
+      createElement(MotionTrackingPanel, {
+        key: "b2-escape-panel",
+        tab: "tracking",
+        clipDurationMs: 4000,
+        currentLocalTimeMs: 500,
+      }),
+    );
+    const startEl = mustFindByTestId("tracking-override-start-input");
+    const endEl = mustFindByTestId("tracking-override-end-input");
+    await act(async () => {
+      getReactProps(startEl).onFocus?.({ target: startEl, currentTarget: startEl });
+    });
+    await changeInput(startEl, "1200");
+    expect(startEl.value).toBe("1200");
+    await keyDownEl(startEl, "Escape");
+    expect(startEl.value).toBe("500");
+
+    // blur を明示発火してもスキップガードが正しく機能し 500 のまま
+    await act(async () => {
+      getReactProps(startEl).onBlur?.({ target: startEl, currentTarget: startEl });
+    });
+    expect(startEl.value).toBe("500");
+
+    // start (2000) > end (1500) -> end を 2500 に広げると start エラーが自動解除される
+    await changeInput(startEl, "2000");
+    expect(startEl.getAttribute("aria-invalid")).toBe("true");
+    await changeInput(endEl, "2500");
+    expect(startEl.getAttribute("aria-invalid")).toBe("false");
+    expect(harness.container.findByTestId("tracking-override-start-error")).toBeNull();
+
+    // [B2] currentLocalTimeMs (5000) > clipDurationMs (2000) でも上限 2000 にクランプ
+    await harness.render(
+      createElement(MotionTrackingPanel, {
+        key: "b2-clamp-panel",
+        tab: "tracking",
+        clipDurationMs: 2000,
+        currentLocalTimeMs: 5000,
+      }),
+    );
+    expect(Number(mustFindByTestId("tracking-override-start-input").value)).toBeLessThanOrEqual(
+      2000,
+    );
+    expect(Number(mustFindByTestId("tracking-override-end-input").value)).toBeLessThanOrEqual(2000);
+
+    // [B3] 制御 props での連続 Undo -> 遅延・順不同・重複エコーで履歴保持 -> 収束後の過去値外部更新で履歴クリア
+    const rA: TrackingRegion = { x: 40, y: 30, width: 32, height: 32 };
+    const rB: TrackingRegion = { x: 60, y: 30, width: 32, height: 32 };
+    const rC: TrackingRegion = { x: 80, y: 30, width: 32, height: 32 };
+    const attach0: TrackingFollowAttachment = {
+      targetKind: "mosaic_blur",
+      targetClipId: null,
+      offsetX: 0,
+      offsetY: 0,
+      scaleMultiplier: 1.15,
+      blurRadiusPx: 0,
+      mosaicBlockPx: 12,
+      lockX: false,
+      lockY: false,
+    };
+    const stab0 = createDefaultStabilizationConfig();
+    const renderControlled = (reg: TrackingRegion, onReg: (r: TrackingRegion) => void) =>
+      createElement(MotionTrackingPanel, {
+        key: "b3-echo-panel",
+        scopeKey: "echo-clip",
+        tab: "tracking",
+        region: reg,
+        attachment: attach0,
+        stabilization: stab0,
+        onRegionChange: onReg,
+      });
+
+    const regSpy = vi.fn();
+    await harness.render(renderControlled(rA, regSpy));
+    await clickEl(mustFindByTestId("tracking-recipes-toggle"));
+    await changeInput(mustFindByTestId("tracking-recipe-name-input"), "案B用");
+    await clickEl(mustFindByTestId("tracking-recipe-save-btn"));
+    // rA -> subpixel toggle (内部履歴 +1) -> rB via paste/recipe ではなく案 A/B と subpixel で履歴を積む
+    await clickEl(mustFindByTestId("tracking-subpixel-toggle"));
+    await clickEl(mustFindByTestId("tracking-undo-btn"));
+    // まだ親が rA を返している遅延エコー中に別値でなく Undo 送信 sig を渡す
+    await clickEl(mustFindByTestId("tracking-redo-btn"));
+    expect(mustFindByTestId("tracking-undo-btn").disabled).toBe(false);
+    // 無関係な外部値 rC -> 履歴クリア
+    await harness.render(renderControlled(rC, regSpy));
+    expect(mustFindByTestId("tracking-undo-btn").disabled).toBe(true);
+    expect(mustFindByTestId("tracking-redo-btn").disabled).toBe(true);
+
+    // [B3] 制御 props で rA -> (レシピ適用で rB へ emit) -> Undo (emit rA) -> 親遅延エコー rB -> rA -> 履歴保持 -> 収束後外部 rB でクリア
+    const applyRegSpy = vi.fn();
+    await harness.render(renderControlled(rA, applyRegSpy));
+    const tAreaB3 = (() => {
+      return harness.container.findByTestId("tracking-share-textarea");
+    })();
+    if (!tAreaB3) await clickEl(mustFindByTestId("tracking-share-toggle"));
+    await changeInput(
+      mustFindByTestId("tracking-share-textarea"),
+      JSON.stringify({
+        schema: MOTION_TRACKING_PACK_SCHEMA,
+        version: MOTION_TRACKING_PACK_VERSION,
+        presets: [
+          {
+            name: "位置B",
+            note: "",
+            settings: {
+              tracking: {
+                region: rB,
+                searchRadius: 18,
+                matchMetric: "hybrid",
+                subpixelRefinement: true,
+                targetKind: "mosaic_blur",
+                offsetX: 0,
+                offsetY: 0,
+                mosaicBlockPx: 12,
+                scaleMultiplier: 1.15,
+              },
+              stabilization: {
+                mode: "perspective",
+                strength: 65,
+                maxZoom: 1.25,
+                autoCrop: true,
+                cameraLock: false,
+                smoothingKernel: "gaussian",
+              },
+            },
+          },
+        ],
+      }),
+    );
+    await clickEl(mustFindByTestId("tracking-import-btn"));
+    const applyBtn = harness.container
+      .findByTestId("tracking-recipe-item-位置B")
+      ?.findAll((el) => el.tagName === "BUTTON")[0];
+    if (!applyBtn) throw new Error("Expected apply recipe button");
+    await flushMicrotasks();
+    await clickEl(applyBtn);
+    expect(applyRegSpy).toHaveBeenCalled();
+    expect(mustFindByTestId("tracking-undo-btn").disabled).toBe(false);
+    // 親が rB を反映（エコー）しても履歴維持
+    await harness.render(renderControlled(rB, applyRegSpy));
+    expect(mustFindByTestId("tracking-undo-btn").disabled).toBe(false);
+    // Undo (rA を emit)
+    await clickEl(mustFindByTestId("tracking-undo-btn"));
+    expect(mustFindByTestId("tracking-redo-btn").disabled).toBe(false);
+    // 親から rA 遅延エコー -> 履歴保持
+    await harness.render(renderControlled(rA, applyRegSpy));
+    expect(mustFindByTestId("tracking-redo-btn").disabled).toBe(false);
+    // 収束後の外部更新 rB（pendingEchoCounts 消費済み）-> 履歴クリア！
+    await harness.render(renderControlled(rB, applyRegSpy));
+    expect(mustFindByTestId("tracking-undo-btn").disabled).toBe(true);
+    expect(mustFindByTestId("tracking-redo-btn").disabled).toBe(true);
+
+    // [B5] applyRecipeSettings 中に onRegionChange が例外 -> Undo 履歴が増えない・既存 Redo が壊れない
+    const throwOnRegion = vi.fn(() => {
+      throw new Error("apply-boom");
+    });
+    await harness.render(renderControlled(rA, throwOnRegion));
+    await clickEl(mustFindByTestId("tracking-subpixel-toggle"));
+    expect(mustFindByTestId("tracking-undo-btn").disabled).toBe(false);
+    await clickEl(mustFindByTestId("tracking-undo-btn"));
+    expect(mustFindByTestId("tracking-redo-btn").disabled).toBe(false);
+    await clickEl(applyBtn);
+    expect(mustFindByTestId("tracking-tools-feedback").getAttribute("role")).toBe("alert");
+    expect(mustFindByTestId("tracking-redo-btn").disabled).toBe(false);
+
+    // [B4] 深さ 24 OK / 25 NG（有効オブジェクト形式）、ノード 10,000 OK / 10,001 NG、UTF-8 1,048,576 OK / 1,048,577 NG
+    const tArea = mustFindByTestId("tracking-share-textarea");
+    const tImport = mustFindByTestId("tracking-import-btn");
+    await changeInput(
+      tArea,
+      buildDeepObjPack(MOTION_TRACKING_PACK_SCHEMA, MOTION_TRACKING_PACK_VERSION, "presets", 23),
+    );
+    await clickEl(tImport);
+    expect(mustFindByTestId("tracking-tools-feedback").textContent).not.toContain("24 階層");
+
+    await changeInput(
+      tArea,
+      buildDeepObjPack(MOTION_TRACKING_PACK_SCHEMA, MOTION_TRACKING_PACK_VERSION, "presets", 25),
+    );
+    await clickEl(tImport);
+    expect(mustFindByTestId("tracking-tools-feedback").textContent).toContain("24 階層");
+
+    await changeInput(
+      tArea,
+      buildExactNodesPack(
+        MOTION_TRACKING_PACK_SCHEMA,
+        MOTION_TRACKING_PACK_VERSION,
+        "presets",
+        10_000,
+      ),
+    );
+    await clickEl(tImport);
+    expect(mustFindByTestId("tracking-tools-feedback").textContent).not.toContain("10,000");
+
+    await changeInput(
+      tArea,
+      buildExactNodesPack(
+        MOTION_TRACKING_PACK_SCHEMA,
+        MOTION_TRACKING_PACK_VERSION,
+        "presets",
+        10_001,
+      ),
+    );
+    await clickEl(tImport);
+    expect(mustFindByTestId("tracking-tools-feedback").textContent).toContain("10,000");
+
+    // UTF-8 マルチバイト ("あ" = 3 bytes) ちょうど 1,048,576 bytes vs 1,048,577 bytes
+    const prefixT = `{"schema":"${MOTION_TRACKING_PACK_SCHEMA}","version":1,"presets":[],"pad":"`;
+    const suffixT = '"}';
+    const availT = 1_048_576 - (prefixT.length + suffixT.length);
+    const mbCount = Math.floor(availT / 3);
+    const remT = availT - mbCount * 3;
+    const exact1MiB = `${prefixT}${"あ".repeat(mbCount)}${"x".repeat(remT)}${suffixT}`;
+    await changeInput(tArea, exact1MiB);
+    await clickEl(tImport);
+    expect(mustFindByTestId("tracking-tools-feedback").textContent).not.toContain("1 MiB");
+
+    await changeInput(tArea, `${exact1MiB.slice(0, -2)}x${suffixT}`);
+    await clickEl(tImport);
+    expect(mustFindByTestId("tracking-tools-feedback").textContent).toContain("1 MiB");
+
+    // [B4] FairlightMixerConsole: res.warnings と gate.duplicateNames が同時発生しても両方表示 & 10B+空白1.5MiB拒否
+    await harness.render(createElement(FairlightMixerConsole, { key: "b4-mixer" }));
+    await clickEl(mustFindByTestId("mixer-share-toggle"));
+    const mArea = mustFindByTestId("mixer-share-textarea");
+    const mImport = mustFindByTestId("mixer-share-import-btn");
+
+    await changeInput(mArea, `{"a":1234}${" ".repeat(1_500_000)}`);
+    await clickEl(mImport);
+    expect(mustFindByTestId("mixer-share-feedback").textContent).toContain("1 MiB");
+
+    await changeInput(mArea, buildDeepObjPack(MIXER_PACK_SCHEMA, MIXER_PACK_VERSION, "scenes", 25));
+    await clickEl(mImport);
+    expect(mustFindByTestId("mixer-share-feedback").textContent).toContain("24 階層");
+
+    await changeInput(
+      mArea,
+      JSON.stringify({
+        schema: MIXER_PACK_SCHEMA,
+        version: MIXER_PACK_VERSION,
+        scenes: [
+          { name: "放送標準バランス", memo: "", payload: {} },
+          { name: "重複両方", memo: "", payload: {} },
+          { name: "重複両方", memo: "", payload: {} },
+        ],
+      }),
+    );
+    await clickEl(mImport);
+    const combinedMsg = mustFindByTestId("mixer-share-feedback").textContent ?? "";
+    expect(combinedMsg).toContain("放送標準バランス");
+    expect(combinedMsg).toContain("重複シーン名");
+
+    // 軽微補完: FairlightMixerConsole Arrow* repeat 継続 & ボタン repeat preventDefault & 保存失敗時表示件数不変 & エラー残存全閉 Escape 素通し
+    await clickEl(mustFindByTestId("mixer-scenes-toggle"));
+    const saveBtn = mustFindByTestId("mixer-scene-save-btn");
+    const repBtnEnter = await keyDownEl(saveBtn, "Enter", { repeat: true });
+    expect(repBtnEnter.preventDefault).toHaveBeenCalledTimes(1);
+    const repBtnSpace = await keyDownEl(saveBtn, " ", { repeat: true });
+    expect(repBtnSpace.preventDefault).toHaveBeenCalledTimes(1);
+
+    const countBeforeFail = mustFindByTestId("mixer-scene-count").textContent;
+    harness.storage.setFailSet(true);
+    await changeInput(mustFindByTestId("mixer-scene-name-input"), "件数維持検証");
+    await clickEl(saveBtn);
+    expect(mustFindByTestId("mixer-scene-feedback").getAttribute("role")).toBe("alert");
+    expect(mustFindByTestId("mixer-scene-count").textContent).toBe(countBeforeFail);
+    harness.storage.setFailSet(false);
+
+    // 不正値入力 -> Escape で復帰 & aria-invalid="false"
+    const sName = mustFindByTestId("mixer-scene-name-input");
+    await changeInput(sName, "z".repeat(41));
+    expect(sName.getAttribute("aria-invalid")).toBe("true");
+    await keyDownEl(sName, "Escape");
+    expect(sName.value.length).toBeLessThanOrEqual(40);
+    expect(sName.getAttribute("aria-invalid")).toBe("false");
+
+    // シーンドロワーを閉じてエラーバナーが残っていても全閉 Escape は素通し
+    const mixerEl = mustFindByTestId("fairlight-mixer-console");
+    await clickEl(mustFindByTestId("mixer-scenes-toggle"));
+    const escPass = await keyDownBubbleToPanel(mixerEl, mixerEl, "Escape");
+    expect(escPass.preventDefault).not.toHaveBeenCalled();
+    expect(escPass.stopPropagation).not.toHaveBeenCalled();
+
+    // PanRotaryDial / VerticalDbFader の Arrow* repeat: true は継続微調整できる（0dBスナップ外の -6dB 起点）
+    const arrowSpy = vi.fn();
+    const arrowBase = createDefaultFairlightMixerState();
+    arrowBase.tracks[0].gainDb = -6;
+    await harness.render(
+      createElement(FairlightMixerConsole, {
+        key: "arrow-repeat-mixer",
+        state: arrowBase,
+        onChange: arrowSpy,
+      }),
+    );
+    await keyDownEl(mustFindByTestId(`mixer-pan-dial-${arrowBase.tracks[0].id}`), "ArrowRight", {
+      repeat: true,
+    });
+    await keyDownEl(mustFindByTestId(`mixer-fader-${arrowBase.tracks[0].id}`), "ArrowUp", {
+      repeat: true,
+    });
+    expect(arrowSpy).toHaveBeenCalledTimes(2);
+    expect(arrowSpy.mock.calls[0][0].tracks[0].pan).toBe(5);
+    expect(arrowSpy.mock.calls[1][0].tracks[0].gainDb).toBe(-5.5);
   });
 });
