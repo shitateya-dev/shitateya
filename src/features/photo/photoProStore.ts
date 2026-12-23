@@ -332,6 +332,14 @@ export interface PendingLayerAttachment {
   effects?: LayerEffectEntryDto[];
 }
 
+export interface LayerSelectionMaskOverlay {
+  readonly width: number;
+  readonly height: number;
+  readonly alphaMask: Uint8Array;
+  readonly sourceChannelId?: string;
+  readonly sourceChannelName?: string;
+}
+
 export interface PhotoProState {
   extendedTool: Exclude<ExtendedPhotoToolId, PhotoToolId> | null;
   marqueeShape: SelectionShape;
@@ -352,6 +360,7 @@ export interface PhotoProState {
   brushHardness: number;
   maskMode: "mask_hide" | "mask_reveal";
   layerMaskOptions: Record<string, LayerMaskDisplayState>;
+  layerSelectionMasks: Record<string, LayerSelectionMaskOverlay>;
   strokes: BrushStrokeRecord[];
   healingPatches: SpotHealingPatchRecord[];
   cloneStrokes: CloneStampStrokeRecord[];
@@ -1694,6 +1703,7 @@ function createInitialState(hydrateStorage = true): PhotoProState {
     brushHardness: 0.65,
     maskMode: "mask_hide",
     layerMaskOptions: {},
+    layerSelectionMasks: {},
     strokes: [],
     healingPatches: [],
     cloneStrokes: [],
@@ -3152,6 +3162,40 @@ export const photoProActions = {
   setSelection(selection: SelectionRegion | null): void {
     setState((prev) => ({ ...prev, selection, pathSelectionMask: null }));
     syncSelectionToBackend(selection);
+  },
+  applySelectionWithMask(
+    selection: SelectionRegion | null,
+    pathSelectionMask: PathSelectionMaskState | null,
+  ): void {
+    setState((prev) => ({ ...prev, selection, pathSelectionMask }));
+    syncSelectionToBackend(selection);
+  },
+  setLayerSelectionMask(layerId: string, mask: LayerSelectionMaskOverlay | null): void {
+    if (!layerId) return;
+    setState((prev) => {
+      const next = { ...prev.layerSelectionMasks };
+      if (mask) {
+        next[layerId] = {
+          width: mask.width,
+          height: mask.height,
+          alphaMask: new Uint8Array(mask.alphaMask),
+          sourceChannelId: mask.sourceChannelId,
+          sourceChannelName: mask.sourceChannelName,
+        };
+      } else {
+        delete next[layerId];
+      }
+      return { ...prev, layerSelectionMasks: next };
+    });
+  },
+  clearLayerSelectionMask(layerId: string): void {
+    if (!layerId) return;
+    setState((prev) => {
+      if (!(layerId in prev.layerSelectionMasks)) return prev;
+      const next = { ...prev.layerSelectionMasks };
+      delete next[layerId];
+      return { ...prev, layerSelectionMasks: next };
+    });
   },
   clearSelection(): void {
     setState((prev) => ({ ...prev, selection: null, pathSelectionMask: null }));

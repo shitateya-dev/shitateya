@@ -113,6 +113,7 @@ import {
   DEFAULT_LAYER_MASK_DISPLAY_STATE,
   type LayerMaskDisplayState,
 } from "./photoLayerMaskEngine";
+import type { LayerSelectionMaskOverlay } from "./photoProStore";
 import {
   type CloneStampStrokeRecord,
   getPhotoProState,
@@ -138,6 +139,7 @@ import {
   type RetouchStroke,
 } from "./retouchHealEngine";
 import { getRetouchHealState, resolveProjectRetouchHealMap } from "./retouchHealStore";
+import { applySavedSelectionMaskToRgba } from "./savedSelectionEngine";
 import {
   type BrushStrokeRecord,
   hexToRgba,
@@ -209,6 +211,7 @@ export interface PhotoProRenderOptions {
   strokes: readonly BrushStrokeRecord[];
   activeStroke?: BrushStrokeRecord | null;
   layerMaskOptions?: Readonly<Record<string, LayerMaskDisplayState>> | null;
+  layerSelectionMasks?: Readonly<Record<string, LayerSelectionMaskOverlay>> | null;
   healingPatches?: readonly SpotHealingPatchRecord[];
   activeHealingPatch?: SpotHealingPatchRecord | null;
   cloneStrokes?: readonly CloneStampStrokeRecord[];
@@ -1811,6 +1814,10 @@ export function renderPhotoProToCanvas(
       : null;
   const effectiveLayerStyles: Readonly<Record<string, LayerStyleConfig>> =
     options.layerStyles !== undefined ? (options.layerStyles ?? {}) : proState.layerStyles;
+  const effectiveLayerSelectionMasks: Readonly<Record<string, LayerSelectionMaskOverlay>> =
+    options.layerSelectionMasks !== undefined
+      ? (options.layerSelectionMasks ?? {})
+      : proState.layerSelectionMasks;
   const effectiveLayerLiquify: Readonly<Record<string, LiquifyConfig>> =
     options.layerLiquify !== undefined
       ? (options.layerLiquify ?? {})
@@ -2249,6 +2256,10 @@ export function renderPhotoProToCanvas(
           options.activeLayerId,
         )
       : [];
+    const layerSelectionMask = !options.bypassAdjustment
+      ? (effectiveLayerSelectionMasks[layer.id] ?? null)
+      : null;
+    const layerHasActiveSelectionMask = Boolean(layerSelectionMask) && !layerMaskOption.disabled;
     const layerHasActiveLayerMask = layerMaskStrokes.length > 0 && !layerMaskOption.disabled;
     if (
       layerHasActiveStyles ||
@@ -2263,7 +2274,8 @@ export function renderPhotoProToCanvas(
       layerHasActiveDodgeBurn ||
       layerHasActiveDetailDehaze ||
       layerHasActiveSemanticPaint ||
-      layerHasActiveLayerMask
+      layerHasActiveLayerMask ||
+      layerHasActiveSelectionMask
     ) {
       const offscreen = createOffscreenStyleCanvas(w, h, options.createOffscreenCanvas);
       if (offscreen) {
@@ -2332,6 +2344,17 @@ export function renderPhotoProToCanvas(
               layerMaskOption,
             );
             layerImageData.data.set(maskedLayer);
+          }
+          if (layerHasActiveSelectionMask && layerSelectionMask) {
+            const selectionMasked = applySavedSelectionMaskToRgba(
+              layerImageData.data,
+              w,
+              h,
+              layerSelectionMask.alphaMask,
+              layerSelectionMask.width,
+              layerSelectionMask.height,
+            );
+            layerImageData.data.set(selectionMasked);
           }
           if (layerHasActiveGradientPattern && gradPatConfig) {
             const overlaid = applyGradientPatternToRgbaBuffer(
@@ -2753,6 +2776,7 @@ export function captureMagicWandPreviewSample(
     hslMixer: null,
     magicWand: null,
     layerStyles: null,
+    layerSelectionMasks: null,
     layerLiquify: null,
     layerPerspectiveWarp: null,
     layerPenCutout: null,
