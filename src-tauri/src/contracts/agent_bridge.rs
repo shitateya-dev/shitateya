@@ -37,3 +37,14 @@ pub struct AppInfoDto {
     pub media_protocol_scheme: String,
     pub workspaces: Vec<String>,
 }
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ClientTelemetryEventInputDto {
+    pub kind: String,
+    pub level: String,
+    pub component: String,
+    pub event: String,
+    pub message: String,
+    pub duration_ms: Option<f64>,
+}

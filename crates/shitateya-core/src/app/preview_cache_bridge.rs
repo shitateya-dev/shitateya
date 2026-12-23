@@ -56,7 +56,9 @@ impl ShitateyaApp {
         project_id: &str,
         hash: &str,
     ) -> Option<PathBuf> {
-        self.preview_cache.resolve_segment_file(project_id, hash)
+        let resolved = self.preview_cache.resolve_segment_file(project_id, hash);
+        crate::shared::observability::record_cache_lookup(resolved.is_some());
+        resolved
     }
 
     /// Synchronously renders all dirty preview segments in parallel for deterministic testing.

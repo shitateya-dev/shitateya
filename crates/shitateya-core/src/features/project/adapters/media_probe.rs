@@ -359,6 +359,7 @@ fn extract_waveform_peaks(path: &str, buckets: usize) -> Vec<f64> {
     let Ok(mut cmd) = media_command(MediaBinary::Ffmpeg) else {
         return Vec::new();
     };
+    let _ffmpeg_guard = crate::shared::observability::enter_ffmpeg_process();
     let output = cmd
         .args([
             "-v", "error", "-i", path, "-vn", "-ac", "1", "-ar", "4000", "-f", "s16le", "pipe:1",
@@ -391,6 +392,7 @@ fn extract_waveform_peaks(path: &str, buckets: usize) -> Vec<f64> {
 fn extract_video_thumbnail_image(path: &str) -> Result<DynamicImage, ProjectError> {
     let ffmpeg = resolve_media_binary(MediaBinary::Ffmpeg)
         .map_err(|err| ProjectError::MediaProbe(err.to_string()))?;
+    let _ffmpeg_guard = crate::shared::observability::enter_ffmpeg_process();
     let output = Command::new(&ffmpeg.path)
         .args([
             "-v",
@@ -416,6 +418,7 @@ fn extract_video_thumbnail_image(path: &str) -> Result<DynamicImage, ProjectErro
         })?;
     if !output.status.success() || output.stdout.is_empty() {
         // Retry at t=0 for very short clips (< 0.2s)
+        let _ffmpeg_guard = crate::shared::observability::enter_ffmpeg_process();
         let retry = Command::new(&ffmpeg.path)
             .args([
                 "-v",

@@ -1145,6 +1145,7 @@ fn load_layer_frame(layer: &ActiveFrameLayer) -> Option<RgbaImage> {
         if layer.local_time_ms > 0 {
             let pre_sec = (target_sec - 0.15).max(0.0);
             let rel_end_sec = (target_sec - pre_sec) + 0.000_005;
+            let _ffmpeg_guard = crate::shared::observability::enter_ffmpeg_process();
             let active_frame = Command::new(&ffmpeg.path)
                 .args([
                     "-v",
@@ -1174,6 +1175,7 @@ fn load_layer_frame(layer: &ActiveFrameLayer) -> Option<RgbaImage> {
 
         // Direct seek for `local_time_ms == 0` (matches export `-ss source_in`) and fallback
         // for very low-FPS sources where no frame fell inside `[pre_sec, target_sec]`.
+        let _ffmpeg_guard = crate::shared::observability::enter_ffmpeg_process();
         let direct_seek = Command::new(&ffmpeg.path)
             .args([
                 "-v",
@@ -1199,6 +1201,7 @@ fn load_layer_frame(layer: &ActiveFrameLayer) -> Option<RgbaImage> {
         }
 
         // Hold the last valid source frame when seek passes EOF (matches export's `tpad=stop_mode=clone`).
+        let _ffmpeg_guard = crate::shared::observability::enter_ffmpeg_process();
         let tail_hold = Command::new(&ffmpeg.path)
             .args([
                 "-v",
@@ -1227,6 +1230,7 @@ fn load_layer_frame(layer: &ActiveFrameLayer) -> Option<RgbaImage> {
     }
 
     // t=0 or final fallback for ultra-short / single-frame clips
+    let _ffmpeg_guard = crate::shared::observability::enter_ffmpeg_process();
     let fallback = Command::new(&ffmpeg.path)
         .args([
             "-v",

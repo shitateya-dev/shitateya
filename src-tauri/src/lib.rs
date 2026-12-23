@@ -1,6 +1,7 @@
 pub mod commands;
 pub mod contracts;
 pub mod headless;
+pub mod observability;
 
 use std::io::{Read, Seek, SeekFrom};
 use std::panic::{self, AssertUnwindSafe};
@@ -30,7 +31,7 @@ use tauri_specta::{collect_commands, Builder};
 
 use crate::commands::agent_bridge::{
     get_agent_bridge_status, get_app_info, get_launch_project_path, list_mcp_tools,
-    list_recent_sync_events,
+    list_recent_sync_events, record_client_telemetry_event,
 };
 use crate::commands::asset_library::{
     delete_asset_library_entry, get_asset_library_entry, import_library_asset_to_project,
@@ -419,6 +420,7 @@ pub fn build_specta_builder() -> Builder<tauri::Wry> {
             get_agent_bridge_status,
             list_recent_sync_events,
             list_mcp_tools,
+            record_client_telemetry_event,
             create_project,
             get_project,
             open_project,
@@ -608,6 +610,7 @@ pub fn run() {
 
 pub fn run_with_launch_path(launch_project_path: Option<String>) {
     configure_linux_runtime_env();
+    observability::init_gui();
 
     let builder = build_specta_builder();
     let specta_handler = builder.invoke_handler();
@@ -757,6 +760,7 @@ pub fn run_with_launch_path(launch_project_path: Option<String>) {
             },
         )
         .invoke_handler(move |invoke| {
+            let obs_start = observability::is_otel_enabled().then(Instant::now);
             let command = invoke.message.command().to_string();
             let target_path = extract_input_path(invoke.message.payload());
             if command == "save_project" {
@@ -765,6 +769,13 @@ pub fn run_with_launch_path(launch_project_path: Option<String>) {
                 }
             }
             let handled = specta_handler(invoke);
+            if let Some(started) = obs_start {
+                observability::record_ipc(
+                    &command,
+                    started.elapsed().as_secs_f64() * 1000.0,
+                    handled,
+                );
+            }
             if command == "open_project" {
                 if let Some(path) = target_path {
                     invoke_watcher.watch_opened_path(path);
@@ -787,6 +798,7 @@ pub fn run_with_launch_path(launch_project_path: Option<String>) {
         })
         .run(tauri::generate_context!())
         .expect("error while running Shitateya Tauri application");
+    observability::shutdown();
 }
 
 #[cfg(test)]

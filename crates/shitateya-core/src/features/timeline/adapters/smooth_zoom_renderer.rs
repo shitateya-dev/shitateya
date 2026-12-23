@@ -2396,6 +2396,7 @@ fn probe_decoded_video_dimensions(
     source_in_ms: u32,
 ) -> Result<(u32, u32), String> {
     let probe_once = |with_seek: bool| -> Option<(u32, u32)> {
+        let _ffmpeg_guard = crate::shared::observability::enter_ffmpeg_process();
         let mut cmd = Command::new(ffmpeg_path);
         cmd.args(["-v", "error"]);
         if with_seek && source_in_ms > 0 {
@@ -2477,6 +2478,7 @@ fn spawn_video_frame_decoder(
     let source_dur_sec = (dur_sec * layer.speed).max(0.1) + 0.5;
     let vf = build_video_decoder_retime_filter(layer, rate, frame_count);
 
+    let _ffmpeg_guard = crate::shared::observability::enter_ffmpeg_process();
     let mut cmd = Command::new(ffmpeg_path);
     cmd.args(["-v", "error"]);
     if layer.source_in_ms > 0 {

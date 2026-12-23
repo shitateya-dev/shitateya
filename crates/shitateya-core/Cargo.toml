@@ -16,3 +16,7 @@ resvg = { version = "0.51.0", default-features = false, features = ["text", "sys
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+pprof = { version = "0.15", default-features = false }

@@ -203,6 +203,7 @@ impl AudioProcessorPort for FfmpegAudioProcessor {
         append_output_codec_args(&mut cmd, output);
         cmd.arg(&tmp_guard.path);
 
+        let _ffmpeg_guard = crate::shared::observability::enter_ffmpeg_process();
         let result = cmd.output().map_err(|err| {
             AudioDspError::ProcessingFailed(format!("failed to invoke ffmpeg: {err}"))
         })?;
@@ -267,6 +268,7 @@ impl AudioProcessorPort for FfmpegAudioProcessor {
             "pipe:1",
         ]);
 
+        let _ffmpeg_guard = crate::shared::observability::enter_ffmpeg_process();
         let result = cmd.output().map_err(|err| {
             AudioDspError::ProcessingFailed(format!("failed to invoke ffmpeg for analysis: {err}"))
         })?;

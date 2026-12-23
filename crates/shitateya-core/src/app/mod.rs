@@ -1370,12 +1370,21 @@ impl ShitateyaApp {
         project_id: &str,
         max_edge: u32,
     ) -> Result<RenderedPreview, CoreError> {
+        let obs_start =
+            crate::shared::observability::is_otel_enabled().then(std::time::Instant::now);
         let snapshot = self.project_flows().get_project(project_id)?;
         let request = to_retouch_render_request(&snapshot.document);
-        let rendered = self
+        let result = self
             .render_flows()
-            .render_retouch_preview_bounded(&request, Some(max_edge.max(64)))?;
-        Ok(rendered.preview)
+            .render_retouch_preview_bounded(&request, Some(max_edge.max(64)));
+        if let Some(started) = obs_start {
+            crate::shared::observability::record_frame_render(
+                started.elapsed().as_secs_f64() * 1000.0,
+                result.is_ok(),
+                "photo_preview",
+            );
+        }
+        Ok(result?.preview)
     }
 
     pub fn export_project_image(
@@ -2689,10 +2698,20 @@ impl ShitateyaApp {
         time_ms: u32,
         max_width: Option<u32>,
     ) -> Result<RenderedTimelineFrame, CoreError> {
+        let obs_start =
+            crate::shared::observability::is_otel_enabled().then(std::time::Instant::now);
         let bg_hex = self.project_background_hex(project_id);
-        Ok(self
+        let result = self
             .timeline_flows()
-            .render_timeline_frame(project_id, time_ms, max_width, bg_hex)?)
+            .render_timeline_frame(project_id, time_ms, max_width, bg_hex);
+        if let Some(started) = obs_start {
+            crate::shared::observability::record_frame_render(
+                started.elapsed().as_secs_f64() * 1000.0,
+                result.is_ok(),
+                "timeline_frame",
+            );
+        }
+        Ok(result?)
     }
 
     pub fn render_timeline_frame_at_index(
@@ -2701,13 +2720,23 @@ impl ShitateyaApp {
         frame_index: u64,
         max_width: Option<u32>,
     ) -> Result<RenderedTimelineFrame, CoreError> {
+        let obs_start =
+            crate::shared::observability::is_otel_enabled().then(std::time::Instant::now);
         let bg_hex = self.project_background_hex(project_id);
-        Ok(self.timeline_flows().render_timeline_frame_at_index(
+        let result = self.timeline_flows().render_timeline_frame_at_index(
             project_id,
             frame_index,
             max_width,
             bg_hex,
-        )?)
+        );
+        if let Some(started) = obs_start {
+            crate::shared::observability::record_frame_render(
+                started.elapsed().as_secs_f64() * 1000.0,
+                result.is_ok(),
+                "timeline_frame_index",
+            );
+        }
+        Ok(result?)
     }
 
     pub fn render_timeline_frame_variant(
@@ -2733,13 +2762,23 @@ impl ShitateyaApp {
         frame_count: usize,
         mix_preset: Option<AudioMixPreset>,
     ) -> Result<RenderedAudioChunk, CoreError> {
-        Ok(self.timeline_flows().render_audio_chunk(
+        let obs_start =
+            crate::shared::observability::is_otel_enabled().then(std::time::Instant::now);
+        let result = self.timeline_flows().render_audio_chunk(
             project_id,
             start_frame,
             frame_count,
             mix_preset,
             false,
-        )?)
+        );
+        if let Some(started) = obs_start {
+            crate::shared::observability::record_audio_chunk(
+                started.elapsed().as_secs_f64() * 1000.0,
+                result.is_ok(),
+                "timeline_audio",
+            );
+        }
+        Ok(result?)
     }
 
     /// Renders the full pre-encode export PCM through the unified audio engine.
@@ -2821,8 +2860,10 @@ impl ShitateyaApp {
         settings: &VideoEncodingSettings,
         on_progress: &mut (dyn FnMut(VideoExportProgress) + Send),
     ) -> Result<VideoExportOutcome, CoreError> {
+        let obs_start =
+            crate::shared::observability::is_otel_enabled().then(std::time::Instant::now);
         let bg_hex = self.project_background_hex(project_id);
-        Ok(self
+        let result = self
             .timeline_flows()
             .export_video_with_encoding_and_progress(
                 project_id,
@@ -2830,7 +2871,18 @@ impl ShitateyaApp {
                 settings,
                 Some(&bg_hex),
                 on_progress,
-            )?)
+            );
+        if let Some(started) = obs_start {
+            let err_msg = result.as_ref().err().map(ToString::to_string);
+            crate::shared::observability::record_operation_span(
+                "export_video",
+                "timeline_export",
+                started.elapsed().as_secs_f64() * 1000.0,
+                result.is_ok(),
+                err_msg.as_deref(),
+            );
+        }
+        Ok(result?)
     }
 
     /// 非破壊リフレーム設定を適用して単一 MP4 動画を書き出す。
