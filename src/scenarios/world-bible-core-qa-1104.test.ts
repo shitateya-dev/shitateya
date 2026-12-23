@@ -1009,7 +1009,44 @@ describe("設定資料ワークスペース・項目編集画面 全面QA (Issue
       expect(hasActiveModalEscapeHandler()).toBe(true);
       expect(container.querySelector('[data-testid="world-bible-exchange-modal"]')).not.toBeNull();
 
-      // Escape 1: exchangeOpen のみ閉じる
+      // Issue #1158: 入出力モーダル内で非同期コピーが保留中のときは Escape が親側へ貫通せず閉じない
+      let resolveCopy!: () => void;
+      const originalClipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: {
+          writeText: () =>
+            new Promise<void>((resolve) => {
+              resolveCopy = resolve;
+            }),
+        },
+      });
+      try {
+        await act(async () => {
+          getByTestId(container, "world-bible-export-md-btn").click();
+        });
+        await act(async () => {
+          getByTestId(container, "world-bible-export-copy-btn").click();
+        });
+        await act(async () => {
+          dispatchKeyDown(searchInput, { key: "Escape" });
+        });
+        expect(
+          container.querySelector('[data-testid="world-bible-exchange-modal"]'),
+        ).not.toBeNull();
+        await act(async () => {
+          resolveCopy();
+          await Promise.resolve();
+        });
+      } finally {
+        if (originalClipboard) {
+          Object.defineProperty(navigator, "clipboard", originalClipboard);
+        } else {
+          delete (navigator as unknown as Record<string, unknown>).clipboard;
+        }
+      }
+
+      // Escape 1: 非処理中になったため exchangeOpen のみ閉じる
       await act(async () => {
         dispatchKeyDown(searchInput, { key: "Escape" });
       });

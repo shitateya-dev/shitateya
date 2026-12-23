@@ -24,7 +24,7 @@
 1. **既存関連シナリオ全互換**：`compound_clip_477_scenarios`、`linked_compound_478_scenarios`、`compound_cache_engine_qa_811_scenarios`、`compound_fractional_fps_723_scenarios`、`motion_tracking_stab_450_scenarios`、`motion_tracking_qa_643_scenarios`、`motion_depth_engine_qa_802_scenarios`、`track_matte_497_scenarios`、`track_matte_fractional_fps_672_scenarios`、`track_matte_nan_guard_1024_scenarios`、`track_override_487_scenarios` のすべてが退行なく通過すること。
 2. **部分的にキャンバス外へはみ出す追従領域の許容**：`TrackingRegionSpec::validate` は負の `x`/`y`（フレーム端から進入・退出する被写体）を引き続き許容し、非有限値および幅・高さ 2px 未満のみを拒否する。
 3. **未ソート解析サンプル・手動キーフレームのランタイム整列互換**：`ClipStabilizationSpec::samples` および `MotionTrackManualOverrideSpec::keyframes` は実行時に整列・補正して評価する契約を維持する（`validate` で既知テストが許容する未ソート列を破壊しない）。
-4. **公開 API・スコープ外契約の互換**：`compound.rs` と `motion_tracking.rs` の公開構造体・関数シグネチャ・serde 形式を変更せず、既存 `.sht` プロジェクトとの後方互換を維持する。また `TimelineClip::effective_speed()`（`mod.rs`、スコープ外）は `effect.intensity.clamp(0.1, 8.0)` を返すため、`build_flattened_leaf_clip` の実契約は `NaN -> 1.0`、`0.0 / -Inf -> 0.1`、`+Inf -> 8.0` とする（`±Inf -> 1.0` 化は `mod.rs` 変更が必要なため本 PR スコープ外）。
+4. **公開 API・スコープ外契約の互換**：`compound.rs` と `motion_tracking.rs` の公開構造体・関数シグネチャ・serde 形式を変更せず、既存 `.sht` プロジェクトとの後方互換を維持する。また `TimelineClip::effective_speed()`（`mod.rs`、PR #1140 以降の最新契約）は非有限値を中立値 `1.0` へ退避し有限値を `[0.1, 8.0]` にクランプするため、`build_flattened_leaf_clip` の実契約は `NaN / ±Inf -> 1.0`、`0.0 -> 0.1` とする。
 
 ### 調査で確認された実不具合・境界穴（`origin/main` 時点）
 
@@ -64,7 +64,7 @@
 ### シナリオ 2: 複合クリップ展開・分解・更新の極端時刻・非有限値・`-0.0`・往復整合
 1. `compose_clip_transform` と `compose_clip_adjustment` に `NaN`・`±Infinity`・`-0.0`・極大値（`±1e308`）を渡しても、すべての出力が有限・範囲内・`to_bits() != (-0.0f64).to_bits()` となり `validate()` を通過する。
 2. `source_in_ms` や `start_ms` が `u32::MAX` 付近で `start_ms + duration_ms > u32::MAX` となる区間を `flatten_compound_clips`・`decompose_compound_clip` しても、`u64` 厳密区間交差により真のクリップ末尾とウィンドウ末尾が正しく判定され、不要なフェードアウト／フレームタイミング誤継承やオーバーフロー・パニックが起きない。
-3. `head_cut` と `speed` の積が `u32::MAX` を超える極端ケースでも `source_in_ms` が飽和安全に収まる。また `mod.rs` の `effective_speed()` 契約に従い、`speed = NaN` は `1.0`、`speed = 0.0 / -Inf` は `0.1`、`speed = +Inf` は `8.0` で進行量が算出される。
+3. `head_cut` と `speed` の積が `u32::MAX` を超える極端ケースでも `source_in_ms` が飽和安全に収まる。また `mod.rs` の `effective_speed()` 契約に従い、`speed = NaN / ±Inf` は `1.0`、`speed = 0.0` は `0.1` で進行量が算出される。
 4. 音声・映像いずれの親トラックにおいても、`volume_db`・`gain_db`・`pan` に `NaN`・`±Inf` が混入している場合はネスト側クリップをその破損親トラックへ誤統合せず、サニタイズ済み（有限・規定範囲内・`+0.0` 正規化済み）の合成トラックへ分離する。正常な有限値同士の親／ネスト一致時のみ統合される。
 5. `update_compound_nested_clip` で `-0.0` の `volume_db` / `audio_gain_db` を適用した場合は `+0.0` へ正規化され、フレームタイミング付きクリップを `duration_ms = 1` へ短縮しても `duration_frames >= 1` が保たれる。
 6. `decompose_compound_clip` の `is_untrimmed_default_proxy` 経路でも、復元クリップの `transform`・`adjustment`・`volume_db`・`audio_gain_db` に含まれる `-0.0` は `+0.0` へ正規化される。

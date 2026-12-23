@@ -17,7 +17,7 @@ import {
   X,
 } from "lucide-react";
 import { type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { isImeComposingKeyEvent, registerModalEscapeHandler } from "../../app/useStudioShortcuts";
+import { isImeComposingKeyEvent } from "../../app/useStudioShortcuts";
 import type {
   AssetLibraryEntryDto_Serialize,
   TimelineSnapshotDto_Serialize,
@@ -269,13 +269,6 @@ export function WorldBibleWorkspace({
       void runLibraryLoad();
     }
   }, [libraryState.initialized, libraryState.loading, runLibraryLoad]);
-
-  useEffect(() => {
-    if (!exchangeOpen) return;
-    return registerModalEscapeHandler(() => {
-      setExchangeOpen(false);
-    });
-  }, [exchangeOpen]);
 
   const effectiveContext: WorldBibleContext = useMemo(
     () => ({

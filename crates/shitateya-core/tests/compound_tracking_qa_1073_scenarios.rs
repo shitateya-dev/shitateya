@@ -395,12 +395,12 @@ fn scenario_2_compound_neg_zero_u64_interval_speed_non_finite_merge_and_roundtri
         "true child end exceeds window end, so fade_out must be trimmed to 0"
     );
 
-    // 2.3 Speed contract matching TimelineClip::effective_speed(): NaN -> 1.0, 0 / -Inf -> 0.1, +Inf -> 8.0.
+    // 2.3 Speed contract matching TimelineClip::effective_speed(): NaN / ±Inf -> 1.0, 0.0 -> 0.1.
     for (intensity, expected_source_in) in [
         (f64::NAN, 1000_u32),
         (0.0, 100_u32),
-        (f64::NEG_INFINITY, 100_u32),
-        (f64::INFINITY, 8000_u32),
+        (f64::NEG_INFINITY, 1000_u32),
+        (f64::INFINITY, 1000_u32),
     ] {
         let mut child_s = base_clip("spd_c", "video.mp4", 0, 4000);
         child_s.effects.push(EffectSpec {
