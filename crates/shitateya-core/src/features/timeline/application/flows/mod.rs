@@ -1696,6 +1696,22 @@ impl<'a> TimelineFlows<'a> {
         })
     }
 
+    pub fn set_cel_timesheet(
+        &self,
+        project_id: &str,
+        sheet: Option<crate::features::timeline::domain::cel_timesheet::CelTimesheetSpec>,
+    ) -> Result<TimelineSequence, TimelineError> {
+        self.mutate_timeline(project_id, |sequence| sequence.set_cel_timesheet(sheet))
+    }
+
+    pub fn apply_aspect_reframe(
+        &self,
+        project_id: &str,
+        target: &VideoVariantTargetSpec,
+    ) -> Result<TimelineSequence, TimelineError> {
+        self.mutate_timeline(project_id, |sequence| sequence.apply_aspect_reframe(target))
+    }
+
     pub fn set_track_voice_cleanup(
         &self,
         project_id: &str,
