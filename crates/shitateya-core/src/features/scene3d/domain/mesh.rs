@@ -5,6 +5,13 @@ use serde::{Deserialize, Serialize};
 use crate::features::scene3d::domain::math::{ColorRgb, ColorRgba, Vec2, Vec3};
 use crate::features::scene3d::domain::scene::Scene3DError;
 
+/// Maximum segment or ring count accepted by procedural mesh builders to prevent OOM/overflow.
+const MAX_PRIMITIVE_SEGMENTS: u32 = 512;
+/// Maximum subdivision count per axis accepted by `create_plane_mesh`.
+const MAX_PLANE_SUBDIVISIONS: u32 = 256;
+/// Maximum character count accepted by `create_extruded_text_mesh`.
+const MAX_EXTRUDED_TEXT_CHARS: usize = 512;
+
 fn default_vertex_color() -> ColorRgba {
     ColorRgba::WHITE
 }
@@ -361,14 +368,19 @@ impl Mesh3D {
         Ok(())
     }
 
-    /// Computes axis-aligned bounding box `(min, max)`.
+    /// Computes axis-aligned bounding box `(min, max)` over finite vertex positions.
     pub fn bounds(&self) -> Option<(Vec3, Vec3)> {
-        let first = self.vertices.first()?.position;
+        let mut iter = self
+            .vertices
+            .iter()
+            .map(|v| v.position)
+            .filter(|p| p.is_finite());
+        let first = iter.next()?;
         let mut min_p = first;
         let mut max_p = first;
-        for v in &self.vertices[1..] {
-            min_p = min_p.min(v.position);
-            max_p = max_p.max(v.position);
+        for pos in iter {
+            min_p = min_p.min(pos);
+            max_p = max_p.max(pos);
         }
         Some((min_p, max_p))
     }
@@ -376,7 +388,14 @@ impl Mesh3D {
     /// Centers the mesh at the origin and uniformly scales its largest extent to `target_extent`.
     pub fn normalize_to_bounds(&self, target_extent: f32) -> Self {
         let Some((min_p, max_p)) = self.bounds() else {
-            return self.clone();
+            if self.vertices.is_empty() {
+                return self.clone();
+            }
+            let mut sanitized = self.clone();
+            for v in &mut sanitized.vertices {
+                v.position = Vec3::ZERO;
+            }
+            return sanitized;
         };
         let cx = (f64::from(min_p.x) + f64::from(max_p.x)) * 0.5;
         let cy = (f64::from(min_p.y) + f64::from(max_p.y)) * 0.5;
@@ -429,9 +448,10 @@ impl Mesh3D {
         }
     }
 
-    /// Recomputes area-weighted smooth vertex normals from triangle geometry.
+    /// Recomputes area-weighted smooth vertex normals from triangle geometry using `f64`
+    /// intermediates so large triangles never overflow `f32` cross products and poison neighbors.
     pub fn recompute_smooth_normals(&mut self) {
-        let mut accum = vec![Vec3::ZERO; self.vertices.len()];
+        let mut accum = vec![[0.0_f64; 3]; self.vertices.len()];
         for tri in self.indices.as_chunks::<3>().0 {
             let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
             if i0 >= self.vertices.len() || i1 >= self.vertices.len() || i2 >= self.vertices.len() {
@@ -440,13 +460,42 @@ impl Mesh3D {
             let p0 = self.vertices[i0].position;
             let p1 = self.vertices[i1].position;
             let p2 = self.vertices[i2].position;
-            let face_n = (p1 - p0).cross(p2 - p0);
-            accum[i0] = accum[i0] + face_n;
-            accum[i1] = accum[i1] + face_n;
-            accum[i2] = accum[i2] + face_n;
+            if !p0.is_finite() || !p1.is_finite() || !p2.is_finite() {
+                continue;
+            }
+            let e1x = f64::from(p1.x) - f64::from(p0.x);
+            let e1y = f64::from(p1.y) - f64::from(p0.y);
+            let e1z = f64::from(p1.z) - f64::from(p0.z);
+            let e2x = f64::from(p2.x) - f64::from(p0.x);
+            let e2y = f64::from(p2.y) - f64::from(p0.y);
+            let e2z = f64::from(p2.z) - f64::from(p0.z);
+            let fx = e1y * e2z - e1z * e2y;
+            let fy = e1z * e2x - e1x * e2z;
+            let fz = e1x * e2y - e1y * e2x;
+            if !fx.is_finite() || !fy.is_finite() || !fz.is_finite() {
+                continue;
+            }
+            for idx in [i0, i1, i2] {
+                accum[idx][0] += fx;
+                accum[idx][1] += fy;
+                accum[idx][2] += fz;
+            }
         }
-        for (v, n) in self.vertices.iter_mut().zip(accum) {
-            v.normal = n.normalize_or(Vec3::UNIT_Z);
+        for (v, acc) in self.vertices.iter_mut().zip(accum) {
+            let max_abs = acc[0].abs().max(acc[1].abs()).max(acc[2].abs());
+            if !max_abs.is_finite() || max_abs <= 0.0 {
+                v.normal = Vec3::UNIT_Z;
+                continue;
+            }
+            let sx = acc[0] / max_abs;
+            let sy = acc[1] / max_abs;
+            let sz = acc[2] / max_abs;
+            let len = (sx * sx + sy * sy + sz * sz).sqrt();
+            if len.is_finite() && len > 0.0 {
+                v.normal = Vec3::new((sx / len) as f32, (sy / len) as f32, (sz / len) as f32);
+            } else {
+                v.normal = Vec3::UNIT_Z;
+            }
         }
     }
 }
@@ -589,8 +638,8 @@ pub fn create_cube_mesh(size: f32) -> Mesh3D {
 /// Creates a UV sphere centered at the origin with smooth outward normals.
 pub fn create_sphere_mesh(radius: f32, segments: u32, rings: u32) -> Mesh3D {
     let r = sanitize_positive_dim(radius, 0.01, 0.85);
-    let segs = segments.max(6);
-    let rgs = rings.max(4);
+    let segs = segments.clamp(6, MAX_PRIMITIVE_SEGMENTS);
+    let rgs = rings.clamp(4, MAX_PRIMITIVE_SEGMENTS);
     let mut vertices = Vec::with_capacity(((rgs + 1) * (segs + 1)) as usize);
     let mut indices = Vec::with_capacity((rgs * segs * 6) as usize);
 
@@ -634,7 +683,7 @@ pub fn create_sphere_mesh(radius: f32, segments: u32, rings: u32) -> Mesh3D {
 pub fn create_plane_mesh(width: f32, depth: f32, subdivisions: u32) -> Mesh3D {
     let w = sanitize_positive_dim(width, 0.01, 2.4);
     let d = sanitize_positive_dim(depth, 0.01, 2.4);
-    let divs = subdivisions.max(1);
+    let divs = subdivisions.clamp(1, MAX_PLANE_SUBDIVISIONS);
     let mut vertices = Vec::with_capacity(((divs + 1) * (divs + 1)) as usize);
     let mut indices = Vec::with_capacity((divs * divs * 6) as usize);
 
@@ -670,7 +719,7 @@ pub fn create_plane_mesh(width: f32, depth: f32, subdivisions: u32) -> Mesh3D {
 pub fn create_cylinder_mesh(radius: f32, height: f32, segments: u32) -> Mesh3D {
     let r = sanitize_positive_dim(radius, 0.01, 0.7);
     let half_h = sanitize_positive_dim(height, 0.01, 1.5) * 0.5;
-    let segs = segments.max(6);
+    let segs = segments.clamp(6, MAX_PRIMITIVE_SEGMENTS);
     let mut vertices = Vec::new();
     let mut indices = Vec::new();
 
@@ -754,8 +803,8 @@ pub fn create_torus_mesh(
 ) -> Mesh3D {
     let big_r = sanitize_positive_dim(major_radius, 0.05, 0.85);
     let small_r = sanitize_positive_dim(minor_radius, 0.01, 0.28);
-    let maj = major_segments.max(8);
-    let min = minor_segments.max(6);
+    let maj = major_segments.clamp(8, MAX_PRIMITIVE_SEGMENTS);
+    let min = minor_segments.clamp(6, MAX_PRIMITIVE_SEGMENTS);
 
     let mut vertices = Vec::with_capacity(((maj + 1) * (min + 1)) as usize);
     let mut indices = Vec::with_capacity((maj * min * 6) as usize);
@@ -824,6 +873,12 @@ pub fn create_extruded_text_mesh(config: &Text3DConfig) -> Result<Mesh3D, Scene3
     }
 
     let chars: Vec<char> = trimmed.chars().collect();
+    if chars.len() > MAX_EXTRUDED_TEXT_CHARS {
+        return Err(Scene3DError::InvalidConfig(format!(
+            "3D text length ({}) exceeds maximum ({MAX_EXTRUDED_TEXT_CHARS})",
+            chars.len()
+        )));
+    }
     let glyph_cols = 5_usize;
     let glyph_rows = 7_usize;
     let cell = config.height / glyph_rows as f32;
@@ -834,6 +889,7 @@ pub fn create_extruded_text_mesh(config: &Text3DConfig) -> Result<Mesh3D, Scene3
     let half_h = config.height * 0.5;
     let half_d = config.depth * 0.5;
     if !cell.is_finite()
+        || cell <= 0.0
         || !glyph_width.is_finite()
         || !advance.is_finite()
         || !total_width.is_finite()

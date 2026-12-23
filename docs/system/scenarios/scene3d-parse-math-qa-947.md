@@ -41,8 +41,8 @@
      3. 開始 `facet` なしの裸の `endfacet`（前に孤立 `vertex` 3 行がある場合を含む）
      4. 入れ子 `facet` または `endfacet` なしの未閉じ `facet`
    - 正常な `solid ... facet normal ... outer loop ... vertex ... endloop ... endfacet ... endsolid` は引き続き通過すること。
-3. **glTF 階層・単一ノード変換行列のオーバーフロー拒否**：
-   - 単一ノードの `t * r * s`（`gltf_node_matrix`）が非有限へ溢れるケース（例：`translation`・`scale` の極端値乗算）
+3. **glTF 階層・単一ノード変換行列および頂点変換のオーバーフロー拒否**：
+   - 単一ノードの `t * r * s`（`gltf_node_matrix`）または適用後の頂点位置（`world_pos = world_mat.transform_point(pos)`）が非有限へ溢れるケース（例：`translation: [3e38, 0, 0]`・`scale: [3e38, 1, 1]` と頂点 `x = ±1` の加算・乗算オーバーフロー）
    - 個別には有限な値（例：`scale: [1e25, 1e25, 1e25]`）を持つ親ノードと子ノードの乗算が非有限へ溢れるケース（メッシュを持つ子ノードおよびメッシュを持たない子ノードの両方）
    - 期待結果：いずれも `mesh.validate()` の `InvalidConfig` に落とさず、変換計算の段階で `Scene3DError::ParseError` を返すこと。
 4. **未描画プリミティブ回帰ガードと読み取り境界安全**：
