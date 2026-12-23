@@ -326,12 +326,15 @@ function inspectStyleJsonSafety(
         if (!item || typeof item !== "object" || Array.isArray(item)) continue;
         const rec = item as Record<string, unknown>;
         if (typeof rec.sceneTitle === "string") {
-          const cat = typeof rec.category === "string" ? rec.category.trim().toLowerCase() : "";
-          const norm = `${cat}|${rec.sceneTitle.trim().toLowerCase()}`;
-          const count = (seenEvals.get(norm) ?? 0) + 1;
-          seenEvals.set(norm, count);
-          if (count === 2) {
-            warnings.push(`重複評価記録「${rec.sceneTitle.trim()}」を検出しました`);
+          const trimmedTitle = rec.sceneTitle.trim();
+          if (trimmedTitle) {
+            const cat = typeof rec.category === "string" ? rec.category.trim().toLowerCase() : "";
+            const norm = `${cat}|${trimmedTitle.toLowerCase()}`;
+            const count = (seenEvals.get(norm) ?? 0) + 1;
+            seenEvals.set(norm, count);
+            if (count === 2) {
+              warnings.push(`重複評価記録「${trimmedTitle}」を検出しました`);
+            }
           }
         }
         if (typeof rec.id === "string") {
@@ -507,6 +510,11 @@ export function StyleConsistencyPanel({
   const [evalSubjectNameError, setEvalSubjectNameError] = useState<string | null>(null);
   const [evalAssetTitle, setEvalAssetTitle] = useState("アオイ 回想用基準シート（承認済み）");
   const [evalAssetTitleError, setEvalAssetTitleError] = useState<string | null>(null);
+  const [evalTextLastValid, setEvalTextLastValid] = useState({
+    sceneTitle: "回想場面（追加検証カット）",
+    subjectName: "主人公 アオイ",
+    assetTitle: "アオイ 回想用基準シート（承認済み）",
+  });
   const [evalLicenseStatus, setEvalLicenseStatus] = useState<AssetLicenseStatus>("licensed");
   const [evalNumericDrafts, setEvalNumericDrafts] =
     useState<Record<EvalNumericFieldKey, string>>(INITIAL_EVAL_DRAFTS);
@@ -525,6 +533,8 @@ export function StyleConsistencyPanel({
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const skipBlurResetRef = useRef<Set<string>>(new Set());
   const prevSceneKeyRef = useRef(state.selectedSceneKey);
+  const prevSectionRef = useRef(state.activeSection);
+  const panelRef = useRef<HTMLElement | null>(null);
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -569,6 +579,16 @@ export function StyleConsistencyPanel({
     setAspectNoteDrafts({});
     setAspectNoteErrors({});
   }, [state.selectedSceneKey]);
+
+  // Reset scene-scoped drafts on tab switch so uncommitted invalid drafts never leak.
+  useEffect(() => {
+    if (prevSectionRef.current === state.activeSection) return;
+    prevSectionRef.current = state.activeSection;
+    lastNoteHistoryKeyRef.current = null;
+    setAspectNoteDrafts({});
+    setAspectNoteErrors({});
+    setAdoptionReasonError(null);
+  }, [state.activeSection]);
 
   const markSelfDoc = (doc: StyleConsistencyDocument) => {
     selfDocsRef.current.add(doc);
@@ -642,6 +662,7 @@ export function StyleConsistencyPanel({
     readonly successNote?: string;
     readonly historyKey?: string;
   }): boolean => {
+    const beforeDoc = getStyleConsistencyState().document;
     const beforeSnap = captureSnapshot();
     const shouldPushHistory =
       params.recordHistory &&
@@ -653,7 +674,7 @@ export function StyleConsistencyPanel({
     } catch (err) {
       const msg = formatErrorMessage(err, "操作に失敗したため直前の状態へ戻しました");
       applySnapshot(beforeSnap, { tone: "danger", message: msg });
-      setExchangeFeedback({ kind: "error", text: msg });
+      if (exchangeOpen) setExchangeFeedback({ kind: "error", text: msg });
       return false;
     }
 
@@ -663,11 +684,11 @@ export function StyleConsistencyPanel({
     }
 
     const afterState = getStyleConsistencyState();
-    const docChanged = afterState.document !== beforeSnap.document;
+    const docChanged = afterState.document !== beforeDoc;
     const persisted = persistStyleDocumentChecked(afterState.document);
     if (!persisted.ok) {
       applySnapshot(beforeSnap, { tone: "danger", message: persisted.error });
-      setExchangeFeedback({ kind: "error", text: persisted.error });
+      if (exchangeOpen) setExchangeFeedback({ kind: "error", text: persisted.error });
       return false;
     }
 
@@ -677,7 +698,7 @@ export function StyleConsistencyPanel({
       setUndoStack((prev) => [...prev.slice(-(STYLE_CONSISTENCY_UNDO_LIMIT - 1)), beforeSnap]);
       setRedoStack([]);
     }
-    if (params.successNote) {
+    if (params.successNote && exchangeOpen) {
       setExchangeFeedback({ kind: "ok", text: params.successNote });
     }
     return true;
@@ -695,10 +716,14 @@ export function StyleConsistencyPanel({
         return;
       }
       lastNoteHistoryKeyRef.current = null;
+      setAspectNoteDrafts({});
+      setAspectNoteErrors({});
       setUndoStack((prev) => prev.slice(0, -1));
       setRedoStack((prev) => [...prev.slice(-(STYLE_CONSISTENCY_UNDO_LIMIT - 1)), current]);
       applySnapshot(target, { tone: "info", message: "直前の検品・採否操作を元に戻しました。" });
-      setExchangeFeedback({ kind: "ok", text: "直前の検品・採否操作を元に戻しました。" });
+      if (exchangeOpen) {
+        setExchangeFeedback({ kind: "ok", text: "直前の検品・採否操作を元に戻しました。" });
+      }
     });
   };
 
@@ -710,25 +735,30 @@ export function StyleConsistencyPanel({
       const persisted = persistStyleDocumentChecked(target.document);
       if (!persisted.ok) {
         styleConsistencyActions.setStatusBanner({ tone: "danger", message: persisted.error });
-        setExchangeFeedback({ kind: "error", text: persisted.error });
+        if (exchangeOpen) setExchangeFeedback({ kind: "error", text: persisted.error });
         return;
       }
       lastNoteHistoryKeyRef.current = null;
+      setAspectNoteDrafts({});
+      setAspectNoteErrors({});
       setRedoStack((prev) => prev.slice(0, -1));
       setUndoStack((prev) => [...prev.slice(-(STYLE_CONSISTENCY_UNDO_LIMIT - 1)), current]);
       applySnapshot(target, {
         tone: "info",
         message: "取り消した検品・採否操作をやり直しました。",
       });
-      setExchangeFeedback({ kind: "ok", text: "取り消した検品・採否操作をやり直しました。" });
+      if (exchangeOpen) {
+        setExchangeFeedback({ kind: "ok", text: "取り消した検品・採否操作をやり直しました。" });
+      }
     });
   };
 
-  // LIFO Escape stack: only register while drawer or visible notice/banner exists.
-  const hasOpenLayer = Boolean(exchangeFeedback || state.statusBanner || exchangeOpen);
+  // LIFO Escape stack: only count visible exchange feedback so hidden state never swallows Escape.
+  const hasVisibleExchangeFeedback = Boolean(exchangeOpen && exchangeFeedback);
+  const hasOpenLayer = Boolean(hasVisibleExchangeFeedback || state.statusBanner || exchangeOpen);
   const dismissTopLayerRef = useRef<() => boolean>(() => false);
   dismissTopLayerRef.current = () => {
-    if (exchangeFeedback) {
+    if (exchangeOpen && exchangeFeedback) {
       setExchangeFeedback(null);
       return true;
     }
@@ -738,6 +768,92 @@ export function StyleConsistencyPanel({
     }
     if (exchangeOpen) {
       setExchangeOpen(false);
+      setExchangeFeedback(null);
+      return true;
+    }
+    return false;
+  };
+
+  const revertActiveDraftRef = useRef<() => boolean>(() => false);
+  revertActiveDraftRef.current = () => {
+    if (typeof document === "undefined") return false;
+    const active = document.activeElement;
+    if (!(active instanceof HTMLElement)) return false;
+    if (panelRef.current && !panelRef.current.contains(active)) return false;
+    const testId = active.getAttribute("data-testid") ?? "";
+    const ariaLabel = active.getAttribute("aria-label") ?? "";
+    if (
+      testId === "style-scene-search-input" &&
+      (sceneSearchQuery.length > 0 || sceneSearchError)
+    ) {
+      setSceneSearchQuery("");
+      setSceneSearchError(null);
+      return true;
+    }
+    if (testId === "style-exchange-textarea" && (exchangeText.length > 0 || exchangeError)) {
+      setExchangeText("");
+      setExchangeError(null);
+      return true;
+    }
+    if (
+      testId === "style-adoption-reason-input" &&
+      (adoptionReasonInput.length > 0 || adoptionReasonError)
+    ) {
+      setAdoptionReasonInput("");
+      setAdoptionReasonError(null);
+      return true;
+    }
+    if (testId.startsWith("style-aspect-note-")) {
+      const aspectKey = testId.slice("style-aspect-note-".length) as ConsistencyAspectKey;
+      const draftKey = `${activeScene.sceneKey}::${aspectKey}`;
+      if (draftKey in aspectNoteDrafts || draftKey in aspectNoteErrors) {
+        skipBlurResetRef.current.add(draftKey);
+        revertAspectNoteDraft(aspectKey);
+        return true;
+      }
+    }
+    if (testId.startsWith("style-eval-input-")) {
+      const fieldKey = testId.slice("style-eval-input-".length) as EvalNumericFieldKey;
+      if (
+        fieldKey in evalNumericDrafts &&
+        (evalNumericDrafts[fieldKey] !== evalNumericLastValid[fieldKey] ||
+          evalNumericErrors[fieldKey])
+      ) {
+        setEvalNumericDrafts((prev) => ({
+          ...prev,
+          [fieldKey]: evalNumericLastValid[fieldKey],
+        }));
+        setEvalNumericErrors((prev) => {
+          if (!(fieldKey in prev)) return prev;
+          const next = { ...prev };
+          delete next[fieldKey];
+          return next;
+        });
+        return true;
+      }
+    }
+    if (
+      ariaLabel === "場面名" &&
+      (evalSceneTitle !== evalTextLastValid.sceneTitle || evalSceneTitleError)
+    ) {
+      setEvalSceneTitle(evalTextLastValid.sceneTitle);
+      setEvalSceneTitleError(null);
+      return true;
+    }
+    if (
+      ariaLabel === "使用見本名" &&
+      (evalAssetTitle !== evalTextLastValid.assetTitle || evalAssetTitleError)
+    ) {
+      setEvalAssetTitle(evalTextLastValid.assetTitle);
+      setEvalAssetTitleError(null);
+      return true;
+    }
+    if (
+      ariaLabel === "対象人物または商品名" &&
+      (evalSubjectName !== evalTextLastValid.subjectName || evalSubjectNameError)
+    ) {
+      setEvalSubjectName(evalTextLastValid.subjectName);
+      setEvalSubjectNameError(null);
       return true;
     }
     return false;
@@ -746,7 +862,13 @@ export function StyleConsistencyPanel({
   useEffect(() => {
     if (!hasOpenLayer) return;
     return registerModalEscapeHandler(() => {
+      const activeEvent =
+        typeof window !== "undefined"
+          ? (window as { event?: { repeat?: boolean } }).event
+          : undefined;
+      if (activeEvent?.repeat) return;
       if (typeof document !== "undefined" && isSelectTarget(document.activeElement)) return;
+      if (revertActiveDraftRef.current()) return;
       dismissTopLayerRef.current();
     });
   }, [hasOpenLayer]);
@@ -1102,6 +1224,11 @@ export function StyleConsistencyPanel({
       });
       if (ok) {
         setEvalNumericLastValid({ ...evalNumericDrafts });
+        setEvalTextLastValid({
+          sceneTitle: evalSceneTitle,
+          subjectName: evalSubjectName,
+          assetTitle: evalAssetTitle,
+        });
       }
     });
   };
@@ -1109,24 +1236,18 @@ export function StyleConsistencyPanel({
   const handleAspectNoteChange = (aspectKey: ConsistencyAspectKey, raw: string) => {
     const draftKey = `${activeScene.sceneKey}::${aspectKey}`;
     skipBlurResetRef.current.delete(draftKey);
-    setAspectNoteDrafts((prev) => ({ ...prev, [draftKey]: raw }));
     const err = validateSingleLineText(raw, {
       label: `${CONSISTENCY_ASPECT_META[aspectKey].labelJa}の確認メモ`,
       required: false,
       maxLen: MAX_NOTE_TEXT_LEN,
     });
     if (err) {
+      setAspectNoteDrafts((prev) => ({ ...prev, [draftKey]: raw }));
       setAspectNoteErrors((prev) => ({ ...prev, [draftKey]: err }));
       return;
     }
-    setAspectNoteErrors((prev) => {
-      if (!(draftKey in prev)) return prev;
-      const next = { ...prev };
-      delete next[draftKey];
-      return next;
-    });
     const currentCheck = activeScene.aspectChecks[aspectKey];
-    commitDocumentMutation({
+    const ok = commitDocumentMutation({
       recordHistory: true,
       historyKey: `note::${draftKey}`,
       execute: () => {
@@ -1138,6 +1259,23 @@ export function StyleConsistencyPanel({
         });
         return true;
       },
+    });
+    if (!ok) {
+      setAspectNoteDrafts((prev) => ({ ...prev, [draftKey]: raw }));
+      return;
+    }
+    // Clear draft on valid commit so Undo/Redo and JSON overwrite remain visible.
+    setAspectNoteDrafts((prev) => {
+      if (!(draftKey in prev)) return prev;
+      const next = { ...prev };
+      delete next[draftKey];
+      return next;
+    });
+    setAspectNoteErrors((prev) => {
+      if (!(draftKey in prev)) return prev;
+      const next = { ...prev };
+      delete next[draftKey];
+      return next;
     });
   };
 
@@ -1174,6 +1312,7 @@ export function StyleConsistencyPanel({
 
   return (
     <section
+      ref={panelRef}
       aria-label="見本統一・整合性評価"
       data-testid="style-consistency-panel"
       onKeyDown={handlePanelKeyDown}
@@ -1226,7 +1365,14 @@ export function StyleConsistencyPanel({
               data-testid="style-exchange-toggle-btn"
               aria-expanded={exchangeOpen}
               onKeyDown={guardInteractiveKeyDown}
-              onClick={() => runLocked("toggleExchange", "style", () => setExchangeOpen((v) => !v))}
+              onClick={() =>
+                runLocked("toggleExchange", "style", () => {
+                  setExchangeOpen((prev) => {
+                    if (prev) setExchangeFeedback(null);
+                    return !prev;
+                  });
+                })
+              }
               className={`flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[3px] border px-2 text-[10px] font-medium transition-colors ${
                 exchangeOpen
                   ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--tone-blue-fg)]"
@@ -2089,10 +2235,12 @@ export function StyleConsistencyPanel({
                             return;
                           }
                           if (e.key === "Escape") {
-                            e.preventDefault();
-                            e.stopPropagation();
-                            skipBlurResetRef.current.add(draftKey);
-                            revertAspectNoteDraft(aspectKey);
+                            if (draftKey in aspectNoteDrafts || draftKey in aspectNoteErrors) {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              skipBlurResetRef.current.add(draftKey);
+                              revertAspectNoteDraft(aspectKey);
+                            }
                           }
                         }}
                         onBlur={() => {
@@ -2705,6 +2853,7 @@ export function StyleConsistencyPanel({
                   <span>場面名</span>
                   <input
                     type="text"
+                    aria-label="場面名"
                     aria-invalid={evalSceneTitleError ? "true" : undefined}
                     aria-describedby={evalSceneTitleError ? evalTitleErrId : undefined}
                     value={evalSceneTitle}
@@ -2737,9 +2886,15 @@ export function StyleConsistencyPanel({
                         return;
                       }
                       if (e.key === "Escape") {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        setEvalSceneTitleError(null);
+                        if (
+                          evalSceneTitle !== evalTextLastValid.sceneTitle ||
+                          evalSceneTitleError
+                        ) {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setEvalSceneTitle(evalTextLastValid.sceneTitle);
+                          setEvalSceneTitleError(null);
+                        }
                       }
                     }}
                     className={`h-[26px] w-full rounded-[4px] border bg-[var(--bg-canvas)] px-2 text-[11px] text-[var(--text-primary)] focus:outline-none ${
@@ -2763,6 +2918,7 @@ export function StyleConsistencyPanel({
                   <span>使用見本名</span>
                   <input
                     type="text"
+                    aria-label="使用見本名"
                     aria-invalid={evalAssetTitleError ? "true" : undefined}
                     aria-describedby={evalAssetTitleError ? evalAssetErrId : undefined}
                     value={evalAssetTitle}
@@ -2795,9 +2951,15 @@ export function StyleConsistencyPanel({
                         return;
                       }
                       if (e.key === "Escape") {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        setEvalAssetTitleError(null);
+                        if (
+                          evalAssetTitle !== evalTextLastValid.assetTitle ||
+                          evalAssetTitleError
+                        ) {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setEvalAssetTitle(evalTextLastValid.assetTitle);
+                          setEvalAssetTitleError(null);
+                        }
                       }
                     }}
                     className={`h-[26px] w-full rounded-[4px] border bg-[var(--bg-canvas)] px-2 text-[11px] text-[var(--text-primary)] focus:outline-none ${
@@ -2941,9 +3103,15 @@ export function StyleConsistencyPanel({
                         return;
                       }
                       if (e.key === "Escape") {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        setEvalSubjectNameError(null);
+                        if (
+                          evalSubjectName !== evalTextLastValid.subjectName ||
+                          evalSubjectNameError
+                        ) {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setEvalSubjectName(evalTextLastValid.subjectName);
+                          setEvalSubjectNameError(null);
+                        }
                       }
                     }}
                     placeholder="対象人物・商品名"

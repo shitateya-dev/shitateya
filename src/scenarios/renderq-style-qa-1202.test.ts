@@ -997,4 +997,222 @@ describe("Issue #1202: レンダーキュー管理画面と見本統一・整合
 
     await h.unmount();
   });
+
+  it("シナリオ 6: 監査指摘回帰（capture Escape・不可視フィードバック非消費・下書きクリア・一括命名例外・読込世代・JSON上限・評価テキストEscape復帰）", async () => {
+    const h = mountHarness();
+    let jobsState = [makeSampleJob({ id: "j1", outputPath: "initial.mp4" })];
+    let throwOnChange = false;
+    const onChangeJobs = vi.fn((next: RenderQueueJob[]) => {
+      if (throwOnChange) throw new Error("disk full");
+      jobsState = next;
+    });
+
+    await h.render(
+      createElement(RenderQueuePanel, {
+        jobs: jobsState,
+        projectId: "proj-q",
+        baseFileName: "demo",
+        durationMs: 12000,
+        isRunning: false,
+        onChangeJobs,
+        onStartBatch: () => {},
+        onCancelBatch: () => {},
+      }),
+    );
+
+    // 1) window capture 経路相当（invokeTopModalEscapeHandler + activeElement）で入力下書き復帰のみ先に走る
+    await clickEl(h.container.byTestId("rq-drawer-policies-btn"));
+    const pName = h.container.byTestId("rq-policy-name-input");
+    await changeEl(pName, "未確定方針");
+    pName?.focus();
+    // repeat=true の Escape は抑止される
+    (h.win as unknown as { event?: { repeat?: boolean } }).event = { repeat: true };
+    await act(async () => {
+      invokeTopModalEscapeHandler();
+    });
+    expect(pName?.value).toBe("未確定方針");
+    expect(h.container.byTestId("rq-policies-drawer")).not.toBeNull();
+    // 通常 Escape 1回目: 下書き復帰のみ（ドロワー維持）
+    (h.win as unknown as { event?: { repeat?: boolean } }).event = { repeat: false };
+    await act(async () => {
+      invokeTopModalEscapeHandler();
+    });
+    expect(pName?.value).toBe("");
+    expect(h.container.byTestId("rq-policies-drawer")).not.toBeNull();
+    // 通常 Escape 2回目: ドロワー閉鎖
+    await act(async () => {
+      invokeTopModalEscapeHandler();
+    });
+    expect(h.container.byTestId("rq-policies-drawer")).toBeNull();
+    (h.win as unknown as { event?: { repeat?: boolean } }).event = undefined;
+
+    // 2) 有効な jobPath コミット後に Undo / 一括命名が下書きで覆われないこと
+    await changeEl(h.container.byTestId("render-queue-path-input-j1"), "renamed.mp4");
+    await h.render(
+      createElement(RenderQueuePanel, {
+        jobs: jobsState,
+        projectId: "proj-q",
+        baseFileName: "demo",
+        durationMs: 12000,
+        isRunning: false,
+        onChangeJobs,
+        onStartBatch: () => {},
+        onCancelBatch: () => {},
+      }),
+    );
+    expect(h.container.byTestId("render-queue-path-input-j1")?.value).toBe("renamed.mp4");
+    await clickEl(h.container.byTestId("render-queue-undo-btn"));
+    await h.render(
+      createElement(RenderQueuePanel, {
+        jobs: jobsState,
+        projectId: "proj-q",
+        baseFileName: "demo",
+        durationMs: 12000,
+        isRunning: false,
+        onChangeJobs,
+        onStartBatch: () => {},
+        onCancelBatch: () => {},
+      }),
+    );
+    expect(h.container.byTestId("render-queue-path-input-j1")?.value).toBe("initial.mp4");
+
+    // 3) 一括命名ルール: 制御文字入り時のトークン追記でもエラー維持、onChangeJobs例外で偽成功上書きなし
+    const namingInput = h.container.byTestId("render-queue-naming-input");
+    await changeEl(namingInput, "bad\u0007");
+    await clickEl(h.container.byTestId("render-queue-token-project"));
+    expect(namingInput?.getAttribute("aria-invalid")).toBe("true");
+    await changeEl(namingInput, "{project}_{seq}");
+    throwOnChange = true;
+    await clickEl(h.container.byTestId("render-queue-apply-naming-btn"));
+    expect(h.container.byTestId("render-queue-naming-notice")?.getAttribute("role")).toBe("alert");
+    expect(h.container.byTestId("render-queue-naming-notice")?.textContent).not.toContain(
+      "更新しました",
+    );
+    throwOnChange = false;
+
+    // 4) ファイル読込世代トークン: 遅延解決中に非 .json 拒否が挟まると旧結果を破棄
+    await clickEl(h.container.byTestId("render-queue-exchange-toggle-btn"));
+    await clickEl(h.container.byTestId("render-queue-exchange-tab-import"));
+    const fileInput = h.container.findAll((el) => el.tagName === "INPUT" && el.type === "file")[0];
+    let resolveSlowFile!: (txt: string) => void;
+    const slowFile = {
+      name: "slow.json",
+      type: "application/json",
+      size: 20,
+      text: () =>
+        new Promise<string>((resolveFn) => {
+          resolveSlowFile = resolveFn;
+        }),
+    };
+    const badFile = { name: "bad.txt", type: "text/plain", size: 10, text: async () => "x" };
+    await act(async () => {
+      fileInput.files = [slowFile];
+      (getReactProps(fileInput).onChange as (e: Record<string, unknown>) => void)({
+        currentTarget: fileInput,
+      });
+    });
+    await act(async () => {
+      fileInput.files = [badFile];
+      (getReactProps(fileInput).onChange as (e: Record<string, unknown>) => void)({
+        currentTarget: fileInput,
+      });
+    });
+    await act(async () => {
+      resolveSlowFile('{"schema":"x"}');
+      await Promise.resolve();
+    });
+    expect(h.container.byTestId("render-queue-import-textarea")?.value).toBe("");
+    expect(h.container.byTestId("render-queue-import-textarea")?.getAttribute("aria-invalid")).toBe(
+      "true",
+    );
+
+    // 5) JSON 深さ65超・ノード10,000超・非有限数値(1e309)拒否
+    const ta = h.container.byTestId("render-queue-import-textarea");
+    await changeEl(ta, `${"[".repeat(66)}0${"]".repeat(66)}`);
+    await clickEl(h.container.byTestId("render-queue-import-submit-btn"));
+    expect(h.container.byTestId("render-queue-naming-notice")?.textContent).toContain("入れ子");
+    await changeEl(ta, JSON.stringify(Array.from({ length: 10_005 }, () => 1)));
+    await clickEl(h.container.byTestId("render-queue-import-submit-btn"));
+    expect(h.container.byTestId("render-queue-naming-notice")?.textContent).toContain("要素数");
+    await changeEl(ta, '{"n":1e309}');
+    await clickEl(h.container.byTestId("render-queue-import-submit-btn"));
+    expect(h.container.byTestId("render-queue-naming-notice")?.textContent).toContain("非有限");
+
+    // 6) 同一ティックで別 targetId（preset 追加 2 種）は非干渉で両方通る
+    const addYt = h.container.findAll(
+      (el) => el.getAttribute("data-deliver-preset") === "youtube_1080p",
+    )[0];
+    const addThumb = h.container.findAll(
+      (el) => el.getAttribute("data-deliver-preset") === "thumbnail_png",
+    )[0];
+    const callsBefore = onChangeJobs.mock.calls.length;
+    await act(async () => {
+      (getReactProps(addYt).onClick as () => void)();
+      (getReactProps(addThumb).onClick as () => void)();
+    });
+    expect(onChangeJobs.mock.calls.length).toBe(callsBefore + 2);
+
+    // 7) StyleConsistencyPanel: 不可視 exchangeFeedback が Escape を消費しない + タブ切替リセット + 評価テキストEscape復帰
+    await h.render(createElement(StyleConsistencyPanel, {}));
+    await clickEl(h.container.byTestId("style-consistency-tab-inspect_consent"));
+    await clickEl(h.container.byTestId("style-adopt-scene-btn"));
+    await clickEl(h.container.byTestId("style-undo-btn"));
+    // バナー 1 回 Escape で閉じ、その後に不可視フィードバックが Escape ハンドラを残さない
+    expect(hasActiveModalEscapeHandler()).toBe(true);
+    await act(async () => {
+      invokeTopModalEscapeHandler();
+    });
+    expect(h.container.byTestId("style-consistency-banner")).toBeNull();
+    expect(hasActiveModalEscapeHandler()).toBe(false);
+
+    // 評価フォーム 3 テキスト欄の Escape 復帰 + 拒否操作で redoStack が消えないこと
+    await clickEl(h.container.byTestId("style-consistency-tab-evaluation"));
+    expect(h.container.byTestId("style-redo-btn")?.disabled).toBe(false);
+    await changeEl(h.container.byTestId("style-eval-input-license"), "unlicensed");
+    await clickEl(h.container.byTestId("style-eval-submit-btn"));
+    expect(h.container.byTestId("style-redo-btn")?.disabled).toBe(false);
+
+    const evalTitle = h.container.byAriaLabel("場面名");
+    const origTitle = evalTitle?.value ?? "";
+    await changeEl(evalTitle, "不正\u0007タイトル");
+    expect(evalTitle?.getAttribute("aria-invalid")).toBe("true");
+    await keyDownEl(evalTitle, { key: "Escape" });
+    expect(evalTitle?.value).toBe(origTitle);
+    expect(evalTitle?.getAttribute("aria-invalid")).toBeNull();
+
+    // 不正 aspectNote 下書きがタブ切替でリセットされること
+    await clickEl(h.container.byTestId("style-consistency-tab-inspect_consent"));
+    const noteInput = h.container.byTestId("style-aspect-note-face_form");
+    await changeEl(noteInput, "bad\u0007memo");
+    expect(noteInput?.getAttribute("aria-invalid")).toBe("true");
+    await clickEl(h.container.byTestId("style-consistency-tab-compare_brief"));
+    await clickEl(h.container.byTestId("style-consistency-tab-inspect_consent"));
+    expect(
+      h.container.byTestId("style-aspect-note-face_form")?.getAttribute("aria-invalid"),
+    ).toBeNull();
+
+    // 空 sceneTitle の評価記録が重複していても空文字重複警告が出ないこと
+    await clickEl(h.container.byTestId("style-exchange-toggle-btn"));
+    const emptyEvalJson = JSON.stringify({
+      schema: STYLE_CONSISTENCY_PACK_SCHEMA,
+      scenes: [],
+      evaluationRecords: [
+        { category: "character_flashback", sceneTitle: "" },
+        { category: "character_flashback", sceneTitle: "" },
+      ],
+    });
+    await changeEl(h.container.byTestId("style-exchange-textarea"), emptyEvalJson);
+    await clickEl(h.container.byTestId("style-import-json-btn"));
+    expect(h.container.byTestId("style-exchange-feedback")?.textContent).not.toContain(
+      "重複評価記録「」",
+    );
+
+    // 場面切替時に文書単位の exchangeText は保持され、場面固有の adoptionReasonInput はリセット
+    await changeEl(h.container.byTestId("style-adoption-reason-input"), "場面固有メモ");
+    await clickEl(h.container.byTestId("style-scene-btn-character_flashback"));
+    expect(h.container.byTestId("style-adoption-reason-input")?.value).toBe("");
+    expect(h.container.byTestId("style-exchange-textarea")?.value).toBe(emptyEvalJson);
+
+    await h.unmount();
+  });
 });

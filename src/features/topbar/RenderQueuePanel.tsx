@@ -851,6 +851,8 @@ export function RenderQueuePanel({
       setHistoryFuture([currentSnapshot, ...prevFuture]);
       try {
         onChangeJobs(restored);
+        setJobPathDrafts({});
+        setJobPathErrors({});
         setNamingNoticeTracked({ tone: "ok", message: "待機一覧を直前の状態へ戻しました" });
       } catch (err) {
         setHistoryPast(prevPast);
@@ -879,6 +881,8 @@ export function RenderQueuePanel({
       setHistoryPast([...prevPast.slice(-29), currentSnapshot]);
       try {
         onChangeJobs(restored);
+        setJobPathDrafts({});
+        setJobPathErrors({});
         setNamingNoticeTracked({ tone: "ok", message: "待機一覧の操作をやり直しました" });
       } catch (err) {
         setHistoryPast(prevPast);
@@ -941,10 +945,81 @@ export function RenderQueuePanel({
   };
 
   // Register only while a drawer or notice is open so closed state never consumes Escape.
+  const revertActiveDraftRef = useRef<() => boolean>(() => false);
+  revertActiveDraftRef.current = () => {
+    if (typeof document === "undefined") return false;
+    const active = document.activeElement;
+    if (!(active instanceof HTMLElement)) return false;
+    if (panelRef.current && !panelRef.current.contains(active)) return false;
+    const testId = active.getAttribute("data-testid") ?? "";
+    if (testId === "rq-policy-name-input" && (policyName.length > 0 || policyNameError)) {
+      skipBlurResetRef.current.add("policyName");
+      setPolicyName("");
+      setPolicyNameError(null);
+      return true;
+    }
+    if (testId === "rq-policy-memo-input" && (policyMemo.length > 0 || policyMemoError)) {
+      skipBlurResetRef.current.add("policyMemo");
+      setPolicyMemo("");
+      setPolicyMemoError(null);
+      return true;
+    }
+    if (testId === "rq-policy-search-input" && (policySearch.length > 0 || policySearchError)) {
+      setPolicySearch("");
+      setPolicySearchError(null);
+      return true;
+    }
+    if (
+      testId === "rq-policy-import-textarea" &&
+      (policyImportText.length > 0 || policyImportError)
+    ) {
+      setPolicyImportText("");
+      setPolicyImportError(null);
+      return true;
+    }
+    if (testId === "render-queue-search-input" && (searchQuery.length > 0 || searchError)) {
+      setSearchQuery("");
+      setSearchError(null);
+      return true;
+    }
+    if (
+      testId === "render-queue-import-textarea" &&
+      (importJsonText.length > 0 || importJsonError)
+    ) {
+      setImportJsonText("");
+      setImportJsonError(null);
+      return true;
+    }
+    if (
+      testId === "render-queue-naming-input" &&
+      (namingTemplate !== lastValidNamingTemplate || namingError)
+    ) {
+      skipBlurResetRef.current.add("namingTemplate");
+      setNamingTemplate(lastValidNamingTemplate);
+      setNamingError(null);
+      return true;
+    }
+    if (testId.startsWith("render-queue-path-input-")) {
+      const jobId = testId.slice("render-queue-path-input-".length);
+      if (jobId in jobPathDrafts || jobId in jobPathErrors) {
+        skipBlurResetRef.current.add(`jobPath:${jobId}`);
+        revertJobPathDraft(jobId);
+        return true;
+      }
+    }
+    return false;
+  };
+
   useEffect(() => {
     if (!hasOpenLayer) return;
     return registerModalEscapeHandler(() => {
+      const activeEvent =
+        typeof window !== "undefined"
+          ? (window as { event?: { repeat?: boolean } }).event
+          : undefined;
+      if (activeEvent?.repeat) return;
       if (typeof document !== "undefined" && isSelectTarget(document.activeElement)) return;
+      if (revertActiveDraftRef.current()) return;
       dismissTopLayerRef.current();
     });
   }, [hasOpenLayer]);
@@ -1294,14 +1369,14 @@ export function RenderQueuePanel({
     const file = event.currentTarget.files?.[0];
     event.currentTarget.value = "";
     if (!file) return;
+    const gen = templateReadGenRef.current + 1;
+    templateReadGenRef.current = gen;
     const metaErr = validateJsonFileMeta(file);
     if (metaErr) {
       setImportJsonError(metaErr);
       setNamingNoticeTracked({ tone: "warn", message: metaErr });
       return;
     }
-    const gen = templateReadGenRef.current + 1;
-    templateReadGenRef.current = gen;
     try {
       const text = await file.text();
       if (!mountedRef.current || templateReadGenRef.current !== gen) return;
@@ -1326,14 +1401,14 @@ export function RenderQueuePanel({
     const file = event.currentTarget.files?.[0];
     event.currentTarget.value = "";
     if (!file) return;
+    const gen = policyReadGenRef.current + 1;
+    policyReadGenRef.current = gen;
     const metaErr = validateJsonFileMeta(file);
     if (metaErr) {
       setPolicyImportError(metaErr);
       setPolicyNoticeTracked({ tone: "warn", message: metaErr });
       return;
     }
-    const gen = policyReadGenRef.current + 1;
-    policyReadGenRef.current = gen;
     try {
       const text = await file.text();
       if (!mountedRef.current || policyReadGenRef.current !== gen) return;
@@ -1387,6 +1462,8 @@ export function RenderQueuePanel({
         return;
       }
       if (!commitWithHistory(res.jobs)) return;
+      setJobPathDrafts({});
+      setJobPathErrors({});
       setImportJsonError(null);
       setImportJsonText("");
       const summary = `構成取込完了: 追加 ${added} 件 / 更新 ${updated} 件 / スキップ ${skipped} 件 / 無効 ${invalid} 件${protectedCount > 0 ? `（保護 ${protectedCount} 件）` : ""}`;
@@ -1452,7 +1529,9 @@ export function RenderQueuePanel({
         setNamingNoticeTracked({ tone: "warn", message: err });
         return;
       }
-      const result = actions.applyNamingTemplate(namingTemplate.replace(/\u3000/g, " ").trim());
+      const result = applyBulkNamingTemplate(jobs, namingTemplate.replace(/\u3000/g, " ").trim(), {
+        projectName: baseFileName,
+      });
       if (result.rejectedReason === "empty_template") {
         const msg = "命名ルールを入力してから適用してください";
         setNamingError(msg);
@@ -1466,6 +1545,9 @@ export function RenderQueuePanel({
         });
         return;
       }
+      if (!commitWithHistory(result.jobs)) return;
+      setJobPathDrafts({});
+      setJobPathErrors({});
       setNamingError(null);
       setLastValidNamingTemplate(namingTemplate);
       setNamingNoticeTracked({
@@ -1479,8 +1561,16 @@ export function RenderQueuePanel({
     runLocked("insertToken", token, () => {
       const trimmed = namingTemplate.trim();
       const candidate = trimmed ? `${trimmed}_${token}` : token;
-      if (candidate.length > MAX_NAMING_TEMPLATE_LENGTH) {
-        const msg = `一括命名ルールは ${MAX_NAMING_TEMPLATE_LENGTH} 文字以内のため「${token}」を追加できません（予定 ${candidate.length} 文字）`;
+      const err = validateSingleLineText(candidate, {
+        label: "一括命名ルール",
+        required: true,
+        maxLen: MAX_NAMING_TEMPLATE_LENGTH,
+      });
+      if (err) {
+        const msg =
+          candidate.length > MAX_NAMING_TEMPLATE_LENGTH
+            ? `一括命名ルールは ${MAX_NAMING_TEMPLATE_LENGTH} 文字以内のため「${token}」を追加できません（予定 ${candidate.length} 文字）`
+            : err;
         setNamingError(msg);
         setNamingNoticeTracked({ tone: "warn", message: msg });
         return;
@@ -1687,19 +1777,30 @@ export function RenderQueuePanel({
 
   const handleJobPathChange = (jobId: string, raw: string) => {
     skipBlurResetRef.current.delete(`jobPath:${jobId}`);
-    setJobPathDrafts((prev) => ({ ...prev, [jobId]: raw }));
     const err = validateOutputPathDraft(raw);
     if (err) {
+      setJobPathDrafts((prev) => ({ ...prev, [jobId]: raw }));
       setJobPathErrors((prev) => ({ ...prev, [jobId]: err }));
       return;
     }
+    const next = updateRenderJobOutputPath(jobs, jobId, raw);
+    if (!commitWithHistory(next)) {
+      setJobPathDrafts((prev) => ({ ...prev, [jobId]: raw }));
+      return;
+    }
+    // Clear draft on valid commit so Undo/Redo, bulk rename, and import remain visible.
+    setJobPathDrafts((prev) => {
+      if (!(jobId in prev)) return prev;
+      const copy = { ...prev };
+      delete copy[jobId];
+      return copy;
+    });
     setJobPathErrors((prev) => {
       if (!(jobId in prev)) return prev;
-      const next = { ...prev };
-      delete next[jobId];
-      return next;
+      const copy = { ...prev };
+      delete copy[jobId];
+      return copy;
     });
-    actions.renameJobOutput(jobId, raw);
   };
 
   const revertJobPathDraft = (jobId: string) => {
@@ -2008,11 +2109,13 @@ export function RenderQueuePanel({
                   e.preventDefault();
                   handleSavePolicy();
                 } else if (e.key === "Escape") {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  skipBlurResetRef.current.add("policyName");
-                  setPolicyName("");
-                  setPolicyNameError(null);
+                  if (policyName.length > 0 || policyNameError) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    skipBlurResetRef.current.add("policyName");
+                    setPolicyName("");
+                    setPolicyNameError(null);
+                  }
                 }
               }}
               onBlur={() => {
@@ -2078,11 +2181,13 @@ export function RenderQueuePanel({
                   e.preventDefault();
                   handleSavePolicy();
                 } else if (e.key === "Escape") {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  skipBlurResetRef.current.add("policyMemo");
-                  setPolicyMemo("");
-                  setPolicyMemoError(null);
+                  if (policyMemo.length > 0 || policyMemoError) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    skipBlurResetRef.current.add("policyMemo");
+                    setPolicyMemo("");
+                    setPolicyMemoError(null);
+                  }
                 }
               }}
               onBlur={() => {
@@ -2527,11 +2632,13 @@ export function RenderQueuePanel({
                 e.preventDefault();
                 handleApplyNamingTemplate();
               } else if (e.key === "Escape") {
-                e.preventDefault();
-                e.stopPropagation();
-                skipBlurResetRef.current.add("namingTemplate");
-                setNamingTemplate(lastValidNamingTemplate);
-                setNamingError(null);
+                if (namingTemplate !== lastValidNamingTemplate || namingError) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  skipBlurResetRef.current.add("namingTemplate");
+                  setNamingTemplate(lastValidNamingTemplate);
+                  setNamingError(null);
+                }
               }
             }}
             onBlur={() => {
@@ -3335,10 +3442,12 @@ export function RenderQueuePanel({
                           return;
                         }
                         if (e.key === "Escape") {
-                          e.preventDefault();
-                          e.stopPropagation();
-                          skipBlurResetRef.current.add(`jobPath:${job.id}`);
-                          revertJobPathDraft(job.id);
+                          if (job.id in jobPathDrafts || job.id in jobPathErrors) {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            skipBlurResetRef.current.add(`jobPath:${job.id}`);
+                            revertJobPathDraft(job.id);
+                          }
                         }
                       }}
                       onBlur={() => {
