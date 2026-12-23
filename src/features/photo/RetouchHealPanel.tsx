@@ -10,6 +10,8 @@ import {
   Stamp,
   Undo2,
 } from "lucide-react";
+import { useEffect, useRef } from "react";
+import { useStudioRangeSliderDrafts } from "../../app/studioCanvasPointerGuards";
 import {
   hasActiveRetouchHeal,
   type LayerRetouchHealState,
@@ -44,26 +46,39 @@ export interface RetouchHealPanelProps {
 
 interface CompactRetouchSliderProps {
   testId: string;
+  draftKey: string;
   label: string;
   value: number;
   min: number;
   max: number;
   suffix: string;
   disabled: boolean;
-  onChange: (value: number) => void;
+  sliderDrafts: ReturnType<typeof useStudioRangeSliderDrafts<undefined>>;
+  onCommit: (value: number) => void;
 }
 
 function CompactRetouchSlider({
   testId,
+  draftKey,
   label,
   value,
   min,
   max,
   suffix,
   disabled,
-  onChange,
+  sliderDrafts,
+  onCommit,
 }: CompactRetouchSliderProps) {
-  const ratio = Math.max(0, Math.min(1, (value - min) / Math.max(1e-6, max - min)));
+  const displayValue = sliderDrafts.getValue(draftKey, value);
+  const ratio = Math.max(0, Math.min(1, (displayValue - min) / Math.max(1e-6, max - min)));
+  const binding = disabled
+    ? undefined
+    : sliderDrafts.bindRange(draftKey, value, undefined, (nextVal) => {
+        if (!Number.isFinite(nextVal)) return;
+        const rounded = Math.round(nextVal);
+        if (rounded === Math.round(value)) return;
+        onCommit(rounded);
+      });
   return (
     <div className="space-y-0.5">
       <div className="flex items-center justify-between gap-2 text-[10px]">
@@ -82,7 +97,7 @@ function CompactRetouchSlider({
               : "border-transparent bg-[var(--bg-panel)] text-[var(--text-primary)]"
           }`}
         >
-          {Math.round(value)}
+          {Math.round(displayValue)}
           {suffix}
         </span>
       </div>
@@ -90,7 +105,7 @@ function CompactRetouchSlider({
         <div className="pointer-events-none relative h-[2px] w-full bg-[var(--border-default)]">
           <span
             className={`absolute top-0 left-0 h-[2px] ${
-              disabled ? "bg-[var(--select-border-disabled)]" : "bg-[var(--accent-focus)]"
+              disabled ? "bg-[var(--select-fg-disabled)]" : "bg-[var(--accent-focus)]"
             }`}
             style={{ width: `${ratio * 100}%` }}
           />
@@ -102,9 +117,14 @@ function CompactRetouchSlider({
           min={min}
           max={max}
           step={1}
-          value={value}
+          value={displayValue}
           disabled={disabled}
-          onChange={(e) => onChange(Number.parseFloat(e.target.value))}
+          onPointerDown={binding?.onPointerDown}
+          onChange={binding?.onChange}
+          onPointerUp={binding?.onPointerUp}
+          onPointerCancel={binding?.onPointerCancel}
+          onLostPointerCapture={binding?.onLostPointerCapture}
+          onKeyDown={binding?.onKeyDown}
           className="st-range absolute inset-0 h-full w-full cursor-pointer disabled:cursor-not-allowed disabled:opacity-100"
         />
       </div>
@@ -131,11 +151,56 @@ export function RetouchHealPanel({
   onClearStrokes,
   onQuickDemoHeal,
 }: RetouchHealPanelProps) {
+  const sliderDrafts = useStudioRangeSliderDrafts<undefined>();
   const strokeCount = state.strokes.length;
   const spotHealCount = state.strokes.filter((s) => s.kind === "spot_heal").length;
   const cloneStampCount = strokeCount - spotHealCount;
   const isActive = hasActiveRetouchHeal(state);
   const controlsDisabled = disabled || !state.enabled;
+
+  const prevValuesRef = useRef({
+    layerName,
+    activeMode: state.activeMode,
+    radiusPx: state.radiusPx,
+    hardness: state.hardness,
+    opacity: state.opacity,
+    blendStrength: state.blendStrength,
+  });
+
+  useEffect(() => {
+    if (controlsDisabled) {
+      sliderDrafts.cancelActive(undefined, false);
+    }
+  }, [controlsDisabled, sliderDrafts]);
+
+  useEffect(() => {
+    const prev = prevValuesRef.current;
+    const contextChanged = prev.layerName !== layerName || prev.activeMode !== state.activeMode;
+    const draggedValueChanged =
+      (sliderDrafts.isKeyDragging("radius") && prev.radiusPx !== state.radiusPx) ||
+      (sliderDrafts.isKeyDragging("hardness") && prev.hardness !== state.hardness) ||
+      (sliderDrafts.isKeyDragging("opacity") && prev.opacity !== state.opacity) ||
+      (sliderDrafts.isKeyDragging("blendStrength") && prev.blendStrength !== state.blendStrength);
+    if (contextChanged || draggedValueChanged) {
+      sliderDrafts.cancelActive(undefined, false);
+    }
+    prevValuesRef.current = {
+      layerName,
+      activeMode: state.activeMode,
+      radiusPx: state.radiusPx,
+      hardness: state.hardness,
+      opacity: state.opacity,
+      blendStrength: state.blendStrength,
+    };
+  }, [
+    layerName,
+    state.activeMode,
+    state.radiusPx,
+    state.hardness,
+    state.opacity,
+    state.blendStrength,
+    sliderDrafts,
+  ]);
 
   const statusText = state.showBeforeOriginal
     ? "元画像比較中"
@@ -211,50 +276,60 @@ export function RetouchHealPanel({
           aria-pressed={state.activeMode === "spot_heal"}
           disabled={disabled}
           data-testid="retouch-mode-spot-heal"
-          onClick={() => onSetMode("spot_heal")}
-          className={`flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-1 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
+          onClick={() => {
+            if (disabled || state.activeMode === "spot_heal") return;
+            sliderDrafts.cancelActive(undefined, false);
+            onSetMode("spot_heal");
+          }}
+          className={`flex min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-1 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
             state.activeMode === "spot_heal"
               ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
               : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           }`}
         >
           <Bandage className="h-3 w-3 shrink-0" strokeWidth={1.8} />
-          <span>スポット修復</span>
+          <span className="truncate">スポット修復</span>
         </button>
         <button
           type="button"
           aria-pressed={state.activeMode === "clone_stamp"}
           disabled={disabled}
           data-testid="retouch-mode-clone-stamp"
-          onClick={() => onSetMode("clone_stamp")}
-          className={`flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-1 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
+          onClick={() => {
+            if (disabled || state.activeMode === "clone_stamp") return;
+            sliderDrafts.cancelActive(undefined, false);
+            onSetMode("clone_stamp");
+          }}
+          className={`flex min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-1 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
             state.activeMode === "clone_stamp"
               ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
               : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           }`}
         >
           <Stamp className="h-3 w-3 shrink-0" strokeWidth={1.8} />
-          <span>コピースタンプ</span>
+          <span className="truncate">コピースタンプ</span>
         </button>
       </fieldset>
 
       {/* Interactive Canvas Painting Toggle + Clone Source Picker */}
       <div className="space-y-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5">
-        <div className="flex items-center gap-1">
+        <div className="flex flex-wrap items-center gap-1">
           <button
             type="button"
             disabled={controlsDisabled}
             data-testid="retouch-paint-toggle-btn"
             aria-pressed={paintActive}
             onClick={onTogglePaintActive}
-            className={`flex min-w-0 flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-2 py-1 text-[10px] font-semibold transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
+            className={`flex min-w-[136px] grow items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-2 py-1 text-[10px] font-semibold transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
               paintActive
                 ? "border-[var(--accent-focus)] bg-[var(--accent-focus)] text-[var(--accent-on-solid)]"
                 : "border-[var(--tone-blue-border)] bg-[var(--accent-tint)] text-[var(--text-primary)] hover:bg-[var(--tone-blue-bg-hover)]"
             }`}
           >
             <Paintbrush className="h-3 w-3 shrink-0" strokeWidth={1.9} />
-            <span>{paintActive ? "レタッチ描画を終了" : "レタッチ描画を開始"}</span>
+            <span className="truncate">
+              {paintActive ? "レタッチ描画を終了" : "レタッチ描画を開始"}
+            </span>
           </button>
 
           {state.activeMode === "clone_stamp" && (
@@ -264,7 +339,7 @@ export function RetouchHealPanel({
               data-testid="retouch-pick-source-btn"
               aria-pressed={pickingCloneSource}
               onClick={onStartPickCloneSource}
-              className={`flex shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-1 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
+              className={`flex shrink-0 grow items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-1 text-[10px] font-medium transition-colors sm:grow-0 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                 pickingCloneSource
                   ? "border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] text-[var(--tone-cyan-fg)]"
                   : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -298,44 +373,52 @@ export function RetouchHealPanel({
       <div className="space-y-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5">
         <CompactRetouchSlider
           testId="retouch-radius-slider"
+          draftKey="radius"
           label="サイズ"
           value={state.radiusPx}
           min={RETOUCH_RADIUS_PX_MIN}
           max={RETOUCH_RADIUS_PX_MAX}
           suffix="px"
           disabled={controlsDisabled}
-          onChange={(radiusPx) => onUpdateBrushParams({ radiusPx })}
+          sliderDrafts={sliderDrafts}
+          onCommit={(radiusPx) => onUpdateBrushParams({ radiusPx })}
         />
         <CompactRetouchSlider
           testId="retouch-hardness-slider"
+          draftKey="hardness"
           label="硬さ"
           value={state.hardness}
           min={RETOUCH_HARDNESS_MIN}
           max={RETOUCH_HARDNESS_MAX}
           suffix="%"
           disabled={controlsDisabled}
-          onChange={(hardness) => onUpdateBrushParams({ hardness })}
+          sliderDrafts={sliderDrafts}
+          onCommit={(hardness) => onUpdateBrushParams({ hardness })}
         />
         <CompactRetouchSlider
           testId="retouch-opacity-slider"
+          draftKey="opacity"
           label="不透明度"
           value={state.opacity}
           min={RETOUCH_OPACITY_MIN}
           max={RETOUCH_OPACITY_MAX}
           suffix="%"
           disabled={controlsDisabled}
-          onChange={(opacity) => onUpdateBrushParams({ opacity })}
+          sliderDrafts={sliderDrafts}
+          onCommit={(opacity) => onUpdateBrushParams({ opacity })}
         />
         {state.activeMode === "spot_heal" ? (
           <CompactRetouchSlider
             testId="retouch-blend-strength-slider"
+            draftKey="blendStrength"
             label="なじませ強さ"
             value={state.blendStrength}
             min={RETOUCH_BLEND_STRENGTH_MIN}
             max={RETOUCH_BLEND_STRENGTH_MAX}
             suffix="%"
             disabled={controlsDisabled}
-            onChange={(blendStrength) => onUpdateBrushParams({ blendStrength })}
+            sliderDrafts={sliderDrafts}
+            onCommit={(blendStrength) => onUpdateBrushParams({ blendStrength })}
           />
         ) : (
           <label
@@ -351,8 +434,11 @@ export function RetouchHealPanel({
               data-testid="retouch-aligned-checkbox"
               checked={state.aligned}
               disabled={controlsDisabled}
-              onChange={(e) => onUpdateBrushParams({ aligned: e.target.checked })}
-              className="h-3.5 w-3.5 accent-[var(--accent-focus)] disabled:cursor-not-allowed"
+              onChange={(e) => {
+                if (controlsDisabled || e.target.checked === state.aligned) return;
+                onUpdateBrushParams({ aligned: e.target.checked });
+              }}
+              className="h-3.5 w-3.5 accent-[var(--accent-focus)] disabled:cursor-not-allowed disabled:opacity-100"
             />
           </label>
         )}
@@ -367,36 +453,42 @@ export function RetouchHealPanel({
             data-testid="retouch-compare-btn"
             aria-pressed={state.showBeforeOriginal}
             onClick={() => onToggleShowBeforeOriginal(!state.showBeforeOriginal)}
-            className={`flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1 py-1 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
+            className={`flex min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1 py-1 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
               state.showBeforeOriginal
                 ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
                 : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             }`}
           >
             <SplitSquareHorizontal className="h-2.5 w-2.5 shrink-0" />
-            <span>元画像と比較</span>
+            <span className="truncate">元画像と比較</span>
           </button>
 
           <button
             type="button"
             disabled={disabled || strokeCount === 0}
             data-testid="retouch-undo-btn"
-            onClick={onUndoLastStroke}
-            className="flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-1 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+            onClick={() => {
+              sliderDrafts.cancelActive(undefined, false);
+              onUndoLastStroke();
+            }}
+            className="flex min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-1 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
             <Undo2 className="h-2.5 w-2.5 shrink-0" />
-            <span>1つ戻す</span>
+            <span className="truncate">1つ戻す</span>
           </button>
 
           <button
             type="button"
             disabled={disabled || strokeCount === 0}
             data-testid="retouch-clear-btn"
-            onClick={onClearStrokes}
-            className="flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-1 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+            onClick={() => {
+              sliderDrafts.cancelActive(undefined, false);
+              onClearStrokes();
+            }}
+            className="flex min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-1 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
             <RotateCcw className="h-2.5 w-2.5 shrink-0" />
-            <span>すべて戻す</span>
+            <span className="truncate">すべて戻す</span>
           </button>
         </div>
 

@@ -1,4 +1,6 @@
 import { Eye, EyeOff, RotateCcw, Sparkles, SplitSquareHorizontal } from "lucide-react";
+import { useEffect, useRef } from "react";
+import { useStudioRangeSliderDrafts } from "../../app/studioCanvasPointerGuards";
 import {
   hasActivePhotoDetailDehaze,
   hasNonZeroPhotoDetailParams,
@@ -37,6 +39,7 @@ export interface PhotoDetailDehazePanelProps {
 
 interface CompactDetailSliderProps {
   testId: string;
+  draftKey: string;
   label: string;
   value: number;
   min: number;
@@ -46,11 +49,13 @@ interface CompactDetailSliderProps {
   decimals?: number;
   suffix?: string;
   disabled: boolean;
-  onChange: (value: number) => void;
+  sliderDrafts: ReturnType<typeof useStudioRangeSliderDrafts<undefined>>;
+  onCommit: (value: number) => void;
 }
 
 function CompactDetailSlider({
   testId,
+  draftKey,
   label,
   value,
   min,
@@ -60,30 +65,50 @@ function CompactDetailSlider({
   decimals = 0,
   suffix = "",
   disabled,
-  onChange,
+  sliderDrafts,
+  onCommit,
 }: CompactDetailSliderProps) {
+  const displayValue = sliderDrafts.getValue(draftKey, value);
   const span = Math.max(1e-6, max - min);
-  const ratio = Math.max(0, Math.min(1, (value - min) / span));
+  const ratio = Math.max(0, Math.min(1, (displayValue - min) / span));
   const formatted =
     decimals > 0
-      ? value.toFixed(decimals)
-      : bipolar && value > 0
-        ? `+${Math.round(value)}`
-        : `${Math.round(value)}`;
+      ? displayValue.toFixed(decimals)
+      : bipolar && displayValue > 0
+        ? `+${Math.round(displayValue)}`
+        : `${Math.round(displayValue)}`;
 
-  const fillLeftPct = bipolar ? (value >= 0 ? 50 : ratio * 100) : 0;
+  const fillLeftPct = bipolar ? (displayValue >= 0 ? 50 : ratio * 100) : 0;
   const fillWidthPct = bipolar ? Math.abs(ratio * 100 - 50) : ratio * 100;
+
+  const binding = disabled
+    ? undefined
+    : sliderDrafts.bindRange(draftKey, value, undefined, (nextVal) => {
+        if (!Number.isFinite(nextVal)) return;
+        const normalized =
+          decimals > 0
+            ? Math.round(nextVal * 10 ** decimals) / 10 ** decimals
+            : Math.round(nextVal);
+        if (Math.abs(normalized - value) < 1e-6) return;
+        onCommit(normalized);
+      });
 
   return (
     <div className="space-y-0.5">
       <div className="flex items-center justify-between gap-2 text-[10px]">
-        <span className="truncate text-[var(--text-secondary)]">{label}</span>
+        <span
+          className={`truncate ${
+            disabled ? "text-[var(--select-fg-disabled)]" : "text-[var(--text-secondary)]"
+          }`}
+        >
+          {label}
+        </span>
         <span
           data-testid={`${testId}-value`}
-          className={`min-w-[44px] shrink-0 rounded-[2px] px-1 py-0 text-right font-mono text-[10px] tabular-nums ${
+          className={`min-w-[44px] shrink-0 rounded-[2px] border px-1 py-0 text-right font-mono text-[10px] tabular-nums ${
             disabled
-              ? "bg-[var(--select-bg-disabled)] text-[var(--select-fg-disabled)]"
-              : "bg-[var(--bg-panel)] text-[var(--text-primary)]"
+              ? "border-[var(--select-border-disabled)] bg-[var(--select-bg-disabled)] text-[var(--select-fg-disabled)]"
+              : "border-transparent bg-[var(--bg-panel)] text-[var(--text-primary)]"
           }`}
         >
           {formatted}
@@ -95,7 +120,7 @@ function CompactDetailSlider({
           {bipolar && (
             <span
               aria-hidden="true"
-              className="absolute top-[-2px] left-1/2 h-[6px] w-[1px] -translate-x-1/2 bg-[var(--text-muted)]/60"
+              className="absolute top-[-2px] left-1/2 h-[6px] w-[1px] -translate-x-1/2 bg-[var(--text-muted)]"
             />
           )}
           <span
@@ -112,9 +137,14 @@ function CompactDetailSlider({
           min={min}
           max={max}
           step={step}
-          value={value}
+          value={displayValue}
           disabled={disabled}
-          onChange={(e) => onChange(Number.parseFloat(e.target.value))}
+          onPointerDown={binding?.onPointerDown}
+          onChange={binding?.onChange}
+          onPointerUp={binding?.onPointerUp}
+          onPointerCancel={binding?.onPointerCancel}
+          onLostPointerCapture={binding?.onLostPointerCapture}
+          onKeyDown={binding?.onKeyDown}
           className="st-range absolute inset-0 h-full w-full disabled:cursor-not-allowed disabled:opacity-100"
         />
       </div>
@@ -135,8 +165,69 @@ export function PhotoDetailDehazePanel({
   onToggleShowBeforeOriginal,
   onReset,
 }: PhotoDetailDehazePanelProps) {
+  const sliderDrafts = useStudioRangeSliderDrafts<undefined>();
   const hasParams = hasNonZeroPhotoDetailParams(spec);
   const isActive = hasActivePhotoDetailDehaze(spec);
+
+  const prevRef = useRef({
+    layerName,
+    dehaze: spec.dehaze,
+    clarity: spec.clarity,
+    texture: spec.texture,
+    sharpenAmount: spec.sharpenAmount,
+    sharpenRadius: spec.sharpenRadius,
+    sharpenThreshold: spec.sharpenThreshold,
+    lumaNoiseReduction: spec.lumaNoiseReduction,
+    chromaNoiseReduction: spec.chromaNoiseReduction,
+  });
+
+  useEffect(() => {
+    if (disabled) {
+      sliderDrafts.cancelActive(undefined, false);
+    }
+  }, [disabled, sliderDrafts]);
+
+  useEffect(() => {
+    const prev = prevRef.current;
+    const draggedChanged =
+      prev.layerName !== layerName ||
+      (sliderDrafts.isKeyDragging("dehaze") && prev.dehaze !== spec.dehaze) ||
+      (sliderDrafts.isKeyDragging("clarity") && prev.clarity !== spec.clarity) ||
+      (sliderDrafts.isKeyDragging("texture") && prev.texture !== spec.texture) ||
+      (sliderDrafts.isKeyDragging("sharpenAmount") && prev.sharpenAmount !== spec.sharpenAmount) ||
+      (sliderDrafts.isKeyDragging("sharpenRadius") && prev.sharpenRadius !== spec.sharpenRadius) ||
+      (sliderDrafts.isKeyDragging("sharpenThreshold") &&
+        prev.sharpenThreshold !== spec.sharpenThreshold) ||
+      (sliderDrafts.isKeyDragging("lumaNoiseReduction") &&
+        prev.lumaNoiseReduction !== spec.lumaNoiseReduction) ||
+      (sliderDrafts.isKeyDragging("chromaNoiseReduction") &&
+        prev.chromaNoiseReduction !== spec.chromaNoiseReduction);
+    if (draggedChanged) {
+      sliderDrafts.cancelActive(undefined, false);
+    }
+    prevRef.current = {
+      layerName,
+      dehaze: spec.dehaze,
+      clarity: spec.clarity,
+      texture: spec.texture,
+      sharpenAmount: spec.sharpenAmount,
+      sharpenRadius: spec.sharpenRadius,
+      sharpenThreshold: spec.sharpenThreshold,
+      lumaNoiseReduction: spec.lumaNoiseReduction,
+      chromaNoiseReduction: spec.chromaNoiseReduction,
+    };
+  }, [
+    layerName,
+    spec.dehaze,
+    spec.clarity,
+    spec.texture,
+    spec.sharpenAmount,
+    spec.sharpenRadius,
+    spec.sharpenThreshold,
+    spec.lumaNoiseReduction,
+    spec.chromaNoiseReduction,
+    sliderDrafts,
+  ]);
 
   const statusText = spec.showBeforeOriginal
     ? "元画像比較中"
@@ -145,6 +236,14 @@ export function PhotoDetailDehazePanel({
       : isActive
         ? "適用中"
         : "未適用";
+
+  const activePresetBadgeText = spec.showBeforeOriginal
+    ? "比較中"
+    : !spec.enabled
+      ? "一時無効"
+      : spec.presetId === "custom"
+        ? "カスタム"
+        : "適用中";
 
   return (
     <section
@@ -213,12 +312,13 @@ export function PhotoDetailDehazePanel({
             data-testid="photo-detail-dehaze-active-preset"
             className="truncate text-[10px] text-[var(--text-muted)]"
           >
-            {spec.presetId === "custom" ? "カスタム" : "適用中"}
+            {activePresetBadgeText}
           </span>
         </div>
         <div className="grid grid-cols-1 gap-1">
           {PHOTO_DETAIL_PRESETS.map((preset) => {
-            const selected = spec.presetId === preset.id;
+            const selected =
+              spec.enabled && !spec.showBeforeOriginal && spec.presetId === preset.id;
             return (
               <button
                 key={preset.id}
@@ -227,8 +327,12 @@ export function PhotoDetailDehazePanel({
                 aria-pressed={selected}
                 title={preset.description}
                 data-testid={`photo-detail-preset-${preset.id}`}
-                onClick={() => onApplyPreset(preset.id)}
-                className={`flex w-full items-center justify-between gap-1.5 whitespace-nowrap rounded-[2px] border px-2 py-1 text-left text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
+                onClick={() => {
+                  if (disabled || selected) return;
+                  sliderDrafts.cancelActive(undefined, false);
+                  onApplyPreset(preset.id);
+                }}
+                className={`flex w-full min-w-0 items-center justify-between gap-1.5 whitespace-nowrap rounded-[2px] border px-2 py-1 text-left text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                   selected
                     ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                     : "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -248,56 +352,75 @@ export function PhotoDetailDehazePanel({
 
       {/* Group 1: Presence & Dehaze */}
       <div className="space-y-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5">
-        <div className="text-[10px] font-semibold text-[var(--text-muted)]">質感・かすみ除去</div>
+        <div
+          className={`text-[10px] font-semibold ${
+            disabled ? "text-[var(--select-fg-disabled)]" : "text-[var(--text-muted)]"
+          }`}
+        >
+          質感・かすみ除去
+        </div>
         <CompactDetailSlider
           testId="photo-detail-dehaze-slider"
+          draftKey="dehaze"
           label="かすみ除去"
           value={spec.dehaze}
           min={PHOTO_DETAIL_DEHAZE_MIN}
           max={PHOTO_DETAIL_DEHAZE_MAX}
           bipolar
           disabled={disabled}
-          onChange={(dehaze) => onUpdateParams({ dehaze })}
+          sliderDrafts={sliderDrafts}
+          onCommit={(dehaze) => onUpdateParams({ dehaze })}
         />
         <CompactDetailSlider
           testId="photo-detail-clarity-slider"
+          draftKey="clarity"
           label="明瞭度"
           value={spec.clarity}
           min={PHOTO_DETAIL_CLARITY_MIN}
           max={PHOTO_DETAIL_CLARITY_MAX}
           bipolar
           disabled={disabled}
-          onChange={(clarity) => onUpdateParams({ clarity })}
+          sliderDrafts={sliderDrafts}
+          onCommit={(clarity) => onUpdateParams({ clarity })}
         />
         <CompactDetailSlider
           testId="photo-detail-texture-slider"
+          draftKey="texture"
           label="テクスチャ"
           value={spec.texture}
           min={PHOTO_DETAIL_TEXTURE_MIN}
           max={PHOTO_DETAIL_TEXTURE_MAX}
           bipolar
           disabled={disabled}
-          onChange={(texture) => onUpdateParams({ texture })}
+          sliderDrafts={sliderDrafts}
+          onCommit={(texture) => onUpdateParams({ texture })}
         />
       </div>
 
       {/* Group 2: Unsharp Mask Sharpening */}
       <div className="space-y-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5">
-        <div className="text-[10px] font-semibold text-[var(--text-muted)]">
+        <div
+          className={`text-[10px] font-semibold ${
+            disabled ? "text-[var(--select-fg-disabled)]" : "text-[var(--text-muted)]"
+          }`}
+        >
           シャープ（アンシャープマスク）
         </div>
         <CompactDetailSlider
           testId="photo-detail-sharpen-amount-slider"
+          draftKey="sharpenAmount"
           label="シャープ適用量"
           value={spec.sharpenAmount}
           min={PHOTO_DETAIL_SHARPEN_AMOUNT_MIN}
           max={PHOTO_DETAIL_SHARPEN_AMOUNT_MAX}
           suffix="%"
           disabled={disabled}
-          onChange={(sharpenAmount) => onUpdateParams({ sharpenAmount })}
+          sliderDrafts={sliderDrafts}
+          onCommit={(sharpenAmount) => onUpdateParams({ sharpenAmount })}
         />
         <CompactDetailSlider
           testId="photo-detail-sharpen-radius-slider"
+          draftKey="sharpenRadius"
           label="シャープ半径"
           value={spec.sharpenRadius}
           min={PHOTO_DETAIL_SHARPEN_RADIUS_MIN}
@@ -306,39 +429,52 @@ export function PhotoDetailDehazePanel({
           decimals={1}
           suffix="px"
           disabled={disabled}
-          onChange={(sharpenRadius) => onUpdateParams({ sharpenRadius })}
+          sliderDrafts={sliderDrafts}
+          onCommit={(sharpenRadius) => onUpdateParams({ sharpenRadius })}
         />
         <CompactDetailSlider
           testId="photo-detail-sharpen-threshold-slider"
+          draftKey="sharpenThreshold"
           label="しきい値"
           value={spec.sharpenThreshold}
           min={PHOTO_DETAIL_SHARPEN_THRESHOLD_MIN}
           max={PHOTO_DETAIL_SHARPEN_THRESHOLD_MAX}
           disabled={disabled}
-          onChange={(sharpenThreshold) => onUpdateParams({ sharpenThreshold })}
+          sliderDrafts={sliderDrafts}
+          onCommit={(sharpenThreshold) => onUpdateParams({ sharpenThreshold })}
         />
       </div>
 
       {/* Group 3: Luminance & Chroma Noise Reduction */}
       <div className="space-y-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5">
-        <div className="text-[10px] font-semibold text-[var(--text-muted)]">ノイズ低減</div>
+        <div
+          className={`text-[10px] font-semibold ${
+            disabled ? "text-[var(--select-fg-disabled)]" : "text-[var(--text-muted)]"
+          }`}
+        >
+          ノイズ低減
+        </div>
         <CompactDetailSlider
           testId="photo-detail-luma-nr-slider"
+          draftKey="lumaNoiseReduction"
           label="輝度ノイズ低減"
           value={spec.lumaNoiseReduction}
           min={PHOTO_DETAIL_LUMA_NR_MIN}
           max={PHOTO_DETAIL_LUMA_NR_MAX}
           disabled={disabled}
-          onChange={(lumaNoiseReduction) => onUpdateParams({ lumaNoiseReduction })}
+          sliderDrafts={sliderDrafts}
+          onCommit={(lumaNoiseReduction) => onUpdateParams({ lumaNoiseReduction })}
         />
         <CompactDetailSlider
           testId="photo-detail-chroma-nr-slider"
+          draftKey="chromaNoiseReduction"
           label="カラーノイズ低減"
           value={spec.chromaNoiseReduction}
           min={PHOTO_DETAIL_CHROMA_NR_MIN}
           max={PHOTO_DETAIL_CHROMA_NR_MAX}
           disabled={disabled}
-          onChange={(chromaNoiseReduction) => onUpdateParams({ chromaNoiseReduction })}
+          sliderDrafts={sliderDrafts}
+          onCommit={(chromaNoiseReduction) => onUpdateParams({ chromaNoiseReduction })}
         />
       </div>
 
@@ -350,25 +486,28 @@ export function PhotoDetailDehazePanel({
           data-testid="photo-detail-dehaze-compare-btn"
           aria-pressed={spec.showBeforeOriginal}
           onClick={() => onToggleShowBeforeOriginal(!spec.showBeforeOriginal)}
-          className={`flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-1 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
+          className={`flex min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-1 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
             spec.showBeforeOriginal
               ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
               : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           }`}
         >
           <SplitSquareHorizontal className="h-2.5 w-2.5 shrink-0" />
-          <span>元画像と比較</span>
+          <span className="truncate">元画像と比較</span>
         </button>
 
         <button
           type="button"
           disabled={disabled || (!hasParams && spec.enabled && !spec.showBeforeOriginal)}
           data-testid="photo-detail-dehaze-reset-btn"
-          onClick={onReset}
-          className="flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-1 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+          onClick={() => {
+            sliderDrafts.cancelActive(undefined, false);
+            onReset();
+          }}
+          className="flex min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-1 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
         >
           <RotateCcw className="h-2.5 w-2.5 shrink-0" />
-          <span>初期値に戻す</span>
+          <span className="truncate">初期値に戻す</span>
         </button>
       </div>
     </section>
