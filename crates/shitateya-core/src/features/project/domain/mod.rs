@@ -154,6 +154,10 @@ pub struct MediaAsset {
     pub waveform_peaks: Vec<f64>,
     #[serde(default)]
     pub file_size_bytes: u64,
+    /// `None` preserves backward compatibility (allowed by default);
+    /// `Some(false)` marks a redistribution-restricted original that must never be copied into bundles.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redistributable: Option<bool>,
 }
 
 impl MediaAsset {

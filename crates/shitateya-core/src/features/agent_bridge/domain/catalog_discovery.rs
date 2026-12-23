@@ -47,7 +47,7 @@ pub enum McpToolExposure {
     /// Default compact progressive discovery (3 meta + 7 core = 10 resident tools).
     #[default]
     Compact,
-    /// Full catalog exposure (3 meta + all catalog tools = 141 tools).
+    /// Full catalog exposure (3 meta + all catalog tools = 143 tools).
     Full,
 }
 
@@ -156,7 +156,7 @@ impl McpToolExposureConfig {
     }
 }
 
-/// Canonical 14 domain categories covering all 138 Shitateya catalog tools.
+/// Canonical 14 domain categories covering all 140 Shitateya catalog tools.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum McpToolCategory {
@@ -288,7 +288,7 @@ impl McpToolCategory {
 pub fn categorize_mcp_tool(tool_name: &str) -> Option<McpToolCategory> {
     use McpToolCategory::*;
     Some(match tool_name {
-        // Project (14)
+        // Project (16)
         "create_project"
         | "inspect_project"
         | "add_media_assets"
@@ -297,6 +297,8 @@ pub fn categorize_mcp_tool(tool_name: &str) -> Option<McpToolCategory> {
         | "redo_project"
         | "list_missing_assets"
         | "collect_project_assets"
+        | "bundle_projects"
+        | "extract_bundle_project"
         | "relink_missing_assets"
         | "preflight_project"
         | "render_timeline_frame"
@@ -520,13 +522,13 @@ pub fn discovery_meta_tools() -> Vec<McpToolDescriptor> {
     vec![
         McpToolDescriptor {
             name: "search_tools".to_string(),
-            description: "Search all 138 Shitateya tools by JA/EN keyword or category. Call with {} for category overview.".to_string(),
+            description: "Search all 140 Shitateya tools by JA/EN keyword or category. Call with {} for category overview.".to_string(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "query": { "type": "string", "description": "JA/EN keywords (space-separated AND)" },
                     "category": { "type": "string", "description": "Canonical category id" },
-                    "limit": { "type": "integer", "default": 20, "minimum": 1, "maximum": 138 }
+                    "limit": { "type": "integer", "default": 20, "minimum": 1, "maximum": 140 }
                 }
             }),
         },
@@ -543,7 +545,7 @@ pub fn discovery_meta_tools() -> Vec<McpToolDescriptor> {
         },
         McpToolDescriptor {
             name: "call_tool".to_string(),
-            description: "Execute any of the 138 catalog tools with identical validation and persistence. Rejects meta-tools.".to_string(),
+            description: "Execute any of the 140 catalog tools with identical validation and persistence. Rejects meta-tools.".to_string(),
             input_schema: json!({
                 "type": "object",
                 "required": ["name"],
@@ -621,7 +623,7 @@ fn usage_note_ja(name: &str, category: Option<McpToolCategory>, is_meta: bool) -
                     .to_string()
             }
             "call_tool" => {
-                "通常カタログ138件を直接呼び出しと同等に実行します。メタツール自身の再帰呼び出しは拒否されます。"
+                "通常カタログ140件を直接呼び出しと同等に実行します。メタツール自身の再帰呼び出しは拒否されます。"
                     .to_string()
             }
             _ => "段階的発見用のメタツールです。".to_string(),

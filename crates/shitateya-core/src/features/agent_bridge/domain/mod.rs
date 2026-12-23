@@ -1628,6 +1628,49 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
             }),
         ),
         tool(
+            "bundle_projects",
+            "Package multiple .sht projects into one portable delivery folder with content-addressed deduplication inside shared_assets/ (identical size + bytes stored once, same-name different-content disambiguated), per-variant manifests/, non-redistributable original guard (MediaAsset.redistributable: false and excluded_non_redistributable_paths), atomic staging/rollback, and lossless deduplication savings report. Never modifies original .sht or asset files",
+            json!({
+                "type": "object",
+                "required": ["project_files", "output_dir"],
+                "properties": {
+                    "project_files": {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": { "type": "string" },
+                        "description": "Paths to source .sht project files to bundle together"
+                    },
+                    "output_dir": {
+                        "type": "string",
+                        "description": "Destination bundle folder (must not exist as a file or non-empty directory)"
+                    },
+                    "excluded_non_redistributable_paths": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Optional explicit original asset paths that must never be copied into shared_assets/"
+                    }
+                }
+            }),
+        ),
+        tool(
+            "extract_bundle_project",
+            "Extract a single bundled .sht variant and only the assets it uses (including 3D companions and its own settings manifest) into a standalone portable folder without modifying the source shared bundle",
+            json!({
+                "type": "object",
+                "required": ["bundled_project_path", "output_dir"],
+                "properties": {
+                    "bundled_project_path": {
+                        "type": "string",
+                        "description": "Path to a .sht variant inside a shared bundle directory"
+                    },
+                    "output_dir": {
+                        "type": "string",
+                        "description": "Destination standalone folder (must not overlap the source bundle or be non-empty)"
+                    }
+                }
+            }),
+        ),
+        tool(
             "relink_missing_assets",
             "Reconnect missing asset files: explicit replacements (from = missing path as listed by list_missing_assets, to = existing file) and/or a search_dir scanned recursively for files with the same name. Ambiguous names and size mismatches are returned for confirmation instead of being linked",
             json!({
