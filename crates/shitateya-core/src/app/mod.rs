@@ -2717,6 +2717,44 @@ impl ShitateyaApp {
             .export_subtitles_srt(project_id, track_id)?)
     }
 
+    pub fn export_timeline_interchange(
+        &self,
+        project_id: &str,
+        format: crate::features::timeline::domain::TimelineInterchangeFormat,
+        options: &crate::features::timeline::domain::InterchangeExportOptions,
+    ) -> Result<crate::features::timeline::domain::InterchangeExportResult, CoreError> {
+        Ok(self
+            .timeline_flows()
+            .export_timeline_interchange(project_id, format, options)?)
+    }
+
+    pub fn import_timeline_interchange(
+        &self,
+        project_id: &str,
+        format: crate::features::timeline::domain::TimelineInterchangeFormat,
+        content: &str,
+        options: &crate::features::timeline::domain::InterchangeImportOptions,
+        source: &str,
+    ) -> Result<crate::features::timeline::domain::InterchangeImportResult, CoreError> {
+        let before = self.timeline_flows().get_timeline(project_id)?;
+        let result = self
+            .timeline_flows()
+            .import_timeline_interchange(project_id, format, content, options)?;
+        // No-op empty append leaves revision, undo history, and sync events untouched.
+        if result.sequence == before {
+            return Ok(result);
+        }
+        self.edit_history
+            .record_timeline_edit(project_id, before, result.sequence.clone());
+        self.record_sync(
+            project_id,
+            result.sequence.revision,
+            source,
+            &format!("Timeline {} imported", format.as_str().to_uppercase()),
+        )?;
+        Ok(result)
+    }
+
     fn project_background_hex(&self, project_id: &str) -> String {
         self.project_flows()
             .get_project(project_id)

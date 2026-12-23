@@ -1600,6 +1600,79 @@ pub struct ExportSubtitlesSrtInput {
     pub track_id: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum TimelineInterchangeFormatDto {
+    Edl,
+    Fcpxml,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportTimelineInterchangeInput {
+    pub project_id: String,
+    pub format: TimelineInterchangeFormatDto,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub include_audio: bool,
+    #[serde(default)]
+    pub include_markers: bool,
+    #[serde(default)]
+    pub start_timecode_frame: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportTimelineInterchangeInput {
+    pub project_id: String,
+    pub format: TimelineInterchangeFormatDto,
+    pub content: String,
+    #[serde(default)]
+    pub replace_existing: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub fps_num: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub fps_den: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub drop_frame: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct InterchangeSummaryDto {
+    pub format: TimelineInterchangeFormatDto,
+    pub title: String,
+    pub fps_num: u32,
+    pub fps_den: u32,
+    pub drop_frame: bool,
+    pub video_track_count: u32,
+    pub audio_track_count: u32,
+    pub clip_count: u32,
+    pub marker_count: u32,
+    pub transition_count: u32,
+    pub speed_modified_count: u32,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportTimelineInterchangeResultDto {
+    pub content: String,
+    pub summary: InterchangeSummaryDto,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportTimelineInterchangeResultDto {
+    pub timeline: TimelineSnapshotDto,
+    pub summary: InterchangeSummaryDto,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct RenderTimelineFrameInput {

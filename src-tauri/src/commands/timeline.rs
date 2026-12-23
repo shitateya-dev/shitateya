@@ -55,11 +55,13 @@ use crate::contracts::{
     DepthFocusModeDto, DetectAudioBeatsInput, DetectAudioBeatsResultDto, DuckingRuleDto,
     DuplicateCompoundClipIndependentInput, DuplicateCompoundClipIndependentResultDto,
     EasingKindDto, EffectKindDto, EffectSpecDto, ExportProgressEventDto, ExportSubtitlesSrtInput,
+    ExportTimelineInterchangeInput, ExportTimelineInterchangeResultDto,
     ExportTimelinePngSequenceInput, ExportTimelineVideoVariantsInput, ExportVideoInput,
     ExportVideoResultDto, ExportedVideoVariantResultDto, FilmGrainSizeDto, FilmLookSpecDto,
     HslQualifierGradeDto, HslQualifierSpecDto, HumRemovalModeDto, ImageSequenceClipSpecDto,
     ImageSequenceFrameEntryDto, ImageSequenceGapPolicyDto, ImportImageSequenceClipInput,
-    ImportSubtitlesSrtInput, InspectPreviewCacheInput, KaraokeModeDto, KaraokeSubtitleSpecDto,
+    ImportSubtitlesSrtInput, ImportTimelineInterchangeInput, ImportTimelineInterchangeResultDto,
+    InspectPreviewCacheInput, InterchangeSummaryDto, KaraokeModeDto, KaraokeSubtitleSpecDto,
     KeyerModeDto, KeyframePropertyDto, KeyframeSpecDto, LumaKeyModeDto, Model3dCameraKeyframeDto,
     Model3dClipSpecDto, Model3dEnvironmentPresetDto, Model3dTransformKeyframeDto,
     MotionTrackAttachmentSpecDto, MotionTrackManualOverrideSpecDto,
@@ -84,15 +86,16 @@ use crate::contracts::{
     SplitTimelineClipResultDto, StabilizationModeDto, StabilizationSmoothingKernelDto,
     StyledTransitionSpecDto, SubtitleAnimationDto, SubtitleCueDto, SubtitlePositionDto,
     SubtitleStyleDto, TimelineBlendModeDto, TimelineClipDto, TimelineFrameMetaDto,
-    TimelineMarkerDto, TimelineMarkerKindDto, TimelineSnapshotDto, TimelineTrackDto, TrackKindDto,
-    TrackMatteModeDto, TrackPointSpecDto, TrackingFollowTargetKindDto, TrackingRegionSpecDto,
-    TransitionKindDto, TransitionSpecDto, TransitionStyleDto, TrimPathAnchorDto,
-    TrimPathLineCapDto, TrimPathLineJoinDto, TrimPathMarkerKindDto, TrimPathMarkerSpecDto,
-    TrimPathOverlayDto, TrimTimelineClipInput, UnlinkCompoundClipInstanceInput,
-    UnlinkCompoundClipInstanceResultDto, UpdateClipAdjustmentInput, UpdateClipKeyframeInput,
-    UpdateClipTransformInput, UpdateCompoundNestedClipInput, UpsertAdjustmentClipInput,
-    UpsertClipKeyframeInput, UpsertCompoundNestedSubtitleCueInput, UpsertCustomLutInput,
-    UpsertDuckingRuleInput, UpsertParticleLayerInput, UpsertSubtitleCueInput, UpsertTrimPathInput,
+    TimelineInterchangeFormatDto, TimelineMarkerDto, TimelineMarkerKindDto, TimelineSnapshotDto,
+    TimelineTrackDto, TrackKindDto, TrackMatteModeDto, TrackPointSpecDto,
+    TrackingFollowTargetKindDto, TrackingRegionSpecDto, TransitionKindDto, TransitionSpecDto,
+    TransitionStyleDto, TrimPathAnchorDto, TrimPathLineCapDto, TrimPathLineJoinDto,
+    TrimPathMarkerKindDto, TrimPathMarkerSpecDto, TrimPathOverlayDto, TrimTimelineClipInput,
+    UnlinkCompoundClipInstanceInput, UnlinkCompoundClipInstanceResultDto,
+    UpdateClipAdjustmentInput, UpdateClipKeyframeInput, UpdateClipTransformInput,
+    UpdateCompoundNestedClipInput, UpsertAdjustmentClipInput, UpsertClipKeyframeInput,
+    UpsertCompoundNestedSubtitleCueInput, UpsertCustomLutInput, UpsertDuckingRuleInput,
+    UpsertParticleLayerInput, UpsertSubtitleCueInput, UpsertTrimPathInput,
     VideoAspectReframeModeDto, VideoVariantTargetSpecDto, VoiceCleanupSpecDto,
 };
 
@@ -907,6 +910,105 @@ pub fn export_subtitles_srt(
     Ok(state
         .core
         .export_subtitles_srt(&input.project_id, input.track_id.as_deref())?)
+}
+
+fn to_interchange_format(
+    dto: TimelineInterchangeFormatDto,
+) -> shitateya_core::features::timeline::domain::TimelineInterchangeFormat {
+    match dto {
+        TimelineInterchangeFormatDto::Edl => {
+            shitateya_core::features::timeline::domain::TimelineInterchangeFormat::Edl
+        }
+        TimelineInterchangeFormatDto::Fcpxml => {
+            shitateya_core::features::timeline::domain::TimelineInterchangeFormat::Fcpxml
+        }
+    }
+}
+
+fn to_interchange_summary_dto(
+    summary: shitateya_core::features::timeline::domain::InterchangeSummary,
+) -> InterchangeSummaryDto {
+    let format = match summary.format {
+        shitateya_core::features::timeline::domain::TimelineInterchangeFormat::Edl => {
+            TimelineInterchangeFormatDto::Edl
+        }
+        shitateya_core::features::timeline::domain::TimelineInterchangeFormat::Fcpxml => {
+            TimelineInterchangeFormatDto::Fcpxml
+        }
+    };
+    InterchangeSummaryDto {
+        format,
+        title: summary.title,
+        fps_num: summary.fps.num,
+        fps_den: summary.fps.den,
+        drop_frame: summary.drop_frame,
+        video_track_count: summary.video_track_count as u32,
+        audio_track_count: summary.audio_track_count as u32,
+        clip_count: summary.clip_count as u32,
+        marker_count: summary.marker_count as u32,
+        transition_count: summary.transition_count as u32,
+        speed_modified_count: summary.speed_modified_count as u32,
+        warnings: summary.warnings,
+    }
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn export_timeline_interchange(
+    state: State<'_, AppState>,
+    input: ExportTimelineInterchangeInput,
+) -> Result<ExportTimelineInterchangeResultDto, AppError> {
+    let options = shitateya_core::features::timeline::domain::InterchangeExportOptions {
+        title: input.title,
+        include_audio: input.include_audio,
+        include_markers: input.include_markers,
+        start_timecode_frame: u64::from(input.start_timecode_frame),
+    };
+    let exported = state.core.export_timeline_interchange(
+        &input.project_id,
+        to_interchange_format(input.format),
+        &options,
+    )?;
+    Ok(ExportTimelineInterchangeResultDto {
+        content: exported.content,
+        summary: to_interchange_summary_dto(exported.summary),
+    })
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn import_timeline_interchange(
+    state: State<'_, AppState>,
+    input: ImportTimelineInterchangeInput,
+) -> Result<ImportTimelineInterchangeResultDto, AppError> {
+    let fallback_fps = match (input.fps_num, input.fps_den) {
+        (Some(n), Some(d)) => Some(
+            shitateya_core::features::timeline::domain::RationalFps::new(n, d)
+                .map_err(|err| AppError::InvalidInput(err.to_string()))?,
+        ),
+        (Some(_), None) | (None, Some(_)) => {
+            return Err(AppError::InvalidInput(
+                "fps_num と fps_den は両方セットで指定してください".to_string(),
+            ));
+        }
+        (None, None) => None,
+    };
+    let options = shitateya_core::features::timeline::domain::InterchangeImportOptions {
+        replace_existing: input.replace_existing,
+        fallback_fps,
+        drop_frame: input.drop_frame,
+    };
+    let imported = state.core.import_timeline_interchange(
+        &input.project_id,
+        to_interchange_format(input.format),
+        &input.content,
+        &options,
+        "gui",
+    )?;
+    Ok(ImportTimelineInterchangeResultDto {
+        timeline: to_timeline_snapshot_dto(imported.sequence),
+        summary: to_interchange_summary_dto(imported.summary),
+    })
 }
 
 #[tauri::command]

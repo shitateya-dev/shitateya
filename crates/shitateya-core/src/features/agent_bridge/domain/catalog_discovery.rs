@@ -138,7 +138,7 @@ pub enum McpToolExposure {
     /// Default compact progressive discovery (3 meta + 7 core = 10 resident tools).
     #[default]
     Compact,
-    /// Full catalog exposure (3 meta + all catalog tools = 144 tools).
+    /// Full catalog exposure (3 meta + all catalog tools = 146 tools).
     Full,
 }
 
@@ -256,7 +256,7 @@ impl McpToolExposureConfig {
     }
 }
 
-/// Canonical 14 domain categories covering all 141 Shitateya catalog tools.
+/// Canonical 14 domain categories covering all 143 Shitateya catalog tools.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum McpToolCategory {
@@ -355,7 +355,7 @@ impl McpToolCategory {
         match self {
             Self::Project => "プロジェクト 作成 検査 メディア 素材 書き出し エクスポート プレビュー 取り消し やり直し 事前点検 再リンク 収集 欠損",
             Self::Photo => "写真 画像 レイヤー テキスト 文字 図形 シェイプ 変形 効果 ブラー マスク 反転 ブラシ 選択 切り抜き クロップ スポイト ヒストグラム psd 複製 削除 改名 ロック",
-            Self::Timeline => "タイムライン 動画 トラック クリップ 配置 移動 トリム 分割 削除 回転 ズーム パン 合成 ブレンド トランジション キーフレーム 速度 マーカー 複合クリップ 型抜き リフレーム 縦長 画角 フィット",
+            Self::Timeline => "タイムライン 動画 トラック クリップ 配置 移動 トリム 分割 削除 回転 ズーム パン 合成 ブレンド トランジション キーフレーム 速度 マーカー 複合クリップ 型抜き リフレーム 縦長 画角 フィット EDL FCPXML 往復 交換 DaVinci Resolve Premiere",
             Self::Color => "色調 カラー グレーディング 補正 カーブ トーンカーブ ホイール カラーホイール 調整クリップ lut ルック フィルム hsl クオリファイア パワーウィンドウ",
             Self::Audio => "音声 オーディオ 音 音量 ミュート 消音 ダッキング bgm ナレーション eq リバーブ エコー 雑音 ノイズ 整音 ピッチ クロスフェード ビート bpm",
             Self::Subtitles => "字幕 テロップ srt カラオケ 強調 歌詞",
@@ -432,7 +432,7 @@ pub fn categorize_mcp_tool(tool_name: &str) -> Option<McpToolCategory> {
         | "sample_photo_pixel"
         | "set_layer_mask_options" => Photo,
 
-        // Timeline (31)
+        // Timeline (33)
         "add_timeline_track"
         | "set_track_state"
         | "add_timeline_clip"
@@ -463,7 +463,9 @@ pub fn categorize_mcp_tool(tool_name: &str) -> Option<McpToolCategory> {
         | "place_compound_clip_reference"
         | "update_compound_nested_clip"
         | "manage_compound_clip"
-        | "apply_aspect_reframe" => Timeline,
+        | "apply_aspect_reframe"
+        | "export_timeline_interchange"
+        | "import_timeline_interchange" => Timeline,
 
         // Color (8)
         "set_tone_curve"
@@ -626,13 +628,13 @@ pub fn discovery_meta_tools() -> Vec<McpToolDescriptor> {
     vec![
         McpToolDescriptor {
             name: "search_tools".to_string(),
-            description: "Search all 141 Shitateya tools by JA/EN keyword or category. Call with {} for category overview.".to_string(),
+            description: "Search all 143 Shitateya tools by JA/EN keyword or category. Call with {} for category overview.".to_string(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "query": { "type": "string", "description": "JA/EN keywords (space-separated AND)" },
                     "category": { "type": "string", "description": "Canonical category id" },
-                    "limit": { "type": "integer", "default": 20, "minimum": 1, "maximum": 141 }
+                    "limit": { "type": "integer", "default": 20, "minimum": 1, "maximum": 143 }
                 }
             }),
         },
@@ -649,7 +651,7 @@ pub fn discovery_meta_tools() -> Vec<McpToolDescriptor> {
         },
         McpToolDescriptor {
             name: "call_tool".to_string(),
-            description: "Execute any of the 141 catalog tools with identical validation and persistence. Rejects meta-tools.".to_string(),
+            description: "Execute any of the 143 catalog tools with identical validation and persistence. Rejects meta-tools.".to_string(),
             input_schema: json!({
                 "type": "object",
                 "required": ["name"],
@@ -735,7 +737,7 @@ fn usage_note_ja(name: &str, category: Option<McpToolCategory>, is_meta: bool) -
                     .to_string()
             }
             "call_tool" => {
-                "通常カタログ141件を直接呼び出しと同等に実行します。メタツール自身の再帰呼び出しは拒否されます。"
+                "通常カタログ143件を直接呼び出しと同等に実行します。メタツール自身の再帰呼び出しは拒否されます。"
                     .to_string()
             }
             _ => "段階的発見用のメタツールです。".to_string(),

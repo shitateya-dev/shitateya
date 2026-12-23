@@ -86,7 +86,8 @@ fn sanitize_compact_text(raw: &str) -> String {
 fn is_multiline_allowed_field(field: &str) -> bool {
     matches!(
         field,
-        "cube_text"
+        "content"
+            | "cube_text"
             | "description"
             | "new_description"
             | "note"

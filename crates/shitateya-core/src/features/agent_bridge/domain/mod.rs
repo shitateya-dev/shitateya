@@ -891,6 +891,41 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
             }),
         ),
         tool(
+            "export_timeline_interchange",
+            "Export the timeline sequence as industry-standard CMX 3600 EDL ('edl') or FCPXML 1.11 ('fcpxml') for round-tripping with DaVinci Resolve, Final Cut Pro, or Premiere Pro",
+            json!({
+                "type": "object",
+                "required": ["project_path", "format"],
+                "properties": {
+                    "project_path": { "type": "string" },
+                    "format": { "type": "string", "enum": ["edl", "fcpxml"], "description": "Lowercase interchange format: 'edl' or 'fcpxml'" },
+                    "title": { "type": "string", "description": "Optional sequence/EDL title" },
+                    "include_audio": { "type": "boolean", "default": true },
+                    "include_markers": { "type": "boolean", "default": true },
+                    "start_timecode_frame": { "type": "integer", "minimum": 0, "default": 0 },
+                    "output_path": { "type": "string", "description": "Optional destination path written atomically" }
+                }
+            }),
+        ),
+        tool(
+            "import_timeline_interchange",
+            "Import CMX 3600 EDL ('edl') or FCPXML 1.11 ('fcpxml') into a project timeline with strict validation (4 MiB cap, DTD/XXE rejection, control-char guards, rational FPS checks, Undo/Redo, and non-destructive append by default)",
+            json!({
+                "type": "object",
+                "required": ["project_path", "format"],
+                "properties": {
+                    "project_path": { "type": "string" },
+                    "format": { "type": "string", "enum": ["edl", "fcpxml"], "description": "Lowercase interchange format: 'edl' or 'fcpxml'" },
+                    "content": { "type": "string", "description": "Raw EDL or FCPXML 1.11 text (mutually exclusive with input_path)" },
+                    "input_path": { "type": "string", "description": "Path to a regular EDL/FCPXML file up to 4 MiB (mutually exclusive with content)" },
+                    "replace_existing": { "type": "boolean", "default": false, "description": "When false (default), merges without overwriting existing tracks/clips/markers and cascades remapped IDs; when true, replaces the timeline" },
+                    "fps_num": { "type": "integer", "minimum": 1, "description": "Optional fallback rational FPS numerator" },
+                    "fps_den": { "type": "integer", "minimum": 1, "description": "Optional fallback rational FPS denominator" },
+                    "drop_frame": { "type": "boolean", "description": "Optional drop-frame override for 29.97/59.94 fps" }
+                }
+            }),
+        ),
+        tool(
             "render_timeline_frame",
             "Composite visible photo/video clips at time_ms into a PNG preview frame and write it to output_path",
             json!({

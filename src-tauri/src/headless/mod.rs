@@ -11,6 +11,7 @@ mod bible;
 mod cli;
 mod color_cel_karaoke;
 mod compositing;
+mod interchange;
 mod keyer_tracking;
 mod library;
 mod mograph;
@@ -65,7 +66,7 @@ Usage:\n\
   shitateya mcp [options]                          Run headless stdio MCP server (JSON-RPC 2.0, default: compact 10 tools)\n\
 \n\
 MCP options:\n\
-  --tool-exposure <compact|full>                   Expose 10 resident tools (default) or all 144 tools\n\
+  --tool-exposure <compact|full>                   Expose 10 resident tools (default) or all 146 tools\n\
   --toolset <csv>                                  Expose 3 discovery meta-tools + selected domain toolset(s)\n\
                                                    (core, video, project, photo, timeline, color, audio, subtitles,\n\
                                                     mograph, scene3d, keying_tracking, presets, library, timesheet,\n\
@@ -75,7 +76,7 @@ MCP options:\n\
 CLI subcommands:\n\
   shitateya cli info                               Print engine capabilities as JSON\n\
   shitateya cli tools                              List available MCP tool descriptors as JSON\n\
-  shitateya cli list-ops [--category <c>] [--query <q>] [--json]  Search/list all 141 operations (0 MCP tokens)\n\
+  shitateya cli list-ops [--category <c>] [--query <q>] [--json]  Search/list all 143 operations (0 MCP tokens)\n\
   shitateya cli describe-op <name> [--json]        Show inputSchema & accepted keys for one operation\n\
   shitateya cli create [name_or_file] [options]    Create a .sht project in the default projects folder
   shitateya cli init <project.sht> [options]       Create a non-destructive .sht project file at a path\n\
@@ -459,6 +460,9 @@ impl McpToolExecutorPort for ShitateyaMcpExecutor<'_> {
         if let Some(result) = color_cel_karaoke::try_execute(self, tool_name, project_path, args) {
             return result;
         }
+        if let Some(result) = interchange::try_execute(self, tool_name, project_path, args) {
+            return result;
+        }
 
         Err(AgentBridgeError::InvalidRequest(format!(
             "Unsupported tool: {tool_name}"
@@ -506,7 +510,7 @@ pub fn mcp_usage_text() -> &'static str {
     "Usage: shitateya mcp [--tool-exposure compact|full] [--toolset <csv>]\n\
 \n\
 Options:\n\
-  --tool-exposure <compact|full>  Default 'compact' (3 meta + 7 core = 10 tools) or 'full' (144 tools)\n\
+  --tool-exposure <compact|full>  Default 'compact' (3 meta + 7 core = 10 tools) or 'full' (146 tools)\n\
   --toolset <csv>                 Expose 3 discovery meta-tools + selected toolset(s)\n\
                                   Valid: core, video, project, photo, timeline, color, audio,\n\
                                   subtitles, mograph, scene3d, keying_tracking, presets,\n\

@@ -7,6 +7,7 @@ pub mod color_pipeline;
 pub mod compound;
 pub mod cube_lut;
 pub mod depth_camera;
+pub mod edl_fcpxml;
 pub mod export_encoding;
 pub mod idempotent_tx;
 pub mod image_sequence;
@@ -114,6 +115,14 @@ pub use audio_mix::{
     MAX_PREVIEW_CHUNK_FRAMES,
 };
 
+pub use edl_fcpxml::{
+    export_timeline_to_edl, export_timeline_to_fcpxml, import_edl_to_timeline,
+    import_fcpxml_to_timeline, merge_interchange_sequence, parse_timecode_to_frame,
+    InterchangeExportOptions, InterchangeExportResult, InterchangeImportOptions,
+    InterchangeImportResult, InterchangeSummary, TimelineInterchangeFormat, MAX_INTERCHANGE_BYTES,
+    MAX_INTERCHANGE_EVENTS, MAX_INTERCHANGE_MARKERS, MAX_INTERCHANGE_TEXT_CHARS,
+    MAX_XML_ATTRS_PER_ELEMENT, MAX_XML_DEPTH, MAX_XML_NODES, SUPPORTED_FCPXML_VERSION,
+};
 pub use export_encoding::{
     AppliedColor, AppliedLoudness, AppliedVideoEncoding, EncoderSpeed, ExportQuality,
     FrameRateMode, FrameRatePlan, LoudnessMeasurement, LoudnessPreset, LoudnessStatus,

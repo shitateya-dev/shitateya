@@ -33,7 +33,7 @@ const CLI_SUBCOMMANDS: &[CliSubcommandSpec] = &[
     },
     CliSubcommandSpec {
         name: "list-ops",
-        usage: "Usage: shitateya cli list-ops [--category <category>] [--query <keywords>] [--json]\n  List or search all 141 catalog operations without consuming MCP tokens",
+        usage: "Usage: shitateya cli list-ops [--category <category>] [--query <keywords>] [--json]\n  List or search all 143 catalog operations without consuming MCP tokens",
         positional_args: &[],
     },
     CliSubcommandSpec {

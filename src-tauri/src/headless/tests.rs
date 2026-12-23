@@ -1417,4 +1417,237 @@ mod sns_export_finish_entry_tests {
 
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn mcp_and_cli_timeline_interchange_roundtrip_and_guards() {
+        use std::fs;
+
+        use shitateya_core::features::agent_bridge::application::ports::McpToolExecutorPort;
+        use shitateya_core::features::timeline::domain::MAX_INTERCHANGE_BYTES;
+
+        use crate::headless::{cli, ShitateyaMcpExecutor};
+
+        let dir = std::env::temp_dir().join(format!(
+            "shitateya-headless-interchange-1222-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let src_project = dir.join("src.sht");
+        let dst_project = dir.join("dst.sht");
+        let edl_path = dir.join("out.edl");
+        let xml_path = dir.join("out.fcpxml");
+        let media_path = dir.join("clip_a.mp4");
+        fs::write(&media_path, b"fake").unwrap();
+
+        let app = ShitateyaApp::default();
+        let executor = ShitateyaMcpExecutor::new(&app, "test-headless-interchange");
+
+        for p in [&src_project, &dst_project] {
+            executor
+                .execute_tool(
+                    "create_project",
+                    &json!({
+                        "project_path": p.to_string_lossy(),
+                        "name": "Interchange Test",
+                        "width": 1920,
+                        "height": 1080,
+                        "fps": 24
+                    }),
+                )
+                .unwrap();
+        }
+
+        executor
+            .execute_tool(
+                "add_timeline_clip",
+                &json!({
+                    "project_path": src_project.to_string_lossy(),
+                    "track_id": "v1",
+                    "id": "c1",
+                    "name": "Cut 1",
+                    "source_path": media_path.to_string_lossy(),
+                    "start_ms": 0,
+                    "duration_ms": 2000,
+                    "source_in_ms": 500
+                }),
+            )
+            .unwrap();
+        executor
+            .execute_tool(
+                "add_timeline_marker",
+                &json!({
+                    "project_path": src_project.to_string_lossy(),
+                    "id": "m1",
+                    "time_ms": 1000,
+                    "label": "Cue A",
+                    "color_hex": "#38bdf8",
+                    "kind": "manual"
+                }),
+            )
+            .unwrap();
+
+        // Export both EDL and FCPXML to disk atomically via MCP
+        let exp_edl = executor
+            .execute_tool(
+                "export_timeline_interchange",
+                &json!({
+                    "project_path": src_project.to_string_lossy(),
+                    "format": "edl",
+                    "output_path": edl_path.to_string_lossy()
+                }),
+            )
+            .unwrap();
+        assert_eq!(exp_edl["summary"]["clip_count"], 1);
+        assert_eq!(exp_edl["summary"]["marker_count"], 1);
+        assert!(edl_path.is_file());
+
+        let exp_xml = executor
+            .execute_tool(
+                "export_timeline_interchange",
+                &json!({
+                    "project_path": src_project.to_string_lossy(),
+                    "format": "fcpxml",
+                    "output_path": xml_path.to_string_lossy()
+                }),
+            )
+            .unwrap();
+        assert_eq!(exp_xml["summary"]["clip_count"], 1);
+        assert!(xml_path.is_file());
+
+        // Import into dst_project via input_path (replace_existing defaults to false)
+        let imp = executor
+            .execute_tool(
+                "import_timeline_interchange",
+                &json!({
+                    "project_path": dst_project.to_string_lossy(),
+                    "format": "fcpxml",
+                    "input_path": xml_path.to_string_lossy()
+                }),
+            )
+            .unwrap();
+        assert_eq!(imp["changed"], true);
+        assert_eq!(imp["summary"]["clip_count"], 1);
+        assert_eq!(imp["summary"]["marker_count"], 1);
+
+        // Undo / Redo roundtrip on dst_project
+        let undone = executor
+            .execute_tool(
+                "undo_project",
+                &json!({ "project_path": dst_project.to_string_lossy() }),
+            )
+            .unwrap();
+        assert_eq!(
+            undone["timeline"]["tracks"][0]["clips"]
+                .as_array()
+                .unwrap()
+                .len(),
+            0
+        );
+        let redone = executor
+            .execute_tool(
+                "redo_project",
+                &json!({ "project_path": dst_project.to_string_lossy() }),
+            )
+            .unwrap();
+        assert_eq!(
+            redone["timeline"]["tracks"][0]["clips"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+
+        // Reject bad format, mutual exclusion, missing input, oversize file
+        let dst_bytes_before = fs::read(&dst_project).unwrap();
+        assert!(executor
+            .execute_tool(
+                "export_timeline_interchange",
+                &json!({
+                    "project_path": src_project.to_string_lossy(),
+                    "format": "EDL"
+                }),
+            )
+            .is_err());
+        assert!(executor
+            .execute_tool(
+                "import_timeline_interchange",
+                &json!({
+                    "project_path": dst_project.to_string_lossy(),
+                    "format": "edl",
+                    "content": "TITLE: A\n",
+                    "input_path": edl_path.to_string_lossy()
+                }),
+            )
+            .is_err());
+        assert!(executor
+            .execute_tool(
+                "import_timeline_interchange",
+                &json!({
+                    "project_path": dst_project.to_string_lossy(),
+                    "format": "edl"
+                }),
+            )
+            .is_err());
+        let huge_path = dir.join("huge.edl");
+        fs::write(&huge_path, vec![b'A'; MAX_INTERCHANGE_BYTES + 1]).unwrap();
+        assert!(executor
+            .execute_tool(
+                "import_timeline_interchange",
+                &json!({
+                    "project_path": dst_project.to_string_lossy(),
+                    "format": "edl",
+                    "input_path": huge_path.to_string_lossy()
+                }),
+            )
+            .is_err());
+        assert_eq!(fs::read(&dst_project).unwrap(), dst_bytes_before);
+
+        // CLI export + invalid format non-zero exit without leaving partial file
+        let cli_out = dir.join("cli.edl");
+        let cli_bad = dir.join("cli_bad.edl");
+        assert_eq!(
+            cli::run_cli(&[
+                "apply".to_string(),
+                src_project.to_string_lossy().to_string(),
+                "export_timeline_interchange".to_string(),
+                json!({
+                    "format": "edl",
+                    "output_path": cli_out.to_string_lossy()
+                })
+                .to_string(),
+            ]),
+            0
+        );
+        assert!(cli_out.is_file());
+        assert_ne!(
+            cli::run_cli(&[
+                "apply".to_string(),
+                src_project.to_string_lossy().to_string(),
+                "export_timeline_interchange".to_string(),
+                json!({
+                    "format": "INVALID",
+                    "output_path": cli_bad.to_string_lossy()
+                })
+                .to_string(),
+            ]),
+            0
+        );
+        assert!(!cli_bad.exists());
+
+        // Export write failure into missing directory leaves no temp residue
+        let bad_dir_out = dir.join("no_such_dir").join("fail.edl");
+        assert!(executor
+            .execute_tool(
+                "export_timeline_interchange",
+                &json!({
+                    "project_path": src_project.to_string_lossy(),
+                    "format": "edl",
+                    "output_path": bad_dir_out.to_string_lossy()
+                }),
+            )
+            .is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

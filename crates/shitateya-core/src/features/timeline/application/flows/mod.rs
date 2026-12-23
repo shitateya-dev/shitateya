@@ -8,23 +8,26 @@ use crate::features::timeline::application::ports::{
 };
 use crate::features::timeline::domain::{
     build_reframed_sequence_for_variant, build_variant_output_filename, export_cues_to_srt,
-    import_cues_from_srt, is_subtitle_track_renderable, mix_audio_window, AdjustmentClip,
-    AudioMixPlan, AudioMixPreset, AudioSplitEdit, BeatDetectionOptions, ClipAdvancedColorSpec,
-    ClipAudioDspSpec, ClipColorAdjustment, ClipDepthPlaneSpec, ClipFitMode, ClipKeyerSpec,
-    ClipMotionTrackSpec, ClipMotionTrackingSpec, ClipPlacementMode, ClipPresetPatch,
-    ClipSceneSettingRefs, ClipStabilizationSpec, ClipTrackMatteSpec, ClipTransform,
-    CompoundClipDefinition, CompoundClipImpactSummary, CompoundClipSelectionRef,
-    CompoundInstanceMeta, CreateCompoundClipSpec, CustomLutEntry, DecodedClipAudio,
-    DepthCameraSpec, DetectedBeats, DuckingRule, DuplicateCompoundIndependentSpec, EffectSpec,
-    ExportedVideoVariantResult, FrameRateMode, GapPolicy, ImageSequenceClipSpec,
+    export_timeline_to_edl, export_timeline_to_fcpxml, import_cues_from_srt,
+    import_edl_to_timeline, import_fcpxml_to_timeline, is_subtitle_track_renderable,
+    merge_interchange_sequence, mix_audio_window, AdjustmentClip, AudioMixPlan, AudioMixPreset,
+    AudioSplitEdit, BeatDetectionOptions, ClipAdvancedColorSpec, ClipAudioDspSpec,
+    ClipColorAdjustment, ClipDepthPlaneSpec, ClipFitMode, ClipKeyerSpec, ClipMotionTrackSpec,
+    ClipMotionTrackingSpec, ClipPlacementMode, ClipPresetPatch, ClipSceneSettingRefs,
+    ClipStabilizationSpec, ClipTrackMatteSpec, ClipTransform, CompoundClipDefinition,
+    CompoundClipImpactSummary, CompoundClipSelectionRef, CompoundInstanceMeta,
+    CreateCompoundClipSpec, CustomLutEntry, DecodedClipAudio, DepthCameraSpec, DetectedBeats,
+    DuckingRule, DuplicateCompoundIndependentSpec, EffectSpec, ExportedVideoVariantResult,
+    FrameRateMode, GapPolicy, ImageSequenceClipSpec, InterchangeExportOptions,
+    InterchangeExportResult, InterchangeImportOptions, InterchangeImportResult, InterchangeSummary,
     KaraokeSubtitleSpec, KeyframePatch, KeyframeSpec, Model3dClipMotionPatch, Model3dClipSpec,
     MotionTrackAnalysisOptions, NestedClipPatch, ParticleLayer, PlaceCompoundReferenceSpec,
     RenderedAudioChunk, RenderedTimelineFrame, SpeedRampSpec, StabilizationAnalysisOptions,
     StyledTransitionSpec, SubtitleCue, SubtitleStyle, TimelineBlendMode, TimelineClip,
-    TimelineError, TimelineFrameSpec, TimelineMarker, TimelineMarkerKind, TimelineRenderPlan,
-    TimelineSequence, TimelineTrack, TrackKind, TransitionSpec, TrimPathOverlay,
-    VideoEncodingSettings, VideoExportOutcome, VideoExportProgress, VideoExportSpec,
-    VideoVariantTargetSpec, MAX_PREVIEW_CHUNK_FRAMES,
+    TimelineError, TimelineFrameSpec, TimelineInterchangeFormat, TimelineMarker,
+    TimelineMarkerKind, TimelineRenderPlan, TimelineSequence, TimelineTrack, TrackKind,
+    TransitionSpec, TrimPathOverlay, VideoEncodingSettings, VideoExportOutcome,
+    VideoExportProgress, VideoExportSpec, VideoVariantTargetSpec, MAX_PREVIEW_CHUNK_FRAMES,
 };
 
 #[derive(Debug, Clone)]
@@ -973,6 +976,77 @@ impl<'a> TimelineFlows<'a> {
                 .collect(),
         };
         Ok(export_cues_to_srt(&cues))
+    }
+
+    pub fn export_timeline_interchange(
+        &self,
+        project_id: &str,
+        format: TimelineInterchangeFormat,
+        options: &InterchangeExportOptions,
+    ) -> Result<InterchangeExportResult, TimelineError> {
+        let sequence = self.repository.load(project_id)?;
+        match format {
+            TimelineInterchangeFormat::Edl => export_timeline_to_edl(&sequence, options),
+            TimelineInterchangeFormat::Fcpxml => export_timeline_to_fcpxml(&sequence, options),
+        }
+    }
+
+    pub fn import_timeline_interchange(
+        &self,
+        project_id: &str,
+        format: TimelineInterchangeFormat,
+        content: &str,
+        options: &InterchangeImportOptions,
+    ) -> Result<InterchangeImportResult, TimelineError> {
+        let mut current = self.repository.load(project_id)?;
+        let parsed = match format {
+            TimelineInterchangeFormat::Edl => {
+                import_edl_to_timeline(content, project_id, current.width, current.height, options)?
+            }
+            TimelineInterchangeFormat::Fcpxml => import_fcpxml_to_timeline(
+                content,
+                project_id,
+                current.width,
+                current.height,
+                options,
+            )?,
+        };
+        if !options.replace_existing {
+            let is_empty_import = parsed.sequence.tracks.is_empty()
+                && parsed.sequence.markers.is_empty()
+                && parsed.summary.clip_count == 0;
+            if is_empty_import {
+                let mut warnings = parsed.summary.warnings;
+                if warnings.is_empty() {
+                    warnings.push(
+                        "取り込み対象が 0 件のため既存タイムラインを変更しませんでした".to_string(),
+                    );
+                }
+                let summary = InterchangeSummary {
+                    warnings,
+                    ..parsed.summary
+                };
+                return Ok(InterchangeImportResult {
+                    sequence: current,
+                    summary,
+                });
+            }
+            let summary = merge_interchange_sequence(&mut current, parsed)?;
+            current.touch();
+            self.repository.save(current.clone())?;
+            Ok(InterchangeImportResult {
+                sequence: current,
+                summary,
+            })
+        } else {
+            let mut next = parsed.sequence;
+            next.revision = current.revision.saturating_add(1);
+            self.repository.save(next.clone())?;
+            Ok(InterchangeImportResult {
+                sequence: next,
+                summary: parsed.summary,
+            })
+        }
     }
 
     pub fn render_timeline_frame(
