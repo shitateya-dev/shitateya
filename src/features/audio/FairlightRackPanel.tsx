@@ -46,6 +46,7 @@ import {
 import { hasActiveModalEscapeHandler } from "../../app/useStudioShortcuts";
 import type { AudioSpectrumAnalysisDto_Serialize } from "../../generated/bindings";
 import { getRecoveryState } from "../recovery/recoveryStore";
+import { AdrCompingPanel } from "./AdrCompingPanel";
 import { AudioAutomationEnvelopePanel } from "./AudioAutomationEnvelopePanel";
 import { AudioSpatialPitchPanel } from "./AudioSpatialPitchPanel";
 import { AudioSpectrumPhasePanel } from "./AudioSpectrumPhasePanel";
@@ -2531,6 +2532,14 @@ export function FairlightRackPanel({
             ducking={resolvedMixerState.ducking}
             sampleRateHz={chain.sampleRateHz}
             durationSec={Math.max(0.5, Math.min(10, effectiveDurationMs / 1000))}
+            audioContextFactory={audioContextFactory}
+            compact={compact}
+          />
+          <AdrCompingPanel
+            projectId={projectId}
+            projectName={targetLabel}
+            activeView={activeView}
+            sampleRateHz={chain.sampleRateHz}
             audioContextFactory={audioContextFactory}
             compact={compact}
           />
