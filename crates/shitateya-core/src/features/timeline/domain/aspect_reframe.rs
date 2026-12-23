@@ -40,6 +40,15 @@ pub const BLUR_FILL_EXPOSURE_DELTA: f64 = -1.1;
 pub const BLUR_FILL_OVERSCAN_ZOOM: f64 = 1.04;
 /// Horizontal safe-margin fraction for automatic subtitle reflow (`86%` of frame width).
 pub const SUBTITLE_SAFE_WIDTH_RATIO: f64 = 0.86;
+#[inline]
+fn finite_or(value: f64, fallback: f64) -> f64 {
+    if value.is_finite() {
+        value
+    } else {
+        fallback
+    }
+}
+
 /// Minimum aspect-ratio divergence (0.5%) required before inserting a `BlurFill` backdrop track.
 const ASPECT_MATCH_EPSILON: f64 = 0.005;
 
@@ -295,15 +304,20 @@ fn apply_reframe_mode_to_tracks(
                         // CRITICAL: never duplicate embedded audio from the backdrop layer.
                         bg_clip.muted = true;
                         bg_clip.fit_mode = Some(ClipFitMode::Cover);
-                        bg_clip.transform.zoom =
-                            bg_clip.transform.zoom.max(BLUR_FILL_OVERSCAN_ZOOM);
+                        let base_zoom =
+                            if bg_clip.transform.zoom.is_finite() && bg_clip.transform.zoom > 0.0 {
+                                bg_clip.transform.zoom
+                            } else {
+                                1.0
+                            };
+                        bg_clip.transform.zoom = base_zoom.max(BLUR_FILL_OVERSCAN_ZOOM);
                         bg_clip.transform.pan_x = 0.0;
                         bg_clip.transform.pan_y = 0.0;
                         bg_clip.transform.opacity = 1.0;
                         bg_clip.keyframes.clear();
-                        bg_clip.adjustment.exposure = (bg_clip.adjustment.exposure
-                            + BLUR_FILL_EXPOSURE_DELTA)
-                            .clamp(-5.0, 5.0);
+                        let base_exposure = finite_or(bg_clip.adjustment.exposure, 0.0);
+                        bg_clip.adjustment.exposure =
+                            (base_exposure + BLUR_FILL_EXPOSURE_DELTA).clamp(-5.0, 5.0);
                         // Retain timing-affecting Speed effects only; strip decorative frame/key
                         // effects and apply a cinema Gaussian blur.
                         bg_clip
@@ -402,14 +416,18 @@ fn reflow_subtitles_for_safe_margin(
             let applied_ratio = f64::from(scaled_font) / f64::from(orig_font);
 
             cue.style.font_size = scaled_font;
-            cue.style.outline_width = (cue.style.outline_width * applied_ratio).clamp(0.0, 24.0);
-            cue.style.letter_spacing = (cue.style.letter_spacing * applied_ratio)
+            cue.style.outline_width =
+                (finite_or(cue.style.outline_width, 0.0) * applied_ratio).clamp(0.0, 24.0);
+            cue.style.letter_spacing = (finite_or(cue.style.letter_spacing, 0.0) * applied_ratio)
                 .clamp(MIN_SUBTITLE_LETTER_SPACING, MAX_SUBTITLE_LETTER_SPACING);
-            cue.style.offset_x = (cue.style.offset_x * width_ratio.min(1.0)).clamp(-0.30, 0.30);
+            cue.style.offset_x =
+                (finite_or(cue.style.offset_x, 0.0) * width_ratio.min(1.0)).clamp(-0.30, 0.30);
 
             if landscape_to_portrait && cue.style.position == SubtitlePosition::Bottom {
                 // Keep bottom subtitles comfortably above vertical platform UI overlays.
-                cue.style.offset_y = (cue.style.offset_y - 0.05).clamp(-0.35, 0.0);
+                cue.style.offset_y = (finite_or(cue.style.offset_y, 0.0) - 0.05).clamp(-0.35, 0.0);
+            } else {
+                cue.style.offset_y = finite_or(cue.style.offset_y, 0.0);
             }
 
             if cue
