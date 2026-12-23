@@ -631,6 +631,26 @@ impl ProjectBibleDocument {
                 ));
             }
             validate_single_line_field("proposal.proposal_id", &proposal.proposal_id)?;
+            validate_single_line_field("proposal.idempotency_key", &proposal.idempotency_key)?;
+            if let Some(ref tid) = proposal.target_entry_id {
+                validate_single_line_field("proposal.target_entry_id", tid)?;
+            }
+            if let Some(ref sid) = proposal.target_scope_id {
+                validate_single_line_field("proposal.target_scope_id", sid)?;
+            }
+            if let Some(ref bh) = proposal.base_revision_hash {
+                validate_single_line_field("proposal.base_revision_hash", bh)?;
+            }
+            validate_multiline_field("proposal.reason", &proposal.reason)?;
+            validate_multiline_field("proposal.source_label", &proposal.source_label)?;
+            if let Some(ref note) = proposal.decision_note {
+                validate_multiline_field("proposal.decision_note", note)?;
+            }
+            validate_multiline_field("proposal.created_at_iso", &proposal.created_at_iso)?;
+            if let Some(ref resolved) = proposal.resolved_at_iso {
+                validate_multiline_field("proposal.resolved_at_iso", resolved)?;
+            }
+            validate_proposal_payload_hygiene(&proposal.payload, false)?;
             if !seen_proposals.insert(trimmed_pid) {
                 return Err(ProjectError::InvalidSpec(format!(
                     "Duplicate bible proposal id: {}",
@@ -887,7 +907,7 @@ fn resolve_entry_for_scope(
     let rev = bible
         .revisions
         .iter()
-        .find(|r| r.entry_id == entry.entry_id && r.version_number == target_ver);
+        .find(|r| r.entry_id.trim() == entry.entry_id.trim() && r.version_number == target_ver);
 
     let (title, tag, summary, rules, details, visibility, ver_id) = if let Some(r) = rev {
         (

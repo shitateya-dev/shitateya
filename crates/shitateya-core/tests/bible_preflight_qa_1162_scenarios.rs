@@ -480,7 +480,7 @@ fn scenario_1_bible_string_hygiene_whitespace_and_isolation() {
         same_name_prop.proposal.base_revision_hash.as_deref(),
         Some(live_hash.as_str())
     );
-    // 自動冪等キーも空白差を吸収して重複排除
+    // 自動冪等キーも空白差を吸収して重複排除（実呼び出しで確認）
     let key_trimmed = compute_proposal_idempotency_key(&ProposeBibleChangeRequest {
         operation: BibleProposalOperation::UpdateEntry,
         target_entry_id: Some("entry_aoi".to_string()),
@@ -497,6 +497,30 @@ fn scenario_1_bible_string_hygiene_whitespace_and_isolation() {
         now_iso: String::new(),
     });
     assert_eq!(same_name_prop.proposal.idempotency_key, key_trimmed);
+    let same_name_dup = propose_bible_change(
+        &mut doc,
+        ProposeBibleChangeRequest {
+            operation: BibleProposalOperation::UpdateEntry,
+            target_entry_id: Some("entry_aoi".to_string()),
+            target_scope_kind: None,
+            target_scope_id: Some("ep_2".to_string()),
+            base_revision_hash: None,
+            idempotency_key: None,
+            payload: BibleProposalPayload {
+                title: Some("アオイ".to_string()),
+                ..Default::default()
+            },
+            reason: String::new(),
+            source_label: String::new(),
+            now_iso: String::new(),
+        },
+    )
+    .expect("auto idempotency key dedup with trimmed args");
+    assert!(same_name_dup.deduplicated);
+    assert_eq!(
+        same_name_dup.proposal.proposal_id,
+        same_name_prop.proposal.proposal_id
+    );
 
     // 空白付き別名更新 → Apply まで一貫成功
     let rename_prop = propose_bible_change(
@@ -683,9 +707,13 @@ fn scenario_1_bible_string_hygiene_whitespace_and_isolation() {
         assert!(propose_bible_change(&mut doc, op_bad).is_err());
     }
 
-    // 1.4 resolve_effective_bible_context: 空白 episode_id フォールバックと前後空白付き cut/scene/scope/entry 解決
+    // 1.4 resolve_effective_bible_context: 空白 episode_id フォールバックと前後空白付き adoption/revision/cut/scene/entry 解決
+    // current_version_number (2) と異なる v1「冬服仕様」を採用する ep_1 を用い、既定版フォールバックによる偽グリーンを防止
     let mut ctx_doc = base_bible_doc();
-    ctx_doc.adoptions[1].scope_id = " ep_2 ".to_string();
+    ctx_doc.scope.episode_id = Some("ep_1".to_string());
+    ctx_doc.adoptions[0].scope_id = " ep_1 ".to_string();
+    ctx_doc.adoptions[0].entry_id = " entry_aoi ".to_string();
+    ctx_doc.revisions[0].entry_id = " entry_aoi ".to_string();
     ctx_doc.casting_overrides[0].scope_id = " cut_01 ".to_string();
     ctx_doc.casting_overrides[0].entry_id = Some(" entry_aoi ".to_string());
     let resolved = resolve_effective_bible_context(
@@ -697,10 +725,13 @@ fn scenario_1_bible_string_hygiene_whitespace_and_isolation() {
             include_internal: false,
         },
     );
-    assert_eq!(resolved.episode_id.as_deref(), Some("ep_2"));
+    assert_eq!(resolved.episode_id.as_deref(), Some("ep_1"));
     assert_eq!(resolved.scene_id, None);
     assert_eq!(resolved.cut_id.as_deref(), Some("cut_01"));
-    assert_eq!(resolved.entries[0].adopted_version_number, 2);
+    assert_eq!(resolved.entries[0].adopted_version_number, 1);
+    assert_eq!(resolved.entries[0].adoption_source_kind, "各話");
+    assert_eq!(resolved.entries[0].adopted_version_id, "entry_aoi_v1");
+    assert_eq!(resolved.entries[0].summary, "冬服仕様");
     let costume = resolved
         .casting
         .iter()
@@ -717,6 +748,33 @@ fn scenario_2_bible_hash_collision_overflow_and_apply_undo_guards() {
     let mut e_split = base_bible_doc().entries.remove(0);
     e_split.rules = vec!["a".to_string(), "b".to_string()];
     let h_split = compute_entry_revision_hash(&e_split);
+    // 改行なし rules は旧来の rules.join("\n") ベース FNV-1a ハッシュ値と完全一致すること
+    let legacy_expected_hash = {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        let parts = [
+            e_split.entry_id.as_str(),
+            e_split.title.as_str(),
+            e_split.disambiguation_tag.as_str(),
+            e_split.summary.as_str(),
+            "a\nb",
+            e_split.details.as_str(),
+            "public",
+            "2",
+        ];
+        for part in parts {
+            for b in part.as_bytes() {
+                h ^= u64::from(*b);
+                h = h.wrapping_mul(0x0100_0000_01b3);
+            }
+            h ^= 0xff;
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+        format!("{h:016x}")
+    };
+    assert_eq!(
+        h_split, legacy_expected_hash,
+        "rules without newlines must keep exact legacy FNV-1a hash"
+    );
 
     let mut e_joined = e_split.clone();
     e_joined.rules = vec!["a\nb".to_string()];
@@ -1215,6 +1273,53 @@ fn scenario_2_bible_hash_collision_overflow_and_apply_undo_guards() {
         );
     }
 
+    // decide_bible_proposal(Apply) での note / now_iso 衛生拒否
+    manual_doc.proposals.push(BibleChangeProposal {
+        proposal_id: "p_note_hygiene".to_string(),
+        idempotency_key: "k_note_h".to_string(),
+        operation: BibleProposalOperation::CreateEntry,
+        target_entry_id: None,
+        target_scope_kind: None,
+        target_scope_id: None,
+        base_revision_hash: None,
+        payload: BibleProposalPayload {
+            title: Some("正常タイトル".to_string()),
+            ..Default::default()
+        },
+        reason: String::new(),
+        source_label: String::new(),
+        status: BibleProposalStatus::Pending,
+        diff_fields: Vec::new(),
+        conflict_fields: Vec::new(),
+        conflict_detail: None,
+        decision_note: None,
+        undo_snapshot: None,
+        created_at_iso: String::new(),
+        resolved_at_iso: None,
+    });
+    assert!(decide_bible_proposal(
+        &mut manual_doc,
+        DecideBibleProposalRequest {
+            proposal_id: "p_note_hygiene".to_string(),
+            decision: BibleProposalDecision::Apply,
+            note: "bad\x07note".to_string(),
+            allow_unpin: false,
+            now_iso: String::new(),
+        },
+    )
+    .is_err());
+    assert!(decide_bible_proposal(
+        &mut manual_doc,
+        DecideBibleProposalRequest {
+            proposal_id: "p_note_hygiene".to_string(),
+            decision: BibleProposalDecision::Apply,
+            note: String::new(),
+            allow_unpin: false,
+            now_iso: "2026-12-23\u{2028}T00:00:00Z".to_string(),
+        },
+    )
+    .is_err());
+
     // 未トリム title の手動提案は Apply 時にトリム保存される
     manual_doc.proposals.push(BibleChangeProposal {
         proposal_id: "p_trim_manual".to_string(),
@@ -1269,7 +1374,13 @@ fn scenario_2_bible_hash_collision_overflow_and_apply_undo_guards() {
 /// シナリオ 3: 外部送信見積もりの選択検証・未存在ID通知・後方互換 serde 往復
 #[test]
 fn scenario_3_bible_external_send_and_legacy_serde_roundtrip() {
-    let doc = base_bible_doc();
+    // current_version_number (2) と異なる ep_1 (v1「冬服仕様」) を空白付き ID で設定し、
+    // episode_id フォールバックや revision/adoption 空白照合の偽グリーンを防止
+    let mut doc = base_bible_doc();
+    doc.scope.episode_id = Some("ep_1".to_string());
+    doc.adoptions[0].scope_id = " ep_1 ".to_string();
+    doc.adoptions[0].entry_id = " entry_aoi ".to_string();
+    doc.revisions[0].entry_id = " entry_aoi ".to_string();
 
     // 3.1 空白のみ選択は拒否
     assert!(preview_bible_external_send(
@@ -1284,7 +1395,7 @@ fn scenario_3_bible_external_send_and_legacy_serde_roundtrip() {
     )
     .is_err());
 
-    // 3.2 空白・重複・未存在混在時の重複排除と not_found 通知
+    // 3.2 & 3.3 空白・重複・未存在混在時の重複排除・not_found 通知・空白 episode_id フォールバック
     let preview = preview_bible_external_send(
         &doc,
         &ExternalSendPreviewRequest {
@@ -1306,7 +1417,13 @@ fn scenario_3_bible_external_send_and_legacy_serde_roundtrip() {
     assert!(!preview.external_send_performed);
     assert_eq!(preview.outgoing_entries.len(), 1);
     assert_eq!(preview.outgoing_entries[0].entry_id, "entry_aoi");
-    assert_eq!(preview.outgoing_entries[0].adopted_version_number, 2);
+    assert_eq!(preview.outgoing_entries[0].adopted_version_number, 1);
+    assert_eq!(preview.outgoing_entries[0].adoption_source_kind, "各話");
+    assert_eq!(
+        preview.outgoing_entries[0].adopted_version_id,
+        "entry_aoi_v1"
+    );
+    assert_eq!(preview.outgoing_entries[0].summary, "冬服仕様");
 
     let not_found: Vec<_> = preview
         .excluded_items
