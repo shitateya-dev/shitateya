@@ -139,6 +139,7 @@ import {
   type TrimEditMode,
 } from "./proTrimEngine";
 import { SequenceTimebasePopover } from "./SequenceTimebasePopover";
+import { TimelineInterchangeModal } from "./TimelineInterchangeModal";
 import {
   clearActiveTimelineDragSession,
   computeDropTimeMs,
@@ -929,6 +930,8 @@ export function MultiTrackTimeline({
   });
   const [rulerSnapGuideMs, setRulerSnapGuideMs] = useState<number | null>(null);
   const [mixerOpen, setMixerOpen] = useState(initialMixerOpen);
+  const [interchangeModalOpen, setInterchangeModalOpen] = useState(false);
+  const interchangeTriggerRef = useRef<HTMLElement | null>(null);
   const [initialMarkersOverride, setInitialMarkersOverride] = useState(initialMarkersPanelOpen);
   const [clipContextMenu, setClipContextMenu] = useState<{
     trackId: string;
@@ -3951,6 +3954,10 @@ export function MultiTrackTimeline({
           onRenameSequence={handleRenameSequence}
           onDeleteSequence={handleDeleteSequence}
           onReframeToShort={handleReframeToShort}
+          onOpenTimelineInterchange={(triggerEl) => {
+            interchangeTriggerRef.current = triggerEl;
+            setInterchangeModalOpen(true);
+          }}
           onCreateCompoundClip={handleCreateCompoundClip}
           onOpenCompoundClip={handleOpenCompoundClip}
           onDecomposeCompoundClip={handleDecomposeCompoundClip}
@@ -6508,6 +6515,28 @@ export function MultiTrackTimeline({
             </div>
           );
         })()}
+      {interchangeModalOpen && timeline && (
+        <TimelineInterchangeModal
+          open={interchangeModalOpen}
+          onClose={() => setInterchangeModalOpen(false)}
+          timeline={{
+            ...timeline,
+            markers:
+              timeline.markers && timeline.markers.length > 0
+                ? timeline.markers
+                : activeMarkers.map((m) => ({
+                    id: m.id,
+                    timeMs: m.timeMs,
+                    label: m.name,
+                    colorHex: getMarkerColorMeta(m.color).hex,
+                    kind: "manual" as const,
+                  })),
+          }}
+          projectTitle={studio.project?.name}
+          mediaSourcePaths={(studio.mediaAssets ?? []).map((a) => a.path)}
+          returnFocusRef={interchangeTriggerRef}
+        />
+      )}
     </section>
   );
 }
