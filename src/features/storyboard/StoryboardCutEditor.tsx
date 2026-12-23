@@ -1,22 +1,65 @@
 import {
   AlertTriangle,
   ArrowLeftRight,
+  Bookmark,
   BookOpen,
   CheckCircle2,
+  ClipboardPaste,
   Clock,
+  Copy,
+  Download,
   FileImage,
+  GitCompare,
   GitCompareArrows,
   MapPin,
   Plus,
+  Redo2,
   RefreshCw,
+  Search,
+  Share2,
+  Star,
   Trash2,
+  Undo2,
   Upload,
   Users,
   Volume2,
 } from "lucide-react";
-import { type ChangeEvent, useRef, useState } from "react";
+import { type ChangeEvent, useEffect, useMemo, useRef, useState } from "react";
 import type { MediaPoolItem } from "../../app/studioTypes";
 import { CUT_VERSION_STATUS_LABELS, resolveActiveCutVersion } from "./cutReviewEngine";
+import {
+  addCutPreset,
+  buildCutCsvReport,
+  buildCutJsonPack,
+  buildCutMarkdownReport,
+  type CutAbSnapshot,
+  type CutDirectionPayload,
+  type CutExportFormat,
+  type CutHistoryState,
+  type CutImportPolicy,
+  captureCutSnapshot,
+  computeCutAbDiff,
+  createCutHistory,
+  createInitialCutPresets,
+  deleteCutPreset,
+  extractPayloadFromCut,
+  filterAndSortCutPresets,
+  formatCutPayloadSummary,
+  importCutJsonPack,
+  isCutPayloadEqual,
+  loadCutClipboard,
+  loadCutPresets,
+  MAX_CUT_HISTORY,
+  MAX_CUT_MEMO_LEN,
+  MAX_CUT_NAME_LEN,
+  pushCutHistory,
+  redoCutHistory,
+  type StoryboardCutPreset,
+  saveCutClipboard,
+  saveCutPresets,
+  toggleFavoriteCutPreset,
+  undoCutHistory,
+} from "./storyboardCutPresetsStore";
 import {
   formatDurationSecondsAndFrames,
   type StoryboardCharacterAppearance,
@@ -84,16 +127,249 @@ export function StoryboardCutEditor({
   const roughInputRef = useRef<HTMLInputElement>(null);
   const finalInputRef = useRef<HTMLInputElement>(null);
 
+  const [presets, setPresets] = useState<StoryboardCutPreset[]>(() => createInitialCutPresets());
+  const [clipboard, setClipboard] = useState<CutDirectionPayload | null>(null);
+  const [presetsOpen, setPresetsOpen] = useState(false);
+  const [compareOpen, setCompareOpen] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
+  const [presetName, setPresetName] = useState("");
+  const [presetMemo, setPresetMemo] = useState("");
+  const [presetSearch, setPresetSearch] = useState("");
+  const [snapshotA, setSnapshotA] = useState<CutAbSnapshot | null>(null);
+  const [snapshotB, setSnapshotB] = useState<CutAbSnapshot | null>(null);
+  const [exportFormat, setExportFormat] = useState<CutExportFormat>("markdown");
+  const [importPolicy, setImportPolicy] = useState<CutImportPolicy>("skip");
+  const [shareText, setShareText] = useState("");
+  const [feedback, setFeedback] = useState<{
+    tone: "ok" | "warn" | "error";
+    text: string;
+  } | null>(null);
+
+  const currentPayload = useMemo<CutDirectionPayload>(
+    () =>
+      cut
+        ? extractPayloadFromCut(cut)
+        : { durationMs: 3000, dialogue: "", directionNotes: "", audioLabel: "" },
+    [cut],
+  );
+
+  const [history, setHistory] = useState<CutHistoryState<CutDirectionPayload>>(() =>
+    createCutHistory(currentPayload),
+  );
+  const lastCutIdRef = useRef<string | null>(cut?.cutId ?? null);
+  const skipNextExternalPushRef = useRef(false);
+
+  useEffect(() => {
+    setPresets(loadCutPresets());
+    setClipboard(loadCutClipboard());
+  }, []);
+
+  useEffect(() => {
+    if (!cut) {
+      lastCutIdRef.current = null;
+      return;
+    }
+    if (lastCutIdRef.current !== cut.cutId) {
+      lastCutIdRef.current = cut.cutId;
+      skipNextExternalPushRef.current = false;
+      setHistory(createCutHistory(currentPayload));
+      return;
+    }
+    if (skipNextExternalPushRef.current) {
+      skipNextExternalPushRef.current = false;
+      return;
+    }
+    setHistory((prev) =>
+      isCutPayloadEqual(prev.present, currentPayload)
+        ? prev
+        : pushCutHistory(prev, currentPayload, MAX_CUT_HISTORY),
+    );
+  }, [cut, currentPayload]);
+
+  const filteredPresets = useMemo(
+    () => filterAndSortCutPresets(presets, presetSearch),
+    [presets, presetSearch],
+  );
+
+  const abDiff = useMemo(() => computeCutAbDiff(snapshotA, snapshotB), [snapshotA, snapshotB]);
+
   if (!cut) {
     return (
       <aside
         data-testid="storyboard-cut-editor"
-        className="flex w-[380px] shrink-0 flex-col items-center justify-center bg-[var(--bg-panel)] p-4 text-center text-[11px] text-[var(--text-muted)] xl:w-[440px]"
+        className="flex w-[380px] shrink-0 flex-col items-center justify-center bg-[var(--bg-panel)] p-4 text-center text-[11px] text-[var(--text-secondary)] xl:w-[440px]"
       >
         編集するカットを下段のボードから選択してください。
       </aside>
     );
   }
+
+  const pushFeedback = (tone: "ok" | "warn" | "error", text: string) => {
+    setFeedback({ tone, text });
+  };
+
+  const applyPayloadToCut = (target: CutDirectionPayload, label: string, pushHist: boolean) => {
+    skipNextExternalPushRef.current = true;
+    if (pushHist) {
+      setHistory((prev) => pushCutHistory(prev, target, MAX_CUT_HISTORY));
+    }
+    onUpdateCut(
+      cut.cutId,
+      {
+        durationMs: target.durationMs,
+        dialogue: target.dialogue,
+        directionNotes: target.directionNotes,
+        audioAttachment: target.audioLabel
+          ? {
+              label: target.audioLabel,
+              assetId: cut.audioAttachment?.assetId,
+              sourcePath: cut.audioAttachment?.sourcePath,
+              offsetMs: cut.audioAttachment?.offsetMs ?? 0,
+            }
+          : null,
+      },
+      label,
+    );
+  };
+
+  const handleUndoCut = () => {
+    if (history.past.length === 0) return;
+    const next = undoCutHistory(history);
+    setHistory(next);
+    applyPayloadToCut(next.present, "カット演出を戻す", false);
+    pushFeedback("ok", "カット演出を1つ戻しました。");
+  };
+
+  const handleRedoCut = () => {
+    if (history.future.length === 0) return;
+    const next = redoCutHistory(history);
+    setHistory(next);
+    applyPayloadToCut(next.present, "カット演出を進める", false);
+    pushFeedback("ok", "カット演出を1つ進めました。");
+  };
+
+  const handleCopyCutPayload = () => {
+    const saved = saveCutClipboard(currentPayload);
+    setClipboard(saved);
+    pushFeedback("ok", `${cut.cutCode} の尺・演出・セリフ・仮音声をコピーしました。`);
+  };
+
+  const handlePasteCutPayload = () => {
+    const loaded = loadCutClipboard() ?? clipboard;
+    if (!loaded) {
+      pushFeedback("warn", "貼り付けるカット演出がまだコピーされていません。");
+      return;
+    }
+    applyPayloadToCut(loaded, "コピーしたカット演出を貼り付け", true);
+    pushFeedback("ok", `${cut.cutCode} へコピー内容を貼り付けました。`);
+  };
+
+  const handleCaptureSnapshot = (slot: "A" | "B") => {
+    const snap = captureCutSnapshot(`${cut.cutCode} 案${slot}`, currentPayload);
+    if (slot === "A") {
+      setSnapshotA(snap);
+    } else {
+      setSnapshotB(snap);
+    }
+    setCompareOpen(true);
+    pushFeedback(
+      "ok",
+      `比較用の案${slot}（${(snap.payload.durationMs / 1000).toFixed(1)}s）を記録しました。`,
+    );
+  };
+
+  const handleSavePreset = () => {
+    const res = addCutPreset(presets, {
+      name: presetName,
+      memo: presetMemo,
+      payload: currentPayload,
+    });
+    if (!res.ok) {
+      pushFeedback("error", res.message);
+      return;
+    }
+    setPresets(res.presets);
+    saveCutPresets(res.presets);
+    setPresetName("");
+    setPresetMemo("");
+    pushFeedback("ok", res.message);
+  };
+
+  const handleToggleFavorite = (presetId: string) => {
+    const res = toggleFavoriteCutPreset(presets, presetId);
+    if (!res.ok) return;
+    setPresets(res.presets);
+    saveCutPresets(res.presets);
+    pushFeedback("ok", res.message);
+  };
+
+  const handleDeletePreset = (presetId: string) => {
+    const res = deleteCutPreset(presets, presetId);
+    if (!res.ok) {
+      pushFeedback("warn", res.message);
+      return;
+    }
+    setPresets(res.presets);
+    saveCutPresets(res.presets);
+    pushFeedback("ok", res.message);
+  };
+
+  const handleExportCutSheet = (overrideFormat?: CutExportFormat) => {
+    const fmt = overrideFormat ?? exportFormat;
+    const input = {
+      cutCode: cut.cutCode,
+      cutTitle: cut.title,
+      payload: currentPayload,
+      presets,
+      snapshotA,
+      snapshotB,
+    };
+    if (fmt === "markdown") {
+      setShareText(buildCutMarkdownReport(input));
+      pushFeedback("ok", "カット演出表（Markdown）を書き出しました。");
+    } else if (fmt === "csv") {
+      setShareText(buildCutCsvReport(input));
+      pushFeedback("ok", "カット演出表（CSV・BOM付）を書き出しました。");
+    } else {
+      const pack = buildCutJsonPack(input);
+      setShareText(pack.json);
+      if (pack.warning) {
+        pushFeedback("warn", pack.warning);
+      } else {
+        pushFeedback("ok", `共有パック（独自 ${pack.customCount} 件）を書き出しました。`);
+      }
+    }
+  };
+
+  const handleCopyShareText = () => {
+    if (!shareText.trim()) {
+      pushFeedback("warn", "先に「書出」でカット演出表を生成してください。");
+      return;
+    }
+    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(shareText).then(
+        () => pushFeedback("ok", "書き出し内容をクリップボードへコピーしました。"),
+        () => pushFeedback("warn", "下のテキスト欄から手動でコピーしてください。"),
+      );
+      return;
+    }
+    pushFeedback("warn", "下のテキスト欄から手動でコピーしてください。");
+  };
+
+  const handleImportCutPack = () => {
+    const res = importCutJsonPack(shareText, presets, importPolicy);
+    if (!res.ok) {
+      pushFeedback("error", res.message);
+      return;
+    }
+    setPresets(res.presets);
+    saveCutPresets(res.presets);
+    if (res.warnings.length > 0) {
+      pushFeedback("warn", `${res.message}（${res.warnings[0]}）`);
+    } else {
+      pushFeedback("ok", res.message);
+    }
+  };
 
   const visualMediaItems = mediaPool.filter(
     (item) => item.kind === "video" || item.kind === "photo",
@@ -286,15 +562,484 @@ export function StoryboardCutEditor({
             )}
           </button>
         </div>
-        <span className="shrink-0 text-[10px] tabular-nums text-[var(--text-muted)]">
+        <span className="shrink-0 text-[10px] tabular-nums text-[var(--text-secondary)]">
           上映 #{screeningOrder} · {cut.cutCode}
         </span>
       </div>
+
+      {/* Compact Cut Preset, Clipboard, A/B Compare & Share Bar */}
+      {activeTab === "cut" && (
+        <div
+          data-testid="cut-preset-ops-bar"
+          className="flex min-w-0 max-w-full shrink-0 flex-wrap items-center gap-1 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1"
+        >
+          <button
+            type="button"
+            data-testid="cut-undo-btn"
+            aria-label="カット演出を戻す"
+            disabled={history.past.length === 0}
+            onClick={handleUndoCut}
+            className="flex h-[20px] items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:bg-[var(--bg-surface)] disabled:text-[var(--text-secondary)]"
+          >
+            <Undo2 className="h-2.5 w-2.5" />
+            <span>戻す</span>
+          </button>
+          <button
+            type="button"
+            data-testid="cut-redo-btn"
+            aria-label="カット演出を進める"
+            disabled={history.future.length === 0}
+            onClick={handleRedoCut}
+            className="flex h-[20px] items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:bg-[var(--bg-surface)] disabled:text-[var(--text-secondary)]"
+          >
+            <Redo2 className="h-2.5 w-2.5" />
+            <span>進む</span>
+          </button>
+          <span
+            data-testid="cut-history-count"
+            className="px-0.5 text-[10px] tabular-nums text-[var(--text-secondary)]"
+          >
+            {history.past.length}/{MAX_CUT_HISTORY}
+          </span>
+          <span className="h-3 w-px bg-[var(--border-subtle)]" aria-hidden="true" />
+          <button
+            type="button"
+            data-testid="cut-copy-btn"
+            onClick={handleCopyCutPayload}
+            className="flex h-[20px] items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+          >
+            <Copy className="h-2.5 w-2.5" />
+            <span>コピー</span>
+          </button>
+          <button
+            type="button"
+            data-testid="cut-paste-btn"
+            disabled={!clipboard}
+            onClick={handlePasteCutPayload}
+            className="flex h-[20px] items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:bg-[var(--bg-surface)] disabled:text-[var(--text-secondary)]"
+          >
+            <ClipboardPaste className="h-2.5 w-2.5" />
+            <span>貼付</span>
+          </button>
+          <span className="h-3 w-px bg-[var(--border-subtle)]" aria-hidden="true" />
+          <button
+            type="button"
+            data-testid="cut-capture-a-btn"
+            onClick={() => handleCaptureSnapshot("A")}
+            className={`h-[20px] rounded-[2px] border px-1.5 text-[10px] font-medium ${
+              snapshotA
+                ? "border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
+                : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            }`}
+          >
+            A記録
+          </button>
+          <button
+            type="button"
+            data-testid="cut-capture-b-btn"
+            onClick={() => handleCaptureSnapshot("B")}
+            className={`h-[20px] rounded-[2px] border px-1.5 text-[10px] font-medium ${
+              snapshotB
+                ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            }`}
+          >
+            B記録
+          </button>
+          <button
+            type="button"
+            data-testid="cut-compare-toggle-btn"
+            aria-expanded={compareOpen}
+            onClick={() => setCompareOpen((prev) => !prev)}
+            className={`flex h-[20px] items-center gap-0.5 rounded-[2px] border px-1.5 text-[10px] font-medium ${
+              compareOpen
+                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            }`}
+          >
+            <GitCompare className="h-2.5 w-2.5" />
+            <span>比較</span>
+          </button>
+          {abDiff && (
+            <span
+              data-testid="cut-ab-diff-badge"
+              className="rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1.5 text-[10px] font-semibold tabular-nums text-[var(--tone-amber-fg)]"
+            >
+              差分 {abDiff.changedCount}項目
+            </span>
+          )}
+          <button
+            type="button"
+            data-testid="cut-presets-toggle-btn"
+            aria-expanded={presetsOpen}
+            onClick={() => {
+              setPresetsOpen((prev) => !prev);
+              setShareOpen(false);
+            }}
+            className={`flex h-[20px] items-center gap-0.5 rounded-[2px] border px-1.5 text-[10px] font-medium ${
+              presetsOpen
+                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            }`}
+          >
+            <Bookmark className="h-2.5 w-2.5" />
+            <span>型 ({presets.length})</span>
+          </button>
+          <button
+            type="button"
+            data-testid="cut-share-toggle-btn"
+            aria-expanded={shareOpen}
+            onClick={() => {
+              const next = !shareOpen;
+              setShareOpen(next);
+              if (next) {
+                setPresetsOpen(false);
+                setCompareOpen(false);
+                if (!shareText.trim()) handleExportCutSheet(exportFormat);
+              }
+            }}
+            className={`flex h-[20px] items-center gap-0.5 rounded-[2px] border px-1.5 text-[10px] font-medium ${
+              shareOpen
+                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            }`}
+          >
+            <Share2 className="h-2.5 w-2.5" />
+            <span>共有</span>
+          </button>
+        </div>
+      )}
 
       {/* Scrollable Editor Body */}
       <div className="min-h-0 flex-1 space-y-2.5 overflow-y-auto p-2.5">
         {activeTab === "cut" ? (
           <>
+            {feedback && (
+              <div
+                data-testid="cut-preset-feedback"
+                role="status"
+                className={`flex items-center justify-between gap-2 rounded-[3px] border px-2 py-1 text-[10px] ${
+                  feedback.tone === "error"
+                    ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
+                    : feedback.tone === "warn"
+                      ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                      : "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
+                }`}
+              >
+                <span className="min-w-0 flex-1 leading-snug">{feedback.text}</span>
+                <button
+                  type="button"
+                  onClick={() => setFeedback(null)}
+                  className="shrink-0 rounded-[2px] px-1 text-[10px] underline-offset-2 hover:underline"
+                >
+                  閉じる
+                </button>
+              </div>
+            )}
+
+            {/* 2-Plan A/B Compare Drawer */}
+            {compareOpen && (
+              <div
+                data-testid="cut-compare-drawer"
+                className="space-y-1.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="flex items-center gap-1 text-[10px] font-semibold text-[var(--text-primary)]">
+                    <GitCompare className="h-3 w-3 text-[var(--tone-amber-fg)]" />
+                    2案比較（A / B）
+                  </span>
+                  {abDiff && (
+                    <span className="text-[10px] font-semibold tabular-nums text-[var(--tone-amber-fg)]">
+                      {abDiff.summary}
+                    </span>
+                  )}
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <div className="space-y-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-1.5 text-[10px]">
+                    <div className="flex items-center justify-between">
+                      <strong className="text-[var(--tone-blue-fg)]">案A</strong>
+                      {snapshotA && (
+                        <button
+                          type="button"
+                          data-testid="cut-recall-a-btn"
+                          onClick={() => {
+                            applyPayloadToCut(snapshotA.payload, "比較案Aを呼び出し", true);
+                            pushFeedback("ok", "比較案Aの内容を適用しました。");
+                          }}
+                          className="rounded-[2px] border border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] px-1 text-[10px] text-[var(--tone-blue-fg)] hover:bg-[var(--tone-blue-bg-hover)]"
+                        >
+                          呼出
+                        </button>
+                      )}
+                    </div>
+                    <p className="truncate text-[var(--text-secondary)]">
+                      {snapshotA ? formatCutPayloadSummary(snapshotA.payload) : "未記録"}
+                    </p>
+                    {snapshotA?.payload.directionNotes && (
+                      <p className="truncate text-[var(--text-primary)]">
+                        {snapshotA.payload.directionNotes}
+                      </p>
+                    )}
+                  </div>
+                  <div className="space-y-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-1.5 text-[10px]">
+                    <div className="flex items-center justify-between">
+                      <strong className="text-[var(--tone-amber-fg)]">案B</strong>
+                      {snapshotB && (
+                        <button
+                          type="button"
+                          data-testid="cut-recall-b-btn"
+                          onClick={() => {
+                            applyPayloadToCut(snapshotB.payload, "比較案Bを呼び出し", true);
+                            pushFeedback("ok", "比較案Bの内容を適用しました。");
+                          }}
+                          className="rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1 text-[10px] text-[var(--tone-amber-fg)] hover:bg-[var(--tone-amber-bg-hover)]"
+                        >
+                          呼出
+                        </button>
+                      )}
+                    </div>
+                    <p className="truncate text-[var(--text-secondary)]">
+                      {snapshotB ? formatCutPayloadSummary(snapshotB.payload) : "未記録"}
+                    </p>
+                    {snapshotB?.payload.directionNotes && (
+                      <p className="truncate text-[var(--text-primary)]">
+                        {snapshotB.payload.directionNotes}
+                      </p>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Custom Cut Direction Presets Drawer */}
+            {presetsOpen && (
+              <div
+                data-testid="cut-presets-drawer"
+                className="space-y-2 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="flex items-center gap-1 text-[10px] font-semibold text-[var(--text-primary)]">
+                    <Bookmark className="h-3 w-3 text-[var(--accent-focus)]" />
+                    演出テンプレート管理
+                  </span>
+                  <span className="text-[10px] tabular-nums text-[var(--text-secondary)]">
+                    {filteredPresets.length} / {presets.length} 件
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 gap-1.5">
+                  <div className="flex items-center gap-1">
+                    <input
+                      type="text"
+                      data-testid="cut-preset-name-input"
+                      aria-label="新しい演出テンプレート名"
+                      maxLength={MAX_CUT_NAME_LEN}
+                      value={presetName}
+                      onChange={(e) => setPresetName(e.target.value)}
+                      placeholder="テンプレート名（例: 夕景ロング余韻）"
+                      className="h-[24px] min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-[10px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      data-testid="cut-preset-save-btn"
+                      onClick={handleSavePreset}
+                      className="h-[24px] shrink-0 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                    >
+                      保存
+                    </button>
+                  </div>
+                  <input
+                    type="text"
+                    data-testid="cut-preset-memo-input"
+                    aria-label="演出テンプレートのメモ"
+                    maxLength={MAX_CUT_MEMO_LEN}
+                    value={presetMemo}
+                    onChange={(e) => setPresetMemo(e.target.value)}
+                    placeholder="用途メモ（任意・章末の引き・間など）"
+                    className="h-[22px] w-full rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 text-[10px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+                  />
+                </div>
+
+                <div className="flex items-center gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5">
+                  <Search className="h-3 w-3 shrink-0 text-[var(--text-secondary)]" />
+                  <input
+                    type="text"
+                    data-testid="cut-preset-search-input"
+                    aria-label="演出テンプレートを検索"
+                    value={presetSearch}
+                    onChange={(e) => setPresetSearch(e.target.value)}
+                    placeholder="テンプレート名・メモ・演出指示で検索"
+                    className="h-[22px] min-w-0 flex-1 bg-transparent text-[10px] text-[var(--text-primary)] focus:outline-none"
+                  />
+                </div>
+
+                <div className="max-h-[180px] space-y-1 overflow-y-auto pr-0.5">
+                  {filteredPresets.length === 0 ? (
+                    <p className="py-2 text-center text-[10px] text-[var(--text-secondary)]">
+                      該当するテンプレートはありません。
+                    </p>
+                  ) : (
+                    filteredPresets.map((preset) => (
+                      <div
+                        key={preset.id}
+                        data-testid="cut-preset-card"
+                        className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-1.5"
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <div className="flex min-w-0 items-center gap-1">
+                            <button
+                              type="button"
+                              aria-label={`${preset.name}を先頭固定`}
+                              onClick={() => handleToggleFavorite(preset.id)}
+                              className={`flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-[2px] hover:bg-[var(--bg-hover)] ${
+                                preset.favorite
+                                  ? "text-[var(--tone-amber-fg)]"
+                                  : "text-[var(--text-secondary)]"
+                              }`}
+                            >
+                              <Star
+                                className="h-2.5 w-2.5"
+                                fill={preset.favorite ? "currentColor" : "none"}
+                              />
+                            </button>
+                            <span className="truncate text-[10px] font-semibold text-[var(--text-primary)]">
+                              {preset.name}
+                            </span>
+                            {preset.builtIn && (
+                              <span className="shrink-0 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 text-[10px] text-[var(--text-secondary)]">
+                                既定
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex shrink-0 items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                applyPayloadToCut(
+                                  preset.payload,
+                                  `テンプレート「${preset.name}」を適用`,
+                                  true,
+                                );
+                                pushFeedback("ok", `「${preset.name}」を適用しました。`);
+                              }}
+                              className="h-[18px] rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-1.5 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                            >
+                              適用
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={`${preset.name}を削除`}
+                              disabled={preset.builtIn}
+                              onClick={() => handleDeletePreset(preset.id)}
+                              className="flex h-[18px] w-[18px] items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:text-[var(--status-danger)] disabled:cursor-not-allowed disabled:text-[var(--text-secondary)]"
+                            >
+                              <Trash2 className="h-2.5 w-2.5" />
+                            </button>
+                          </div>
+                        </div>
+                        <div className="mt-0.5 flex items-center justify-between gap-2 text-[10px] text-[var(--text-secondary)]">
+                          <span className="truncate">
+                            {preset.memo || preset.payload.directionNotes || "メモなし"}
+                          </span>
+                          <span className="shrink-0 tabular-nums">
+                            {(preset.payload.durationMs / 1000).toFixed(1)}s
+                          </span>
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* 3-Format Export & Safe JSON Import Drawer */}
+            {shareOpen && (
+              <div
+                data-testid="cut-share-drawer"
+                className="space-y-2 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="flex items-center gap-1 text-[10px] font-semibold text-[var(--text-primary)]">
+                    <Share2 className="h-3 w-3 text-[var(--accent-focus)]" />
+                    カット演出表の書出・共有パック読込
+                  </span>
+                  <div className="flex items-center gap-0.5">
+                    {(["markdown", "csv", "json"] as const).map((fmt) => (
+                      <button
+                        key={fmt}
+                        type="button"
+                        data-testid={`cut-share-format-${fmt}`}
+                        onClick={() => {
+                          setExportFormat(fmt);
+                          handleExportCutSheet(fmt);
+                        }}
+                        className={`h-[19px] rounded-[2px] border px-1.5 text-[10px] font-medium ${
+                          exportFormat === fmt
+                            ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                            : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                        }`}
+                      >
+                        {fmt === "markdown" ? "MD" : fmt === "csv" ? "CSV" : "JSON"}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                  <label className="flex items-center gap-1 text-[10px] text-[var(--text-secondary)]">
+                    <span>重複時の扱い</span>
+                    <select
+                      data-testid="cut-import-policy-select"
+                      value={importPolicy}
+                      onChange={(e) => setImportPolicy(e.target.value as CutImportPolicy)}
+                      className="h-[22px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)]"
+                    >
+                      <option value="skip">スキップ</option>
+                      <option value="overwrite">上書き</option>
+                      <option value="rename">別名保存</option>
+                    </select>
+                  </label>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      data-testid="cut-export-btn"
+                      onClick={() => handleExportCutSheet()}
+                      className="flex h-[22px] items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                    >
+                      <Download className="h-2.5 w-2.5" />
+                      <span>書出</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="cut-export-copy-btn"
+                      onClick={handleCopyShareText}
+                      className="flex h-[22px] items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                    >
+                      <Copy className="h-2.5 w-2.5" />
+                      <span>コピー</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="cut-import-btn"
+                      onClick={handleImportCutPack}
+                      className="flex h-[22px] items-center gap-0.5 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                    >
+                      <Upload className="h-2.5 w-2.5" />
+                      <span>読込</span>
+                    </button>
+                  </div>
+                </div>
+
+                <textarea
+                  data-testid="cut-share-textarea"
+                  rows={5}
+                  value={shareText}
+                  onChange={(e) => setShareText(e.target.value)}
+                  placeholder="ここに書出結果が表示されます。JSON 共有パックを貼り付けて「読込」で復元できます。"
+                  className="w-full resize-y rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 py-1.5 font-mono text-[10px] leading-relaxed text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+                />
+              </div>
+            )}
             {/* Cut Code & Title */}
             <div className="grid grid-cols-[96px_1fr] gap-2">
               <label className="flex flex-col gap-1">
@@ -433,7 +1178,7 @@ export function StoryboardCutEditor({
                     onClick={() =>
                       onUpdateCut(cut.cutId, { audioAttachment: null }, "仮音声メモをクリア")
                     }
-                    className="text-[10px] text-[var(--text-muted)] hover:text-[var(--status-danger)]"
+                    className="text-[10px] text-[var(--text-secondary)] hover:text-[var(--status-danger)]"
                   >
                     解除
                   </button>
@@ -553,7 +1298,7 @@ export function StoryboardCutEditor({
                     <button
                       type="button"
                       onClick={() => onClearFinalMedia(cut.cutId)}
-                      className="h-[24px] rounded-[2px] px-1.5 text-[10px] text-[var(--text-muted)] hover:text-[var(--status-danger)]"
+                      className="h-[24px] rounded-[2px] px-1.5 text-[10px] text-[var(--text-secondary)] hover:text-[var(--status-danger)]"
                     >
                       本番解除
                     </button>
@@ -633,7 +1378,7 @@ export function StoryboardCutEditor({
                     type="button"
                     data-testid="cut-detach-story-context-btn"
                     onClick={() => onUpdateStoryContext(cut.cutId, null)}
-                    className="shrink-0 text-[10px] text-[var(--text-muted)] hover:text-[var(--status-danger)]"
+                    className="shrink-0 text-[10px] text-[var(--text-secondary)] hover:text-[var(--status-danger)]"
                   >
                     参照解除
                   </button>
@@ -748,7 +1493,9 @@ export function StoryboardCutEditor({
                     </button>
                   </div>
                   {cut.storyContext.characters.length === 0 ? (
-                    <p className="text-[10px] text-[var(--text-muted)]">登場人物は未登録です。</p>
+                    <p className="text-[10px] text-[var(--text-secondary)]">
+                      登場人物は未登録です。
+                    </p>
                   ) : (
                     <div className="space-y-1.5">
                       {cut.storyContext.characters.map((ch) => (
@@ -779,7 +1526,7 @@ export function StoryboardCutEditor({
                               type="button"
                               aria-label={`${ch.name}を削除`}
                               onClick={() => handleRemoveCharacter(ch.id)}
-                              className="flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:text-[var(--status-danger)]"
+                              className="flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:text-[var(--status-danger)]"
                             >
                               <Trash2 className="h-3 w-3" />
                             </button>
