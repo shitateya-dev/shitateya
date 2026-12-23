@@ -1,5 +1,23 @@
-import { RotateCcw, Sparkles } from "lucide-react";
 import {
+  ChevronDown,
+  ChevronRight,
+  ClipboardCopy,
+  ClipboardPaste,
+  Copy,
+  Download,
+  FileJson,
+  Redo2,
+  RotateCcw,
+  Save,
+  Search,
+  Sparkles,
+  Star,
+  Trash2,
+  Undo2,
+  Upload,
+} from "lucide-react";
+import {
+  type ChangeEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
   useCallback,
@@ -23,6 +41,58 @@ import {
 } from "../photo/photoCompareEyedropperStore";
 import { TONE_EYEDROPPER_OPTIONS } from "../photo/toneBalanceEyedropper";
 import { InspectorSlider } from "./InspectorSlider";
+import {
+  areLevelsHslSnapshotsEqual,
+  cloneLevelsHslSnapshot,
+  copyLevelsHslToClipboard,
+  countActivePhotoLevelsHslFavorites,
+  countLevelsHslDiffItems,
+  createLevelsHslHistory,
+  deletePhotoLevelsHslRecipe,
+  exportPhotoLevelsHslPackJson,
+  filterAndSortPhotoLevelsHslRecipes,
+  getLevelsHslClipboard,
+  hasLevelsHslClipboard,
+  importPhotoLevelsHslPackJson,
+  type LevelsHslHistoryState,
+  type LevelsHslSnapshot,
+  loadPhotoLevelsHslRecipeState,
+  type PhotoLevelsHslDuplicateMode,
+  type PhotoLevelsHslRecipe,
+  type PhotoLevelsHslRecipeState,
+  recordLevelsHslHistory,
+  redoLevelsHslHistory,
+  savePhotoLevelsHslRecipe,
+  savePhotoLevelsHslRecipeState,
+  subscribeLevelsHslClipboard,
+  togglePhotoLevelsHslFavorite,
+  undoLevelsHslHistory,
+} from "./photoLevelsHslPresetStore";
+
+const LH_DISABLED_BTN_CLASS =
+  "disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100";
+
+type LhFeedbackTone = "ok" | "warn" | "error";
+
+const LH_FEEDBACK_TONE_CLASS: Record<LhFeedbackTone, string> = {
+  ok: "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]",
+  warn: "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]",
+  error: "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]",
+};
+
+const ACTIVE_CHANNEL_TEXT_CLASS: Record<LevelsChannelId, string> = {
+  rgb: "text-[var(--text-primary)]",
+  r: "text-[var(--btn-danger-fg)]",
+  g: "text-[var(--tone-emerald-fg)]",
+  b: "text-[var(--tone-blue-fg)]",
+};
+
+const CHANNEL_DOT_BG_CLASS: Record<LevelsChannelId, string> = {
+  rgb: "bg-[var(--text-primary)]",
+  r: "bg-[var(--axis-x-fg)]",
+  g: "bg-[var(--axis-y-fg)]",
+  b: "bg-[var(--axis-z-fg)]",
+};
 
 // ---------------------------------------------------------------------------
 // Levels (レベル補正) Pure Data & Pixel Evaluation
@@ -835,6 +905,12 @@ export interface PhotoLevelsHslPanelProps {
   initialHslBand?: HslColorBandId;
   onLevelsChange?: (next: LevelsState) => void;
   onHslChange?: (next: HslMixerState) => void;
+  /** Optional initial state for the custom recipe library section. */
+  defaultRecipesOpen?: boolean;
+  /** Optional initial state for the JSON share pack drawer. */
+  defaultShareOpen?: boolean;
+  /** Optional storage override for isolated tests. */
+  recipeStorage?: Storage | null;
 }
 
 interface NumericDraftState {
@@ -888,6 +964,9 @@ export function PhotoLevelsHslPanel({
   initialHslBand = "master",
   onLevelsChange,
   onHslChange,
+  defaultRecipesOpen = true,
+  defaultShareOpen = false,
+  recipeStorage,
 }: PhotoLevelsHslPanelProps) {
   const [localLevels, setLocalLevels] = useState<LevelsState>(() => createDefaultLevelsState());
   const [localHsl, setLocalHsl] = useState<HslMixerState>(() => createDefaultHslMixerState());
@@ -904,6 +983,27 @@ export function PhotoLevelsHslPanel({
   const numericEditSettledRef = useRef(true);
   const activeChannelRef = useRef(activeLevelsChannel);
   activeChannelRef.current = activeLevelsChannel;
+
+  // Dedicated Undo/Redo history, A/B comparison, clipboard, and custom recipes state.
+  const [history, setHistory] = useState<LevelsHslHistoryState>(() => createLevelsHslHistory());
+  const [snapshotA, setSnapshotA] = useState<LevelsHslSnapshot | null>(null);
+  const [snapshotB, setSnapshotB] = useState<LevelsHslSnapshot | null>(null);
+  const [abView, setAbView] = useState<"a" | "b" | null>(null);
+  const [hasClipboard, setHasClipboard] = useState<boolean>(() => hasLevelsHslClipboard());
+  const [recipeState, setRecipeState] = useState<PhotoLevelsHslRecipeState>(() =>
+    loadPhotoLevelsHslRecipeState(recipeStorage),
+  );
+  const [recipesOpen, setRecipesOpen] = useState(defaultRecipesOpen);
+  const [shareOpen, setShareOpen] = useState(defaultShareOpen);
+  const [recipeName, setRecipeName] = useState("");
+  const [recipeMemo, setRecipeMemo] = useState("");
+  const [recipeQuery, setRecipeQuery] = useState("");
+  const [favoritesOnly, setFavoritesOnly] = useState(false);
+  const [jsonText, setJsonText] = useState("");
+  const [duplicateMode, setDuplicateMode] = useState<PhotoLevelsHslDuplicateMode>("skip");
+  const [feedback, setFeedback] = useState<{ tone: LhFeedbackTone; message: string } | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const lastEmittedRef = useRef<LevelsHslSnapshot | null>(null);
 
   const compareEyedropperState = usePhotoCompareEyedropperState();
 
@@ -942,6 +1042,14 @@ export function PhotoLevelsHslPanel({
 
   const commitLevels = (next: LevelsState) => {
     if (areLevelsStatesEqual(next, latestLevelsRef.current)) return;
+    const prevSnap: LevelsHslSnapshot = {
+      levels: latestLevelsRef.current,
+      hsl: latestHslRef.current,
+    };
+    const nextSnap: LevelsHslSnapshot = { levels: next, hsl: latestHslRef.current };
+    setHistory((h) => recordLevelsHslHistory(h, prevSnap, nextSnap));
+    if (abView === "a") setAbView("b");
+    lastEmittedRef.current = cloneLevelsHslSnapshot(nextSnap);
     latestLevelsRef.current = next;
     if (!latestControlledLevelsRef.current) {
       setLocalLevels(next);
@@ -951,12 +1059,75 @@ export function PhotoLevelsHslPanel({
 
   const commitHsl = (next: HslMixerState) => {
     if (areHslMixerStatesEqual(next, latestHslRef.current)) return;
+    const prevSnap: LevelsHslSnapshot = {
+      levels: latestLevelsRef.current,
+      hsl: latestHslRef.current,
+    };
+    const nextSnap: LevelsHslSnapshot = { levels: latestLevelsRef.current, hsl: next };
+    setHistory((h) => recordLevelsHslHistory(h, prevSnap, nextSnap));
+    if (abView === "a") setAbView("b");
+    lastEmittedRef.current = cloneLevelsHslSnapshot(nextSnap);
     latestHslRef.current = next;
     if (!latestControlledHslRef.current) {
       setLocalHsl(next);
     }
     latestOnHslChangeRef.current?.(next);
   };
+
+  const applySnapshotDirectly = (target: LevelsHslSnapshot, recordUndo: boolean) => {
+    const clean = cloneLevelsHslSnapshot(target);
+    const prevSnap: LevelsHslSnapshot = {
+      levels: latestLevelsRef.current,
+      hsl: latestHslRef.current,
+    };
+    if (recordUndo) {
+      setHistory((h) => recordLevelsHslHistory(h, prevSnap, clean));
+    }
+    lastEmittedRef.current = clean;
+    latestLevelsRef.current = clean.levels;
+    latestHslRef.current = clean.hsl;
+    if (!latestControlledLevelsRef.current) {
+      setLocalLevels(clean.levels);
+    }
+    if (!latestControlledHslRef.current) {
+      setLocalHsl(clean.hsl);
+    }
+    if (!areLevelsStatesEqual(clean.levels, prevSnap.levels)) {
+      latestOnLevelsChangeRef.current?.(clean.levels);
+    }
+    if (!areHslMixerStatesEqual(clean.hsl, prevSnap.hsl)) {
+      latestOnHslChangeRef.current?.(clean.hsl);
+    }
+  };
+
+  useEffect(() => {
+    setHasClipboard(hasLevelsHslClipboard());
+    return subscribeLevelsHslClipboard(() => {
+      setHasClipboard(hasLevelsHslClipboard());
+    });
+  }, []);
+
+  useEffect(() => {
+    if (recipeStorage !== undefined) {
+      setRecipeState(loadPhotoLevelsHslRecipeState(recipeStorage));
+    }
+  }, [recipeStorage]);
+
+  // Reset per-layer Undo/Redo & A/B only on true external controlled prop changes.
+  useEffect(() => {
+    if (!controlledLevels && !controlledHsl) return;
+    const incoming: LevelsHslSnapshot = { levels, hsl };
+    if (lastEmittedRef.current && areLevelsHslSnapshotsEqual(incoming, lastEmittedRef.current)) {
+      return;
+    }
+    if (lastEmittedRef.current !== null) {
+      setHistory(createLevelsHslHistory());
+      setSnapshotA(null);
+      setSnapshotB(null);
+      setAbView(null);
+    }
+    lastEmittedRef.current = cloneLevelsHslSnapshot(incoming);
+  }, [controlledLevels, controlledHsl, levels, hsl]);
 
   const dragControllerRef = useRef<ReturnType<typeof createLevelsDragController> | null>(null);
   if (!dragControllerRef.current) {
@@ -971,6 +1142,11 @@ export function PhotoLevelsHslPanel({
           ...current,
           [channel]: spec,
         };
+        const prevSnap: LevelsHslSnapshot = { levels: current, hsl: latestHslRef.current };
+        const nextSnap: LevelsHslSnapshot = { levels: next, hsl: latestHslRef.current };
+        setHistory((h) => recordLevelsHslHistory(h, prevSnap, nextSnap));
+        lastEmittedRef.current = cloneLevelsHslSnapshot(nextSnap);
+        latestLevelsRef.current = next;
         if (!latestControlledLevelsRef.current) {
           setLocalLevels(next);
         }
@@ -1394,8 +1570,276 @@ export function PhotoLevelsHslPanel({
   );
   const previewBeforeHex = useMemo(() => formatRgbHex(previewBaseRgb), [previewBaseRgb]);
 
+  const currentSnapshot: LevelsHslSnapshot = useMemo(() => ({ levels, hsl }), [levels, hsl]);
+  const abDiffCount = useMemo(() => {
+    if (!snapshotA) return 0;
+    const compareTarget = abView === "a" ? (snapshotB ?? currentSnapshot) : currentSnapshot;
+    return countLevelsHslDiffItems(snapshotA, compareTarget);
+  }, [abView, currentSnapshot, snapshotA, snapshotB]);
+  const favoriteSet = useMemo(() => new Set(recipeState.favoriteIds), [recipeState.favoriteIds]);
+  const favoriteCount = useMemo(
+    () => countActivePhotoLevelsHslFavorites(recipeState),
+    [recipeState],
+  );
+  const visibleRecipes = useMemo(
+    () => filterAndSortPhotoLevelsHslRecipes(recipeState, recipeQuery, favoritesOnly),
+    [recipeState, recipeQuery, favoritesOnly],
+  );
+
+  const persistRecipes = (next: PhotoLevelsHslRecipeState) => {
+    setRecipeState(next);
+    savePhotoLevelsHslRecipeState(next, recipeStorage);
+  };
+
+  const handleUndo = () => {
+    if (disabled || history.past.length === 0) return;
+    const res = undoLevelsHslHistory(history, currentSnapshot);
+    if (!res.snapshot) return;
+    setHistory(res.history);
+    applySnapshotDirectly(res.snapshot, false);
+    setFeedback({ tone: "ok", message: "直前のレベル・HSL 設定へ戻しました" });
+  };
+
+  const handleRedo = () => {
+    if (disabled || history.future.length === 0) return;
+    const res = redoLevelsHslHistory(history, currentSnapshot);
+    if (!res.snapshot) return;
+    setHistory(res.history);
+    applySnapshotDirectly(res.snapshot, false);
+    setFeedback({ tone: "ok", message: "レベル・HSL 設定をやり直しました" });
+  };
+
+  const handleCopyAll = () => {
+    copyLevelsHslToClipboard(currentSnapshot);
+    setFeedback({ tone: "ok", message: "レベル・HSL 設定一式をコピーしました" });
+  };
+
+  const handlePasteAll = () => {
+    if (disabled) return;
+    const copied = getLevelsHslClipboard();
+    if (!copied) {
+      setFeedback({ tone: "warn", message: "先に設定一式をコピーしてください" });
+      return;
+    }
+    applySnapshotDirectly(copied, true);
+    setFeedback({ tone: "ok", message: "コピーしたレベル・HSL 設定を貼り付けました" });
+  };
+
+  const handleStoreSnapshotA = () => {
+    setSnapshotA(cloneLevelsHslSnapshot(currentSnapshot));
+    setSnapshotB(null);
+    setAbView("b");
+    setFeedback({ tone: "ok", message: "現在の設定を比較基準（案A）として記憶しました" });
+  };
+
+  const handleToggleAB = () => {
+    if (disabled || !snapshotA) return;
+    if (abView === "a") {
+      const targetB = snapshotB ?? currentSnapshot;
+      setAbView("b");
+      applySnapshotDirectly(targetB, false);
+      setFeedback({ tone: "ok", message: "追い込み後（案B）へ切り替えました" });
+    } else {
+      setSnapshotB(cloneLevelsHslSnapshot(currentSnapshot));
+      setAbView("a");
+      applySnapshotDirectly(snapshotA, false);
+      setFeedback({ tone: "ok", message: "比較基準（案A）へ切り替えました" });
+    }
+  };
+
+  const handleSaveRecipe = () => {
+    const res = savePhotoLevelsHslRecipe(recipeState, {
+      name: recipeName,
+      memo: recipeMemo,
+      levels,
+      hsl,
+    });
+    if (!res.ok) {
+      setFeedback({ tone: "error", message: res.error });
+      return;
+    }
+    persistRecipes(res.state);
+    setRecipeName("");
+    setRecipeMemo("");
+    setFeedback({ tone: "ok", message: `レシピ「${res.recipe.name}」を保存しました` });
+  };
+
+  const handleApplyRecipe = (recipe: PhotoLevelsHslRecipe) => {
+    if (disabled) return;
+    applySnapshotDirectly({ levels: recipe.levels, hsl: recipe.hsl }, true);
+    setFeedback({ tone: "ok", message: `レシピ「${recipe.name}」を適用しました` });
+  };
+
+  const handleDeleteRecipe = (recipe: PhotoLevelsHslRecipe) => {
+    persistRecipes(deletePhotoLevelsHslRecipe(recipeState, recipe.id));
+    setFeedback({ tone: "warn", message: `レシピ「${recipe.name}」を削除しました` });
+  };
+
+  const handleToggleFavorite = (recipeId: string) => {
+    persistRecipes(togglePhotoLevelsHslFavorite(recipeState, recipeId));
+  };
+
+  const handleExportJson = async () => {
+    const res = exportPhotoLevelsHslPackJson(recipeState.recipes);
+    if (!res.ok) {
+      setFeedback({ tone: "warn", message: res.error });
+      return;
+    }
+    setJsonText(res.json);
+    setShareOpen(true);
+    try {
+      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(res.json);
+      }
+    } catch {
+      // Ignore clipboard failures in restricted environments.
+    }
+    setFeedback({ tone: "ok", message: `自作レシピ ${res.count}件の JSON を書き出しました` });
+  };
+
+  const handleDownloadJson = () => {
+    const res = exportPhotoLevelsHslPackJson(recipeState.recipes);
+    if (!res.ok) {
+      setFeedback({ tone: "warn", message: res.error });
+      return;
+    }
+    setJsonText(res.json);
+    const blob = new Blob([res.json], { type: "application/json;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = "photo-levels-hsl-recipes.json";
+    anchor.click();
+    URL.revokeObjectURL(url);
+    setFeedback({ tone: "ok", message: `自作レシピ ${res.count}件をファイル保存しました` });
+  };
+
+  const handleImportJson = (raw: string) => {
+    const res = importPhotoLevelsHslPackJson(recipeState, raw, duplicateMode);
+    if (!res.ok) {
+      setFeedback({ tone: "error", message: res.error ?? "取り込みに失敗しました" });
+      return;
+    }
+    persistRecipes(res.state);
+    setFeedback({
+      tone: res.rejected > 0 ? "warn" : "ok",
+      message: `取込完了: 追加 ${res.added} / 上書 ${res.overwritten} / 省略 ${res.skipped} / 除外 ${res.rejected}`,
+    });
+  };
+
+  const handleImportFile = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file || disabled) return;
+    try {
+      const content = await file.text();
+      setJsonText(content);
+      handleImportJson(content);
+    } catch {
+      setFeedback({ tone: "error", message: "ファイルの読み込みに失敗しました" });
+    }
+  };
+
   return (
     <div data-testid="photo-levels-hsl-panel" className="space-y-3 px-2.5 py-2">
+      {/* Compact Operations Bar: Copy/Paste + A/B Snapshot Compare + Undo/Redo */}
+      <div
+        data-testid="levels-hsl-ops-bar"
+        className="space-y-1 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/75 p-1.5"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-1">
+          <div className="flex flex-wrap items-center gap-1">
+            <button
+              type="button"
+              disabled={disabled}
+              data-testid="levels-hsl-copy-btn"
+              onClick={handleCopyAll}
+              className={`flex h-[22px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${LH_DISABLED_BTN_CLASS}`}
+            >
+              <ClipboardCopy className="h-3 w-3 shrink-0" />
+              <span>コピー</span>
+            </button>
+            <button
+              type="button"
+              disabled={disabled || !hasClipboard}
+              data-testid="levels-hsl-paste-btn"
+              onClick={handlePasteAll}
+              className={`flex h-[22px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${LH_DISABLED_BTN_CLASS}`}
+            >
+              <ClipboardPaste className="h-3 w-3 shrink-0" />
+              <span>貼付</span>
+            </button>
+          </div>
+          <div className="flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              disabled={disabled || history.past.length === 0}
+              data-testid="levels-hsl-undo-btn"
+              aria-label="レベル・HSL変更を元に戻す"
+              title={`元に戻す（${history.past.length}件）`}
+              onClick={handleUndo}
+              className={`flex h-[22px] w-[22px] items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${LH_DISABLED_BTN_CLASS}`}
+            >
+              <Undo2 className="h-3 w-3" />
+            </button>
+            <button
+              type="button"
+              disabled={disabled || history.future.length === 0}
+              data-testid="levels-hsl-redo-btn"
+              aria-label="レベル・HSL変更をやり直す"
+              title={`やり直す（${history.future.length}件）`}
+              onClick={handleRedo}
+              className={`flex h-[22px] w-[22px] items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${LH_DISABLED_BTN_CLASS}`}
+            >
+              <Redo2 className="h-3 w-3" />
+            </button>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-1">
+          <button
+            type="button"
+            disabled={disabled}
+            data-testid="levels-hsl-store-a-btn"
+            onClick={handleStoreSnapshotA}
+            className={`flex h-[20px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${LH_DISABLED_BTN_CLASS}`}
+          >
+            <span>案A記憶</span>
+          </button>
+          <button
+            type="button"
+            disabled={disabled || !snapshotA}
+            data-testid="levels-hsl-toggle-ab-btn"
+            aria-pressed={abView === "a"}
+            onClick={handleToggleAB}
+            className={`flex h-[20px] items-center gap-1 rounded-[2px] border px-1.5 text-[10px] font-medium ${LH_DISABLED_BTN_CLASS} ${
+              abView === "a"
+                ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            <span>{abView === "a" ? "案A表示中" : "A↔B比較"}</span>
+          </button>
+          {snapshotA && (
+            <span
+              data-testid="levels-hsl-ab-diff"
+              className="rounded-[2px] border border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] px-1.5 py-0 text-[10px] font-medium text-[var(--tone-blue-fg)] tabular-nums"
+            >
+              差分 {abDiffCount}項目
+            </span>
+          )}
+        </div>
+        {feedback && (
+          <div
+            role="status"
+            aria-live="polite"
+            data-testid="levels-hsl-feedback"
+            className={`rounded-[2px] border px-1.5 py-1 text-[10px] leading-snug ${LH_FEEDBACK_TONE_CLASS[feedback.tone]}`}
+          >
+            {feedback.message}
+          </div>
+        )}
+      </div>
+
       {/* =================================================================== */}
       {/* Section 1: Levels (レベル補正)                                        */}
       {/* =================================================================== */}
@@ -1409,7 +1853,7 @@ export function PhotoLevelsHslPanel({
             <span className="text-[11px] font-semibold tracking-[0.03em] text-[var(--text-primary)]">
               レベル補正
             </span>
-            <span className="text-[9px] text-[var(--text-muted)]">Levels</span>
+            <span className="text-[10px] text-[var(--text-muted)]">Levels</span>
           </div>
 
           <div className="flex items-center gap-1">
@@ -1458,7 +1902,7 @@ export function PhotoLevelsHslPanel({
                 onClick={() => photoCompareEyedropperActions.armEyedropper(opt.id)}
                 className={`flex h-[20px] flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                   isArmed
-                    ? "border-cyan-400 bg-cyan-500/20 text-cyan-100 ring-1 ring-inset ring-cyan-400/70"
+                    ? "border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] text-[var(--tone-cyan-fg)] ring-1 ring-inset ring-[var(--tone-cyan-border)]"
                     : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                 }`}
               >
@@ -1497,12 +1941,13 @@ export function PhotoLevelsHslPanel({
                       : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                   }`}
                 >
-                  <span style={{ color: active ? ch.strokeHex : undefined }}>{ch.label}</span>
+                  <span className={active ? ACTIVE_CHANNEL_TEXT_CLASS[ch.id] : undefined}>
+                    {ch.label}
+                  </span>
                   {modified && (
                     <span
                       aria-hidden="true"
-                      className="ml-0.5 inline-block h-1 w-1 rounded-full"
-                      style={{ backgroundColor: ch.strokeHex }}
+                      className={`ml-0.5 inline-block h-1 w-1 rounded-full ${CHANNEL_DOT_BG_CLASS[ch.id]}`}
                     />
                   )}
                 </button>
@@ -1672,7 +2117,7 @@ export function PhotoLevelsHslPanel({
         {/* Input Levels Numeric Readout & Direct Entry */}
         <div className="grid grid-cols-3 gap-1.5 text-[10px] tabular-nums">
           <label className="flex flex-col gap-0.5 text-[var(--text-muted)]">
-            <span className="text-[9px]">入力黒点</span>
+            <span className="text-[10px]">入力黒点</span>
             <input
               {...buildNumericInputProps("inputBlack")}
               aria-label="入力黒点数値"
@@ -1680,7 +2125,7 @@ export function PhotoLevelsHslPanel({
             />
           </label>
           <label className="flex flex-col gap-0.5 text-[var(--text-muted)]">
-            <span className="text-[9px]">ガンマ</span>
+            <span className="text-[10px]">ガンマ</span>
             <input
               {...buildNumericInputProps("gamma")}
               aria-label="中間調ガンマ数値"
@@ -1688,7 +2133,7 @@ export function PhotoLevelsHslPanel({
             />
           </label>
           <label className="flex flex-col gap-0.5 text-[var(--text-muted)]">
-            <span className="text-[9px]">入力白点</span>
+            <span className="text-[10px]">入力白点</span>
             <input
               {...buildNumericInputProps("inputWhite")}
               aria-label="入力白点数値"
@@ -1699,7 +2144,7 @@ export function PhotoLevelsHslPanel({
 
         {/* Output Levels Gradient Bar + Output Black / White Handles */}
         <div className="space-y-1 pt-0.5">
-          <div className="flex items-center justify-between text-[9px] text-[var(--text-muted)] tabular-nums">
+          <div className="flex items-center justify-between text-[10px] text-[var(--text-muted)] tabular-nums">
             <span>出力レベル</span>
             <span>
               {activeChannelSpec.outputBlack} 〜 {activeChannelSpec.outputWhite}
@@ -1772,7 +2217,7 @@ export function PhotoLevelsHslPanel({
           </svg>
 
           <div className="grid grid-cols-2 gap-1.5 text-[10px] tabular-nums">
-            <label className="flex items-center justify-between gap-1 text-[9px] text-[var(--text-muted)]">
+            <label className="flex items-center justify-between gap-1 text-[10px] text-[var(--text-muted)]">
               <span>出力黒</span>
               <input
                 {...buildNumericInputProps("outputBlack")}
@@ -1780,7 +2225,7 @@ export function PhotoLevelsHslPanel({
                 className="h-[20px] w-14 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 text-right text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
               />
             </label>
-            <label className="flex items-center justify-between gap-1 text-[9px] text-[var(--text-muted)]">
+            <label className="flex items-center justify-between gap-1 text-[10px] text-[var(--text-muted)]">
               <span>出力白</span>
               <input
                 {...buildNumericInputProps("outputWhite")}
@@ -1805,7 +2250,7 @@ export function PhotoLevelsHslPanel({
             <span className="text-[11px] font-semibold tracking-[0.03em] text-[var(--text-primary)]">
               HSL / 特定色域ミキサー
             </span>
-            <span className="text-[9px] text-[var(--text-muted)]">8色帯</span>
+            <span className="text-[10px] text-[var(--text-muted)]">8色帯</span>
           </div>
 
           <div className="flex items-center gap-1">
@@ -1881,11 +2326,11 @@ export function PhotoLevelsHslPanel({
         <div className="flex items-center justify-between rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1 text-[10px]">
           <div className="flex items-center gap-1.5">
             <span className="font-semibold text-[var(--text-primary)]">{activeBandMeta.label}</span>
-            <span className="text-[9px] text-[var(--text-muted)]">
+            <span className="text-[10px] text-[var(--text-muted)]">
               {activeBandMeta.englishLabel}
             </span>
           </div>
-          <div className="flex items-center gap-1 text-[9px] text-[var(--text-muted)]">
+          <div className="flex items-center gap-1 text-[10px] text-[var(--text-muted)]">
             <span>変化</span>
             <span
               data-testid="hsl-preview-before"
@@ -1956,6 +2401,301 @@ export function PhotoLevelsHslPanel({
             }
           />
         </div>
+      </section>
+
+      {/* Section 3: Custom Levels & HSL Recipes + JSON Pack Share */}
+      <section
+        data-testid="levels-hsl-recipes-section"
+        aria-label="自作レベル・HSLレシピ"
+        className="rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/75"
+      >
+        <button
+          type="button"
+          aria-expanded={recipesOpen}
+          data-testid="levels-hsl-recipes-toggle"
+          onClick={() => setRecipesOpen((v) => !v)}
+          className="flex w-full items-center justify-between gap-1.5 px-2 py-1.5 text-left text-[11px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+        >
+          <span className="flex min-w-0 items-center gap-1">
+            {recipesOpen ? (
+              <ChevronDown className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
+            ) : (
+              <ChevronRight className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
+            )}
+            <span className="truncate">自作レシピ（レベル＋HSL）</span>
+            <span
+              data-testid="levels-hsl-recipes-count"
+              className="rounded-[2px] bg-[var(--bg-panel)] px-1 text-[10px] font-mono tabular-nums text-[var(--text-secondary)]"
+            >
+              {recipeState.recipes.length}
+            </span>
+          </span>
+          {favoriteCount > 0 && (
+            <span className="flex shrink-0 items-center gap-0.5 text-[10px] font-medium text-[var(--tone-amber-fg)] tabular-nums">
+              <Star className="h-2.5 w-2.5 fill-current" />
+              {favoriteCount}
+            </span>
+          )}
+        </button>
+
+        {recipesOpen && (
+          <div className="space-y-1.5 border-t border-[var(--border-subtle)] p-2">
+            <div className="flex items-center gap-1">
+              <input
+                type="text"
+                disabled={disabled}
+                value={recipeName}
+                onChange={(e) => setRecipeName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !isImeComposingKeyEvent(e)) {
+                    e.preventDefault();
+                    handleSaveRecipe();
+                  }
+                }}
+                placeholder="レシピ名（例：白背景くっきり）"
+                aria-label="保存するレシピ名"
+                data-testid="levels-hsl-recipe-name"
+                className={`h-[22px] min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none ${LH_DISABLED_BTN_CLASS}`}
+              />
+              <button
+                type="button"
+                disabled={disabled}
+                data-testid="levels-hsl-recipe-save"
+                onClick={handleSaveRecipe}
+                className={`flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${LH_DISABLED_BTN_CLASS}`}
+              >
+                <Save className="h-3 w-3 shrink-0" />
+                <span>保存</span>
+              </button>
+            </div>
+            <input
+              type="text"
+              disabled={disabled}
+              value={recipeMemo}
+              onChange={(e) => setRecipeMemo(e.target.value)}
+              placeholder="メモ（任意：肌色保護・空色強調など）"
+              aria-label="レシピのメモ"
+              data-testid="levels-hsl-recipe-memo"
+              className={`h-[20px] w-full rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none ${LH_DISABLED_BTN_CLASS}`}
+            />
+            <div className="flex items-center gap-1">
+              <label className="flex h-[20px] min-w-0 flex-1 items-center gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5">
+                <Search className="h-2.5 w-2.5 shrink-0 text-[var(--text-muted)]" />
+                <input
+                  type="search"
+                  disabled={disabled}
+                  value={recipeQuery}
+                  onChange={(e) => setRecipeQuery(e.target.value)}
+                  placeholder="レシピ検索"
+                  aria-label="自作レシピを検索"
+                  data-testid="levels-hsl-recipe-search"
+                  className={`min-w-0 flex-1 border border-transparent bg-transparent text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none ${LH_DISABLED_BTN_CLASS}`}
+                />
+              </label>
+              <button
+                type="button"
+                disabled={disabled}
+                aria-pressed={favoritesOnly}
+                data-testid="levels-hsl-fav-filter"
+                onClick={() => setFavoritesOnly((v) => !v)}
+                className={`flex h-[20px] shrink-0 items-center gap-0.5 rounded-[2px] border px-1.5 text-[10px] font-medium ${LH_DISABLED_BTN_CLASS} ${
+                  favoritesOnly
+                    ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                    : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                }`}
+              >
+                <Star className={`h-2.5 w-2.5 ${favoritesOnly ? "fill-current" : ""}`} />
+                <span className="tabular-nums">{favoriteCount}</span>
+              </button>
+            </div>
+
+            {visibleRecipes.length === 0 ? (
+              <div
+                data-testid="levels-hsl-recipes-empty"
+                className="rounded-[2px] border border-dashed border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-2 text-center text-[10px] text-[var(--text-muted)]"
+              >
+                {recipeState.recipes.length === 0
+                  ? "保存済みの自作レシピはありません。"
+                  : "条件に一致するレシピがありません。"}
+              </div>
+            ) : (
+              <div
+                data-testid="levels-hsl-recipes-list"
+                className="max-h-36 space-y-1 overflow-y-auto pr-0.5"
+              >
+                {visibleRecipes.map((recipe) => {
+                  const isFav = favoriteSet.has(recipe.id);
+                  return (
+                    <div
+                      key={recipe.id}
+                      data-testid="levels-hsl-recipe-item"
+                      className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-1 text-[10px]"
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <div className="flex min-w-0 items-center gap-1">
+                          <button
+                            type="button"
+                            disabled={disabled}
+                            aria-label={`${recipe.name} のお気に入り切替`}
+                            aria-pressed={isFav}
+                            data-testid="levels-hsl-recipe-fav-btn"
+                            onClick={() => handleToggleFavorite(recipe.id)}
+                            className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-[2px] border border-transparent hover:bg-[var(--bg-hover)] ${LH_DISABLED_BTN_CLASS} ${
+                              isFav
+                                ? "text-[var(--tone-amber-fg)]"
+                                : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                            }`}
+                          >
+                            <Star className={`h-3 w-3 ${isFav ? "fill-current" : ""}`} />
+                          </button>
+                          <span className="truncate font-medium text-[var(--text-primary)]">
+                            {recipe.name}
+                          </span>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-1">
+                          <button
+                            type="button"
+                            disabled={disabled}
+                            data-testid="levels-hsl-recipe-apply"
+                            onClick={() => handleApplyRecipe(recipe)}
+                            className={`rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] ${LH_DISABLED_BTN_CLASS}`}
+                          >
+                            適用
+                          </button>
+                          <button
+                            type="button"
+                            disabled={disabled}
+                            aria-label={`${recipe.name} を削除`}
+                            data-testid="levels-hsl-recipe-delete"
+                            onClick={() => handleDeleteRecipe(recipe)}
+                            className={`rounded-[2px] border border-transparent p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--btn-danger-fg)] ${LH_DISABLED_BTN_CLASS}`}
+                          >
+                            <Trash2 className="h-2.5 w-2.5" />
+                          </button>
+                        </div>
+                      </div>
+                      {recipe.memo && (
+                        <div className="mt-0.5 truncate pl-5 text-[10px] text-[var(--text-muted)]">
+                          {recipe.memo}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* JSON Share Drawer */}
+            <div className="border-t border-[var(--border-subtle)] pt-1">
+              <button
+                type="button"
+                aria-expanded={shareOpen}
+                data-testid="levels-hsl-json-toggle"
+                onClick={() => setShareOpen((v) => !v)}
+                className="flex w-full items-center justify-between gap-1 rounded-[2px] px-1 py-1 text-[10px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              >
+                <span className="flex items-center gap-1">
+                  <FileJson className="h-3 w-3 shrink-0" />
+                  <span>レシピ共有（JSON）</span>
+                </span>
+                {shareOpen ? (
+                  <ChevronDown className="h-3 w-3 shrink-0" />
+                ) : (
+                  <ChevronRight className="h-3 w-3 shrink-0" />
+                )}
+              </button>
+
+              {shareOpen && (
+                <div
+                  data-testid="levels-hsl-json-drawer"
+                  className="mt-1 space-y-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-1.5"
+                >
+                  <div className="grid grid-cols-2 gap-1">
+                    <button
+                      type="button"
+                      disabled={recipeState.recipes.length === 0}
+                      data-testid="levels-hsl-json-export"
+                      onClick={() => {
+                        void handleExportJson();
+                      }}
+                      className={`flex h-[22px] items-center justify-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${LH_DISABLED_BTN_CLASS}`}
+                    >
+                      <Copy className="h-3 w-3 shrink-0" />
+                      <span>JSON 書出</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={recipeState.recipes.length === 0}
+                      data-testid="levels-hsl-json-download"
+                      onClick={handleDownloadJson}
+                      className={`flex h-[22px] items-center justify-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${LH_DISABLED_BTN_CLASS}`}
+                    >
+                      <Download className="h-3 w-3 shrink-0" />
+                      <span>ファイル保存</span>
+                    </button>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    <label className="flex min-w-0 flex-1 items-center gap-1 text-[10px] text-[var(--text-secondary)]">
+                      <span className="shrink-0">重複時</span>
+                      <select
+                        value={duplicateMode}
+                        onChange={(e) =>
+                          setDuplicateMode(e.target.value as PhotoLevelsHslDuplicateMode)
+                        }
+                        aria-label="重複レシピの取り込み方法"
+                        data-testid="levels-hsl-json-duplicate-mode"
+                        className="h-[22px] min-w-0 flex-1 rounded-[2px] border border-[var(--select-border)] bg-[var(--select-bg)] px-1 text-[10px] text-[var(--select-fg)] focus:border-[var(--accent-focus)] focus:outline-none"
+                      >
+                        <option value="skip">スキップ</option>
+                        <option value="rename">別名追加</option>
+                        <option value="overwrite">上書き</option>
+                      </select>
+                    </label>
+                    <input
+                      ref={fileInputRef}
+                      type="file"
+                      accept=".json,application/json"
+                      className="hidden"
+                      aria-label="レシピ JSON ファイルを選択"
+                      onChange={(e) => {
+                        void handleImportFile(e);
+                      }}
+                    />
+                    <button
+                      type="button"
+                      disabled={disabled}
+                      data-testid="levels-hsl-json-file-btn"
+                      onClick={() => fileInputRef.current?.click()}
+                      className={`flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${LH_DISABLED_BTN_CLASS}`}
+                    >
+                      <Upload className="h-3 w-3 shrink-0" />
+                      <span>ファイル</span>
+                    </button>
+                  </div>
+                  <textarea
+                    value={jsonText}
+                    onChange={(e) => setJsonText(e.target.value)}
+                    rows={4}
+                    placeholder="書き出した JSON をコピー、またはここに貼り付けて取り込み"
+                    aria-label="レシピ共有 JSON テキスト"
+                    data-testid="levels-hsl-json-textarea"
+                    className="w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-1.5 font-mono text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    disabled={jsonText.trim().length === 0}
+                    data-testid="levels-hsl-json-import"
+                    onClick={() => handleImportJson(jsonText)}
+                    className={`flex h-[22px] w-full items-center justify-center gap-1 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${LH_DISABLED_BTN_CLASS}`}
+                  >
+                    <Upload className="h-3 w-3 shrink-0" />
+                    <span>JSON を取り込み</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
       </section>
     </div>
   );
