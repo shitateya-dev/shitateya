@@ -87,6 +87,176 @@ export interface AutoCutScenePanelProps {
 const DB_MIN_DISPLAY = -60;
 const DB_MAX_DISPLAY = 0;
 
+const MAX_IMPORT_FILE_BYTES = 1_048_576;
+const MAX_JSON_WALK_DEPTH = 64;
+const MAX_JSON_WALK_NODES = 10_000;
+const BLOB_REVOKE_DELAY_MS = 1000;
+const COPY_STATUS_RESET_MS = 3000;
+
+const AUTO_CUT_RECIPE_NAME_MAX_CHARS = 40;
+const AUTO_CUT_RECIPE_NAME_MAX_BYTES = 120;
+const AUTO_CUT_RECIPE_MEMO_MAX_CHARS = 120;
+const AUTO_CUT_RECIPE_MEMO_MAX_BYTES = 360;
+
+const ALLOWED_JSON_MIME_TYPES = new Set(["", "application/json", "text/json", "text/plain"]);
+const UTF8_ENCODER = new TextEncoder();
+
+function hasForbiddenControlChar(text: string): boolean {
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (
+      code <= 0x1f ||
+      (code >= 0x7f && code <= 0x9f) ||
+      code === 0x2028 ||
+      code === 0x2029 ||
+      code === 0xfeff
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function measureUtf8Bytes(text: string): number {
+  return UTF8_ENCODER.encode(text).length;
+}
+
+function validateSingleLineText(
+  raw: string,
+  options: {
+    readonly fieldLabel: string;
+    readonly required: boolean;
+    readonly maxChars: number;
+    readonly maxBytes: number;
+  },
+): { ok: true; value: string } | { ok: false; error: string } {
+  if (hasForbiddenControlChar(raw)) {
+    return {
+      ok: false,
+      error: `${options.fieldLabel}に制御文字・改行・タブは使用できません。`,
+    };
+  }
+  const trimmed = raw.trim();
+  if (options.required && trimmed.length === 0) {
+    return { ok: false, error: `${options.fieldLabel}を入力してください。` };
+  }
+  if (!options.required && trimmed.length === 0) {
+    return { ok: true, value: "" };
+  }
+  if (trimmed.length > options.maxChars) {
+    return {
+      ok: false,
+      error: `${options.fieldLabel}は${options.maxChars}文字以内で入力してください（現在 ${trimmed.length} 文字）。`,
+    };
+  }
+  const bytes = measureUtf8Bytes(trimmed);
+  if (bytes > options.maxBytes) {
+    return {
+      ok: false,
+      error: `${options.fieldLabel}は${options.maxBytes}バイト以内で入力してください（現在 ${bytes} バイト）。`,
+    };
+  }
+  return { ok: true, value: trimmed };
+}
+
+function validateJsonPackText(raw: string): { ok: true } | { ok: false; error: string } {
+  if (raw.trim().length === 0) {
+    return { ok: false, error: "取り込む JSON データを入力してください。" };
+  }
+  const bytes = measureUtf8Bytes(raw);
+  if (bytes > MAX_IMPORT_FILE_BYTES) {
+    return {
+      ok: false,
+      error: `JSON データがサイズ上限（1MB）を超えています（現在 ${bytes} バイト）。`,
+    };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return { ok: false, error: "JSON の形式が破損しているため取り込めませんでした。" };
+  }
+  // Explicit stack iterative walk avoids stack overflow on deeply nested JSON
+  const stack: Array<{ readonly value: unknown; readonly depth: number }> = [
+    { value: parsed, depth: 0 },
+  ];
+  let visited = 0;
+  while (stack.length > 0) {
+    const current = stack.pop();
+    if (!current) continue;
+    visited += 1;
+    if (visited > MAX_JSON_WALK_NODES) {
+      return { ok: false, error: "JSON データの項目数が上限を超えています。" };
+    }
+    if (current.depth > MAX_JSON_WALK_DEPTH) {
+      return { ok: false, error: "JSON データの階層が深すぎるため取り込めませんでした。" };
+    }
+    const { value, depth } = current;
+    if (typeof value === "string") {
+      if (hasForbiddenControlChar(value)) {
+        return {
+          ok: false,
+          error: "JSON データ内に使用できない制御文字が含まれています。",
+        };
+      }
+      continue;
+    }
+    if (Array.isArray(value)) {
+      for (let i = value.length - 1; i >= 0; i -= 1) {
+        stack.push({ value: value[i], depth: depth + 1 });
+      }
+      continue;
+    }
+    if (value && typeof value === "object") {
+      for (const [key, entryVal] of Object.entries(value as Record<string, unknown>)) {
+        if (hasForbiddenControlChar(key)) {
+          return {
+            ok: false,
+            error: "JSON データのキー名に使用できない制御文字が含まれています。",
+          };
+        }
+        stack.push({ value: entryVal, depth: depth + 1 });
+      }
+    }
+  }
+  return { ok: true };
+}
+
+function validateImportJsonFile(file: File): { ok: true } | { ok: false; error: string } {
+  if (!/\.json$/i.test(file.name)) {
+    return { ok: false, error: "拡張子が .json のファイルのみ読み込めます。" };
+  }
+  const baseMime = (file.type || "").split(";")[0].trim().toLowerCase();
+  if (!ALLOWED_JSON_MIME_TYPES.has(baseMime)) {
+    return {
+      ok: false,
+      error: `対応していないファイル種別です（${file.type}）。JSON ファイルを選択してください。`,
+    };
+  }
+  if (file.size === 0) {
+    return { ok: false, error: "空のファイル（0バイト）は読み込めません。" };
+  }
+  if (file.size > MAX_IMPORT_FILE_BYTES) {
+    return { ok: false, error: "ファイルサイズが上限（1MB）を超えています。" };
+  }
+  return { ok: true };
+}
+
+function isSelectFocusTarget(target: unknown): boolean {
+  if (!target || typeof target !== "object") return false;
+  const tag = (target as { tagName?: unknown }).tagName;
+  return typeof tag === "string" && tag.toUpperCase() === "SELECT";
+}
+
+function createUniqueKeyFactory(): (base: string) => string {
+  const counts = new Map<string, number>();
+  return (base: string) => {
+    const prev = counts.get(base) ?? 0;
+    counts.set(base, prev + 1);
+    return prev === 0 ? base : `${base}__${prev}`;
+  };
+}
+
 function dbToNormalizedHeight(db: number): number {
   const clamped = Math.max(DB_MIN_DISPLAY, Math.min(DB_MAX_DISPLAY, db));
   return (clamped - DB_MIN_DISPLAY) / (DB_MAX_DISPLAY - DB_MIN_DISPLAY);
@@ -191,33 +361,39 @@ function SilenceEnvelopeChart({
       </defs>
 
       {/* 保持する発話区間（エメラルド背景帯） */}
-      {result.speechSegments.map((seg) => {
-        const x = msToX(seg.startMs);
-        const w = Math.max(1, msToX(seg.endMs) - x);
-        return (
-          <rect
-            key={seg.id}
-            x={x}
-            y={padY}
-            width={w}
-            height={innerH}
-            fill="#10b981"
-            fillOpacity="0.12"
-          />
-        );
-      })}
+      {(() => {
+        const makeSpeechKey = createUniqueKeyFactory();
+        return result.speechSegments.map((seg) => {
+          const x = msToX(seg.startMs);
+          const w = Math.max(1, msToX(seg.endMs) - x);
+          return (
+            <rect
+              key={makeSpeechKey(seg.id)}
+              x={x}
+              y={padY}
+              width={w}
+              height={innerH}
+              fill="#10b981"
+              fillOpacity="0.12"
+            />
+          );
+        });
+      })()}
 
       {/* 削除対象の無音区間（ローズ斜線ハッチ帯） */}
-      {result.silenceSegments.map((seg) => {
-        const x = msToX(seg.startMs);
-        const w = Math.max(1.5, msToX(seg.endMs) - x);
-        return (
-          <g key={seg.id}>
-            <rect x={x} y={padY} width={w} height={innerH} fill="#f43f5e" fillOpacity="0.16" />
-            <rect x={x} y={padY} width={w} height={innerH} fill={`url(#${hatchPatternId})`} />
-          </g>
-        );
-      })}
+      {(() => {
+        const makeSilenceKey = createUniqueKeyFactory();
+        return result.silenceSegments.map((seg) => {
+          const x = msToX(seg.startMs);
+          const w = Math.max(1.5, msToX(seg.endMs) - x);
+          return (
+            <g key={makeSilenceKey(seg.id)}>
+              <rect x={x} y={padY} width={w} height={innerH} fill="#f43f5e" fillOpacity="0.16" />
+              <rect x={x} y={padY} width={w} height={innerH} fill={`url(#${hatchPatternId})`} />
+            </g>
+          );
+        });
+      })()}
 
       {/* 音量バー */}
       {bars.map((bar) => (
@@ -329,32 +505,35 @@ function SceneCutSparkline({
       />
 
       {/* 検出カット位置ピン */}
-      {result.cuts.map((cut) => {
-        const isEnabled = enabledMap[cut.id] ?? cut.enabled;
-        const cx = msToX(cut.offsetMs);
-        const cy = scoreToY(cut.score);
-        return (
-          <g key={cut.id}>
-            <line
-              x1={cx}
-              y1={padY}
-              x2={cx}
-              y2={padY + innerH}
-              stroke={isEnabled ? "#f59e0b" : "#64748b"}
-              strokeWidth={isEnabled ? "1.25" : "0.8"}
-              strokeDasharray={isEnabled ? undefined : "2 2"}
-            />
-            <circle
-              cx={cx}
-              cy={cy}
-              r={isEnabled ? "2.6" : "2"}
-              fill={isEnabled ? "#f59e0b" : "#475569"}
-              stroke="#0f172a"
-              strokeWidth="0.75"
-            />
-          </g>
-        );
-      })}
+      {(() => {
+        const makeCutPinKey = createUniqueKeyFactory();
+        return result.cuts.map((cut) => {
+          const isEnabled = enabledMap[cut.id] ?? cut.enabled;
+          const cx = msToX(cut.offsetMs);
+          const cy = scoreToY(cut.score);
+          return (
+            <g key={makeCutPinKey(cut.id)}>
+              <line
+                x1={cx}
+                y1={padY}
+                x2={cx}
+                y2={padY + innerH}
+                stroke={isEnabled ? "#f59e0b" : "#64748b"}
+                strokeWidth={isEnabled ? "1.25" : "0.8"}
+                strokeDasharray={isEnabled ? undefined : "2 2"}
+              />
+              <circle
+                cx={cx}
+                cy={cy}
+                r={isEnabled ? "2.6" : "2"}
+                fill={isEnabled ? "#f59e0b" : "#475569"}
+                stroke="#0f172a"
+                strokeWidth="0.75"
+              />
+            </g>
+          );
+        });
+      })()}
     </svg>
   );
 }
@@ -415,11 +594,20 @@ export function AutoCutScenePanel({
   const [shareOpen, setShareOpen] = useState(false);
   const [recipeNameInput, setRecipeNameInput] = useState("");
   const [recipeMemoInput, setRecipeMemoInput] = useState("");
+  const [recipeErrorField, setRecipeErrorField] = useState<"name" | "memo" | null>(null);
   const [recipeSearchQuery, setRecipeSearchQuery] = useState("");
   const [exportFormat, setExportFormat] = useState<AutoCutExportFormat>("markdown");
   const [importPolicy, setImportPolicy] = useState<AutoCutDuplicatePolicy>("skip");
   const [importJsonText, setImportJsonText] = useState("");
+  const [importJsonInvalid, setImportJsonInvalid] = useState(false);
   const importFileInputRef = useRef<HTMLInputElement | null>(null);
+  const activeReaderRef = useRef<FileReader | null>(null);
+  const importFileGenRef = useRef(0);
+  const copyBusyRef = useRef(false);
+  const copyGenRef = useRef(0);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const syncLocksRef = useRef<Set<string>>(new Set());
+  const pendingBlobRevokesRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
 
   const commitParams = (patch: Partial<AutoCutPresetParams>) => {
     const next: AutoCutPresetParams = {
@@ -485,6 +673,7 @@ export function AutoCutScenePanel({
   } | null>(null);
 
   const selectedClipId = selectedClip?.id ?? "";
+  const activeProjectId = studio.project?.id ?? "";
   const activeClipIdRef = useRef(selectedClipId);
   activeClipIdRef.current = selectedClipId;
   const mountedRef = useRef(true);
@@ -494,29 +683,124 @@ export function AutoCutScenePanel({
   const sceneRequestGenRef = useRef(0);
   const isBusy = analyzingSilence || applyingSilence || analyzingScene || applyingScene;
 
-  // Reset in-flight generations when switching clips so stale async responses never leak into the new clip
+  const abortActiveFileReader = () => {
+    importFileGenRef.current += 1;
+    const reader = activeReaderRef.current;
+    activeReaderRef.current = null;
+    if (reader && reader.readyState === 1) {
+      try {
+        reader.abort();
+      } catch {
+        // Ignore abort errors on already-settled readers
+      }
+    }
+  };
+
+  const clearCopyTimer = () => {
+    copyGenRef.current += 1;
+    if (copyTimerRef.current !== null) {
+      clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+  };
+
+  const runWithSyncLock = (actionKey: string, action: () => void) => {
+    if (syncLocksRef.current.has(actionKey)) return;
+    syncLocksRef.current.add(actionKey);
+    try {
+      action();
+    } catch (err) {
+      clearCopyTimer();
+      setFeedbackState({
+        clipId: activeClipIdRef.current,
+        note: err instanceof Error ? `操作に失敗しました: ${err.message}` : "操作に失敗しました。",
+        isError: true,
+      });
+    } finally {
+      queueMicrotask(() => {
+        syncLocksRef.current.delete(actionKey);
+      });
+    }
+  };
+
+  // Reset in-flight generations, drafts, and caches when switching clip or project
   const prevClipIdRef = useRef(selectedClipId);
+  const prevProjectIdRef = useRef(activeProjectId);
   useEffect(() => {
-    if (prevClipIdRef.current === selectedClipId) return;
+    const clipChanged = prevClipIdRef.current !== selectedClipId;
+    const projectChanged = prevProjectIdRef.current !== activeProjectId;
+    if (!clipChanged && !projectChanged) return;
     prevClipIdRef.current = selectedClipId;
+    prevProjectIdRef.current = activeProjectId;
+
     silenceRequestGenRef.current += 1;
     sceneRequestGenRef.current += 1;
     silenceBusyRef.current = false;
     sceneBusyRef.current = false;
+    importFileGenRef.current += 1;
+    const reader = activeReaderRef.current;
+    activeReaderRef.current = null;
+    if (reader && reader.readyState === 1) {
+      try {
+        reader.abort();
+      } catch {
+        // Ignore abort errors on already-settled readers
+      }
+    }
+    copyGenRef.current += 1;
+    if (copyTimerRef.current !== null) {
+      clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+    copyBusyRef.current = false;
+
     setAnalyzingSilence(false);
     setApplyingSilence(false);
     setAnalyzingScene(false);
     setApplyingScene(false);
-  }, [selectedClipId]);
+    setSilenceCache(null);
+    setSceneCache(null);
+    setCutOverridesState({ clipId: selectedClipId, map: {} });
+    setFeedbackState(null);
+    setRecipeNameInput("");
+    setRecipeMemoInput("");
+    setRecipeErrorField(null);
+    setImportJsonText("");
+    setImportJsonInvalid(false);
+  }, [selectedClipId, activeProjectId]);
 
   useEffect(() => {
     mountedRef.current = true;
+    const pendingRevokes = pendingBlobRevokesRef.current;
     return () => {
       mountedRef.current = false;
       silenceRequestGenRef.current += 1;
       sceneRequestGenRef.current += 1;
       silenceBusyRef.current = false;
       sceneBusyRef.current = false;
+      importFileGenRef.current += 1;
+      const reader = activeReaderRef.current;
+      activeReaderRef.current = null;
+      if (reader && reader.readyState === 1) {
+        try {
+          reader.abort();
+        } catch {
+          // Ignore abort errors on already-settled readers
+        }
+      }
+      copyGenRef.current += 1;
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+      copyBusyRef.current = false;
+      for (const [url, timerId] of pendingRevokes.entries()) {
+        clearTimeout(timerId);
+        if (typeof URL !== "undefined") {
+          URL.revokeObjectURL(url);
+        }
+      }
+      pendingRevokes.clear();
     };
   }, []);
   const cutEnabledOverrides = useMemo(
@@ -748,25 +1032,27 @@ export function AutoCutScenePanel({
     if (isBusy || !selectedClip || !silenceResult || silenceResult.silenceSegments.length === 0) {
       return;
     }
-    const totalDurationMs = studio.timeline?.totalDurationMs;
-    for (let idx = 0; idx < silenceResult.silenceSegments.length; idx += 1) {
-      const seg = silenceResult.silenceSegments[idx];
-      const absMs = selectedClip.startMs + seg.startMs;
-      const label = `無音 ${idx + 1}`;
-      proEditsStoreActions.addManualMarker(absMs, label, "#f43f5e");
-      timelineMarkersStoreActions.addMarker(
-        {
-          timeMs: absMs,
-          durationMs: seg.durationMs,
-          name: label,
-          note: `短縮見込み ${(seg.durationMs / 1000).toFixed(2)}秒`,
-          color: "red",
-          isChapter: false,
-        },
-        totalDurationMs,
-      );
-    }
-    setFeedbackNote(`無音マーカーを ${silenceResult.silenceSegments.length} 件追加しました。`);
+    runWithSyncLock("add-silence-markers", () => {
+      const totalDurationMs = studio.timeline?.totalDurationMs;
+      for (let idx = 0; idx < silenceResult.silenceSegments.length; idx += 1) {
+        const seg = silenceResult.silenceSegments[idx];
+        const absMs = selectedClip.startMs + seg.startMs;
+        const label = `無音 ${idx + 1}`;
+        proEditsStoreActions.addManualMarker(absMs, label, "#f43f5e");
+        timelineMarkersStoreActions.addMarker(
+          {
+            timeMs: absMs,
+            durationMs: seg.durationMs,
+            name: label,
+            note: `短縮見込み ${(seg.durationMs / 1000).toFixed(2)}秒`,
+            color: "red",
+            isChapter: false,
+          },
+          totalDurationMs,
+        );
+      }
+      setFeedbackNote(`無音マーカーを ${silenceResult.silenceSegments.length} 件追加しました。`);
+    });
   };
 
   const handleAnalyzeSceneCuts = async () => {
@@ -890,24 +1176,26 @@ export function AutoCutScenePanel({
 
   const handleAddSceneMarkers = () => {
     if (isBusy || !selectedClip || enabledSceneCuts.length === 0) return;
-    const totalDurationMs = studio.timeline?.totalDurationMs;
-    for (let idx = 0; idx < enabledSceneCuts.length; idx += 1) {
-      const cut = enabledSceneCuts[idx];
-      const absMs = selectedClip.startMs + cut.offsetMs;
-      const label = `シーン ${idx + 1}`;
-      proEditsStoreActions.addManualMarker(absMs, label, "#f59e0b");
-      timelineMarkersStoreActions.addMarker(
-        {
-          timeMs: absMs,
-          name: label,
-          note: `信頼度 ${Math.round(cut.confidence * 100)}%`,
-          color: "orange",
-          isChapter: true,
-        },
-        totalDurationMs,
-      );
-    }
-    setFeedbackNote(`タイムラインマーカーを ${enabledSceneCuts.length} 件追加しました。`);
+    runWithSyncLock("add-scene-markers", () => {
+      const totalDurationMs = studio.timeline?.totalDurationMs;
+      for (let idx = 0; idx < enabledSceneCuts.length; idx += 1) {
+        const cut = enabledSceneCuts[idx];
+        const absMs = selectedClip.startMs + cut.offsetMs;
+        const label = `シーン ${idx + 1}`;
+        proEditsStoreActions.addManualMarker(absMs, label, "#f59e0b");
+        timelineMarkersStoreActions.addMarker(
+          {
+            timeMs: absMs,
+            name: label,
+            note: `信頼度 ${Math.round(cut.confidence * 100)}%`,
+            color: "orange",
+            isChapter: true,
+          },
+          totalDurationMs,
+        );
+      }
+      setFeedbackNote(`タイムラインマーカーを ${enabledSceneCuts.length} 件追加しました。`);
+    });
   };
 
   const sharePreview = useMemo(() => {
@@ -979,164 +1267,354 @@ export function AutoCutScenePanel({
 
   const handleUndoParams = () => {
     if (!canUndoParams || isBusy) return;
-    const nextHist = undoAutoCutHistory(historyState);
-    setHistoryState(nextHist);
-    applyParamsDirect(nextHist.present);
-    setFeedbackNote(`検出条件を1段階戻しました（残り ${nextHist.past.length} 段）。`, false);
+    runWithSyncLock("undo-params", () => {
+      const nextHist = undoAutoCutHistory(historyState);
+      setHistoryState(nextHist);
+      applyParamsDirect(nextHist.present);
+      clearCopyTimer();
+      setFeedbackNote(`検出条件を1段階戻しました（残り ${nextHist.past.length} 段）。`, false);
+    });
   };
 
   const handleRedoParams = () => {
     if (!canRedoParams || isBusy) return;
-    const nextHist = redoAutoCutHistory(historyState);
-    setHistoryState(nextHist);
-    applyParamsDirect(nextHist.present);
-    setFeedbackNote("検出条件をやり直しました。", false);
+    runWithSyncLock("redo-params", () => {
+      const nextHist = redoAutoCutHistory(historyState);
+      setHistoryState(nextHist);
+      applyParamsDirect(nextHist.present);
+      clearCopyTimer();
+      setFeedbackNote("検出条件をやり直しました。", false);
+    });
   };
 
   const handleRecordAbSlot = (slot: AutoCutAbSlot) => {
     if (isBusy) return;
-    const next: AutoCutAbState =
-      slot === "A"
-        ? { ...abState, slotA: currentParams, activeSlot: "A" }
-        : { ...abState, slotB: currentParams, activeSlot: "B" };
-    setAbState(next);
-    saveAutoCutAbSlots(next);
-    setFeedbackNote(`${slot}案に現在の検出条件を記録しました。`, false);
+    runWithSyncLock(`record-ab:${slot}`, () => {
+      const next: AutoCutAbState =
+        slot === "A"
+          ? { ...abState, slotA: currentParams, activeSlot: "A" }
+          : { ...abState, slotB: currentParams, activeSlot: "B" };
+      setAbState(next);
+      saveAutoCutAbSlots(next);
+      clearCopyTimer();
+      setFeedbackNote(`${slot}案に現在の検出条件を記録しました。`, false);
+    });
   };
 
   const handleApplyAbSlot = (slot: AutoCutAbSlot) => {
     if (isBusy) return;
     const target = slot === "A" ? abState.slotA : abState.slotB;
     if (!target) return;
-    commitParams(target);
-    const next: AutoCutAbState = { ...abState, activeSlot: slot };
-    setAbState(next);
-    saveAutoCutAbSlots(next);
-    setFeedbackNote(`${slot}案の検出条件を適用しました。`, false);
+    runWithSyncLock(`apply-ab:${slot}`, () => {
+      commitParams(target);
+      const next: AutoCutAbState = { ...abState, activeSlot: slot };
+      setAbState(next);
+      saveAutoCutAbSlots(next);
+      clearCopyTimer();
+      setFeedbackNote(`${slot}案の検出条件を適用しました。`, false);
+    });
   };
 
   const handleSaveRecipe = () => {
-    const res = createAutoCutRecipe(customRecipes, {
-      name: recipeNameInput,
-      memo: recipeMemoInput,
-      params: currentParams,
+    runWithSyncLock("save-recipe", () => {
+      clearCopyTimer();
+      const nameCheck = validateSingleLineText(recipeNameInput, {
+        fieldLabel: "レシピ名",
+        required: true,
+        maxChars: AUTO_CUT_RECIPE_NAME_MAX_CHARS,
+        maxBytes: AUTO_CUT_RECIPE_NAME_MAX_BYTES,
+      });
+      if (!nameCheck.ok) {
+        setRecipeErrorField("name");
+        setFeedbackNote(nameCheck.error, true);
+        return;
+      }
+      const memoCheck = validateSingleLineText(recipeMemoInput, {
+        fieldLabel: "メモ",
+        required: false,
+        maxChars: AUTO_CUT_RECIPE_MEMO_MAX_CHARS,
+        maxBytes: AUTO_CUT_RECIPE_MEMO_MAX_BYTES,
+      });
+      if (!memoCheck.ok) {
+        setRecipeErrorField("memo");
+        setFeedbackNote(memoCheck.error, true);
+        return;
+      }
+      const res = createAutoCutRecipe(customRecipes, {
+        name: nameCheck.value,
+        memo: memoCheck.value,
+        params: currentParams,
+      });
+      if (!res.ok) {
+        setRecipeErrorField("name");
+        setFeedbackNote(res.error, true);
+        return;
+      }
+      setCustomRecipes(res.recipes);
+      saveCustomAutoCutRecipes(res.recipes);
+      setRecipeNameInput("");
+      setRecipeMemoInput("");
+      setRecipeErrorField(null);
+      setFeedbackNote(`独自レシピ「${res.recipe.name}」を保存しました。`, false);
     });
-    if (!res.ok) {
-      setFeedbackNote(res.error, true);
-      return;
-    }
-    setCustomRecipes(res.recipes);
-    saveCustomAutoCutRecipes(res.recipes);
-    setRecipeNameInput("");
-    setRecipeMemoInput("");
-    setFeedbackNote(`独自レシピ「${res.recipe.name}」を保存しました。`, false);
   };
 
   const handleApplyRecipe = (recipe: AutoCutRecipe) => {
     if (isBusy) return;
-    commitParams(recipe.params);
-    setFeedbackNote(`レシピ「${recipe.name}」を適用しました。`, false);
+    runWithSyncLock("apply-recipe", () => {
+      commitParams(recipe.params);
+      clearCopyTimer();
+      setFeedbackNote(`レシピ「${recipe.name}」を適用しました。`, false);
+    });
   };
 
   const handleToggleFavorite = (recipeId: string) => {
-    const next = toggleFavoriteAutoCutRecipe(favoriteIds, recipeId);
-    setFavoriteIds(next);
-    saveFavoriteAutoCutRecipeIds(next);
+    runWithSyncLock(`fav-recipe:${recipeId}`, () => {
+      const next = toggleFavoriteAutoCutRecipe(favoriteIds, recipeId);
+      setFavoriteIds(next);
+      saveFavoriteAutoCutRecipeIds(next);
+    });
   };
 
   const handleDeleteRecipe = (recipe: AutoCutRecipe) => {
-    const res = deleteAutoCutRecipe(customRecipes, recipe.id);
-    if (!res.ok) {
-      setFeedbackNote(res.error, true);
-      return;
-    }
-    setCustomRecipes(res.recipes);
-    saveCustomAutoCutRecipes(res.recipes);
-    if (favoriteIds.includes(recipe.id)) {
-      const nextFavs = favoriteIds.filter((id) => id !== recipe.id);
-      setFavoriteIds(nextFavs);
-      saveFavoriteAutoCutRecipeIds(nextFavs);
-    }
-    setFeedbackNote(`独自レシピ「${recipe.name}」を削除しました。`, false);
+    runWithSyncLock(`delete-recipe:${recipe.id}`, () => {
+      clearCopyTimer();
+      const res = deleteAutoCutRecipe(customRecipes, recipe.id);
+      if (!res.ok) {
+        setFeedbackNote(res.error, true);
+        return;
+      }
+      setCustomRecipes(res.recipes);
+      saveCustomAutoCutRecipes(res.recipes);
+      if (favoriteIds.includes(recipe.id)) {
+        const nextFavs = favoriteIds.filter((id) => id !== recipe.id);
+        setFavoriteIds(nextFavs);
+        saveFavoriteAutoCutRecipeIds(nextFavs);
+      }
+      setFeedbackNote(`独自レシピ「${recipe.name}」を削除しました。`, false);
+    });
   };
 
   const handleCopyShareText = async () => {
+    if (copyBusyRef.current) return;
     if (!sharePreview.canExport || !sharePreview.text) {
+      clearCopyTimer();
       setFeedbackNote(sharePreview.guardReason ?? "書き出す内容がありません。", true);
       return;
     }
+    if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
+      clearCopyTimer();
+      setFeedbackNote("この環境ではクリップボードへのコピーに対応していません。", true);
+      return;
+    }
+    clearCopyTimer();
+    const gen = copyGenRef.current;
+    const targetClipId = activeClipIdRef.current;
+    copyBusyRef.current = true;
     try {
-      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(sharePreview.text);
+      await navigator.clipboard.writeText(sharePreview.text);
+      if (
+        !mountedRef.current ||
+        gen !== copyGenRef.current ||
+        activeClipIdRef.current !== targetClipId
+      ) {
+        return;
       }
-      setFeedbackNote(
-        `${exportFormat === "markdown" ? "Markdown" : exportFormat.toUpperCase()} をコピーしました。`,
-        false,
-      );
+      setFeedbackState({
+        clipId: targetClipId,
+        note: `${exportFormat === "markdown" ? "Markdown" : exportFormat.toUpperCase()} をコピーしました。`,
+        isError: false,
+      });
+      copyTimerRef.current = setTimeout(() => {
+        if (
+          !mountedRef.current ||
+          gen !== copyGenRef.current ||
+          activeClipIdRef.current !== targetClipId
+        ) {
+          return;
+        }
+        copyTimerRef.current = null;
+        setFeedbackState((prev) =>
+          prev && prev.clipId === targetClipId && !prev.isError ? null : prev,
+        );
+      }, COPY_STATUS_RESET_MS);
     } catch {
-      setFeedbackNote("クリップボードへのコピーに失敗しました。", true);
+      if (
+        !mountedRef.current ||
+        gen !== copyGenRef.current ||
+        activeClipIdRef.current !== targetClipId
+      ) {
+        return;
+      }
+      clearCopyTimer();
+      setFeedbackState({
+        clipId: targetClipId,
+        note: "クリップボードへのコピーに失敗しました。",
+        isError: true,
+      });
+    } finally {
+      if (gen === copyGenRef.current) {
+        copyBusyRef.current = false;
+      }
     }
   };
 
   const handleDownloadShareText = () => {
-    if (!sharePreview.canExport || !sharePreview.text) {
-      setFeedbackNote(sharePreview.guardReason ?? "書き出す内容がありません。", true);
-      return;
-    }
-    if (typeof document === "undefined" || typeof URL === "undefined") return;
-    const ext = exportFormat === "markdown" ? "md" : exportFormat;
-    const mime =
-      exportFormat === "csv"
-        ? "text/csv;charset=utf-8"
-        : exportFormat === "json"
-          ? "application/json;charset=utf-8"
-          : "text/markdown;charset=utf-8";
-    const blob = new Blob([sharePreview.text], { type: mime });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `auto-cut-scene-sheet.${ext}`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
-    setFeedbackNote(`カット点指示表（${ext.toUpperCase()}）を書き出しました。`, false);
+    runWithSyncLock("download-share", () => {
+      clearCopyTimer();
+      if (!sharePreview.canExport || !sharePreview.text) {
+        setFeedbackNote(sharePreview.guardReason ?? "書き出す内容がありません。", true);
+        return;
+      }
+      if (typeof document === "undefined" || typeof URL === "undefined") return;
+      const ext = exportFormat === "markdown" ? "md" : exportFormat;
+      const mime =
+        exportFormat === "csv"
+          ? "text/csv;charset=utf-8"
+          : exportFormat === "json"
+            ? "application/json;charset=utf-8"
+            : "text/markdown;charset=utf-8";
+      const blob = new Blob([sharePreview.text], { type: mime });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `auto-cut-scene-sheet.${ext}`;
+      document.body.appendChild(link);
+      link.click();
+      if (link.parentNode) {
+        link.parentNode.removeChild(link);
+      }
+      const pendingRevokes = pendingBlobRevokesRef.current;
+      const timerId = setTimeout(() => {
+        pendingRevokes.delete(url);
+        URL.revokeObjectURL(url);
+      }, BLOB_REVOKE_DELAY_MS);
+      pendingRevokes.set(url, timerId);
+      setFeedbackNote(`カット点指示表（${ext.toUpperCase()}）を書き出しました。`, false);
+    });
   };
 
   const handleImportJson = () => {
-    const res = importAutoCutJsonPack(importJsonText, customRecipes, favoriteIds, importPolicy);
-    if (!res.ok) {
-      setFeedbackNote(res.error ?? "JSON の取り込みに失敗しました。", true);
-      return;
-    }
-    setCustomRecipes(res.recipes);
-    saveCustomAutoCutRecipes(res.recipes);
-    setFavoriteIds(res.importedFavorites);
-    saveFavoriteAutoCutRecipeIds(res.importedFavorites);
-    setImportJsonText("");
-    const parts = [
-      `追加 ${res.addedCount}`,
-      res.overwrittenCount > 0 ? `上書き ${res.overwrittenCount}` : null,
-      res.renamedCount > 0 ? `別名 ${res.renamedCount}` : null,
-      res.skippedCount > 0 ? `スキップ ${res.skippedCount}` : null,
-      res.builtinProtectedCount > 0 ? `既定保護 ${res.builtinProtectedCount}` : null,
-      res.sanitizedCount > 0 ? `補正 ${res.sanitizedCount}` : null,
-    ].filter(Boolean);
-    setFeedbackNote(`JSON を取り込みました（${parts.join("・")}）。`, false);
+    runWithSyncLock("import-json", () => {
+      abortActiveFileReader();
+      clearCopyTimer();
+      const validation = validateJsonPackText(importJsonText);
+      if (!validation.ok) {
+        setImportJsonInvalid(true);
+        setFeedbackNote(validation.error, true);
+        return;
+      }
+      const res = importAutoCutJsonPack(importJsonText, customRecipes, favoriteIds, importPolicy);
+      if (!res.ok) {
+        setImportJsonInvalid(true);
+        setFeedbackNote(res.error ?? "JSON の取り込みに失敗しました。", true);
+        return;
+      }
+      if (res.addedCount + res.overwrittenCount + res.renamedCount === 0) {
+        setImportJsonInvalid(true);
+        setFeedbackNote(
+          `有効な取り込み対象が 0 件のため下書きを保持しました（スキップ ${res.skippedCount}・既定保護 ${res.builtinProtectedCount}・補正 ${res.sanitizedCount}）。`,
+          true,
+        );
+        return;
+      }
+      setCustomRecipes(res.recipes);
+      saveCustomAutoCutRecipes(res.recipes);
+      setFavoriteIds(res.importedFavorites);
+      saveFavoriteAutoCutRecipeIds(res.importedFavorites);
+      setImportJsonInvalid(false);
+      setImportJsonText("");
+      const parts = [
+        `追加 ${res.addedCount}`,
+        res.overwrittenCount > 0 ? `上書き ${res.overwrittenCount}` : null,
+        res.renamedCount > 0 ? `別名 ${res.renamedCount}` : null,
+        res.skippedCount > 0 ? `スキップ ${res.skippedCount}` : null,
+        res.builtinProtectedCount > 0 ? `既定保護 ${res.builtinProtectedCount}` : null,
+        res.sanitizedCount > 0 ? `補正 ${res.sanitizedCount}` : null,
+      ].filter(Boolean);
+      setFeedbackNote(`JSON を取り込みました（${parts.join("・")}）。`, false);
+    });
   };
 
   const handleImportFileSelect = (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     if (!file) return;
+    const fileCheck = validateImportJsonFile(file);
+    if (!fileCheck.ok) {
+      abortActiveFileReader();
+      clearCopyTimer();
+      setFeedbackNote(fileCheck.error, true);
+      event.target.value = "";
+      return;
+    }
+    abortActiveFileReader();
+    clearCopyTimer();
+    const gen = importFileGenRef.current;
+    const targetClipId = activeClipIdRef.current;
     const reader = new FileReader();
+    activeReaderRef.current = reader;
     reader.onload = () => {
-      if (typeof reader.result === "string") {
-        setImportJsonText(reader.result);
-        setFeedbackNote("JSON ファイルを読み込みました。「取込実行」を押してください。", false);
+      if (activeReaderRef.current === reader) activeReaderRef.current = null;
+      if (
+        !mountedRef.current ||
+        gen !== importFileGenRef.current ||
+        activeClipIdRef.current !== targetClipId
+      ) {
+        return;
       }
+      if (typeof reader.result !== "string") {
+        setFeedbackState({
+          clipId: targetClipId,
+          note: "JSON ファイルのテキスト形式を読み取れませんでした。",
+          isError: true,
+        });
+        return;
+      }
+      if (measureUtf8Bytes(reader.result) > MAX_IMPORT_FILE_BYTES) {
+        setFeedbackState({
+          clipId: targetClipId,
+          note: "ファイル内容がサイズ上限（1MB）を超えています。",
+          isError: true,
+        });
+        return;
+      }
+      setImportJsonText(reader.result);
+      setImportJsonInvalid(false);
+      setFeedbackState({
+        clipId: targetClipId,
+        note: "JSON ファイルを読み込みました。「取込実行」を押してください。",
+        isError: false,
+      });
     };
     reader.onerror = () => {
-      setFeedbackNote("JSON ファイルの読み込みに失敗しました。", true);
+      if (activeReaderRef.current === reader) activeReaderRef.current = null;
+      if (
+        !mountedRef.current ||
+        gen !== importFileGenRef.current ||
+        activeClipIdRef.current !== targetClipId
+      ) {
+        return;
+      }
+      setFeedbackState({
+        clipId: targetClipId,
+        note: "JSON ファイルの読み込みに失敗しました。",
+        isError: true,
+      });
+    };
+    reader.onabort = () => {
+      if (activeReaderRef.current === reader) activeReaderRef.current = null;
+      if (
+        !mountedRef.current ||
+        gen !== importFileGenRef.current ||
+        activeClipIdRef.current !== targetClipId
+      ) {
+        return;
+      }
+      setFeedbackState({
+        clipId: targetClipId,
+        note: "JSON ファイルの読み込みが中断されました。",
+        isError: true,
+      });
     };
     reader.readAsText(file, "utf-8");
     event.target.value = "";
@@ -1151,12 +1629,16 @@ export function AutoCutScenePanel({
         ? `切替 ${enabledSceneCuts.length}点`
         : "解析待ち";
 
+  const makeRecipeKey = createUniqueKeyFactory();
+  const makeSilenceRowKey = createUniqueKeyFactory();
+  const makeSceneRowKey = createUniqueKeyFactory();
+
   return (
     <details
       data-testid="auto-cut-scene-details"
       open={panelOpen}
       onToggle={(event) => setPanelOpen(event.currentTarget.open)}
-      className="border-b border-[var(--border-subtle)]"
+      className="min-w-0 max-w-full overflow-hidden border-b border-[var(--border-subtle)]"
     >
       <summary
         data-testid="auto-cut-scene-summary"
@@ -1168,7 +1650,7 @@ export function AutoCutScenePanel({
           ) : (
             <ChevronRight className="h-3.5 w-3.5 shrink-0" />
           )}
-          <Scissors className="h-3 w-3 shrink-0 text-[#10b981]" />
+          <Scissors className="h-3 w-3 shrink-0 text-[var(--tone-emerald-fg)]" />
           <span className="truncate">無音カット・シーン自動分割</span>
         </span>
         <span className="shrink-0 whitespace-nowrap text-[10px] font-normal text-[var(--text-secondary)] tabular-nums">
@@ -1183,14 +1665,36 @@ export function AutoCutScenePanel({
           if (event.key !== "Escape" || isImeComposingStudioKey(event) || event.defaultPrevented) {
             return;
           }
-          if (isTextEntryFocusTarget(event.target)) return;
+          if (isSelectFocusTarget(event.target) || isTextEntryFocusTarget(event.target)) return;
+          if (isBusy) {
+            event.preventDefault();
+            event.stopPropagation();
+            return;
+          }
           if (feedbackNote) {
             event.preventDefault();
             event.stopPropagation();
-            if (!event.repeat) setFeedbackNote(null);
+            if (!event.repeat) {
+              clearCopyTimer();
+              setRecipeErrorField(null);
+              setImportJsonInvalid(false);
+              setFeedbackNote(null);
+            }
+            return;
+          }
+          if (shareOpen) {
+            event.preventDefault();
+            event.stopPropagation();
+            if (!event.repeat) setShareOpen(false);
+            return;
+          }
+          if (recipesOpen) {
+            event.preventDefault();
+            event.stopPropagation();
+            if (!event.repeat) setRecipesOpen(false);
           }
         }}
-        className="space-y-2 px-2.5 py-2"
+        className="min-w-0 max-w-full space-y-2 overflow-x-hidden px-2.5 py-2"
       >
         {/* モード切替タブ */}
         <div
@@ -1205,16 +1709,19 @@ export function AutoCutScenePanel({
             data-testid="auto-cut-tab-silence"
             disabled={isBusy}
             onClick={() => {
-              if (!isBusy && activeMode !== "silence") setActiveMode("silence");
+              if (!isBusy && activeMode !== "silence") {
+                clearCopyTimer();
+                setActiveMode("silence");
+              }
             }}
-            className={`flex h-[22px] items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-transparent px-1.5 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
+            className={`flex h-[22px] min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-transparent px-1.5 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
               activeMode === "silence"
                 ? "bg-[var(--accent-tint)] text-[var(--text-primary)] shadow-[inset_0_0_0_1px_var(--accent-focus)]"
                 : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
             }`}
           >
-            <VolumeX className="h-3 w-3 shrink-0 text-[#10b981]" />
-            <span>無音自動カット</span>
+            <VolumeX className="h-3 w-3 shrink-0 text-[var(--tone-emerald-fg)]" />
+            <span className="truncate">無音自動カット</span>
           </button>
           <button
             type="button"
@@ -1223,16 +1730,19 @@ export function AutoCutScenePanel({
             data-testid="auto-cut-tab-scene"
             disabled={isBusy}
             onClick={() => {
-              if (!isBusy && activeMode !== "scene") setActiveMode("scene");
+              if (!isBusy && activeMode !== "scene") {
+                clearCopyTimer();
+                setActiveMode("scene");
+              }
             }}
-            className={`flex h-[22px] items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-transparent px-1.5 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
+            className={`flex h-[22px] min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-transparent px-1.5 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
               activeMode === "scene"
                 ? "bg-[var(--accent-tint)] text-[var(--text-primary)] shadow-[inset_0_0_0_1px_var(--accent-focus)]"
                 : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
             }`}
           >
             <Film className="h-3 w-3 shrink-0 text-[var(--tone-amber-fg)]" />
-            <span>シーン自動分割</span>
+            <span className="truncate">シーン自動分割</span>
           </button>
         </div>
 
@@ -1248,7 +1758,7 @@ export function AutoCutScenePanel({
               className="flex h-[22px] min-w-0 items-center justify-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-0.5 text-[10px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               <Undo2 className="h-2.5 w-2.5 shrink-0" />
-              <span>戻す</span>
+              <span className="truncate">戻す</span>
             </button>
             <button
               type="button"
@@ -1259,7 +1769,7 @@ export function AutoCutScenePanel({
               className="flex h-[22px] min-w-0 items-center justify-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-0.5 text-[10px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               <Redo2 className="h-2.5 w-2.5 shrink-0" />
-              <span>やり直し</span>
+              <span className="truncate">やり直し</span>
             </button>
             <button
               type="button"
@@ -1273,7 +1783,7 @@ export function AutoCutScenePanel({
               }`}
             >
               <Bookmark className="h-2.5 w-2.5 shrink-0" />
-              <span>レシピ</span>
+              <span className="truncate">レシピ</span>
             </button>
             <button
               type="button"
@@ -1287,21 +1797,18 @@ export function AutoCutScenePanel({
               }`}
             >
               <Share2 className="h-2.5 w-2.5 shrink-0" />
-              <span>共有</span>
+              <span className="truncate">共有</span>
             </button>
           </div>
 
-          <div
-            data-testid="auto-cut-ab-bar"
-            className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)_auto_auto] items-center gap-1"
-          >
+          <div data-testid="auto-cut-ab-bar" className="flex min-w-0 flex-wrap items-center gap-1">
             <button
               type="button"
               data-testid="auto-cut-ab-apply-a"
               aria-label="A案の検出条件へ切替"
               disabled={isBusy || !abState.slotA}
               onClick={() => handleApplyAbSlot("A")}
-              className={`flex h-[22px] min-w-0 items-center justify-center whitespace-nowrap rounded-[2px] border px-1 text-[10px] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
+              className={`flex h-[22px] min-w-[34px] flex-1 items-center justify-center whitespace-nowrap rounded-[2px] border px-1 text-[10px] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                 abState.activeSlot === "A" && abState.slotA
                   ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] font-semibold text-[var(--text-primary)]"
                   : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
@@ -1325,7 +1832,7 @@ export function AutoCutScenePanel({
               aria-label="B案の検出条件へ切替"
               disabled={isBusy || !abState.slotB}
               onClick={() => handleApplyAbSlot("B")}
-              className={`flex h-[22px] min-w-0 items-center justify-center whitespace-nowrap rounded-[2px] border px-1 text-[10px] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
+              className={`flex h-[22px] min-w-[34px] flex-1 items-center justify-center whitespace-nowrap rounded-[2px] border px-1 text-[10px] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                 abState.activeSlot === "B" && abState.slotB
                   ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] font-semibold text-[var(--text-primary)]"
                   : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
@@ -1369,21 +1876,67 @@ export function AutoCutScenePanel({
               <input
                 type="text"
                 data-testid="auto-cut-recipe-name-input"
+                aria-invalid={recipeErrorField === "name" ? true : undefined}
+                aria-describedby={
+                  recipeErrorField === "name" && feedbackIsError && feedbackNote
+                    ? "auto-cut-scene-feedback"
+                    : undefined
+                }
                 value={recipeNameInput}
-                onChange={(event) => setRecipeNameInput(event.target.value)}
+                onChange={(event) => {
+                  setRecipeNameInput(event.target.value);
+                  if (recipeErrorField === "name") {
+                    setRecipeErrorField(null);
+                    if (feedbackIsError) setFeedbackNote(null);
+                  }
+                }}
+                onKeyDown={(event) => {
+                  if (isImeComposingStudioKey(event)) return;
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    if (!event.repeat) handleSaveRecipe();
+                  }
+                }}
                 placeholder="レシピ名（例: 朝活トーク）"
                 aria-label="保存するレシピ名"
-                className="h-[24px] w-full min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)] focus:outline-none"
+                className={`h-[24px] w-full min-w-0 rounded-[2px] border bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)] focus:outline-none ${
+                  recipeErrorField === "name"
+                    ? "border-[var(--btn-danger-border)]"
+                    : "border-[var(--border-default)]"
+                }`}
               />
               <div className="flex min-w-0 gap-1">
                 <input
                   type="text"
                   data-testid="auto-cut-recipe-memo-input"
+                  aria-invalid={recipeErrorField === "memo" ? true : undefined}
+                  aria-describedby={
+                    recipeErrorField === "memo" && feedbackIsError && feedbackNote
+                      ? "auto-cut-scene-feedback"
+                      : undefined
+                  }
                   value={recipeMemoInput}
-                  onChange={(event) => setRecipeMemoInput(event.target.value)}
+                  onChange={(event) => {
+                    setRecipeMemoInput(event.target.value);
+                    if (recipeErrorField === "memo") {
+                      setRecipeErrorField(null);
+                      if (feedbackIsError) setFeedbackNote(null);
+                    }
+                  }}
+                  onKeyDown={(event) => {
+                    if (isImeComposingStudioKey(event)) return;
+                    if (event.key === "Enter") {
+                      event.preventDefault();
+                      if (!event.repeat) handleSaveRecipe();
+                    }
+                  }}
                   placeholder="メモ（任意）"
                   aria-label="レシピのメモ"
-                  className="h-[24px] min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)] focus:outline-none"
+                  className={`h-[24px] min-w-0 flex-1 rounded-[2px] border bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)] focus:outline-none ${
+                    recipeErrorField === "memo"
+                      ? "border-[var(--btn-danger-border)]"
+                      : "border-[var(--border-default)]"
+                  }`}
                 />
                 <button
                   type="button"
@@ -1441,7 +1994,7 @@ export function AutoCutScenePanel({
                   const isFav = favoriteIds.includes(recipe.id);
                   return (
                     <div
-                      key={recipe.id}
+                      key={makeRecipeKey(recipe.id)}
                       data-testid={`auto-cut-recipe-item-${recipe.id}`}
                       className="min-w-0 space-y-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-1.5"
                     >
@@ -1525,7 +2078,11 @@ export function AutoCutScenePanel({
                   type="button"
                   data-testid={`auto-cut-share-fmt-${fmt}`}
                   aria-pressed={exportFormat === fmt}
-                  onClick={() => setExportFormat(fmt)}
+                  onClick={() => {
+                    clearCopyTimer();
+                    copyBusyRef.current = false;
+                    setExportFormat(fmt);
+                  }}
                   className={`h-[22px] whitespace-nowrap rounded-[2px] border text-[10px] font-medium ${
                     exportFormat === fmt
                       ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
@@ -1540,8 +2097,9 @@ export function AutoCutScenePanel({
             {sharePreview.guardReason ? (
               <p
                 role="alert"
+                aria-live="assertive"
                 data-testid="auto-cut-share-guard"
-                className="rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-2 py-1.5 text-[10px] text-[var(--btn-danger-fg)]"
+                className="min-w-0 break-words rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-2 py-1.5 text-[10px] text-[var(--btn-danger-fg)]"
               >
                 {sharePreview.guardReason}
               </p>
@@ -1597,7 +2155,7 @@ export function AutoCutScenePanel({
                   onChange={(event) =>
                     setImportPolicy(event.target.value as AutoCutDuplicatePolicy)
                   }
-                  className="h-[22px] min-w-0 flex-1 rounded-[2px] border border-[var(--select-border)] bg-[var(--select-bg)] px-1.5 text-[10px] text-[var(--select-fg)]"
+                  className="h-[22px] min-w-0 flex-1 rounded-[2px] border px-1.5 text-[10px]"
                 >
                   <option value="skip">スキップ</option>
                   <option value="overwrite">上書き</option>
@@ -1608,11 +2166,28 @@ export function AutoCutScenePanel({
               <textarea
                 rows={3}
                 data-testid="auto-cut-import-textarea"
+                aria-invalid={importJsonInvalid ? true : undefined}
+                aria-describedby={
+                  importJsonInvalid && feedbackIsError && feedbackNote
+                    ? "auto-cut-scene-feedback"
+                    : undefined
+                }
                 value={importJsonText}
-                onChange={(event) => setImportJsonText(event.target.value)}
+                onChange={(event) => {
+                  abortActiveFileReader();
+                  setImportJsonText(event.target.value);
+                  if (importJsonInvalid) {
+                    setImportJsonInvalid(false);
+                    if (feedbackIsError) setFeedbackNote(null);
+                  }
+                }}
                 placeholder="取り込む JSON パックを貼り付け"
                 aria-label="取り込む JSON データ"
-                className="w-full min-w-0 resize-none rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-1.5 font-mono text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)] focus:outline-none"
+                className={`w-full min-w-0 max-w-full resize-none rounded-[2px] border bg-[var(--bg-canvas)] p-1.5 font-mono text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)] focus:outline-none ${
+                  importJsonInvalid
+                    ? "border-[var(--btn-danger-border)]"
+                    : "border-[var(--border-subtle)]"
+                }`}
               />
 
               <input
@@ -1647,7 +2222,7 @@ export function AutoCutScenePanel({
         )}
 
         {!selectedClip ? (
-          <p className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 px-2 py-2.5 text-center text-[10px] text-[var(--text-secondary)]">
+          <p className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-2.5 text-center text-[10px] text-[var(--text-secondary)]">
             対象となるクリップをタイムライン上で選択してください。
           </p>
         ) : activeMode === "silence" ? (
@@ -1717,15 +2292,15 @@ export function AutoCutScenePanel({
               >
                 {silenceResult.silenceSegments.map((seg, idx) => (
                   <button
-                    key={seg.id}
+                    key={makeSilenceRowKey(seg.id)}
                     type="button"
                     data-testid={`silence-segment-item-${idx}`}
                     disabled={isBusy}
                     onClick={() => studio.setPlayheadMs(selectedClip.startMs + seg.startMs)}
-                    className="flex w-full flex-wrap items-center justify-between gap-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[10px] text-[var(--text-secondary)] hover:border-[#f43f5e]/60 hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                    className="flex w-full flex-wrap items-center justify-between gap-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[10px] text-[var(--text-secondary)] hover:border-[var(--btn-danger-border)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                   >
                     <span className="flex items-center gap-1.5 whitespace-nowrap">
-                      <span className="h-2 w-2 shrink-0 rounded-[1px] bg-[#f43f5e]" />
+                      <span className="h-2 w-2 shrink-0 rounded-[1px] bg-[var(--status-danger)]" />
                       <span className="font-medium text-[var(--text-primary)]">無音 {idx + 1}</span>
                     </span>
                     <span className="whitespace-nowrap text-[10px] text-[var(--text-secondary)] tabular-nums">
@@ -1739,15 +2314,15 @@ export function AutoCutScenePanel({
             )}
 
             <div className="space-y-1">
-              <div className="flex gap-1">
+              <div className="flex flex-wrap gap-1">
                 <button
                   type="button"
                   data-testid="silence-analyze-btn"
                   disabled={isBusy}
                   onClick={() => void handleAnalyzeSilence()}
-                  className="flex h-[24px] flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[#10b981]/60 bg-[#10b981]/15 px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[#10b981]/25 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                  className="flex h-[24px] min-w-[96px] flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-2 text-[10px] font-medium text-[var(--tone-emerald-fg)] hover:bg-[var(--tone-emerald-bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                 >
-                  <Sparkles className="h-3 w-3 shrink-0 text-[#10b981]" />
+                  <Sparkles className="h-3 w-3 shrink-0" />
                   <span>{analyzingSilence ? "解析中..." : "無音を解析"}</span>
                 </button>
                 <button
@@ -1757,7 +2332,7 @@ export function AutoCutScenePanel({
                   onClick={handleAddSilenceMarkers}
                   className="flex h-[24px] shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                 >
-                  <BookmarkPlus className="h-3 w-3 shrink-0 text-[#f43f5e]" />
+                  <BookmarkPlus className="h-3 w-3 shrink-0 text-[var(--btn-danger-fg)]" />
                   <span>マーカー追加</span>
                 </button>
               </div>
@@ -1771,7 +2346,7 @@ export function AutoCutScenePanel({
                   silenceResult.speechSegments.length === 0
                 }
                 onClick={() => void handleApplySilenceCut()}
-                className="flex h-[26px] w-full items-center justify-center gap-1.5 whitespace-nowrap rounded-[2px] border border-transparent bg-[#10b981] px-2 text-[10px] font-semibold text-[#0b1310] enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                className="flex h-[26px] w-full items-center justify-center gap-1.5 whitespace-nowrap rounded-[2px] border border-[var(--tone-emerald-border)] bg-[var(--status-ok)] px-2 text-[10px] font-semibold text-[var(--status-ok-on-solid)] enabled:hover:border-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 <Scissors className="h-3 w-3 shrink-0" />
                 <span>{applyingSilence ? "カット適用中..." : "無音区間を一括カット"}</span>
@@ -1832,8 +2407,8 @@ export function AutoCutScenePanel({
               >
                 {resolvedSceneCuts.map((cut, idx) => (
                   <div
-                    key={cut.id}
-                    className="flex items-center justify-between gap-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[10px]"
+                    key={makeSceneRowKey(cut.id)}
+                    className="flex flex-wrap items-center justify-between gap-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[10px]"
                   >
                     <label className="flex shrink-0 cursor-pointer items-center gap-1.5">
                       <input
@@ -1851,7 +2426,7 @@ export function AutoCutScenePanel({
                             },
                           }))
                         }
-                        className="h-3 w-3 accent-[#f59e0b] disabled:cursor-not-allowed"
+                        className="h-3 w-3 accent-[var(--status-warn)] disabled:cursor-not-allowed"
                       />
                       <span className="whitespace-nowrap font-medium text-[var(--text-primary)]">
                         切替 {idx + 1}
@@ -1880,9 +2455,9 @@ export function AutoCutScenePanel({
                 data-testid="scene-analyze-btn"
                 disabled={isBusy}
                 onClick={() => void handleAnalyzeSceneCuts()}
-                className="flex h-[24px] w-full items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[#f59e0b]/60 bg-[#f59e0b]/15 px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[#f59e0b]/25 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                className="flex h-[24px] w-full items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-2 text-[10px] font-medium text-[var(--tone-amber-fg)] hover:bg-[var(--tone-amber-bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
-                <Sparkles className="h-3 w-3 shrink-0 text-[var(--tone-amber-fg)]" />
+                <Sparkles className="h-3 w-3 shrink-0" />
                 <span>{analyzingScene ? "解析中..." : "シーン切替を解析"}</span>
               </button>
               <button
@@ -1890,7 +2465,7 @@ export function AutoCutScenePanel({
                 data-testid="scene-apply-split-btn"
                 disabled={isBusy || enabledSceneCuts.length === 0}
                 onClick={() => void handleApplyBatchSceneSplits()}
-                className="flex h-[26px] w-full items-center justify-center gap-1.5 whitespace-nowrap rounded-[2px] border border-transparent bg-[#f59e0b] px-2 text-[10px] font-semibold text-[#171104] enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                className="flex h-[26px] w-full items-center justify-center gap-1.5 whitespace-nowrap rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--status-warn)] px-2 text-[10px] font-semibold text-[var(--status-warn-on-solid)] enabled:hover:border-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 <Scissors className="h-3 w-3 shrink-0" />
                 <span>{applyingScene ? "一括分割中..." : "選択箇所で一括分割"}</span>
@@ -1911,9 +2486,11 @@ export function AutoCutScenePanel({
 
         {feedbackNote && (
           <p
+            id="auto-cut-scene-feedback"
             role={feedbackIsError ? "alert" : "status"}
+            aria-live={feedbackIsError ? "assertive" : "polite"}
             data-testid="auto-cut-scene-feedback"
-            className={`rounded-[2px] border px-2 py-1 text-[10px] ${
+            className={`min-w-0 break-words rounded-[2px] border px-2 py-1 text-[10px] ${
               feedbackIsError
                 ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
                 : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--tone-cyan-fg)]"
