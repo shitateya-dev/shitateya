@@ -24,6 +24,8 @@ import {
   Upload,
 } from "lucide-react";
 import { type ChangeEvent, useEffect, useMemo, useRef, useState } from "react";
+import { isImeComposingKeyEvent, normalizeNumericDraftText } from "../../app/pointerImeGuards";
+import { registerModalEscapeHandler } from "../../app/useStudioShortcuts";
 import {
   addSmartFilter,
   applySmartFilterStackMode,
@@ -88,6 +90,99 @@ import {
 const DISABLED_BTN_CLASS =
   "disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100";
 
+export const SMART_FILTER_SEED_MIN = 1;
+export const SMART_FILTER_SEED_MAX = 99991;
+const OBJECT_URL_REVOKE_DELAY_MS = 1000;
+const DEFAULT_GRADIENT_SHADOW_HEX = "#101828";
+const DEFAULT_GRADIENT_MID_HEX = "#7c6f64";
+const DEFAULT_GRADIENT_HIGHLIGHT_HEX = "#f5e6cc";
+
+export function normalizeSmartFilterHexColor(raw: unknown, fallback: string): string {
+  const safeFallback =
+    typeof fallback === "string" && /^#[0-9a-fA-F]{6}$/.test(fallback.trim())
+      ? fallback.trim().toLowerCase()
+      : "#000000";
+  if (typeof raw !== "string") return safeFallback;
+  const trimmed = raw.trim();
+  const shortMatch = trimmed.match(/^#([0-9a-fA-F]{3})$/);
+  if (shortMatch) {
+    const [r, g, b] = shortMatch[1].toLowerCase().split("");
+    return `#${r}${r}${g}${g}${b}${b}`;
+  }
+  if (/^#[0-9a-fA-F]{6}$/.test(trimmed)) {
+    return trimmed.toLowerCase();
+  }
+  return safeFallback;
+}
+
+export function parseSmartFilterSeed(raw: string): number | null {
+  const normalized = normalizeNumericDraftText(raw.replace(/\u3000/g, " "));
+  if (!/^\+?\d+$/.test(normalized)) return null;
+  const parsed = Number(normalized);
+  if (!Number.isSafeInteger(parsed)) return null;
+  if (parsed < SMART_FILTER_SEED_MIN || parsed > SMART_FILTER_SEED_MAX) return null;
+  return parsed;
+}
+
+export function computeNextSmartFilterSeed(current: number): number {
+  const base =
+    Number.isFinite(current) && current >= SMART_FILTER_SEED_MIN
+      ? Math.floor(current) % SMART_FILTER_SEED_MAX
+      : 0;
+  return ((base + 7919) % SMART_FILTER_SEED_MAX) + 1;
+}
+
+export interface SmartFilterTextFileLike {
+  text?: () => Promise<string> | string;
+}
+
+export async function readSmartFilterTextFileSafely(
+  file: SmartFilterTextFileLike,
+): Promise<{ ok: true; text: string } | { ok: false; error: string }> {
+  if (typeof file.text === "function") {
+    try {
+      const content = await file.text();
+      if (typeof content === "string") {
+        return { ok: true, text: content };
+      }
+      return { ok: false, error: "ファイルの読み込みに失敗しました" };
+    } catch {
+      return { ok: false, error: "ファイルの読み込みに失敗しました" };
+    }
+  }
+  if (typeof FileReader !== "function") {
+    return { ok: false, error: "この環境ではファイル読み込みに対応していません" };
+  }
+  return await new Promise((resolve) => {
+    try {
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (typeof reader.result === "string") {
+          resolve({ ok: true, text: reader.result });
+        } else {
+          resolve({ ok: false, error: "ファイルの読み込みに失敗しました" });
+        }
+      };
+      reader.onerror = () => resolve({ ok: false, error: "ファイルの読み込みに失敗しました" });
+      reader.onabort = () => resolve({ ok: false, error: "ファイルの読み込みが中断されました" });
+      reader.readAsText(file as Blob);
+    } catch {
+      resolve({ ok: false, error: "ファイルの読み込みに失敗しました" });
+    }
+  });
+}
+
+function useFocusOnlyEscape(active: boolean, onEscape: () => void): void {
+  const onEscapeRef = useRef(onEscape);
+  onEscapeRef.current = onEscape;
+  useEffect(() => {
+    if (!active) return;
+    return registerModalEscapeHandler(() => {
+      onEscapeRef.current();
+    });
+  }, [active]);
+}
+
 type FeedbackTone = "ok" | "warn" | "error";
 
 interface FeedbackBanner {
@@ -149,6 +244,25 @@ export function SmartFiltersPanel({
   const [jsonText, setJsonText] = useState("");
   const [duplicateMode, setDuplicateMode] = useState<SmartFilterDuplicateMode>("skip");
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [fileBusy, setFileBusy] = useState(false);
+  const [exportBusy, setExportBusy] = useState(false);
+  const fileBusyRef = useRef(false);
+  const exportBusyRef = useRef(false);
+  const mountedRef = useRef(true);
+  const asyncTokenRef = useRef(0);
+  const disabledRef = useRef(disabled);
+  disabledRef.current = disabled;
+  const revokeTimersRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
+
+  // Focus tracking for focus-only LIFO Escape handlers.
+  const [recipeNameFocused, setRecipeNameFocused] = useState(false);
+  const [recipeMemoFocused, setRecipeMemoFocused] = useState(false);
+  const [recipeQueryFocused, setRecipeQueryFocused] = useState(false);
+  const [jsonTextFocused, setJsonTextFocused] = useState(false);
+  const recipeNameInputRef = useRef<HTMLInputElement | null>(null);
+  const recipeMemoInputRef = useRef<HTMLInputElement | null>(null);
+  const recipeQueryInputRef = useRef<HTMLInputElement | null>(null);
+  const jsonTextareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   // Shared cross-layer clipboard count synced reactively.
   const [clipboardCount, setClipboardCount] = useState<number>(() =>
@@ -157,18 +271,98 @@ export function SmartFiltersPanel({
   const [feedback, setFeedback] = useState<FeedbackBanner | null>(null);
 
   useEffect(() => {
+    mountedRef.current = true;
+    const timers = revokeTimersRef.current;
+    return () => {
+      mountedRef.current = false;
+      asyncTokenRef.current += 1;
+      for (const id of timers) {
+        clearTimeout(id);
+      }
+      timers.clear();
+    };
+  }, []);
+
+  useEffect(() => {
     setClipboardCount(getSmartFilterClipboardCount());
     return subscribeSmartFilterClipboard(() => {
       setClipboardCount(getSmartFilterClipboardCount());
     });
   }, []);
 
-  // Re-hydrate recipes when explicit storage instance changes.
+  // Re-hydrate recipes when explicit storage instance changes and clear stale transient notices/menus.
+  const prevScopeRef = useRef<{
+    layerName: string | undefined;
+    storage: Storage | null | undefined;
+  }>({
+    layerName,
+    storage,
+  });
   useEffect(() => {
-    if (storage !== undefined) {
-      setRecipeState(loadSmartFilterRecipeState(storage));
+    const prev = prevScopeRef.current;
+    if (prev.storage !== storage) {
+      if (storage !== undefined) {
+        setRecipeState(loadSmartFilterRecipeState(storage));
+      }
     }
-  }, [storage]);
+    if (prev.layerName !== layerName || prev.storage !== storage) {
+      prevScopeRef.current = { layerName, storage };
+      asyncTokenRef.current += 1;
+      setAddMenuOpen(false);
+      setFeedback(null);
+      setRecipeNameFocused(false);
+      setRecipeMemoFocused(false);
+      setRecipeQueryFocused(false);
+      setJsonTextFocused(false);
+    }
+  }, [layerName, storage]);
+
+  useEffect(() => {
+    if (!disabled) return;
+    asyncTokenRef.current += 1;
+    setAddMenuOpen(false);
+    setRecipeNameFocused(false);
+    setRecipeMemoFocused(false);
+    setRecipeQueryFocused(false);
+    setJsonTextFocused(false);
+  }, [disabled]);
+
+  useEffect(() => {
+    if (!recipesOpen) {
+      setRecipeNameFocused(false);
+      setRecipeMemoFocused(false);
+      setRecipeQueryFocused(false);
+      setJsonTextFocused(false);
+    }
+  }, [recipesOpen]);
+
+  useEffect(() => {
+    if (!shareOpen) {
+      setJsonTextFocused(false);
+    }
+  }, [shareOpen]);
+
+  useFocusOnlyEscape(addMenuOpen && !disabled, () => setAddMenuOpen(false));
+  useFocusOnlyEscape(recipesOpen && recipeNameFocused && !disabled, () => {
+    setRecipeName("");
+    setRecipeNameFocused(false);
+    recipeNameInputRef.current?.blur();
+  });
+  useFocusOnlyEscape(recipesOpen && recipeMemoFocused && !disabled, () => {
+    setRecipeMemo("");
+    setRecipeMemoFocused(false);
+    recipeMemoInputRef.current?.blur();
+  });
+  useFocusOnlyEscape(recipesOpen && recipeQueryFocused && !disabled, () => {
+    setRecipeQuery("");
+    setRecipeQueryFocused(false);
+    recipeQueryInputRef.current?.blur();
+  });
+  useFocusOnlyEscape(recipesOpen && shareOpen && jsonTextFocused && !disabled && !fileBusy, () => {
+    setJsonText("");
+    setJsonTextFocused(false);
+    jsonTextareaRef.current?.blur();
+  });
 
   const activeCount = stack.filters.filter((f) => f.enabled).length;
   const allEnabled = stack.filters.length > 0 && stack.filters.every((f) => f.enabled);
@@ -243,6 +437,7 @@ export function SmartFiltersPanel({
   };
 
   const handleCopyStack = () => {
+    if (disabled) return;
     const result = copySmartFilterStackToClipboard(stack);
     if (!result.ok) {
       setFeedback({ tone: "warn", message: result.error });
@@ -290,6 +485,7 @@ export function SmartFiltersPanel({
   };
 
   const handleSaveRecipe = () => {
+    if (disabled) return;
     const result = saveSmartFilterRecipe(recipeState, {
       name: recipeName,
       memo: recipeMemo,
@@ -318,57 +514,104 @@ export function SmartFiltersPanel({
   };
 
   const handleDeleteRecipe = (recipe: SmartFilterRecipe) => {
+    if (disabled) return;
     const next = deleteSmartFilterRecipe(recipeState, recipe.id);
     persistRecipes(next);
     setFeedback({ tone: "warn", message: `レシピ「${recipe.name}」を削除しました` });
   };
 
   const handleToggleFavorite = (recipeId: string) => {
+    if (disabled) return;
     persistRecipes(toggleSmartFilterRecipeFavorite(recipeState, recipeId));
   };
 
   const handleExportJson = async () => {
+    if (disabled || exportBusyRef.current) return;
     const result = exportSmartFilterRecipePackJson(recipeState.recipes);
     if (!result.ok) {
       setFeedback({ tone: "warn", message: result.error });
       return;
     }
+    exportBusyRef.current = true;
+    setExportBusy(true);
+    const token = asyncTokenRef.current;
     setJsonText(result.json);
     setShareOpen(true);
     try {
-      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(result.json);
+      if (
+        typeof navigator === "undefined" ||
+        typeof navigator.clipboard?.writeText !== "function"
+      ) {
+        if (mountedRef.current && token === asyncTokenRef.current && !disabledRef.current) {
+          setFeedback({
+            tone: "warn",
+            message: `JSON ${result.count}件を欄へ書き出しました（クリップボード非対応のため手動でコピーしてください）`,
+          });
+        }
+        return;
+      }
+      await navigator.clipboard.writeText(result.json);
+      if (mountedRef.current && token === asyncTokenRef.current && !disabledRef.current) {
+        setFeedback({
+          tone: "ok",
+          message: `自作レシピ ${result.count}件の JSON を書き出しました`,
+        });
       }
     } catch {
-      // Clipboard write may fail in non-secure / headless contexts; preview text is already populated.
+      if (mountedRef.current && token === asyncTokenRef.current && !disabledRef.current) {
+        setFeedback({
+          tone: "warn",
+          message: `JSON ${result.count}件を欄へ書き出しました（クリップボードコピーに失敗したため手動でコピーしてください）`,
+        });
+      }
+    } finally {
+      exportBusyRef.current = false;
+      if (mountedRef.current) setExportBusy(false);
     }
-    setFeedback({
-      tone: "ok",
-      message: `自作レシピ ${result.count}件の JSON を書き出しました`,
-    });
   };
 
   const handleDownloadJson = () => {
+    if (disabled) return;
     const result = exportSmartFilterRecipePackJson(recipeState.recipes);
     if (!result.ok) {
       setFeedback({ tone: "warn", message: result.error });
       return;
     }
     setJsonText(result.json);
-    const blob = new Blob([result.json], { type: "application/json;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement("a");
-    anchor.href = url;
-    anchor.download = "smart-filter-recipes.json";
-    anchor.click();
-    URL.revokeObjectURL(url);
-    setFeedback({
-      tone: "ok",
-      message: `自作レシピ ${result.count}件をファイル保存しました`,
-    });
+    try {
+      if (
+        typeof URL === "undefined" ||
+        typeof URL.createObjectURL !== "function" ||
+        typeof URL.revokeObjectURL !== "function"
+      ) {
+        throw new Error("URL object API unavailable");
+      }
+      const blob = new Blob([result.json], { type: "application/json;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = "smart-filter-recipes.json";
+      anchor.click();
+      const timerId = setTimeout(() => {
+        revokeTimersRef.current.delete(timerId);
+        try {
+          URL.revokeObjectURL(url);
+        } catch {
+          // Ignore revoke failures during teardown.
+        }
+      }, OBJECT_URL_REVOKE_DELAY_MS);
+      revokeTimersRef.current.add(timerId);
+      setFeedback({
+        tone: "ok",
+        message: `自作レシピ ${result.count}件をファイル保存しました`,
+      });
+    } catch {
+      setFeedback({ tone: "error", message: "ファイルの保存に失敗しました" });
+    }
   };
 
   const handleImportJsonText = (raw: string) => {
+    if (disabled) return;
     const result = importSmartFilterRecipePackJson(recipeState, raw, duplicateMode);
     if (!result.ok) {
       setFeedback({ tone: "error", message: result.error ?? "取り込みに失敗しました" });
@@ -382,15 +625,36 @@ export function SmartFiltersPanel({
   };
 
   const handleImportFile = async (event: ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    event.target.value = "";
-    if (!file || disabled) return;
+    const inputEl = event.currentTarget;
+    const file = inputEl.files?.[0];
+    inputEl.value = "";
+    if (!file || disabled || fileBusyRef.current) return;
+    fileBusyRef.current = true;
+    setFileBusy(true);
+    const token = asyncTokenRef.current;
     try {
-      const content = await file.text();
-      setJsonText(content);
-      handleImportJsonText(content);
-    } catch {
-      setFeedback({ tone: "error", message: "ファイルの読み込みに失敗しました" });
+      const readResult = await readSmartFilterTextFileSafely(file);
+      if (!mountedRef.current || token !== asyncTokenRef.current || disabledRef.current) {
+        return;
+      }
+      if (!readResult.ok) {
+        setFeedback({ tone: "error", message: readResult.error });
+        return;
+      }
+      setJsonText(readResult.text);
+      const result = importSmartFilterRecipePackJson(recipeState, readResult.text, duplicateMode);
+      if (!result.ok) {
+        setFeedback({ tone: "error", message: result.error ?? "取り込みに失敗しました" });
+        return;
+      }
+      persistRecipes(result.state);
+      setFeedback({
+        tone: result.rejected > 0 ? "warn" : "ok",
+        message: `取込完了: 追加 ${result.added} / 上書き ${result.overwritten} / スキップ ${result.skipped} / 除外 ${result.rejected}`,
+      });
+    } finally {
+      fileBusyRef.current = false;
+      if (mountedRef.current) setFileBusy(false);
     }
   };
 
@@ -550,8 +814,8 @@ export function SmartFiltersPanel({
       {/* Live Feedback Banner */}
       {feedback && (
         <div
-          role="status"
-          aria-live="polite"
+          role={feedback.tone === "ok" ? "status" : "alert"}
+          aria-live={feedback.tone === "error" ? "assertive" : "polite"}
           data-testid="smart-filters-feedback"
           className={`rounded-[2px] border px-2 py-1 text-[10px] leading-snug ${FEEDBACK_TONE_CLASS[feedback.tone]}`}
         >
@@ -567,7 +831,10 @@ export function SmartFiltersPanel({
           data-testid="smart-filters-add-button"
           aria-expanded={addMenuOpen}
           aria-haspopup="menu"
-          onClick={() => setAddMenuOpen((open) => !open)}
+          onClick={() => {
+            if (disabled) return;
+            setAddMenuOpen((open) => !open);
+          }}
           className={`flex h-[26px] w-full items-center justify-center gap-1.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[11px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
         >
           <Plus className="h-3.5 w-3.5 text-[var(--accent-focus)]" />
@@ -618,7 +885,7 @@ export function SmartFiltersPanel({
       {stack.filters.length === 0 ? (
         <div
           data-testid="smart-filters-empty"
-          className="rounded-[2px] border border-dashed border-[var(--border-subtle)] bg-[var(--bg-surface)]/40 px-2.5 py-4 text-center text-[10px] text-[var(--text-muted)]"
+          className="rounded-[2px] border border-dashed border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-4 text-center text-[10px] text-[var(--text-muted)]"
         >
           非破壊スマートフィルターが未追加です。上の「＋フィルター追加」から重ねて調整できます。
         </div>
@@ -649,7 +916,10 @@ export function SmartFiltersPanel({
                       aria-label={`${meta.label} の有効切替`}
                       aria-pressed={entry.enabled}
                       data-smart-filter-toggle={entry.id}
-                      onClick={() => commitStack(toggleSmartFilterEnabled(stack, entry.id))}
+                      onClick={() => {
+                        if (disabled) return;
+                        commitStack(toggleSmartFilterEnabled(stack, entry.id));
+                      }}
                       className={`border border-transparent flex h-4 w-4 shrink-0 items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${DISABLED_BTN_CLASS}`}
                     >
                       {entry.enabled ? (
@@ -691,7 +961,10 @@ export function SmartFiltersPanel({
                       aria-label={`${meta.label} を上へ移動`}
                       title="上へ移動"
                       data-smart-filter-move-up={entry.id}
-                      onClick={() => commitStack(moveSmartFilter(stack, entry.id, "up"))}
+                      onClick={() => {
+                        if (disabled) return;
+                        commitStack(moveSmartFilter(stack, entry.id, "up"));
+                      }}
                       className={`border border-transparent flex h-4 w-4 items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${DISABLED_BTN_CLASS}`}
                     >
                       <ArrowUp className="h-2.5 w-2.5" />
@@ -702,7 +975,10 @@ export function SmartFiltersPanel({
                       aria-label={`${meta.label} を下へ移動`}
                       title="下へ移動"
                       data-smart-filter-move-down={entry.id}
-                      onClick={() => commitStack(moveSmartFilter(stack, entry.id, "down"))}
+                      onClick={() => {
+                        if (disabled) return;
+                        commitStack(moveSmartFilter(stack, entry.id, "down"));
+                      }}
                       className={`border border-transparent flex h-4 w-4 items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${DISABLED_BTN_CLASS}`}
                     >
                       <ArrowDown className="h-2.5 w-2.5" />
@@ -713,7 +989,10 @@ export function SmartFiltersPanel({
                       aria-label={`${meta.label} を複製`}
                       title="フィルターを複製"
                       data-smart-filter-duplicate={entry.id}
-                      onClick={() => commitStack(duplicateSmartFilter(stack, entry.id))}
+                      onClick={() => {
+                        if (disabled) return;
+                        commitStack(duplicateSmartFilter(stack, entry.id));
+                      }}
                       className={`border border-transparent flex h-4 w-4 items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${DISABLED_BTN_CLASS}`}
                     >
                       <Copy className="h-2.5 w-2.5" />
@@ -724,7 +1003,10 @@ export function SmartFiltersPanel({
                       aria-label={`${meta.label} を初期値へ戻す`}
                       title="パラメータを初期値へ戻す"
                       data-smart-filter-reset={entry.id}
-                      onClick={() => commitStack(resetSmartFilterEntry(stack, entry.id))}
+                      onClick={() => {
+                        if (disabled) return;
+                        commitStack(resetSmartFilterEntry(stack, entry.id));
+                      }}
                       className={`border border-transparent flex h-4 w-4 items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${DISABLED_BTN_CLASS}`}
                     >
                       <RotateCcw className="h-2.5 w-2.5" />
@@ -735,7 +1017,10 @@ export function SmartFiltersPanel({
                       aria-label={`${meta.label} を削除`}
                       title="削除"
                       data-smart-filter-delete={entry.id}
-                      onClick={() => commitStack(removeSmartFilter(stack, entry.id))}
+                      onClick={() => {
+                        if (disabled) return;
+                        commitStack(removeSmartFilter(stack, entry.id));
+                      }}
                       className={`border border-transparent flex h-4 w-4 items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--btn-danger-fg)] ${DISABLED_BTN_CLASS}`}
                     >
                       <Trash2 className="h-2.5 w-2.5" />
@@ -799,14 +1084,25 @@ export function SmartFiltersPanel({
             <div className="space-y-1">
               <div className="flex items-center gap-1">
                 <input
+                  ref={recipeNameInputRef}
                   type="text"
+                  maxLength={64}
                   disabled={disabled}
                   value={recipeName}
+                  onFocus={() => setRecipeNameFocused(true)}
+                  onBlur={() => setRecipeNameFocused(false)}
                   onChange={(e) => setRecipeName(e.target.value)}
                   onKeyDown={(e) => {
-                    if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                    if (isImeComposingKeyEvent(e) || e.repeat) return;
+                    if (e.key === "Enter") {
                       e.preventDefault();
                       handleSaveRecipe();
+                    } else if (e.key === "Escape") {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setRecipeName("");
+                      setRecipeNameFocused(false);
+                      recipeNameInputRef.current?.blur();
                     }
                   }}
                   placeholder="レシピ名（例：サムネ質感強め）"
@@ -826,10 +1122,24 @@ export function SmartFiltersPanel({
                 </button>
               </div>
               <input
+                ref={recipeMemoInputRef}
                 type="text"
+                maxLength={240}
                 disabled={disabled}
                 value={recipeMemo}
+                onFocus={() => setRecipeMemoFocused(true)}
+                onBlur={() => setRecipeMemoFocused(false)}
                 onChange={(e) => setRecipeMemo(e.target.value)}
+                onKeyDown={(e) => {
+                  if (isImeComposingKeyEvent(e) || e.repeat) return;
+                  if (e.key === "Escape") {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setRecipeMemo("");
+                    setRecipeMemoFocused(false);
+                    recipeMemoInputRef.current?.blur();
+                  }
+                }}
                 placeholder="メモ（任意：用途や対象素材）"
                 aria-label="レシピのメモ"
                 data-testid="smart-filters-recipe-memo-input"
@@ -842,10 +1152,23 @@ export function SmartFiltersPanel({
               <label className="flex h-[22px] min-w-0 flex-1 items-center gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5">
                 <Search className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
                 <input
+                  ref={recipeQueryInputRef}
                   type="search"
                   disabled={disabled}
                   value={recipeQuery}
+                  onFocus={() => setRecipeQueryFocused(true)}
+                  onBlur={() => setRecipeQueryFocused(false)}
                   onChange={(e) => setRecipeQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (isImeComposingKeyEvent(e) || e.repeat) return;
+                    if (e.key === "Escape") {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setRecipeQuery("");
+                      setRecipeQueryFocused(false);
+                      recipeQueryInputRef.current?.blur();
+                    }
+                  }}
                   placeholder="レシピ検索"
                   aria-label="自作レシピを検索"
                   data-testid="smart-filters-recipe-search"
@@ -987,7 +1310,7 @@ export function SmartFiltersPanel({
                   <div className="grid grid-cols-2 gap-1">
                     <button
                       type="button"
-                      disabled={disabled || recipeState.recipes.length === 0}
+                      disabled={disabled || exportBusy || recipeState.recipes.length === 0}
                       data-testid="smart-filters-json-export"
                       onClick={() => {
                         void handleExportJson();
@@ -1013,7 +1336,7 @@ export function SmartFiltersPanel({
                     <label className="flex min-w-0 flex-1 items-center gap-1 text-[10px] text-[var(--text-secondary)]">
                       <span className="shrink-0">重複時</span>
                       <select
-                        disabled={disabled}
+                        disabled={disabled || fileBusy}
                         value={duplicateMode}
                         onChange={(e) =>
                           setDuplicateMode(e.target.value as SmartFilterDuplicateMode)
@@ -1039,9 +1362,12 @@ export function SmartFiltersPanel({
                     />
                     <button
                       type="button"
-                      disabled={disabled}
+                      disabled={disabled || fileBusy}
                       data-testid="smart-filters-json-file-btn"
-                      onClick={() => fileInputRef.current?.click()}
+                      onClick={() => {
+                        if (disabled || fileBusyRef.current) return;
+                        fileInputRef.current?.click();
+                      }}
                       className={`flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${DISABLED_BTN_CLASS}`}
                     >
                       <Upload className="h-3 w-3 shrink-0" />
@@ -1050,9 +1376,22 @@ export function SmartFiltersPanel({
                   </div>
 
                   <textarea
-                    disabled={disabled}
+                    ref={jsonTextareaRef}
+                    disabled={disabled || fileBusy}
                     value={jsonText}
+                    onFocus={() => setJsonTextFocused(true)}
+                    onBlur={() => setJsonTextFocused(false)}
                     onChange={(e) => setJsonText(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (isImeComposingKeyEvent(e) || e.repeat) return;
+                      if (e.key === "Escape") {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setJsonText("");
+                        setJsonTextFocused(false);
+                        jsonTextareaRef.current?.blur();
+                      }
+                    }}
                     rows={4}
                     placeholder="書き出した JSON をコピー、またはここに貼り付けて取り込み"
                     aria-label="レシピ共有 JSON テキスト"
@@ -1062,7 +1401,7 @@ export function SmartFiltersPanel({
 
                   <button
                     type="button"
-                    disabled={disabled || jsonText.trim().length === 0}
+                    disabled={disabled || fileBusy || jsonText.trim().length === 0}
                     data-testid="smart-filters-json-import"
                     onClick={() => handleImportJsonText(jsonText)}
                     className={`flex h-[24px] w-full items-center justify-center gap-1 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
@@ -1077,6 +1416,145 @@ export function SmartFiltersPanel({
         )}
       </div>
     </section>
+  );
+}
+
+interface FilmGrainSeedInputProps {
+  value: number;
+  disabled: boolean;
+  onCommit: (nextSeed: number) => void;
+}
+
+function FilmGrainSeedInput({ value, disabled, onCommit }: FilmGrainSeedInputProps) {
+  const safeValueText = String(
+    Number.isFinite(value) && value >= SMART_FILTER_SEED_MIN
+      ? Math.min(SMART_FILTER_SEED_MAX, Math.floor(value))
+      : 1337,
+  );
+  const [draft, setDraft] = useState(safeValueText);
+  const draftRef = useRef(safeValueText);
+  const lastCommittedRef = useRef<number>(Number(safeValueText));
+  const [focused, setFocused] = useState(false);
+  const skipBlurRef = useRef(false);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    lastCommittedRef.current = Number(safeValueText);
+  }, [safeValueText]);
+
+  useEffect(() => {
+    if (!focused) {
+      setDraft(safeValueText);
+      draftRef.current = safeValueText;
+    }
+  }, [safeValueText, focused]);
+
+  useEffect(() => {
+    if (disabled && focused) {
+      setFocused(false);
+      setDraft(safeValueText);
+      draftRef.current = safeValueText;
+    }
+  }, [disabled, focused, safeValueText]);
+
+  const restore = () => {
+    setDraft(safeValueText);
+    draftRef.current = safeValueText;
+    if (inputRef.current && inputRef.current.value !== safeValueText) {
+      inputRef.current.value = safeValueText;
+    }
+  };
+
+  const commitDraft = () => {
+    if (disabled) {
+      restore();
+      return;
+    }
+    const parsed = parseSmartFilterSeed(draftRef.current);
+    if (parsed === null) {
+      restore();
+      return;
+    }
+    const nextText = String(parsed);
+    setDraft(nextText);
+    draftRef.current = nextText;
+    if (inputRef.current && inputRef.current.value !== nextText) {
+      inputRef.current.value = nextText;
+    }
+    if (parsed !== value && parsed !== lastCommittedRef.current) {
+      lastCommittedRef.current = parsed;
+      onCommit(parsed);
+    }
+  };
+
+  useFocusOnlyEscape(focused && !disabled, () => {
+    skipBlurRef.current = true;
+    restore();
+    setFocused(false);
+    inputRef.current?.blur();
+  });
+
+  return (
+    <label
+      className={`flex h-[22px] items-center gap-1 rounded-[2px] border px-1.5 text-[10px] ${
+        disabled
+          ? "border-[var(--select-border-disabled)] bg-[var(--select-bg-disabled)] text-[var(--select-fg-disabled)]"
+          : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)]"
+      }`}
+    >
+      <span
+        className={`shrink-0 ${
+          disabled ? "text-[var(--select-fg-disabled)]" : "text-[var(--text-muted)]"
+        }`}
+      >
+        シード
+      </span>
+      <input
+        ref={inputRef}
+        type="text"
+        inputMode="numeric"
+        aria-label="フィルム粒子シード"
+        data-testid="smart-filters-seed-input"
+        disabled={disabled}
+        value={draft}
+        onFocus={() => {
+          skipBlurRef.current = false;
+          setFocused(true);
+        }}
+        onChange={(e) => {
+          if (disabled) return;
+          const next = e.target.value;
+          draftRef.current = next;
+          setDraft(next);
+        }}
+        onKeyDown={(e) => {
+          e.stopPropagation();
+          if (isImeComposingKeyEvent(e) || e.repeat) return;
+          if (e.key === "Enter") {
+            e.preventDefault();
+            skipBlurRef.current = true;
+            commitDraft();
+            setFocused(false);
+            inputRef.current?.blur();
+          } else if (e.key === "Escape") {
+            e.preventDefault();
+            skipBlurRef.current = true;
+            restore();
+            setFocused(false);
+            inputRef.current?.blur();
+          }
+        }}
+        onBlur={() => {
+          setFocused(false);
+          if (skipBlurRef.current) {
+            skipBlurRef.current = false;
+            return;
+          }
+          commitDraft();
+        }}
+        className={`w-[58px] border border-transparent bg-transparent text-right text-[10px] text-[var(--text-primary)] tabular-nums outline-none ${DISABLED_BTN_CLASS}`}
+      />
+    </label>
   );
 }
 
@@ -1210,34 +1688,30 @@ function SmartFilterParameters({ entry, disabled, onChange }: SmartFilterParamet
             </button>
 
             <div className="flex items-center gap-1">
-              <label className="flex items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px]">
-                <span className="text-[var(--text-muted)]">シード</span>
-                <input
-                  type="number"
-                  aria-label="フィルム粒子シード"
-                  disabled={disabled}
-                  value={entry.params.seed}
-                  onChange={(e) => {
-                    const parsed = Number.parseInt(e.target.value, 10);
-                    if (Number.isFinite(parsed)) {
-                      onChange({ ...entry, params: { ...entry.params, seed: parsed } });
-                    }
-                  }}
-                  className="border border-transparent w-12 bg-transparent text-right text-[10px] text-[var(--text-primary)] tabular-nums outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
-                />
-              </label>
+              <FilmGrainSeedInput
+                value={entry.params.seed}
+                disabled={disabled}
+                onCommit={(seed) => {
+                  if (disabled) return;
+                  onChange({ ...entry, params: { ...entry.params, seed } });
+                }}
+              />
               <button
                 type="button"
                 disabled={disabled}
                 aria-label="シードを変更"
                 title="別のシードへ切り替え"
-                onClick={() =>
+                onClick={() => {
+                  if (disabled) return;
                   onChange({
                     ...entry,
-                    params: { ...entry.params, seed: ((entry.params.seed + 7919) % 99991) + 1 },
-                  })
-                }
-                className="flex h-[22px] w-[22px] items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                    params: {
+                      ...entry.params,
+                      seed: computeNextSmartFilterSeed(entry.params.seed),
+                    },
+                  });
+                }}
+                className={`flex h-[22px] w-[22px] items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${DISABLED_BTN_CLASS}`}
               >
                 <Shuffle className="h-3 w-3" />
               </button>
@@ -1367,9 +1841,49 @@ interface GradientMapControlsProps {
 
 function GradientMapControls({ entry, disabled, onChange }: GradientMapControlsProps) {
   const { params } = entry;
-  const hasMidStop = params.stops.length >= 3;
+  const rawStops = Array.isArray(params.stops) ? params.stops : [];
+  const safeStops: GradientMapStop[] =
+    rawStops.length >= 3
+      ? [
+          {
+            position: rawStops[0]?.position ?? 0,
+            colorHex: normalizeSmartFilterHexColor(
+              rawStops[0]?.colorHex,
+              DEFAULT_GRADIENT_SHADOW_HEX,
+            ),
+          },
+          {
+            position: rawStops[1]?.position ?? 0.5,
+            colorHex: normalizeSmartFilterHexColor(rawStops[1]?.colorHex, DEFAULT_GRADIENT_MID_HEX),
+          },
+          {
+            position: rawStops[2]?.position ?? 1,
+            colorHex: normalizeSmartFilterHexColor(
+              rawStops[2]?.colorHex,
+              DEFAULT_GRADIENT_HIGHLIGHT_HEX,
+            ),
+          },
+        ]
+      : [
+          {
+            position: rawStops[0]?.position ?? 0,
+            colorHex: normalizeSmartFilterHexColor(
+              rawStops[0]?.colorHex,
+              DEFAULT_GRADIENT_SHADOW_HEX,
+            ),
+          },
+          {
+            position: rawStops[rawStops.length - 1]?.position ?? 1,
+            colorHex: normalizeSmartFilterHexColor(
+              rawStops[1]?.colorHex ?? rawStops[0]?.colorHex,
+              DEFAULT_GRADIENT_HIGHLIGHT_HEX,
+            ),
+          },
+        ];
+  const hasMidStop = safeStops.length >= 3;
 
   const applyPreset = (presetId: GradientMapPresetId) => {
+    if (disabled) return;
     const preset = getGradientMapPreset(presetId);
     onChange({
       ...entry,
@@ -1381,8 +1895,23 @@ function GradientMapControls({ entry, disabled, onChange }: GradientMapControlsP
     });
   };
 
+  const getSlotFallback = (index: number): string => {
+    if (hasMidStop && index === 1) return DEFAULT_GRADIENT_MID_HEX;
+    return index === 0 ? DEFAULT_GRADIENT_SHADOW_HEX : DEFAULT_GRADIENT_HIGHLIGHT_HEX;
+  };
+
   const updateStop = (index: number, patch: Partial<GradientMapStop>) => {
-    const nextStops = params.stops.map((stop, i) => (i === index ? { ...stop, ...patch } : stop));
+    if (disabled) return;
+    const normalizedPatch =
+      patch.colorHex !== undefined
+        ? {
+            ...patch,
+            colorHex: normalizeSmartFilterHexColor(patch.colorHex, getSlotFallback(index)),
+          }
+        : patch;
+    const nextStops = safeStops.map((stop, i) =>
+      i === index ? { ...stop, ...normalizedPatch } : stop,
+    );
     onChange({
       ...entry,
       params: {
@@ -1394,8 +1923,9 @@ function GradientMapControls({ entry, disabled, onChange }: GradientMapControlsP
   };
 
   const toggleMidStop = () => {
+    if (disabled) return;
     if (hasMidStop) {
-      const nextStops = [params.stops[0], params.stops[params.stops.length - 1]];
+      const nextStops = [safeStops[0], safeStops[safeStops.length - 1]];
       onChange({
         ...entry,
         params: {
@@ -1405,14 +1935,17 @@ function GradientMapControls({ entry, disabled, onChange }: GradientMapControlsP
         },
       });
     } else {
-      const first = params.stops[0] ?? { position: 0, colorHex: "#101828" };
-      const last = params.stops[params.stops.length - 1] ?? { position: 1, colorHex: "#f5e6cc" };
+      const first = safeStops[0] ?? { position: 0, colorHex: DEFAULT_GRADIENT_SHADOW_HEX };
+      const last = safeStops[safeStops.length - 1] ?? {
+        position: 1,
+        colorHex: DEFAULT_GRADIENT_HIGHLIGHT_HEX,
+      };
       onChange({
         ...entry,
         params: {
           ...params,
           presetId: "custom",
-          stops: [first, { position: 0.5, colorHex: "#7c6f64" }, last],
+          stops: [first, { position: 0.5, colorHex: DEFAULT_GRADIENT_MID_HEX }, last],
         },
       });
     }
@@ -1420,13 +1953,13 @@ function GradientMapControls({ entry, disabled, onChange }: GradientMapControlsP
 
   const stopSlots = hasMidStop
     ? [
-        { slotKey: "shadow", label: "暗部", index: 0, stop: params.stops[0] },
-        { slotKey: "midtone", label: "中間", index: 1, stop: params.stops[1] },
-        { slotKey: "highlight", label: "明部", index: 2, stop: params.stops[2] },
+        { slotKey: "shadow", label: "暗部", index: 0, stop: safeStops[0] },
+        { slotKey: "midtone", label: "中間", index: 1, stop: safeStops[1] },
+        { slotKey: "highlight", label: "明部", index: 2, stop: safeStops[2] },
       ]
     : [
-        { slotKey: "shadow", label: "暗部", index: 0, stop: params.stops[0] },
-        { slotKey: "highlight", label: "明部", index: 1, stop: params.stops[1] },
+        { slotKey: "shadow", label: "暗部", index: 0, stop: safeStops[0] },
+        { slotKey: "highlight", label: "明部", index: 1, stop: safeStops[1] },
       ];
 
   return (
@@ -1435,7 +1968,7 @@ function GradientMapControls({ entry, disabled, onChange }: GradientMapControlsP
       <div
         data-gradient-map-preview={entry.id}
         className="h-3.5 w-full rounded-[2px] border border-[var(--border-default)]"
-        style={{ background: buildGradientCss(params.stops) }}
+        style={{ background: buildGradientCss(safeStops) }}
       />
 
       {/* 6 Preset Swatches */}
@@ -1452,7 +1985,7 @@ function GradientMapControls({ entry, disabled, onChange }: GradientMapControlsP
                 aria-pressed={selected}
                 data-gradient-preset={preset.id}
                 onClick={() => applyPreset(preset.id)}
-                className={`flex flex-col gap-1 rounded-[2px] border p-1 text-left transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
+                className={`flex flex-col gap-1 rounded-[2px] border p-1 text-left transition-colors ${DISABLED_BTN_CLASS} ${
                   selected
                     ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                     : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -1475,13 +2008,13 @@ function GradientMapControls({ entry, disabled, onChange }: GradientMapControlsP
       <div className="space-y-1">
         <div className="flex items-center justify-between text-[10px]">
           <span className="text-[var(--text-secondary)]">
-            カラーストップ ({params.stops.length}色)
+            カラーストップ ({safeStops.length}色)
           </span>
           <button
             type="button"
             disabled={disabled}
             onClick={toggleMidStop}
-            className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+            className={`rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${DISABLED_BTN_CLASS}`}
           >
             {hasMidStop ? "2色にする" : "中間色を追加"}
           </button>
@@ -1504,7 +2037,7 @@ function GradientMapControls({ entry, disabled, onChange }: GradientMapControlsP
                   disabled={disabled}
                   value={stop.colorHex}
                   onChange={(e) => updateStop(index, { colorHex: e.target.value })}
-                  className="h-5 w-full cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-transparent p-0 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                  className={`h-5 w-full cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-transparent p-0 ${DISABLED_BTN_CLASS}`}
                 />
               </label>
             ) : null,
@@ -1746,11 +2279,21 @@ function HalftoneControls({ entry, disabled, onChange }: HalftoneControlsProps) 
               type="color"
               aria-label="ハーフトーン インク色"
               disabled={disabled}
-              value={params.darkColorHex ?? DEFAULT_HALFTONE_DARK_HEX}
-              onChange={(e) =>
-                onChange({ ...entry, params: { ...params, darkColorHex: e.target.value } })
-              }
-              className="h-5 w-full cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-transparent p-0 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+              value={normalizeSmartFilterHexColor(params.darkColorHex, DEFAULT_HALFTONE_DARK_HEX)}
+              onChange={(e) => {
+                if (disabled) return;
+                onChange({
+                  ...entry,
+                  params: {
+                    ...params,
+                    darkColorHex: normalizeSmartFilterHexColor(
+                      e.target.value,
+                      DEFAULT_HALFTONE_DARK_HEX,
+                    ),
+                  },
+                });
+              }}
+              className={`h-5 w-full cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-transparent p-0 ${DISABLED_BTN_CLASS}`}
             />
           </label>
           <label className="flex flex-col gap-0.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-1 text-[10px]">
@@ -1759,11 +2302,21 @@ function HalftoneControls({ entry, disabled, onChange }: HalftoneControlsProps) 
               type="color"
               aria-label="ハーフトーン 用紙色"
               disabled={disabled}
-              value={params.lightColorHex ?? DEFAULT_HALFTONE_LIGHT_HEX}
-              onChange={(e) =>
-                onChange({ ...entry, params: { ...params, lightColorHex: e.target.value } })
-              }
-              className="h-5 w-full cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-transparent p-0 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+              value={normalizeSmartFilterHexColor(params.lightColorHex, DEFAULT_HALFTONE_LIGHT_HEX)}
+              onChange={(e) => {
+                if (disabled) return;
+                onChange({
+                  ...entry,
+                  params: {
+                    ...params,
+                    lightColorHex: normalizeSmartFilterHexColor(
+                      e.target.value,
+                      DEFAULT_HALFTONE_LIGHT_HEX,
+                    ),
+                  },
+                });
+              }}
+              className={`h-5 w-full cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-transparent p-0 ${DISABLED_BTN_CLASS}`}
             />
           </label>
         </div>
