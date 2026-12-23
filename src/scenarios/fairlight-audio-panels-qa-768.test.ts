@@ -766,7 +766,7 @@ describe("Issue #768: Fairlight 音声 6 パネルの直接操作・IME・非同
         onVolumeChange: () => {},
       }),
     );
-    expect(html).toContain('fill="var(--meter-well-bg)"');
+    expect(html).toContain('fill="var(--bg-panel)"');
     expect(html).not.toMatch(/font-size="[789](\.\d+)?"/);
   });
 
