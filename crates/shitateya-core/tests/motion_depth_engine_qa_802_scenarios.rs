@@ -446,6 +446,26 @@ fn scenario_1_manual_override_unsorted_points_and_pin_guards() {
     let p_ovf = evaluate_tracked_position_with_overrides(&track, 500.0).expect("overflow skipped");
     assert_track_point_finite(&p_ovf, "p_ovf");
 
+    // Feathered override applies smooth partial weight near span edges and full weight inside
+    let mut feather_track = make_base_track(vec![
+        pt(0, 0.0, 20.0, 20.0, 0.0, 0.0),
+        pt(1, 1000.0, 20.0, 20.0, 0.0, 0.0),
+    ]);
+    feather_track.manual_overrides = vec![MotionTrackManualOverrideSpec {
+        id: "feather_ov".to_string(),
+        start_ms: 200.0,
+        end_ms: 800.0,
+        offset_x: 20.0,
+        offset_y: 0.0,
+        feather_ms: 200.0,
+        mode: MotionTrackOverrideMode::RelativeOffset,
+        ..Default::default()
+    }];
+    let pf_edge = evaluate_tracked_position_with_overrides(&feather_track, 300.0).expect("f300");
+    let pf_mid = evaluate_tracked_position_with_overrides(&feather_track, 500.0).expect("f500");
+    assert!((pf_edge.dx - 10.0).abs() < 1e-6);
+    assert!((pf_mid.dx - 20.0).abs() < 1e-6);
+
     // 1.3: Pin offset treats NaN and ±Inf strictly as 0.0
     let mut clean_track = make_base_track(vec![
         pt(0, 0.0, 20.0, 20.0, 0.0, 0.0),
@@ -656,6 +676,44 @@ fn scenario_2_stabilization_autocrop_rotation_unsorted_and_reduction() {
     let unsorted_plan = compute_stabilization_offsets(&unsorted_spec);
     assert_eq!(unsorted_plan, sorted_plan);
 
+    // Duplicate timestamps with reversed frame_index & leading negative time sort canonically
+    let dup_ordered_spec = ClipStabilizationSpec {
+        enabled: true,
+        strength: 80.0,
+        samples: vec![
+            sample(0, 0.0, 0.0, 0.0, 0.0),
+            sample(1, 100.0, 10.0, 0.0, 0.0),
+            sample(2, 100.0, 30.0, 0.0, 0.0),
+        ],
+        ..Default::default()
+    };
+    let dup_reversed_spec = ClipStabilizationSpec {
+        samples: vec![
+            sample(0, 0.0, 0.0, 0.0, 0.0),
+            sample(2, 100.0, 30.0, 0.0, 0.0),
+            sample(1, 100.0, 10.0, 0.0, 0.0),
+        ],
+        ..dup_ordered_spec.clone()
+    };
+    assert_eq!(
+        compute_stabilization_offsets(&dup_reversed_spec),
+        compute_stabilization_offsets(&dup_ordered_spec)
+    );
+    let neg_time_plan = compute_stabilization_offsets(&ClipStabilizationSpec {
+        enabled: true,
+        strength: 80.0,
+        samples: vec![
+            sample(0, -10.0, 5.0, 0.0, 0.0),
+            sample(1, 0.0, 10.0, 0.0, 0.0),
+        ],
+        ..Default::default()
+    });
+    assert!(neg_time_plan
+        .offsets
+        .iter()
+        .all(|o| o.time_ms.is_finite() && o.time_ms >= 0.0));
+    assert_eq!(neg_time_plan.offsets[0].frame_index, 1);
+
     // Quantitative jitter reduction (>= 50%) + exact correction sign + Translation separation
     for kernel in [
         StabilizationSmoothingKernel::Gaussian,
@@ -766,6 +824,17 @@ fn scenario_2_stabilization_autocrop_rotation_unsorted_and_reduction() {
         ((0.5 - 0.5 / capped_tf.zoom) * 100.0 - 0.5).max(0.0) / 100.0 * capped_tf.zoom;
     assert!(capped_tf.pan_x.abs() <= max_safe_norm + 1e-6);
     assert!(capped_tf.pan_y.abs() <= max_safe_norm + 1e-6);
+
+    for bad_t in [-200.0, 50_000.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let tf = evaluate_stabilization_transform(&ClipTransform::default(), &sorted_spec, bad_t);
+        assert!(
+            tf.zoom.is_finite()
+                && tf.pan_x.is_finite()
+                && tf.pan_y.is_finite()
+                && tf.rotation_deg.is_finite(),
+            "evaluate_stabilization_transform({bad_t}) leaked non-finite value: {tf:?}"
+        );
+    }
 }
 
 #[test]
@@ -820,7 +889,7 @@ fn scenario_3_mosaic_red_blue_camera_motion_and_region_tracking() {
                 let changed = out[idx..idx + 4] != src_frame[idx..idx + 4];
                 if (30..50).contains(&x) && (30..50).contains(&y) {
                     inside_changed |= changed;
-                } else if x < 26 || x >= 54 || y < 26 || y >= 54 {
+                } else if !(26..54).contains(&x) || !(26..54).contains(&y) {
                     outside_changed |= changed;
                 }
             }
@@ -924,6 +993,34 @@ fn scenario_3_mosaic_red_blue_camera_motion_and_region_tracking() {
         rgba: &[],
     }]);
     assert!(zero_out.is_empty());
+
+    // Mid-sequence resolution mismatch does not panic or overwrite previous motion reference
+    let res_f0 = make_rich_rgba(128, 96, 0, 0, "rgb");
+    let res_small = make_rich_rgba(64, 48, 4, 0, "rgb");
+    let res_f2 = make_rich_rgba(128, 96, 8, 0, "rgb");
+    let res_est = estimate_camera_motion_across_rgba_frames(&[
+        AnalysisRgbaFrame {
+            width: 128,
+            height: 96,
+            time_ms: 0.0,
+            rgba: &res_f0,
+        },
+        AnalysisRgbaFrame {
+            width: 64,
+            height: 48,
+            time_ms: 33.0,
+            rgba: &res_small,
+        },
+        AnalysisRgbaFrame {
+            width: 128,
+            height: 96,
+            time_ms: 66.0,
+            rgba: &res_f2,
+        },
+    ]);
+    assert_eq!(res_est.len(), 3);
+    assert_eq!((res_est[1].x, res_est[1].y), (0.0, 0.0));
+    assert!(res_est[2].x.is_finite() && res_est[2].y.is_finite());
 
     // 3.3: Region tracking with coarse_step=2 (search_radius > 12), exact len, accuracy, out-of-frame ROI
     let tw = 160_usize;
@@ -1040,6 +1137,47 @@ fn scenario_3_mosaic_red_blue_camera_motion_and_region_tracking() {
     assert!(dirty_pts
         .iter()
         .all(|p| p.time_ms.is_finite() && p.time_ms >= 0.0));
+
+    // Uniform flat frames & tiny (<4px) frames stay finite without panic
+    let uniform_tracked = track_region_across_rgba_frames(
+        &[
+            AnalysisRgbaFrame {
+                width: 128,
+                height: 96,
+                time_ms: 0.0,
+                rgba: &flat0,
+            },
+            AnalysisRgbaFrame {
+                width: 128,
+                height: 96,
+                time_ms: 33.0,
+                rgba: &flat0,
+            },
+        ],
+        init_roi,
+        12,
+    );
+    assert_eq!(uniform_tracked.len(), 2);
+    for p in &uniform_tracked {
+        assert_track_point_finite(p, "uniform_tracked");
+    }
+    let tiny3 = make_uniform_rgba(3, 3, [50, 50, 50, 255]);
+    assert!(track_region_across_rgba_frames(
+        &[AnalysisRgbaFrame {
+            width: 3,
+            height: 3,
+            time_ms: 0.0,
+            rgba: &tiny3,
+        }],
+        TrackingRegionSpec {
+            x: 0.0,
+            y: 0.0,
+            width: 2.0,
+            height: 2.0,
+        },
+        8
+    )
+    .is_empty());
 }
 
 #[test]
@@ -1183,6 +1321,69 @@ fn scenario_4_depth_camera_projection_parallax_and_dof_coc() {
         );
     }
 
+    // Camera CubicBezier NaN control points + unsorted/duplicate/Hold keyframes + focus_target_clip_id
+    let cam_nan_bezier = DepthCameraSpec {
+        enabled: true,
+        camera_keyframes: vec![
+            DepthCameraKeyframe {
+                time_ms: 1000,
+                position: [10.0, 0.0, 5.0],
+                target: [10.0, 0.0, 0.0],
+                fov_y_deg: 60.0,
+                roll_deg: 10.0,
+                easing: EasingKind::Linear,
+            },
+            DepthCameraKeyframe {
+                time_ms: 0,
+                position: [0.0, 0.0, 5.0],
+                target: [0.0, 0.0, 0.0],
+                fov_y_deg: 40.0,
+                roll_deg: 0.0,
+                easing: EasingKind::CubicBezier {
+                    x1: f64::NAN,
+                    y1: f64::INFINITY,
+                    x2: 0.5,
+                    y2: f64::NAN,
+                },
+            },
+        ],
+        focus_keyframes: vec![
+            DepthFocusKeyframe {
+                time_ms: 1000,
+                focus_distance: 9.0,
+                focus_range: 2.0,
+                blur_radius: 12.0,
+                focus_target_clip_id: Some("clip_behind".to_string()),
+                easing: EasingKind::Linear,
+            },
+            DepthFocusKeyframe {
+                time_ms: 0,
+                focus_distance: 3.0,
+                focus_range: 1.0,
+                blur_radius: 4.0,
+                focus_target_clip_id: Some("clip_nan".to_string()),
+                easing: EasingKind::Hold,
+            },
+        ],
+        ..Default::default()
+    };
+    let mid_ev = cam_nan_bezier.evaluate_at_ms(500.0, &bad_depths);
+    assert_vec3_finite(mid_ev.position, "cam_nan_bezier.pos");
+    assert_vec3_finite(mid_ev.target, "cam_nan_bezier.target");
+    assert!(
+        mid_ev.fov_y_deg.is_finite() && (MIN_FOV_Y_DEG..=MAX_FOV_Y_DEG).contains(&mid_ev.fov_y_deg)
+    );
+    assert!(mid_ev.roll_deg.is_finite());
+    assert!(
+        (mid_ev.focus_distance - 3.0).abs() < 1e-9,
+        "Hold + bad clip depth must hold 3.0"
+    );
+    let end_ev = cam_nan_bezier.evaluate_at_ms(1000.0, &bad_depths);
+    assert!(
+        (end_ev.focus_distance - 9.0).abs() < 1e-9,
+        "bad clip depth at end must fall back to 9.0"
+    );
+
     // 4.2: DepthCameraBasis guards, orthonormal axes, default FOV on NaN, project_world_point & pixel_ray_world
     let bad_basis = DepthCameraBasis::from_pose(
         EvaluatedDepthCameraPose {
@@ -1307,6 +1508,45 @@ fn scenario_4_depth_camera_projection_parallax_and_dof_coc() {
         None
     );
     assert_eq!(ok_geom.projected_screen_bounds(&std_basis, 0, 0, 4), None);
+
+    // Zero-size plane intersect_ray & partial NaN corner projected_screen_bounds
+    let zero_geom = DepthPlaneGeometry {
+        half_width: 0.0,
+        half_height: 0.0,
+        ..ok_geom
+    };
+    assert_eq!(
+        zero_geom.intersect_ray([0.0, 0.0, 5.0], [0.0, 0.0, -1.0]),
+        None
+    );
+    let nan_corner_geom = DepthPlaneGeometry {
+        center: [f64::NAN, 0.0, 0.0],
+        ..ok_geom
+    };
+    assert_eq!(
+        nan_corner_geom.projected_screen_bounds(&std_basis, 1280, 720, 4),
+        None
+    );
+
+    // Coincident camera position == target and extreme ±10_000° roll stay orthonormal
+    for roll_deg in [-10_000.0_f64, 10_000.0_f64] {
+        let extreme_basis = DepthCameraBasis::from_pose(
+            EvaluatedDepthCameraPose {
+                position: [1.0, 2.0, 3.0],
+                target: [1.0, 2.0, 3.0],
+                fov_y_deg: 45.0,
+                roll_deg,
+            },
+            1280,
+            720,
+        );
+        assert_orthonormal_basis(
+            extreme_basis.right,
+            extreme_basis.up,
+            extreme_basis.forward,
+            "extreme_basis",
+        );
+    }
 
     // Zero-size canvas with behind-camera corner must still return None
     let behind_geom =

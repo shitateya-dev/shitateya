@@ -991,7 +991,12 @@ fn sanitize_ordered_motion_samples(
     let needs_sort = indexed.windows(2).any(|w| {
         let ta = w[0].1.time_ms;
         let tb = w[1].1.time_ms;
-        !ta.is_finite() || !tb.is_finite() || ta > tb
+        !ta.is_finite()
+            || !tb.is_finite()
+            || ta < 0.0
+            || tb < 0.0
+            || ta > tb
+            || (ta == tb && w[0].1.frame_index > w[1].1.frame_index)
     });
     if needs_sort {
         indexed.sort_by(|a, b| {
@@ -1363,14 +1368,14 @@ fn interpolate_stabilization_correction(
     let a = offsets[idx - 1];
     let b = offsets[idx];
     let span = b.time_ms - a.time_ms;
-    if span <= 1e-9 {
+    if !span.is_finite() || span <= 1e-9 {
         return (b.correction_x, b.correction_y, b.correction_rotation_deg);
     }
     let u = ((local_time_ms - a.time_ms) / span).clamp(0.0, 1.0);
     (
-        a.correction_x + (b.correction_x - a.correction_x) * u,
-        a.correction_y + (b.correction_y - a.correction_y) * u,
-        a.correction_rotation_deg + (b.correction_rotation_deg - a.correction_rotation_deg) * u,
+        lerp_finite(a.correction_x, b.correction_x, u),
+        lerp_finite(a.correction_y, b.correction_y, u),
+        lerp_finite(a.correction_rotation_deg, b.correction_rotation_deg, u),
     )
 }
 
