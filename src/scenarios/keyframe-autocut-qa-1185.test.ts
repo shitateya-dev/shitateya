@@ -1034,7 +1034,12 @@ describe("Issue #1185: KeyframeGraphEditor & AutoCutScenePanel 徹底UX/入力/�
     expect(onUpdateKeyframe).not.toHaveBeenCalled();
 
     // 4. Drag Escape + trailing pointermove/pointerup -> 0 commits
-    const svg = must(h.container.findAll((el) => el.tagName === "SVG")[0], "svg");
+    const svg = must(
+      h.container.findAll(
+        (el) => el.tagName === "SVG" && typeof getReactProps(el).onPointerMove === "function",
+      )[0],
+      "graphSvg",
+    );
     act(() => {
       callHandler(nodeK1, "onPointerDown", { button: 0, pointerId: 7, clientX: 50, clientY: 50 });
     });
@@ -1343,5 +1348,587 @@ describe("Issue #1185: KeyframeGraphEditor & AutoCutScenePanel 徹底UX/入力/�
     expect(ac.container.byTestId("auto-cut-import-textarea")?.value).toBe("");
     expect(ac.container.byTestId("auto-cut-recipe-name-input")?.value).toBe("");
     expect(ac.container.byTestId("auto-cut-scene-feedback")).toBeNull();
+  });
+
+  it("シナリオ 5 (KeyframeGraphEditor 監査補強): 切替後初回履歴反映・非表示通知非消費・同期ロック独立/例外可視・JSON走査境界・Blob複数解放・タブ切替コピー世代・Escape有効値復帰", async () => {
+    vi.useFakeTimers();
+
+    const clipA = makeClip("clip_sw_A");
+    const clipB1 = makeClip("clip_sw_B");
+    const clipB2 = makeClip("clip_sw_B", [
+      { id: "k1", property: "zoom", timeMs: 0, value: 1.0, easing: "ease_in_out" },
+      { id: "k2", property: "zoom", timeMs: 1800, value: 2.0, easing: "linear" },
+    ]);
+
+    let shouldThrowShift = false;
+    const onShiftSeriesTime = vi.fn(() => {
+      if (shouldThrowShift) throw new Error("shift boom");
+    });
+    const onUpdateKeyframe = vi.fn();
+    const onUpdateSegmentHandles = vi.fn();
+
+    let blobSeq = 0;
+    const createObjectURLSpy = vi.fn(() => `blob:kf-multi-${++blobSeq}`);
+    const revokeObjectURLSpy = vi.fn();
+    setGlobal("URL", { createObjectURL: createObjectURLSpy, revokeObjectURL: revokeObjectURLSpy });
+
+    const h = mountWithHarness(
+      createElement(KeyframeGraphEditor, {
+        clip: clipA,
+        property: "zoom",
+        playheadLocalMs: 0,
+        fallbackValue: 1,
+        selectedKeyframeId: "k1",
+        customHandlesById: {},
+        onSelectProperty: () => {},
+        onSelectKeyframe: () => {},
+        onSeekLocalMs: () => {},
+        onUpdateKeyframe,
+        onUpdateSegmentHandles,
+        onApplySplinePreset: () => {},
+        onQuickAddAtPlayhead: () => {},
+        onShiftSeriesTime,
+      }),
+    );
+
+    // 1. Clean state has no dangling aria-describedby
+    const x1 = must(h.container.byTestId("keyframe-handle-input-x1"), "x1");
+    expect(x1.getAttribute("aria-describedby")).toBeNull();
+
+    // 2. Last valid shift delta preserved on Escape (500 -> invalid "abc" -> Escape -> "500")
+    const shiftInput = must(h.container.byTestId("keyframe-shift-input"), "shift");
+    act(() => {
+      callHandler(shiftInput, "onChange", { target: { value: "500" } });
+      callHandler(shiftInput, "onChange", { target: { value: "abc" } });
+      callHandler(shiftInput, "onKeyDown", { key: "Escape" });
+      callHandler(shiftInput, "onBlur");
+    });
+    expect(String(getReactProps(shiftInput).value)).toBe("500");
+    expect(shiftInput.getAttribute("aria-invalid")).toBeNull();
+
+    // 3. Same-clip re-render keeps active drag draft alive
+    const nodeK1 = must(
+      h.container.findAll((el) => el.getAttribute("data-keyframe-diamond") === "k1")[0],
+      "nodeK1",
+    );
+    const svg = must(
+      h.container.findAll(
+        (el) => el.tagName === "SVG" && typeof getReactProps(el).onPointerMove === "function",
+      )[0],
+      "graphSvg",
+    );
+    act(() => {
+      callHandler(nodeK1, "onPointerDown", { button: 0, pointerId: 3, clientX: 50, clientY: 50 });
+      callHandler(svg, "onPointerMove", { pointerId: 3, clientX: 140, clientY: 30 });
+    });
+    h.rerender(
+      createElement(KeyframeGraphEditor, {
+        clip: clipA,
+        property: "zoom",
+        playheadLocalMs: 100,
+        fallbackValue: 1,
+        selectedKeyframeId: "k1",
+        customHandlesById: {},
+        onSelectProperty: () => {},
+        onSelectKeyframe: () => {},
+        onSeekLocalMs: () => {},
+        onUpdateKeyframe,
+        onUpdateSegmentHandles,
+        onApplySplinePreset: () => {},
+        onQuickAddAtPlayhead: () => {},
+        onShiftSeriesTime,
+      }),
+    );
+    act(() => {
+      callHandler(svg, "onPointerUp", { pointerId: 3, clientX: 140, clientY: 30 });
+    });
+    expect(onUpdateKeyframe).toHaveBeenCalledTimes(1);
+
+    // 4. Switch clip while dragging -> clean 1/50, and VERY FIRST edit moves history to 2/50 (no stale pendingUndoRedoRef)
+    onUpdateKeyframe.mockClear();
+    act(() => {
+      callHandler(nodeK1, "onPointerDown", { button: 0, pointerId: 4, clientX: 50, clientY: 50 });
+      callHandler(svg, "onPointerMove", { pointerId: 4, clientX: 180, clientY: 20 });
+    });
+    h.rerender(
+      createElement(KeyframeGraphEditor, {
+        clip: clipB1,
+        property: "zoom",
+        playheadLocalMs: 0,
+        fallbackValue: 1,
+        selectedKeyframeId: "k1",
+        customHandlesById: {},
+        onSelectProperty: () => {},
+        onSelectKeyframe: () => {},
+        onSeekLocalMs: () => {},
+        onUpdateKeyframe,
+        onUpdateSegmentHandles,
+        onApplySplinePreset: () => {},
+        onQuickAddAtPlayhead: () => {},
+        onShiftSeriesTime,
+      }),
+    );
+    expect(h.container.byTestId("keyframe-graph-history-count")?.textContent).toBe("履歴 1/50");
+    h.rerender(
+      createElement(KeyframeGraphEditor, {
+        clip: clipB2,
+        property: "zoom",
+        playheadLocalMs: 0,
+        fallbackValue: 1,
+        selectedKeyframeId: "k1",
+        customHandlesById: {},
+        onSelectProperty: () => {},
+        onSelectKeyframe: () => {},
+        onSeekLocalMs: () => {},
+        onUpdateKeyframe,
+        onUpdateSegmentHandles,
+        onApplySplinePreset: () => {},
+        onQuickAddAtPlayhead: () => {},
+        onShiftSeriesTime,
+      }),
+    );
+    expect(h.container.byTestId("keyframe-graph-history-count")?.textContent).toBe("履歴 2/50");
+    expect(must(h.container.byTestId("keyframe-graph-undo-btn"), "undo").disabled).toBe(false);
+
+    // 5. Property switch resets history cleanly to 1/50 and clears errors
+    h.rerender(
+      createElement(KeyframeGraphEditor, {
+        clip: clipB2,
+        property: "opacity",
+        playheadLocalMs: 0,
+        fallbackValue: 1,
+        selectedKeyframeId: null,
+        customHandlesById: {},
+        onSelectProperty: () => {},
+        onSelectKeyframe: () => {},
+        onSeekLocalMs: () => {},
+        onUpdateKeyframe,
+        onUpdateSegmentHandles,
+        onApplySplinePreset: () => {},
+        onQuickAddAtPlayhead: () => {},
+        onShiftSeriesTime,
+      }),
+    );
+    expect(h.container.byTestId("keyframe-graph-history-count")?.textContent).toBe("履歴 1/50");
+
+    // 6. Sync lock independence + exception surfaced visibly even with share drawer CLOSED + no permanent lock
+    onShiftSeriesTime.mockClear();
+    shouldThrowShift = true;
+    await act(async () => {
+      await Promise.resolve();
+    });
+    act(() => {
+      callHandler(must(h.container.byTestId("keyframe-shift-plus-btn"), "plus"), "onClick");
+      callHandler(must(h.container.byTestId("keyframe-shift-plus-btn"), "plus"), "onClick");
+    });
+    expect(onShiftSeriesTime).toHaveBeenCalledTimes(1);
+    expect(h.container.byTestId("keyframe-graph-panel-alert")?.getAttribute("role")).toBe("alert");
+
+    // Different action key (-250ms) runs immediately without being blocked by +250ms lock
+    shouldThrowShift = false;
+    act(() => {
+      callHandler(must(h.container.byTestId("keyframe-shift-minus-btn"), "minus"), "onClick");
+    });
+    expect(onShiftSeriesTime).toHaveBeenCalledTimes(2);
+    // After microtask, +250ms is unlocked despite prior exception
+    await act(async () => {
+      await Promise.resolve();
+    });
+    act(() => {
+      callHandler(must(h.container.byTestId("keyframe-shift-plus-btn"), "plus"), "onClick");
+    });
+    expect(onShiftSeriesTime).toHaveBeenCalledTimes(3);
+
+    // Clear panel alert via Escape
+    act(() => {
+      callHandler(must(h.container.byTestId("keyframe-graph-editor"), "sec"), "onKeyDown", {
+        key: "Escape",
+      });
+    });
+    expect(h.container.byTestId("keyframe-graph-panel-alert")).toBeNull();
+
+    // 7. A/B apply sync double-click lock (on clipB2 zoom with 2 keyframes)
+    h.rerender(
+      createElement(KeyframeGraphEditor, {
+        clip: clipB2,
+        property: "zoom",
+        playheadLocalMs: 0,
+        fallbackValue: 1,
+        selectedKeyframeId: "k1",
+        customHandlesById: {},
+        onSelectProperty: () => {},
+        onSelectKeyframe: () => {},
+        onSeekLocalMs: () => {},
+        onUpdateKeyframe,
+        onUpdateSegmentHandles,
+        onApplySplinePreset: () => {},
+        onQuickAddAtPlayhead: () => {},
+        onShiftSeriesTime,
+      }),
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    onUpdateKeyframe.mockClear();
+    act(() => {
+      callHandler(must(h.container.byTestId("keyframe-graph-record-a-btn"), "recA"), "onClick");
+    });
+    act(() => {
+      const applyA = must(h.container.byTestId("keyframe-graph-apply-a-btn"), "applyA");
+      callHandler(applyA, "onClick");
+      callHandler(applyA, "onClick");
+    });
+    // 2 keyframes updated ONCE (not 4)
+    expect(onUpdateKeyframe).toHaveBeenCalledTimes(2);
+
+    // 8. Hidden drawer notice does NOT swallow Escape targeting an open drawer
+    act(() => {
+      callHandler(must(h.container.byTestId("keyframe-graph-recipes-toggle"), "rt"), "onClick");
+      callHandler(must(h.container.byTestId("keyframe-graph-share-toggle"), "st"), "onClick");
+    });
+    act(() => {
+      callHandler(must(h.container.byTestId("keyframe-graph-import-run-btn"), "imp"), "onClick");
+    });
+    expect(h.container.byTestId("keyframe-graph-share-notice")?.getAttribute("role")).toBe("alert");
+    // Close share drawer via toggle while shareNotice is still set
+    act(() => {
+      callHandler(must(h.container.byTestId("keyframe-graph-share-toggle"), "st"), "onClick");
+    });
+    expect(h.container.byTestId("keyframe-graph-share-drawer")).toBeNull();
+    // Escape must close the VISIBLE recipes drawer directly (not silently eat hidden shareNotice)
+    act(() => {
+      callHandler(must(h.container.byTestId("keyframe-graph-editor"), "sec"), "onKeyDown", {
+        key: "Escape",
+      });
+    });
+    expect(h.container.byTestId("keyframe-graph-recipes-drawer")).toBeNull();
+
+    // 9. Share tab switch invalidates copy timer/gen and old finally does not unlock new copy
+    let resolveCopy1!: () => void;
+    let resolveCopy2!: () => void;
+    const writeText = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((res) => {
+            resolveCopy1 = res;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((res) => {
+            resolveCopy2 = res;
+          }),
+      );
+    setGlobal("navigator", { clipboard: { writeText } });
+    act(() => {
+      callHandler(must(h.container.byTestId("keyframe-graph-share-toggle"), "st"), "onClick");
+    });
+    await act(async () => {
+      callHandler(must(h.container.byTestId("keyframe-graph-share-copy-btn"), "cb"), "onClick");
+    });
+    // Switch share tab while copy 1 is still pending, then start copy 2
+    act(() => {
+      callHandler(must(h.container.byTestId("keyframe-graph-share-tab-csv"), "csv"), "onClick");
+    });
+    await act(async () => {
+      callHandler(must(h.container.byTestId("keyframe-graph-share-copy-btn"), "cb"), "onClick");
+    });
+    // Resolve stale copy 1; its finally must NOT clear copyBusyRef for copy 2
+    await act(async () => {
+      resolveCopy1();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      callHandler(must(h.container.byTestId("keyframe-graph-share-copy-btn"), "cb"), "onClick");
+    });
+    expect(writeText).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      resolveCopy2();
+      await Promise.resolve();
+    });
+
+    // 10. Iterative JSON walk bounds: depth > 64, nodes > 10,000, > 1MB, control char in object key
+    const importTa = must(h.container.byTestId("keyframe-graph-import-input"), "importTa");
+    const deepJson = `${'{"a":'.repeat(70)}1${"}".repeat(70)}`;
+    const wideJson = JSON.stringify({ arr: Array.from({ length: 10_005 }, () => 1) });
+    const bigJson = `{"pad":"${"x".repeat(1_048_600)}"}`;
+    const ctrlKeyJson = '{"bad\\u0000k":1}';
+    for (const payload of [deepJson, wideJson, bigJson, ctrlKeyJson]) {
+      await act(async () => {
+        await Promise.resolve();
+      });
+      act(() => {
+        callHandler(importTa, "onChange", { target: { value: payload } });
+      });
+      act(() => {
+        callHandler(must(h.container.byTestId("keyframe-graph-import-run-btn"), "ir"), "onClick");
+      });
+      expect(h.container.byTestId("keyframe-graph-share-notice")?.getAttribute("role")).toBe(
+        "alert",
+      );
+      expect(importTa.getAttribute("aria-invalid")).toBe("true");
+      expect(importTa.value).toBe(payload);
+    }
+
+    // Re-opening share notice clear via Escape resets aria-invalid
+    act(() => {
+      callHandler(must(h.container.byTestId("keyframe-graph-editor"), "sec"), "onKeyDown", {
+        key: "Escape",
+      });
+    });
+    expect(importTa.getAttribute("aria-invalid")).toBeNull();
+
+    // 11. Deferred Blob URL tracking across multiple exports + unmount cleanup
+    act(() => {
+      callHandler(must(h.container.byTestId("keyframe-graph-share-export-btn"), "exp"), "onClick");
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    act(() => {
+      callHandler(must(h.container.byTestId("keyframe-graph-share-export-btn"), "exp"), "onClick");
+    });
+    expect(createObjectURLSpy).toHaveBeenCalledTimes(2);
+    expect(revokeObjectURLSpy).not.toHaveBeenCalled();
+    h.unmount();
+    expect(revokeObjectURLSpy).toHaveBeenCalledTimes(2);
+    expect(revokeObjectURLSpy).toHaveBeenCalledWith("blob:kf-multi-1");
+    expect(revokeObjectURLSpy).toHaveBeenCalledWith("blob:kf-multi-2");
+  });
+
+  it("シナリオ 6 (AutoCutScenePanel 監査補強): FileReader全境界・コピー失敗/タイマー/タブ世代・Blob複数解放・同期ロック・Escape LIFO・重複ID警告ゼロ", async () => {
+    vi.useFakeTimers();
+    const clip = makeClip("clip_ac_full");
+    let blobSeq = 0;
+    const createObjectURLSpy = vi.fn(() => `blob:ac-multi-${++blobSeq}`);
+    const revokeObjectURLSpy = vi.fn();
+    setGlobal("URL", { createObjectURL: createObjectURLSpy, revokeObjectURL: revokeObjectURLSpy });
+
+    vi.spyOn(autoCutEngine, "extractEnvelopeFromMediaUrl").mockResolvedValueOnce({
+      envelope: [
+        { offsetMs: 0, durationMs: 1000, peak: 0.5, rms: 0.3, db: -12 },
+        { offsetMs: 1000, durationMs: 1000, peak: 0.001, rms: 0.001, db: -55 },
+        { offsetMs: 2000, durationMs: 1000, peak: 0.5, rms: 0.3, db: -12 },
+        { offsetMs: 3000, durationMs: 1000, peak: 0.001, rms: 0.001, db: -55 },
+      ],
+      sourceMode: "waveform_peaks",
+    });
+
+    const ac = mountWithHarness(
+      createElement(AutoCutScenePanel, {
+        studio: makeStudio("proj_ac_6", clip),
+        selectedClip: clip,
+        initialOpen: true,
+        initialMode: "silence",
+      }),
+    );
+
+    // Seed duplicate recipe IDs to verify unique key factory yields 0 console.error warnings
+    ac.storage.setItem(
+      AUTO_CUT_RECIPES_STORAGE_KEY,
+      JSON.stringify([
+        { id: "custom-1", name: "重複A", memo: "", tags: [], params: {} },
+        { id: "custom-1", name: "重複B", memo: "", tags: [], params: {} },
+      ]),
+    );
+
+    act(() => {
+      callHandler(must(ac.container.byTestId("auto-cut-recipes-toggle-btn"), "rT"), "onClick");
+      callHandler(must(ac.container.byTestId("auto-cut-share-toggle-btn"), "sT"), "onClick");
+    });
+
+    // 1. Recipe name/memo char & UTF-8 byte limits
+    const nameInput = must(ac.container.byTestId("auto-cut-recipe-name-input"), "name");
+    const memoInput = must(ac.container.byTestId("auto-cut-recipe-memo-input"), "memo");
+    for (const badName of ["   ", "a".repeat(41), "😀".repeat(31), "x\u2028y"]) {
+      await act(async () => {
+        await Promise.resolve();
+      });
+      act(() => {
+        callHandler(nameInput, "onChange", { target: { value: badName } });
+      });
+      act(() => {
+        callHandler(must(ac.container.byTestId("auto-cut-recipe-save-btn"), "save"), "onClick");
+      });
+      expect(nameInput.getAttribute("aria-invalid")).toBe("true");
+      expect(ac.container.byTestId("auto-cut-scene-feedback")?.getAttribute("role")).toBe("alert");
+    }
+    await act(async () => {
+      await Promise.resolve();
+    });
+    act(() => {
+      callHandler(nameInput, "onChange", { target: { value: "有効名" } });
+      callHandler(memoInput, "onChange", { target: { value: "m".repeat(121) } });
+    });
+    act(() => {
+      callHandler(must(ac.container.byTestId("auto-cut-recipe-save-btn"), "save"), "onClick");
+    });
+    expect(memoInput.getAttribute("aria-invalid")).toBe("true");
+
+    // Escape clears feedback AND resets recipeErrorField aria-invalid
+    const body = must(ac.container.byTestId("auto-cut-scene-body"), "body");
+    act(() => {
+      callHandler(body, "onKeyDown", { key: "Escape" });
+    });
+    expect(ac.container.byTestId("auto-cut-scene-feedback")).toBeNull();
+    expect(memoInput.getAttribute("aria-invalid")).toBeNull();
+
+    // 2. Escape drawer LIFO (shareOpen -> recipesOpen) and repeat protection
+    act(() => {
+      const rep = callHandler(body, "onKeyDown", { key: "Escape", repeat: true });
+      expect(rep.propagationStopped).toBe(true);
+    });
+    expect(ac.container.byTestId("auto-cut-share-drawer")).not.toBeNull();
+    act(() => {
+      callHandler(body, "onKeyDown", { key: "Escape" });
+    });
+    expect(ac.container.byTestId("auto-cut-share-drawer")).toBeNull();
+    expect(ac.container.byTestId("auto-cut-recipe-drawer")).not.toBeNull();
+    act(() => {
+      callHandler(body, "onKeyDown", { key: "Escape" });
+    });
+    expect(ac.container.byTestId("auto-cut-recipe-drawer")).toBeNull();
+
+    // 3. Re-open share drawer and test full FileReader boundary
+    act(() => {
+      callHandler(must(ac.container.byTestId("auto-cut-share-toggle-btn"), "sT2"), "onClick");
+    });
+    const acTa = must(ac.container.byTestId("auto-cut-import-textarea"), "acTa");
+    const fileInput = must(
+      ac.container.findAll((el) => el.tagName === "INPUT" && el.type === "file")[0],
+      "acFile",
+    );
+    act(() => {
+      callHandler(acTa, "onChange", { target: { value: '{"keep":1}' } });
+    });
+    const fireFile = (file: File | null) => {
+      const target = { files: file ? [file] : [], value: "f.json" };
+      act(() => {
+        callHandler(fileInput, "onChange", { target });
+      });
+      return target;
+    };
+    fireFile(null);
+    expect(acTa.value).toBe('{"keep":1}');
+    expect(fireFile(new File(["{}"], "x.txt", { type: "text/plain" })).value).toBe("");
+    fireFile(new File(["{}"], "x.json", { type: "image/png" }));
+    fireFile(new File([""], "0.json", { type: "application/json" }));
+    fireFile(new File(["a".repeat(1_048_577)], "big.json", { type: "application/json" }));
+    expect(acTa.value).toBe('{"keep":1}');
+    expect(ac.container.byTestId("auto-cut-scene-feedback")?.getAttribute("role")).toBe("alert");
+
+    fireFile(new File(["{}"], "a.json", { type: "" }));
+    const fr1 = MockFileReader.instances[MockFileReader.instances.length - 1];
+    fireFile(new File(["{}"], "b.json", { type: "application/json" }));
+    const fr2 = MockFileReader.instances[MockFileReader.instances.length - 1];
+    expect(fr1.aborted).toBe(true);
+    act(() => {
+      fr1.emitLoad('{"stale":1}');
+    });
+    expect(acTa.value).toBe('{"keep":1}');
+    act(() => {
+      fr2.emitLoad('{"fresh":2}');
+    });
+    expect(acTa.value).toBe('{"fresh":2}');
+
+    fireFile(new File(["{}"], "err.json", { type: "application/json" }));
+    act(() => {
+      MockFileReader.instances[MockFileReader.instances.length - 1].emitError();
+    });
+    expect(ac.container.byTestId("auto-cut-scene-feedback")?.getAttribute("role")).toBe("alert");
+
+    fireFile(new File(["{}"], "ab.json", { type: "application/json" }));
+    act(() => {
+      MockFileReader.instances[MockFileReader.instances.length - 1].emitUnexpectedAbort();
+    });
+    expect(ac.container.byTestId("auto-cut-scene-feedback")?.getAttribute("role")).toBe("alert");
+
+    fireFile(new File(["{}"], "man.json", { type: "application/json" }));
+    const frMan = MockFileReader.instances[MockFileReader.instances.length - 1];
+    act(() => {
+      callHandler(acTa, "onChange", { target: { value: '{"manual":3}' } });
+    });
+    expect(frMan.aborted).toBe(true);
+
+    // 4. Copy missing clipboard + timer generation + tab switch isolation
+    await act(async () => {
+      callHandler(must(ac.container.byTestId("auto-cut-share-copy-btn"), "cb"), "onClick");
+    });
+    expect(ac.container.byTestId("auto-cut-scene-feedback")?.getAttribute("role")).toBe("alert");
+
+    let resolveC1!: () => void;
+    let rejectC2!: (e: Error) => void;
+    const writeText = vi
+      .fn()
+      .mockResolvedValueOnce(undefined)
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((res) => {
+            resolveC1 = res;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((_res, rej) => {
+            rejectC2 = rej;
+          }),
+      );
+    setGlobal("navigator", { clipboard: { writeText } });
+    await act(async () => {
+      callHandler(must(ac.container.byTestId("auto-cut-share-copy-btn"), "cb"), "onClick");
+    });
+    expect(ac.container.byTestId("auto-cut-scene-feedback")?.getAttribute("role")).toBe("status");
+    // Pending copy 1 -> switch tab -> copy 2 rejects -> stale resolve 1 & timer must not overwrite alert
+    await act(async () => {
+      callHandler(must(ac.container.byTestId("auto-cut-share-copy-btn"), "cb"), "onClick");
+    });
+    act(() => {
+      callHandler(must(ac.container.byTestId("auto-cut-share-fmt-csv"), "csv"), "onClick");
+    });
+    await act(async () => {
+      callHandler(must(ac.container.byTestId("auto-cut-share-copy-btn"), "cb"), "onClick");
+    });
+    await act(async () => {
+      resolveC1();
+      rejectC2(new Error("fail"));
+      await Promise.resolve();
+    });
+    act(() => {
+      vi.advanceTimersByTime(4000);
+    });
+    expect(ac.container.byTestId("auto-cut-scene-feedback")?.getAttribute("role")).toBe("alert");
+
+    // 5. Sync lock on A/B record (fires once per microtask, independent per slot)
+    const setItemSpy = vi.spyOn(ac.storage, "setItem");
+    await act(async () => {
+      await Promise.resolve();
+    });
+    act(() => {
+      callHandler(must(ac.container.byTestId("auto-cut-ab-record-a"), "recA"), "onClick");
+      callHandler(must(ac.container.byTestId("auto-cut-ab-record-a"), "recA"), "onClick");
+      callHandler(must(ac.container.byTestId("auto-cut-ab-record-b"), "recB"), "onClick");
+    });
+    expect(setItemSpy).toHaveBeenCalledTimes(2);
+
+    // 6. Deferred Blob URL cleanup across multiple downloads + unmount
+    await act(async () => {
+      await Promise.resolve();
+    });
+    act(() => {
+      callHandler(must(ac.container.byTestId("auto-cut-share-download-btn"), "dl"), "onClick");
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    act(() => {
+      callHandler(must(ac.container.byTestId("auto-cut-share-download-btn"), "dl"), "onClick");
+    });
+    expect(createObjectURLSpy).toHaveBeenCalledTimes(2);
+    expect(revokeObjectURLSpy).not.toHaveBeenCalled();
+    ac.unmount();
+    expect(revokeObjectURLSpy).toHaveBeenCalledTimes(2);
+    expect(revokeObjectURLSpy).toHaveBeenCalledWith("blob:ac-multi-1");
+    expect(revokeObjectURLSpy).toHaveBeenCalledWith("blob:ac-multi-2");
   });
 });

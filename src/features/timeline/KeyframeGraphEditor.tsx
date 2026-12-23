@@ -481,6 +481,8 @@ export function KeyframeGraphEditor({
   } | null>(null);
   const [shiftDeltaDraft, setShiftDeltaDraft] = useState<string>("250");
   const [shiftDeltaError, setShiftDeltaError] = useState<string | null>(null);
+  const lastValidShiftDeltaRef = useRef<string>("250");
+  const [panelAlert, setPanelAlert] = useState<string | null>(null);
   const [handleDrafts, setHandleDrafts] = useState<Partial<Record<0 | 1 | 2 | 3, string>>>({});
   const [handleErrors, setHandleErrors] = useState<Partial<Record<0 | 1 | 2 | 3, string>>>({});
   const [customPresetName, setCustomPresetName] = useState<string>("");
@@ -606,6 +608,22 @@ export function KeyframeGraphEditor({
     return { segIdx, k0, k1, handles, svg, presetId, isHold };
   }, [draftHandles, nodes, selectedKeyframeId, viewport]);
 
+  const baseSnapshot = useMemo(() => {
+    const segIdx = Math.max(
+      0,
+      Math.min(
+        Math.max(0, baseNodes.length - 2),
+        selectedKeyframeId ? baseNodes.findIndex((node) => node.id === selectedKeyframeId) : 0,
+      ),
+    );
+    const k0 = baseNodes[segIdx];
+    const k1 = baseNodes[segIdx + 1];
+    const baseIsHold = k0 && k1 ? isSegmentHold(k0, k1) : false;
+    const baseHandles: KeyframeBezierHandles =
+      k0 && k1 ? resolveSegmentHandles(k0, k1) : [0.42, 0, 0.58, 1];
+    return buildSnapshotFromNodes(property, baseNodes, baseHandles, baseIsHold);
+  }, [property, baseNodes, selectedKeyframeId]);
+
   const currentSnapshot = useMemo(
     () =>
       buildSnapshotFromNodes(
@@ -644,10 +662,9 @@ export function KeyframeGraphEditor({
     try {
       action();
     } catch (err) {
-      setShareNotice({
-        kind: "error",
-        text: err instanceof Error ? `操作に失敗しました: ${err.message}` : "操作に失敗しました。",
-      });
+      setPanelAlert(
+        err instanceof Error ? `操作に失敗しました: ${err.message}` : "操作に失敗しました。",
+      );
     } finally {
       queueMicrotask(() => {
         syncLocksRef.current.delete(actionKey);
@@ -656,16 +673,29 @@ export function KeyframeGraphEditor({
   }, []);
 
   const [history, setHistory] = useState<KeyframeGraphHistoryState>(() =>
-    createKeyframeGraphHistory(currentSnapshot),
+    createKeyframeGraphHistory(baseSnapshot),
   );
+  const lastHistoryCtxRef = useRef<{ clipId: string; property: KeyframePropertyDto }>({
+    clipId: clip.id,
+    property,
+  });
 
   useEffect(() => {
+    if (
+      lastHistoryCtxRef.current.clipId !== clip.id ||
+      lastHistoryCtxRef.current.property !== property
+    ) {
+      lastHistoryCtxRef.current = { clipId: clip.id, property };
+      pendingUndoRedoRef.current = false;
+      setHistory(createKeyframeGraphHistory(baseSnapshot));
+      return;
+    }
     if (pendingUndoRedoRef.current) {
       pendingUndoRedoRef.current = false;
       return;
     }
     setHistory((prev) => pushKeyframeGraphHistory(prev, currentSnapshot));
-  }, [currentSnapshot]);
+  }, [clip.id, property, baseSnapshot, currentSnapshot]);
 
   const activeSegmentStartNodeId = activeSegment?.k0.id ?? null;
   const prevSegmentNodeIdRef = useRef<string | null>(activeSegmentStartNodeId);
@@ -875,7 +905,9 @@ export function KeyframeGraphEditor({
       clearCopyTimer();
       setShareNotice({ kind: "error", text: "クリップボードへのコピーに失敗しました。" });
     } finally {
-      copyBusyRef.current = false;
+      if (gen === copyGenRef.current) {
+        copyBusyRef.current = false;
+      }
     }
   };
 
@@ -1122,13 +1154,13 @@ export function KeyframeGraphEditor({
     setHandleDrafts({});
     setHandleErrors({});
     setShiftDeltaError(null);
-    pendingUndoRedoRef.current = true;
-    setHistory(createKeyframeGraphHistory(currentSnapshot));
+    setPanelAlert(null);
 
     if (clipChanged) {
       abortActiveFileReader();
       clearCopyTimer();
       copyBusyRef.current = false;
+      lastValidShiftDeltaRef.current = "250";
       setShiftDeltaDraft("250");
       setCustomPresetName("");
       setCustomPresetNameError(null);
@@ -1143,7 +1175,7 @@ export function KeyframeGraphEditor({
       setSnapshotA(null);
       setSnapshotB(null);
     }
-  }, [clip.id, property, currentSnapshot, clearDragDrafts, abortActiveFileReader, clearCopyTimer]);
+  }, [clip.id, property, clearDragDrafts, abortActiveFileReader, clearCopyTimer]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -1471,6 +1503,7 @@ export function KeyframeGraphEditor({
       setShiftDeltaError(parsed.error);
       return;
     }
+    lastValidShiftDeltaRef.current = String(parsed.value);
     setShiftDeltaError(null);
   };
 
@@ -1487,6 +1520,7 @@ export function KeyframeGraphEditor({
         setShiftDeltaError(parsed.error);
         return;
       }
+      lastValidShiftDeltaRef.current = String(parsed.value);
       setShiftDeltaError(null);
       setShiftDeltaDraft(String(parsed.value));
       onShiftSeriesTime(parsed.value);
@@ -1519,17 +1553,26 @@ export function KeyframeGraphEditor({
     if (activeDrag) return;
     if (isSelectFocusTarget(e.target) || isTextOrNumericInputTarget(e.target)) return;
 
-    const hasNotice = Boolean(shareNotice || recipeError || customPresetStatus || storageNotice);
-    if (hasNotice) {
+    const visibleShareNotice = shareDrawerOpen ? shareNotice : null;
+    const visibleRecipeError = recipesDrawerOpen ? recipeError : null;
+    const hasVisibleNotice = Boolean(
+      panelAlert || visibleShareNotice || visibleRecipeError || customPresetStatus || storageNotice,
+    );
+    if (hasVisibleNotice) {
       e.preventDefault();
       e.stopPropagation();
       if (e.repeat) return;
-      if (shareNotice) {
-        clearCopyTimer();
-        setShareNotice(null);
+      if (panelAlert) {
+        setPanelAlert(null);
         return;
       }
-      if (recipeError) {
+      if (visibleShareNotice) {
+        clearCopyTimer();
+        setShareNotice(null);
+        setImportTextInvalid(false);
+        return;
+      }
+      if (visibleRecipeError) {
         setRecipeError(null);
         setRecipeErrorField(null);
         return;
@@ -1629,7 +1672,7 @@ export function KeyframeGraphEditor({
         <button
           type="button"
           data-testid="keyframe-graph-record-a-btn"
-          onClick={() => setSnapshotA(currentSnapshot)}
+          onClick={() => runWithSyncLock("record-a", () => setSnapshotA(currentSnapshot))}
           className="inline-flex h-[20px] items-center whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
         >
           案A記録
@@ -1638,7 +1681,7 @@ export function KeyframeGraphEditor({
           <button
             type="button"
             data-testid="keyframe-graph-apply-a-btn"
-            onClick={() => applyGraphSnapshot(snapshotA)}
+            onClick={() => runWithSyncLock("apply-a", () => applyGraphSnapshot(snapshotA))}
             className="inline-flex h-[20px] items-center whitespace-nowrap rounded-[2px] border border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] px-1.5 text-[10px] font-medium text-[var(--tone-blue-fg)] hover:bg-[var(--tone-blue-bg-hover)]"
           >
             案A
@@ -1647,7 +1690,7 @@ export function KeyframeGraphEditor({
         <button
           type="button"
           data-testid="keyframe-graph-record-b-btn"
-          onClick={() => setSnapshotB(currentSnapshot)}
+          onClick={() => runWithSyncLock("record-b", () => setSnapshotB(currentSnapshot))}
           className="inline-flex h-[20px] items-center whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
         >
           案B記録
@@ -1656,7 +1699,7 @@ export function KeyframeGraphEditor({
           <button
             type="button"
             data-testid="keyframe-graph-apply-b-btn"
-            onClick={() => applyGraphSnapshot(snapshotB)}
+            onClick={() => runWithSyncLock("apply-b", () => applyGraphSnapshot(snapshotB))}
             className="inline-flex h-[20px] items-center whitespace-nowrap rounded-[2px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-1.5 text-[10px] font-medium text-[var(--tone-emerald-fg)] hover:bg-[var(--tone-emerald-bg-hover)]"
           >
             案B
@@ -1699,6 +1742,20 @@ export function KeyframeGraphEditor({
           <span>共有</span>
         </button>
       </div>
+
+      {panelAlert && (
+        <div
+          role="alert"
+          aria-live="assertive"
+          data-testid="keyframe-graph-panel-alert"
+          className="flex min-w-0 items-center justify-between gap-1 rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-2 py-1 text-[10px] text-[var(--btn-danger-fg)]"
+        >
+          <span className="min-w-0 break-words">{panelAlert}</span>
+          <button type="button" onClick={() => setPanelAlert(null)} className="shrink-0 underline">
+            閉じる
+          </button>
+        </div>
+      )}
 
       {storageNotice && (
         <div
@@ -1897,8 +1954,11 @@ export function KeyframeGraphEditor({
                   data-testid={`keyframe-graph-share-tab-${tab.id}`}
                   aria-pressed={shareFormat === tab.id}
                   onClick={() => {
+                    clearCopyTimer();
+                    copyBusyRef.current = false;
                     setShareFormat(tab.id);
                     setShareNotice(null);
+                    setImportTextInvalid(false);
                   }}
                   className={`h-[20px] rounded-[2px] border px-1.5 text-[10px] font-medium ${
                     shareFormat === tab.id
@@ -2695,7 +2755,7 @@ export function KeyframeGraphEditor({
                 type="button"
                 disabled={nodes.length === 0}
                 data-testid="keyframe-shift-minus-btn"
-                onClick={() => onShiftSeriesTime(-250)}
+                onClick={() => runWithSyncLock("shift-minus", () => onShiftSeriesTime(-250))}
                 className="h-[20px] whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 font-mono text-[10px] tabular-nums text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 -250ms
@@ -2704,7 +2764,7 @@ export function KeyframeGraphEditor({
                 type="button"
                 disabled={nodes.length === 0}
                 data-testid="keyframe-shift-plus-btn"
-                onClick={() => onShiftSeriesTime(250)}
+                onClick={() => runWithSyncLock("shift-plus", () => onShiftSeriesTime(250))}
                 className="h-[20px] whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 font-mono text-[10px] tabular-nums text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 +250ms
@@ -2733,6 +2793,7 @@ export function KeyframeGraphEditor({
                     setShiftDeltaError(parsed.error);
                     return;
                   }
+                  lastValidShiftDeltaRef.current = String(parsed.value);
                   setShiftDeltaError(null);
                   setShiftDeltaDraft(String(parsed.value));
                 }}
@@ -2743,7 +2804,7 @@ export function KeyframeGraphEditor({
                     e.stopPropagation();
                     if (e.repeat) return;
                     suppressShiftBlurRef.current = true;
-                    setShiftDeltaDraft("250");
+                    setShiftDeltaDraft(lastValidShiftDeltaRef.current);
                     setShiftDeltaError(null);
                     e.currentTarget.blur();
                     return;

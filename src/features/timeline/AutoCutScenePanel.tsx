@@ -1453,7 +1453,9 @@ export function AutoCutScenePanel({
         isError: true,
       });
     } finally {
-      copyBusyRef.current = false;
+      if (gen === copyGenRef.current) {
+        copyBusyRef.current = false;
+      }
     }
   };
 
@@ -1674,6 +1676,8 @@ export function AutoCutScenePanel({
             event.stopPropagation();
             if (!event.repeat) {
               clearCopyTimer();
+              setRecipeErrorField(null);
+              setImportJsonInvalid(false);
               setFeedbackNote(null);
             }
             return;
@@ -2074,7 +2078,11 @@ export function AutoCutScenePanel({
                   type="button"
                   data-testid={`auto-cut-share-fmt-${fmt}`}
                   aria-pressed={exportFormat === fmt}
-                  onClick={() => setExportFormat(fmt)}
+                  onClick={() => {
+                    clearCopyTimer();
+                    copyBusyRef.current = false;
+                    setExportFormat(fmt);
+                  }}
                   className={`h-[22px] whitespace-nowrap rounded-[2px] border text-[10px] font-medium ${
                     exportFormat === fmt
                       ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
