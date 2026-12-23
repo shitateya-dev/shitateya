@@ -122,8 +122,19 @@ export function TimelineInterchangeModal({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const fileReaderRef = useRef<FileReader | null>(null);
   const fileReadGenRef = useRef(0);
-  const revokeTimersRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
+  const revokeEntriesRef = useRef<Map<ReturnType<typeof setTimeout>, string>>(new Map());
   const mountedRef = useRef(true);
+  const isBusyRef = useRef(false);
+  const onCloseRef = useRef(onClose);
+  const returnFocusTargetRef = useRef(returnFocusRef);
+  onCloseRef.current = onClose;
+  returnFocusTargetRef.current = returnFocusRef;
+  const [ipcPreview, setIpcPreview] = useState<{
+    content: string;
+    summary: InterchangeSummaryDto;
+  } | null>(null);
+  const [ipcPreviewError, setIpcPreviewError] = useState<string | null>(null);
+  const textDraftUndoCommittedRef = useRef(false);
 
   const projectId = timeline.projectId || "default";
   const storeState = useTimelineInterchangeState(projectId);
@@ -151,10 +162,15 @@ export function TimelineInterchangeModal({
   const [presetSearch, setPresetSearch] = useState("");
   const [favoritesOnly, setFavoritesOnly] = useState(false);
 
-  // Track mount status & clean up deferred blob URL revoke timers on unmount (<StrictMode> safe)
+  // Sync busy ref for Escape handler without re-registering Escape/focus effect
+  useEffect(() => {
+    isBusyRef.current = isBusy;
+  }, [isBusy]);
+
+  // Track mount status & clean up deferred blob URL revoke timers + unrevoked URLs on unmount (<StrictMode> safe)
   useEffect(() => {
     mountedRef.current = true;
-    const timers = revokeTimersRef.current;
+    const revokeEntries = revokeEntriesRef.current;
     return () => {
       mountedRef.current = false;
       if (fileReaderRef.current) {
@@ -165,10 +181,15 @@ export function TimelineInterchangeModal({
         }
         fileReaderRef.current = null;
       }
-      for (const timer of timers) {
+      for (const [timer, url] of revokeEntries) {
         clearTimeout(timer);
+        try {
+          URL.revokeObjectURL(url);
+        } catch {
+          // ignore
+        }
       }
-      timers.clear();
+      revokeEntries.clear();
     };
   }, []);
 
@@ -208,13 +229,13 @@ export function TimelineInterchangeModal({
     }
   }, [storeState.lastStorageError, storeState.recoveredFromCorruption]);
 
-  // LIFO Escape handling + focus management & restoration
+  // LIFO Escape handling + focus management & restoration (only on modal open/close transitions)
   useEffect(() => {
     if (!open) return;
     const prevFocused =
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const unregisterEscape = registerModalEscapeHandler(() => {
-      if (!isBusy) onClose();
+      if (!isBusyRef.current) onCloseRef.current();
     });
 
     const focusTimer = setTimeout(() => {
@@ -225,12 +246,12 @@ export function TimelineInterchangeModal({
     return () => {
       clearTimeout(focusTimer);
       unregisterEscape();
-      const target = returnFocusRef?.current ?? prevFocused;
+      const target = returnFocusTargetRef.current?.current ?? prevFocused;
       if (target && typeof target.focus === "function") {
         target.focus();
       }
     };
-  }, [open, isBusy, onClose, returnFocusRef]);
+  }, [open]);
 
   // Focus trap inside modal
   const handleDialogKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
@@ -335,6 +356,80 @@ export function TimelineInterchangeModal({
   const bridge = getActiveStudioSessionBridge();
   const isTauriEnv = bridge?.mode === "tauri";
 
+  // Keep Tauri desktop preview === copy === downloaded file by loading the exact IPC output when ipcReady
+  const isIpcPreviewEligible = exportPreview.ok && exportPreview.ipcReady;
+  const timelineRev = timeline.revision;
+  useEffect(() => {
+    if (!open || !isTauriEnv || !isIpcPreviewEligible || !bridge?.exportTimelineInterchange) {
+      setIpcPreview(null);
+      setIpcPreviewError(null);
+      return;
+    }
+    void timelineRev;
+    let cancelled = false;
+    const effectiveTitle =
+      exportConfig.title.trim() || projectTitle?.trim() || timeline.projectId || "Untitled";
+    void bridge
+      .exportTimelineInterchange({
+        projectId,
+        format: exportConfig.format,
+        title: effectiveTitle,
+        includeAudio: exportConfig.includeAudio,
+        includeMarkers: exportConfig.includeMarkers,
+        startTimecodeFrame: exportConfig.startTimecodeFrame,
+      })
+      .then((res) => {
+        if (!cancelled && mountedRef.current) {
+          setIpcPreview({ content: res.content, summary: res.summary });
+          setIpcPreviewError(null);
+        }
+      })
+      .catch((err) => {
+        if (!cancelled && mountedRef.current) {
+          setIpcPreview(null);
+          setIpcPreviewError(
+            err instanceof Error ? err.message : "デスクトップ交換プレビューの取得に失敗しました",
+          );
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    open,
+    isTauriEnv,
+    isIpcPreviewEligible,
+    bridge,
+    projectId,
+    projectTitle,
+    timeline.projectId,
+    timelineRev,
+    exportConfig.format,
+    exportConfig.title,
+    exportConfig.includeAudio,
+    exportConfig.includeMarkers,
+    exportConfig.startTimecodeFrame,
+  ]);
+
+  const effectiveExportContent =
+    isTauriEnv && exportPreview.ok && exportPreview.ipcReady && ipcPreview
+      ? ipcPreview.content
+      : exportPreview.ok
+        ? exportPreview.output.content
+        : "";
+  const effectiveExportSummary =
+    isTauriEnv && exportPreview.ok && exportPreview.ipcReady && ipcPreview
+      ? ipcPreview.summary
+      : exportPreview.ok
+        ? exportPreview.output.summary
+        : null;
+
+  const guardButtonRepeatKeyDown = (event: ReactKeyboardEvent<HTMLButtonElement>) => {
+    if (event.repeat && (event.key === "Enter" || event.key === " ")) {
+      event.preventDefault();
+    }
+  };
+
   const triggerDownload = (content: string, rawFilename: string, ext: string, mimeType: string) => {
     const safeName = sanitizeDownloadFilename(rawFilename, ext);
     const blob = new Blob([content], { type: mimeType });
@@ -347,10 +442,14 @@ export function TimelineInterchangeModal({
     anchor.click();
     document.body.removeChild(anchor);
     const timer = setTimeout(() => {
-      URL.revokeObjectURL(url);
-      revokeTimersRef.current.delete(timer);
+      try {
+        URL.revokeObjectURL(url);
+      } catch {
+        // ignore
+      }
+      revokeEntriesRef.current.delete(timer);
     }, 1500);
-    revokeTimersRef.current.add(timer);
+    revokeEntriesRef.current.set(timer, url);
     return safeName;
   };
 
@@ -393,16 +492,24 @@ export function TimelineInterchangeModal({
       let modeLabel = "ローカル互換生成";
 
       if (exportPreview.ipcReady && bridge?.exportTimelineInterchange && isTauriEnv) {
-        const res = await bridge.exportTimelineInterchange({
-          projectId,
-          format: exportConfig.format,
-          title: effectiveTitle,
-          includeAudio: exportConfig.includeAudio,
-          includeMarkers: exportConfig.includeMarkers,
-          startTimecodeFrame: exportConfig.startTimecodeFrame,
-        });
-        content = res.content;
-        summary = res.summary;
+        if (ipcPreview) {
+          content = ipcPreview.content;
+          summary = ipcPreview.summary;
+        } else {
+          const res = await bridge.exportTimelineInterchange({
+            projectId,
+            format: exportConfig.format,
+            title: effectiveTitle,
+            includeAudio: exportConfig.includeAudio,
+            includeMarkers: exportConfig.includeMarkers,
+            startTimecodeFrame: exportConfig.startTimecodeFrame,
+          });
+          content = res.content;
+          summary = res.summary;
+          if (mountedRef.current) {
+            setIpcPreview({ content: res.content, summary: res.summary });
+          }
+        }
         modeLabel = "IPC 標準出力";
       } else if (exportPreview.ipcReady && !isTauriEnv) {
         modeLabel = "ブラウザ互換出力";
@@ -488,7 +595,21 @@ export function TimelineInterchangeModal({
     reader.onload = () => {
       if (!mountedRef.current || fileReadGenRef.current !== gen) return;
       fileReaderRef.current = null;
-      const resultText = typeof reader.result === "string" ? reader.result : "";
+      let resultText = "";
+      if (reader.result instanceof ArrayBuffer) {
+        if (reader.result.byteLength > MAX_INTERCHANGE_BYTES) {
+          setAlertMessage("読み込んだファイルのサイズが上限 (4 MiB) を超えています。");
+          return;
+        }
+        try {
+          resultText = new TextDecoder("utf-8", { fatal: true }).decode(reader.result);
+        } catch {
+          setAlertMessage("ファイルに不正な UTF-8 バイト列が含まれているため読み込めません。");
+          return;
+        }
+      } else if (typeof reader.result === "string") {
+        resultText = reader.result;
+      }
       if (getUtf8ByteLength(resultText) > MAX_INTERCHANGE_BYTES) {
         setAlertMessage("読み込んだテキストの UTF-8 サイズが上限 (4 MiB) を超えています。");
         return;
@@ -510,7 +631,7 @@ export function TimelineInterchangeModal({
         fileReaderRef.current = null;
       }
     };
-    reader.readAsText(file, "utf-8");
+    reader.readAsArrayBuffer(file);
   };
 
   const handleExecuteImport = async () => {
@@ -836,8 +957,8 @@ export function TimelineInterchangeModal({
         className="flex max-h-[94vh] w-full max-w-[1040px] flex-col overflow-hidden rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] shadow-2xl outline-none"
       >
         {/* Header */}
-        <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-3 py-2">
-          <div className="flex min-w-0 items-center gap-2">
+        <header className="flex shrink-0 flex-nowrap items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-3 py-2">
+          <div className="flex min-w-0 flex-1 items-center gap-2">
             <ArrowLeftRight className="h-4 w-4 shrink-0 text-[var(--accent-focus)]" />
             <div className="min-w-0">
               <h2 id={titleId} className="truncate text-[13px] font-semibold">
@@ -850,10 +971,10 @@ export function TimelineInterchangeModal({
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex shrink-0 items-center gap-1.5">
             <span
               data-testid="interchange-runtime-mode-badge"
-              className="rounded-[2px] border border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--tone-blue-fg)]"
+              className="hidden sm:inline-block rounded-[2px] border border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--tone-blue-fg)]"
             >
               {isTauriEnv ? "デスクトップ連携" : "ブラウザ互換"}
             </span>
@@ -863,7 +984,7 @@ export function TimelineInterchangeModal({
               disabled={isBusy}
               aria-label="交換スタジオを閉じる"
               onClick={onClose}
-              className="flex h-7 w-7 items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
             >
               <X className="h-4 w-4" />
             </button>
@@ -874,15 +995,20 @@ export function TimelineInterchangeModal({
         <div
           role="tablist"
           aria-label="交換スタジオ機能切替"
-          className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-[var(--border-default)] bg-[var(--bg-subbar)] px-3 py-1.5"
+          className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-[var(--border-default)] bg-[var(--bg-subbar)] px-2 sm:px-3 py-1.5"
         >
           {(
             [
-              { id: "export", label: "書き出し (Export)", icon: Download },
-              { id: "import", label: "読み込み・差分確認", icon: Upload },
-              { id: "history", label: "履歴・プリセット", icon: History },
+              { id: "export", label: "書き出し", fullLabel: "書き出し (Export)", icon: Download },
+              { id: "import", label: "読込・差分", fullLabel: "読み込み・差分確認", icon: Upload },
+              {
+                id: "history",
+                label: "履歴・プリセット",
+                fullLabel: "履歴・プリセット",
+                icon: History,
+              },
             ] as const
-          ).map(({ id, label, icon: Icon }) => {
+          ).map(({ id, label, fullLabel, icon: Icon }) => {
             const active = activeTab === id;
             return (
               <button
@@ -896,14 +1022,15 @@ export function TimelineInterchangeModal({
                   setAlertMessage(null);
                   setStatusNotice(null);
                 }}
-                className={`flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[2px] border px-2.5 text-[11px] font-medium transition-colors ${
+                className={`flex h-7 shrink-0 items-center gap-1 sm:gap-1.5 whitespace-nowrap rounded-[2px] border px-2 sm:px-2.5 text-[10px] sm:text-[11px] font-medium transition-colors ${
                   active
                     ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                     : "border-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                 }`}
               >
                 <Icon className="h-3.5 w-3.5 shrink-0" />
-                <span>{label}</span>
+                <span className="sm:hidden">{label}</span>
+                <span className="hidden sm:inline">{fullLabel}</span>
               </button>
             );
           })}
@@ -1017,11 +1144,18 @@ export function TimelineInterchangeModal({
                         type="text"
                         data-testid="export-title-input"
                         value={exportConfig.title}
-                        onChange={(e) =>
-                          timelineInterchangeStoreActions.updateExportConfig(projectId, {
-                            title: e.target.value,
-                          })
-                        }
+                        onFocus={() => {
+                          textDraftUndoCommittedRef.current = false;
+                        }}
+                        onChange={(e) => {
+                          const recordUndo = !textDraftUndoCommittedRef.current;
+                          if (recordUndo) textDraftUndoCommittedRef.current = true;
+                          timelineInterchangeStoreActions.updateExportConfig(
+                            projectId,
+                            { title: e.target.value },
+                            recordUndo,
+                          );
+                        }}
                         className="h-7 w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-[11px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
                       />
                     </label>
@@ -1034,11 +1168,18 @@ export function TimelineInterchangeModal({
                         type="text"
                         data-testid="export-filename-input"
                         value={exportConfig.filename}
-                        onChange={(e) =>
-                          timelineInterchangeStoreActions.updateExportConfig(projectId, {
-                            filename: e.target.value,
-                          })
-                        }
+                        onFocus={() => {
+                          textDraftUndoCommittedRef.current = false;
+                        }}
+                        onChange={(e) => {
+                          const recordUndo = !textDraftUndoCommittedRef.current;
+                          if (recordUndo) textDraftUndoCommittedRef.current = true;
+                          timelineInterchangeStoreActions.updateExportConfig(
+                            projectId,
+                            { filename: e.target.value },
+                            recordUndo,
+                          );
+                        }}
                         className="h-7 w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 font-mono text-[11px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
                       />
                     </label>
@@ -1255,14 +1396,16 @@ export function TimelineInterchangeModal({
                           <span>生成プレビュー（{exportConfig.format.toUpperCase()}）</span>
                         </span>
                         <span className="tabular-nums">
-                          {getUtf8ByteLength(exportPreview.output.content).toLocaleString()} bytes
+                          {getUtf8ByteLength(effectiveExportContent).toLocaleString()} bytes
                         </span>
                       </div>
                       <pre
                         data-testid="export-preview-text"
                         className="max-h-[300px] flex-1 overflow-auto p-2 font-mono text-[10px] leading-relaxed text-[var(--text-primary)] select-text"
                       >
-                        {exportPreview.output.content}
+                        {ipcPreviewError
+                          ? `IPC プレビュー取得エラー: ${ipcPreviewError}`
+                          : effectiveExportContent}
                       </pre>
                     </div>
                   </>
@@ -1595,6 +1738,7 @@ export function TimelineInterchangeModal({
                       type="button"
                       data-testid="settings-undo-btn"
                       disabled={storeState.past.length === 0}
+                      onKeyDown={guardButtonRepeatKeyDown}
                       onClick={() => timelineInterchangeStoreActions.undoSettings(projectId)}
                       className="flex h-6 items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
                     >
@@ -1605,6 +1749,7 @@ export function TimelineInterchangeModal({
                       type="button"
                       data-testid="settings-redo-btn"
                       disabled={storeState.future.length === 0}
+                      onKeyDown={guardButtonRepeatKeyDown}
                       onClick={() => timelineInterchangeStoreActions.redoSettings(projectId)}
                       className="flex h-6 items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
                     >
@@ -1678,6 +1823,7 @@ export function TimelineInterchangeModal({
                     <button
                       type="button"
                       data-testid="save-custom-preset-btn"
+                      onKeyDown={guardButtonRepeatKeyDown}
                       onClick={handleSavePreset}
                       className="flex h-7 shrink-0 items-center justify-center gap-1 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-2.5 text-[11px] font-semibold text-[var(--accent-on-solid)]"
                     >
@@ -1768,6 +1914,7 @@ export function TimelineInterchangeModal({
                       <button
                         type="button"
                         data-testid="export-report-json-btn"
+                        onKeyDown={guardButtonRepeatKeyDown}
                         onClick={() => handleExportReport("json")}
                         className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1 text-[10px] hover:bg-[var(--bg-hover)]"
                       >
@@ -1776,6 +1923,7 @@ export function TimelineInterchangeModal({
                       <button
                         type="button"
                         data-testid="export-report-md-btn"
+                        onKeyDown={guardButtonRepeatKeyDown}
                         onClick={() => handleExportReport("md")}
                         className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1 text-[10px] hover:bg-[var(--bg-hover)]"
                       >
@@ -1784,10 +1932,29 @@ export function TimelineInterchangeModal({
                       <button
                         type="button"
                         data-testid="export-report-csv-btn"
+                        onKeyDown={guardButtonRepeatKeyDown}
                         onClick={() => handleExportReport("csv")}
                         className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1 text-[10px] hover:bg-[var(--bg-hover)]"
                       >
                         CSV (BOM付)
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="copy-report-md-btn"
+                        onKeyDown={guardButtonRepeatKeyDown}
+                        onClick={() => {
+                          const summaryForReport = effectiveExportSummary ?? latestSummary;
+                          const body = buildDiagnosticsReportMarkdown({
+                            projectId,
+                            history: storeState.history,
+                            latestSummary: summaryForReport,
+                          });
+                          void copyTextSafely(body, "診断レポート (Markdown)");
+                        }}
+                        className="flex items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1 text-[10px] hover:bg-[var(--bg-hover)]"
+                      >
+                        <Copy className="h-3 w-3" />
+                        <span>MDコピー</span>
                       </button>
                     </div>
                   </div>
@@ -1868,6 +2035,7 @@ export function TimelineInterchangeModal({
                 type="button"
                 data-testid="undo-timeline-import-btn"
                 disabled={isBusy || !bridge?.undoProjectById}
+                onKeyDown={guardButtonRepeatKeyDown}
                 onClick={() => void handleUndoTimelineImport()}
                 className="flex h-7 items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2.5 text-[11px] font-medium hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
               >
@@ -1886,10 +2054,11 @@ export function TimelineInterchangeModal({
                   type="button"
                   data-testid="export-copy-btn"
                   disabled={isBusy || !exportPreview.ok}
+                  onKeyDown={guardButtonRepeatKeyDown}
                   onClick={() => {
                     if (exportPreview.ok) {
                       void copyTextSafely(
-                        exportPreview.output.content,
+                        effectiveExportContent,
                         exportConfig.format.toUpperCase(),
                       );
                     }
@@ -1903,6 +2072,7 @@ export function TimelineInterchangeModal({
                   type="button"
                   data-testid="export-download-btn"
                   disabled={isBusy || !exportPreview.ok}
+                  onKeyDown={guardButtonRepeatKeyDown}
                   onClick={() => void handleExportDownload()}
                   className="flex h-7 items-center gap-1 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-3 text-[11px] font-semibold text-[var(--accent-on-solid)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
                 >
@@ -1922,6 +2092,7 @@ export function TimelineInterchangeModal({
                   appendBlockedByMismatch ||
                   (importMode === "replace" && !replaceConfirmed)
                 }
+                onKeyDown={guardButtonRepeatKeyDown}
                 onClick={() => void handleExecuteImport()}
                 className="flex h-7 items-center gap-1 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-3 text-[11px] font-semibold text-[var(--accent-on-solid)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
               >

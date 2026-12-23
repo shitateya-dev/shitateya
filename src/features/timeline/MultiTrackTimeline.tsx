@@ -30,6 +30,7 @@ import {
   type PointerEvent,
   type DragEvent as ReactDragEvent,
   type MouseEvent as ReactMouseEvent,
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -1038,6 +1039,28 @@ export function MultiTrackTimeline({
     isStoreAligned,
     studioTimeline,
   ]);
+
+  const handleCloseInterchangeModal = useCallback(() => {
+    setInterchangeModalOpen(false);
+  }, []);
+  const interchangeTimelineProp = useMemo<TimelineSnapshotDto_Serialize | null>(() => {
+    if (!interchangeModalOpen || !timeline) return null;
+    if (timeline.markers && timeline.markers.length > 0) return timeline;
+    return {
+      ...timeline,
+      markers: activeMarkers.map((m) => ({
+        id: m.id,
+        timeMs: m.timeMs,
+        label: m.name,
+        colorHex: getMarkerColorMeta(m.color).hex,
+        kind: "manual" as const,
+      })),
+    };
+  }, [interchangeModalOpen, timeline, activeMarkers]);
+  const interchangeMediaPaths = useMemo(
+    () => (studio.mediaAssets ?? []).map((a) => a.path),
+    [studio.mediaAssets],
+  );
 
   const shouldRouteMutationsToStore = Boolean(
     activeContext && isStoreAligned && !isOnPrimaryRootWithoutCompounds,
@@ -6515,25 +6538,13 @@ export function MultiTrackTimeline({
             </div>
           );
         })()}
-      {interchangeModalOpen && timeline && (
+      {interchangeModalOpen && interchangeTimelineProp && (
         <TimelineInterchangeModal
           open={interchangeModalOpen}
-          onClose={() => setInterchangeModalOpen(false)}
-          timeline={{
-            ...timeline,
-            markers:
-              timeline.markers && timeline.markers.length > 0
-                ? timeline.markers
-                : activeMarkers.map((m) => ({
-                    id: m.id,
-                    timeMs: m.timeMs,
-                    label: m.name,
-                    colorHex: getMarkerColorMeta(m.color).hex,
-                    kind: "manual" as const,
-                  })),
-          }}
+          onClose={handleCloseInterchangeModal}
+          timeline={interchangeTimelineProp}
           projectTitle={studio.project?.name}
-          mediaSourcePaths={(studio.mediaAssets ?? []).map((a) => a.path)}
+          mediaSourcePaths={interchangeMediaPaths}
           returnFocusRef={interchangeTriggerRef}
         />
       )}

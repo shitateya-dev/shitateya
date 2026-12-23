@@ -355,7 +355,16 @@ export function unescapeMetaToken(raw: string): string {
     } else if (code < 0x80) {
       bytes.push(code);
     } else {
-      const encoded = UTF8_ENCODER.encode(raw[i]);
+      // Preserve full Unicode scalar values (including surrogate pairs / emoji)
+      const cp = raw.codePointAt(i);
+      if (cp === undefined) {
+        throw new Error("メタデータに不正な文字が含まれています");
+      }
+      const ch = String.fromCodePoint(cp);
+      if (cp > 0xffff) {
+        i += 1;
+      }
+      const encoded = UTF8_ENCODER.encode(ch);
       for (const b of encoded) bytes.push(b);
     }
   }
@@ -407,8 +416,10 @@ export function validateSourcePathSafety(raw: string, label = "素材パス"): s
   }
   const lower = checked.toLowerCase();
   if (lower.startsWith("shitateya://")) {
-    if (hasTraversalSegment(checked.slice("shitateya://".length))) {
-      throw new Error(`${label} にパストラバーサル ('..') は使用できません`);
+    const rest = checked.slice("shitateya://".length);
+    const decodedRest = rest.includes("%") ? unescapeMetaToken(rest) : rest;
+    if (decodedRest.includes("\0") || hasTraversalSegment(decodedRest)) {
+      throw new Error(`${label} にパストラバーサル ('..') または不正文字は使用できません`);
     }
     return checked;
   }
@@ -443,10 +454,11 @@ export function validateSourcePathSafety(raw: string, label = "素材パス"): s
     // Reject UNC network paths for safety
     throw new Error(`${label} に UNC ネットワークパスは使用できません`);
   }
-  if (hasTraversalSegment(checked)) {
+  const decoded = checked.includes("%") ? unescapeMetaToken(checked) : checked;
+  if (decoded.includes("\0") || hasTraversalSegment(decoded)) {
     throw new Error(`${label} にパストラバーサル ('..') は使用できません`);
   }
-  return checked;
+  return decoded;
 }
 
 function sourcePathToFcpxmlSrc(path: string): string {
@@ -497,22 +509,30 @@ export function sanitizePublicPathText(raw: string): string {
     const base = parts[parts.length - 1] || "asset";
     return `<network>/${base}`;
   });
+  // Percent-encoded Windows drive paths (e.g. C%3A%2FUsers%2F...)
+  s = s.replace(/[A-Za-z]%3[aA]%2[fF][^\s"',;|)]*/gi, () => "<local>/asset");
   // Windows drive paths C:\... or C:/...
   s = s.replace(/[A-Za-z]:[\\/][^\s"',;|)]+/g, (match) => {
     const parts = match.replace(/\\/g, "/").split("/").filter(Boolean);
     const base = parts[parts.length - 1] || "asset";
     return `<local>/${base}`;
   });
-  // POSIX absolute paths (/Users/..., /home/..., /tmp/..., /var/..., /mnt/..., /Volumes/...)
-  s = s.replace(/(?:\/(?:Users|home|tmp|var|mnt|Volumes|opt|root))\/[^\s"',;|)]*/gi, (match) => {
-    const parts = match.split("/").filter(Boolean);
-    const base = parts[parts.length - 1] || "asset";
-    return `<local>/${base}`;
-  });
+  // POSIX absolute paths (/Users/..., /home/..., /etc/..., /private/..., /usr/..., /tmp/..., /var/..., /mnt/..., /Volumes/...)
+  s = s.replace(
+    /(?:\/(?:Users|home|etc|private|usr|tmp|var|mnt|Volumes|opt|root))\/[^\s"',;|)]*/gi,
+    (match) => {
+      const parts = match.split("/").filter(Boolean);
+      const base = parts[parts.length - 1] || "asset";
+      return `<local>/${base}`;
+    },
+  );
   // Also catch percent-encoded POSIX absolute paths (%2FUsers%2F...)
-  s = s.replace(/%2[fF](?:Users|home|tmp|var|mnt|Volumes|root)%2[fF][^\s"',;|)]*/gi, () => {
-    return "<local>/asset";
-  });
+  s = s.replace(
+    /%2[fF](?:Users|home|etc|private|usr|tmp|var|mnt|Volumes|opt|root)%2[fF][^\s"',;|)]*/gi,
+    () => {
+      return "<local>/asset";
+    },
+  );
   return s;
 }
 
@@ -1006,6 +1026,14 @@ function collectExportableData(
     );
   }
 
+  // Match Rust Part 1 deterministic export order: (isAudio, trackOrder, startFrame, clip.id)
+  items.sort((a, b) => {
+    if (a.isAudio !== b.isAudio) return a.isAudio ? 1 : -1;
+    if (a.trackOrder !== b.trackOrder) return a.trackOrder - b.trackOrder;
+    if (a.startFrame !== b.startFrame) return a.startFrame - b.startFrame;
+    return a.clip.id.localeCompare(b.clip.id);
+  });
+
   if (subtitleSkipped > 0) {
     warnings.push(
       `字幕トラック (${subtitleSkipped} 件) は EDL/FCPXML 交換対象外のため除外されました（SRT 書き出しを利用してください）`,
@@ -1361,60 +1389,102 @@ function buildFcpxmlDocument(params: {
 
   const writeMarker = (indent: string, m: TimelineMarkerDto_Serialize) => {
     const startSec = formatFcpxmlMsSec(m.timeMs);
-    const frameDur = formatReducedRationalSec(BigInt(rate.den), BigInt(rate.num));
-    const note = `SHITATEYA_MARKER:${escapeMetaToken(m.id)}|${m.kind ?? "manual"}|${escapeMetaToken(m.colorHex)}|${m.timeMs}|${m.beatInBar ?? ""}|${m.barNumber ?? ""}`;
+    const frameDur = formatFcpxmlFramesSec(1, rate);
+    const note = `shitateya_marker:${Math.round(m.timeMs)}|${m.kind ?? "manual"}|${escapeMetaToken(m.colorHex)}|${escapeMetaToken(m.id)}|${m.beatInBar ?? ""}|${m.barNumber ?? ""}`;
     lines.push(
       `${indent}<marker start="${startSec}" duration="${frameDur}" value="${xmlEscape(m.label)}" note="${xmlEscape(note)}"/>`,
     );
   };
 
-  const writeClip = (
+  const writeTimeMap = (indent: string, item: ExportableClip) => {
+    if (item.speedRamp && item.speedRamp.segments.length > 0) {
+      lines.push(`${indent}<timeMap>`);
+      lines.push(`${indent}  <timept time="0s" value="0s" interp="linear"/>`);
+      let srcAccUs = 0n;
+      for (const seg of item.speedRamp.segments) {
+        const durMs = Math.max(0, seg.endMs - seg.startMs);
+        const deltaUs = BigInt(Math.round(durMs * 1000 * (seg.speed ?? 1)));
+        srcAccUs += deltaUs;
+        lines.push(
+          `${indent}  <timept time="${formatFcpxmlMsSec(seg.endMs)}" value="${formatReducedRationalSec(srcAccUs, 1_000_000n)}" interp="linear"/>`,
+        );
+      }
+      lines.push(`${indent}</timeMap>`);
+    } else if (!isUnitSpeed(item.speed)) {
+      const outUs =
+        (BigInt(item.durationFrames) * BigInt(rate.den) * 1_000_000n + BigInt(rate.num) / 2n) /
+        BigInt(rate.num);
+      const srcUs = BigInt(Math.max(1, Math.round(Number(outUs) * item.speed)));
+      lines.push(`${indent}<timeMap>`);
+      lines.push(`${indent}  <timept time="0s" value="0s" interp="linear"/>`);
+      lines.push(
+        `${indent}  <timept time="${formatReducedRationalSec(outUs, 1_000_000n)}" value="${formatReducedRationalSec(srcUs, 1_000_000n)}" interp="linear"/>`,
+      );
+      lines.push(`${indent}</timeMap>`);
+    }
+  };
+
+  const formatSignedFcpxmlFramesSec = (signedFrames: number): string => {
+    if (signedFrames < 0) {
+      return `-${formatFcpxmlFramesSec(-signedFrames, rate)}`;
+    }
+    return formatFcpxmlFramesSec(signedFrames, rate);
+  };
+
+  const formatClipNote = (item: ExportableClip, includeTransition: boolean): string => {
+    let note = `shitateya_clip:${escapeMetaToken(item.clip.id)}|${escapeMetaToken(item.trackId)}|${escapeMetaToken(item.trackName)}|${item.trackKind}|${item.startFrame}|${item.durationFrames}|${item.sourceInFrame}`;
+    if (includeTransition && item.clip.transitionIn) {
+      note += `;tr:${item.clip.transitionIn.kind}|${item.clip.transitionIn.durationMs}`;
+    }
+    return note;
+  };
+
+  const writeConnectedClip = (
     indent: string,
     item: ExportableClip,
-    lane: number | null,
-    offsetFrame: number,
+    anchorStartFrame: number,
+    anchorAbsStartFrame: number,
   ) => {
     const ref = assetIds.get(item.clip.sourcePath) ?? "r2";
-    if (item.clip.transitionIn) {
-      transitionCount += 1;
-    }
-    if (item.speedRamp || !isUnitSpeed(item.speed)) {
-      speedModifiedCount += 1;
-    }
-    const laneAttr = lane !== null ? ` lane="${lane}"` : "";
-    const metaPayload = [
-      `id=${escapeMetaToken(item.clip.id)}`,
-      `trackId=${escapeMetaToken(item.trackId)}`,
-      `trackName=${escapeMetaToken(item.trackName)}`,
-      `trackKind=${item.trackKind}`,
-      `startFrame=${item.startFrame}`,
-      `durFrames=${item.durationFrames}`,
-      `srcInFrame=${item.sourceInFrame}`,
-      `speed=${item.speed}`,
-      item.clip.transitionIn
-        ? `tr=${item.clip.transitionIn.kind}:${item.clip.transitionIn.durationMs}`
-        : "",
-      item.speedRamp && item.speedRamp.segments.length > 0
-        ? `ramp=${item.speedRamp.segments.map((s) => `${s.startMs}:${s.endMs}:${s.speed}`).join(",")}`
-        : "",
-    ]
-      .filter(Boolean)
-      .join(";");
-
-    const srcDurFrames = Math.max(1, Math.round(item.durationFrames * item.speed));
+    const lane = item.isAudio ? -(item.trackOrder + 1) : item.trackOrder;
+    // FCPXML 1.11 rule: child offset = anchor.start + (child_abs_start - anchor_abs_start)
+    const relOffsetFrames = anchorStartFrame + (item.startFrame - anchorAbsStartFrame);
+    const role = `${item.trackKind}.${item.trackId}`;
+    if (item.clip.transitionIn) transitionCount += 1;
+    if (item.speedRamp || !isUnitSpeed(item.speed)) speedModifiedCount += 1;
+    const note = formatClipNote(item, true);
     lines.push(
-      `${indent}<asset-clip name="${xmlEscape(item.clip.name)}" ref="${ref}"${laneAttr} offset="${formatFcpxmlFramesSec(offsetFrame, rate)}" start="${formatFcpxmlFramesSec(item.sourceInFrame, rate)}" duration="${formatFcpxmlFramesSec(item.durationFrames, rate)}" format="r1" tcFormat="${dropFrame ? "DF" : "NDF"}">`,
+      `${indent}<asset-clip ref="${ref}" lane="${lane}" name="${xmlEscape(item.clip.name)}" offset="${formatSignedFcpxmlFramesSec(relOffsetFrames)}" start="${formatFcpxmlFramesSec(item.sourceInFrame, rate)}" duration="${formatFcpxmlFramesSec(item.durationFrames, rate)}" role="${xmlEscape(role)}">`,
     );
-    if (!isUnitSpeed(item.speed)) {
-      lines.push(`${indent}  <timeMap>`);
-      lines.push(`${indent}    <timept time="0s" value="0s" interp="smooth2"/>`);
-      lines.push(
-        `${indent}    <timept time="${formatFcpxmlFramesSec(item.durationFrames, rate)}" value="${formatFcpxmlFramesSec(srcDurFrames, rate)}" interp="smooth2"/>`,
-      );
-      lines.push(`${indent}  </timeMap>`);
-    }
-    lines.push(`${indent}  <note>SHITATEYA_CLIP:${xmlEscape(metaPayload)}</note>`);
+    lines.push(`${indent}  <note>${xmlEscape(note)}</note>`);
+    writeTimeMap(`${indent}  `, item);
     lines.push(`${indent}</asset-clip>`);
+  };
+
+  const writePrimaryClip = (item: ExportableClip, attachExtras: boolean) => {
+    const ref = assetIds.get(item.clip.sourcePath) ?? "r2";
+    const clipOffset = startTcFrame + item.startFrame;
+    const role = `${item.trackKind}.${item.trackId}`;
+    if (item.speedRamp || !isUnitSpeed(item.speed)) speedModifiedCount += 1;
+    const note = formatClipNote(item, false);
+    lines.push(
+      `            <asset-clip ref="${ref}" name="${xmlEscape(item.clip.name)}" offset="${formatFcpxmlFramesSec(clipOffset, rate)}" start="${formatFcpxmlFramesSec(item.sourceInFrame, rate)}" duration="${formatFcpxmlFramesSec(item.durationFrames, rate)}" role="${xmlEscape(role)}">`,
+    );
+    lines.push(`              <note>${xmlEscape(note)}</note>`);
+    writeTimeMap("              ", item);
+    if (attachExtras) {
+      if (!attachedConnected && connected.length > 0) {
+        for (const c of connected) {
+          writeConnectedClip("              ", c, item.sourceInFrame, item.startFrame);
+        }
+        attachedConnected = true;
+      }
+      if (!attachedMarkers && markers.length > 0) {
+        for (const m of markers) writeMarker("              ", m);
+        attachedMarkers = true;
+      }
+    }
+    lines.push("            </asset-clip>");
   };
 
   for (const item of primary) {
@@ -1429,8 +1499,7 @@ function buildFcpxmlDocument(params: {
         );
         if (!attachedConnected) {
           for (const c of connected) {
-            const lane = c.isAudio ? -(c.trackOrder + 1) : c.trackOrder;
-            writeClip("              ", c, lane, startTcFrame + c.startFrame);
+            writeConnectedClip("              ", c, 0, cursorFrame);
           }
           attachedConnected = true;
         }
@@ -1447,81 +1516,41 @@ function buildFcpxmlDocument(params: {
       cursorFrame = item.startFrame;
     }
 
-    const needAttachHere =
-      (!attachedConnected && connected.length > 0) || (!attachedMarkers && markers.length > 0);
     if (item.clip.transitionIn) {
+      transitionCount += 1;
       const trDurFrames = Math.max(
         1,
         frameIndexForTimeMsRational(item.clip.transitionIn.durationMs, rate),
       );
       lines.push(
-        `            <transition name="${xmlEscape(item.clip.transitionIn.kind)}" offset="${formatFcpxmlFramesSec(startTcFrame + item.startFrame, rate)}" duration="${formatFcpxmlFramesSec(trDurFrames, rate)}"/>`,
+        `            <transition name="${xmlEscape(item.clip.transitionIn.kind)}" offset="${formatFcpxmlFramesSec(startTcFrame + item.startFrame, rate)}" duration="${formatFcpxmlFramesSec(trDurFrames, rate)}">`,
       );
-    }
-    if (needAttachHere) {
-      const ref = assetIds.get(item.clip.sourcePath) ?? "r2";
-      if (item.clip.transitionIn) transitionCount += 1;
-      if (item.speedRamp || !isUnitSpeed(item.speed)) speedModifiedCount += 1;
-      const srcDurFrames = Math.max(1, Math.round(item.durationFrames * item.speed));
-      const metaPayload = [
-        `id=${escapeMetaToken(item.clip.id)}`,
-        `trackId=${escapeMetaToken(item.trackId)}`,
-        `trackName=${escapeMetaToken(item.trackName)}`,
-        `trackKind=${item.trackKind}`,
-        `startFrame=${item.startFrame}`,
-        `durFrames=${item.durationFrames}`,
-        `srcInFrame=${item.sourceInFrame}`,
-        `speed=${item.speed}`,
-        item.clip.transitionIn
-          ? `tr=${item.clip.transitionIn.kind}:${item.clip.transitionIn.durationMs}`
-          : "",
-        item.speedRamp && item.speedRamp.segments.length > 0
-          ? `ramp=${item.speedRamp.segments.map((s) => `${s.startMs}:${s.endMs}:${s.speed}`).join(",")}`
-          : "",
-      ]
-        .filter(Boolean)
-        .join(";");
       lines.push(
-        `            <asset-clip name="${xmlEscape(item.clip.name)}" ref="${ref}" offset="${formatFcpxmlFramesSec(startTcFrame + item.startFrame, rate)}" start="${formatFcpxmlFramesSec(item.sourceInFrame, rate)}" duration="${formatFcpxmlFramesSec(item.durationFrames, rate)}" format="r1" tcFormat="${dropFrame ? "DF" : "NDF"}">`,
+        `              <note>shitateya_transition:${item.clip.transitionIn.kind}|${item.clip.transitionIn.durationMs}</note>`,
       );
-      if (!isUnitSpeed(item.speed)) {
-        lines.push("              <timeMap>");
-        lines.push('                <timept time="0s" value="0s" interp="smooth2"/>');
-        lines.push(
-          `                <timept time="${formatFcpxmlFramesSec(item.durationFrames, rate)}" value="${formatFcpxmlFramesSec(srcDurFrames, rate)}" interp="smooth2"/>`,
-        );
-        lines.push("              </timeMap>");
-      }
-      lines.push(`              <note>SHITATEYA_CLIP:${xmlEscape(metaPayload)}</note>`);
-      if (!attachedConnected) {
-        for (const c of connected) {
-          const lane = c.isAudio ? -(c.trackOrder + 1) : c.trackOrder;
-          writeClip("              ", c, lane, startTcFrame + c.startFrame);
-        }
-        attachedConnected = true;
-      }
-      if (!attachedMarkers) {
-        for (const m of markers) writeMarker("              ", m);
-        attachedMarkers = true;
-      }
-      lines.push("            </asset-clip>");
-    } else {
-      writeClip("            ", item, null, startTcFrame + item.startFrame);
+      lines.push("            </transition>");
     }
+
+    const needAttachHere =
+      (!attachedConnected && connected.length > 0) || (!attachedMarkers && markers.length > 0);
+    writePrimaryClip(item, needAttachHere);
     cursorFrame = Math.max(cursorFrame, item.startFrame + item.durationFrames);
   }
 
   // If no primary clips existed, emit a spine gap to hold connected clips and/or markers
-  if (primary.length === 0 && (connected.length > 0 || markers.length > 0)) {
+  if ((!attachedConnected && connected.length > 0) || (!attachedMarkers && markers.length > 0)) {
     const gapDur = Math.max(1, maxEndFrame);
     lines.push(
       `            <gap name="Gap" offset="${formatFcpxmlFramesSec(startTcFrame, rate)}" duration="${formatFcpxmlFramesSec(gapDur, rate)}" start="0s">`,
     );
-    for (const c of connected) {
-      const lane = c.isAudio ? -(c.trackOrder + 1) : c.trackOrder;
-      writeClip("              ", c, lane, startTcFrame + c.startFrame);
+    if (!attachedConnected) {
+      for (const c of connected) {
+        writeConnectedClip("              ", c, 0, 0);
+      }
     }
-    for (const m of markers) writeMarker("              ", m);
+    if (!attachedMarkers) {
+      for (const m of markers) writeMarker("              ", m);
+    }
     lines.push("            </gap>");
   }
 
@@ -1577,6 +1606,7 @@ function decodeXmlEntities(raw: string): string {
             !Number.isFinite(code) ||
             code <= 0 ||
             code > 0x10ffff ||
+            (code >= 0xd800 && code <= 0xdfff) ||
             isForbiddenTextCharCode(code)
           ) {
             throw new Error(`許可されていない XML 文字参照です: '&${body};'`);
@@ -1593,6 +1623,7 @@ function decodeXmlEntities(raw: string): string {
             !Number.isFinite(code) ||
             code <= 0 ||
             code > 0x10ffff ||
+            (code >= 0xd800 && code <= 0xdfff) ||
             isForbiddenTextCharCode(code)
           ) {
             throw new Error(`許可されていない XML 文字参照です: '&${body};'`);
@@ -1647,11 +1678,14 @@ function parseSafeXml(raw: string): XmlElement {
     if (lt > pos) {
       const textChunk = raw.slice(pos, lt);
       if (stack.length > 0) {
-        const decoded = decodeXmlEntities(textChunk);
-        const parent = stack[stack.length - 1];
-        parent.text += decoded;
-        if (parent.text.length > MAX_INTERCHANGE_TEXT_CHARS) {
-          throw new Error(`XML テキスト長が上限 (${MAX_INTERCHANGE_TEXT_CHARS}) を超えています`);
+        // Ignore pure formatting whitespace between elements so large indented FCPXML files never trip text limit
+        if (textChunk.trim().length > 0) {
+          const decoded = decodeXmlEntities(textChunk);
+          const parent = stack[stack.length - 1];
+          parent.text += decoded;
+          if (parent.text.length > MAX_INTERCHANGE_TEXT_CHARS) {
+            throw new Error(`XML テキスト長が上限 (${MAX_INTERCHANGE_TEXT_CHARS}) を超えています`);
+          }
         }
       } else if (textChunk.trim().length > 0) {
         throw new Error("XML ルート要素の外側に不正なテキストがあります");
@@ -1669,7 +1703,14 @@ function parseSafeXml(raw: string): XmlElement {
       const end = raw.indexOf("]]>", pos + 9);
       if (end === -1) throw new Error("XML CDATA が閉じられていません");
       if (stack.length > 0) {
-        stack[stack.length - 1].text += raw.slice(pos + 9, end);
+        const cdataText = raw.slice(pos + 9, end);
+        const parent = stack[stack.length - 1];
+        parent.text += cdataText;
+        if (parent.text.length > MAX_INTERCHANGE_TEXT_CHARS) {
+          throw new Error(
+            `XML CDATA テキスト長が上限 (${MAX_INTERCHANGE_TEXT_CHARS}) を超えています`,
+          );
+        }
       }
       pos = end + 3;
       continue;
@@ -1826,6 +1867,30 @@ function parseFcpxmlTimeSec(raw: string, label: string): { num: bigint; den: big
   const num = BigInt(intPart + fracPart);
   const g = gcdBigInt(num, den);
   return { num: num / g, den: den / g };
+}
+
+function parseSignedFcpxmlTimeSec(raw: string, label: string): { num: bigint; den: bigint } {
+  validateFieldText(raw, label, false);
+  const t = raw.trim();
+  if (t.startsWith("-")) {
+    const pos = parseFcpxmlTimeSec(t.slice(1), label);
+    return { num: -pos.num, den: pos.den };
+  }
+  return parseFcpxmlTimeSec(t, label);
+}
+
+function signedRationalSecToFrames(
+  sec: { num: bigint; den: bigint },
+  rate: RationalFpsSpec,
+): number {
+  const isNeg = sec.num < 0n;
+  const absNum = (isNeg ? -sec.num : sec.num) * BigInt(rate.num);
+  const den = sec.den * BigInt(rate.den);
+  const rounded = Number((absNum + den / 2n) / den);
+  if (!Number.isSafeInteger(rounded)) {
+    throw new Error("フレーム変換が安全な整数範囲を超えました");
+  }
+  return isNeg ? -rounded : rounded;
 }
 
 function rationalSecToFrames(sec: { num: bigint; den: bigint }, rate: RationalFpsSpec): number {
@@ -2141,6 +2206,11 @@ function importEdlToTimelineLocal(
   // Fallback plain EDL LOC markers when no SHITATEYA_MARKER lines existed
   if (markers.length === 0 && pendingLocs.length > 0) {
     for (let i = 0; i < pendingLocs.length; i += 1) {
+      if (markers.length >= MAX_INTERCHANGE_MARKERS) {
+        throw new Error(
+          `マーカー数が上限 (${MAX_INTERCHANGE_MARKERS.toLocaleString()}) を超えています`,
+        );
+      }
       const m = /^(\S+)\s+(\S+)\s+(.+)$/.exec(pendingLocs[i]);
       if (!m) continue;
       const frame = parseTimecodeToFrameStrict(m[1], rate, dropFrame);
@@ -2191,9 +2261,9 @@ function importEdlToTimelineLocal(
         `イベント ${idx + 1} の記録タイムコード尺が 0 以下です (${ev.recInTc} -> ${ev.recOutTc})`,
       );
     }
-    if (srcOut < srcIn) {
+    if (srcOut <= srcIn) {
       throw new Error(
-        `イベント ${idx + 1} の素材タイムコード尺が負数です (${ev.srcInTc} -> ${ev.srcOutTc})`,
+        `イベント ${idx + 1} の素材タイムコード尺が 0 以下です (${ev.srcInTc} -> ${ev.srcOutTc})`,
       );
     }
 
@@ -2457,16 +2527,67 @@ function importFcpxmlToTimelineLocal(
   let pendingTransition: { kind: TransitionKindDto; durationMs: number } | null = null;
   let spineCursorFrame = 0;
 
-  const parseClipNote = (noteText: string): Record<string, string> | null => {
-    if (!noteText.startsWith("SHITATEYA_CLIP:")) return null;
-    const map: Record<string, string> = {};
-    for (const pair of noteText.slice("SHITATEYA_CLIP:".length).split(";")) {
-      const eq = pair.indexOf("=");
-      if (eq > 0) {
-        map[pair.slice(0, eq)] = pair.slice(eq + 1);
-      }
+  interface ParsedClipNoteMeta {
+    clipId: string;
+    trackId: string;
+    trackName: string;
+    trackKind: TrackKindDto;
+    startFrame: number;
+    durationFrames: number;
+    sourceInFrame: number;
+    transition: { kind: TransitionKindDto; durationMs: number } | null;
+  }
+
+  const parseClipNote = (noteText: string): ParsedClipNoteMeta | null => {
+    const trimmedNote = noteText.trim();
+    if (!trimmedNote.startsWith("shitateya_clip:")) return null;
+    const body = trimmedNote.slice("shitateya_clip:".length);
+    const trIdx = body.indexOf(";tr:");
+    const mainPart = trIdx >= 0 ? body.slice(0, trIdx) : body;
+    const trPart = trIdx >= 0 ? body.slice(trIdx + ";tr:".length) : null;
+    const cols = mainPart.split("|");
+    if (cols.length !== 7) {
+      throw new Error("FCPXML の shitateya_clip note 形式が不正です");
     }
-    return map;
+    const clipId = validateFieldText(unescapeMetaToken(cols[0]), "クリップ ID", false);
+    const trackId = validateFieldText(unescapeMetaToken(cols[1]), "トラック ID", false);
+    const trackName = validateFieldText(unescapeMetaToken(cols[2]), "トラック名", false);
+    const trackKind = parseTrackKindStrict(cols[3].trim());
+    const startFrame = Number(cols[4]);
+    const durationFrames = Number(cols[5]);
+    const sourceInFrame = Number(cols[6]);
+    if (!Number.isInteger(startFrame) || startFrame < 0) {
+      throw new Error("FCPXML note start_frame が不正です");
+    }
+    if (!Number.isInteger(durationFrames) || durationFrames <= 0) {
+      throw new Error("FCPXML note duration_frames が不正です");
+    }
+    if (!Number.isInteger(sourceInFrame) || sourceInFrame < 0) {
+      throw new Error("FCPXML note source_in_frame が不正です");
+    }
+    let transition: { kind: TransitionKindDto; durationMs: number } | null = null;
+    if (trPart) {
+      const trCols = trPart.split("|");
+      if (trCols.length !== 2) {
+        throw new Error("FCPXML note トランジション形式が不正です");
+      }
+      const kind = parseTransitionKindStrict(trCols[0].trim());
+      const durMs = Number(trCols[1]);
+      if (!Number.isInteger(durMs) || durMs <= 0 || durMs > MAX_TRANSITION_DURATION_MS) {
+        throw new Error("FCPXML note トランジション尺が不正です");
+      }
+      transition = { kind, durationMs: durMs };
+    }
+    return {
+      clipId,
+      trackId,
+      trackName,
+      trackKind,
+      startFrame,
+      durationFrames,
+      sourceInFrame,
+      transition,
+    };
   };
 
   const ingestMarker = (el: XmlElement) => {
@@ -2474,27 +2595,31 @@ function importFcpxmlToTimelineLocal(
       ? rationalSecToMs(parseFcpxmlTimeSec(el.attrs.start, "marker start"))
       : 0;
     const label = validateFieldText(el.attrs.value || "Marker", "マーカー名", false);
-    const note = el.attrs.note || "";
-    if (note.startsWith("SHITATEYA_MARKER:")) {
-      const toks = note.slice("SHITATEYA_MARKER:".length).split("|");
-      if (toks.length >= 4) {
-        const id = validateFieldText(unescapeMetaToken(toks[0]), "マーカー ID", false);
-        const kind = parseMarkerKindStrict(toks[1]);
-        const colorHex = validateFieldText(unescapeMetaToken(toks[2]), "マーカー色", false);
-        const timeMs = Number.isFinite(Number(toks[3])) ? Math.round(Number(toks[3])) : startMs;
-        const beatInBar = toks[4] ? Number.parseInt(toks[4], 10) : undefined;
-        const barNumber = toks[5] ? Number.parseInt(toks[5], 10) : undefined;
-        markers.push({
-          id,
-          timeMs,
-          kind,
-          colorHex,
-          label,
-          beatInBar: Number.isFinite(beatInBar) ? beatInBar : undefined,
-          barNumber: Number.isFinite(barNumber) ? barNumber : undefined,
-        });
-        return;
+    const note = (el.attrs.note || "").trim();
+    if (note.startsWith("shitateya_marker:")) {
+      const cols = note.slice("shitateya_marker:".length).split("|");
+      if (cols.length !== 6) {
+        throw new Error("FCPXML の shitateya_marker note 形式が不正です");
       }
+      const rawTime = Number(cols[0]);
+      if (!Number.isFinite(rawTime) || !Number.isInteger(rawTime) || rawTime < 0) {
+        throw new Error("FCPXML marker time_ms が非負整数ではありません");
+      }
+      const kind = parseMarkerKindStrict(cols[1].trim());
+      const colorHex = validateFieldText(unescapeMetaToken(cols[2]), "マーカー色", false);
+      const id = validateFieldText(unescapeMetaToken(cols[3]), "マーカー ID", false);
+      const beatInBar = cols[4].trim() ? Number.parseInt(cols[4].trim(), 10) : undefined;
+      const barNumber = cols[5].trim() ? Number.parseInt(cols[5].trim(), 10) : undefined;
+      markers.push({
+        id,
+        timeMs: rawTime,
+        kind,
+        colorHex,
+        label,
+        beatInBar: Number.isFinite(beatInBar) ? beatInBar : undefined,
+        barNumber: Number.isFinite(barNumber) ? barNumber : undefined,
+      });
+      return;
     }
     markers.push({
       id: `fcpxml_marker_${markers.length + 1}`,
@@ -2505,14 +2630,20 @@ function importFcpxmlToTimelineLocal(
     });
   };
 
-  const ingestClip = (el: XmlElement, fallbackStartFrame: number, isConnected: boolean) => {
+  const ingestClip = (
+    el: XmlElement,
+    fallbackStartFrame: number,
+    isConnected: boolean,
+    anchorStartFrame = 0,
+    anchorAbsStartFrame = 0,
+  ) => {
     if (clipCount >= MAX_INTERCHANGE_EVENTS) {
       throw new Error(
         `FCPXML クリップ数が上限 (${MAX_INTERCHANGE_EVENTS.toLocaleString()}) を超えています`,
       );
     }
     const noteEl = el.children.find(
-      (c) => c.tag === "note" && c.text.startsWith("SHITATEYA_CLIP:"),
+      (c) => c.tag === "note" && c.text.trim().startsWith("shitateya_clip:"),
     );
     const meta = noteEl ? parseClipNote(noteEl.text) : null;
 
@@ -2530,72 +2661,97 @@ function importFcpxmlToTimelineLocal(
     const laneNum = el.attrs.lane != null ? Number.parseInt(el.attrs.lane, 10) : 0;
     const isAudio = laneNum < 0 || (asset ? !asset.hasVideo && asset.hasAudio : false);
 
-    const parsedStartFrame = meta?.startFrame
-      ? Number.parseInt(meta.startFrame, 10)
-      : el.attrs.offset
-        ? Math.max(
-            0,
-            rationalSecToFrames(parseFcpxmlTimeSec(el.attrs.offset, "clip offset"), rate) -
-              tcStartFrame,
-          )
-        : fallbackStartFrame;
-    const parsedDurFrames = meta?.durFrames
-      ? Number.parseInt(meta.durFrames, 10)
+    let parsedStartFrame: number;
+    if (meta) {
+      parsedStartFrame = meta.startFrame;
+    } else if (el.attrs.offset) {
+      if (isConnected) {
+        // FCPXML 1.11 connected clip offset is relative to anchor.start:
+        // child_abs_start = anchor_abs_start + (offset - anchor_start)
+        const offsetFrames = signedRationalSecToFrames(
+          parseSignedFcpxmlTimeSec(el.attrs.offset, "clip offset"),
+          rate,
+        );
+        parsedStartFrame = Math.max(0, anchorAbsStartFrame + (offsetFrames - anchorStartFrame));
+      } else {
+        parsedStartFrame = Math.max(
+          0,
+          rationalSecToFrames(parseFcpxmlTimeSec(el.attrs.offset, "clip offset"), rate) -
+            tcStartFrame,
+        );
+      }
+    } else {
+      parsedStartFrame = fallbackStartFrame;
+    }
+    const parsedDurFrames = meta
+      ? meta.durationFrames
       : el.attrs.duration
         ? rationalSecToFrames(parseFcpxmlTimeSec(el.attrs.duration, "clip duration"), rate)
         : 0;
     if (parsedDurFrames <= 0) {
       throw new Error(`クリップ '${clipName}' の尺が 0 以下です`);
     }
-    const parsedSrcInFrame = meta?.srcInFrame
-      ? Number.parseInt(meta.srcInFrame, 10)
+    const parsedSrcInFrame = meta
+      ? meta.sourceInFrame
       : el.attrs.start
         ? rationalSecToFrames(parseFcpxmlTimeSec(el.attrs.start, "clip start"), rate)
         : 0;
 
-    let speed = meta?.speed ? validateSpeed(Number(meta.speed), clipName) : 1.0;
-    if (!meta?.speed) {
-      const tm = el.children.find((c) => c.tag === "timeMap");
-      const pts = tm?.children.filter((c) => c.tag === "timept") ?? [];
-      if (pts.length >= 2) {
-        const t0 = rationalSecToFrames(
-          parseFcpxmlTimeSec(pts[0].attrs.time || "0s", "timept time"),
-          rate,
+    let speed = 1.0;
+    let parsedRamp: SpeedRampSegmentDto[] | null = null;
+    const tm = el.children.find((c) => c.tag === "timeMap");
+    const pts = tm?.children.filter((c) => c.tag === "timept") ?? [];
+    if (pts.length >= 3) {
+      const segs: SpeedRampSegmentDto[] = [];
+      for (let i = 0; i < pts.length - 1; i += 1) {
+        const t0 = rationalSecToMs(parseFcpxmlTimeSec(pts[i].attrs.time || "0s", "timept time"));
+        const t1 = rationalSecToMs(
+          parseFcpxmlTimeSec(pts[i + 1].attrs.time || "0s", "timept time"),
         );
-        const t1 = rationalSecToFrames(
-          parseFcpxmlTimeSec(pts[pts.length - 1].attrs.time || "0s", "timept time"),
-          rate,
+        const v0 = rationalSecToMs(parseFcpxmlTimeSec(pts[i].attrs.value || "0s", "timept value"));
+        const v1 = rationalSecToMs(
+          parseFcpxmlTimeSec(pts[i + 1].attrs.value || "0s", "timept value"),
         );
-        const v0 = rationalSecToFrames(
-          parseFcpxmlTimeSec(pts[0].attrs.value || "0s", "timept value"),
-          rate,
-        );
-        const v1 = rationalSecToFrames(
-          parseFcpxmlTimeSec(pts[pts.length - 1].attrs.value || "0s", "timept value"),
-          rate,
-        );
-        if (t1 > t0 && v1 > v0) {
-          speed = validateSpeed((v1 - v0) / (t1 - t0), clipName);
+        if (t1 > t0 && v1 >= v0) {
+          const segSpeed = validateSpeed((v1 - v0) / (t1 - t0), clipName);
+          segs.push({ startMs: t0, endMs: t1, speed: segSpeed });
         }
+      }
+      if (segs.length > 0) {
+        parsedRamp = segs;
+        let totalOut = 0;
+        let totalSrc = 0;
+        for (const s of segs) {
+          const dur = s.endMs - s.startMs;
+          totalOut += dur;
+          totalSrc += dur * (s.speed ?? 1);
+        }
+        if (totalOut > 0) speed = validateSpeed(totalSrc / totalOut, clipName);
+      }
+    } else if (pts.length === 2) {
+      const t0 = parseFcpxmlTimeSec(pts[0].attrs.time || "0s", "timept time");
+      const t1 = parseFcpxmlTimeSec(pts[1].attrs.time || "0s", "timept time");
+      const v0 = parseFcpxmlTimeSec(pts[0].attrs.value || "0s", "timept value");
+      const v1 = parseFcpxmlTimeSec(pts[1].attrs.value || "0s", "timept value");
+      const dt = Number(t1.num) / Number(t1.den) - Number(t0.num) / Number(t0.den);
+      const dv = Number(v1.num) / Number(v1.den) - Number(v0.num) / Number(v0.den);
+      if (dt > 0 && dv > 0) {
+        speed = validateSpeed(dv / dt, clipName);
       }
     }
 
-    const trackId = meta?.trackId
-      ? unescapeMetaToken(meta.trackId)
+    const trackId = meta
+      ? meta.trackId
       : isAudio
         ? `a${Math.max(1, Math.abs(laneNum))}`
         : laneNum > 0
           ? `v${laneNum + 1}`
           : "v1";
-    const trackName = meta?.trackName ? unescapeMetaToken(meta.trackName) : trackId.toUpperCase();
-    const trackKind = meta?.trackKind
-      ? parseTrackKindStrict(meta.trackKind)
-      : isAudio
-        ? "audio_bgm"
-        : "video";
+    const trackName = meta ? meta.trackName : trackId.toUpperCase();
+    const trackKind = meta ? meta.trackKind : isAudio ? "audio_bgm" : "video";
     const track = ensureTrack(trackId, trackName, trackKind);
 
-    const clipId = meta?.id ? unescapeMetaToken(meta.id) : `fcpxml_clip_${clipCount + 1}`;
+    const clipId = meta ? meta.clipId : `fcpxml_clip_${clipCount + 1}`;
     const clip = makeDefaultClip({
       id: clipId,
       name: clipName,
@@ -2607,40 +2763,20 @@ function importFcpxmlToTimelineLocal(
       speed,
     });
 
-    if (meta?.tr) {
-      const trParts = meta.tr.split(":");
-      if (trParts.length === 2) {
-        const kind = parseTransitionKindStrict(trParts[0]);
-        const durMs = Math.round(Number(trParts[1]));
-        if (Number.isFinite(durMs) && durMs > 0 && durMs <= MAX_TRANSITION_DURATION_MS) {
-          clip.transitionIn = { kind, durationMs: durMs };
-          transitionCount += 1;
-        }
-      }
+    if (meta?.transition) {
+      clip.transitionIn = {
+        kind: meta.transition.kind,
+        durationMs: meta.transition.durationMs,
+      };
+      transitionCount += 1;
     } else if (!isConnected && pendingTransition) {
       clip.transitionIn = pendingTransition;
       pendingTransition = null;
       transitionCount += 1;
     }
 
-    if (meta?.ramp) {
-      const segs: SpeedRampSegmentDto[] = meta.ramp.split(",").map((part) => {
-        const p = part.split(":");
-        if (p.length !== 3) throw new Error("FCPXML ramp メタデータが不正です");
-        const startMs = Number(p[0]);
-        const endMs = Number(p[1]);
-        const segSpeed = validateSpeed(Number(p[2]), clipName);
-        if (
-          !Number.isFinite(startMs) ||
-          !Number.isFinite(endMs) ||
-          startMs < 0 ||
-          endMs <= startMs
-        ) {
-          throw new Error("FCPXML ramp の時刻区間が不正です");
-        }
-        return { startMs, endMs, speed: segSpeed };
-      });
-      speedRamps.push({ clipId: clip.id, segments: segs });
+    if (parsedRamp && parsedRamp.length > 0) {
+      speedRamps.push({ clipId: clip.id, segments: parsedRamp });
       speedModifiedCount += 1;
     } else if (!isUnitSpeed(speed)) {
       speedModifiedCount += 1;
@@ -2649,10 +2785,10 @@ function importFcpxmlToTimelineLocal(
     track.clips.push(clip);
     clipCount += 1;
 
-    // Nested connected clips & markers
+    // Nested connected clips & markers (anchor = this clip's start & abs start)
     for (const child of el.children) {
       if (child.tag === "asset-clip") {
-        ingestClip(child, parsedStartFrame, true);
+        ingestClip(child, parsedStartFrame, true, parsedSrcInFrame, parsedStartFrame);
       } else if (child.tag === "marker") {
         if (markers.length >= MAX_INTERCHANGE_MARKERS) {
           throw new Error(
@@ -2670,25 +2806,41 @@ function importFcpxmlToTimelineLocal(
 
   for (const child of spineEl.children) {
     if (child.tag === "transition") {
-      const durMs = child.attrs.duration
-        ? Math.max(
-            1,
-            rationalSecToMs(parseFcpxmlTimeSec(child.attrs.duration, "transition duration")),
-          )
-        : 500;
-      const rawName = (child.attrs.name || "cross_dissolve").toLowerCase();
-      let kind: TransitionKindDto = "cross_dissolve";
-      if (rawName === "fade" || rawName === "dip_to_black" || rawName === "slide") {
-        kind = rawName;
+      const trNote = child.children.find(
+        (c) => c.tag === "note" && c.text.trim().startsWith("shitateya_transition:"),
+      );
+      if (trNote) {
+        const cols = trNote.text.trim().slice("shitateya_transition:".length).split("|");
+        if (cols.length !== 2) {
+          throw new Error("FCPXML の shitateya_transition note 形式が不正です");
+        }
+        const kind = parseTransitionKindStrict(cols[0].trim());
+        const durMs = Number(cols[1]);
+        if (!Number.isInteger(durMs) || durMs <= 0 || durMs > MAX_TRANSITION_DURATION_MS) {
+          throw new Error("FCPXML の shitateya_transition 尺が不正です");
+        }
+        pendingTransition = { kind, durationMs: durMs };
+      } else {
+        const durMs = child.attrs.duration
+          ? Math.max(
+              1,
+              rationalSecToMs(parseFcpxmlTimeSec(child.attrs.duration, "transition duration")),
+            )
+          : 500;
+        const rawName = (child.attrs.name || "cross_dissolve").toLowerCase();
+        let kind: TransitionKindDto = "cross_dissolve";
+        if (rawName === "fade" || rawName === "dip_to_black" || rawName === "slide") {
+          kind = rawName;
+        }
+        pendingTransition = { kind, durationMs: Math.min(durMs, MAX_TRANSITION_DURATION_MS) };
       }
-      pendingTransition = { kind, durationMs: Math.min(durMs, MAX_TRANSITION_DURATION_MS) };
     } else if (child.tag === "gap") {
       const gapDur = child.attrs.duration
         ? rationalSecToFrames(parseFcpxmlTimeSec(child.attrs.duration, "gap duration"), rate)
         : 0;
       for (const inner of child.children) {
         if (inner.tag === "asset-clip") {
-          ingestClip(inner, spineCursorFrame, true);
+          ingestClip(inner, spineCursorFrame, true, 0, spineCursorFrame);
         } else if (inner.tag === "marker") {
           if (markers.length >= MAX_INTERCHANGE_MARKERS) {
             throw new Error(

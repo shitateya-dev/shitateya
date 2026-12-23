@@ -702,6 +702,262 @@ describe("Issue #1222 Part 2: EDL CMX 3600 & FCPXML 1.11 往復交換 GUI スタ
 
     expect(neutralizeCsvFormulaCell("  +1+1")).toBe(`"'  +1+1"`);
     expect(sanitizePublicPathText("/home/dev/movie.mp4")).toBe("<local>/movie.mp4");
+    expect(sanitizePublicPathText("/etc/passwd")).toBe("<local>/passwd");
+    expect(sanitizePublicPathText("/private/var/tmp/secret.mov")).toBe("<local>/secret.mov");
+    expect(sanitizePublicPathText("C%3A%2FUsers%2Fbob%2Fvideo.mp4")).toBe("<local>/asset");
     expect(sanitizeDownloadFilename("../../evil:name?.edl", ".edl")).toBe("evilname.edl");
+  });
+
+  it("監査回帰: Rust Part 1 FCPXML 規約互換・CDATA/インデント/サロゲート/非BMP/59.94 DF/LOC上限/破損復旧/読戻不一致ロールバック", () => {
+    const projA = buildRichTimeline("proj_rust");
+    const projB = buildEmptyTimeline("proj_rust_b");
+
+    // 1. Rust Part 1 FCPXML metadata format & parent-relative offset (including negative offset!)
+    const fcpOut = exportTimelineInterchangeLocal(projA, {
+      format: "fcpxml",
+      title: "RustParity",
+      includeAudio: true,
+      includeMarkers: true,
+      startTimecodeFrame: 0,
+      filename: "rust_parity.fcpxml",
+    });
+    expect(fcpOut.content).toContain("shitateya_clip:c1|v1|");
+    expect(fcpOut.content).toContain("shitateya_marker:1000|section|");
+    expect(fcpOut.content).toContain("shitateya_transition:cross_dissolve|600");
+    // V1 c1 has sourceInFrame=15 (1/2s), A1 ca1 has startFrame=0 -> relative offset = 15 + (0 - 15) = 0s
+    // V2 (trackOrder=1) c3 has startFrame=60 -> lane=1, relative offset = 15 + (60 - 0) = 75 frames = 5/2s
+    expect(fcpOut.content).toContain('lane="1" name="Overlay_Title" offset="5/2s"');
+    // Multi-point linear timeMap for speed ramp on c2
+    expect(fcpOut.content).toContain('interp="linear"');
+    expect(fcpOut.content).toContain('time="5/2s" value="5/2s"');
+
+    // Pure FCPXML without shitateya_clip note using negative parent-relative offset resolves cleanly
+    const plainRelFcpxml = [
+      '<?xml version="1.0" encoding="UTF-8"?>',
+      '<fcpxml version="1.11">',
+      "  <resources>",
+      '    <format id="r1" frameDuration="1/30s" width="1920" height="1080"/>',
+      '    <asset id="r2" name="V1Clip" src="v1.mp4" hasVideo="1" hasAudio="0" format="r1"/>',
+      '    <asset id="r3" name="A1Lead" src="a1.wav" hasVideo="0" hasAudio="1" format="r1"/>',
+      "  </resources>",
+      '  <library><event name="E"><project name="P"><sequence format="r1" duration="10s" tcStart="0s" tcFormat="NDF"><spine>',
+      '    <asset-clip ref="r2" name="V1Clip" offset="2s" start="1s" duration="4s">',
+      '      <asset-clip ref="r3" lane="-1" name="A1Lead" offset="0s" start="0s" duration="3s"/>',
+      "    </asset-clip>",
+      "  </spine></sequence></project></event></library>",
+      "</fcpxml>",
+    ].join("\n");
+    const relParsed = importTimelineInterchangeLocal(projB, {
+      format: "fcpxml",
+      content: plainRelFcpxml,
+      replaceExisting: true,
+    });
+    const a1Lead = relParsed.timeline.tracks.find((t) => t.kind === "audio_bgm")?.clips[0];
+    // anchor abs=60f (2s), anchor start=30f (1s), child offset=0f -> child abs = 60 + (0 - 30) = 30f (1000ms)
+    expect(a1Lead?.startFrame).toBe(30);
+    expect(a1Lead?.startMs).toBe(1000);
+
+    // 2. Non-BMP emoji roundtrip via unescapeMetaToken & EDL
+    const emojiTl = buildEmptyTimeline("proj_emoji");
+    emojiTl.tracks[0].name = "V1 映像🎬";
+    emojiTl.tracks[0].clips.push({
+      ...projA.tracks[0].clips[0],
+      id: "emoji_clip_1",
+      name: "Cut🎬Open",
+      sourcePath: "clips/emoji_🎬.mp4",
+    });
+    const emojiEdl = exportTimelineInterchangeLocal(emojiTl, {
+      format: "edl",
+      title: "EmojiTest🎬",
+      includeAudio: true,
+      includeMarkers: true,
+      startTimecodeFrame: 0,
+      filename: "emoji.edl",
+    });
+    const emojiBack = importTimelineInterchangeLocal(projB, {
+      format: "edl",
+      content: emojiEdl.content,
+      replaceExisting: true,
+    });
+    expect(emojiBack.timeline.tracks[0].name).toBe("V1 映像🎬");
+    expect(emojiBack.timeline.tracks[0].clips[0].name).toBe("Cut🎬Open");
+
+    // 3. CDATA > 4096 rejected & surrogate numeric entity rejected
+    const hugeCdata = `<fcpxml version="1.11"><note><![CDATA[${"X".repeat(4200)}]]></note></fcpxml>`;
+    expect(
+      analyzeInterchangeImport({
+        currentTimeline: projB,
+        mediaSourcePaths: [],
+        format: "fcpxml",
+        content: hugeCdata,
+        mode: "replace",
+      }).ok,
+    ).toBe(false);
+    const surrogateXml = `<fcpxml version="1.11"><note>&#xD800;</note></fcpxml>`;
+    expect(
+      analyzeInterchangeImport({
+        currentTimeline: projB,
+        mediaSourcePaths: [],
+        format: "fcpxml",
+        content: surrogateXml,
+        mode: "replace",
+      }).ok,
+    ).toBe(false);
+
+    // 4. 350-clip indented FCPXML parses cleanly (formatting whitespace doesn't blow text limit)
+    const manyClips: string[] = [];
+    for (let i = 0; i < 350; i += 1) {
+      manyClips.push(
+        `            <asset-clip ref="r2" name="C${i}" offset="${i}s" start="0s" duration="1s"/>`,
+      );
+    }
+    const bigIndentedXml = [
+      '<?xml version="1.0" encoding="UTF-8"?>',
+      '<fcpxml version="1.11">',
+      "  <resources>",
+      '    <format id="r1" frameDuration="1/30s" width="1920" height="1080"/>',
+      '    <asset id="r2" name="C" src="c.mp4" hasVideo="1" hasAudio="0" format="r1"/>',
+      "  </resources>",
+      '  <library><event name="E"><project name="P"><sequence format="r1" duration="350s" tcStart="0s" tcFormat="NDF"><spine>',
+      ...manyClips,
+      "  </spine></sequence></project></event></library>",
+      "</fcpxml>",
+    ].join("\n");
+    const bigRes = analyzeInterchangeImport({
+      currentTimeline: projB,
+      mediaSourcePaths: [],
+      format: "fcpxml",
+      content: bigIndentedXml,
+      mode: "replace",
+    });
+    expect(bigRes.ok).toBe(true);
+    if (bigRes.ok) expect(bigRes.summary.clipCount).toBe(350);
+
+    // 5. Percent-encoded traversal in relative path & shitateya:// rejected, broken %ZZ rejected
+    for (const badSrc of [
+      "clips/%2e%2e/secret.mov",
+      "shitateya://assets/%2e%2e/secret.mov",
+      "clips/bad%ZZ.mov",
+    ]) {
+      const xml = `<fcpxml version="1.11"><resources><format id="r1" frameDuration="1/30s" width="1920" height="1080"/><asset id="r2" name="x" src="${badSrc}"/></resources><library><event name="e"><project name="p"><sequence format="r1"><spine/></sequence></project></event></library></fcpxml>`;
+      expect(
+        analyzeInterchangeImport({
+          currentTimeline: projB,
+          mediaSourcePaths: [],
+          format: "fcpxml",
+          content: xml,
+          mode: "replace",
+        }).ok,
+      ).toBe(false);
+    }
+
+    // 6. 59.94 DF skipped frames (00..03) rejected; 00:10:00;00 accepted
+    for (const ff of ["00", "01", "02", "03"]) {
+      expect(() =>
+        parseTimecodeToFrameStrict(`00:01:00;${ff}`, { num: 60_000, den: 1_001 }, true),
+      ).toThrow(/欠番/);
+    }
+    expect(
+      parseTimecodeToFrameStrict("00:10:00;00", { num: 60_000, den: 1_001 }, true),
+    ).toBeGreaterThan(0);
+
+    // 7. Zero-duration source TC rejected; plain LOC > 10,000 rejected; negative marker timeMs rejected
+    expect(
+      analyzeInterchangeImport({
+        currentTimeline: projB,
+        mediaSourcePaths: [],
+        format: "edl",
+        content:
+          "TITLE: ZeroSrc\nFCM: NON-DROP FRAME\n* SHITATEYA_FPS: 30/1\n001  AX       V     C        00:00:05:00 00:00:05:00 00:00:00:00 00:00:01:00\n",
+        mode: "replace",
+      }).ok,
+    ).toBe(false);
+
+    const locLines = ["TITLE: ManyLoc", "FCM: NON-DROP FRAME", "* SHITATEYA_FPS: 30/1"];
+    for (let i = 0; i < 10_005; i += 1) {
+      locLines.push(`* LOC: 00:00:01:00 CYAN M${i}`);
+    }
+    expect(
+      analyzeInterchangeImport({
+        currentTimeline: projB,
+        mediaSourcePaths: [],
+        format: "edl",
+        content: locLines.join("\n"),
+        mode: "replace",
+      }).ok,
+    ).toBe(false);
+
+    const negMarkerXml =
+      '<fcpxml version="1.11"><resources><format id="r1" frameDuration="1/30s" width="1920" height="1080"/></resources><library><event name="e"><project name="p"><sequence format="r1"><spine><gap name="Gap" offset="0s" duration="1s" start="0s"><marker start="0s" duration="1/30s" value="Bad" note="shitateya_marker:-5|manual|%2338bdf8|m1||"/></gap></spine></sequence></project></event></library></fcpxml>';
+    expect(
+      analyzeInterchangeImport({
+        currentTimeline: projB,
+        mediaSourcePaths: [],
+        format: "fcpxml",
+        content: negMarkerXml,
+        mode: "replace",
+      }).ok,
+    ).toBe(false);
+
+    // 8. Corrupted localStorage startup recovery & read-back mismatch full rollback
+    const backing = new Map<string, string>();
+    let corruptNextReadBack = false;
+    let sawWrite = false;
+    vi.stubGlobal("window", {
+      localStorage: {
+        getItem: (k: string) => {
+          const val = backing.get(k) ?? null;
+          if (corruptNextReadBack && sawWrite && val !== null) {
+            corruptNextReadBack = false;
+            return `${val}CORRUPT`;
+          }
+          return val;
+        },
+        setItem: (k: string, v: string) => {
+          if (corruptNextReadBack) sawWrite = true;
+          backing.set(k, v);
+        },
+        removeItem: (k: string) => backing.delete(k),
+        clear: () => backing.clear(),
+        key: (i: number) => Array.from(backing.keys())[i] ?? null,
+        get length() {
+          return backing.size;
+        },
+      },
+    });
+    backing.set(`${INTERCHANGE_STORAGE_KEY_PREFIX}:corrupt_proj`, "{invalid json");
+    timelineInterchangeStoreActions.resetAllForTests();
+    const recovered = timelineInterchangeStoreActions.getState("corrupt_proj");
+    expect(recovered.recoveredFromCorruption).toBe(true);
+
+    // Valid write then read-back mismatch triggers rollback
+    timelineInterchangeStoreActions.updateExportConfig("rb_proj", { title: "GoodTitle" });
+    expect(timelineInterchangeStoreActions.getState("rb_proj").exportConfig.title).toBe(
+      "GoodTitle",
+    );
+    const savedGood = backing.get(`${INTERCHANGE_STORAGE_KEY_PREFIX}:rb_proj`);
+    corruptNextReadBack = true;
+    sawWrite = false;
+    const rbRes = timelineInterchangeStoreActions.updateExportConfig("rb_proj", {
+      title: "BadReadBack",
+    });
+    expect(rbRes.ok).toBe(false);
+    expect(timelineInterchangeStoreActions.getState("rb_proj").exportConfig.title).toBe(
+      "GoodTitle",
+    );
+    expect(backing.get(`${INTERCHANGE_STORAGE_KEY_PREFIX}:rb_proj`)).toBe(savedGood);
+    corruptNextReadBack = false;
+
+    // 9. History tab renders report copy button + mobile compact tab labels
+    const histHtml = renderToStaticMarkup(
+      createElement(TimelineInterchangeModal, {
+        open: true,
+        onClose: () => {},
+        timeline: projA,
+        initialTab: "history",
+      }),
+    );
+    expect(histHtml).toContain('data-testid="copy-report-md-btn"');
+    expect(histHtml).toContain("読込・差分");
   });
 });
