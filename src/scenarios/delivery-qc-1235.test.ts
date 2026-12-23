@@ -5,7 +5,11 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { DEFAULT_SUBTITLE_STYLE } from "../app/studioTypes";
 import type { StudioStateController } from "../app/useStudioState";
-import { DeliveryQcPanel } from "../features/topbar/DeliveryQcPanel";
+import {
+  DeliveryQcPanel,
+  executeQcAutoFixBatch,
+  executeQcRollbackBatch,
+} from "../features/topbar/DeliveryQcPanel";
 import {
   BUILTIN_DELIVERY_QC_PROFILES,
   DELIVERY_QC_CSV_BOM,
@@ -420,7 +424,82 @@ describe("Issue #1235: 納品前プリフライト自動検査＆安全自動修
     const emptyReport = evaluateDeliveryQc(emptyTimeline, getBuiltInQcPreset("youtube_standard"));
     expect(emptyReport.overallStatus).toBe("fail");
     expect(emptyReport.passRatePct).toBe(0);
+    expect(emptyReport.passedCount).toBe(0);
     expect(emptyReport.isEmptyTimeline).toBe(true);
+
+    // 静止画のみのスライドショー -> 無音警告検出・静止画に対する不要フェード誤検出なし
+    const stillSlideshow: TimelineSnapshotDto_Serialize = {
+      ...makeHealthyTimeline(),
+      audibleTrackIds: ["v1"],
+      tracks: [
+        {
+          id: "v1",
+          name: "V1",
+          kind: "video",
+          muted: false,
+          solo: false,
+          visible: true,
+          volumeDb: 0,
+          gainDb: 0,
+          clips: [
+            makeClip("img1", {
+              startMs: 0,
+              durationMs: 5000,
+              sourcePath: "media/slide1.png",
+              fadeInMs: 0,
+              fadeOutMs: 0,
+              muted: false,
+            }),
+          ],
+          subtitleCues: [],
+        },
+      ],
+    };
+    const stillReport = evaluateDeliveryQc(stillSlideshow, getBuiltInQcPreset("youtube_standard"));
+    expect(stillReport.issues.some((i) => i.code === "audio_track_silent")).toBe(true);
+    expect(stillReport.issues.some((i) => i.code === "audio_missing_fade")).toBe(false);
+
+    // 有理数 FPS 比較 (targetFps 未指定で fpsNum/fpsDen を維持)
+    const ntscTimeline: TimelineSnapshotDto_Serialize = {
+      ...makeHealthyTimeline(),
+      fps: 30,
+      fpsNum: 30000,
+      fpsDen: 1001,
+      tracks: [
+        {
+          id: "v1",
+          name: "V1",
+          kind: "video",
+          muted: false,
+          solo: false,
+          visible: true,
+          volumeDb: 0,
+          gainDb: 0,
+          clips: [
+            makeClip("ntsc_ok", {
+              startMs: 0,
+              durationMs: 10_000,
+              sourceFpsNum: 30000,
+              sourceFpsDen: 1001,
+            }),
+            makeClip("ntsc_bad", {
+              startMs: 10_000,
+              durationMs: 10_000,
+              sourceFpsNum: 30,
+              sourceFpsDen: 1,
+            }),
+          ],
+          subtitleCues: [],
+        },
+      ],
+    };
+    const ntscReport = evaluateDeliveryQc(ntscTimeline, getBuiltInQcPreset("youtube_standard"));
+    expect(
+      ntscReport.issues.some((i) => i.code === "video_fps_mismatch" && i.clipId === "ntsc_ok"),
+    ).toBe(false);
+    expect(
+      ntscReport.issues.some((i) => i.code === "video_fps_mismatch" && i.clipId === "ntsc_bad"),
+    ).toBe(true);
 
     // 複合違反タイムラインで全ルールが検出される
     const assets: MediaAssetDto_Serialize[] = [
@@ -757,11 +836,13 @@ describe("Issue #1235: 納品前プリフライト自動検査＆安全自動修
           plan.targetFadeInMs ?? 0,
           plan.targetFadeOutMs ?? 0,
         );
-      } else if (plan.kind === "trim_subtitle_overlap" && plan.targetCue) {
+      } else if (plan.kind === "trim_subtitle_overlap" && plan.targetEndMs !== undefined) {
         const s1 = mutated.tracks.find((t) => t.id === "s1");
         if (s1) {
           const idx = s1.subtitleCues.findIndex((c) => c.id === plan.cueId);
-          if (idx >= 0) s1.subtitleCues[idx] = plan.targetCue;
+          if (idx >= 0) {
+            s1.subtitleCues[idx] = { ...s1.subtitleCues[idx], endMs: plan.targetEndMs };
+          }
         }
       }
     }
@@ -804,6 +885,204 @@ describe("Issue #1235: 納品前プリフライト自動検査＆安全自動修
     );
     expect(panelHtml).toContain('data-testid="delivery-qc-batch-fix-btn"');
     expect(panelHtml).not.toContain('role="alert"');
+
+    // target === "qc" 時は ExportModal 既存 export-error-diagnostic が抑止され二重 role="alert" にならない
+    const qcWithDiagHtml = renderToStaticMarkup(
+      createElement(ExportModal, {
+        studio: buildMockStudio(timeline),
+        initialTarget: "qc",
+        exportDiagnostic: {
+          category: "permission_or_io",
+          operation: "export",
+          title: "以前の書き出しエラー",
+          reason: "テスト",
+          remediation: "再試行",
+          rawMessage: "test error",
+          canRetry: true,
+        },
+      }),
+    );
+    expect(qcWithDiagHtml).not.toContain('data-testid="export-error-diagnostic"');
+    expect(qcWithDiagHtml).not.toContain('role="alert"');
+
+    // 同一クリップ(gain+fade) & 同一字幕(overlap+safe_zone) 併発の一括修正が相互上書きせず両方解消し、取り消しで完全復元する
+    const comboTimeline: TimelineSnapshotDto_Serialize = {
+      projectId: "proj_combo_1235",
+      width: 1080,
+      height: 1920,
+      fps: 30,
+      fpsNum: 30,
+      fpsDen: 1,
+      totalDurationMs: 12_000,
+      activeMixPreset: "full_mix",
+      audibleTrackIds: ["v1"],
+      tracks: [
+        {
+          id: "v1",
+          name: "V1",
+          kind: "video",
+          muted: false,
+          solo: false,
+          visible: true,
+          volumeDb: 0,
+          gainDb: 0,
+          clips: [
+            makeClip("v_combo", {
+              startMs: 0,
+              durationMs: 1500, // short -> audio_missing_fade
+              audioGainDb: 6, // audio_clipping_risk
+              fadeInMs: 0,
+              fadeOutMs: 0,
+              muted: false,
+            }),
+          ],
+          subtitleCues: [],
+        },
+        {
+          id: "s1",
+          name: "S1",
+          kind: "subtitle",
+          muted: false,
+          solo: false,
+          visible: true,
+          volumeDb: 0,
+          clips: [],
+          subtitleCues: [
+            makeCue("sub_combo", 0, 3500, "テスト字幕", { offsetY: 0.04 }), // overlap + safe_zone
+            makeCue("sub_next", 3000, 5000, "次", { offsetY: -0.25 }),
+          ],
+        },
+      ],
+      duckingRules: [],
+      revision: 1,
+    };
+    const comboPreset = getBuiltInQcPreset("shorts_vertical");
+    const comboInitial = evaluateDeliveryQc(comboTimeline, comboPreset);
+    const comboPlans = orderBatchAutoFixPlans(comboInitial.issues);
+    expect(comboPlans.some((p) => p.kind === "clamp_clip_gain")).toBe(true);
+    expect(comboPlans.some((p) => p.kind === "add_micro_fade")).toBe(true);
+    expect(comboPlans.some((p) => p.kind === "trim_subtitle_overlap")).toBe(true);
+    expect(comboPlans.some((p) => p.kind === "shift_subtitle_safe_zone")).toBe(true);
+
+    const liveTimeline: TimelineSnapshotDto_Serialize = structuredClone(comboTimeline);
+    let liveError: string | null = null;
+    const liveStudio = {
+      trimTimelineClip: async (
+        trackId: string,
+        clipId: string,
+        patch: { durationMs?: number | null },
+      ) => {
+        const c = liveTimeline.tracks
+          .find((t) => t.id === trackId)
+          ?.clips.find((x) => x.id === clipId);
+        if (c && patch.durationMs != null) c.durationMs = patch.durationMs;
+      },
+      moveTimelineClip: async (
+        fromTrackId: string,
+        clipId: string,
+        _toTrackId: string,
+        targetStartMs: number,
+      ) => {
+        const c = liveTimeline.tracks
+          .find((t) => t.id === fromTrackId)
+          ?.clips.find((x) => x.id === clipId);
+        if (c) c.startMs = targetStartMs;
+      },
+      setClipMuted: async (trackId: string, clipId: string, muted: boolean) => {
+        const c = liveTimeline.tracks
+          .find((t) => t.id === trackId)
+          ?.clips.find((x) => x.id === clipId);
+        if (c) c.muted = muted;
+      },
+      setClipAudioMix: async (
+        clipId: string,
+        gainDb: number,
+        fadeInMs: number,
+        fadeOutMs: number,
+      ) => {
+        for (const tr of liveTimeline.tracks) {
+          const c = tr.clips.find((x) => x.id === clipId);
+          if (c) {
+            c.audioGainDb = gainDb;
+            c.fadeInMs = fadeInMs;
+            c.fadeOutMs = fadeOutMs;
+          }
+        }
+      },
+      upsertSubtitleCue: async (cue: SubtitleCueDto_Serialize) => {
+        const s1 = liveTimeline.tracks.find((t) => t.kind === "subtitle");
+        if (!s1) return;
+        const idx = s1.subtitleCues.findIndex((c) => c.id === cue.id);
+        if (idx >= 0) s1.subtitleCues[idx] = structuredClone(cue);
+      },
+    };
+
+    const batchRes = await executeQcAutoFixBatch(comboPlans, {
+      studio: liveStudio,
+      getTimeline: () => liveTimeline,
+      getLastError: () => liveError,
+      flushState: async () => {},
+    });
+    expect(batchRes.failed).toBe(0);
+    expect(batchRes.fixed).toBe(4);
+    const afterBatch = evaluateDeliveryQc(liveTimeline, comboPreset);
+    expect(afterBatch.issues.some((i) => i.code === "audio_clipping_risk")).toBe(false);
+    expect(afterBatch.issues.some((i) => i.code === "audio_missing_fade")).toBe(false);
+    expect(afterBatch.issues.some((i) => i.code === "subtitle_overlap")).toBe(false);
+    expect(
+      afterBatch.issues.some((i) => i.code === "subtitle_safe_zone" && i.cueId === "sub_combo"),
+    ).toBe(false);
+
+    // 取り消しで元の +6dB・フェード0・未トリム3500ms・offsetY 0.04 へ完全復元し違反が復活する
+    const rbRes = await executeQcRollbackBatch(batchRes.rollbackItems, {
+      studio: liveStudio,
+      getTimeline: () => liveTimeline,
+      getLastError: () => liveError,
+      flushState: async () => {},
+    });
+    expect(rbRes.failed).toBe(0);
+    const afterRollback = evaluateDeliveryQc(liveTimeline, comboPreset);
+    expect(afterRollback.issues.some((i) => i.code === "audio_clipping_risk")).toBe(true);
+    expect(afterRollback.issues.some((i) => i.code === "audio_missing_fade")).toBe(true);
+    expect(afterRollback.issues.some((i) => i.code === "subtitle_overlap")).toBe(true);
+    expect(
+      afterRollback.issues.some((i) => i.code === "subtitle_safe_zone" && i.cueId === "sub_combo"),
+    ).toBe(true);
+
+    // 無言失敗・未提供アクション・no-op は成功計上しない
+    liveError = null;
+    const silentFailRes = await executeQcAutoFixBatch(
+      [
+        {
+          kind: "mute_video_clip",
+          label: "消音",
+          trackId: "v1",
+          clipId: "v_combo",
+        },
+        {
+          kind: "clamp_clip_gain",
+          label: "ゲイン調整",
+          trackId: "v1",
+          clipId: "v_combo",
+          targetGainDb: 0,
+        },
+      ],
+      {
+        studio: {
+          ...liveStudio,
+          setClipMuted: undefined, // 未提供 -> skip
+          setClipAudioMix: async () => {
+            // no-op (runAction silent return)
+          },
+        },
+        getTimeline: () => liveTimeline,
+        getLastError: () => liveError,
+        flushState: async () => {},
+      },
+    );
+    expect(silentFailRes.fixed).toBe(0);
+    expect(silentFailRes.skipped).toBe(1);
+    expect(silentFailRes.failed).toBe(1);
   });
 
   it("シナリオ 3: 独自基準64件上限・既定保護・projectId分離・Undo/Redo50段・読み戻し検証＆二重障害ロールバック", () => {

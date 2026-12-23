@@ -1889,7 +1889,7 @@ export function ExportModal({
               studio={studio}
               targetWidth={selectedResolution.width}
               targetHeight={selectedResolution.height}
-              targetFps={videoFps}
+              targetFps={videoFps === projectVideoFps ? undefined : videoFps}
               disabled={busy || queueRunning || compareBusy || bundleBusy}
               onBusyChange={setQcBusy}
               onReportChange={setQcReport}
@@ -2736,7 +2736,7 @@ export function ExportModal({
           )}
 
           {/* Actionable Photo Export Diagnostic Card */}
-          {activeExportDiagnostic && (
+          {activeExportDiagnostic && target !== "qc" && (
             <div
               role="alert"
               data-testid="export-error-diagnostic"
@@ -2781,7 +2781,7 @@ export function ExportModal({
             </div>
           )}
 
-          {stagedNotice && target !== "queue" && (
+          {stagedNotice && target !== "queue" && target !== "qc" && (
             <div
               data-testid="export-staged-notice"
               className="flex items-center justify-between gap-2 rounded-[3px] border border-[var(--status-ok)]/50 bg-[var(--status-ok)]/10 px-2.5 py-1.5 text-[11px] text-[var(--status-ok)]"

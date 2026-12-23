@@ -99,7 +99,9 @@ export interface QcAutoFixPlan {
   readonly targetGainDb?: number;
   readonly targetFadeInMs?: number;
   readonly targetFadeOutMs?: number;
-  readonly targetCue?: SubtitleCueDto_Serialize;
+  readonly targetEndMs?: number;
+  readonly targetOffsetX?: number;
+  readonly targetOffsetY?: number;
   readonly isPrimarySubtitleTrack?: boolean;
 }
 
@@ -310,7 +312,8 @@ const VALID_DUPLICATE_POLICIES = new Set<QcDuplicatePolicy>(["skip", "overwrite"
 const NARRATION_NAME_RE = /ナレーション|セリフ|音声解説|声|vo\b|narration|voice|dialog/i;
 const NON_NARRATION_NAME_RE = /環境|bgm|音楽|se\b|sfx|効果音|ambience|ambient/i;
 const ABS_PATH_RE =
-  /(?:file:\/\/\/[^\s"'|,)]+|\\\\[^\s"'|,)]+|\/Users\/[^\s"'|,)]+|\/home\/[^\s"'|,)]+|[A-Za-z]:\\[^\s"'|,)]+)/gi;
+  /(?:file:\/\/[^\s"'|,)]+|\\\\[^\s"'|,)]+|\/Users\/[^\s"'|,)]+|\/home\/[^\s"'|,)]+|[A-Za-z]:[\\/][^\s"'|,)]+)/gi;
+const JSON_NUMBER_RE = /-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/y;
 const INTERNAL_ID_RE =
   /\b(?:qc_prof_[a-z0-9_]+|trk_[a-z0-9_]+|clip_[a-z0-9_]+|cue_[a-z0-9_]+|proj_[a-z0-9_]+)\b/gi;
 const STILL_EXT_RE = /\.(?:png|jpe?g|webp|avif|gif|bmp|tiff?|psd|svg)(?:$|\?)/i;
@@ -768,7 +771,8 @@ export function prevalidateJsonSafety(
       i += 4;
       return null;
     }
-    const numMatch = withoutBom.slice(i).match(/^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/);
+    JSON_NUMBER_RE.lastIndex = i;
+    const numMatch = JSON_NUMBER_RE.exec(withoutBom);
     if (numMatch) {
       const numVal = Number(numMatch[0]);
       if (!Number.isFinite(numVal)) {
@@ -1069,7 +1073,7 @@ export function evaluateDeliveryQc(
       autoFix: null,
       manualReason: "プロジェクト設定または出力解像度を変更してください",
     });
-  } else {
+  } else if (!isEmptyTimeline) {
     passedCount += 1;
   }
 
@@ -1228,8 +1232,11 @@ export function evaluateDeliveryQc(
         const isUnregisteredAbsPath =
           assets.length > 0 &&
           asset === null &&
-          !/^(?:data:|blob:)/i.test(srcTrimmed) &&
-          (srcTrimmed.startsWith("/") || /^[A-Za-z]:\\/.test(srcTrimmed));
+          !/^data:/i.test(srcTrimmed) &&
+          (srcTrimmed.startsWith("/") ||
+            srcTrimmed.startsWith("\\\\") ||
+            /^file:\/\//i.test(srcTrimmed) ||
+            /^[A-Za-z]:[\\/]/.test(srcTrimmed));
 
         if (isPathFlaggedMissing || isZeroByte || isUnregisteredAbsPath) {
           hasMissingMedia = true;
@@ -1448,7 +1455,7 @@ export function evaluateDeliveryQc(
                   trackId: track.id,
                   cueId: prev.id,
                   isPrimarySubtitleTrack: isPrimary,
-                  targetCue: { ...prev, endMs: targetEndMs },
+                  targetEndMs,
                 }
               : null,
             manualReason: !isPrimary
@@ -1511,10 +1518,8 @@ export function evaluateDeliveryQc(
                 trackId: track.id,
                 cueId: cue.id,
                 isPrimarySubtitleTrack: true,
-                targetCue: {
-                  ...cue,
-                  style: { ...cue.style, offsetX: nextOffsetX, offsetY: nextOffsetY },
-                },
+                targetOffsetX: nextOffsetX,
+                targetOffsetY: nextOffsetY,
               }
             : null,
           manualReason: isPrimary ? null : "先頭字幕トラック以外は手動確認してください",
@@ -1543,6 +1548,9 @@ export function evaluateDeliveryQc(
 
     for (let i = 0; i < sorted.length; i += 1) {
       const clip = sorted[i];
+      if (track.kind === "video" && isLikelyStillClip(clip, findMatchingAsset(clip, assets))) {
+        continue;
+      }
       const clipEnd = clip.startMs + clip.durationMs;
       const clipGainDb = clip.audioGainDb ?? clip.volumeDb ?? 0;
       const effectiveGainDb = clipGainDb + trackGainDb;
@@ -1581,8 +1589,6 @@ export function evaluateDeliveryQc(
               trackId: track.id,
               clipId: clip.id,
               targetGainDb: clampedTargetGainDb,
-              targetFadeInMs: clip.fadeInMs ?? 0,
-              targetFadeOutMs: clip.fadeOutMs ?? 0,
             },
             manualReason: null,
           });
@@ -1620,7 +1626,6 @@ export function evaluateDeliveryQc(
               label: `${microFade}ms マイクロフェードを追加`,
               trackId: track.id,
               clipId: clip.id,
-              targetGainDb: clipGainDb,
               targetFadeInMs: Math.max(fadeIn, microFade),
               targetFadeOutMs: Math.max(fadeOut, microFade),
             },

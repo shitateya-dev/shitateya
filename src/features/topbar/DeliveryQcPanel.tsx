@@ -25,6 +25,7 @@ import { isImeComposingStudioKey } from "../../app/studioCanvasPointerGuards";
 import { registerModalEscapeHandler } from "../../app/useStudioShortcuts";
 import type { StudioStateController } from "../../app/useStudioState";
 import type {
+  SubtitleCueDto_Serialize,
   TimelineClipDto_Serialize,
   TimelineSnapshotDto_Serialize,
   TimelineTrackDto_Serialize,
@@ -52,6 +53,7 @@ import {
   type QcDuplicatePolicy,
   type QcExpectedAspect,
   type QcOverallStatus,
+  stripAbsolutePathsAndIds,
 } from "./deliveryQcEngine";
 import {
   type AutoFixRollbackBatch,
@@ -84,11 +86,480 @@ export interface DeliveryQcPanelProps {
   studio: StudioStateController;
   targetWidth: number;
   targetHeight: number;
-  targetFps: number;
+  targetFps?: number;
   disabled?: boolean;
   onBusyChange?: (busy: boolean) => void;
   onReportChange?: (report: DeliveryQcReport) => void;
   runSignal?: number;
+}
+
+export interface ExecuteQcAutoFixResult {
+  readonly fixed: number;
+  readonly failed: number;
+  readonly skipped: number;
+  readonly firstError: string | null;
+  readonly rollbackItems: readonly AutoFixRollbackItem[];
+}
+
+export interface ExecuteQcRollbackResult {
+  readonly restored: number;
+  readonly failed: number;
+  readonly firstError: string | null;
+}
+
+async function waitForReactCommit(): Promise<void> {
+  await new Promise<void>((resolve) => {
+    setTimeout(resolve, 0);
+  });
+}
+
+function sanitizeAlertError(raw: string | null | undefined, fallback: string): string {
+  const cleaned = stripAbsolutePathsAndIds((raw ?? "").trim(), true);
+  return cleaned.length > 0 ? cleaned : fallback;
+}
+
+function findCue(
+  timeline: TimelineSnapshotDto_Serialize | null,
+  trackId: string,
+  cueId: string,
+): SubtitleCueDto_Serialize | null {
+  if (!timeline) return null;
+  const track = timeline.tracks.find((t) => t.kind === "subtitle" && t.id === trackId);
+  return track?.subtitleCues.find((c) => c.id === cueId) ?? null;
+}
+
+/**
+ * Executes ordered QC auto-fix plans via public StudioStateController actions only.
+ * Composes sequential patches onto the same clip/cue via shadow working overlays so
+ * clamp_clip_gain + add_micro_fade or trim_subtitle_overlap + shift_subtitle_safe_zone
+ * never clobber one another, and verifies real post-action state to catch silent failures.
+ */
+export async function executeQcAutoFixBatch(
+  plans: readonly QcAutoFixPlan[],
+  deps: {
+    readonly studio: Pick<
+      StudioStateController,
+      | "trimTimelineClip"
+      | "moveTimelineClip"
+      | "setClipMuted"
+      | "setClipAudioMix"
+      | "upsertSubtitleCue"
+    >;
+    readonly getTimeline: () => TimelineSnapshotDto_Serialize | null;
+    readonly getLastError: () => string | null;
+    readonly flushState?: () => Promise<void>;
+  },
+): Promise<ExecuteQcAutoFixResult> {
+  const flush = deps.flushState ?? waitForReactCommit;
+  const rollbackItems: AutoFixRollbackItem[] = [];
+  const recordedRollbackKeys = new Set<string>();
+  const clipOverlay = new Map<string, TimelineClipDto_Serialize>();
+  const cueOverlay = new Map<string, SubtitleCueDto_Serialize>();
+
+  let fixed = 0;
+  let failed = 0;
+  let skipped = 0;
+  let firstError: string | null = null;
+
+  const noteError = (msg: string) => {
+    if (!firstError) firstError = sanitizeAlertError(msg, "操作に失敗しました");
+  };
+
+  const recordRollbackOnce = (key: string, item: AutoFixRollbackItem) => {
+    if (recordedRollbackKeys.has(key)) return;
+    recordedRollbackKeys.add(key);
+    rollbackItems.push(item);
+  };
+
+  const getWorkingClip = (trackId: string, clipId: string) => {
+    const key = `${trackId}:${clipId}`;
+    const overlaid = clipOverlay.get(key);
+    if (overlaid) return overlaid;
+    return findClip(deps.getTimeline(), trackId, clipId)?.clip ?? null;
+  };
+
+  const getWorkingCue = (trackId: string, cueId: string) => {
+    const key = `${trackId}:${cueId}`;
+    const overlaid = cueOverlay.get(key);
+    if (overlaid) return overlaid;
+    return findCue(deps.getTimeline(), trackId, cueId);
+  };
+
+  for (const plan of plans) {
+    const errBefore = deps.getLastError();
+    try {
+      switch (plan.kind) {
+        case "trim_clip_overlap":
+        case "extend_prev_clip_gap": {
+          if (!plan.clipId || plan.targetDurationMs === undefined) {
+            skipped += 1;
+            noteError("対象クリップ情報が不足しています");
+            break;
+          }
+          const clip = getWorkingClip(plan.trackId, plan.clipId);
+          if (!clip) {
+            skipped += 1;
+            noteError("対象クリップが見つかりません");
+            break;
+          }
+          if (plan.targetDurationMs < DELIVERY_QC_MIN_TRIM_DURATION_MS) {
+            skipped += 1;
+            noteError("100ms 未満のトリムは安全のためスキップしました");
+            break;
+          }
+          const prevDurationMs = clip.durationMs;
+          await deps.studio.trimTimelineClip(plan.trackId, plan.clipId, {
+            durationMs: plan.targetDurationMs,
+          });
+          await flush();
+          const liveAfter = findClip(deps.getTimeline(), plan.trackId, plan.clipId)?.clip;
+          const errAfter = deps.getLastError();
+          const changed = liveAfter ? liveAfter.durationMs === plan.targetDurationMs : false;
+          if (!changed || (errAfter !== null && errAfter !== errBefore)) {
+            failed += 1;
+            noteError(errAfter ?? "クリップ長さの調整が反映されませんでした");
+            break;
+          }
+          clipOverlay.set(`${plan.trackId}:${plan.clipId}`, {
+            ...clip,
+            durationMs: plan.targetDurationMs,
+          });
+          recordRollbackOnce(`trim:${plan.trackId}:${plan.clipId}`, {
+            kind: "clip_trim",
+            trackId: plan.trackId,
+            clipId: plan.clipId,
+            prevDurationMs,
+          });
+          fixed += 1;
+          break;
+        }
+        case "shift_head_clip_to_zero": {
+          if (!plan.clipId || plan.targetStartMs === undefined) {
+            skipped += 1;
+            noteError("対象クリップ情報が不足しています");
+            break;
+          }
+          const clip = getWorkingClip(plan.trackId, plan.clipId);
+          if (!clip) {
+            skipped += 1;
+            noteError("対象クリップが見つかりません");
+            break;
+          }
+          const prevStartMs = clip.startMs;
+          await deps.studio.moveTimelineClip(
+            plan.trackId,
+            plan.clipId,
+            plan.trackId,
+            plan.targetStartMs,
+          );
+          await flush();
+          const liveAfter = findClip(deps.getTimeline(), plan.trackId, plan.clipId)?.clip;
+          const errAfter = deps.getLastError();
+          const changed = liveAfter ? liveAfter.startMs === plan.targetStartMs : false;
+          if (!changed || (errAfter !== null && errAfter !== errBefore)) {
+            failed += 1;
+            noteError(errAfter ?? "クリップ移動が反映されませんでした");
+            break;
+          }
+          clipOverlay.set(`${plan.trackId}:${plan.clipId}`, {
+            ...clip,
+            startMs: plan.targetStartMs,
+          });
+          recordRollbackOnce(`move:${plan.trackId}:${plan.clipId}`, {
+            kind: "clip_move",
+            trackId: plan.trackId,
+            clipId: plan.clipId,
+            prevStartMs,
+          });
+          fixed += 1;
+          break;
+        }
+        case "mute_video_clip": {
+          if (!plan.clipId) {
+            skipped += 1;
+            noteError("対象クリップ情報が不足しています");
+            break;
+          }
+          if (!deps.studio.setClipMuted) {
+            skipped += 1;
+            noteError("クリップ消音アクションが未提供のため手動確認してください");
+            break;
+          }
+          const clip = getWorkingClip(plan.trackId, plan.clipId);
+          if (!clip) {
+            skipped += 1;
+            noteError("対象クリップが見つかりません");
+            break;
+          }
+          const prevMuted = clip.muted;
+          await deps.studio.setClipMuted(plan.trackId, plan.clipId, true);
+          await flush();
+          const liveAfter = findClip(deps.getTimeline(), plan.trackId, plan.clipId)?.clip;
+          const errAfter = deps.getLastError();
+          const changed = liveAfter ? liveAfter.muted === true : false;
+          if (!changed || (errAfter !== null && errAfter !== errBefore)) {
+            failed += 1;
+            noteError(errAfter ?? "クリップ消音が反映されませんでした");
+            break;
+          }
+          clipOverlay.set(`${plan.trackId}:${plan.clipId}`, { ...clip, muted: true });
+          recordRollbackOnce(`mute:${plan.trackId}:${plan.clipId}`, {
+            kind: "clip_mute",
+            trackId: plan.trackId,
+            clipId: plan.clipId,
+            prevMuted,
+          });
+          fixed += 1;
+          break;
+        }
+        case "clamp_clip_gain":
+        case "add_micro_fade": {
+          if (!plan.clipId) {
+            skipped += 1;
+            noteError("対象クリップ情報が不足しています");
+            break;
+          }
+          if (!deps.studio.setClipAudioMix) {
+            skipped += 1;
+            noteError("音声ミキシング調整アクションが未提供のため手動確認してください");
+            break;
+          }
+          const clip = getWorkingClip(plan.trackId, plan.clipId);
+          if (!clip) {
+            skipped += 1;
+            noteError("対象クリップが見つかりません");
+            break;
+          }
+          if (plan.kind === "add_micro_fade" && clip.muted) {
+            skipped += 1;
+            noteError("消音済みクリップのためフェード追加をスキップしました");
+            break;
+          }
+          const prevAudioGainDb = clip.audioGainDb ?? clip.volumeDb ?? 0;
+          const prevFadeInMs = clip.fadeInMs ?? 0;
+          const prevFadeOutMs = clip.fadeOutMs ?? 0;
+          const nextGain = plan.targetGainDb !== undefined ? plan.targetGainDb : prevAudioGainDb;
+          const nextFadeIn =
+            plan.targetFadeInMs !== undefined
+              ? Math.max(prevFadeInMs, plan.targetFadeInMs)
+              : prevFadeInMs;
+          const nextFadeOut =
+            plan.targetFadeOutMs !== undefined
+              ? Math.max(prevFadeOutMs, plan.targetFadeOutMs)
+              : prevFadeOutMs;
+
+          // Preserve existing audioDsp by omitting dspPatch completely (4-arg call)
+          await deps.studio.setClipAudioMix(plan.clipId, nextGain, nextFadeIn, nextFadeOut);
+          await flush();
+          const liveAfter = findClip(deps.getTimeline(), plan.trackId, plan.clipId)?.clip;
+          const errAfter = deps.getLastError();
+          const gainOk =
+            plan.targetGainDb === undefined ||
+            (liveAfter !== undefined &&
+              Math.abs((liveAfter.audioGainDb ?? liveAfter.volumeDb ?? 0) - nextGain) <= 0.15);
+          const fadeOk =
+            (plan.targetFadeInMs === undefined ||
+              (liveAfter !== undefined && (liveAfter.fadeInMs ?? 0) >= nextFadeIn)) &&
+            (plan.targetFadeOutMs === undefined ||
+              (liveAfter !== undefined && (liveAfter.fadeOutMs ?? 0) >= nextFadeOut));
+          if (!gainOk || !fadeOk || (errAfter !== null && errAfter !== errBefore)) {
+            failed += 1;
+            noteError(errAfter ?? "音声調整が反映されませんでした");
+            break;
+          }
+          clipOverlay.set(`${plan.trackId}:${plan.clipId}`, {
+            ...clip,
+            audioGainDb: nextGain,
+            fadeInMs: nextFadeIn,
+            fadeOutMs: nextFadeOut,
+          });
+          recordRollbackOnce(`audio:${plan.trackId}:${plan.clipId}`, {
+            kind: "clip_audio_mix",
+            trackId: plan.trackId,
+            clipId: plan.clipId,
+            prevAudioGainDb,
+            prevFadeInMs,
+            prevFadeOutMs,
+          });
+          fixed += 1;
+          break;
+        }
+        case "trim_subtitle_overlap":
+        case "shift_subtitle_safe_zone": {
+          if (!plan.cueId || !plan.isPrimarySubtitleTrack) {
+            skipped += 1;
+            noteError("先頭字幕トラック以外は手動確認してください");
+            break;
+          }
+          const cue = getWorkingCue(plan.trackId, plan.cueId);
+          if (!cue) {
+            skipped += 1;
+            noteError("対象字幕が見つかりません");
+            break;
+          }
+          const nextEndMs = plan.targetEndMs !== undefined ? plan.targetEndMs : cue.endMs;
+          if (nextEndMs - cue.startMs < DELIVERY_QC_MIN_TRIM_DURATION_MS) {
+            skipped += 1;
+            noteError("トリム後に 100ms 未満となるため手動調整してください");
+            break;
+          }
+          const nextCue: SubtitleCueDto_Serialize = {
+            ...cue,
+            endMs: nextEndMs,
+            style: {
+              ...cue.style,
+              ...(plan.targetOffsetX !== undefined ? { offsetX: plan.targetOffsetX } : {}),
+              ...(plan.targetOffsetY !== undefined ? { offsetY: plan.targetOffsetY } : {}),
+            },
+          };
+          await deps.studio.upsertSubtitleCue(nextCue);
+          await flush();
+          const liveAfter = findCue(deps.getTimeline(), plan.trackId, plan.cueId);
+          const errAfter = deps.getLastError();
+          const endOk =
+            plan.targetEndMs === undefined ||
+            (liveAfter !== null && liveAfter.endMs === plan.targetEndMs);
+          const offOk =
+            (plan.targetOffsetX === undefined ||
+              (liveAfter !== null &&
+                Math.abs((liveAfter.style.offsetX ?? 0) - plan.targetOffsetX) <= 0.005)) &&
+            (plan.targetOffsetY === undefined ||
+              (liveAfter !== null &&
+                Math.abs((liveAfter.style.offsetY ?? 0) - plan.targetOffsetY) <= 0.005));
+          if (!endOk || !offOk || (errAfter !== null && errAfter !== errBefore)) {
+            failed += 1;
+            noteError(errAfter ?? "字幕更新が反映されませんでした");
+            break;
+          }
+          cueOverlay.set(`${plan.trackId}:${plan.cueId}`, nextCue);
+          recordRollbackOnce(`cue:${plan.trackId}:${plan.cueId}`, {
+            kind: "subtitle_cue",
+            trackId: plan.trackId,
+            cueId: plan.cueId,
+            prevCue: { ...cue, style: { ...cue.style } },
+          });
+          fixed += 1;
+          break;
+        }
+      }
+    } catch (err) {
+      failed += 1;
+      noteError(err instanceof Error ? err.message : "自動修正中にエラーが発生しました");
+    }
+  }
+
+  return { fixed, failed, skipped, firstError, rollbackItems };
+}
+
+export async function executeQcRollbackBatch(
+  items: readonly AutoFixRollbackItem[],
+  deps: {
+    readonly studio: Pick<
+      StudioStateController,
+      | "trimTimelineClip"
+      | "moveTimelineClip"
+      | "setClipMuted"
+      | "setClipAudioMix"
+      | "upsertSubtitleCue"
+    >;
+    readonly getTimeline: () => TimelineSnapshotDto_Serialize | null;
+    readonly getLastError: () => string | null;
+    readonly flushState?: () => Promise<void>;
+  },
+): Promise<ExecuteQcRollbackResult> {
+  const flush = deps.flushState ?? waitForReactCommit;
+  let restored = 0;
+  let failed = 0;
+  let firstError: string | null = null;
+  const noteError = (msg: string) => {
+    if (!firstError) firstError = sanitizeAlertError(msg, "取り消しに失敗しました");
+  };
+
+  for (const item of [...items].reverse()) {
+    const errBefore = deps.getLastError();
+    try {
+      let ok = false;
+      switch (item.kind) {
+        case "clip_trim": {
+          await deps.studio.trimTimelineClip(item.trackId, item.clipId, {
+            durationMs: item.prevDurationMs,
+          });
+          await flush();
+          const live = findClip(deps.getTimeline(), item.trackId, item.clipId)?.clip;
+          ok = live ? live.durationMs === item.prevDurationMs : false;
+          break;
+        }
+        case "clip_move": {
+          await deps.studio.moveTimelineClip(
+            item.trackId,
+            item.clipId,
+            item.trackId,
+            item.prevStartMs,
+          );
+          await flush();
+          const live = findClip(deps.getTimeline(), item.trackId, item.clipId)?.clip;
+          ok = live ? live.startMs === item.prevStartMs : false;
+          break;
+        }
+        case "clip_mute": {
+          if (!deps.studio.setClipMuted) {
+            failed += 1;
+            noteError("クリップ消音アクションが未提供のため復元できませんでした");
+            continue;
+          }
+          await deps.studio.setClipMuted(item.trackId, item.clipId, item.prevMuted);
+          await flush();
+          const live = findClip(deps.getTimeline(), item.trackId, item.clipId)?.clip;
+          ok = live ? live.muted === item.prevMuted : false;
+          break;
+        }
+        case "clip_audio_mix": {
+          if (!deps.studio.setClipAudioMix) {
+            failed += 1;
+            noteError("音声調整アクションが未提供のため復元できませんでした");
+            continue;
+          }
+          await deps.studio.setClipAudioMix(
+            item.clipId,
+            item.prevAudioGainDb,
+            item.prevFadeInMs,
+            item.prevFadeOutMs,
+          );
+          await flush();
+          const live = findClip(deps.getTimeline(), item.trackId, item.clipId)?.clip;
+          ok = live
+            ? Math.abs((live.audioGainDb ?? live.volumeDb ?? 0) - item.prevAudioGainDb) <= 0.15 &&
+              (live.fadeInMs ?? 0) === item.prevFadeInMs &&
+              (live.fadeOutMs ?? 0) === item.prevFadeOutMs
+            : false;
+          break;
+        }
+        case "subtitle_cue": {
+          await deps.studio.upsertSubtitleCue(item.prevCue);
+          await flush();
+          const live = findCue(deps.getTimeline(), item.trackId, item.cueId);
+          ok = live
+            ? live.endMs === item.prevCue.endMs &&
+              Math.abs((live.style.offsetX ?? 0) - (item.prevCue.style.offsetX ?? 0)) <= 0.005 &&
+              Math.abs((live.style.offsetY ?? 0) - (item.prevCue.style.offsetY ?? 0)) <= 0.005
+            : false;
+          break;
+        }
+      }
+      const errAfter = deps.getLastError();
+      if (!ok || (errAfter !== null && errAfter !== errBefore)) {
+        failed += 1;
+        noteError(errAfter ?? "元状態の復元に失敗しました");
+      } else {
+        restored += 1;
+      }
+    } catch (err) {
+      failed += 1;
+      noteError(err instanceof Error ? err.message : "取り消し中にエラーが発生しました");
+    }
+  }
+
+  return { restored, failed, firstError };
 }
 
 function formatMs(ms: number): string {
@@ -416,218 +887,45 @@ export function DeliveryQcPanel({
     setStatusMessage(`${formatMs(issue.timeMs)} へ移動しました。`);
   };
 
-  const applySinglePlan = async (
-    plan: QcAutoFixPlan,
-  ): Promise<{
-    status: "fixed" | "failed" | "skipped";
-    rollbackItem?: AutoFixRollbackItem;
-    reason?: string;
-  }> => {
-    const currentTimeline = timelineRef.current;
-    if (!currentTimeline) {
-      return { status: "skipped", reason: "タイムラインが未作成です" };
-    }
-    const prevErr = lastErrorRef.current;
-
-    const didActionFail = () => lastErrorRef.current !== null && lastErrorRef.current !== prevErr;
-
-    switch (plan.kind) {
-      case "trim_clip_overlap":
-      case "extend_prev_clip_gap": {
-        if (!plan.clipId || plan.targetDurationMs === undefined) {
-          return { status: "skipped", reason: "対象クリップ情報が不足しています" };
-        }
-        const hit = findClip(currentTimeline, plan.trackId, plan.clipId);
-        if (!hit) return { status: "skipped", reason: "対象クリップが見つかりません" };
-        if (plan.targetDurationMs < DELIVERY_QC_MIN_TRIM_DURATION_MS) {
-          return { status: "skipped", reason: "100ms 未満のトリムは安全のためスキップしました" };
-        }
-        const prevDurationMs = hit.clip.durationMs;
-        await studio.trimTimelineClip(plan.trackId, plan.clipId, {
-          durationMs: plan.targetDurationMs,
-        });
-        if (didActionFail()) {
-          return {
-            status: "failed",
-            reason: lastErrorRef.current ?? "クリップ長さの調整に失敗しました",
-          };
-        }
-        return {
-          status: "fixed",
-          rollbackItem: {
-            kind: "clip_trim",
-            trackId: plan.trackId,
-            clipId: plan.clipId,
-            prevDurationMs,
-          },
-        };
-      }
-      case "shift_head_clip_to_zero": {
-        if (!plan.clipId || plan.targetStartMs === undefined) {
-          return { status: "skipped", reason: "対象クリップ情報が不足しています" };
-        }
-        const hit = findClip(currentTimeline, plan.trackId, plan.clipId);
-        if (!hit) return { status: "skipped", reason: "対象クリップが見つかりません" };
-        const prevStartMs = hit.clip.startMs;
-        await studio.moveTimelineClip(plan.trackId, plan.clipId, plan.trackId, plan.targetStartMs);
-        if (didActionFail()) {
-          return { status: "failed", reason: lastErrorRef.current ?? "クリップ移動に失敗しました" };
-        }
-        return {
-          status: "fixed",
-          rollbackItem: {
-            kind: "clip_move",
-            trackId: plan.trackId,
-            clipId: plan.clipId,
-            prevStartMs,
-          },
-        };
-      }
-      case "mute_video_clip": {
-        if (!plan.clipId) {
-          return { status: "skipped", reason: "対象クリップ情報が不足しています" };
-        }
-        if (!studio.setClipMuted) {
-          return {
-            status: "skipped",
-            reason: "クリップ消音アクションが未提供のため手動確認してください",
-          };
-        }
-        const hit = findClip(currentTimeline, plan.trackId, plan.clipId);
-        if (!hit) return { status: "skipped", reason: "対象クリップが見つかりません" };
-        const prevMuted = hit.clip.muted;
-        await studio.setClipMuted(plan.trackId, plan.clipId, true);
-        if (didActionFail()) {
-          return { status: "failed", reason: lastErrorRef.current ?? "クリップ消音に失敗しました" };
-        }
-        return {
-          status: "fixed",
-          rollbackItem: {
-            kind: "clip_mute",
-            trackId: plan.trackId,
-            clipId: plan.clipId,
-            prevMuted,
-          },
-        };
-      }
-      case "clamp_clip_gain":
-      case "add_micro_fade": {
-        if (!plan.clipId) {
-          return { status: "skipped", reason: "対象クリップ情報が不足しています" };
-        }
-        if (!studio.setClipAudioMix) {
-          return {
-            status: "skipped",
-            reason: "音声ミキシング調整アクションが未提供のため手動確認してください",
-          };
-        }
-        const hit = findClip(currentTimeline, plan.trackId, plan.clipId);
-        if (!hit) return { status: "skipped", reason: "対象クリップが見つかりません" };
-        if (plan.kind === "add_micro_fade" && hit.clip.muted) {
-          return {
-            status: "skipped",
-            reason: "消音済みクリップのためフェード追加をスキップしました",
-          };
-        }
-        const prevAudioGainDb = hit.clip.audioGainDb ?? hit.clip.volumeDb ?? 0;
-        const prevFadeInMs = hit.clip.fadeInMs ?? 0;
-        const prevFadeOutMs = hit.clip.fadeOutMs ?? 0;
-        const nextGain = plan.targetGainDb ?? prevAudioGainDb;
-        const nextFadeIn = plan.targetFadeInMs ?? prevFadeInMs;
-        const nextFadeOut = plan.targetFadeOutMs ?? prevFadeOutMs;
-        // Preserve existing audioDsp by omitting dspPatch completely
-        await studio.setClipAudioMix(plan.clipId, nextGain, nextFadeIn, nextFadeOut);
-        if (didActionFail()) {
-          return { status: "failed", reason: lastErrorRef.current ?? "音声調整に失敗しました" };
-        }
-        return {
-          status: "fixed",
-          rollbackItem: {
-            kind: "clip_audio_mix",
-            trackId: plan.trackId,
-            clipId: plan.clipId,
-            prevAudioGainDb,
-            prevFadeInMs,
-            prevFadeOutMs,
-          },
-        };
-      }
-      case "trim_subtitle_overlap":
-      case "shift_subtitle_safe_zone": {
-        if (!plan.cueId || !plan.targetCue || !plan.isPrimarySubtitleTrack) {
-          return {
-            status: "skipped",
-            reason: "先頭字幕トラック以外は手動確認してください",
-          };
-        }
-        const track = currentTimeline.tracks.find(
-          (t) => t.kind === "subtitle" && t.id === plan.trackId,
-        );
-        const prevCue = track?.subtitleCues.find((c) => c.id === plan.cueId);
-        if (!track || !prevCue) {
-          return { status: "skipped", reason: "対象字幕が見つかりません" };
-        }
-        await studio.upsertSubtitleCue(plan.targetCue);
-        if (didActionFail()) {
-          return { status: "failed", reason: lastErrorRef.current ?? "字幕更新に失敗しました" };
-        }
-        return {
-          status: "fixed",
-          rollbackItem: {
-            kind: "subtitle_cue",
-            trackId: plan.trackId,
-            cueId: plan.cueId,
-            prevCue: { ...prevCue, style: { ...prevCue.style } },
-          },
-        };
-      }
-    }
-  };
-
   const runAutoFixPlans = async (plans: readonly QcAutoFixPlan[], label: string) => {
     if (busyRef.current || disabled || plans.length === 0) return;
     setBusy(true);
     setAlertMessage(null);
     setStatusMessage(null);
-    const rollbackItems: AutoFixRollbackItem[] = [];
-    let fixed = 0;
-    let failed = 0;
-    let skipped = 0;
-    let firstError: string | null = null;
     try {
-      for (const plan of plans) {
-        const res = await applySinglePlan(plan);
-        if (res.status === "fixed") {
-          fixed += 1;
-          if (res.rollbackItem) rollbackItems.push(res.rollbackItem);
-        } else if (res.status === "failed") {
-          failed += 1;
-          if (!firstError && res.reason) firstError = res.reason;
-        } else {
-          skipped += 1;
-          if (!firstError && res.reason) firstError = res.reason;
-        }
-      }
-      if (rollbackItems.length > 0) {
+      const res = await executeQcAutoFixBatch(plans, {
+        studio,
+        getTimeline: () => timelineRef.current,
+        getLastError: () => lastErrorRef.current,
+      });
+      if (res.rollbackItems.length > 0) {
         setRollbackBatch({
           projectId,
           label,
           appliedAtIso: new Date().toISOString(),
-          items: rollbackItems,
+          items: res.rollbackItems,
         });
       }
       setEvaluatedTick((n) => n + 1);
-      if (failed > 0 || (fixed === 0 && skipped > 0)) {
+      if (res.failed > 0 || (res.fixed === 0 && res.skipped > 0)) {
         setAlertMessage(
-          `修正 ${fixed} 件 / 失敗 ${failed} 件 / スキップ ${skipped} 件${firstError ? `（${firstError}）` : ""}`,
+          sanitizeAlertError(
+            `修正 ${res.fixed} 件 / 失敗 ${res.failed} 件 / スキップ ${res.skipped} 件${res.firstError ? `（${res.firstError}）` : ""}`,
+            "自動修正に失敗しました",
+          ),
         );
       } else {
         setStatusMessage(
-          `自動修正を適用しました（修正 ${fixed} 件${skipped > 0 ? ` / スキップ ${skipped} 件` : ""}）。`,
+          `自動修正を適用しました（修正 ${res.fixed} 件${res.skipped > 0 ? ` / スキップ ${res.skipped} 件` : ""}）。`,
         );
       }
     } catch (err) {
-      setAlertMessage(err instanceof Error ? err.message : "自動修正中にエラーが発生しました。");
+      setAlertMessage(
+        sanitizeAlertError(
+          err instanceof Error ? err.message : "",
+          "自動修正中にエラーが発生しました。",
+        ),
+      );
     } finally {
       setBusy(false);
     }
@@ -643,66 +941,31 @@ export function DeliveryQcPanel({
     setBusy(true);
     setAlertMessage(null);
     setStatusMessage(null);
-    let restored = 0;
-    let failed = 0;
-    const prevErr = lastErrorRef.current;
     try {
-      const reversed = [...rollbackBatch.items].reverse();
-      for (const item of reversed) {
-        switch (item.kind) {
-          case "clip_trim":
-            await studio.trimTimelineClip(item.trackId, item.clipId, {
-              durationMs: item.prevDurationMs,
-            });
-            break;
-          case "clip_move":
-            await studio.moveTimelineClip(
-              item.trackId,
-              item.clipId,
-              item.trackId,
-              item.prevStartMs,
-            );
-            break;
-          case "clip_mute":
-            if (studio.setClipMuted) {
-              await studio.setClipMuted(item.trackId, item.clipId, item.prevMuted);
-            } else {
-              failed += 1;
-              continue;
-            }
-            break;
-          case "clip_audio_mix":
-            if (studio.setClipAudioMix) {
-              await studio.setClipAudioMix(
-                item.clipId,
-                item.prevAudioGainDb,
-                item.prevFadeInMs,
-                item.prevFadeOutMs,
-              );
-            } else {
-              failed += 1;
-              continue;
-            }
-            break;
-          case "subtitle_cue":
-            await studio.upsertSubtitleCue(item.prevCue);
-            break;
-        }
-        if (lastErrorRef.current !== null && lastErrorRef.current !== prevErr) {
-          failed += 1;
-        } else {
-          restored += 1;
-        }
-      }
+      const res = await executeQcRollbackBatch(rollbackBatch.items, {
+        studio,
+        getTimeline: () => timelineRef.current,
+        getLastError: () => lastErrorRef.current,
+      });
       setEvaluatedTick((n) => n + 1);
-      if (failed > 0) {
-        setAlertMessage(`取り消し結果: 復元 ${restored} 件 / 失敗 ${failed} 件`);
+      if (res.failed > 0) {
+        setAlertMessage(
+          sanitizeAlertError(
+            `取り消し結果: 復元 ${res.restored} 件 / 失敗 ${res.failed} 件${res.firstError ? `（${res.firstError}）` : ""}`,
+            "取り消しに失敗しました",
+          ),
+        );
       } else {
         setRollbackBatch(null);
-        setStatusMessage(`自動修正を完全に取り消しました（${restored} 件復元）。`);
+        setStatusMessage(`自動修正を完全に取り消しました（${res.restored} 件復元）。`);
       }
     } catch (err) {
-      setAlertMessage(err instanceof Error ? err.message : "取り消し中にエラーが発生しました。");
+      setAlertMessage(
+        sanitizeAlertError(
+          err instanceof Error ? err.message : "",
+          "取り消し中にエラーが発生しました。",
+        ),
+      );
     } finally {
       setBusy(false);
     }
@@ -1110,7 +1373,7 @@ export function DeliveryQcPanel({
                     expectedAspect: e.target.value as QcExpectedAspect,
                   }))
                 }
-                className="h-[24px] w-full rounded-[3px] border border-[var(--border-default)] px-1.5 text-[10px]"
+                className="h-[24px] w-full rounded-[3px] border border-[var(--border-default)] bg-[var(--select-bg)] px-1.5 text-[10px] text-[var(--select-fg)]"
               >
                 <option value="16:9">16:9</option>
                 <option value="9:16">9:16</option>
