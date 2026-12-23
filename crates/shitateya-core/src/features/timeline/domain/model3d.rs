@@ -467,13 +467,7 @@ impl Model3dClipSpec {
                     };
                 }
                 let u = (t - ta) / span;
-                let easing = if a.easing == EasingKind::Hold {
-                    EasingKind::Hold
-                } else if b.easing != EasingKind::Linear && b.easing != EasingKind::Hold {
-                    b.easing
-                } else {
-                    a.easing
-                };
+                let easing = resolve_segment_easing(a.easing, b.easing);
                 let eased = easing.apply(u);
                 return EvaluatedModel3dTransform {
                     position: lerp_vec3(a.position, b.position, eased),
@@ -547,13 +541,7 @@ impl Model3dClipSpec {
                     };
                 }
                 let u = (t - ta) / span;
-                let easing = if a.easing == EasingKind::Hold {
-                    EasingKind::Hold
-                } else if b.easing != EasingKind::Linear && b.easing != EasingKind::Hold {
-                    b.easing
-                } else {
-                    a.easing
-                };
+                let easing = resolve_segment_easing(a.easing, b.easing);
                 let eased = easing.apply(u);
                 return EvaluatedModel3dCamera {
                     position: lerp_vec3(a.position, b.position, eased),
@@ -586,18 +574,41 @@ impl Model3dClipSpec {
         }
     }
 
-    /// Splits the keyframe tracks when a clip is cut at `left_duration_ms`.
+    /// Splits the keyframe tracks when a clip is cut at `left_duration_ms`,
+    /// preserving interpolated boundary poses, active easing/hold state, and
+    /// clamped poses when splitting before the first or after the last keyframe.
     pub fn split_at(&self, left_duration_ms: u32) -> (Self, Self) {
         let mut left = self.clone();
         let mut right = self.clone();
-        left.transform_keyframes = self
-            .transform_keyframes
+        let (lt, rt) = self.split_transform_keyframes(left_duration_ms);
+        let (lc, rc) = self.split_camera_keyframes(left_duration_ms);
+        left.transform_keyframes = lt;
+        right.transform_keyframes = rt;
+        left.camera_keyframes = lc;
+        right.camera_keyframes = rc;
+        (left, right)
+    }
+
+    fn split_transform_keyframes(
+        &self,
+        left_duration_ms: u32,
+    ) -> (
+        Vec<Model3dTransformKeyframeSpec>,
+        Vec<Model3dTransformKeyframeSpec>,
+    ) {
+        if self.transform_keyframes.is_empty() {
+            return (Vec::new(), Vec::new());
+        }
+
+        let mut sorted = self.transform_keyframes.clone();
+        sorted.sort_by_key(|kf| kf.time_ms);
+
+        let mut left: Vec<Model3dTransformKeyframeSpec> = sorted
             .iter()
             .filter(|kf| kf.time_ms <= left_duration_ms)
             .cloned()
             .collect();
-        right.transform_keyframes = self
-            .transform_keyframes
+        let mut right: Vec<Model3dTransformKeyframeSpec> = sorted
             .iter()
             .filter(|kf| kf.time_ms >= left_duration_ms)
             .map(|kf| {
@@ -606,14 +617,82 @@ impl Model3dClipSpec {
                 shifted
             })
             .collect();
-        left.camera_keyframes = self
-            .camera_keyframes
+
+        if sorted.iter().any(|kf| kf.time_ms == left_duration_ms) {
+            return (left, right);
+        }
+
+        if left.is_empty() {
+            let first = &sorted[0];
+            left.push(Model3dTransformKeyframeSpec {
+                time_ms: left_duration_ms,
+                position: first.position,
+                rotation_deg: first.rotation_deg,
+                scale: first.scale,
+                easing: EasingKind::Linear,
+            });
+        } else if right.is_empty() {
+            let last = sorted.last().expect("sorted non-empty");
+            right.insert(
+                0,
+                Model3dTransformKeyframeSpec {
+                    time_ms: 0,
+                    position: last.position,
+                    rotation_deg: last.rotation_deg,
+                    scale: last.scale,
+                    easing: EasingKind::Linear,
+                },
+            );
+        } else {
+            let a = left.last().expect("left non-empty");
+            let b = sorted
+                .iter()
+                .find(|kf| kf.time_ms > left_duration_ms)
+                .expect("straddling next transform keyframe");
+            let active_easing = resolve_segment_easing(a.easing, b.easing);
+            let eval = self.evaluate_transform_at_ms(f64::from(left_duration_ms));
+            left.push(Model3dTransformKeyframeSpec {
+                time_ms: left_duration_ms,
+                position: eval.position,
+                rotation_deg: eval.rotation_deg,
+                scale: eval.scale,
+                easing: active_easing,
+            });
+            right.insert(
+                0,
+                Model3dTransformKeyframeSpec {
+                    time_ms: 0,
+                    position: eval.position,
+                    rotation_deg: eval.rotation_deg,
+                    scale: eval.scale,
+                    easing: active_easing,
+                },
+            );
+        }
+
+        (left, right)
+    }
+
+    fn split_camera_keyframes(
+        &self,
+        left_duration_ms: u32,
+    ) -> (
+        Vec<Model3dCameraKeyframeSpec>,
+        Vec<Model3dCameraKeyframeSpec>,
+    ) {
+        if self.camera_keyframes.is_empty() {
+            return (Vec::new(), Vec::new());
+        }
+
+        let mut sorted = self.camera_keyframes.clone();
+        sorted.sort_by_key(|kf| kf.time_ms);
+
+        let mut left: Vec<Model3dCameraKeyframeSpec> = sorted
             .iter()
             .filter(|kf| kf.time_ms <= left_duration_ms)
             .cloned()
             .collect();
-        right.camera_keyframes = self
-            .camera_keyframes
+        let mut right: Vec<Model3dCameraKeyframeSpec> = sorted
             .iter()
             .filter(|kf| kf.time_ms >= left_duration_ms)
             .map(|kf| {
@@ -622,6 +701,73 @@ impl Model3dClipSpec {
                 shifted
             })
             .collect();
+
+        if sorted.iter().any(|kf| kf.time_ms == left_duration_ms) {
+            return (left, right);
+        }
+
+        if left.is_empty() {
+            let first = &sorted[0];
+            left.push(Model3dCameraKeyframeSpec {
+                time_ms: left_duration_ms,
+                position: first.position,
+                target: first.target,
+                fov_y_deg: first.fov_y_deg,
+                roll_deg: first.roll_deg,
+                easing: EasingKind::Linear,
+                hold: false,
+            });
+        } else if right.is_empty() {
+            let last = sorted.last().expect("sorted non-empty");
+            right.insert(
+                0,
+                Model3dCameraKeyframeSpec {
+                    time_ms: 0,
+                    position: last.position,
+                    target: last.target,
+                    fov_y_deg: last.fov_y_deg,
+                    roll_deg: last.roll_deg,
+                    easing: EasingKind::Linear,
+                    hold: false,
+                },
+            );
+        } else {
+            let a = left.last().expect("left non-empty");
+            let a_hold = a.hold;
+            let a_easing = a.easing;
+            let b = sorted
+                .iter()
+                .find(|kf| kf.time_ms > left_duration_ms)
+                .expect("straddling next camera keyframe");
+            let boundary_easing = if a_hold {
+                a_easing
+            } else {
+                resolve_segment_easing(a_easing, b.easing)
+            };
+            let eval = self.evaluate_camera_at_ms(f64::from(left_duration_ms));
+            left.push(Model3dCameraKeyframeSpec {
+                time_ms: left_duration_ms,
+                position: eval.position,
+                target: eval.target,
+                fov_y_deg: eval.fov_y_deg,
+                roll_deg: eval.roll_deg,
+                easing: boundary_easing,
+                hold: a_hold,
+            });
+            right.insert(
+                0,
+                Model3dCameraKeyframeSpec {
+                    time_ms: 0,
+                    position: eval.position,
+                    target: eval.target,
+                    fov_y_deg: eval.fov_y_deg,
+                    roll_deg: eval.roll_deg,
+                    easing: boundary_easing,
+                    hold: a_hold,
+                },
+            );
+        }
+
         (left, right)
     }
 }
@@ -968,4 +1114,14 @@ fn validate_hex_color(field_name: &str, raw: &str) -> Result<(), TimelineError> 
         )));
     }
     Ok(())
+}
+
+fn resolve_segment_easing(a_easing: EasingKind, b_easing: EasingKind) -> EasingKind {
+    if a_easing == EasingKind::Hold {
+        EasingKind::Hold
+    } else if b_easing != EasingKind::Linear && b_easing != EasingKind::Hold {
+        b_easing
+    } else {
+        a_easing
+    }
 }
