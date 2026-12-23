@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
@@ -21,6 +23,75 @@ const MTL_TEXTURE_DIRECTIVES: &[&str] = &[
 
 fn default_rating() -> u8 {
     DEFAULT_ASSET_RATING
+}
+
+fn is_disallowed_single_line_char(ch: char) -> bool {
+    ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}' | '\u{feff}')
+}
+
+fn is_disallowed_multiline_char(ch: char) -> bool {
+    !matches!(ch, '\n' | '\r' | '\t') && is_disallowed_single_line_char(ch)
+}
+
+fn is_disallowed_wavefront_line_char(ch: char) -> bool {
+    ch != '\t' && is_disallowed_single_line_char(ch)
+}
+
+fn has_disallowed_single_line_char(s: &str) -> bool {
+    s.chars().any(is_disallowed_single_line_char)
+}
+
+fn has_disallowed_multiline_char(s: &str) -> bool {
+    s.chars().any(is_disallowed_multiline_char)
+}
+
+fn trim_plain_horizontal_spaces(s: &str) -> &str {
+    s.trim_matches(|ch: char| ch.is_whitespace() && !is_disallowed_single_line_char(ch))
+}
+
+fn trim_multiline_preserving_forbidden(s: &str) -> &str {
+    s.trim_matches(|ch: char| ch.is_whitespace() && !is_disallowed_multiline_char(ch))
+}
+
+fn strip_single_leading_bom(s: &str) -> &str {
+    s.strip_prefix('\u{feff}').unwrap_or(s)
+}
+
+fn has_windows_drive_prefix(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
+}
+
+fn has_uri_scheme_prefix(s: &str) -> bool {
+    (s.len() >= 5 && s.is_char_boundary(5) && s[..5].eq_ignore_ascii_case("data:"))
+        || s.contains("://")
+}
+
+fn validate_single_line_text(
+    value: &str,
+    field: &str,
+    allow_empty: bool,
+) -> Result<(), AssetLibraryError> {
+    if has_disallowed_single_line_char(value) {
+        return Err(AssetLibraryError::InvalidSpec(format!(
+            "{field} must not contain control characters, line separators, or BOM"
+        )));
+    }
+    if !allow_empty && trim_plain_horizontal_spaces(value).is_empty() {
+        return Err(AssetLibraryError::InvalidSpec(format!(
+            "{field} must not be empty"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_multiline_text(value: &str, field: &str) -> Result<(), AssetLibraryError> {
+    if has_disallowed_multiline_char(value) {
+        return Err(AssetLibraryError::InvalidSpec(format!(
+            "{field} must not contain disallowed control characters, line separators, or BOM"
+        )));
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Error, PartialEq, Eq)]
@@ -61,7 +132,13 @@ impl AssetLibraryKind {
     }
 
     pub fn from_str_loose(raw: &str) -> Option<Self> {
-        match raw.trim().to_ascii_lowercase().as_str() {
+        if has_disallowed_single_line_char(raw) {
+            return None;
+        }
+        match trim_plain_horizontal_spaces(raw)
+            .to_ascii_lowercase()
+            .as_str()
+        {
             "model3d" | "model_3d" | "3d" => Some(Self::Model3d),
             "image" => Some(Self::Image),
             "video" => Some(Self::Video),
@@ -126,15 +203,17 @@ impl AssetCreationRecipe {
     pub fn normalized(mut self) -> Self {
         self.language = self
             .language
-            .map(|s| s.trim().to_string())
+            .map(|s| trim_plain_horizontal_spaces(&s).to_string())
             .filter(|s| !s.is_empty());
-        self.script = self.script.filter(|s| !s.trim().is_empty());
+        self.script = self
+            .script
+            .filter(|s| !trim_multiline_preserving_forbidden(s).is_empty());
         self.prompt = self
             .prompt
-            .map(|s| s.trim().to_string())
+            .map(|s| trim_multiline_preserving_forbidden(&s).to_string())
             .filter(|s| !s.is_empty());
-        self.quality_notes = self.quality_notes.trim().to_string();
-        self.style_summary = self.style_summary.trim().to_string();
+        self.quality_notes = trim_multiline_preserving_forbidden(&self.quality_notes).to_string();
+        self.style_summary = trim_plain_horizontal_spaces(&self.style_summary).to_string();
         self.tags = normalize_tags(self.tags);
         if self.rating == 0 {
             self.rating = DEFAULT_ASSET_RATING;
@@ -148,6 +227,20 @@ impl AssetCreationRecipe {
                 "rating must be within {MIN_ASSET_RATING}..={MAX_ASSET_RATING}, got {}",
                 self.rating
             )));
+        }
+        if let Some(ref lang) = self.language {
+            validate_single_line_text(lang, "recipe.language", false)?;
+        }
+        if let Some(ref script) = self.script {
+            validate_multiline_text(script, "recipe.script")?;
+        }
+        if let Some(ref prompt) = self.prompt {
+            validate_multiline_text(prompt, "recipe.prompt")?;
+        }
+        validate_multiline_text(&self.quality_notes, "recipe.quality_notes")?;
+        validate_single_line_text(&self.style_summary, "recipe.style_summary", true)?;
+        for tag in &self.tags {
+            validate_single_line_text(tag, "recipe.tags", false)?;
         }
         Ok(())
     }
@@ -178,22 +271,46 @@ pub struct AssetLibraryEntry {
 impl AssetLibraryEntry {
     pub fn validate(&self) -> Result<(), AssetLibraryError> {
         validate_entry_id(&self.id)?;
-        if self.title.trim().is_empty() {
-            return Err(AssetLibraryError::InvalidSpec(
-                "asset library title must not be empty".to_string(),
-            ));
-        }
-        if self.original_filename.trim().is_empty() {
-            return Err(AssetLibraryError::InvalidSpec(
-                "original_filename must not be empty".to_string(),
-            ));
+        validate_single_line_text(&self.title, "asset library title", false)?;
+        validate_single_line_text(&self.original_filename, "original_filename", false)?;
+        let orig = trim_plain_horizontal_spaces(&self.original_filename);
+        if orig.contains(['/', '\\'])
+            || orig == "."
+            || orig == ".."
+            || has_windows_drive_prefix(orig)
+        {
+            return Err(AssetLibraryError::InvalidSpec(format!(
+                "original_filename '{}' must be a bare file name without separators or drive prefix",
+                self.original_filename
+            )));
         }
         validate_safe_rel_path(&self.stored_rel_path)?;
+        let mut seen_companions = BTreeSet::new();
         for companion in &self.companion_rel_paths {
-            validate_safe_rel_path(companion)?;
+            let safe = validate_safe_rel_path(companion)?;
+            if !seen_companions.insert(safe.clone()) {
+                return Err(AssetLibraryError::InvalidSpec(format!(
+                    "duplicate companion_rel_path '{safe}'"
+                )));
+            }
         }
         if let Some(ref thumb) = self.thumbnail_rel_path {
             validate_safe_rel_path(thumb)?;
+        }
+        if let Some(ref geom) = self.geometry {
+            validate_single_line_text(&geom.format, "geometry.format", false)?;
+            for (axis, size) in geom.bounds_size.iter().enumerate() {
+                if !size.is_finite() || *size < 0.0 {
+                    return Err(AssetLibraryError::InvalidSpec(format!(
+                        "geometry.bounds_size[{axis}] must be finite and non-negative, got {size}"
+                    )));
+                }
+            }
+        }
+        validate_single_line_text(&self.created_at_iso, "created_at_iso", true)?;
+        validate_single_line_text(&self.updated_at_iso, "updated_at_iso", true)?;
+        for project in &self.used_in_projects {
+            validate_single_line_text(project, "used_in_projects", false)?;
         }
         self.recipe.validate()?;
         Ok(())
@@ -211,7 +328,10 @@ impl AssetLibraryEntry {
             }
         }
         for raw_tag in &query.tags {
-            let needle = raw_tag.trim().to_lowercase();
+            if has_disallowed_single_line_char(raw_tag) {
+                return false;
+            }
+            let needle = trim_plain_horizontal_spaces(raw_tag).to_lowercase();
             if needle.is_empty() {
                 continue;
             }
@@ -225,7 +345,10 @@ impl AssetLibraryEntry {
             }
         }
         if let Some(raw_text) = query.text.as_deref() {
-            let trimmed = raw_text.trim();
+            if has_disallowed_multiline_char(raw_text) {
+                return false;
+            }
+            let trimmed = trim_multiline_preserving_forbidden(raw_text);
             if !trimmed.is_empty() {
                 let haystack = self.search_haystack_lower();
                 let all_tokens_match = trimmed
@@ -240,7 +363,10 @@ impl AssetLibraryEntry {
     }
 
     pub fn record_project_usage(&mut self, project_label: &str, now_iso: &str) -> bool {
-        let trimmed = project_label.trim();
+        if has_disallowed_single_line_char(project_label) {
+            return false;
+        }
+        let trimmed = trim_plain_horizontal_spaces(project_label);
         if trimmed.is_empty() {
             return false;
         }
@@ -250,8 +376,11 @@ impl AssetLibraryEntry {
             self.used_in_projects.push(trimmed.to_string());
             true
         };
-        if changed && !now_iso.trim().is_empty() {
-            self.updated_at_iso = now_iso.to_string();
+        if changed
+            && !has_disallowed_single_line_char(now_iso)
+            && !trim_plain_horizontal_spaces(now_iso).is_empty()
+        {
+            self.updated_at_iso = trim_plain_horizontal_spaces(now_iso).to_string();
         }
         changed
     }
@@ -425,13 +554,24 @@ pub fn validate_entry_id(id: &str) -> Result<(), AssetLibraryError> {
     Ok(())
 }
 
-/// Ensures a relative path stays strictly beneath its base directory (blocks `..` and absolute paths).
+/// Ensures a relative path stays strictly beneath its base directory (blocks `..`, absolute paths,
+/// URI schemes, Windows drive prefixes, and single-line control/separator/BOM characters).
 pub fn validate_safe_rel_path(raw: &str) -> Result<String, AssetLibraryError> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.contains('\0') {
+    if has_disallowed_single_line_char(raw) {
+        return Err(AssetLibraryError::InvalidSpec(format!(
+            "asset path '{raw}' must not contain control characters, line separators, or BOM"
+        )));
+    }
+    let trimmed = trim_plain_horizontal_spaces(raw);
+    if trimmed.is_empty() {
         return Err(AssetLibraryError::InvalidSpec(
             "relative asset path must not be empty".to_string(),
         ));
+    }
+    if has_uri_scheme_prefix(trimmed) {
+        return Err(AssetLibraryError::InvalidSpec(format!(
+            "asset path '{raw}' must not include a URI scheme"
+        )));
     }
     let normalized = trimmed.replace('\\', "/");
     if normalized.starts_with('/') {
@@ -439,8 +579,7 @@ pub fn validate_safe_rel_path(raw: &str) -> Result<String, AssetLibraryError> {
             "asset path '{raw}' must be relative, not absolute"
         )));
     }
-    let bytes = normalized.as_bytes();
-    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+    if has_windows_drive_prefix(&normalized) {
         return Err(AssetLibraryError::InvalidSpec(format!(
             "asset path '{raw}' must not include a Windows drive prefix"
         )));
@@ -467,7 +606,12 @@ pub fn validate_safe_rel_path(raw: &str) -> Result<String, AssetLibraryError> {
 
 /// Extracts the base filename from a POSIX or Windows path string.
 pub fn extract_filename(path: &str) -> Result<String, AssetLibraryError> {
-    let trimmed = path.trim();
+    if has_disallowed_single_line_char(path) {
+        return Err(AssetLibraryError::InvalidSpec(format!(
+            "source_path '{path}' must not contain control characters, line separators, or BOM"
+        )));
+    }
+    let trimmed = trim_plain_horizontal_spaces(path);
     if trimmed.is_empty() {
         return Err(AssetLibraryError::InvalidSpec(
             "source_path must not be empty".to_string(),
@@ -476,9 +620,9 @@ pub fn extract_filename(path: &str) -> Result<String, AssetLibraryError> {
     let name = trimmed
         .rsplit(['/', '\\'])
         .next()
-        .map(str::trim)
+        .map(trim_plain_horizontal_spaces)
         .unwrap_or("");
-    if name.is_empty() || name == "." || name == ".." {
+    if name.is_empty() || name == "." || name == ".." || has_windows_drive_prefix(name) {
         return Err(AssetLibraryError::InvalidSpec(format!(
             "could not determine valid filename from '{path}'"
         )));
@@ -487,7 +631,15 @@ pub fn extract_filename(path: &str) -> Result<String, AssetLibraryError> {
 }
 
 pub fn extract_extension_lower(path_or_filename: &str) -> Option<String> {
-    let base = path_or_filename.trim().rsplit(['/', '\\']).next()?;
+    if has_disallowed_single_line_char(path_or_filename) {
+        return None;
+    }
+    let base = trim_plain_horizontal_spaces(path_or_filename)
+        .rsplit(['/', '\\'])
+        .next()?;
+    if base.is_empty() || base == "." || base == ".." || has_windows_drive_prefix(base) {
+        return None;
+    }
     let dot_idx = base.rfind('.')?;
     let ext = &base[dot_idx + 1..];
     if ext.is_empty() {
@@ -522,15 +674,14 @@ pub fn sanitize_id_slug(raw: &str) -> String {
 
 pub fn normalize_tags(tags: Vec<String>) -> Vec<String> {
     let mut out = Vec::new();
-    let mut seen_lower = Vec::new();
+    let mut seen_lower = BTreeSet::new();
     for tag in tags {
-        let trimmed = tag.trim();
+        let trimmed = trim_plain_horizontal_spaces(&tag);
         if trimmed.is_empty() {
             continue;
         }
         let lower = trimmed.to_lowercase();
-        if !seen_lower.contains(&lower) {
-            seen_lower.push(lower);
+        if seen_lower.insert(lower) {
             out.push(trimmed.to_string());
         }
     }
@@ -543,8 +694,17 @@ const MTL_TEXTURE_EXTENSIONS: &[&str] = &[
     ".ktx", ".ktx2",
 ];
 
+fn trim_wavefront_horizontal(s: &str) -> &str {
+    s.trim_matches(|ch: char| ch.is_whitespace() && !is_disallowed_wavefront_line_char(ch))
+}
+
+fn trim_wavefront_horizontal_start(s: &str) -> &str {
+    s.trim_start_matches(|ch: char| ch.is_whitespace() && !is_disallowed_wavefront_line_char(ch))
+}
+
 fn ends_with_any_ext_ignore_case(value: &str, exts: &[&str]) -> bool {
-    let trimmed = value.trim_end();
+    let trimmed = value
+        .trim_end_matches(|ch: char| ch.is_whitespace() && !is_disallowed_wavefront_line_char(ch));
     exts.iter().any(|ext| {
         trimmed.len() >= ext.len()
             && trimmed.is_char_boundary(trimmed.len() - ext.len())
@@ -555,17 +715,23 @@ fn ends_with_any_ext_ignore_case(value: &str, exts: &[&str]) -> bool {
 /// Preserves `#` characters that belong to filenames while removing only trailing `#`
 /// inline comments that appear after whitespace following a known companion extension.
 fn strip_wavefront_inline_comment<'a>(raw: &'a str, known_exts: &[&str]) -> &'a str {
-    let trimmed = raw.trim();
+    let trimmed = trim_wavefront_horizontal(raw);
     for (idx, ch) in trimmed.char_indices() {
         if ch != '#' {
             continue;
         }
         let before = &trimmed[..idx];
-        if !before.chars().next_back().is_some_and(char::is_whitespace) {
+        if !before
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.is_whitespace() && !is_disallowed_wavefront_line_char(c))
+        {
             continue;
         }
-        let prefix = before.trim_end();
-        let after = trimmed[idx + 1..].trim_end();
+        let prefix = before
+            .trim_end_matches(|c: char| c.is_whitespace() && !is_disallowed_wavefront_line_char(c));
+        let after = trimmed[idx + 1..]
+            .trim_end_matches(|c: char| c.is_whitespace() && !is_disallowed_wavefront_line_char(c));
         if ends_with_any_ext_ignore_case(prefix, known_exts)
             && !ends_with_any_ext_ignore_case(after, known_exts)
         {
@@ -578,13 +744,13 @@ fn strip_wavefront_inline_comment<'a>(raw: &'a str, known_exts: &[&str]) -> &'a 
 /// Splits off the first whitespace-delimited token while preserving the exact remaining slice
 /// (including consecutive spaces inside filenames).
 fn split_first_token_preserve_rest(input: &str) -> Option<(&str, &str)> {
-    let trimmed = input.trim_start();
+    let trimmed = trim_wavefront_horizontal_start(input);
     if trimmed.is_empty() {
         return None;
     }
     let end = trimmed
         .char_indices()
-        .find(|(_, ch)| ch.is_whitespace())
+        .find(|(_, ch)| ch.is_whitespace() && !is_disallowed_wavefront_line_char(*ch))
         .map_or(trimmed.len(), |(idx, _)| idx);
     Some((&trimmed[..end], &trimmed[end..]))
 }
@@ -592,13 +758,13 @@ fn split_first_token_preserve_rest(input: &str) -> Option<(&str, &str)> {
 /// Skips Wavefront `.mtl` texture option flags on the raw slice so consecutive spaces
 /// inside texture filenames are preserved verbatim.
 fn skip_mtl_map_options(raw_args: &str) -> &str {
-    let mut cursor = raw_args.trim_start();
+    let mut cursor = trim_wavefront_horizontal_start(raw_args);
     while let Some((tok, rest)) = split_first_token_preserve_rest(cursor) {
         match tok {
             "-blendu" | "-blendv" | "-bm" | "-boost" | "-cc" | "-clamp" | "-imfchan"
             | "-texres" => {
                 if let Some((_, after_val)) = split_first_token_preserve_rest(rest) {
-                    cursor = after_val.trim_start();
+                    cursor = trim_wavefront_horizontal_start(after_val);
                 } else {
                     return "";
                 }
@@ -614,7 +780,7 @@ fn skip_mtl_map_options(raw_args: &str) -> &str {
                         return "";
                     }
                 }
-                cursor = next.trim_start();
+                cursor = trim_wavefront_horizontal_start(next);
             }
             "-o" | "-s" | "-t" => {
                 let mut next = rest;
@@ -623,14 +789,14 @@ fn skip_mtl_map_options(raw_args: &str) -> &str {
                     let Some((num_tok, after_num)) = split_first_token_preserve_rest(next) else {
                         break;
                     };
-                    if num_tok.parse::<f32>().is_ok() {
+                    if num_tok.parse::<f32>().is_ok_and(f32::is_finite) {
                         next = after_num;
                         consumed += 1;
                     } else {
                         break;
                     }
                 }
-                cursor = next.trim_start();
+                cursor = trim_wavefront_horizontal_start(next);
             }
             _ => break,
         }
@@ -641,13 +807,20 @@ fn skip_mtl_map_options(raw_args: &str) -> &str {
 /// Extracts safe relative `mtllib` companion filenames from a Wavefront `.obj` file.
 pub fn extract_obj_companion_refs(obj_text: &str) -> Vec<String> {
     let mut refs = Vec::new();
-    for raw_line in obj_text.lines() {
-        let line = raw_line.trim_start();
+    for raw_line in strip_single_leading_bom(obj_text).lines() {
+        if raw_line.chars().any(is_disallowed_wavefront_line_char) {
+            continue;
+        }
+        let line = trim_wavefront_horizontal_start(raw_line);
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
         if let Some(rest) = line.strip_prefix("mtllib") {
-            if rest.starts_with(char::is_whitespace) {
+            if rest
+                .chars()
+                .next()
+                .is_some_and(|ch| ch.is_whitespace() && !is_disallowed_wavefront_line_char(ch))
+            {
                 let candidate = strip_wavefront_inline_comment(rest, OBJ_MTL_EXTENSIONS);
                 if !candidate.is_empty() {
                     if let Ok(safe) = validate_safe_rel_path(candidate) {
@@ -665,8 +838,11 @@ pub fn extract_obj_companion_refs(obj_text: &str) -> Vec<String> {
 /// Extracts safe relative texture filenames referenced by `map_*` / `bump` directives in an `.mtl` file.
 pub fn extract_mtl_texture_refs(mtl_text: &str) -> Vec<String> {
     let mut refs = Vec::new();
-    for raw_line in mtl_text.lines() {
-        let line = raw_line.trim_start();
+    for raw_line in strip_single_leading_bom(mtl_text).lines() {
+        if raw_line.chars().any(is_disallowed_wavefront_line_char) {
+            continue;
+        }
+        let line = trim_wavefront_horizontal_start(raw_line);
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
@@ -691,7 +867,7 @@ pub fn extract_mtl_texture_refs(mtl_text: &str) -> Vec<String> {
 
 /// Extracts safe relative external buffer/image URIs from a glTF 2.0 `.gltf` JSON document.
 pub fn extract_gltf_companion_refs(gltf_json: &str) -> Vec<String> {
-    let Ok(root) = serde_json::from_str::<Value>(gltf_json) else {
+    let Ok(root) = serde_json::from_str::<Value>(strip_single_leading_bom(gltf_json)) else {
         return Vec::new();
     };
     let mut refs = Vec::new();
@@ -703,17 +879,24 @@ pub fn extract_gltf_companion_refs(gltf_json: &str) -> Vec<String> {
             let Some(uri) = item.get("uri").and_then(Value::as_str) else {
                 continue;
             };
-            let trimmed = uri.trim();
-            let lower = trimmed.to_ascii_lowercase();
-            if trimmed.is_empty()
-                || lower.starts_with("data:")
-                || lower.starts_with("http://")
-                || lower.starts_with("https://")
-            {
+            if has_disallowed_single_line_char(uri) {
                 continue;
             }
-            let decoded = percent_decode_simple(trimmed);
-            if let Ok(safe) = validate_safe_rel_path(&decoded) {
+            let trimmed = trim_plain_horizontal_spaces(uri);
+            if trimmed.is_empty() || has_uri_scheme_prefix(trimmed) {
+                continue;
+            }
+            let Some(decoded) = percent_decode_simple(trimmed) else {
+                continue;
+            };
+            if has_disallowed_single_line_char(&decoded) {
+                continue;
+            }
+            let decoded_trimmed = trim_plain_horizontal_spaces(&decoded);
+            if decoded_trimmed.is_empty() || has_uri_scheme_prefix(decoded_trimmed) {
+                continue;
+            }
+            if let Ok(safe) = validate_safe_rel_path(decoded_trimmed) {
                 if !refs.contains(&safe) {
                     refs.push(safe);
                 }
@@ -723,7 +906,7 @@ pub fn extract_gltf_companion_refs(gltf_json: &str) -> Vec<String> {
     refs
 }
 
-fn percent_decode_simple(raw: &str) -> String {
+fn percent_decode_simple(raw: &str) -> Option<String> {
     let bytes = raw.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -738,7 +921,7 @@ fn percent_decode_simple(raw: &str) -> String {
         out.push(bytes[i]);
         i += 1;
     }
-    String::from_utf8(out).unwrap_or_else(|_| raw.to_string())
+    String::from_utf8(out).ok()
 }
 
 fn hex_nibble(b: u8) -> Option<u8> {
@@ -755,9 +938,9 @@ pub fn join_safe_rel_dir(
     base_rel_file: &str,
     child_rel: &str,
 ) -> Result<String, AssetLibraryError> {
+    let clean_base = validate_safe_rel_path(base_rel_file)?;
     let clean_child = validate_safe_rel_path(child_rel)?;
-    let normalized_base = base_rel_file.replace('\\', "/");
-    if let Some((parent, _)) = normalized_base.rsplit_once('/') {
+    if let Some((parent, _)) = clean_base.rsplit_once('/') {
         if !parent.is_empty() {
             return validate_safe_rel_path(&format!("{parent}/{clean_child}"));
         }
