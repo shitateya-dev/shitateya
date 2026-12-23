@@ -4,16 +4,23 @@ import {
   BookOpen,
   Clapperboard,
   Compass,
+  Copy,
+  Download,
   ExternalLink,
   LayoutGrid,
   MapPin,
   Network,
   Plus,
+  Redo2,
   RotateCcw,
   Scale,
+  Search,
   Sparkles,
   Trash2,
+  Undo2,
+  Upload,
   Users,
+  X,
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
@@ -31,6 +38,14 @@ import {
   type WorldBibleEntry,
   type WorldBibleEntryKind,
 } from "./worldBibleEngine";
+import {
+  exportWorldGraphContent,
+  filterWorldGraphView,
+  formatWorldGraphImportSummary,
+  planWorldGraphPackImport,
+  type WorldGraphExportFormat,
+  type WorldGraphImportConflictPolicy,
+} from "./worldGraphExport";
 import {
   computeWorldGraphEdgeLayouts,
   GRAPH_NODE_HEIGHT,
@@ -70,6 +85,57 @@ const PRESET_ORDER: readonly Exclude<WorldKindPresetId, "custom">[] = [
   "commercial",
 ];
 
+const DISABLED_BTN_CLASS =
+  "disabled:cursor-not-allowed disabled:opacity-100 disabled:border-[var(--border-subtle)] disabled:bg-[var(--bg-canvas)] disabled:text-[var(--text-muted)]";
+
+const RELATION_CATEGORY_BADGE_CLASS: Record<WorldRelationCategory, string> = {
+  alliance:
+    "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]",
+  rivalry:
+    "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]",
+  family:
+    "border-[var(--tone-purple-border)] bg-[var(--tone-purple-bg)] text-[var(--tone-purple-fg)]",
+  command: "border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]",
+  trade: "border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] text-[var(--tone-cyan-fg)]",
+  product_tie:
+    "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]",
+  custom: "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)]",
+};
+
+const ENTRY_KIND_BADGE_CLASS: Record<WorldBibleEntryKind, string> = {
+  character: "border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]",
+  organization:
+    "border-[var(--tone-purple-border)] bg-[var(--tone-purple-bg)] text-[var(--tone-purple-fg)]",
+  nation: "border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] text-[var(--tone-cyan-fg)]",
+  culture:
+    "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]",
+  world_rule:
+    "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]",
+  location:
+    "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]",
+  costume:
+    "border-[var(--tone-purple-border)] bg-[var(--tone-purple-bg)] text-[var(--tone-purple-fg)]",
+  prop: "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)]",
+  product:
+    "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]",
+  art_style: "border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]",
+  brand_rule:
+    "border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] text-[var(--tone-cyan-fg)]",
+  custom: "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)]",
+};
+
+const EXPORT_FORMAT_META: Record<
+  WorldGraphExportFormat,
+  { readonly label: string; readonly ext: string; readonly mime: string }
+> = {
+  markdown: { label: "Markdown", ext: "md", mime: "text/markdown;charset=utf-8" },
+  csv: { label: "CSV", ext: "csv", mime: "text/csv;charset=utf-8" },
+  json: { label: "JSON", ext: "json", mime: "application/json;charset=utf-8" },
+};
+
+const SELECT_FIELD_CLASS =
+  "h-[28px] w-full rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-[11px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none";
+
 function truncateLabel(text: string, maxChars: number): string {
   const clean = text.trim();
   if (clean.length <= maxChars) return clean;
@@ -92,6 +158,22 @@ export function WorldGraphPanel({
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [showAddRelation, setShowAddRelation] = useState(false);
   const [showAddAffiliation, setShowAddAffiliation] = useState(false);
+
+  // Search & filter state
+  const [searchQuery, setSearchQuery] = useState("");
+  const [categoryFilter, setCategoryFilter] = useState<"all" | WorldRelationCategory>("all");
+  const [evidenceOnly, setEvidenceOnly] = useState(false);
+
+  // Export / JSON share drawer state
+  const [showExchangeDrawer, setShowExchangeDrawer] = useState(false);
+  const [exportFormat, setExportFormat] = useState<WorldGraphExportFormat>("markdown");
+  const [importPolicy, setImportPolicy] = useState<WorldGraphImportConflictPolicy>("skip");
+  const [importJsonText, setImportJsonText] = useState("");
+  const [exchangeFeedback, setExchangeFeedback] = useState<{
+    readonly kind: "ok" | "error";
+    readonly message: string;
+  } | null>(null);
+  const importFileInputRef = useRef<HTMLInputElement | null>(null);
 
   // New relation form state
   const [relSourceId, setRelSourceId] = useState("");
@@ -118,6 +200,7 @@ export function WorldGraphPanel({
     readonly y: number;
   } | null>(null);
   const dragOffsetRef = useRef({ dx: 0, dy: 0 });
+  const dragStartPosRef = useRef<{ readonly x: number; readonly y: number } | null>(null);
 
   const graphView = useMemo(
     () =>
@@ -179,6 +262,21 @@ export function WorldGraphPanel({
   const edgeLayouts = useMemo(
     () => computeWorldGraphEdgeLayouts(graphView.edges, nodePosById),
     [graphView.edges, nodePosById],
+  );
+
+  const filterResult = useMemo(
+    () =>
+      filterWorldGraphView(graphView, {
+        query: searchQuery,
+        category: categoryFilter,
+        evidenceOnly,
+      }),
+    [categoryFilter, evidenceOnly, graphView, searchQuery],
+  );
+
+  const exportPreview = useMemo(
+    () => (showExchangeDrawer ? exportWorldGraphContent(exportFormat, graphView) : ""),
+    [exportFormat, graphView, showExchangeDrawer],
   );
 
   const canvasBounds = useMemo(() => {
@@ -281,6 +379,7 @@ export function WorldGraphPanel({
     const pt = clientToSvgPoint(event.clientX, event.clientY);
     const pos = nodePosById.get(node.entry.entryId) ?? node.position;
     dragOffsetRef.current = { dx: pt.x - pos.x, dy: pt.y - pos.y };
+    dragStartPosRef.current = { x: Math.round(pos.x), y: Math.round(pos.y) };
     setDraggingNodeId(node.entry.entryId);
     setDragPreviewPos({ entryId: node.entry.entryId, x: pos.x, y: pos.y });
   };
@@ -297,13 +396,102 @@ export function WorldGraphPanel({
 
   const handleSvgPointerUp = () => {
     if (draggingNodeId && dragPreviewPos) {
-      worldGraphMapActions.moveNode(draggingNodeId, {
-        x: dragPreviewPos.x,
-        y: dragPreviewPos.y,
-      });
+      const startPos = dragStartPosRef.current;
+      const movedX = Math.round(dragPreviewPos.x);
+      const movedY = Math.round(dragPreviewPos.y);
+      if (!startPos || movedX !== startPos.x || movedY !== startPos.y) {
+        worldGraphMapActions.moveNode(draggingNodeId, {
+          x: movedX,
+          y: movedY,
+        });
+      }
     }
+    dragStartPosRef.current = null;
     setDraggingNodeId(null);
     setDragPreviewPos(null);
+  };
+
+  const handleClearFilters = () => {
+    setSearchQuery("");
+    setCategoryFilter("all");
+    setEvidenceOnly(false);
+  };
+
+  const handleCopyExport = async () => {
+    try {
+      await navigator.clipboard.writeText(exportPreview);
+      setExchangeFeedback({
+        kind: "ok",
+        message: `${EXPORT_FORMAT_META[exportFormat].label} をクリップボードへコピーしました。`,
+      });
+    } catch {
+      setExchangeFeedback({
+        kind: "error",
+        message: "クリップボードへのコピーに失敗しました。プレビューから選択してください。",
+      });
+    }
+  };
+
+  const handleDownloadExport = () => {
+    const meta = EXPORT_FORMAT_META[exportFormat];
+    const blob = new Blob([exportPreview], { type: meta.mime });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `world-graph.${meta.ext}`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+    setExchangeFeedback({
+      kind: "ok",
+      message: `${meta.label} ファイル（world-graph.${meta.ext}）を保存しました。`,
+    });
+  };
+
+  const handleImportFileChange = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    try {
+      const text = await file.text();
+      setImportJsonText(text);
+      setExchangeFeedback({
+        kind: "ok",
+        message: `ファイル「${file.name}」を読み込みました。「取り込み実行」を押してください。`,
+      });
+    } catch {
+      setExchangeFeedback({
+        kind: "error",
+        message: "ファイルの読み込みに失敗しました。",
+      });
+    }
+  };
+
+  const handleRunImport = () => {
+    const plan = planWorldGraphPackImport({
+      rawJson: importJsonText,
+      visibleEntries,
+      currentDocument: graphState.document,
+      policy: importPolicy,
+    });
+    if (!plan.ok) {
+      setExchangeFeedback({ kind: "error", message: plan.errorMessage });
+      return;
+    }
+    for (const aff of plan.affiliationsToUpsert) {
+      worldGraphMapActions.upsertAffiliation(aff);
+    }
+    for (const rel of plan.relationsToUpsert) {
+      worldGraphMapActions.upsertRelation(rel);
+    }
+    for (const pos of plan.positionsToApply) {
+      worldGraphMapActions.moveNode(pos.entryId, pos.position);
+    }
+    setExchangeFeedback({
+      kind: "ok",
+      message: formatWorldGraphImportSummary(plan.stats),
+    });
   };
 
   const hasAnyGraphData =
@@ -356,10 +544,34 @@ export function WorldGraphPanel({
           <div className="flex shrink-0 flex-wrap items-center gap-1.5">
             <button
               type="button"
+              data-testid="world-graph-undo-btn"
+              disabled={graphState.past.length === 0}
+              onClick={() => worldGraphMapActions.undo()}
+              title="相関図・地図の直前の変更を元に戻す"
+              aria-label="元に戻す"
+              className={`inline-flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
+            >
+              <Undo2 className="h-3 w-3" />
+              <span>戻す</span>
+            </button>
+            <button
+              type="button"
+              data-testid="world-graph-redo-btn"
+              disabled={graphState.future.length === 0}
+              onClick={() => worldGraphMapActions.redo()}
+              title="取り消した変更をやり直す"
+              aria-label="やり直す"
+              className={`inline-flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
+            >
+              <Redo2 className="h-3 w-3" />
+              <span>やり直す</span>
+            </button>
+            <button
+              type="button"
               data-testid="world-graph-add-relation-btn"
               disabled={graphView.nodes.length < 2}
               onClick={openAddRelationForm}
-              className="inline-flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10.5px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+              className={`inline-flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10.5px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
             >
               <Plus className="h-3 w-3 text-[var(--accent-focus)]" />
               <span>関係を追加</span>
@@ -369,7 +581,7 @@ export function WorldGraphPanel({
               data-testid="world-graph-add-affiliation-btn"
               disabled={graphView.nodes.length < 2}
               onClick={openAddAffiliationForm}
-              className="inline-flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+              className={`inline-flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
             >
               <Users className="h-3 w-3 text-[var(--accent-focus)]" />
               <span>所属を追加</span>
@@ -382,10 +594,27 @@ export function WorldGraphPanel({
                 worldGraphMapActions.autoLayoutNodes(graphView.nodes.map((n) => n.entry))
               }
               title="所属と種別ごとに重なりなく並べ直す"
-              className="inline-flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+              className={`inline-flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
             >
               <LayoutGrid className="h-3 w-3" />
               <span>自動整列</span>
+            </button>
+            <button
+              type="button"
+              data-testid="world-graph-exchange-toggle-btn"
+              aria-expanded={showExchangeDrawer}
+              onClick={() => {
+                setShowExchangeDrawer((prev) => !prev);
+                setExchangeFeedback(null);
+              }}
+              className={`inline-flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[3px] border px-2 text-[10px] font-medium transition-colors ${
+                showExchangeDrawer
+                  ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                  : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              }`}
+            >
+              <Download className="h-3 w-3" />
+              <span>書出・共有</span>
             </button>
 
             <div className="flex items-center rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)]">
@@ -442,16 +671,225 @@ export function WorldGraphPanel({
                 className={`inline-flex h-[21px] items-center gap-1 whitespace-nowrap rounded-[3px] border px-1.5 text-[10px] font-medium transition-colors ${
                   active
                     ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
-                    : "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)] opacity-65 hover:opacity-100"
+                    : "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                 }`}
               >
                 <WorldBibleKindIcon kind={kind} className="h-2.5 w-2.5 shrink-0" />
                 <span>{shortLabel}</span>
-                {count > 0 && <span className="tabular-nums opacity-80">{count}</span>}
+                {count > 0 && <span className="tabular-nums">{count}</span>}
               </button>
             );
           })}
         </div>
+
+        {/* Search & Relation Filter Row */}
+        <div
+          data-testid="world-graph-filter-bar"
+          className="flex flex-wrap items-center gap-1.5 border-t border-[var(--border-subtle)] pt-1.5"
+        >
+          <div className="relative flex min-w-[180px] max-w-[260px] flex-1 items-center">
+            <Search className="pointer-events-none absolute left-2 h-3 w-3 text-[var(--text-muted)]" />
+            <input
+              type="text"
+              data-testid="world-graph-search-input"
+              aria-label="人物・組織・関係を検索"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="人物・組織・関係名で検索…"
+              className="h-[24px] w-full rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-canvas)] pl-6 pr-2 text-[10.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
+            />
+          </div>
+
+          <select
+            data-testid="world-graph-category-filter"
+            aria-label="関係種別で絞り込む"
+            value={categoryFilter}
+            onChange={(e) => setCategoryFilter(e.target.value as "all" | WorldRelationCategory)}
+            className="h-[24px] rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-[10.5px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+          >
+            <option value="all">全関係種別</option>
+            {WORLD_RELATION_CATEGORY_ORDER.map((cat) => (
+              <option key={cat} value={cat}>
+                {WORLD_RELATION_CATEGORY_META[cat].labelJa}
+              </option>
+            ))}
+          </select>
+
+          <button
+            type="button"
+            data-testid="world-graph-evidence-only-btn"
+            aria-pressed={evidenceOnly}
+            onClick={() => setEvidenceOnly((prev) => !prev)}
+            className={`inline-flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[3px] border px-2 text-[10px] font-medium transition-colors ${
+              evidenceOnly
+                ? "border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
+                : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            <Scale className="h-3 w-3" />
+            <span>根拠ありのみ</span>
+          </button>
+
+          <span
+            data-testid="world-graph-filter-count"
+            className={`inline-flex h-[22px] items-center rounded-[3px] border px-1.5 text-[10px] font-medium tabular-nums ${
+              filterResult.isFiltering
+                ? "border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
+                : "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)]"
+            }`}
+          >
+            表示 {filterResult.matchedNodesCount} / {filterResult.totalNodesCount} 要素 ·{" "}
+            {filterResult.matchedEdgesCount} / {filterResult.totalEdgesCount} 関係
+          </span>
+
+          {filterResult.isFiltering && (
+            <button
+              type="button"
+              data-testid="world-graph-filter-clear-btn"
+              onClick={handleClearFilters}
+              className="inline-flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            >
+              <X className="h-3 w-3" />
+              <span>絞り込み解除</span>
+            </button>
+          )}
+        </div>
+
+        {/* Collapsible Export & JSON Share Drawer */}
+        {showExchangeDrawer && (
+          <div
+            data-testid="world-graph-exchange-drawer"
+            className="grid gap-2.5 rounded-[5px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-2.5 lg:grid-cols-2"
+          >
+            {/* Export Column */}
+            <div className="space-y-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-1.5">
+                <div className="flex items-center gap-1">
+                  {(["markdown", "csv", "json"] as const).map((fmt) => {
+                    const active = exportFormat === fmt;
+                    return (
+                      <button
+                        key={fmt}
+                        type="button"
+                        data-testid={`world-graph-export-format-${fmt}`}
+                        aria-pressed={active}
+                        onClick={() => {
+                          setExportFormat(fmt);
+                          setExchangeFeedback(null);
+                        }}
+                        className={`h-[22px] rounded-[3px] border px-2 text-[10px] font-medium transition-colors ${
+                          active
+                            ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                            : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                        }`}
+                      >
+                        {EXPORT_FORMAT_META[fmt].label}
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    data-testid="world-graph-export-copy-btn"
+                    onClick={() => void handleCopyExport()}
+                    className="inline-flex h-[22px] items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                  >
+                    <Copy className="h-3 w-3" />
+                    <span>コピー</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="world-graph-export-download-btn"
+                    onClick={handleDownloadExport}
+                    className="inline-flex h-[22px] items-center gap-1 rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                  >
+                    <Download className="h-3 w-3" />
+                    <span>保存</span>
+                  </button>
+                </div>
+              </div>
+              <textarea
+                data-testid="world-graph-export-preview"
+                readOnly
+                aria-label="書き出しプレビュー"
+                rows={4}
+                value={exportPreview}
+                className="w-full resize-none rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-2 font-mono text-[10px] leading-relaxed text-[var(--text-primary)] focus:outline-none"
+              />
+            </div>
+
+            {/* JSON Import Column */}
+            <div className="space-y-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-1.5">
+                <label className="inline-flex items-center gap-1.5 text-[10px] font-medium text-[var(--text-secondary)]">
+                  <span>重複時の扱い</span>
+                  <select
+                    data-testid="world-graph-import-policy"
+                    value={importPolicy}
+                    onChange={(e) =>
+                      setImportPolicy(e.target.value as WorldGraphImportConflictPolicy)
+                    }
+                    className="h-[22px] rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+                  >
+                    <option value="skip">既存をスキップ</option>
+                    <option value="overwrite">上書き</option>
+                    <option value="add_only">新規のみ追加</option>
+                  </select>
+                </label>
+                <div className="flex items-center gap-1">
+                  <input
+                    ref={importFileInputRef}
+                    type="file"
+                    accept=".json,application/json"
+                    onChange={(e) => void handleImportFileChange(e)}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    data-testid="world-graph-import-file-btn"
+                    onClick={() => importFileInputRef.current?.click()}
+                    className="inline-flex h-[22px] items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                  >
+                    <Upload className="h-3 w-3" />
+                    <span>ファイル</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="world-graph-import-submit-btn"
+                    onClick={handleRunImport}
+                    className="inline-flex h-[22px] items-center gap-1 rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                  >
+                    <span>取り込み実行</span>
+                  </button>
+                </div>
+              </div>
+              <textarea
+                data-testid="world-graph-import-input"
+                aria-label="取り込む共有 JSON"
+                rows={4}
+                value={importJsonText}
+                onChange={(e) => setImportJsonText(e.target.value)}
+                placeholder="shitateya-world-graph v1 の JSON を貼り付け、または「ファイル」から選択…"
+                className="w-full resize-none rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-2 font-mono text-[10px] leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
+              />
+            </div>
+
+            {exchangeFeedback && (
+              <div
+                data-testid="world-graph-exchange-feedback"
+                role={exchangeFeedback.kind === "error" ? "alert" : "status"}
+                className={`rounded-[4px] border px-2.5 py-1.5 text-[10px] font-medium lg:col-span-2 ${
+                  exchangeFeedback.kind === "error"
+                    ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
+                    : "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
+                }`}
+              >
+                {exchangeFeedback.message}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Main Split: Interactive SVG Canvas + Right Inspector */}
@@ -540,6 +978,21 @@ export function WorldGraphPanel({
               )}
 
               <div className="relative min-h-0 flex-1 overflow-auto">
+                {filterResult.isFiltering && filterResult.matchedNodesCount === 0 && (
+                  <div
+                    data-testid="world-graph-filter-empty"
+                    className="pointer-events-auto absolute left-3 top-3 z-10 inline-flex items-center gap-2 rounded-[4px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-2.5 py-1.5 text-[10.5px] font-medium text-[var(--tone-amber-fg)]"
+                  >
+                    <span>現在の絞り込み条件に一致する要素・関係がありません</span>
+                    <button
+                      type="button"
+                      onClick={handleClearFilters}
+                      className="rounded-[3px] border border-[var(--tone-amber-border)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                    >
+                      解除
+                    </button>
+                  </div>
+                )}
                 <svg
                   ref={svgRef}
                   data-testid="world-graph-svg"
@@ -626,11 +1079,15 @@ export function WorldGraphPanel({
                     if (!geom) return null;
                     const catMeta = WORLD_RELATION_CATEGORY_META[rel.edge.category];
                     const isSelected = selectedRelation?.edge.relationId === rel.edge.relationId;
+                    const isMatched =
+                      !filterResult.isFiltering ||
+                      filterResult.matchedRelationIds.has(rel.edge.relationId);
 
                     return (
                       <g
                         key={rel.edge.relationId}
                         data-testid={`world-graph-edge-${rel.edge.relationId}`}
+                        data-filter-match={isMatched ? "true" : "false"}
                         className="cursor-pointer"
                         onPointerDown={(e) => {
                           e.stopPropagation();
@@ -643,8 +1100,10 @@ export function WorldGraphPanel({
                           d={geom.pathD}
                           fill="none"
                           stroke={catMeta.strokeColor}
-                          strokeWidth={isSelected ? 3 : 2}
-                          opacity={isSelected ? 1 : 0.85}
+                          strokeWidth={
+                            isSelected ? 3 : isMatched && filterResult.isFiltering ? 2.6 : 2
+                          }
+                          opacity={!isMatched ? 0.2 : isSelected ? 1 : 0.85}
                           markerEnd={`url(#arrow-end-${rel.edge.category})`}
                           markerStart={
                             rel.edge.direction === "bidirectional"
@@ -660,6 +1119,9 @@ export function WorldGraphPanel({
                   {graphView.nodes.map((node) => {
                     const pos = nodePosById.get(node.entry.entryId) ?? node.position;
                     const isSelected = selectedNode?.entry.entryId === node.entry.entryId;
+                    const isMatched =
+                      !filterResult.isFiltering ||
+                      filterResult.matchedNodeIds.has(node.entry.entryId);
                     const kindLabel = getContextualKindShortLabel(
                       node.entry.kind,
                       graphState.activePreset,
@@ -677,7 +1139,9 @@ export function WorldGraphPanel({
                       <g
                         key={node.entry.entryId}
                         data-testid={`world-graph-node-${node.entry.entryId}`}
+                        data-filter-match={isMatched ? "true" : "false"}
                         transform={`translate(${pos.x}, ${pos.y})`}
+                        opacity={isMatched ? 1 : 0.28}
                         className="cursor-grab active:cursor-grabbing"
                         onPointerDown={(e) => handleNodePointerDown(e, node)}
                       >
@@ -686,7 +1150,11 @@ export function WorldGraphPanel({
                           height={GRAPH_NODE_HEIGHT}
                           rx="8"
                           fill="var(--bg-surface)"
-                          stroke={isSelected ? "var(--accent-focus)" : "var(--border-default)"}
+                          stroke={
+                            isSelected || (filterResult.isFiltering && isMatched)
+                              ? "var(--accent-focus)"
+                              : "var(--border-default)"
+                          }
                           strokeWidth={isSelected ? 2.25 : 1.25}
                         />
                         {/* Kind header accent bar */}
@@ -697,13 +1165,13 @@ export function WorldGraphPanel({
                           height={GRAPH_NODE_HEIGHT - 2}
                           rx="3"
                           fill="var(--accent-focus)"
-                          opacity={isSelected ? 1 : 0.6}
+                          opacity={isSelected ? 1 : 0.72}
                         />
                         <text
                           x="14"
                           y="19"
                           fill="var(--text-secondary)"
-                          fontSize="9.5"
+                          fontSize="10"
                           fontWeight="600"
                         >
                           {kindLabel}
@@ -731,6 +1199,9 @@ export function WorldGraphPanel({
                     if (!geom) return null;
                     const catMeta = WORLD_RELATION_CATEGORY_META[rel.edge.category];
                     const isSelected = selectedRelation?.edge.relationId === rel.edge.relationId;
+                    const isMatched =
+                      !filterResult.isFiltering ||
+                      filterResult.matchedRelationIds.has(rel.edge.relationId);
 
                     return (
                       <g
@@ -738,6 +1209,7 @@ export function WorldGraphPanel({
                         data-testid={`world-graph-edge-pill-${rel.edge.relationId}`}
                         data-graph-pill="true"
                         transform={`translate(${geom.pillX}, ${geom.pillY})`}
+                        opacity={isMatched ? 1 : 0.24}
                         className="cursor-pointer"
                         onPointerDown={(e) => {
                           e.stopPropagation();
@@ -803,7 +1275,7 @@ export function WorldGraphPanel({
                     data-testid="world-graph-rel-source-select"
                     value={relSourceId}
                     onChange={(e) => setRelSourceId(e.target.value)}
-                    className="h-[28px] w-full rounded-[4px] border px-2 text-[11px]"
+                    className={SELECT_FIELD_CLASS}
                   >
                     {graphView.nodes.map((n) => (
                       <option key={n.entry.entryId} value={n.entry.entryId}>
@@ -850,7 +1322,7 @@ export function WorldGraphPanel({
                     data-testid="world-graph-rel-target-select"
                     value={relTargetId}
                     onChange={(e) => setRelTargetId(e.target.value)}
-                    className="h-[28px] w-full rounded-[4px] border px-2 text-[11px]"
+                    className={SELECT_FIELD_CLASS}
                   >
                     {graphView.nodes
                       .filter((n) => n.entry.entryId !== relSourceId)
@@ -880,7 +1352,7 @@ export function WorldGraphPanel({
                   <select
                     value={relCategory}
                     onChange={(e) => setRelCategory(e.target.value as WorldRelationCategory)}
-                    className="h-[28px] w-full rounded-[4px] border px-2 text-[11px]"
+                    className={SELECT_FIELD_CLASS}
                   >
                     {WORLD_RELATION_CATEGORY_ORDER.map((cat) => (
                       <option key={cat} value={cat}>
@@ -896,7 +1368,7 @@ export function WorldGraphPanel({
                     data-testid="world-graph-rel-evidence-select"
                     value={relEvidenceId}
                     onChange={(e) => setRelEvidenceId(e.target.value)}
-                    className="h-[28px] w-full rounded-[4px] border px-2 text-[11px]"
+                    className={SELECT_FIELD_CLASS}
                   >
                     <option value="">根拠設定を指定しない</option>
                     {visibleEntries.map((entry) => (
@@ -923,7 +1395,7 @@ export function WorldGraphPanel({
                   data-testid="world-graph-rel-submit-btn"
                   disabled={!relSourceId || !relTargetId || relSourceId === relTargetId}
                   onClick={handleSubmitRelation}
-                  className="flex h-[28px] w-full items-center justify-center rounded-[4px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[11px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                  className={`flex h-[28px] w-full items-center justify-center rounded-[4px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[11px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
                 >
                   関係を保存
                 </button>
@@ -954,7 +1426,7 @@ export function WorldGraphPanel({
                   <select
                     value={affMemberId}
                     onChange={(e) => setAffMemberId(e.target.value)}
-                    className="h-[28px] w-full rounded-[4px] border px-2 text-[11px]"
+                    className={SELECT_FIELD_CLASS}
                   >
                     {graphView.nodes.map((n) => (
                       <option key={n.entry.entryId} value={n.entry.entryId}>
@@ -970,7 +1442,7 @@ export function WorldGraphPanel({
                   <select
                     value={affGroupId}
                     onChange={(e) => setAffGroupId(e.target.value)}
-                    className="h-[28px] w-full rounded-[4px] border px-2 text-[11px]"
+                    className={SELECT_FIELD_CLASS}
                   >
                     {graphView.nodes
                       .filter((n) => n.entry.entryId !== affMemberId)
@@ -999,7 +1471,7 @@ export function WorldGraphPanel({
                   <select
                     value={affEvidenceId}
                     onChange={(e) => setAffEvidenceId(e.target.value)}
-                    className="h-[28px] w-full rounded-[4px] border px-2 text-[11px]"
+                    className={SELECT_FIELD_CLASS}
                   >
                     <option value="">指定しない</option>
                     {visibleEntries.map((entry) => (
@@ -1014,7 +1486,7 @@ export function WorldGraphPanel({
                   type="button"
                   disabled={!affMemberId || !affGroupId || affMemberId === affGroupId}
                   onClick={handleSubmitAffiliation}
-                  className="flex h-[28px] w-full items-center justify-center rounded-[4px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[11px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                  className={`flex h-[28px] w-full items-center justify-center rounded-[4px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[11px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
                 >
                   所属を保存
                 </button>
@@ -1030,7 +1502,7 @@ export function WorldGraphPanel({
                 <div className="flex items-start justify-between gap-2">
                   <div className="space-y-1">
                     <span
-                      className={`inline-flex items-center rounded-[3px] border px-1.5 py-0.5 text-[9.5px] font-semibold ${WORLD_RELATION_CATEGORY_META[selectedRelation.edge.category].badgeClass}`}
+                      className={`inline-flex items-center rounded-[3px] border px-1.5 py-0.5 text-[10px] font-semibold ${RELATION_CATEGORY_BADGE_CLASS[selectedRelation.edge.category]}`}
                     >
                       {WORLD_RELATION_CATEGORY_META[selectedRelation.edge.category].labelJa}
                     </span>
@@ -1044,7 +1516,7 @@ export function WorldGraphPanel({
                     onClick={() =>
                       worldGraphMapActions.removeRelation(selectedRelation.edge.relationId)
                     }
-                    className="rounded-[3px] border border-[var(--border-default)] p-1 text-[var(--text-secondary)] hover:border-rose-500/50 hover:text-[var(--badge-bonus-fg)]"
+                    className="rounded-[3px] border border-[var(--border-default)] p-1 text-[var(--text-secondary)] hover:border-[var(--btn-danger-border)] hover:text-[var(--btn-danger-fg)]"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                   </button>
@@ -1065,7 +1537,7 @@ export function WorldGraphPanel({
                       onClick={() =>
                         worldGraphMapActions.reverseRelation(selectedRelation.edge.relationId)
                       }
-                      className="inline-flex items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[9.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                      className="inline-flex items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                     >
                       <ArrowLeftRight className="h-2.5 w-2.5" />
                       <span>向きを反転</span>
@@ -1109,9 +1581,12 @@ export function WorldGraphPanel({
                           {selectedRelation.evidenceEntry.title}
                         </span>
                         <span
-                          className={`shrink-0 rounded-[2px] border px-1.5 py-0.5 text-[9px] font-semibold ${WORLD_BIBLE_KIND_META[selectedRelation.evidenceEntry.kind].badgeClass}`}
+                          className={`shrink-0 rounded-[2px] border px-1.5 py-0.5 text-[10px] font-semibold ${ENTRY_KIND_BADGE_CLASS[selectedRelation.evidenceEntry.kind]}`}
                         >
-                          {WORLD_BIBLE_KIND_META[selectedRelation.evidenceEntry.kind].shortLabelJa}
+                          {getContextualKindShortLabel(
+                            selectedRelation.evidenceEntry.kind,
+                            graphState.activePreset,
+                          )}
                         </span>
                       </div>
                       {selectedRelation.evidenceEntry.summary && (
@@ -1173,7 +1648,7 @@ export function WorldGraphPanel({
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0 space-y-1">
                       <span
-                        className={`inline-flex items-center gap-1 rounded-[3px] border px-1.5 py-0.5 text-[9.5px] font-semibold ${WORLD_BIBLE_KIND_META[selectedNode.entry.kind].badgeClass}`}
+                        className={`inline-flex items-center gap-1 rounded-[3px] border px-1.5 py-0.5 text-[10px] font-semibold ${ENTRY_KIND_BADGE_CLASS[selectedNode.entry.kind]}`}
                       >
                         <WorldBibleKindIcon kind={selectedNode.entry.kind} className="h-3 w-3" />
                         <span>
@@ -1281,7 +1756,7 @@ export function WorldGraphPanel({
                               <button
                                 type="button"
                                 onClick={() => onJumpToArticle(aff.evidenceEntry?.entryId ?? "")}
-                                className="mt-0.5 inline-flex items-center gap-1 text-[9.5px] text-[var(--accent-focus)] hover:underline"
+                                className="mt-0.5 inline-flex items-center gap-1 text-[10px] text-[var(--accent-focus)] hover:underline"
                               >
                                 <Scale className="h-2.5 w-2.5" />
                                 <span>根拠: {aff.evidenceEntry.title}</span>
@@ -1425,7 +1900,7 @@ export function WorldGraphPanel({
                               {cut.clipName}
                             </p>
                             {cut.sceneTitle && (
-                              <p className="truncate text-[9.5px] text-[var(--text-secondary)]">
+                              <p className="truncate text-[10px] text-[var(--text-secondary)]">
                                 {cut.sceneTitle}
                                 {cut.timeOfDay ? ` · ${cut.timeOfDay}` : ""}
                               </p>
