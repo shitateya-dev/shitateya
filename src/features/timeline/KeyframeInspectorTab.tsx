@@ -65,6 +65,10 @@ import {
   useKeyframeMotionClipboard,
   useKeyframeMotionPresetState,
 } from "./keyframeMotionPresetStore";
+import {
+  ProceduralExpressionsPanel,
+  type PropertyReplaceResult,
+} from "./ProceduralExpressionsPanel";
 
 export interface KeyframeInspectorTabProps {
   studio: StudioStateController;
@@ -268,6 +272,71 @@ export function KeyframeInspectorTab({
       await studio.upsertClipKeyframe(kf);
     }
     setSelectedKeyframeId(nextKeyframes.length > 0 ? nextKeyframes[0].id : null);
+  };
+
+  /**
+   * Diff-replace ONLY keyframes belonging to `targetProperty`, leaving all other properties
+   * untouched. Checks for clip switches and unexpected failures with best-effort rollback.
+   */
+  const replaceSinglePropertyKeyframes = async (
+    targetProperty: KeyframePropertyDto,
+    nextKeyframesForProp: readonly KeyframeSpecDto[],
+    restoreHandlesById: Readonly<Record<string, KeyframeBezierHandles | null>>,
+  ): Promise<PropertyReplaceResult> => {
+    const originClipId = selectedClip.id;
+    const currentForProp = selectedClip.keyframes.filter((kf) => kf.property === targetProperty);
+    const otherProps = selectedClip.keyframes.filter((kf) => kf.property !== targetProperty);
+    const currentPropIds = new Set(currentForProp.map((kf) => kf.id));
+    const nextPropIds = new Set(nextKeyframesForProp.map((kf) => kf.id));
+    const idsToRemove = [...currentPropIds].filter((id) => !nextPropIds.has(id));
+
+    const prevHandles: Record<string, KeyframeBezierHandles | null> = {};
+    for (const kf of currentForProp) {
+      prevHandles[kf.id] = customHandlesById[kf.id] ?? null;
+    }
+
+    const mergedExpected = [...otherProps, ...nextKeyframesForProp];
+    lastEmittedSignatureRef.current = computeKeyframesSignature(mergedExpected);
+    keyframeCurveStoreActions.batchUpdateKeyframeHandles(originClipId, restoreHandlesById);
+
+    const removedIds: string[] = [];
+    const upsertedIds: string[] = [];
+    try {
+      for (const oldId of idsToRemove) {
+        if (prevClipIdRef.current !== originClipId) {
+          throw new Error("処理中に選択クリップが切り替わったため中断しました。");
+        }
+        await studio.removeClipKeyframe(oldId);
+        removedIds.push(oldId);
+      }
+      for (const kf of nextKeyframesForProp) {
+        if (prevClipIdRef.current !== originClipId) {
+          throw new Error("処理中に選択クリップが切り替わったため中断しました。");
+        }
+        await studio.upsertClipKeyframe(kf);
+        upsertedIds.push(kf.id);
+      }
+      return { ok: true };
+    } catch (err) {
+      // Best-effort rollback ONLY for the target property.
+      if (prevClipIdRef.current === originClipId) {
+        keyframeCurveStoreActions.batchUpdateKeyframeHandles(originClipId, prevHandles);
+        for (const uid of upsertedIds) {
+          if (!currentPropIds.has(uid)) {
+            await studio.removeClipKeyframe(uid).catch(() => undefined);
+          }
+        }
+        for (const oldKf of currentForProp) {
+          if (removedIds.includes(oldKf.id) || upsertedIds.includes(oldKf.id)) {
+            await studio.upsertClipKeyframe(oldKf).catch(() => undefined);
+          }
+        }
+      }
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : "キーフレームの差分更新に失敗しました。",
+      };
+    }
   };
 
   const handlePropertyChange = (nextProp: KeyframePropertyDto) => {
@@ -640,6 +709,18 @@ export function KeyframeInspectorTab({
         onSaveCustomPreset={handleSaveCustomPreset}
         onApplyCustomPreset={handleApplyCustomPreset}
         onDeleteCustomPreset={handleDeleteCustomPreset}
+      />
+
+      {/* Procedural Expressions & Audio-Reactive Studio Panel */}
+      <ProceduralExpressionsPanel
+        projectId={studio.project?.id ?? "default"}
+        clip={selectedClip}
+        property={property}
+        baseValue={fallbackValue}
+        playheadLocalMs={clipLocalMs}
+        customHandlesById={customHandlesById}
+        onSelectProperty={handlePropertyChange}
+        onReplacePropertyKeyframes={replaceSinglePropertyKeyframes}
       />
 
       {/* Full-Property Motion Operations & Tab-Local Undo / Redo */}
