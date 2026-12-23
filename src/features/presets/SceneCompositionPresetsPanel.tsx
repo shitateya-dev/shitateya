@@ -13,11 +13,12 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   getActiveStudioSessionBridge,
   subscribeActiveStudioSessionChange,
 } from "../../app/studioClient";
+import { isImeComposingKeyEvent, registerModalEscapeHandler } from "../../app/useStudioShortcuts";
 import type {
   MediaAssetDto_Serialize,
   PresetColorTemplateDto,
@@ -43,9 +44,105 @@ import {
 } from "./scenePresetsClient";
 import {
   filterScenePresets,
+  getScenePresetsState,
   scenePresetsStoreActions,
   useScenePresetsState,
 } from "./scenePresetsStore";
+
+const MAX_SCENE_NAME_LENGTH = 80;
+const MAX_SCENE_DESC_LENGTH = 240;
+const MAX_SLOT_LABEL_LENGTH = 60;
+const STRICT_DECIMAL_RE = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/;
+const STRICT_INTEGER_RE = /^[+-]?\d+$/;
+
+function hasControlCharacter(raw: string): boolean {
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+export type PresetValidationResult<T> = { ok: true; value: T } | { ok: false; message: string };
+
+/**
+ * Normalizes full-width ASCII digits, decimal point, and mathematical minus/plus signs.
+ * Intentionally excludes katakana prolonged sound mark (`ー`, U+30FC) to avoid mis-conversion.
+ */
+export function normalizePresetNumericText(raw: string): string {
+  return raw
+    .trim()
+    .replace(/[０-９]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
+    .replace(/．/g, ".")
+    .replace(/＋/g, "+")
+    .replace(/[－−]/g, "-");
+}
+
+export function parseStrictPresetNumber(
+  raw: string,
+  opts: {
+    label: string;
+    min: number;
+    max: number;
+    integer?: boolean;
+    allowNegative?: boolean;
+  },
+): PresetValidationResult<number> {
+  const normalized = normalizePresetNumericText(raw);
+  if (normalized.length === 0) {
+    return { ok: false, message: `${opts.label}を入力してください` };
+  }
+  const re = opts.integer ? STRICT_INTEGER_RE : STRICT_DECIMAL_RE;
+  if (!re.test(normalized)) {
+    return {
+      ok: false,
+      message: opts.integer
+        ? `${opts.label}は整数で入力してください（${opts.min}〜${opts.max}）`
+        : `${opts.label}は数値で入力してください（${opts.min}〜${opts.max}）`,
+    };
+  }
+  const value = Number(normalized);
+  if (!Number.isFinite(value)) {
+    return { ok: false, message: `${opts.label}に有効な数値を入力してください` };
+  }
+  if (!opts.allowNegative && (value < 0 || Object.is(value, -0))) {
+    return {
+      ok: false,
+      message: `${opts.label}に負の値は指定できません（${opts.min}〜${opts.max}）`,
+    };
+  }
+  if (value < opts.min || value > opts.max) {
+    return {
+      ok: false,
+      message: `${opts.label}は ${opts.min}〜${opts.max} の範囲で入力してください`,
+    };
+  }
+  return { ok: true, value: Object.is(value, -0) ? 0 : value };
+}
+
+export function validateScenePresetText(
+  raw: string,
+  label: string,
+  maxLength: number,
+  options?: { allowEmpty?: boolean },
+): PresetValidationResult<string> {
+  if (hasControlCharacter(raw)) {
+    return { ok: false, message: `${label}に制御文字は使用できません` };
+  }
+  const trimmed = raw.trim();
+  if (!options?.allowEmpty && trimmed.length === 0) {
+    return { ok: false, message: `${label}を入力してください（空白のみは保存できません）` };
+  }
+  if (trimmed.length > maxLength) {
+    return { ok: false, message: `${label}は${maxLength}文字以内で入力してください` };
+  }
+  return { ok: true, value: trimmed };
+}
+
+function formatNumericDraft(value: number): string {
+  if (!Number.isFinite(value)) return "0";
+  return Number(value.toFixed(3)).toString();
+}
 
 const SLOT_PALETTE = [
   { fill: "rgba(59, 130, 246, 0.34)", stroke: "#60a5fa", badge: "#2563eb" },
@@ -329,7 +426,7 @@ export function SceneLayoutSvgPreview({
                 width={box.width}
                 height={box.height}
                 rx={2}
-                fill="rgba(12, 15, 22, 0.9)"
+                fill="var(--canvas-hud-bg)"
                 stroke={palette.stroke}
                 strokeWidth={0.7}
               />
@@ -355,7 +452,7 @@ export function SceneLayoutSvgPreview({
               width={box.width}
               height={box.height}
               rx={3}
-              fill="rgba(12, 15, 22, 0.9)"
+              fill="var(--canvas-hud-bg)"
               stroke={palette.stroke}
               strokeWidth={0.9}
             />
@@ -553,7 +650,7 @@ export function SceneLayoutSvgPreview({
             fill={
               (preset.subtitleDefault.backgroundOpacity ?? 0) > 0.05
                 ? preset.subtitleDefault.backgroundHex
-                : "rgba(15, 23, 42, 0.55)"
+                : "var(--canvas-hud-bg)"
             }
             opacity={0.85}
           />
@@ -668,21 +765,55 @@ export function SceneCompositionPresetsPanel({
     timelineOverride ?? null,
   );
 
-  // Capture panel state
+  // Capture panel state (strict text drafts + committed values)
   const [captureOpen, setCaptureOpen] = useState(false);
   const [captureName, setCaptureName] = useState("現在のシーン構成");
   const [captureStartSec, setCaptureStartSec] = useState("0");
   const [captureEndSec, setCaptureEndSec] = useState("4");
+  const captureStartDraftRef = useRef("0");
+  const captureEndDraftRef = useRef("4");
+  const lastValidCaptureStartRef = useRef("0");
+  const lastValidCaptureEndRef = useRef("4");
+  const captureEndManualRef = useRef(false);
+  const captureNameRef = useRef("現在のシーン構成");
+  const suppressCaptureBlurRef = useRef(false);
 
-  // Apply panel state
+  // Apply panel state (strict text drafts + committed values)
   const [slotAssetBindings, setSlotAssetBindings] = useState<Record<string, string>>({});
   const [insertAtSec, setInsertAtSec] = useState("0");
   const [durationSec, setDurationSec] = useState("4");
+  const insertAtDraftRef = useRef("0");
+  const durationDraftRef = useRef("4");
+  const lastValidInsertAtRef = useRef("0");
+  const lastValidDurationRef = useRef("4");
+  const suppressApplyBlurRef = useRef(false);
   const [applySubtitleDefault, setApplySubtitleDefault] = useState(true);
 
-  // Builder state
+  // Builder state + text drafts for every numeric input
   const [builderDraft, setBuilderDraft] = useState<CustomBuilderDraft | null>(null);
+  const builderDraftRef = useRef<CustomBuilderDraft | null>(null);
+  builderDraftRef.current = builderDraft;
   const [selectedBuilderSlotIdx, setSelectedBuilderSlotIdx] = useState<number>(0);
+  const [builderFieldDrafts, setBuilderFieldDrafts] = useState<Record<string, string>>({});
+  const builderFieldDraftsRef = useRef<Record<string, string>>({});
+  const suppressBuilderBlurRef = useRef(false);
+
+  // Search focus state for LIFO Escape
+  const [searchFocused, setSearchFocused] = useState(false);
+  const searchTextRef = useRef(store.searchText);
+  searchTextRef.current = store.searchText;
+
+  // Local exclusive feedback + concurrency/lifecycle refs
+  const [localFeedback, setLocalFeedback] = useState<{
+    kind: "alert" | "status";
+    message: string;
+  } | null>(null);
+  const [seedBusy, setSeedBusy] = useState(false);
+  const actionLockRef = useRef(false);
+  const syncTokenRef = useRef(0);
+  const mountedRef = useRef(true);
+  const lastProjectKeyRef = useRef<string | null | undefined>(projectIdOverride);
+  const lastLiveProjectIdRef = useRef<string | null>(projectIdOverride ?? null);
 
   // Subtitle track default quick bar state
   const subtitleOptions = useMemo(
@@ -693,6 +824,90 @@ export function SceneCompositionPresetsPanel({
     () => subtitleOptions[0]?.id ?? "builtin_subtitle_standard_bottom",
   );
   const [applySubToExisting, setApplySubToExisting] = useState(false);
+
+  const showLocalError = useCallback((message: string) => {
+    if (!mountedRef.current) return;
+    setLocalFeedback({ kind: "alert", message });
+  }, []);
+
+  const showLocalStatus = useCallback((message: string) => {
+    if (!mountedRef.current) return;
+    setLocalFeedback({ kind: "status", message });
+  }, []);
+
+  const clearAllFeedback = useCallback(() => {
+    if (mountedRef.current) setLocalFeedback(null);
+    scenePresetsStoreActions.clearFeedback();
+  }, []);
+
+  const setBuilderDraftValue = useCallback((key: string, value: string) => {
+    builderFieldDraftsRef.current = { ...builderFieldDraftsRef.current, [key]: value };
+    setBuilderFieldDrafts(builderFieldDraftsRef.current);
+  }, []);
+
+  const clearBuilderFieldDraft = useCallback((key: string) => {
+    if (!(key in builderFieldDraftsRef.current)) return;
+    const next = { ...builderFieldDraftsRef.current };
+    delete next[key];
+    builderFieldDraftsRef.current = next;
+    setBuilderFieldDrafts(next);
+  }, []);
+
+  const resetAllDraftsForProjectSwitch = useCallback(() => {
+    suppressCaptureBlurRef.current = true;
+    suppressApplyBlurRef.current = true;
+    suppressBuilderBlurRef.current = true;
+    setCaptureOpen(false);
+    setCaptureName("現在のシーン構成");
+    captureNameRef.current = "現在のシーン構成";
+    setCaptureStartSec("0");
+    setCaptureEndSec("4");
+    captureStartDraftRef.current = "0";
+    captureEndDraftRef.current = "4";
+    lastValidCaptureStartRef.current = "0";
+    lastValidCaptureEndRef.current = "4";
+    captureEndManualRef.current = false;
+    setBuilderDraft(null);
+    setSelectedBuilderSlotIdx(0);
+    builderFieldDraftsRef.current = {};
+    setBuilderFieldDrafts({});
+    setSlotAssetBindings({});
+    setInsertAtSec("0");
+    insertAtDraftRef.current = "0";
+    lastValidInsertAtRef.current = "0";
+    setSearchFocused(false);
+    setLocalFeedback(null);
+    scenePresetsStoreActions.clearFeedback();
+  }, []);
+
+  // Keep selectedSubtitlePresetId valid if subtitleOptions changes
+  useEffect(() => {
+    if (subtitleOptions.length === 0) {
+      if (selectedSubtitlePresetId !== "") setSelectedSubtitlePresetId("");
+      return;
+    }
+    if (!subtitleOptions.some((opt) => opt.id === selectedSubtitlePresetId)) {
+      setSelectedSubtitlePresetId(subtitleOptions[0].id);
+    }
+  }, [subtitleOptions, selectedSubtitlePresetId]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      syncTokenRef.current += 1;
+      actionLockRef.current = false;
+    };
+  }, []);
+
+  // Detect projectIdOverride prop changes (different ID or null) and reset drafts/feedback
+  useEffect(() => {
+    if (lastProjectKeyRef.current === projectIdOverride) return;
+    lastProjectKeyRef.current = projectIdOverride;
+    syncTokenRef.current += 1;
+    lastLiveProjectIdRef.current = projectIdOverride ?? null;
+    resetAllDraftsForProjectSwitch();
+  }, [projectIdOverride, resetAllDraftsForProjectSwitch]);
 
   const syncLiveStudio = useCallback(async () => {
     if (
@@ -705,26 +920,57 @@ export function SceneCompositionPresetsPanel({
       if (timelineOverride !== undefined) setLiveTimeline(timelineOverride);
       return;
     }
+    const token = ++syncTokenRef.current;
     const bridge = getActiveStudioSessionBridge();
-    if (!bridge) return;
+    if (!bridge) {
+      if (!mountedRef.current || token !== syncTokenRef.current) return;
+      if (lastLiveProjectIdRef.current !== null) {
+        lastLiveProjectIdRef.current = null;
+        resetAllDraftsForProjectSwitch();
+      }
+      setLiveProjectId(null);
+      setLiveMediaPool([]);
+      setLiveTimeline(null);
+      return;
+    }
     const pid = bridge.getProjectId();
+    if (pid !== lastLiveProjectIdRef.current) {
+      lastLiveProjectIdRef.current = pid;
+      resetAllDraftsForProjectSwitch();
+    }
     setLiveProjectId(pid);
     try {
       const [proj, tl] = await Promise.all([bridge.getProject(), bridge.getTimeline()]);
+      if (!mountedRef.current || token !== syncTokenRef.current) return;
       if (proj) {
+        if (proj.id !== lastLiveProjectIdRef.current) {
+          lastLiveProjectIdRef.current = proj.id;
+          resetAllDraftsForProjectSwitch();
+        }
         setLiveProjectId(proj.id);
         setLiveMediaPool(proj.mediaPool);
       }
       if (tl) {
         setLiveTimeline(tl);
-        if (tl.totalDurationMs > 0) {
-          setCaptureEndSec(Number((tl.totalDurationMs / 1000).toFixed(1)).toString());
+        if (tl.totalDurationMs > 0 && !captureEndManualRef.current) {
+          const nextEnd = formatNumericDraft(Number((tl.totalDurationMs / 1000).toFixed(1)));
+          captureEndDraftRef.current = nextEnd;
+          lastValidCaptureEndRef.current = nextEnd;
+          setCaptureEndSec(nextEnd);
         }
       }
-    } catch {
-      // Ignore transient studio reads
+    } catch (err) {
+      if (!mountedRef.current || token !== syncTokenRef.current) return;
+      const msg = err instanceof Error ? err.message : "現在の作品情報の同期に失敗しました";
+      showLocalError(msg);
     }
-  }, [mediaPoolOverride, projectIdOverride, timelineOverride]);
+  }, [
+    mediaPoolOverride,
+    projectIdOverride,
+    timelineOverride,
+    resetAllDraftsForProjectSwitch,
+    showLocalError,
+  ]);
 
   useEffect(() => {
     void scenePresetsStoreActions.refreshPresets();
@@ -733,6 +979,56 @@ export function SceneCompositionPresetsPanel({
       void syncLiveStudio();
     });
   }, [syncLiveStudio]);
+
+  // Reset suppress blur flags after state settles when capture/builder re-opens
+  useEffect(() => {
+    if (captureOpen) {
+      suppressCaptureBlurRef.current = false;
+    }
+  }, [captureOpen]);
+
+  useEffect(() => {
+    if (builderDraft) {
+      suppressBuilderBlurRef.current = false;
+    }
+  }, [builderDraft]);
+
+  // LIFO Escape: capture form (synchronously suppresses blur so invalid draft triggers no alert)
+  useEffect(() => {
+    if (!captureOpen) return;
+    return registerModalEscapeHandler(() => {
+      suppressCaptureBlurRef.current = true;
+      setCaptureOpen(false);
+      captureStartDraftRef.current = lastValidCaptureStartRef.current;
+      captureEndDraftRef.current = lastValidCaptureEndRef.current;
+      setCaptureStartSec(lastValidCaptureStartRef.current);
+      setCaptureEndSec(lastValidCaptureEndRef.current);
+    });
+  }, [captureOpen]);
+
+  // LIFO Escape: custom builder (synchronously suppresses blur and clears field drafts)
+  useEffect(() => {
+    if (!builderDraft) return;
+    return registerModalEscapeHandler(() => {
+      suppressBuilderBlurRef.current = true;
+      builderFieldDraftsRef.current = {};
+      setBuilderFieldDrafts({});
+      setBuilderDraft(null);
+    });
+  }, [builderDraft]);
+
+  // LIFO Escape: search input (only while focused; clears query without blurring away unexpectedly)
+  useEffect(() => {
+    if (!searchFocused) return;
+    return registerModalEscapeHandler(() => {
+      if (searchTextRef.current.length > 0) {
+        searchTextRef.current = "";
+        scenePresetsStoreActions.setSearchText("");
+      } else {
+        setSearchFocused(false);
+      }
+    });
+  }, [searchFocused]);
 
   const filteredPresets = useMemo(
     () => filterScenePresets(store.presets, store.searchText),
@@ -763,7 +1059,12 @@ export function SceneCompositionPresetsPanel({
   // Keep apply duration and default slot bindings aligned with selectedPreset & visualMediaPool
   useEffect(() => {
     if (!selectedPreset) return;
-    setDurationSec(Number((selectedPreset.defaultDurationMs / 1000).toFixed(2)).toString());
+    const nextDur = formatNumericDraft(
+      Number((selectedPreset.defaultDurationMs / 1000).toFixed(2)),
+    );
+    durationDraftRef.current = nextDur;
+    lastValidDurationRef.current = nextDur;
+    setDurationSec(nextDur);
     setSlotAssetBindings((prev) => {
       const next: Record<string, string> = {};
       selectedPreset.slots.forEach((slot, idx) => {
@@ -780,7 +1081,21 @@ export function SceneCompositionPresetsPanel({
     });
   }, [selectedPreset, visualMediaPool]);
 
+  const isBusy = store.busyAction !== null || seedBusy;
+
+  const resolveTargetProjectId = (): string | null => {
+    const pid = liveProjectId ?? getActiveStudioSessionBridge()?.getProjectId() ?? null;
+    if (!pid || pid.trim().length === 0) {
+      showLocalError(
+        "対象プロジェクトが読み込まれていません。プロジェクトを開いてから実行してください",
+      );
+      return null;
+    }
+    return pid;
+  };
+
   const handleAutoFillSlots = () => {
+    if (isBusy || actionLockRef.current) return;
     if (!selectedPreset || visualMediaPool.length === 0) return;
     const next: Record<string, string> = {};
     selectedPreset.slots.forEach((slot, idx) => {
@@ -798,17 +1113,128 @@ export function SceneCompositionPresetsPanel({
   };
 
   const handleSeedDemoMedia = async () => {
+    if (isBusy || actionLockRef.current) return;
     const bridge = getActiveStudioSessionBridge();
-    if (!bridge) return;
-    const added = await bridge.addMediaAssets(DEMO_MEDIA_PATHS);
-    if (added.length > 0) {
+    if (!bridge) {
+      showLocalError("スタジオ接続が利用できないため、サンプル素材を追加できませんでした");
+      return;
+    }
+    const startToken = syncTokenRef.current;
+    actionLockRef.current = true;
+    setSeedBusy(true);
+    setLocalFeedback(null);
+    scenePresetsStoreActions.clearFeedback();
+    try {
+      const added = await bridge.addMediaAssets(DEMO_MEDIA_PATHS);
+      if (!mountedRef.current || startToken !== syncTokenRef.current) return;
+      if (!Array.isArray(added) || added.length === 0) {
+        showLocalError("サンプル素材の追加に失敗しました（追加件数 0 件）");
+        return;
+      }
       await syncLiveStudio();
+      if (mountedRef.current && startToken === syncTokenRef.current) {
+        showLocalStatus(`サンプル素材を ${added.length} 件追加しました`);
+      }
+    } catch (err) {
+      if (mountedRef.current && startToken === syncTokenRef.current) {
+        const msg = err instanceof Error ? err.message : "サンプル素材の追加に失敗しました";
+        showLocalError(msg);
+      }
+    } finally {
+      actionLockRef.current = false;
+      if (mountedRef.current) setSeedBusy(false);
     }
   };
 
+  const commitCaptureStartField = (): number | null => {
+    const parsed = parseStrictPresetNumber(captureStartDraftRef.current, {
+      label: "開始 (秒)",
+      min: 0,
+      max: 86400,
+    });
+    if (!parsed.ok) {
+      captureStartDraftRef.current = lastValidCaptureStartRef.current;
+      setCaptureStartSec(lastValidCaptureStartRef.current);
+      showLocalError(parsed.message);
+      return null;
+    }
+    const formatted = formatNumericDraft(parsed.value);
+    captureStartDraftRef.current = formatted;
+    lastValidCaptureStartRef.current = formatted;
+    setCaptureStartSec(formatted);
+    return parsed.value;
+  };
+
+  const commitCaptureEndField = (): number | null => {
+    const parsed = parseStrictPresetNumber(captureEndDraftRef.current, {
+      label: "終了 (秒)",
+      min: 0.1,
+      max: 86400,
+    });
+    if (!parsed.ok) {
+      captureEndDraftRef.current = lastValidCaptureEndRef.current;
+      setCaptureEndSec(lastValidCaptureEndRef.current);
+      showLocalError(parsed.message);
+      return null;
+    }
+    const formatted = formatNumericDraft(parsed.value);
+    captureEndDraftRef.current = formatted;
+    lastValidCaptureEndRef.current = formatted;
+    setCaptureEndSec(formatted);
+    return parsed.value;
+  };
+
+  const commitInsertAtField = (): number | null => {
+    const parsed = parseStrictPresetNumber(insertAtDraftRef.current, {
+      label: "開始位置 (秒)",
+      min: 0,
+      max: 86400,
+    });
+    if (!parsed.ok) {
+      insertAtDraftRef.current = lastValidInsertAtRef.current;
+      setInsertAtSec(lastValidInsertAtRef.current);
+      showLocalError(parsed.message);
+      return null;
+    }
+    const formatted = formatNumericDraft(parsed.value);
+    insertAtDraftRef.current = formatted;
+    lastValidInsertAtRef.current = formatted;
+    setInsertAtSec(formatted);
+    return parsed.value;
+  };
+
+  const commitDurationField = (): number | null => {
+    const parsed = parseStrictPresetNumber(durationDraftRef.current, {
+      label: "尺 (秒)",
+      min: 0.5,
+      max: 3600,
+    });
+    if (!parsed.ok) {
+      durationDraftRef.current = lastValidDurationRef.current;
+      setDurationSec(lastValidDurationRef.current);
+      showLocalError(parsed.message);
+      return null;
+    }
+    const formatted = formatNumericDraft(parsed.value);
+    durationDraftRef.current = formatted;
+    lastValidDurationRef.current = formatted;
+    setDurationSec(formatted);
+    return parsed.value;
+  };
+
   const handleApplyScene = async () => {
-    if (!selectedPreset) return;
-    const projectId = liveProjectId ?? getActiveStudioSessionBridge()?.getProjectId() ?? "proj_001";
+    if (isBusy || actionLockRef.current || !selectedPreset) return;
+    if (visualMediaPool.length === 0) {
+      showLocalError("メディアプールに素材がありません");
+      return;
+    }
+    const insertVal = commitInsertAtField();
+    if (insertVal === null) return;
+    const durVal = commitDurationField();
+    if (durVal === null) return;
+    const projectId = resolveTargetProjectId();
+    if (!projectId) return;
+
     const assetIds = selectedPreset.slots
       .map(
         (slot, idx) =>
@@ -817,61 +1243,160 @@ export function SceneCompositionPresetsPanel({
           "",
       )
       .filter((id) => id.length > 0);
-    const parsedStartMs = Math.max(0, Math.round((Number(insertAtSec) || 0) * 1000));
-    const parsedDurMs = Math.max(
-      100,
-      Math.round((Number(durationSec) || selectedPreset.defaultDurationMs / 1000) * 1000),
-    );
-    await scenePresetsStoreActions.applyScenePreset(
-      {
-        projectId,
-        presetId: selectedPreset.id,
-        mediaAssetIds: assetIds,
-        insertAtMs: parsedStartMs,
-        durationMs: parsedDurMs,
-        applySubtitleDefault: Boolean(selectedPreset.subtitleDefault && applySubtitleDefault),
-      },
-      timelineOverride || mediaPoolOverride
-        ? { timeline: liveTimeline, mediaPool: liveMediaPool }
-        : undefined,
-    );
-    await syncLiveStudio();
+    const parsedStartMs = Math.round(insertVal * 1000);
+    const parsedDurMs = Math.round(durVal * 1000);
+    const startToken = syncTokenRef.current;
+    actionLockRef.current = true;
+    setLocalFeedback(null);
+    try {
+      const result = await scenePresetsStoreActions.applyScenePreset(
+        {
+          projectId,
+          presetId: selectedPreset.id,
+          mediaAssetIds: assetIds,
+          insertAtMs: parsedStartMs,
+          durationMs: parsedDurMs,
+          applySubtitleDefault: Boolean(selectedPreset.subtitleDefault && applySubtitleDefault),
+        },
+        timelineOverride || mediaPoolOverride
+          ? { timeline: liveTimeline, mediaPool: liveMediaPool }
+          : undefined,
+      );
+      if (!mountedRef.current || startToken !== syncTokenRef.current) return;
+      if (!result) {
+        showLocalError(
+          getScenePresetsState().lastError ?? "シーンプリセットのタイムライン展開に失敗しました",
+        );
+        return;
+      }
+      await syncLiveStudio();
+    } catch (err) {
+      if (mountedRef.current && startToken === syncTokenRef.current) {
+        showLocalError(err instanceof Error ? err.message : "シーンプリセットの展開に失敗しました");
+      }
+    } finally {
+      actionLockRef.current = false;
+    }
   };
 
   const handleCaptureTimelineRange = async () => {
-    const projectId = liveProjectId ?? getActiveStudioSessionBridge()?.getProjectId() ?? "proj_001";
-    const startMs = Math.max(0, Math.round((Number(captureStartSec) || 0) * 1000));
-    const endMs = Math.max(startMs + 100, Math.round((Number(captureEndSec) || 4) * 1000));
-    const name = captureName.trim() || "タイムライン抽出シーン";
-    const captured = await scenePresetsStoreActions.captureTimelineRange(
-      {
-        projectId,
-        startMs,
-        endMs,
-        id: slugifyScenePresetId(name, "scene_captured"),
-        name,
-        description: `タイムライン ${(startMs / 1000).toFixed(1)}s〜${(endMs / 1000).toFixed(1)}s から自動生成したシーン構成プリセット`,
-        tags: ["scene", "captured", "custom"],
-      },
-      timelineOverride ?? undefined,
+    if (isBusy || actionLockRef.current) return;
+    const nameCheck = validateScenePresetText(
+      captureNameRef.current,
+      "プリセット名",
+      MAX_SCENE_NAME_LENGTH,
     );
-    if (captured) {
+    if (!nameCheck.ok) {
+      showLocalError(nameCheck.message);
+      return;
+    }
+    const startSecVal = commitCaptureStartField();
+    if (startSecVal === null) return;
+    const endSecVal = commitCaptureEndField();
+    if (endSecVal === null) return;
+    if (endSecVal - startSecVal < 0.1 - 1e-6) {
+      showLocalError("終了 (秒) は開始 (秒) より 0.1 秒以上後を指定してください");
+      return;
+    }
+    const projectId = resolveTargetProjectId();
+    if (!projectId) return;
+
+    const startMs = Math.round(startSecVal * 1000);
+    const endMs = Math.round(endSecVal * 1000);
+    const startToken = syncTokenRef.current;
+    actionLockRef.current = true;
+    setLocalFeedback(null);
+    try {
+      const captured = await scenePresetsStoreActions.captureTimelineRange(
+        {
+          projectId,
+          startMs,
+          endMs,
+          id: slugifyScenePresetId(nameCheck.value, "scene_captured"),
+          name: nameCheck.value,
+          description: `タイムライン ${(startMs / 1000).toFixed(1)}s〜${(endMs / 1000).toFixed(1)}s から自動生成したシーン構成プリセット`,
+          tags: ["scene", "captured", "custom"],
+        },
+        timelineOverride ?? undefined,
+      );
+      if (!mountedRef.current || startToken !== syncTokenRef.current) return;
+      if (!captured) {
+        showLocalError(
+          getScenePresetsState().lastError ?? "タイムライン区間のプリセット化に失敗しました",
+        );
+        return;
+      }
+      suppressCaptureBlurRef.current = true;
       setCaptureOpen(false);
+    } catch (err) {
+      if (mountedRef.current && startToken === syncTokenRef.current) {
+        showLocalError(
+          err instanceof Error ? err.message : "タイムライン区間のプリセット化に失敗しました",
+        );
+      }
+    } finally {
+      actionLockRef.current = false;
     }
   };
 
   const handleApplySubtitleDefault = async () => {
-    const projectId = liveProjectId ?? getActiveStudioSessionBridge()?.getProjectId() ?? "proj_001";
-    await scenePresetsStoreActions.applySubtitleDefault(
-      {
-        projectId,
-        presetId: selectedSubtitlePresetId,
-        trackId: null,
-        applyToExistingCues: applySubToExisting,
-      },
-      timelineOverride ? { timeline: liveTimeline } : undefined,
-    );
-    await syncLiveStudio();
+    if (isBusy || actionLockRef.current) return;
+    if (!selectedSubtitlePresetId) {
+      showLocalError("適用する字幕トラック既定プリセットを選択してください");
+      return;
+    }
+    const projectId = resolveTargetProjectId();
+    if (!projectId) return;
+    const startToken = syncTokenRef.current;
+    actionLockRef.current = true;
+    setLocalFeedback(null);
+    try {
+      const result = await scenePresetsStoreActions.applySubtitleDefault(
+        {
+          projectId,
+          presetId: selectedSubtitlePresetId,
+          trackId: null,
+          applyToExistingCues: applySubToExisting,
+        },
+        timelineOverride ? { timeline: liveTimeline } : undefined,
+      );
+      if (!mountedRef.current || startToken !== syncTokenRef.current) return;
+      if (!result) {
+        showLocalError(
+          getScenePresetsState().lastError ?? "字幕トラック既定デザインの設定に失敗しました",
+        );
+        return;
+      }
+      await syncLiveStudio();
+    } catch (err) {
+      if (mountedRef.current && startToken === syncTokenRef.current) {
+        showLocalError(
+          err instanceof Error ? err.message : "字幕トラック既定デザインの設定に失敗しました",
+        );
+      }
+    } finally {
+      actionLockRef.current = false;
+    }
+  };
+
+  const handleDeleteSelectedPreset = async () => {
+    if (isBusy || actionLockRef.current || !selectedPreset || selectedPreset.isBuiltin) return;
+    const startToken = syncTokenRef.current;
+    actionLockRef.current = true;
+    setLocalFeedback(null);
+    try {
+      const ok = await scenePresetsStoreActions.deletePreset(selectedPreset.id);
+      if (!mountedRef.current || startToken !== syncTokenRef.current) return;
+      if (!ok) {
+        showLocalError(getScenePresetsState().lastError ?? "シーンプリセットの削除に失敗しました");
+      }
+    } catch (err) {
+      if (mountedRef.current && startToken === syncTokenRef.current) {
+        showLocalError(err instanceof Error ? err.message : "シーンプリセットの削除に失敗しました");
+      }
+    } finally {
+      actionLockRef.current = false;
+    }
   };
 
   const builderPreviewPreset = useMemo<Pick<
@@ -916,13 +1441,122 @@ export function SceneCompositionPresetsPanel({
     };
   }, [builderDraft, subtitleOptions]);
 
+  const updateBuilderDraftSync = useCallback(
+    (updater: (prev: CustomBuilderDraft | null) => CustomBuilderDraft | null) => {
+      const next = updater(builderDraftRef.current);
+      builderDraftRef.current = next;
+      setBuilderDraft(next);
+    },
+    [],
+  );
+
   const handleSaveBuilder = async () => {
-    if (!builderDraft) return;
-    const name = builderDraft.name.trim() || "カスタムシーン構成";
-    const id = builderDraft.isEditingExisting
-      ? builderDraft.id
-      : slugifyScenePresetId(name, "scene_custom");
-    const subOpt = subtitleOptions.find((opt) => opt.id === builderDraft.subtitlePresetId);
+    const activeDraft = builderDraftRef.current;
+    if (!activeDraft || isBusy || actionLockRef.current) return;
+
+    const nameCheck = validateScenePresetText(
+      activeDraft.name,
+      "プリセット名",
+      MAX_SCENE_NAME_LENGTH,
+    );
+    if (!nameCheck.ok) {
+      showLocalError(nameCheck.message);
+      return;
+    }
+
+    const descCheck = validateScenePresetText(
+      activeDraft.description,
+      "説明",
+      MAX_SCENE_DESC_LENGTH,
+      { allowEmpty: true },
+    );
+    if (!descCheck.ok) {
+      showLocalError(descCheck.message);
+      return;
+    }
+
+    const durRaw =
+      builderFieldDraftsRef.current.defaultDurationSec ??
+      formatNumericDraft(activeDraft.defaultDurationSec);
+    const durCheck = parseStrictPresetNumber(durRaw, {
+      label: "全体の尺 (秒)",
+      min: 0.5,
+      max: 3600,
+    });
+    if (!durCheck.ok) {
+      clearBuilderFieldDraft("defaultDurationSec");
+      showLocalError(durCheck.message);
+      return;
+    }
+
+    if (activeDraft.slots.length === 0) {
+      showLocalError("スロットを 1 個以上追加してください");
+      return;
+    }
+
+    const seenKeys = new Set<string>();
+    const validatedSlots: SceneSlotSpecDto_Serialize[] = [];
+    for (let i = 0; i < activeDraft.slots.length; i += 1) {
+      const slot = activeDraft.slots[i];
+      if (!slot.slotKey.trim() || seenKeys.has(slot.slotKey)) {
+        showLocalError(`スロットキーが不正または重複しています（#${i + 1}）`);
+        return;
+      }
+      seenKeys.add(slot.slotKey);
+      const labelCheck = validateScenePresetText(
+        slot.label,
+        `スロット #${i + 1} のラベル`,
+        MAX_SLOT_LABEL_LENGTH,
+      );
+      if (!labelCheck.ok) {
+        showLocalError(labelCheck.message);
+        return;
+      }
+      if (
+        !Number.isFinite(slot.zOrder) ||
+        !Number.isFinite(slot.startOffsetMs) ||
+        !Number.isFinite(slot.posX ?? 0) ||
+        !Number.isFinite(slot.posY ?? 0) ||
+        !Number.isFinite(slot.scale ?? 1)
+      ) {
+        showLocalError(`スロット #${i + 1} に無効な数値が含まれています`);
+        return;
+      }
+      validatedSlots.push({ ...slot, label: labelCheck.value });
+    }
+
+    const contrastRaw =
+      builderFieldDraftsRef.current.contrast ?? formatNumericDraft(activeDraft.contrast);
+    const contrastCheck = parseStrictPresetNumber(contrastRaw, {
+      label: "コントラスト",
+      min: -1,
+      max: 1,
+      allowNegative: true,
+    });
+    if (activeDraft.enableColorGrade && !contrastCheck.ok) {
+      clearBuilderFieldDraft("contrast");
+      showLocalError(contrastCheck.message);
+      return;
+    }
+
+    const tempRaw =
+      builderFieldDraftsRef.current.temperature ?? formatNumericDraft(activeDraft.temperature);
+    const tempCheck = parseStrictPresetNumber(tempRaw, {
+      label: "暖色",
+      min: -1,
+      max: 1,
+      allowNegative: true,
+    });
+    if (activeDraft.enableColorGrade && !tempCheck.ok) {
+      clearBuilderFieldDraft("temperature");
+      showLocalError(tempCheck.message);
+      return;
+    }
+
+    const id = activeDraft.isEditingExisting
+      ? activeDraft.id
+      : slugifyScenePresetId(nameCheck.value, "scene_custom");
+    const subOpt = subtitleOptions.find((opt) => opt.id === activeDraft.subtitlePresetId);
     const subtitleDefault: PresetSubtitleTemplateDto | null = subOpt
       ? {
           fontFamily: subOpt.style.fontFamily,
@@ -943,12 +1577,12 @@ export function SceneCompositionPresetsPanel({
 
     const payload: SceneCompositionPresetDto_Deserialize = {
       id,
-      name,
-      description: builderDraft.description.trim(),
+      name: nameCheck.value,
+      description: descCheck.value,
       isBuiltin: false,
-      tags: ["scene", "custom", `${builderDraft.slots.length}slots`],
-      defaultDurationMs: Math.max(500, Math.round((builderDraft.defaultDurationSec || 4) * 1000)),
-      slots: builderDraft.slots.map((slot) => ({
+      tags: ["scene", "custom", `${validatedSlots.length}slots`],
+      defaultDurationMs: Math.round(durCheck.value * 1000),
+      slots: validatedSlots.map((slot) => ({
         ...slot,
         crop: slot.crop ?? null,
         colorGrade: slot.colorGrade ?? null,
@@ -958,24 +1592,41 @@ export function SceneCompositionPresetsPanel({
         transitionIn: slot.transitionIn ?? null,
         transitionDurationMs: slot.transitionDurationMs ?? null,
       })),
-      overlays: builderDraft.overlays,
-      sceneColorGrade: builderDraft.enableColorGrade
+      overlays: activeDraft.overlays,
+      sceneColorGrade: activeDraft.enableColorGrade
         ? {
             exposure: 0,
-            contrast: builderDraft.contrast,
+            contrast: contrastCheck.ok ? contrastCheck.value : activeDraft.contrast,
             highlights: -0.04,
             shadows: -0.08,
             saturation: -0.05,
-            temperature: builderDraft.temperature,
+            temperature: tempCheck.ok ? tempCheck.value : activeDraft.temperature,
             tint: 0,
           }
         : null,
       subtitleDefault,
     };
 
-    const saved = await scenePresetsStoreActions.savePreset(payload);
-    if (saved) {
+    const startToken = syncTokenRef.current;
+    actionLockRef.current = true;
+    setLocalFeedback(null);
+    try {
+      const saved = await scenePresetsStoreActions.savePreset(payload);
+      if (!mountedRef.current || startToken !== syncTokenRef.current) return;
+      if (!saved) {
+        showLocalError(getScenePresetsState().lastError ?? "シーンプリセットの保存に失敗しました");
+        return;
+      }
+      suppressBuilderBlurRef.current = true;
+      builderFieldDraftsRef.current = {};
+      setBuilderFieldDrafts({});
       setBuilderDraft(null);
+    } catch (err) {
+      if (mountedRef.current && startToken === syncTokenRef.current) {
+        showLocalError(err instanceof Error ? err.message : "シーンプリセットの保存に失敗しました");
+      }
+    } finally {
+      actionLockRef.current = false;
     }
   };
 
@@ -1049,7 +1700,7 @@ export function SceneCompositionPresetsPanel({
     idx: number,
     updater: (slot: SceneSlotSpecDto_Serialize) => SceneSlotSpecDto_Serialize,
   ) => {
-    setBuilderDraft((prev) => {
+    updateBuilderDraftSync((prev) => {
       if (!prev) return prev;
       const nextSlots = prev.slots.map((s, i) => (i === idx ? updater(s) : s));
       return { ...prev, slots: nextSlots };
@@ -1064,6 +1715,56 @@ export function SceneCompositionPresetsPanel({
     [store.presets],
   );
 
+  // Exclusive single-banner priority: localError > store.lastError > localStatus > store.statusMessage
+  const activeBanner: { kind: "alert" | "status"; message: string } | null =
+    localFeedback?.kind === "alert"
+      ? localFeedback
+      : store.lastError
+        ? { kind: "alert", message: store.lastError }
+        : localFeedback?.kind === "status"
+          ? localFeedback
+          : store.statusMessage
+            ? { kind: "status", message: store.statusMessage }
+            : null;
+
+  const getBuilderSlotFieldValue = (field: string, fallback: number): string => {
+    const key = `slot_${selectedBuilderSlotIdx}_${field}`;
+    return key in builderFieldDrafts ? builderFieldDrafts[key] : formatNumericDraft(fallback);
+  };
+
+  const commitBuilderSlotNumber = (
+    field: string,
+    opts: { label: string; min: number; max: number; integer?: boolean; allowNegative?: boolean },
+    onValid: (val: number) => void,
+  ) => {
+    const key = `slot_${selectedBuilderSlotIdx}_${field}`;
+    if (!(key in builderFieldDraftsRef.current)) return;
+    const raw = builderFieldDraftsRef.current[key];
+    const parsed = parseStrictPresetNumber(raw, opts);
+    clearBuilderFieldDraft(key);
+    if (!parsed.ok) {
+      showLocalError(parsed.message);
+      return;
+    }
+    onValid(parsed.value);
+  };
+
+  const commitBuilderTopNumber = (
+    key: "defaultDurationSec" | "contrast" | "temperature",
+    opts: { label: string; min: number; max: number; allowNegative?: boolean },
+    onValid: (val: number) => void,
+  ) => {
+    if (!(key in builderFieldDraftsRef.current)) return;
+    const raw = builderFieldDraftsRef.current[key];
+    const parsed = parseStrictPresetNumber(raw, opts);
+    clearBuilderFieldDraft(key);
+    if (!parsed.ok) {
+      showLocalError(parsed.message);
+      return;
+    }
+    onValid(parsed.value);
+  };
+
   return (
     <div
       data-testid="scene-composition-presets-panel"
@@ -1075,11 +1776,15 @@ export function SceneCompositionPresetsPanel({
           <button
             type="button"
             data-testid="scene-preset-new-btn"
+            disabled={isBusy}
             onClick={() => {
+              if (isBusy || actionLockRef.current) return;
+              builderFieldDraftsRef.current = {};
+              setBuilderFieldDrafts({});
               setBuilderDraft(createEmptyBuilderDraft());
               setSelectedBuilderSlotIdx(0);
             }}
-            className="flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-semibold text-[var(--text-primary)] enabled:hover:brightness-110"
+            className="flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-semibold text-[var(--text-primary)] enabled:hover:bg-[var(--tone-blue-bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
             <Plus className="h-3 w-3 shrink-0" />
             <span>新規作成</span>
@@ -1088,8 +1793,21 @@ export function SceneCompositionPresetsPanel({
             type="button"
             data-testid="scene-preset-capture-toggle-btn"
             aria-expanded={captureOpen}
-            onClick={() => setCaptureOpen((open) => !open)}
-            className={`flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border px-2 text-[10px] font-medium transition-colors ${
+            disabled={isBusy}
+            onClick={() => {
+              if (isBusy || actionLockRef.current) return;
+              setCaptureOpen((open) => {
+                if (open) {
+                  suppressCaptureBlurRef.current = true;
+                  captureStartDraftRef.current = lastValidCaptureStartRef.current;
+                  captureEndDraftRef.current = lastValidCaptureEndRef.current;
+                  setCaptureStartSec(lastValidCaptureStartRef.current);
+                  setCaptureEndSec(lastValidCaptureEndRef.current);
+                }
+                return !open;
+              });
+            }}
+            className={`flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border px-2 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
               captureOpen
                 ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                 : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -1120,7 +1838,14 @@ export function SceneCompositionPresetsPanel({
             <button
               type="button"
               aria-label="プリセット化フォームを閉じる"
-              onClick={() => setCaptureOpen(false)}
+              onClick={() => {
+                suppressCaptureBlurRef.current = true;
+                setCaptureOpen(false);
+                captureStartDraftRef.current = lastValidCaptureStartRef.current;
+                captureEndDraftRef.current = lastValidCaptureEndRef.current;
+                setCaptureStartSec(lastValidCaptureStartRef.current);
+                setCaptureEndSec(lastValidCaptureEndRef.current);
+              }}
               className="flex h-4 w-4 shrink-0 items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             >
               <X className="h-3 w-3" />
@@ -1132,42 +1857,94 @@ export function SceneCompositionPresetsPanel({
               <input
                 type="text"
                 data-testid="scene-capture-name-input"
+                disabled={isBusy}
                 value={captureName}
-                onChange={(e) => setCaptureName(e.target.value)}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  captureNameRef.current = next;
+                  setCaptureName(next);
+                }}
+                onKeyDown={(e) => {
+                  if (isImeComposingKeyEvent(e) || e.repeat) return;
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    suppressCaptureBlurRef.current = true;
+                    void handleCaptureTimelineRange();
+                  }
+                }}
                 placeholder="例: イントロ3段スライド"
-                className="h-[24px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-[11px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+                className="h-[24px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-[11px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none disabled:cursor-not-allowed disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               />
             </label>
             <label className="w-[74px] shrink-0 space-y-0.5 text-[10px] text-[var(--text-secondary)]">
               <span>開始 (秒)</span>
               <input
-                type="number"
-                step="0.1"
-                min="0"
+                type="text"
+                inputMode="decimal"
                 data-testid="scene-capture-start-input"
+                disabled={isBusy}
                 value={captureStartSec}
-                onChange={(e) => setCaptureStartSec(e.target.value)}
-                className="h-[24px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[11px] text-[var(--text-primary)] tabular-nums focus:border-[var(--accent-focus)] focus:outline-none"
+                onChange={(e) => {
+                  const next = e.target.value;
+                  captureStartDraftRef.current = next;
+                  setCaptureStartSec(next);
+                }}
+                onBlur={() => {
+                  if (suppressCaptureBlurRef.current) {
+                    suppressCaptureBlurRef.current = false;
+                    return;
+                  }
+                  commitCaptureStartField();
+                }}
+                onKeyDown={(e) => {
+                  if (isImeComposingKeyEvent(e) || e.repeat) return;
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    suppressCaptureBlurRef.current = true;
+                    commitCaptureStartField();
+                  }
+                }}
+                className="h-[24px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[11px] text-[var(--text-primary)] tabular-nums focus:border-[var(--accent-focus)] focus:outline-none disabled:cursor-not-allowed disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               />
             </label>
             <label className="w-[74px] shrink-0 space-y-0.5 text-[10px] text-[var(--text-secondary)]">
               <span>終了 (秒)</span>
               <input
-                type="number"
-                step="0.1"
-                min="0.1"
+                type="text"
+                inputMode="decimal"
                 data-testid="scene-capture-end-input"
+                disabled={isBusy}
                 value={captureEndSec}
-                onChange={(e) => setCaptureEndSec(e.target.value)}
-                className="h-[24px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[11px] text-[var(--text-primary)] tabular-nums focus:border-[var(--accent-focus)] focus:outline-none"
+                onChange={(e) => {
+                  const next = e.target.value;
+                  captureEndManualRef.current = true;
+                  captureEndDraftRef.current = next;
+                  setCaptureEndSec(next);
+                }}
+                onBlur={() => {
+                  if (suppressCaptureBlurRef.current) {
+                    suppressCaptureBlurRef.current = false;
+                    return;
+                  }
+                  commitCaptureEndField();
+                }}
+                onKeyDown={(e) => {
+                  if (isImeComposingKeyEvent(e) || e.repeat) return;
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    suppressCaptureBlurRef.current = true;
+                    commitCaptureEndField();
+                  }
+                }}
+                className="h-[24px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[11px] text-[var(--text-primary)] tabular-nums focus:border-[var(--accent-focus)] focus:outline-none disabled:cursor-not-allowed disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               />
             </label>
             <button
               type="button"
               data-testid="scene-preset-capture-submit-btn"
-              disabled={store.busyAction === "capture"}
+              disabled={isBusy}
               onClick={() => void handleCaptureTimelineRange()}
-              className="flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2.5 text-[10px] font-semibold text-[var(--text-primary)] enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+              className="flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2.5 text-[10px] font-semibold text-[var(--text-primary)] enabled:hover:bg-[var(--tone-blue-bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               <Check className="h-3 w-3 shrink-0" />
               <span>区間を保存</span>
@@ -1176,27 +1953,27 @@ export function SceneCompositionPresetsPanel({
         </div>
       )}
 
-      {/* Feedback Status / Error Strip */}
-      {(store.statusMessage || store.lastError) && (
+      {/* Exclusive Single Feedback Status / Error Strip */}
+      {activeBanner && (
         <div
-          role={store.lastError ? "alert" : "status"}
+          role={activeBanner.kind === "alert" ? "alert" : "status"}
           data-testid={
-            store.lastError ? "scene-presets-error-banner" : "scene-presets-status-banner"
+            activeBanner.kind === "alert"
+              ? "scene-presets-error-banner"
+              : "scene-presets-status-banner"
           }
           className={`flex items-center justify-between gap-2 border-b px-2.5 py-1.5 text-[10px] ${
-            store.lastError
+            activeBanner.kind === "alert"
               ? "border-[var(--btn-danger-border)] bg-[var(--toast-error-bg)] text-[var(--btn-danger-fg)]"
               : "border-[var(--tone-emerald-border)] bg-[var(--toast-success-bg)] text-[var(--tone-emerald-fg)]"
           }`}
         >
-          <span className="min-w-0 flex-1 leading-snug">
-            {store.lastError ?? store.statusMessage}
-          </span>
+          <span className="min-w-0 flex-1 leading-snug">{activeBanner.message}</span>
           <button
             type="button"
             aria-label="通知を閉じる"
-            onClick={() => scenePresetsStoreActions.clearFeedback()}
-            className="shrink-0 rounded-[2px] p-0.5 hover:bg-black/20"
+            onClick={clearAllFeedback}
+            className="shrink-0 rounded-[2px] p-0.5 hover:bg-[var(--bg-hover)]"
           >
             <X className="h-3 w-3" />
           </button>
@@ -1215,14 +1992,36 @@ export function SceneCompositionPresetsPanel({
                 aria-label="シーン構成プリセットを検索"
                 placeholder="シーン検索（縦3段 / フィルム / 黒帯）"
                 value={store.searchText}
-                onChange={(e) => scenePresetsStoreActions.setSearchText(e.target.value)}
+                onFocus={() => setSearchFocused(true)}
+                onBlur={() => setSearchFocused(false)}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  searchTextRef.current = next;
+                  scenePresetsStoreActions.setSearchText(next);
+                }}
+                onKeyDown={(e) => {
+                  if (isImeComposingKeyEvent(e) || e.repeat) return;
+                  if (e.key === "Escape") {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (searchTextRef.current.length > 0) {
+                      searchTextRef.current = "";
+                      scenePresetsStoreActions.setSearchText("");
+                    } else {
+                      setSearchFocused(false);
+                    }
+                  }
+                }}
                 className="h-[24px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] pr-6 pl-7 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
               />
               {store.searchText && (
                 <button
                   type="button"
                   aria-label="シーン検索をクリア"
-                  onClick={() => scenePresetsStoreActions.setSearchText("")}
+                  onClick={() => {
+                    searchTextRef.current = "";
+                    scenePresetsStoreActions.setSearchText("");
+                  }}
                   className="absolute right-1.5 flex h-4 w-4 items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                 >
                   <X className="h-3 w-3" />
@@ -1256,11 +2055,16 @@ export function SceneCompositionPresetsPanel({
                     >
                       <button
                         type="button"
+                        disabled={isBusy}
                         onClick={() => {
+                          if (isBusy || actionLockRef.current) return;
+                          suppressBuilderBlurRef.current = true;
+                          builderFieldDraftsRef.current = {};
+                          setBuilderFieldDrafts({});
                           setBuilderDraft(null);
                           scenePresetsStoreActions.selectPreset(preset.id);
                         }}
-                        className="flex w-full items-start gap-2 p-1.5 text-left focus:outline-none"
+                        className="flex w-full items-start gap-2 p-1.5 text-left focus:outline-none disabled:cursor-not-allowed disabled:opacity-100"
                       >
                         <SceneLayoutSvgPreview
                           preset={preset}
@@ -1335,17 +2139,24 @@ export function SceneCompositionPresetsPanel({
                     <button
                       type="button"
                       data-testid="scene-builder-cancel-btn"
-                      onClick={() => setBuilderDraft(null)}
-                      className="h-[24px] shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                      disabled={isBusy}
+                      onClick={() => {
+                        if (isBusy || actionLockRef.current) return;
+                        suppressBuilderBlurRef.current = true;
+                        builderFieldDraftsRef.current = {};
+                        setBuilderFieldDrafts({});
+                        setBuilderDraft(null);
+                      }}
+                      className="h-[24px] shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                     >
                       キャンセル
                     </button>
                     <button
                       type="button"
                       data-testid="scene-builder-save-btn"
-                      disabled={store.busyAction === "save"}
+                      disabled={isBusy}
                       onClick={() => void handleSaveBuilder()}
-                      className="flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2.5 text-[10px] font-semibold text-[var(--text-primary)] enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                      className="flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2.5 text-[10px] font-semibold text-[var(--text-primary)] enabled:hover:bg-[var(--tone-blue-bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                     >
                       <Check className="h-3 w-3 shrink-0" />
                       <span>プリセットを保存</span>
@@ -1369,32 +2180,67 @@ export function SceneCompositionPresetsPanel({
                     <input
                       type="text"
                       data-testid="scene-builder-name-input"
+                      disabled={isBusy}
                       value={builderDraft.name}
                       onChange={(e) =>
-                        setBuilderDraft((prev) => (prev ? { ...prev, name: e.target.value } : prev))
+                        updateBuilderDraftSync((prev) =>
+                          prev ? { ...prev, name: e.target.value } : prev,
+                        )
                       }
-                      className="h-[24px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-[11px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+                      onKeyDown={(e) => {
+                        if (isImeComposingKeyEvent(e) || e.repeat) return;
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          suppressBuilderBlurRef.current = true;
+                          void handleSaveBuilder();
+                        }
+                      }}
+                      className="h-[24px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-[11px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none disabled:cursor-not-allowed disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                     />
                   </label>
                   <label className="space-y-0.5 text-[10px] text-[var(--text-secondary)]">
                     <span>全体の尺 (秒)</span>
                     <input
-                      type="number"
-                      step="0.5"
-                      min="0.5"
+                      type="text"
+                      inputMode="decimal"
                       data-testid="scene-builder-duration-input"
-                      value={builderDraft.defaultDurationSec}
-                      onChange={(e) =>
-                        setBuilderDraft((prev) =>
-                          prev
-                            ? {
-                                ...prev,
-                                defaultDurationSec: Math.max(0.5, Number(e.target.value) || 4),
-                              }
-                            : prev,
-                        )
+                      disabled={isBusy}
+                      value={
+                        "defaultDurationSec" in builderFieldDrafts
+                          ? builderFieldDrafts.defaultDurationSec
+                          : formatNumericDraft(builderDraft.defaultDurationSec)
                       }
-                      className="h-[24px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-[11px] text-[var(--text-primary)] tabular-nums focus:border-[var(--accent-focus)] focus:outline-none"
+                      onChange={(e) => setBuilderDraftValue("defaultDurationSec", e.target.value)}
+                      onBlur={() => {
+                        if (suppressBuilderBlurRef.current) {
+                          suppressBuilderBlurRef.current = false;
+                          return;
+                        }
+                        commitBuilderTopNumber(
+                          "defaultDurationSec",
+                          { label: "全体の尺 (秒)", min: 0.5, max: 3600 },
+                          (val) =>
+                            setBuilderDraft((prev) =>
+                              prev ? { ...prev, defaultDurationSec: val } : prev,
+                            ),
+                        );
+                      }}
+                      onKeyDown={(e) => {
+                        if (isImeComposingKeyEvent(e) || e.repeat) return;
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          suppressBuilderBlurRef.current = true;
+                          commitBuilderTopNumber(
+                            "defaultDurationSec",
+                            { label: "全体の尺 (秒)", min: 0.5, max: 3600 },
+                            (val) =>
+                              setBuilderDraft((prev) =>
+                                prev ? { ...prev, defaultDurationSec: val } : prev,
+                              ),
+                          );
+                        }
+                      }}
+                      className="h-[24px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-[11px] text-[var(--text-primary)] tabular-nums focus:border-[var(--accent-focus)] focus:outline-none disabled:cursor-not-allowed disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                     />
                   </label>
                 </div>
@@ -1428,7 +2274,8 @@ export function SceneCompositionPresetsPanel({
                         });
                         setSelectedBuilderSlotIdx(builderDraft.slots.length);
                       }}
-                      className="flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-semibold text-[var(--text-primary)] enabled:hover:brightness-110"
+                      disabled={isBusy}
+                      className="flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-semibold text-[var(--text-primary)] enabled:hover:bg-[var(--tone-blue-bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                     >
                       <Plus className="h-3 w-3 shrink-0" />
                       <span>スロット追加</span>
@@ -1473,8 +2320,11 @@ export function SceneCompositionPresetsPanel({
                         <button
                           type="button"
                           data-testid="scene-builder-remove-slot-btn"
-                          disabled={builderDraft.slots.length <= 1}
+                          disabled={isBusy || builderDraft.slots.length <= 1}
                           onClick={() => {
+                            if (isBusy || actionLockRef.current) return;
+                            builderFieldDraftsRef.current = {};
+                            setBuilderFieldDrafts({});
                             setBuilderDraft((prev) => {
                               if (!prev || prev.slots.length <= 1) return prev;
                               const next = prev.slots.filter(
@@ -1497,6 +2347,7 @@ export function SceneCompositionPresetsPanel({
                           <input
                             type="text"
                             data-testid="scene-builder-slot-label"
+                            disabled={isBusy}
                             value={activeBuilderSlot.label}
                             onChange={(e) =>
                               updateBuilderSlot(selectedBuilderSlotIdx, (s) => ({
@@ -1504,117 +2355,315 @@ export function SceneCompositionPresetsPanel({
                                 label: e.target.value,
                               }))
                             }
-                            className="h-[22px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)]"
+                            onKeyDown={(e) => {
+                              if (isImeComposingKeyEvent(e) || e.repeat) return;
+                              if (e.key === "Enter") {
+                                e.preventDefault();
+                                suppressBuilderBlurRef.current = true;
+                                const currentSlot =
+                                  builderDraftRef.current?.slots[selectedBuilderSlotIdx] ??
+                                  activeBuilderSlot;
+                                const check = validateScenePresetText(
+                                  currentSlot.label,
+                                  `スロット #${selectedBuilderSlotIdx + 1} のラベル`,
+                                  MAX_SLOT_LABEL_LENGTH,
+                                );
+                                if (!check.ok) showLocalError(check.message);
+                              }
+                            }}
+                            className="h-[22px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] disabled:cursor-not-allowed disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                           />
                         </label>
                         <label className="space-y-0.5 text-[10px] text-[var(--text-secondary)]">
                           <span>重ね順 (Z)</span>
                           <input
-                            type="number"
-                            min="0"
-                            step="1"
-                            value={activeBuilderSlot.zOrder}
+                            type="text"
+                            inputMode="numeric"
+                            data-testid="scene-builder-slot-z-input"
+                            disabled={isBusy}
+                            value={getBuilderSlotFieldValue("zOrder", activeBuilderSlot.zOrder)}
                             onChange={(e) =>
-                              updateBuilderSlot(selectedBuilderSlotIdx, (s) => ({
-                                ...s,
-                                zOrder: Math.max(0, Math.round(Number(e.target.value) || 0)),
-                              }))
+                              setBuilderDraftValue(
+                                `slot_${selectedBuilderSlotIdx}_zOrder`,
+                                e.target.value,
+                              )
                             }
-                            className="h-[22px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] tabular-nums"
+                            onBlur={() => {
+                              if (suppressBuilderBlurRef.current) {
+                                suppressBuilderBlurRef.current = false;
+                                return;
+                              }
+                              commitBuilderSlotNumber(
+                                "zOrder",
+                                { label: "重ね順 (Z)", min: 0, max: 99, integer: true },
+                                (val) =>
+                                  updateBuilderSlot(selectedBuilderSlotIdx, (s) => ({
+                                    ...s,
+                                    zOrder: val,
+                                  })),
+                              );
+                            }}
+                            onKeyDown={(e) => {
+                              if (isImeComposingKeyEvent(e) || e.repeat) return;
+                              if (e.key === "Enter") {
+                                e.preventDefault();
+                                suppressBuilderBlurRef.current = true;
+                                commitBuilderSlotNumber(
+                                  "zOrder",
+                                  { label: "重ね順 (Z)", min: 0, max: 99, integer: true },
+                                  (val) =>
+                                    updateBuilderSlot(selectedBuilderSlotIdx, (s) => ({
+                                      ...s,
+                                      zOrder: val,
+                                    })),
+                                );
+                              }
+                            }}
+                            className="h-[22px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] tabular-nums disabled:cursor-not-allowed disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                           />
                         </label>
                         <label className="space-y-0.5 text-[10px] text-[var(--text-secondary)]">
                           <span>開始時間差 (ms)</span>
                           <input
-                            type="number"
-                            min="0"
-                            step="50"
-                            value={activeBuilderSlot.startOffsetMs}
+                            type="text"
+                            inputMode="numeric"
+                            data-testid="scene-builder-slot-offset-input"
+                            disabled={isBusy}
+                            value={getBuilderSlotFieldValue(
+                              "startOffsetMs",
+                              activeBuilderSlot.startOffsetMs,
+                            )}
                             onChange={(e) =>
-                              updateBuilderSlot(selectedBuilderSlotIdx, (s) => ({
-                                ...s,
-                                startOffsetMs: Math.max(0, Math.round(Number(e.target.value) || 0)),
-                              }))
+                              setBuilderDraftValue(
+                                `slot_${selectedBuilderSlotIdx}_startOffsetMs`,
+                                e.target.value,
+                              )
                             }
-                            className="h-[22px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] tabular-nums"
+                            onBlur={() => {
+                              if (suppressBuilderBlurRef.current) {
+                                suppressBuilderBlurRef.current = false;
+                                return;
+                              }
+                              commitBuilderSlotNumber(
+                                "startOffsetMs",
+                                { label: "開始時間差 (ms)", min: 0, max: 600000, integer: true },
+                                (val) =>
+                                  updateBuilderSlot(selectedBuilderSlotIdx, (s) => ({
+                                    ...s,
+                                    startOffsetMs: val,
+                                  })),
+                              );
+                            }}
+                            onKeyDown={(e) => {
+                              if (isImeComposingKeyEvent(e) || e.repeat) return;
+                              if (e.key === "Enter") {
+                                e.preventDefault();
+                                suppressBuilderBlurRef.current = true;
+                                commitBuilderSlotNumber(
+                                  "startOffsetMs",
+                                  { label: "開始時間差 (ms)", min: 0, max: 600000, integer: true },
+                                  (val) =>
+                                    updateBuilderSlot(selectedBuilderSlotIdx, (s) => ({
+                                      ...s,
+                                      startOffsetMs: val,
+                                    })),
+                                );
+                              }
+                            }}
+                            className="h-[22px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] tabular-nums disabled:cursor-not-allowed disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                           />
                         </label>
 
                         <label className="space-y-0.5 text-[10px] text-[var(--text-secondary)]">
                           <span>X位置</span>
                           <input
-                            type="number"
-                            step="0.05"
-                            min="-1"
-                            max="1"
-                            value={activeBuilderSlot.posX ?? 0}
-                            onChange={(e) => {
-                              const posX = Number(e.target.value) || 0;
-                              updateBuilderSlot(selectedBuilderSlotIdx, (s) => {
-                                const ent = detectSlotEntranceKind(s);
-                                return {
-                                  ...s,
-                                  posX,
-                                  keyframes:
-                                    ent === "none"
-                                      ? s.keyframes
-                                      : buildSlotEntranceKeyframes(
-                                          ent,
-                                          posX,
-                                          s.posY ?? 0,
-                                          s.scale ?? 1,
-                                        ),
-                                };
-                              });
+                            type="text"
+                            inputMode="decimal"
+                            data-testid="scene-builder-slot-posx-input"
+                            disabled={isBusy}
+                            value={getBuilderSlotFieldValue("posX", activeBuilderSlot.posX ?? 0)}
+                            onChange={(e) =>
+                              setBuilderDraftValue(
+                                `slot_${selectedBuilderSlotIdx}_posX`,
+                                e.target.value,
+                              )
+                            }
+                            onBlur={() => {
+                              if (suppressBuilderBlurRef.current) {
+                                suppressBuilderBlurRef.current = false;
+                                return;
+                              }
+                              commitBuilderSlotNumber(
+                                "posX",
+                                { label: "X位置", min: -1, max: 1, allowNegative: true },
+                                (posX) =>
+                                  updateBuilderSlot(selectedBuilderSlotIdx, (s) => {
+                                    const ent = detectSlotEntranceKind(s);
+                                    return {
+                                      ...s,
+                                      posX,
+                                      keyframes:
+                                        ent === "none"
+                                          ? s.keyframes
+                                          : buildSlotEntranceKeyframes(
+                                              ent,
+                                              posX,
+                                              s.posY ?? 0,
+                                              s.scale ?? 1,
+                                            ),
+                                    };
+                                  }),
+                              );
                             }}
-                            className="h-[22px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] tabular-nums"
+                            onKeyDown={(e) => {
+                              if (isImeComposingKeyEvent(e) || e.repeat) return;
+                              if (e.key === "Enter") {
+                                e.preventDefault();
+                                suppressBuilderBlurRef.current = true;
+                                commitBuilderSlotNumber(
+                                  "posX",
+                                  { label: "X位置", min: -1, max: 1, allowNegative: true },
+                                  (posX) =>
+                                    updateBuilderSlot(selectedBuilderSlotIdx, (s) => {
+                                      const ent = detectSlotEntranceKind(s);
+                                      return {
+                                        ...s,
+                                        posX,
+                                        keyframes:
+                                          ent === "none"
+                                            ? s.keyframes
+                                            : buildSlotEntranceKeyframes(
+                                                ent,
+                                                posX,
+                                                s.posY ?? 0,
+                                                s.scale ?? 1,
+                                              ),
+                                      };
+                                    }),
+                                );
+                              }
+                            }}
+                            className="h-[22px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] tabular-nums disabled:cursor-not-allowed disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                           />
                         </label>
                         <label className="space-y-0.5 text-[10px] text-[var(--text-secondary)]">
                           <span>Y位置</span>
                           <input
-                            type="number"
-                            step="0.05"
-                            min="-1"
-                            max="1"
-                            value={activeBuilderSlot.posY ?? 0}
-                            onChange={(e) => {
-                              const posY = Number(e.target.value) || 0;
-                              updateBuilderSlot(selectedBuilderSlotIdx, (s) => {
-                                const ent = detectSlotEntranceKind(s);
-                                return {
-                                  ...s,
-                                  posY,
-                                  keyframes:
-                                    ent === "none"
-                                      ? s.keyframes
-                                      : buildSlotEntranceKeyframes(
-                                          ent,
-                                          s.posX ?? 0,
-                                          posY,
-                                          s.scale ?? 1,
-                                        ),
-                                };
-                              });
+                            type="text"
+                            inputMode="decimal"
+                            data-testid="scene-builder-slot-posy-input"
+                            disabled={isBusy}
+                            value={getBuilderSlotFieldValue("posY", activeBuilderSlot.posY ?? 0)}
+                            onChange={(e) =>
+                              setBuilderDraftValue(
+                                `slot_${selectedBuilderSlotIdx}_posY`,
+                                e.target.value,
+                              )
+                            }
+                            onBlur={() => {
+                              if (suppressBuilderBlurRef.current) {
+                                suppressBuilderBlurRef.current = false;
+                                return;
+                              }
+                              commitBuilderSlotNumber(
+                                "posY",
+                                { label: "Y位置", min: -1, max: 1, allowNegative: true },
+                                (posY) =>
+                                  updateBuilderSlot(selectedBuilderSlotIdx, (s) => {
+                                    const ent = detectSlotEntranceKind(s);
+                                    return {
+                                      ...s,
+                                      posY,
+                                      keyframes:
+                                        ent === "none"
+                                          ? s.keyframes
+                                          : buildSlotEntranceKeyframes(
+                                              ent,
+                                              s.posX ?? 0,
+                                              posY,
+                                              s.scale ?? 1,
+                                            ),
+                                    };
+                                  }),
+                              );
                             }}
-                            className="h-[22px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] tabular-nums"
+                            onKeyDown={(e) => {
+                              if (isImeComposingKeyEvent(e) || e.repeat) return;
+                              if (e.key === "Enter") {
+                                e.preventDefault();
+                                suppressBuilderBlurRef.current = true;
+                                commitBuilderSlotNumber(
+                                  "posY",
+                                  { label: "Y位置", min: -1, max: 1, allowNegative: true },
+                                  (posY) =>
+                                    updateBuilderSlot(selectedBuilderSlotIdx, (s) => {
+                                      const ent = detectSlotEntranceKind(s);
+                                      return {
+                                        ...s,
+                                        posY,
+                                        keyframes:
+                                          ent === "none"
+                                            ? s.keyframes
+                                            : buildSlotEntranceKeyframes(
+                                                ent,
+                                                s.posX ?? 0,
+                                                posY,
+                                                s.scale ?? 1,
+                                              ),
+                                      };
+                                    }),
+                                );
+                              }
+                            }}
+                            className="h-[22px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] tabular-nums disabled:cursor-not-allowed disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                           />
                         </label>
                         <label className="space-y-0.5 text-[10px] text-[var(--text-secondary)]">
                           <span>拡大率</span>
                           <input
-                            type="number"
-                            step="0.05"
-                            min="0.1"
-                            max="3"
-                            value={activeBuilderSlot.scale ?? 1}
+                            type="text"
+                            inputMode="decimal"
+                            data-testid="scene-builder-slot-scale-input"
+                            disabled={isBusy}
+                            value={getBuilderSlotFieldValue("scale", activeBuilderSlot.scale ?? 1)}
                             onChange={(e) =>
-                              updateBuilderSlot(selectedBuilderSlotIdx, (s) => ({
-                                ...s,
-                                scale: Math.max(0.1, Number(e.target.value) || 1),
-                              }))
+                              setBuilderDraftValue(
+                                `slot_${selectedBuilderSlotIdx}_scale`,
+                                e.target.value,
+                              )
                             }
-                            className="h-[22px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] tabular-nums"
+                            onBlur={() => {
+                              if (suppressBuilderBlurRef.current) {
+                                suppressBuilderBlurRef.current = false;
+                                return;
+                              }
+                              commitBuilderSlotNumber(
+                                "scale",
+                                { label: "拡大率", min: 0.1, max: 3 },
+                                (scale) =>
+                                  updateBuilderSlot(selectedBuilderSlotIdx, (s) => ({
+                                    ...s,
+                                    scale,
+                                  })),
+                              );
+                            }}
+                            onKeyDown={(e) => {
+                              if (isImeComposingKeyEvent(e) || e.repeat) return;
+                              if (e.key === "Enter") {
+                                e.preventDefault();
+                                suppressBuilderBlurRef.current = true;
+                                commitBuilderSlotNumber(
+                                  "scale",
+                                  { label: "拡大率", min: 0.1, max: 3 },
+                                  (scale) =>
+                                    updateBuilderSlot(selectedBuilderSlotIdx, (s) => ({
+                                      ...s,
+                                      scale,
+                                    })),
+                                );
+                              }
+                            }}
+                            className="h-[22px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] tabular-nums disabled:cursor-not-allowed disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                           />
                         </label>
                         <label className="space-y-0.5 text-[10px] text-[var(--text-secondary)]">
@@ -1676,65 +2725,159 @@ export function SceneCompositionPresetsPanel({
                         <label className="space-y-0.5 text-[10px] text-[var(--text-secondary)]">
                           <span>クロップ幅</span>
                           <input
-                            type="number"
-                            step="0.05"
-                            min="0.1"
-                            max="1"
-                            value={activeBuilderSlot.crop?.width ?? 1}
-                            onChange={(e) => {
-                              const w = Math.max(0.1, Math.min(1, Number(e.target.value) || 1));
-                              updateBuilderSlot(selectedBuilderSlotIdx, (s) => ({
-                                ...s,
-                                crop:
-                                  w >= 0.999 && (s.crop?.height ?? 1) >= 0.999
-                                    ? undefined
-                                    : {
-                                        shape: "rectangle",
-                                        x: Number(((1 - w) / 2).toFixed(3)),
-                                        y: s.crop?.y ?? 0,
-                                        width: w,
-                                        height: s.crop?.height ?? 1,
-                                        cornerRadius: 0,
-                                        feather: 0,
-                                        gradientAngleDeg: 0,
-                                        invert: false,
-                                        fitCover: false,
-                                      },
-                              }));
+                            type="text"
+                            inputMode="decimal"
+                            data-testid="scene-builder-slot-cropw-input"
+                            disabled={isBusy}
+                            value={getBuilderSlotFieldValue(
+                              "cropW",
+                              activeBuilderSlot.crop?.width ?? 1,
+                            )}
+                            onChange={(e) =>
+                              setBuilderDraftValue(
+                                `slot_${selectedBuilderSlotIdx}_cropW`,
+                                e.target.value,
+                              )
+                            }
+                            onBlur={() => {
+                              if (suppressBuilderBlurRef.current) {
+                                suppressBuilderBlurRef.current = false;
+                                return;
+                              }
+                              commitBuilderSlotNumber(
+                                "cropW",
+                                { label: "クロップ幅", min: 0.1, max: 1 },
+                                (w) =>
+                                  updateBuilderSlot(selectedBuilderSlotIdx, (s) => ({
+                                    ...s,
+                                    crop:
+                                      w >= 0.999 && (s.crop?.height ?? 1) >= 0.999
+                                        ? undefined
+                                        : {
+                                            shape: "rectangle",
+                                            x: Number(((1 - w) / 2).toFixed(3)),
+                                            y: s.crop?.y ?? 0,
+                                            width: w,
+                                            height: s.crop?.height ?? 1,
+                                            cornerRadius: 0,
+                                            feather: 0,
+                                            gradientAngleDeg: 0,
+                                            invert: false,
+                                            fitCover: false,
+                                          },
+                                  })),
+                              );
                             }}
-                            className="h-[22px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] tabular-nums"
+                            onKeyDown={(e) => {
+                              if (isImeComposingKeyEvent(e) || e.repeat) return;
+                              if (e.key === "Enter") {
+                                e.preventDefault();
+                                suppressBuilderBlurRef.current = true;
+                                commitBuilderSlotNumber(
+                                  "cropW",
+                                  { label: "クロップ幅", min: 0.1, max: 1 },
+                                  (w) =>
+                                    updateBuilderSlot(selectedBuilderSlotIdx, (s) => ({
+                                      ...s,
+                                      crop:
+                                        w >= 0.999 && (s.crop?.height ?? 1) >= 0.999
+                                          ? undefined
+                                          : {
+                                              shape: "rectangle",
+                                              x: Number(((1 - w) / 2).toFixed(3)),
+                                              y: s.crop?.y ?? 0,
+                                              width: w,
+                                              height: s.crop?.height ?? 1,
+                                              cornerRadius: 0,
+                                              feather: 0,
+                                              gradientAngleDeg: 0,
+                                              invert: false,
+                                              fitCover: false,
+                                            },
+                                    })),
+                                );
+                              }
+                            }}
+                            className="h-[22px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] tabular-nums disabled:cursor-not-allowed disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                           />
                         </label>
                         <label className="space-y-0.5 text-[10px] text-[var(--text-secondary)]">
                           <span>クロップ高</span>
                           <input
-                            type="number"
-                            step="0.05"
-                            min="0.1"
-                            max="1"
-                            value={activeBuilderSlot.crop?.height ?? 1}
-                            onChange={(e) => {
-                              const h = Math.max(0.1, Math.min(1, Number(e.target.value) || 1));
-                              updateBuilderSlot(selectedBuilderSlotIdx, (s) => ({
-                                ...s,
-                                crop:
-                                  h >= 0.999 && (s.crop?.width ?? 1) >= 0.999
-                                    ? undefined
-                                    : {
-                                        shape: "rectangle",
-                                        x: s.crop?.x ?? 0,
-                                        y: Number(((1 - h) / 2).toFixed(3)),
-                                        width: s.crop?.width ?? 1,
-                                        height: h,
-                                        cornerRadius: 0,
-                                        feather: 0,
-                                        gradientAngleDeg: 0,
-                                        invert: false,
-                                        fitCover: false,
-                                      },
-                              }));
+                            type="text"
+                            inputMode="decimal"
+                            data-testid="scene-builder-slot-croph-input"
+                            disabled={isBusy}
+                            value={getBuilderSlotFieldValue(
+                              "cropH",
+                              activeBuilderSlot.crop?.height ?? 1,
+                            )}
+                            onChange={(e) =>
+                              setBuilderDraftValue(
+                                `slot_${selectedBuilderSlotIdx}_cropH`,
+                                e.target.value,
+                              )
+                            }
+                            onBlur={() => {
+                              if (suppressBuilderBlurRef.current) {
+                                suppressBuilderBlurRef.current = false;
+                                return;
+                              }
+                              commitBuilderSlotNumber(
+                                "cropH",
+                                { label: "クロップ高", min: 0.1, max: 1 },
+                                (h) =>
+                                  updateBuilderSlot(selectedBuilderSlotIdx, (s) => ({
+                                    ...s,
+                                    crop:
+                                      h >= 0.999 && (s.crop?.width ?? 1) >= 0.999
+                                        ? undefined
+                                        : {
+                                            shape: "rectangle",
+                                            x: s.crop?.x ?? 0,
+                                            y: Number(((1 - h) / 2).toFixed(3)),
+                                            width: s.crop?.width ?? 1,
+                                            height: h,
+                                            cornerRadius: 0,
+                                            feather: 0,
+                                            gradientAngleDeg: 0,
+                                            invert: false,
+                                            fitCover: false,
+                                          },
+                                  })),
+                              );
                             }}
-                            className="h-[22px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] tabular-nums"
+                            onKeyDown={(e) => {
+                              if (isImeComposingKeyEvent(e) || e.repeat) return;
+                              if (e.key === "Enter") {
+                                e.preventDefault();
+                                suppressBuilderBlurRef.current = true;
+                                commitBuilderSlotNumber(
+                                  "cropH",
+                                  { label: "クロップ高", min: 0.1, max: 1 },
+                                  (h) =>
+                                    updateBuilderSlot(selectedBuilderSlotIdx, (s) => ({
+                                      ...s,
+                                      crop:
+                                        h >= 0.999 && (s.crop?.width ?? 1) >= 0.999
+                                          ? undefined
+                                          : {
+                                              shape: "rectangle",
+                                              x: s.crop?.x ?? 0,
+                                              y: Number(((1 - h) / 2).toFixed(3)),
+                                              width: s.crop?.width ?? 1,
+                                              height: h,
+                                              cornerRadius: 0,
+                                              feather: 0,
+                                              gradientAngleDeg: 0,
+                                              invert: false,
+                                              fitCover: false,
+                                            },
+                                    })),
+                                );
+                              }
+                            }}
+                            className="h-[22px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] tabular-nums disabled:cursor-not-allowed disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                           />
                         </label>
                       </div>
@@ -1820,33 +2963,89 @@ export function SceneCompositionPresetsPanel({
                         <label className="flex items-center gap-1 text-[10px] text-[var(--text-secondary)]">
                           <span>コントラスト</span>
                           <input
-                            type="number"
-                            step="0.04"
-                            min="-1"
-                            max="1"
-                            value={builderDraft.contrast}
-                            onChange={(e) =>
-                              setBuilderDraft((prev) =>
-                                prev ? { ...prev, contrast: Number(e.target.value) || 0 } : prev,
-                              )
+                            type="text"
+                            inputMode="decimal"
+                            data-testid="scene-builder-contrast-input"
+                            disabled={isBusy}
+                            value={
+                              "contrast" in builderFieldDrafts
+                                ? builderFieldDrafts.contrast
+                                : formatNumericDraft(builderDraft.contrast)
                             }
-                            className="h-[20px] w-[54px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 text-[10px] text-[var(--text-primary)] tabular-nums"
+                            onChange={(e) => setBuilderDraftValue("contrast", e.target.value)}
+                            onBlur={() => {
+                              if (suppressBuilderBlurRef.current) {
+                                suppressBuilderBlurRef.current = false;
+                                return;
+                              }
+                              commitBuilderTopNumber(
+                                "contrast",
+                                { label: "コントラスト", min: -1, max: 1, allowNegative: true },
+                                (contrast) =>
+                                  setBuilderDraft((prev) => (prev ? { ...prev, contrast } : prev)),
+                              );
+                            }}
+                            onKeyDown={(e) => {
+                              if (isImeComposingKeyEvent(e) || e.repeat) return;
+                              if (e.key === "Enter") {
+                                e.preventDefault();
+                                suppressBuilderBlurRef.current = true;
+                                commitBuilderTopNumber(
+                                  "contrast",
+                                  { label: "コントラスト", min: -1, max: 1, allowNegative: true },
+                                  (contrast) =>
+                                    setBuilderDraft((prev) =>
+                                      prev ? { ...prev, contrast } : prev,
+                                    ),
+                                );
+                              }
+                            }}
+                            className="h-[20px] w-[54px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 text-[10px] text-[var(--text-primary)] tabular-nums disabled:cursor-not-allowed disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                           />
                         </label>
                         <label className="flex items-center gap-1 text-[10px] text-[var(--text-secondary)]">
                           <span>暖色</span>
                           <input
-                            type="number"
-                            step="0.04"
-                            min="-1"
-                            max="1"
-                            value={builderDraft.temperature}
-                            onChange={(e) =>
-                              setBuilderDraft((prev) =>
-                                prev ? { ...prev, temperature: Number(e.target.value) || 0 } : prev,
-                              )
+                            type="text"
+                            inputMode="decimal"
+                            data-testid="scene-builder-temp-input"
+                            disabled={isBusy}
+                            value={
+                              "temperature" in builderFieldDrafts
+                                ? builderFieldDrafts.temperature
+                                : formatNumericDraft(builderDraft.temperature)
                             }
-                            className="h-[20px] w-[54px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 text-[10px] text-[var(--text-primary)] tabular-nums"
+                            onChange={(e) => setBuilderDraftValue("temperature", e.target.value)}
+                            onBlur={() => {
+                              if (suppressBuilderBlurRef.current) {
+                                suppressBuilderBlurRef.current = false;
+                                return;
+                              }
+                              commitBuilderTopNumber(
+                                "temperature",
+                                { label: "暖色", min: -1, max: 1, allowNegative: true },
+                                (temperature) =>
+                                  setBuilderDraft((prev) =>
+                                    prev ? { ...prev, temperature } : prev,
+                                  ),
+                              );
+                            }}
+                            onKeyDown={(e) => {
+                              if (isImeComposingKeyEvent(e) || e.repeat) return;
+                              if (e.key === "Enter") {
+                                e.preventDefault();
+                                suppressBuilderBlurRef.current = true;
+                                commitBuilderTopNumber(
+                                  "temperature",
+                                  { label: "暖色", min: -1, max: 1, allowNegative: true },
+                                  (temperature) =>
+                                    setBuilderDraft((prev) =>
+                                      prev ? { ...prev, temperature } : prev,
+                                    ),
+                                );
+                              }
+                            }}
+                            className="h-[20px] w-[54px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 text-[10px] text-[var(--text-primary)] tabular-nums disabled:cursor-not-allowed disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                           />
                         </label>
                       </>
@@ -1905,11 +3104,15 @@ export function SceneCompositionPresetsPanel({
                       <button
                         type="button"
                         data-testid="scene-preset-duplicate-edit-btn"
+                        disabled={isBusy}
                         onClick={() => {
+                          if (isBusy || actionLockRef.current) return;
+                          builderFieldDraftsRef.current = {};
+                          setBuilderFieldDrafts({});
                           setBuilderDraft(createBuilderDraftFromPreset(selectedPreset, true));
                           setSelectedBuilderSlotIdx(0);
                         }}
-                        className="flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                        className="flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                       >
                         <Copy className="h-3 w-3 shrink-0" />
                         <span>複製して編集</span>
@@ -1919,11 +3122,15 @@ export function SceneCompositionPresetsPanel({
                         <button
                           type="button"
                           data-testid="scene-preset-edit-btn"
+                          disabled={isBusy}
                           onClick={() => {
+                            if (isBusy || actionLockRef.current) return;
+                            builderFieldDraftsRef.current = {};
+                            setBuilderFieldDrafts({});
                             setBuilderDraft(createBuilderDraftFromPreset(selectedPreset, false));
                             setSelectedBuilderSlotIdx(0);
                           }}
-                          className="flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                          className="flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                         >
                           <Pencil className="h-3 w-3 shrink-0" />
                           <span>編集</span>
@@ -1931,10 +3138,9 @@ export function SceneCompositionPresetsPanel({
                         <button
                           type="button"
                           data-testid="scene-preset-delete-btn"
-                          onClick={() =>
-                            void scenePresetsStoreActions.deletePreset(selectedPreset.id)
-                          }
-                          className="flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-2 text-[10px] text-[var(--btn-danger-fg)] hover:bg-[var(--btn-danger-bg-hover)]"
+                          disabled={isBusy}
+                          onClick={() => void handleDeleteSelectedPreset()}
+                          className="flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-2 text-[10px] text-[var(--btn-danger-fg)] hover:bg-[var(--btn-danger-bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                         >
                           <Trash2 className="h-3 w-3 shrink-0" />
                           <span>削除</span>
@@ -1986,16 +3192,17 @@ export function SceneCompositionPresetsPanel({
                         <button
                           type="button"
                           data-testid="scene-preset-seed-demo-media-btn"
+                          disabled={isBusy}
                           onClick={() => void handleSeedDemoMedia()}
-                          className="h-[22px] shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-semibold text-[var(--text-primary)] enabled:hover:brightness-110"
+                          className="h-[22px] shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-semibold text-[var(--text-primary)] enabled:hover:bg-[var(--tone-blue-bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                         >
-                          サンプル素材をプールへ追加
+                          {seedBusy ? "追加中..." : "サンプル素材をプールへ追加"}
                         </button>
                       )}
                       <button
                         type="button"
                         data-testid="scene-preset-autofill-btn"
-                        disabled={visualMediaPool.length === 0}
+                        disabled={isBusy || visualMediaPool.length === 0}
                         onClick={handleAutoFillSlots}
                         className="h-[22px] shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                       >
@@ -2058,24 +3265,49 @@ export function SceneCompositionPresetsPanel({
                       <label className="w-[78px] shrink-0 space-y-0.5 text-[10px] text-[var(--text-secondary)]">
                         <span>開始位置 (秒)</span>
                         <input
-                          type="number"
-                          step="0.5"
-                          min="0"
+                          type="text"
+                          inputMode="decimal"
                           data-testid="scene-apply-insert-sec"
+                          disabled={isBusy}
                           value={insertAtSec}
-                          onChange={(e) => setInsertAtSec(e.target.value)}
-                          className="h-[24px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] tabular-nums"
+                          onChange={(e) => {
+                            const next = e.target.value;
+                            insertAtDraftRef.current = next;
+                            setInsertAtSec(next);
+                          }}
+                          onBlur={() => {
+                            if (suppressApplyBlurRef.current) {
+                              suppressApplyBlurRef.current = false;
+                              return;
+                            }
+                            commitInsertAtField();
+                          }}
+                          onKeyDown={(e) => {
+                            if (isImeComposingKeyEvent(e) || e.repeat) return;
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              suppressApplyBlurRef.current = true;
+                              commitInsertAtField();
+                            }
+                          }}
+                          className="h-[24px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] tabular-nums disabled:cursor-not-allowed disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                         />
                       </label>
                       {typeof playheadMsOverride === "number" && (
                         <button
                           type="button"
-                          onClick={() =>
-                            setInsertAtSec(
-                              Number((playheadMsOverride / 1000).toFixed(2)).toString(),
-                            )
-                          }
-                          className="h-[24px] shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                          disabled={isBusy}
+                          onClick={() => {
+                            if (isBusy) return;
+                            const next = formatNumericDraft(
+                              Number((Math.max(0, playheadMsOverride) / 1000).toFixed(2)),
+                            );
+                            insertAtDraftRef.current = next;
+                            lastValidInsertAtRef.current = next;
+                            setInsertAtSec(next);
+                            setLocalFeedback((prev) => (prev?.kind === "alert" ? null : prev));
+                          }}
+                          className="h-[24px] shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                         >
                           再生位置
                         </button>
@@ -2083,19 +3315,39 @@ export function SceneCompositionPresetsPanel({
                       <label className="w-[72px] shrink-0 space-y-0.5 text-[10px] text-[var(--text-secondary)]">
                         <span>尺 (秒)</span>
                         <input
-                          type="number"
-                          step="0.5"
-                          min="0.5"
+                          type="text"
+                          inputMode="decimal"
                           data-testid="scene-apply-duration-sec"
+                          disabled={isBusy}
                           value={durationSec}
-                          onChange={(e) => setDurationSec(e.target.value)}
-                          className="h-[24px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] tabular-nums"
+                          onChange={(e) => {
+                            const next = e.target.value;
+                            durationDraftRef.current = next;
+                            setDurationSec(next);
+                          }}
+                          onBlur={() => {
+                            if (suppressApplyBlurRef.current) {
+                              suppressApplyBlurRef.current = false;
+                              return;
+                            }
+                            commitDurationField();
+                          }}
+                          onKeyDown={(e) => {
+                            if (isImeComposingKeyEvent(e) || e.repeat) return;
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              suppressApplyBlurRef.current = true;
+                              commitDurationField();
+                            }
+                          }}
+                          className="h-[24px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] tabular-nums disabled:cursor-not-allowed disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                         />
                       </label>
                       {selectedPreset.subtitleDefault && (
                         <label className="flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap text-[10px] text-[var(--text-secondary)]">
                           <input
                             type="checkbox"
+                            disabled={isBusy}
                             checked={applySubtitleDefault}
                             onChange={(e) => setApplySubtitleDefault(e.target.checked)}
                           />
@@ -2107,9 +3359,9 @@ export function SceneCompositionPresetsPanel({
                     <button
                       type="button"
                       data-testid="scene-preset-apply-btn"
-                      disabled={visualMediaPool.length === 0 || store.busyAction === "apply"}
+                      disabled={isBusy || visualMediaPool.length === 0}
                       onClick={() => void handleApplyScene()}
-                      className="flex h-[26px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-3 text-[10px] font-semibold text-[var(--text-primary)] enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                      className="flex h-[26px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-3 text-[10px] font-semibold text-[var(--text-primary)] enabled:hover:bg-[var(--tone-blue-bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                     >
                       <Play className="h-3 w-3 shrink-0" />
                       <span>タイムラインへ一括展開</span>
@@ -2155,7 +3407,7 @@ export function SceneCompositionPresetsPanel({
               <button
                 type="button"
                 data-testid="scene-subtitle-default-apply-btn"
-                disabled={store.busyAction === "subtitle"}
+                disabled={isBusy}
                 onClick={() => void handleApplySubtitleDefault()}
                 className="flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-semibold text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--accent-tint)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
