@@ -160,7 +160,16 @@ impl VectorPlacement {
     ) -> Self {
         let sx = transform.scale_x as f32 * if transform.flip_x { -1.0 } else { 1.0 };
         let sy = transform.scale_y as f32 * if transform.flip_y { -1.0 } else { 1.0 };
-        let (sin_t, cos_t) = (transform.rotation_deg as f32).to_radians().sin_cos();
+        let (sin_t, cos_t) = if transform.rotation_deg.is_finite() {
+            let (s, c) = transform
+                .rotation_deg
+                .rem_euclid(360.0)
+                .to_radians()
+                .sin_cos();
+            (s as f32, c as f32)
+        } else {
+            (f32::NAN, f32::NAN)
+        };
         Self {
             layout_width,
             layout_height,
@@ -193,9 +202,18 @@ impl VectorPlacement {
         )
     }
 
-    /// Returns `true` when the linear part has a finite, non-degenerate determinant.
+    /// Returns `true` when the placement transform has finite entries and a non-degenerate determinant.
     #[inline]
     fn is_invertible(&self) -> bool {
+        if !(self.a.is_finite()
+            && self.b.is_finite()
+            && self.c.is_finite()
+            && self.d.is_finite()
+            && self.dst_cx.is_finite()
+            && self.dst_cy.is_finite())
+        {
+            return false;
+        }
         let det = self.a * self.d - self.b * self.c;
         det.is_finite() && det.abs() > 1e-12
     }
@@ -218,7 +236,12 @@ impl VectorPlacement {
 
     /// Geometric mean scale of the placement, used for isotropic widths such as text outlines.
     pub fn mean_scale(&self) -> f32 {
-        (self.a * self.d - self.b * self.c).abs().sqrt()
+        let det = self.a * self.d - self.b * self.c;
+        if det.is_finite() {
+            det.abs().sqrt()
+        } else {
+            0.0
+        }
     }
 
     /// Converts a layout-space distance measured along the unit normal `(nx, ny)` into canvas pixels.
@@ -233,7 +256,7 @@ impl VectorPlacement {
         }
         let tx = (self.d * nx - self.c * ny) / det;
         let ty = (-self.b * nx + self.a * ny) / det;
-        let norm = (tx * tx + ty * ty).sqrt();
+        let norm = tx.hypot(ty);
         if !norm.is_finite() || norm <= 1e-9 {
             layout_distance * self.mean_scale()
         } else {
@@ -255,6 +278,9 @@ impl VectorPlacement {
             self.map(min.0 - margin, max.1 + margin),
             self.map(max.0 + margin, max.1 + margin),
         ];
+        if corners.iter().any(|p| !p.0.is_finite() || !p.1.is_finite()) {
+            return None;
+        }
         let min_x = corners.iter().map(|p| p.0).fold(f32::INFINITY, f32::min) - 2.0;
         let max_x = corners
             .iter()
@@ -311,28 +337,58 @@ pub fn plan_text_lines(
     ascent: f32,
     descent: f32,
 ) -> Vec<TextLinePlacement> {
-    let font_size = spec.font_size as f32;
-    let advance = font_size * spec.line_height as f32;
+    let raw_font_size = spec.font_size as f32;
+    let raw_line_height = spec.line_height as f32;
+    let raw_advance = raw_font_size * raw_line_height;
+    let advance = if raw_font_size.is_finite()
+        && raw_font_size > 0.0
+        && raw_line_height.is_finite()
+        && raw_line_height > 0.0
+        && raw_advance.is_finite()
+    {
+        raw_advance
+    } else {
+        0.0
+    };
     let anchor_x = layout_width as f32
         * match spec.align {
             TextAlignSpec::Left => TEXT_ANCHOR_LEFT,
             TextAlignSpec::Center => TEXT_ANCHOR_CENTER,
             TextAlignSpec::Right => TEXT_ANCHOR_RIGHT,
         };
-    let block_height = advance * line_widths.len() as f32;
+    let raw_block_height = advance * line_widths.len() as f32;
+    let block_height = if raw_block_height.is_finite() {
+        raw_block_height
+    } else {
+        0.0
+    };
     let first_center_y = layout_height as f32 * 0.5 - block_height * 0.5 + advance * 0.5;
-    let middle_to_baseline = (ascent + descent) * 0.5;
+    let safe_ascent = if ascent.is_finite() { ascent } else { 0.0 };
+    let safe_descent = if descent.is_finite() { descent } else { 0.0 };
+    let middle_to_baseline = (safe_ascent + safe_descent) * 0.5;
 
     line_widths
         .iter()
         .enumerate()
-        .map(|(index, &width)| TextLinePlacement {
-            origin_x: match spec.align {
-                TextAlignSpec::Left => anchor_x,
-                TextAlignSpec::Center => anchor_x - width * 0.5,
-                TextAlignSpec::Right => anchor_x - width,
-            },
-            baseline_y: first_center_y + advance * index as f32 + middle_to_baseline,
+        .map(|(index, &raw_width)| {
+            let width = if raw_width.is_finite() {
+                raw_width
+            } else {
+                0.0
+            };
+            let baseline = first_center_y + advance * index as f32 + middle_to_baseline;
+            TextLinePlacement {
+                origin_x: match spec.align {
+                    TextAlignSpec::Left => anchor_x,
+                    TextAlignSpec::Center => anchor_x - width * 0.5,
+                    TextAlignSpec::Right => anchor_x - width,
+                },
+                baseline_y: if baseline.is_finite() {
+                    baseline
+                } else {
+                    layout_height as f32 * 0.5
+                },
+            }
         })
         .collect()
 }
@@ -362,7 +418,7 @@ pub fn paint_text_layer(
     let outline = spec
         .outline_color_hex
         .as_deref()
-        .filter(|_| spec.outline_width > 0.0)
+        .filter(|_| spec.outline_width.is_finite() && spec.outline_width > 0.0)
         .map(parse_hex_rgba);
     let outline_coverage = match outline {
         Some(_) => dilate_coverage(
@@ -464,14 +520,20 @@ impl ShapePaint {
             };
         }
         let stroke_width = spec.stroke_width as f32;
+        let has_valid_stroke =
+            spec.stroke_width.is_finite() && spec.stroke_width > 0.0 && stroke_width.is_finite();
         Self {
             fill: spec.fill_hex.as_deref().map(parse_hex_rgba),
             stroke: spec
                 .stroke_hex
                 .as_deref()
-                .filter(|_| stroke_width > 0.0)
+                .filter(|_| has_valid_stroke)
                 .map(parse_hex_rgba),
-            stroke_half_width: stroke_width * 0.5,
+            stroke_half_width: if has_valid_stroke {
+                stroke_width * 0.5
+            } else {
+                0.0
+            },
         }
     }
 
@@ -502,42 +564,38 @@ impl ShapeGeometry {
             spec.height_px
                 .map_or(layout_h as f32 * SHAPE_BOX_RATIO * 0.5, |h| h as f32 * 0.5),
         );
-        let (line_half_width, exact_line_bounds, line_vertical) =
-            if spec.kind == ShapeKindSpec::Line {
-                match (spec.width_px, spec.height_px) {
-                    (Some(w), Some(h)) if h > w => (w as f32 * 0.5, true, true),
-                    (Some(w), Some(h)) => ((h as f32 * 0.5).min(w as f32 * 0.5), true, false),
-                    (Some(w), None) => {
-                        let lw = if spec.stroke_width > 0.0 {
-                            spec.stroke_width as f32
-                        } else {
-                            DEFAULT_LINE_WIDTH
-                        };
-                        ((lw * 0.5).min(w as f32 * 0.5), true, false)
-                    }
-                    (None, Some(h)) => (h as f32 * 0.5, false, false),
-                    (None, None) => {
-                        let lw = if spec.stroke_width > 0.0 {
-                            spec.stroke_width as f32
-                        } else {
-                            DEFAULT_LINE_WIDTH
-                        };
-                        (lw * 0.5, false, false)
-                    }
-                }
+        let safe_stroke_width = || {
+            let sw = spec.stroke_width as f32;
+            if spec.stroke_width.is_finite() && spec.stroke_width > 0.0 && sw.is_finite() {
+                sw
             } else {
-                let lw = if spec.stroke_width > 0.0 {
-                    spec.stroke_width as f32
-                } else {
-                    DEFAULT_LINE_WIDTH
-                };
-                (lw * 0.5, false, false)
-            };
+                DEFAULT_LINE_WIDTH
+            }
+        };
+        let (line_half_width, exact_line_bounds, line_vertical) = if spec.kind
+            == ShapeKindSpec::Line
+        {
+            match (spec.width_px, spec.height_px) {
+                (Some(w), Some(h)) if h > w => (w as f32 * 0.5, true, true),
+                (Some(w), Some(h)) => ((h as f32 * 0.5).min(w as f32 * 0.5), true, false),
+                (Some(w), None) => ((safe_stroke_width() * 0.5).min(w as f32 * 0.5), true, false),
+                (None, Some(h)) => (h as f32 * 0.5, false, false),
+                (None, None) => (safe_stroke_width() * 0.5, false, false),
+            }
+        } else {
+            (safe_stroke_width() * 0.5, false, false)
+        };
+        let max_corner = half.0.min(half.1);
+        let corner_radius = if spec.corner_radius.is_finite() {
+            (spec.corner_radius as f32).clamp(0.0, max_corner)
+        } else {
+            0.0
+        };
         Self {
             kind: spec.kind,
             center: (layout_w as f32 * 0.5, layout_h as f32 * 0.5),
             half,
-            corner_radius: (spec.corner_radius as f32).min(half.0.min(half.1)),
+            corner_radius,
             line_half_width,
             exact_line_bounds,
             line_vertical,
@@ -591,8 +649,8 @@ impl ShapeGeometry {
         const EPS: f32 = 0.5;
         let gx = self.signed_distance(x + EPS, y) - self.signed_distance(x - EPS, y);
         let gy = self.signed_distance(x, y + EPS) - self.signed_distance(x, y - EPS);
-        let len = (gx * gx + gy * gy).sqrt();
-        if len <= 1e-9 {
+        let len = gx.hypot(gy);
+        if !len.is_finite() || len <= 1e-9 {
             (1.0, 0.0)
         } else {
             (gx / len, gy / len)
@@ -649,18 +707,30 @@ fn dilate_coverage(mask: &TextCoverageMask, radius: f32) -> Vec<f32> {
     let y1 = gy1.saturating_add(pad).min(height);
     let region_w = x1 - x0;
     let region_h = y1 - y0;
+    let Some(region_len) = region_w.checked_mul(region_h) else {
+        return out;
+    };
 
-    let mut inside = vec![false; region_w * region_h];
+    let mut inside = vec![false; region_len];
+    let mut any_inside = false;
     for y in 0..region_h {
         for x in 0..region_w {
-            inside[y * region_w + x] = mask.coverage[(y0 + y) * width + x0 + x] >= 0.5;
+            let v = mask.coverage[(y0 + y) * width + x0 + x];
+            let is_core = v.is_finite() && v >= 0.5;
+            if is_core {
+                any_inside = true;
+            }
+            inside[y * region_w + x] = is_core;
         }
+    }
+    if !any_inside {
+        return out;
     }
     let squared = squared_distance_to_mask(&inside, region_w, region_h);
     for y in 0..region_h {
         for x in 0..region_w {
             let distance = squared[y * region_w + x].sqrt() as f32;
-            out[(y0 + y) * width + x0 + x] = (radius + 1.0 - distance).clamp(0.0, 1.0);
+            out[(y0 + y) * width + x0 + x] = clamp_unit(radius + 1.0 - distance);
         }
     }
     out
@@ -668,9 +738,12 @@ fn dilate_coverage(mask: &TextCoverageMask, radius: f32) -> Vec<f32> {
 
 fn coverage_bounds(mask: &TextCoverageMask) -> Option<(usize, usize, usize, usize)> {
     let width = mask.width as usize;
+    if width == 0 {
+        return None;
+    }
     let mut bounds: Option<(usize, usize, usize, usize)> = None;
     for (index, &value) in mask.coverage.iter().enumerate() {
-        if value <= 0.0 {
+        if !value.is_finite() || value <= 0.0 {
             continue;
         }
         let (x, y) = (index % width, index / width);
@@ -683,23 +756,41 @@ fn coverage_bounds(mask: &TextCoverageMask) -> Option<(usize, usize, usize, usiz
 }
 
 #[inline]
+fn clamp_unit(v: f32) -> f32 {
+    if v.is_nan() {
+        0.0
+    } else {
+        v.clamp(0.0, 1.0)
+    }
+}
+
+#[inline]
 fn with_alpha(color: LinearRgba, coverage: f32) -> LinearRgba {
     LinearRgba::new(
         color.r,
         color.g,
         color.b,
-        (color.a * coverage).clamp(0.0, 1.0),
+        clamp_unit(clamp_unit(color.a) * clamp_unit(coverage)),
     )
 }
 
 /// Straight-alpha "source over" of `top` onto `bottom`.
 #[inline]
 fn over(top: LinearRgba, bottom: LinearRgba) -> LinearRgba {
-    let out_a = top.a + bottom.a * (1.0 - top.a);
-    if out_a <= 1e-6 {
+    let ta = clamp_unit(top.a);
+    let ba = clamp_unit(bottom.a);
+    let out_a = ta + ba * (1.0 - ta);
+    if !out_a.is_finite() || out_a <= 1e-6 {
         return LinearRgba::TRANSPARENT;
     }
-    let mix = |t: f32, b: f32| (t * top.a + b * bottom.a * (1.0 - top.a)) / out_a;
+    let mix = |t: f32, b: f32| {
+        let v = (t * ta + b * ba * (1.0 - ta)) / out_a;
+        if v.is_finite() {
+            v.max(0.0)
+        } else {
+            0.0
+        }
+    };
     LinearRgba::new(
         mix(top.r, bottom.r),
         mix(top.g, bottom.g),

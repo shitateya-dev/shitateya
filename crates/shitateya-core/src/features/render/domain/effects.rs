@@ -323,6 +323,12 @@ pub fn apply_gaussian_blur(canvas: &mut LinearCanvas, radius: f64) -> Result<(),
 
     let w = canvas.width() as usize;
     let h = canvas.height() as usize;
+    if w == 0 || h == 0 {
+        return Ok(());
+    }
+    let count = w
+        .checked_mul(h)
+        .ok_or_else(|| RenderError::InvalidRequest("GaussianBlur buffer overflow".to_string()))?;
     let kernel = build_gaussian_kernel(radius as f32);
     let half = (kernel.len() - 1) / 2;
 
@@ -330,12 +336,21 @@ pub fn apply_gaussian_blur(canvas: &mut LinearCanvas, radius: f64) -> Result<(),
         .pixels()
         .iter()
         .map(|px| {
-            let a = px.a.clamp(0.0, 1.0);
-            [px.r * a, px.g * a, px.b * a, a]
+            let a = clamp_unit(px.a);
+            if a <= 0.0 {
+                [0.0; 4]
+            } else {
+                [
+                    sanitize_nonneg(px.r) * a,
+                    sanitize_nonneg(px.g) * a,
+                    sanitize_nonneg(px.b) * a,
+                    a,
+                ]
+            }
         })
         .collect();
 
-    let mut horizontal = vec![[0.0_f32; 4]; w * h];
+    let mut horizontal = vec![[0.0_f32; 4]; count];
     for y in 0..h {
         let row = y * w;
         for x in 0..w {
@@ -367,14 +382,14 @@ pub fn apply_gaussian_blur(canvas: &mut LinearCanvas, radius: f64) -> Result<(),
                 acc[2] += p[2] * weight;
                 acc[3] += p[3] * weight;
             }
-            let a = acc[3].clamp(0.0, 1.0);
+            let a = clamp_unit(acc[3]);
             out[row + x] = if a <= 1e-6 {
                 LinearRgba::TRANSPARENT
             } else {
                 LinearRgba::new(
-                    (acc[0] / a).max(0.0),
-                    (acc[1] / a).max(0.0),
-                    (acc[2] / a).max(0.0),
+                    sanitize_nonneg(acc[0] / a),
+                    sanitize_nonneg(acc[1] / a),
+                    sanitize_nonneg(acc[2] / a),
                     a,
                 )
             };
@@ -408,11 +423,17 @@ pub fn apply_drop_shadow(
 
     let w = canvas.width();
     let h = canvas.height();
+    if w == 0 || h == 0 {
+        return Ok(());
+    }
+    let count = (w as usize)
+        .checked_mul(h as usize)
+        .ok_or_else(|| RenderError::InvalidRequest("DropShadow buffer overflow".to_string()))?;
     let src_pixels = canvas.pixels();
     let ox = offset_x as f32;
     let oy = offset_y as f32;
 
-    let mut shadow_alpha = vec![0.0_f32; (w as usize) * (h as usize)];
+    let mut shadow_alpha = vec![0.0_f32; count];
     for y in 0..h {
         let sy = y as f32 - oy;
         let row = (y as usize) * (w as usize);
@@ -472,25 +493,36 @@ pub fn apply_stroke_border(
 
     let w = canvas.width() as usize;
     let h = canvas.height() as usize;
-    let pw = w + 2;
-    let ph = h + 2;
+    if w == 0 || h == 0 {
+        return Ok(());
+    }
+    let pw = w
+        .checked_add(2)
+        .ok_or_else(|| RenderError::InvalidRequest("StrokeBorder width overflow".to_string()))?;
+    let ph = h
+        .checked_add(2)
+        .ok_or_else(|| RenderError::InvalidRequest("StrokeBorder height overflow".to_string()))?;
+    let padded_count = pw
+        .checked_mul(ph)
+        .ok_or_else(|| RenderError::InvalidRequest("StrokeBorder buffer overflow".to_string()))?;
     const DIST_INF: f64 = 1e12;
 
     // Padded grid: 1px outer ring is outside (0.0), interior pixels with alpha <= 0.05 are outside (0.0).
-    let mut grid = vec![0.0_f64; pw * ph];
+    let mut grid = vec![0.0_f64; padded_count];
     let src_pixels = canvas.pixels();
     for y in 0..h {
         let src_row = y * w;
         let dst_row = (y + 1) * pw + 1;
         for x in 0..w {
-            if src_pixels[src_row + x].a > 0.05 {
+            let a = src_pixels[src_row + x].a;
+            if a.is_finite() && a > 0.05 {
                 grid[dst_row + x] = DIST_INF;
             }
         }
     }
 
     // Exact Felzenszwalb-Huttenlocher 2D Euclidean Distance Transform (separable 1D passes).
-    let mut temp = vec![0.0_f64; pw * ph];
+    let mut temp = vec![0.0_f64; padded_count];
     let mut row_out = vec![0.0_f64; pw];
     for y in 0..ph {
         let row_start = y * pw;
@@ -520,19 +552,22 @@ pub fn apply_stroke_border(
         let edt_row = (y + 1) * pw + 1;
         for x in 0..w {
             let px = &mut pixels[dst_row + x];
-            if px.a <= 1e-6 {
+            if !px.a.is_finite() || px.a <= 1e-6 {
+                if !px.a.is_finite() {
+                    *px = LinearRgba::TRANSPARENT;
+                }
                 continue;
             }
             let dist = grid[edt_row + x].sqrt() as f32;
-            let coverage = (width_f + 1.0 - dist).clamp(0.0, 1.0);
+            let coverage = clamp_unit(width_f + 1.0 - dist);
             if coverage <= 1e-6 {
                 continue;
             }
-            let mix = (base_alpha * coverage).clamp(0.0, 1.0);
+            let mix = clamp_unit(base_alpha * coverage);
             let inv = 1.0 - mix;
-            px.r = px.r * inv + stroke_color.r * mix;
-            px.g = px.g * inv + stroke_color.g * mix;
-            px.b = px.b * inv + stroke_color.b * mix;
+            px.r = sanitize_nonneg(px.r) * inv + stroke_color.r * mix;
+            px.g = sanitize_nonneg(px.g) * inv + stroke_color.g * mix;
+            px.b = sanitize_nonneg(px.b) * inv + stroke_color.b * mix;
         }
     }
 
@@ -550,6 +585,11 @@ pub fn apply_rounded_mask_in_transform(
 ) -> Result<(), RenderError> {
     LayerEffectSpec::RoundedMask { radius_px }.validate()?;
     transform.validate()?;
+    if local_width == 0 || local_height == 0 {
+        return Err(RenderError::InvalidRequest(
+            "RoundedMask local dimensions must be positive".to_string(),
+        ));
+    }
     if radius_px <= 1e-4 {
         return Ok(());
     }
@@ -570,7 +610,10 @@ pub fn apply_rounded_mask_in_transform(
         let dy = y as f32 + 0.5;
         for x in 0..w {
             let px = &mut pixels[row + x as usize];
-            if px.a <= 1e-6 {
+            if !px.a.is_finite() || px.a <= 1e-6 {
+                if !px.a.is_finite() {
+                    *px = LinearRgba::TRANSPARENT;
+                }
                 continue;
             }
             let (lx, ly) =
@@ -593,8 +636,12 @@ pub fn apply_rounded_mask_in_transform(
                 (0.0, sign_y)
             };
             let canvas_sdf = transform.canvas_distance_along_normal(sdf, nx, ny);
-            let cov = (0.5 - canvas_sdf).clamp(0.0, 1.0);
-            px.a *= cov;
+            let cov = if canvas_sdf.is_finite() {
+                (0.5 - canvas_sdf).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            px.a = clamp_unit(px.a * cov);
             if px.a <= 1e-6 {
                 *px = LinearRgba::TRANSPARENT;
             }
@@ -614,6 +661,9 @@ pub fn apply_alpha_mask(
 
     let w = canvas.width();
     let h = canvas.height();
+    if w == 0 || h == 0 {
+        return Ok(());
+    }
     let wf = w as f32;
     let hf = h as f32;
     let pixels = canvas.pixels_mut();
@@ -623,12 +673,15 @@ pub fn apply_alpha_mask(
         let row = (y as usize) * (w as usize);
         for x in 0..w {
             let px = &mut pixels[row + x as usize];
-            if px.a <= 1e-6 {
+            if !px.a.is_finite() || px.a <= 1e-6 {
+                if !px.a.is_finite() {
+                    *px = LinearRgba::TRANSPARENT;
+                }
                 continue;
             }
             let nx = (x as f32 + 0.5) / wf;
             let m = evaluate_mask_factor(mask, nx, ny);
-            px.a = (px.a * m).clamp(0.0, 1.0);
+            px.a = clamp_unit(px.a * m);
             if px.a <= 1e-6 {
                 *px = LinearRgba::TRANSPARENT;
             }
@@ -754,7 +807,30 @@ fn evaluate_mask_factor(mask: &AlphaMaskSpec, nx: f32, ny: f32) -> f32 {
     }
 }
 
+#[inline]
+fn clamp_unit(v: f32) -> f32 {
+    if v.is_nan() {
+        0.0
+    } else {
+        v.clamp(0.0, 1.0)
+    }
+}
+
+#[inline]
+fn sanitize_nonneg(v: f32) -> f32 {
+    if v.is_finite() {
+        v.max(0.0)
+    } else if v.is_infinite() && v.is_sign_positive() {
+        1.0
+    } else {
+        0.0
+    }
+}
+
 fn build_gaussian_kernel(sigma: f32) -> Vec<f32> {
+    if !sigma.is_finite() || sigma <= 0.0 {
+        return vec![1.0];
+    }
     let half = (sigma * 3.0).ceil().max(1.0) as usize;
     let size = half * 2 + 1;
     let inv_two_sigma_sq = 1.0 / (2.0 * sigma * sigma);
@@ -766,6 +842,9 @@ fn build_gaussian_kernel(sigma: f32) -> Vec<f32> {
         weights.push(w);
         sum += w;
     }
+    if !sum.is_finite() || sum <= 0.0 {
+        return vec![1.0];
+    }
     for w in &mut weights {
         *w /= sum;
     }
@@ -773,6 +852,9 @@ fn build_gaussian_kernel(sigma: f32) -> Vec<f32> {
 }
 
 fn blur_scalar_channel(channel: &mut [f32], w: usize, h: usize, sigma: f32) {
+    if w == 0 || h == 0 || !sigma.is_finite() || sigma <= 1e-4 {
+        return;
+    }
     let kernel = build_gaussian_kernel(sigma);
     let half = (kernel.len() - 1) / 2;
     let mut horizontal = vec![0.0_f32; w * h];
@@ -784,8 +866,8 @@ fn blur_scalar_channel(channel: &mut [f32], w: usize, h: usize, sigma: f32) {
             for (k_idx, &weight) in kernel.iter().enumerate() {
                 let offset = k_idx as isize - half as isize;
                 let sx = x as isize + offset;
-                if sx >= 0 && sx < w as isize {
-                    acc += channel[row + sx as usize] * weight;
+                if (0..w as isize).contains(&sx) {
+                    acc += clamp_unit(channel[row + sx as usize]) * weight;
                 }
             }
             horizontal[row + x] = acc;
@@ -799,18 +881,18 @@ fn blur_scalar_channel(channel: &mut [f32], w: usize, h: usize, sigma: f32) {
             for (k_idx, &weight) in kernel.iter().enumerate() {
                 let offset = k_idx as isize - half as isize;
                 let sy = y as isize + offset;
-                if sy >= 0 && sy < h as isize {
+                if (0..h as isize).contains(&sy) {
                     acc += horizontal[(sy as usize) * w + x] * weight;
                 }
             }
-            channel[row + x] = acc.clamp(0.0, 1.0);
+            channel[row + x] = clamp_unit(acc);
         }
     }
 }
 
 #[inline]
 fn sample_alpha_bilinear(pixels: &[LinearRgba], width: u32, height: u32, x: f32, y: f32) -> f32 {
-    if x <= -1.0 || x >= width as f32 || y <= -1.0 || y >= height as f32 {
+    if !(x > -1.0 && x < width as f32 && y > -1.0 && y < height as f32) {
         return 0.0;
     }
     let x0 = x.floor() as i32;
@@ -825,23 +907,24 @@ fn sample_alpha_bilinear(pixels: &[LinearRgba], width: u32, height: u32, x: f32,
 
     let top = a00 * (1.0 - tx) + a10 * tx;
     let bottom = a01 * (1.0 - tx) + a11 * tx;
-    (top * (1.0 - ty) + bottom * ty).clamp(0.0, 1.0)
+    clamp_unit(top * (1.0 - ty) + bottom * ty)
 }
 
 #[inline]
 fn fetch_alpha(pixels: &[LinearRgba], width: u32, height: u32, x: i32, y: i32) -> f32 {
-    if x < 0 || y < 0 || x >= width as i32 || y >= height as i32 {
+    if x < 0 || y < 0 || (x as u32) >= width || (y as u32) >= height {
         0.0
     } else {
-        pixels[(y as usize) * (width as usize) + (x as usize)]
-            .a
-            .clamp(0.0, 1.0)
+        clamp_unit(pixels[(y as usize) * (width as usize) + (x as usize)].a)
     }
 }
 
 /// Exact squared Euclidean distance from every cell of a `width x height` grid to the nearest
 /// `inside` cell (0.0 for inside cells), using separable linear-time passes.
 pub(crate) fn squared_distance_to_mask(inside: &[bool], width: usize, height: usize) -> Vec<f64> {
+    if width == 0 || height == 0 || width.checked_mul(height) != Some(inside.len()) {
+        return Vec::new();
+    }
     const DIST_INF: f64 = 1e12;
     let mut grid: Vec<f64> = inside
         .iter()
