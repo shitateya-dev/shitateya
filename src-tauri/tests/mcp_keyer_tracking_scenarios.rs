@@ -838,6 +838,11 @@ fn scenario_1_keyer_chroma_spill_choke_feather_invert_luma_and_idempotency() {
         json!({ "project_path": project_path, "clip_id": "clip_gs" }),
     );
     assert_eq!(dis_state["has_active_keyer"], false);
+    let dis_png = render_preview(&mcp, &project_path, 300, &dir.path("disabled.png"));
+    assert!(
+        image_mae(&base_png, &dis_png) < 1.0,
+        "enabled: false keyer must match baseline"
+    );
 
     // Restore active chroma key to test uppercase hex idempotency + undo/redo + reload
     mcp.call_ok(
@@ -944,9 +949,6 @@ fn scenario_1_keyer_chroma_spill_choke_feather_invert_luma_and_idempotency() {
     assert!(image_mae(&base_png, &after_clear) < 1.0);
 
     // Create non-empty redo stack while clip_gs remains cleared
-    mcp.call_ok("undo_project", json!({ "project_path": project_path })); // restores clip_gs
-    mcp.call_ok("redo_project", json!({ "project_path": project_path })); // clears clip_gs again
-                                                                          // Undo luma_wht band -> now redo is true, while clip_gs is cleared? Better: clear clip_luma_blk, undo it, check clip_gs clear!
     mcp.call_ok(
         "set_clip_keyer",
         json!({ "project_path": project_path, "clip_id": "clip_luma_blk", "clear": true }),
@@ -1025,7 +1027,7 @@ fn scenario_2_motion_track_analysis_mosaic_overrides_pin_and_idempotency() {
     // Baseline frame before tracking/mosaic/pin
     let base_600 = render_preview(&mcp, &project_path, 600, &dir.path("base_600.png"));
 
-    // Pre-populate stabilization so we prove analyze_clip_motion_track preserves it!
+    // Pre-populate stabilization AND pin so we prove analyze_clip_motion_track preserves both!
     mcp.call_ok(
         "set_clip_motion_tracking",
         json!({
@@ -1041,6 +1043,11 @@ fn scenario_2_motion_track_analysis_mosaic_overrides_pin_and_idempotency() {
                     { "frame_index": 0, "time_ms": 0.0, "x": 0.0, "y": 0.0, "rotation_deg": 0.0 },
                     { "frame_index": 1, "time_ms": 100.0, "x": 2.0, "y": 1.0, "rotation_deg": 0.0 }
                 ]
+            },
+            "pin": {
+                "source_clip_id": "clip_pin_ov",
+                "offset_x": 3.0,
+                "offset_y": -1.0
             }
         }),
     );
@@ -1073,22 +1080,25 @@ fn scenario_2_motion_track_analysis_mosaic_overrides_pin_and_idempotency() {
         last_cx - first_cx > 25.0,
         "expected rightward tracked motion >25px, got first={first_cx:.2}, last={last_cx:.2}"
     );
-    // Stabilization must still be preserved!
+    // Both stabilization AND pin must still be preserved!
     assert!(
-        analyzed["motion_tracking"]["stabilization"].is_object()
-            || analyzed["timeline"]["clip_motion_tracking"]["clip_move"]["stabilization"]
-                .is_object(),
+        analyzed["motion_tracking"]["stabilization"].is_object(),
         "analyze_clip_motion_track must preserve existing stabilization"
+    );
+    assert!(
+        analyzed["motion_tracking"]["pin"].is_object(),
+        "analyze_clip_motion_track must preserve existing pin"
     );
     let points_snapshot = points.clone();
 
-    // Remove temporary stabilization so mosaic/override frame diffs isolate motion tracking cleanly
+    // Remove temporary stabilization & pin so mosaic/override frame diffs isolate motion tracking cleanly
     mcp.call_ok(
         "set_clip_motion_tracking",
         json!({
             "project_path": project_path,
             "clip_id": "clip_move",
             "clear_stabilization": true,
+            "clear_pin": true,
         }),
     );
 
@@ -1203,6 +1213,83 @@ fn scenario_2_motion_track_analysis_mosaic_overrides_pin_and_idempotency() {
         "absolute_offset keyframe override must modify t=600ms frame"
     );
 
+    // Fresh reload while points, attachment, and manual_overrides (ov_abs w/ keyframes & feather_ms) are active
+    let fresh_ov_app = ShitateyaApp::with_in_memory_presets();
+    let fresh_ov_mcp = McpClient::new(&fresh_ov_app);
+    let reloaded_ov = fresh_ov_mcp.call_ok(
+        "get_clip_keyer_tracking_state",
+        json!({ "project_path": project_path, "clip_id": "clip_move" }),
+    );
+    assert_eq!(
+        reloaded_ov["motion_tracking"]["motion_track"]["points"]
+            .as_array()
+            .unwrap(),
+        &points_snapshot
+    );
+    assert_eq!(
+        reloaded_ov["motion_tracking"]["motion_track"]["attachment"]["mosaic_block_px"],
+        10
+    );
+    assert_eq!(
+        reloaded_ov["motion_tracking"]["motion_track"]["manual_overrides"][0]["id"],
+        "ov_abs"
+    );
+    assert_eq!(
+        reloaded_ov["motion_tracking"]["motion_track"]["manual_overrides"][0]["feather_ms"],
+        100.0
+    );
+    assert_eq!(
+        reloaded_ov["motion_tracking"]["motion_track"]["manual_overrides"][0]["keyframes"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+
+    // Identical manual_overrides re-submit under can_redo: true must be a byte-identical no-op
+    let u_ov = mcp.call_ok("undo_project", json!({ "project_path": project_path }));
+    assert_eq!(u_ov["can_redo"], true);
+    mcp.call_ok("redo_project", json!({ "project_path": project_path }));
+    mcp.call_ok(
+        "set_clip_motion_tracking",
+        json!({
+            "project_path": project_path,
+            "clip_id": "clip_move",
+            "motion_track": { "attachment": { "blur_radius_px": 12.0 } }
+        }),
+    );
+    let u_att = mcp.call_ok("undo_project", json!({ "project_path": project_path }));
+    assert_eq!(u_att["can_redo"], true);
+    let sht_before_ov_noop = fs::read(&project_path).expect("read sht");
+    let ov_noop = mcp.call_ok(
+        "set_clip_motion_tracking",
+        json!({
+            "project_path": project_path,
+            "clip_id": "clip_move",
+            "manual_overrides": [{
+                "id": "ov_abs",
+                "start_ms": 300.0,
+                "end_ms": 1000.0,
+                "offset_x": 0.0,
+                "offset_y": 0.0,
+                "mode": "absolute_offset",
+                "feather_ms": 100.0,
+                "enabled": true,
+                "label": "キーフレーム補正",
+                "keyframes": [
+                    { "time_ms": 300.0, "offset_x": 0.0, "offset_y": 0.0 },
+                    { "time_ms": 1000.0, "offset_x": 70.0, "offset_y": -10.0 }
+                ]
+            }]
+        }),
+    );
+    assert_eq!(ov_noop["changed"], false);
+    assert_eq!(ov_noop["can_redo"], true);
+    assert_eq!(
+        fs::read(&project_path).expect("read sht"),
+        sht_before_ov_noop
+    );
+
     // Clear manual overrides with [] while preserving points!
     let cleared_ov = mcp.call_ok(
         "set_clip_motion_tracking",
@@ -1297,7 +1384,7 @@ fn scenario_2_motion_track_analysis_mosaic_overrides_pin_and_idempotency() {
         "reverse target_clip_id pin must resolve in get_clip_keyer_tracking_state"
     );
 
-    // Mutual preservation on clear_motion_track & clear_pin
+    // Mutual preservation on clear_pin (keeps motion_track & stabilization) AND clear_motion_track (keeps stabilization & pin)
     mcp.call_ok(
         "set_clip_motion_tracking",
         json!({
@@ -1314,6 +1401,51 @@ fn scenario_2_motion_track_analysis_mosaic_overrides_pin_and_idempotency() {
             "pin": { "source_clip_id": "clip_pin_ov", "offset_x": 1.0, "offset_y": 2.0 }
         }),
     );
+    // Identical pin re-submit + identical motion_track attachment under can_redo: true
+    let u_pin = mcp.call_ok("undo_project", json!({ "project_path": project_path }));
+    assert_eq!(u_pin["can_redo"], true);
+    mcp.call_ok("redo_project", json!({ "project_path": project_path }));
+    mcp.call_ok(
+        "set_clip_motion_tracking",
+        json!({
+            "project_path": project_path,
+            "clip_id": "clip_move",
+            "clear_pin": true
+        }),
+    );
+    let after_clr_pin = mcp.call_ok(
+        "get_clip_keyer_tracking_state",
+        json!({ "project_path": project_path, "clip_id": "clip_move" }),
+    );
+    assert!(after_clr_pin["motion_tracking"]["pin"].is_null());
+    assert!(after_clr_pin["motion_tracking"]["motion_track"].is_object());
+    assert!(after_clr_pin["motion_tracking"]["stabilization"].is_object());
+    // Restore pin via undo (now we also have can_redo: true!) and verify identical pin/motion_track/repeat clear_pin
+    let u_after_clr_pin = mcp.call_ok("undo_project", json!({ "project_path": project_path }));
+    assert_eq!(u_after_clr_pin["can_redo"], true);
+    let sht_before_pin_noop = fs::read(&project_path).expect("read sht");
+    let pin_noop = mcp.call_ok(
+        "set_clip_motion_tracking",
+        json!({
+            "project_path": project_path,
+            "clip_id": "clip_move",
+            "pin": { "source_clip_id": "clip_pin_ov", "offset_x": 1.0, "offset_y": 2.0 },
+            "motion_track": {
+                "attachment": {
+                    "target_kind": "sticker_image",
+                    "target_clip_id": "clip_pin_ov"
+                }
+            }
+        }),
+    );
+    assert_eq!(pin_noop["changed"], false);
+    assert_eq!(pin_noop["can_redo"], true);
+    assert_eq!(
+        fs::read(&project_path).expect("read sht"),
+        sht_before_pin_noop
+    );
+
+    // Clear motion_track while stabilization & pin exist -> preserves both
     mcp.call_ok(
         "set_clip_motion_tracking",
         json!({ "project_path": project_path, "clip_id": "clip_move", "clear_motion_track": true }),
@@ -1327,8 +1459,6 @@ fn scenario_2_motion_track_analysis_mosaic_overrides_pin_and_idempotency() {
     assert!(after_clr_mt["motion_tracking"]["pin"].is_object());
 
     // Idempotent clear_motion_track with can_redo: true
-    mcp.call_ok("undo_project", json!({ "project_path": project_path })); // restore mt
-    mcp.call_ok("redo_project", json!({ "project_path": project_path })); // clear mt
     mcp.call_ok(
         "set_clip_motion_tracking",
         json!({ "project_path": project_path, "clip_id": "clip_move", "clear_pin": true }),
@@ -1344,13 +1474,35 @@ fn scenario_2_motion_track_analysis_mosaic_overrides_pin_and_idempotency() {
     assert_eq!(noop["can_redo"], true);
     assert_eq!(fs::read(&project_path).expect("read sht"), sht_before);
 
-    // Fresh reload check
+    // Unset repeat clear: true and clear_pin: true and manual_overrides: [] on clip_pin_ov (unanalyzed/empty)
+    let noop_all = mcp.call_ok(
+        "set_clip_motion_tracking",
+        json!({ "project_path": project_path, "clip_id": "clip_pin_ov", "clear": true }),
+    );
+    assert_eq!(noop_all["changed"], false);
+    assert_eq!(noop_all["can_redo"], true);
+    let noop_cpin = mcp.call_ok(
+        "set_clip_motion_tracking",
+        json!({ "project_path": project_path, "clip_id": "clip_pin_ov", "clear_pin": true }),
+    );
+    assert_eq!(noop_cpin["changed"], false);
+    assert_eq!(noop_cpin["can_redo"], true);
+    let noop_empty_ov = mcp.call_ok(
+        "set_clip_motion_tracking",
+        json!({ "project_path": project_path, "clip_id": "clip_pin_ov", "manual_overrides": [] }),
+    );
+    assert_eq!(noop_empty_ov["changed"], false);
+    assert_eq!(noop_empty_ov["can_redo"], true);
+    assert_eq!(fs::read(&project_path).expect("read sht"), sht_before);
+
+    // Fresh reload check (stabilization + pin intact; motion_track cleared)
     let fresh_app = ShitateyaApp::with_in_memory_presets();
     let fresh_mcp = McpClient::new(&fresh_app);
     let reloaded = fresh_mcp.call_ok(
         "get_clip_keyer_tracking_state",
         json!({ "project_path": project_path, "clip_id": "clip_move" }),
     );
+    assert!(reloaded["motion_tracking"]["motion_track"].is_null());
     assert!(reloaded["motion_tracking"]["stabilization"].is_object());
     assert!(reloaded["motion_tracking"]["pin"].is_object());
 }
@@ -1535,6 +1687,9 @@ fn scenario_3_stabilization_analysis_zoom_metrics_and_idempotency() {
     assert_eq!(noop["can_redo"], true);
     assert_eq!(fs::read(&project_path).expect("read sht"), sht_before);
 
+    // Redo back to bypassed: false so stabilization is active before clear/undo/reload verification
+    mcp.call_ok("redo_project", json!({ "project_path": project_path }));
+
     // clear_stabilization preserves motion_track & pin
     mcp.call_ok(
         "set_clip_motion_tracking",
@@ -1548,15 +1703,99 @@ fn scenario_3_stabilization_analysis_zoom_metrics_and_idempotency() {
     assert!(after_clr["motion_tracking"]["motion_track"].is_object());
     assert!(after_clr["motion_tracking"]["pin"].is_object());
 
-    // Reload after redo restores stabilization
+    // Undo restores stabilization (with can_redo: true), test repeat clear_stabilization idempotency
+    let u_stab = mcp.call_ok("undo_project", json!({ "project_path": project_path }));
+    assert_eq!(u_stab["can_redo"], true);
+    let restored_stab = mcp.call_ok(
+        "get_clip_keyer_tracking_state",
+        json!({ "project_path": project_path, "clip_id": "clip_jitter" }),
+    );
+    assert_eq!(
+        restored_stab["motion_tracking"]["stabilization"]["samples"]
+            .as_array()
+            .unwrap()
+            .len(),
+        samples.len()
+    );
+    assert!(
+        restored_stab["motion_tracking"]["stabilization"]["required_zoom"]
+            .as_f64()
+            .unwrap()
+            > 1.0
+    );
+    assert!(
+        restored_stab["motion_tracking"]["stabilization"]["applied_zoom"]
+            .as_f64()
+            .unwrap()
+            > 1.0
+    );
+
+    // Clearing stabilization.samples to [] recomputes required_zoom / applied_zoom back to 1.0
+    let cleared_samples = mcp.call_ok(
+        "set_clip_motion_tracking",
+        json!({
+            "project_path": project_path,
+            "clip_id": "clip_jitter",
+            "stabilization": { "samples": [] }
+        }),
+    );
+    assert_eq!(
+        cleared_samples["motion_tracking"]["stabilization"]["required_zoom"],
+        1.0
+    );
+    assert_eq!(
+        cleared_samples["motion_tracking"]["stabilization"]["applied_zoom"],
+        1.0
+    );
+    // Restore analyzed stabilization via undo (can_redo: true) before fresh reload
+    let u_restore = mcp.call_ok("undo_project", json!({ "project_path": project_path }));
+    assert_eq!(u_restore["can_redo"], true);
+
+    // Reload in fresh ShitateyaApp verifies stabilization samples + zoom metrics + motion_track + pin
     let fresh_app = ShitateyaApp::with_in_memory_presets();
     let fresh_mcp = McpClient::new(&fresh_app);
     let reloaded = fresh_mcp.call_ok(
         "get_clip_keyer_tracking_state",
         json!({ "project_path": project_path, "clip_id": "clip_jitter" }),
     );
+    assert_eq!(
+        reloaded["motion_tracking"]["stabilization"]["samples"]
+            .as_array()
+            .unwrap()
+            .len(),
+        samples.len()
+    );
+    assert!(
+        reloaded["motion_tracking"]["stabilization"]["required_zoom"]
+            .as_f64()
+            .unwrap()
+            > 1.0
+    );
+    assert!(
+        reloaded["motion_tracking"]["stabilization"]["applied_zoom"]
+            .as_f64()
+            .unwrap()
+            > 1.0
+    );
     assert!(reloaded["motion_tracking"]["motion_track"].is_object());
     assert!(reloaded["motion_tracking"]["pin"].is_object());
+
+    // Repeat clear_stabilization when already unset under can_redo: true is byte-identical no-op
+    mcp.call_ok(
+        "set_clip_motion_tracking",
+        json!({ "project_path": project_path, "clip_id": "clip_ref", "clear_stabilization": true }),
+    );
+    let sht_before_clr_noop = fs::read(&project_path).expect("read sht");
+    let clr_noop = mcp.call_ok(
+        "set_clip_motion_tracking",
+        json!({ "project_path": project_path, "clip_id": "clip_ref", "clear_stabilization": true }),
+    );
+    assert_eq!(clr_noop["changed"], false);
+    assert_eq!(clr_noop["can_redo"], true);
+    assert_eq!(
+        fs::read(&project_path).expect("read sht"),
+        sht_before_clr_noop
+    );
 }
 
 #[test]
@@ -1607,6 +1846,39 @@ fn scenario_4_strict_japanese_validation_and_non_destructive_rejection() {
             "selections": [{ "track_id": "v2", "clip_id": "clip_nested_src" }]
         }),
     );
+    // Non-existent video file clip & model3d:// clip for analyze_* guards
+    let missing_mp4 = dir.path_str("does_not_exist.mp4");
+    mcp.call_ok(
+        "add_timeline_clip",
+        json!({
+            "project_path": project_path, "track_id": "v1", "id": "clip_missing_file",
+            "name": "MissingFile", "source_path": missing_mp4,
+            "start_ms": 1000, "duration_ms": 500, "placement_mode": "exact",
+        }),
+    );
+    mcp.call_ok(
+        "add_timeline_clip",
+        json!({
+            "project_path": project_path, "track_id": "v1", "id": "clip_model3d",
+            "name": "Model3D", "source_path": "model3d://demo/mesh.glb",
+            "start_ms": 1500, "duration_ms": 500, "placement_mode": "exact",
+        }),
+    );
+    // Ensure non-empty redo stack exists so we assert can_undo/can_redo stay untouched
+    let undo_pre = mcp.call_ok("undo_project", json!({ "project_path": project_path }));
+    assert_eq!(undo_pre["can_redo"], true);
+    mcp.call_ok("redo_project", json!({ "project_path": project_path }));
+    mcp.call_ok("undo_project", json!({ "project_path": project_path }));
+    // Re-add clip_model3d? Better: toggle a harmless keyer, undo it -> can_undo=true & can_redo=true while all 3 clips exist!
+    mcp.call_ok("redo_project", json!({ "project_path": project_path }));
+    mcp.call_ok(
+        "set_clip_keyer",
+        json!({ "project_path": project_path, "clip_id": "clip_v1", "mode": "chroma" }),
+    );
+    let pre_snap = mcp.call_ok("undo_project", json!({ "project_path": project_path }));
+    let expected_can_undo = pre_snap["can_undo"].as_bool().unwrap();
+    let expected_can_redo = pre_snap["can_redo"].as_bool().unwrap();
+    assert!(expected_can_undo && expected_can_redo);
 
     let before_bytes = fs::read(&project_path).expect("read baseline sht");
 
@@ -1677,6 +1949,16 @@ fn scenario_4_strict_japanese_validation_and_non_destructive_rejection() {
             "set_clip_keyer",
             json!({ "project_path": project_path, "clip_id": "clip_v1", "key_color_hex": "#00gg00" }),
             "keyer_hex_invalid",
+        ),
+        (
+            "set_clip_keyer",
+            json!({ "project_path": project_path, "clip_id": "clip_v1", "key_color_hex": "   " }),
+            "keyer_hex_blank",
+        ),
+        (
+            "set_clip_keyer",
+            json!({ "project_path": project_path, "clip_id": "clip_v1", "key_color_hex": " #00b140 " }),
+            "keyer_hex_padded",
         ),
         (
             "set_clip_keyer",
@@ -1855,6 +2137,46 @@ fn scenario_4_strict_japanese_validation_and_non_destructive_rejection() {
             json!({ "project_path": project_path, "clip_id": "clip_aud" }),
             "an_mt_audio",
         ),
+        (
+            "analyze_clip_motion_track",
+            json!({ "project_path": project_path, "clip_id": "clip_missing_file" }),
+            "an_mt_missing_file",
+        ),
+        (
+            "analyze_clip_motion_track",
+            json!({ "project_path": project_path, "clip_id": "clip_model3d" }),
+            "an_mt_model3d",
+        ),
+        (
+            "analyze_clip_motion_track",
+            json!({ "project_path": project_path, "clip_id": "clip_v1", "attachment": { "mosaic_block_px": 99 } }),
+            "an_mt_att_range",
+        ),
+        (
+            "analyze_clip_motion_track",
+            json!({ "project_path": project_path, "clip_id": "clip_v1", "attachment": { "bogus_key": 1 } }),
+            "an_mt_att_unknown",
+        ),
+        (
+            "analyze_clip_motion_track",
+            json!({ "project_path": project_path, "clip_id": "clip_v1", "attachment": { "target_clip_id": "clip_v1" } }),
+            "an_mt_att_self_target",
+        ),
+        (
+            "analyze_clip_motion_track",
+            json!({ "project_path": project_path, "clip_id": "clip_v1", "attachment": { "target_clip_id": "clip_aud" } }),
+            "an_mt_att_audio_target",
+        ),
+        (
+            "analyze_clip_motion_track",
+            json!({ "project_path": project_path, "clip_id": "clip_v1", "attachment": { "target_clip_id": "clip_nested_src" } }),
+            "an_mt_att_nested_target",
+        ),
+        (
+            "analyze_clip_motion_track",
+            json!({ "project_path": project_path, "clip_id": "clip_v1", "attachment": { "target_clip_id": "no_such_clip" } }),
+            "an_mt_att_missing_target",
+        ),
         // analyze_clip_stabilization
         (
             "analyze_clip_stabilization",
@@ -1881,11 +2203,41 @@ fn scenario_4_strict_japanese_validation_and_non_destructive_rejection() {
             json!({ "project_path": project_path, "clip_id": "cmp_box" }),
             "an_stab_compound",
         ),
+        (
+            "analyze_clip_stabilization",
+            json!({ "project_path": project_path, "clip_id": "clip_missing_file" }),
+            "an_stab_missing_file",
+        ),
+        (
+            "analyze_clip_stabilization",
+            json!({ "project_path": project_path, "clip_id": "clip_model3d" }),
+            "an_stab_model3d",
+        ),
     ];
 
+    let candidate_labels = [
+        "get_missing",
+        "get_audio",
+        "get_nested",
+        "keyer_non_video",
+        "keyer_nested",
+        "mt_nested_target",
+        "mt_audio_pin",
+        "mt_nested_pin",
+        "an_mt_audio",
+        "an_mt_att_audio_target",
+        "an_mt_att_nested_target",
+        "an_mt_att_missing_target",
+    ];
     for (tool, args, label) in cases {
         let err = mcp.call_err(tool, args);
         assert_japanese_error_no_english_leak(&err, label);
+        if candidate_labels.contains(&label) {
+            assert!(
+                err.contains("clip_v1"),
+                "[{label}] expected video clip candidate 'clip_v1' in error: {err}"
+            );
+        }
     }
 
     // CLI error path returns non-zero + Japanese error + untouched .sht
@@ -1893,7 +2245,14 @@ fn scenario_4_strict_japanese_validation_and_non_destructive_rejection() {
     let (code, _, stderr) = run_cli(&["cli", "apply", &project_path, "set_clip_keyer", &bad_cli]);
     assert_ne!(code, 0, "CLI invalid call must exit non-zero");
     assert_japanese_error_no_english_leak(&stderr, "cli_invalid_keyer");
+    assert!(
+        stderr.contains("clip_v1"),
+        "CLI non-video error must include candidate 'clip_v1': {stderr}"
+    );
 
+    let after_insp = mcp.call_ok("inspect_project", json!({ "project_path": project_path }));
+    assert_eq!(after_insp["can_undo"].as_bool().unwrap(), expected_can_undo);
+    assert_eq!(after_insp["can_redo"].as_bool().unwrap(), expected_can_redo);
     assert_eq!(
         fs::read(&project_path).expect("read sht after validation sweep"),
         before_bytes,

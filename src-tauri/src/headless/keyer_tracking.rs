@@ -309,8 +309,13 @@ impl ShitateyaMcpExecutor<'_> {
         if let Some(mode_str) = opt_non_empty_ja(args, "mode", "set_clip_keyer")? {
             next.mode = parse_keyer_mode_ja(&mode_str)?;
         }
-        if let Some(hex) = opt_non_empty_ja(args, "key_color_hex", "set_clip_keyer")? {
-            next.key_color = parse_strict_rgb_hex_ja("key_color_hex", &hex)?;
+        if let Some(hex_val) = args.get("key_color_hex").filter(|v| !v.is_null()) {
+            let hex_raw = hex_val.as_str().ok_or_else(|| {
+                AgentBridgeError::InvalidRequest(format!(
+                    "set_clip_keyer の 'key_color_hex' は文字列で指定してください（受け取った値: {hex_val}）"
+                ))
+            })?;
+            next.key_color = parse_strict_rgb_hex_ja("key_color_hex", hex_raw)?;
         }
         if let Some(v) = opt_f64_ja(args, "similarity", "set_clip_keyer")? {
             check_range_ja("similarity", v, 0.0, 1.0, "")?;
@@ -491,7 +496,9 @@ impl ShitateyaMcpExecutor<'_> {
             next.motion_track = None;
         }
         if let Some(obj) = mt_obj {
-            if top_overrides_val.is_some() && obj.contains_key("manual_overrides") {
+            if top_overrides_val.is_some()
+                && obj.get("manual_overrides").is_some_and(|v| !v.is_null())
+            {
                 return Err(AgentBridgeError::InvalidRequest(
                     "トップレベルの 'manual_overrides' と 'motion_track.manual_overrides' は同時に指定できません"
                         .to_string(),
@@ -513,7 +520,7 @@ impl ShitateyaMcpExecutor<'_> {
             let parsed = parse_manual_overrides_ja("manual_overrides", raw_ov)?;
             match next.motion_track.as_mut() {
                 Some(mt) => {
-                    mt.manual_overrides = sort_manual_overrides(parsed);
+                    mt.manual_overrides = parsed;
                 }
                 None => {
                     if parsed.is_empty() {
@@ -541,9 +548,7 @@ impl ShitateyaMcpExecutor<'_> {
                     ..ClipStabilizationSpec::default()
                 });
             let mut merged = merge_stabilization_ja(&base, obj)?;
-            if !merged.samples.is_empty() {
-                merged.recompute_zoom_metrics();
-            }
+            merged.recompute_zoom_metrics();
             next.stabilization = Some(merged);
         }
 
