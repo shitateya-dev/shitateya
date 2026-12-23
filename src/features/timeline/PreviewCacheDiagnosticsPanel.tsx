@@ -1,11 +1,22 @@
 import {
   Activity,
   AlertTriangle,
+  Bookmark,
+  Check,
   CheckCircle2,
+  ClipboardCopy,
+  Download,
   Gauge,
   Layers,
+  Redo2,
   RefreshCw,
+  Search,
+  Share2,
   ShieldCheck,
+  Star,
+  Trash2,
+  Undo2,
+  Upload,
   X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -15,6 +26,31 @@ import {
 } from "../../app/modalFocusGuards";
 import { registerModalEscapeHandler } from "../../app/useStudioShortcuts";
 import type { TimelineSnapshotDto_Serialize } from "../../generated/bindings";
+import {
+  buildCacheDiagnosticsExportPayload,
+  CACHE_SEGMENT_FILTER_OPTIONS,
+  type CacheBudgetRecipe,
+  type CacheDiagnosticsHistorySnapshot,
+  type CacheDuplicatePolicy,
+  type CacheExportFormat,
+  type CacheSegmentFilter,
+  deleteCustomCacheRecipe,
+  exportCacheDiagnosticsByFormat,
+  filterCacheRecipes,
+  filterCacheSegments,
+  formatBudgetSummary,
+  formatCacheTimeRangeLabel,
+  formatSafeSegmentSourceLabel,
+  importCacheDiagnosticsJson,
+  listAllCacheRecipes,
+  loadCustomCacheRecipes,
+  normalizeCacheBudgets,
+  PREVIEW_CACHE_HISTORY_LIMIT,
+  saveCustomCacheRecipes,
+  segmentStateDisplayLabel,
+  toggleFavoriteCacheRecipe,
+  upsertCustomCacheRecipe,
+} from "./previewCacheDiagnosticsExport";
 import {
   type CacheBenchmarkProfile,
   type CacheBenchmarkReport,
@@ -59,16 +95,6 @@ export interface ObservedMetricRow {
   readonly afterDisplay: string;
   readonly budgetDisplay: string;
   readonly status: LiveMetricStatus;
-}
-
-function formatSegmentTimeRange(startMs: number, endMs: number): string {
-  const fmt = (ms: number) => {
-    const totalSec = Math.max(0, Math.floor(ms / 1_000));
-    const min = Math.floor(totalSec / 60);
-    const sec = totalSec % 60;
-    return `${String(min).padStart(2, "0")}:${String(sec).padStart(2, "0")}`;
-  };
-  return `${fmt(startMs)} – ${fmt(endMs)}`;
 }
 
 function formatMetricValue(value: number, unit: string): string {
@@ -250,6 +276,90 @@ export function PreviewCacheDiagnosticsPanel({
   const [actionStatusMessage, setActionStatusMessage] = useState<string | null>(null);
   const [actionErrorMessage, setActionErrorMessage] = useState<string | null>(null);
 
+  // Custom benchmark recipes (persisted with safe recovery) & protected built-ins
+  const [recipeLoadState] = useState(() => loadCustomCacheRecipes());
+  const [customRecipes, setCustomRecipes] = useState<readonly CacheBudgetRecipe[]>(
+    recipeLoadState.recipes,
+  );
+  const [activeRecipeName, setActiveRecipeName] = useState<string | null>(null);
+  const [recipesOpen, setRecipesOpen] = useState(false);
+  const [recipeSearchQuery, setRecipeSearchQuery] = useState("");
+  const [recipeNameDraft, setRecipeNameDraft] = useState("");
+  const [recipeNoteDraft, setRecipeNoteDraft] = useState("");
+  const [budgetWaitDraft, setBudgetWaitDraft] = useState(
+    String(
+      (defaultProfile === "long_form"
+        ? DEFAULT_LONG_FORM_CACHE_BUDGET
+        : DEFAULT_SHORT_FORM_CACHE_BUDGET
+      ).maxDisplayWaitMs,
+    ),
+  );
+  const [budgetDropsDraft, setBudgetDropsDraft] = useState(
+    String(
+      (defaultProfile === "long_form"
+        ? DEFAULT_LONG_FORM_CACHE_BUDGET
+        : DEFAULT_SHORT_FORM_CACHE_BUDGET
+      ).maxDroppedFrames,
+    ),
+  );
+  const [budgetMemoryDraft, setBudgetMemoryDraft] = useState(
+    String(
+      (defaultProfile === "long_form"
+        ? DEFAULT_LONG_FORM_CACHE_BUDGET
+        : DEFAULT_SHORT_FORM_CACHE_BUDGET
+      ).maxPeakMemoryMb,
+    ),
+  );
+  const [budgetExportDraft, setBudgetExportDraft] = useState(
+    String(
+      (defaultProfile === "long_form"
+        ? DEFAULT_LONG_FORM_CACHE_BUDGET
+        : DEFAULT_SHORT_FORM_CACHE_BUDGET
+      ).maxExportDurationMs,
+    ),
+  );
+  const [budgetHitPctDraft, setBudgetHitPctDraft] = useState(
+    String(
+      Math.round(
+        (defaultProfile === "long_form"
+          ? DEFAULT_LONG_FORM_CACHE_BUDGET
+          : DEFAULT_SHORT_FORM_CACHE_BUDGET
+        ).minCacheHitRatioAfterEdit * 100,
+      ),
+    ),
+  );
+  const [recipeFeedback, setRecipeFeedback] = useState<{
+    readonly tone: "success" | "warning" | "danger";
+    readonly message: string;
+  } | null>(() =>
+    recipeLoadState.recovered
+      ? {
+          tone: "warning",
+          message: "破損した保存基準を検出し、安全な初期状態へ復旧しました。",
+        }
+      : null,
+  );
+
+  // Dedicated Undo/Redo history (max 50 steps) for profile switches & recipe edits
+  const [historyPast, setHistoryPast] = useState<readonly CacheDiagnosticsHistorySnapshot[]>([]);
+  const [historyFuture, setHistoryFuture] = useState<readonly CacheDiagnosticsHistorySnapshot[]>(
+    [],
+  );
+
+  // Segment search & status filter
+  const [segmentQuery, setSegmentQuery] = useState("");
+  const [segmentFilter, setSegmentFilter] = useState<CacheSegmentFilter>("all");
+
+  // 3-format Share / Export / Safe JSON Import drawer
+  const [shareOpen, setShareOpen] = useState(false);
+  const [exportFormat, setExportFormat] = useState<CacheExportFormat>("markdown");
+  const [importPolicy, setImportPolicy] = useState<CacheDuplicatePolicy>("skip");
+  const [shareText, setShareText] = useState("");
+  const [shareFeedback, setShareFeedback] = useState<{
+    readonly tone: "success" | "warning" | "danger";
+    readonly message: string;
+  } | null>(null);
+
   const modalRootRef = useRef<HTMLDivElement | null>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
@@ -297,6 +407,9 @@ export function PreviewCacheDiagnosticsPanel({
       backdropGuardRef.current?.reset();
       if (open) {
         setSelectedProfile(defaultProfile);
+        setActiveRecipeName(null);
+        setHistoryPast([]);
+        setHistoryFuture([]);
       }
     }
     return () => {
@@ -374,13 +487,38 @@ export function PreviewCacheDiagnosticsPanel({
     });
   }, [plan, observedSegmentHashes]);
 
+  const activeCustomRecipe = useMemo(
+    () =>
+      activeRecipeName ? (customRecipes.find((r) => r.name === activeRecipeName) ?? null) : null,
+    [activeRecipeName, customRecipes],
+  );
   const activeBenchmark =
-    benchmarkReport && benchmarkReport.profile === selectedProfile ? benchmarkReport : null;
-  const budgets =
-    selectedProfile === "long_form"
+    !activeCustomRecipe && benchmarkReport && benchmarkReport.profile === selectedProfile
+      ? benchmarkReport
+      : null;
+  const budgets = activeCustomRecipe
+    ? activeCustomRecipe.budgets
+    : selectedProfile === "long_form"
       ? DEFAULT_LONG_FORM_CACHE_BUDGET
       : DEFAULT_SHORT_FORM_CACHE_BUDGET;
   const liveMemoryMb = useMemo(() => (open ? readBrowserJsHeapMb() : null), [open]);
+
+  const allRecipes = useMemo(() => listAllCacheRecipes(customRecipes), [customRecipes]);
+  const filteredRecipes = useMemo(
+    () => filterCacheRecipes(allRecipes, recipeSearchQuery),
+    [allRecipes, recipeSearchQuery],
+  );
+
+  const invalidatedSet = useMemo(
+    () => new Set(lastInvalidation?.invalidatedIndices ?? []),
+    [lastInvalidation?.invalidatedIndices],
+  );
+  const allSegments = plan?.segments ?? [];
+  const filteredSegments = useMemo(
+    () =>
+      filterCacheSegments(allSegments, dependencies, invalidatedSet, segmentQuery, segmentFilter),
+    [allSegments, dependencies, invalidatedSet, segmentQuery, segmentFilter],
+  );
 
   const metricRows = useMemo(
     () =>
@@ -410,7 +548,157 @@ export function PreviewCacheDiagnosticsPanel({
 
   if (!open) return null;
 
-  const invalidatedSet = new Set(lastInvalidation?.invalidatedIndices ?? []);
+  const pushHistory = () => {
+    const snap: CacheDiagnosticsHistorySnapshot = {
+      selectedProfile,
+      activeRecipeName,
+      customRecipes: customRecipes.map((r) => ({ ...r, budgets: { ...r.budgets } })),
+    };
+    setHistoryPast((prev) => [...prev, snap].slice(-PREVIEW_CACHE_HISTORY_LIMIT));
+    setHistoryFuture([]);
+  };
+
+  const syncDraftFieldsFromBudgets = (next: CacheBudgetThresholds) => {
+    setBudgetWaitDraft(String(next.maxDisplayWaitMs));
+    setBudgetDropsDraft(String(next.maxDroppedFrames));
+    setBudgetMemoryDraft(String(next.maxPeakMemoryMb));
+    setBudgetExportDraft(String(next.maxExportDurationMs));
+    setBudgetHitPctDraft(String(Math.round(next.minCacheHitRatioAfterEdit * 100)));
+  };
+
+  const handleUndo = () => {
+    if (historyPast.length === 0) return;
+    const prevSnap = historyPast[historyPast.length - 1];
+    const currentSnap: CacheDiagnosticsHistorySnapshot = {
+      selectedProfile,
+      activeRecipeName,
+      customRecipes: customRecipes.map((r) => ({ ...r, budgets: { ...r.budgets } })),
+    };
+    setHistoryPast((prev) => prev.slice(0, -1));
+    setHistoryFuture((prev) => [currentSnap, ...prev].slice(0, PREVIEW_CACHE_HISTORY_LIMIT));
+    setSelectedProfile(prevSnap.selectedProfile);
+    setActiveRecipeName(prevSnap.activeRecipeName);
+    setCustomRecipes(prevSnap.customRecipes);
+    saveCustomCacheRecipes(prevSnap.customRecipes);
+    setActionErrorMessage(null);
+    setActionStatusMessage(
+      `診断基準の操作を1手戻しました（残り戻せる手数 ${historyPast.length - 1}）。`,
+    );
+  };
+
+  const handleRedo = () => {
+    if (historyFuture.length === 0) return;
+    const nextSnap = historyFuture[0];
+    const currentSnap: CacheDiagnosticsHistorySnapshot = {
+      selectedProfile,
+      activeRecipeName,
+      customRecipes: customRecipes.map((r) => ({ ...r, budgets: { ...r.budgets } })),
+    };
+    setHistoryPast((prev) => [...prev, currentSnap].slice(-PREVIEW_CACHE_HISTORY_LIMIT));
+    setHistoryFuture((prev) => prev.slice(1));
+    setSelectedProfile(nextSnap.selectedProfile);
+    setActiveRecipeName(nextSnap.activeRecipeName);
+    setCustomRecipes(nextSnap.customRecipes);
+    saveCustomCacheRecipes(nextSnap.customRecipes);
+    setActionErrorMessage(null);
+    setActionStatusMessage(
+      `診断基準の操作を1手やり直しました（残りやり直せる手数 ${historyFuture.length - 1}）。`,
+    );
+  };
+
+  const handleSelectProfileWithHistory = (profile: CacheBenchmarkProfile) => {
+    if (actionBusyRef.current) return;
+    if (selectedProfile !== profile || activeRecipeName !== null) {
+      pushHistory();
+      setActiveRecipeName(null);
+      setSelectedProfile(profile);
+      syncDraftFieldsFromBudgets(
+        profile === "long_form" ? DEFAULT_LONG_FORM_CACHE_BUDGET : DEFAULT_SHORT_FORM_CACHE_BUDGET,
+      );
+    }
+    if (onRunBenchmark) {
+      runGuardedAction(
+        () => onRunBenchmark(profile),
+        profile === "long_form"
+          ? "長尺基準の計測が完了しました。"
+          : "短尺基準の計測が完了しました。",
+        profile === "long_form"
+          ? "長尺基準の計測に失敗しました。"
+          : "短尺基準の計測に失敗しました。",
+      );
+    }
+  };
+
+  const handleSaveRecipe = () => {
+    const rawBudgets = {
+      maxDisplayWaitMs: Number(budgetWaitDraft),
+      maxDroppedFrames: Number(budgetDropsDraft),
+      maxPeakMemoryMb: Number(budgetMemoryDraft),
+      maxExportDurationMs: Number(budgetExportDraft),
+      minCacheHitRatioAfterEdit: Number(budgetHitPctDraft) / 100,
+      requireWaitImprovement: budgets.requireWaitImprovement,
+    };
+    const res = upsertCustomCacheRecipe(customRecipes, {
+      name: recipeNameDraft,
+      note: recipeNoteDraft,
+      profile: selectedProfile,
+      budgets: rawBudgets,
+    });
+    if (!res.ok) {
+      setRecipeFeedback({ tone: "danger", message: res.messageJa });
+      return;
+    }
+    pushHistory();
+    setCustomRecipes(res.recipes);
+    saveCustomCacheRecipes(res.recipes);
+    setRecipeNameDraft("");
+    setRecipeNoteDraft("");
+    setRecipeFeedback({
+      tone: res.adjustedCount > 0 ? "warning" : "success",
+      message: res.messageJa,
+    });
+  };
+
+  const handleApplyRecipe = (recipe: CacheBudgetRecipe) => {
+    pushHistory();
+    setSelectedProfile(recipe.profile);
+    setActiveRecipeName(recipe.builtIn ? null : recipe.name);
+    syncDraftFieldsFromBudgets(recipe.budgets);
+    setRecipeFeedback({
+      tone: "success",
+      message: `診断基準「${recipe.name}」を適用しました。`,
+    });
+    setActionErrorMessage(null);
+    setActionStatusMessage(`診断基準「${recipe.name}」を適用しました。`);
+  };
+
+  const handleToggleFavorite = (name: string) => {
+    const res = toggleFavoriteCacheRecipe(customRecipes, name);
+    if (!res.ok) {
+      setRecipeFeedback({ tone: "danger", message: res.messageJa });
+      return;
+    }
+    pushHistory();
+    setCustomRecipes(res.recipes);
+    saveCustomCacheRecipes(res.recipes);
+    setRecipeFeedback({ tone: "success", message: res.messageJa });
+  };
+
+  const handleDeleteRecipe = (name: string) => {
+    const res = deleteCustomCacheRecipe(customRecipes, name);
+    if (!res.ok) {
+      setRecipeFeedback({ tone: "danger", message: res.messageJa });
+      return;
+    }
+    pushHistory();
+    setCustomRecipes(res.recipes);
+    saveCustomCacheRecipes(res.recipes);
+    if (activeRecipeName === name) {
+      setActiveRecipeName(null);
+    }
+    setRecipeFeedback({ tone: "success", message: res.messageJa });
+  };
+
   const invalidationStale = lastInvalidation?.staleHashCount ?? 0;
   const observedStale = stalenessCheck?.staleFrameCount ?? 0;
   const hasStaleObservation =
@@ -437,6 +725,80 @@ export function PreviewCacheDiagnosticsPanel({
       : overallState === "pass"
         ? `許容範囲内（古い絵 0 コマ・ヒット率 ${hitRatioPct.toFixed(1)}%）`
         : "実測済みの監視項目はすべて基準内です（未実行の項目は「未計測」として表示）";
+
+  const overallVerdictLabelJa =
+    overallState === "pass"
+      ? "合格（許容範囲内）"
+      : overallState === "fail"
+        ? "要確認（超過あり）"
+        : "監視中（基準内）";
+
+  const handleGenerateExport = (fmt: CacheExportFormat) => {
+    const payload = buildCacheDiagnosticsExportPayload({
+      plan,
+      activeProfile: selectedProfile,
+      activeRecipeName: activeCustomRecipe?.name ?? null,
+      overallVerdictLabelJa,
+      staleCount,
+      hitRatioPercent: hitRatioPct,
+      metricRows: metricRows.map((m) => ({
+        labelJa: m.labelJa,
+        beforeDisplay: m.beforeDisplay,
+        afterDisplay: m.afterDisplay,
+        budgetDisplay: m.budgetDisplay,
+        statusLabelJa: m.status === "pass" ? "合格" : m.status === "fail" ? "超過" : "未計測",
+      })),
+      segments: filteredSegments,
+      dependencies,
+      invalidatedSet,
+      customRecipes,
+    });
+    const text = exportCacheDiagnosticsByFormat(payload, fmt);
+    setShareText(text);
+    const label = fmt === "csv" ? "CSV（UTF-8 BOM付）" : fmt === "json" ? "JSON" : "Markdown";
+    setShareFeedback({
+      tone: "success",
+      message: `${label} 形式で書き出しました（${filteredSegments.length} 区間・内部ID／絶対パス非露出）。`,
+    });
+  };
+
+  const handleCopyShareText = async () => {
+    if (!shareText.trim()) {
+      setShareFeedback({
+        tone: "warning",
+        message: "先に「書き出し」を押して出力を生成してください。",
+      });
+      return;
+    }
+    try {
+      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(shareText);
+      }
+      setShareFeedback({ tone: "success", message: "出力内容をクリップボードへコピーしました。" });
+    } catch {
+      setShareFeedback({
+        tone: "warning",
+        message: "自動コピーできない環境のため、テキスト欄から選択してコピーしてください。",
+      });
+    }
+  };
+
+  const handleImportJson = () => {
+    const res = importCacheDiagnosticsJson(shareText, customRecipes, importPolicy);
+    if (!res.ok) {
+      setShareFeedback({ tone: "danger", message: res.messageJa });
+      return;
+    }
+    pushHistory();
+    setCustomRecipes(res.recipes);
+    saveCustomCacheRecipes(res.recipes);
+    setShareFeedback({
+      tone: res.adjustedCount > 0 || res.protectedCount > 0 ? "warning" : "success",
+      message: res.messageJa,
+    });
+  };
+
+  const hasSegmentFilter = segmentQuery.trim().length > 0 || segmentFilter !== "all";
 
   return (
     <div
@@ -476,7 +838,7 @@ export function PreviewCacheDiagnosticsPanel({
       }}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-2 sm:p-4"
     >
-      <div className="flex max-h-[88vh] w-full max-w-[780px] flex-col overflow-hidden rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-popover)] text-[var(--text-primary)] shadow-2xl">
+      <div className="flex max-h-[88vh] w-full max-w-[860px] flex-col overflow-hidden rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-popover)] text-[var(--text-primary)] shadow-2xl">
         {/* Header */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-panel)] px-4 py-2.5">
           <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -578,7 +940,7 @@ export function PreviewCacheDiagnosticsPanel({
               >
                 {plan ? `${plan.readyCount} / ${plan.totalCount}` : "0 / 0"}
               </div>
-              <div className="text-[10px] text-[var(--text-muted)]">
+              <div className="text-[10px] text-[var(--text-secondary)]">
                 再利用率 {hitRatioPct.toFixed(1)}%
               </div>
             </div>
@@ -593,7 +955,7 @@ export function PreviewCacheDiagnosticsPanel({
                   ? `${lastInvalidation.invalidatedIndices.length} 区間`
                   : `${Math.max(0, (plan?.totalCount ?? 0) - (plan?.readyCount ?? 0))} 区間`}
               </div>
-              <div className="text-[10px] text-[var(--text-muted)]">無関係区間はヒット維持</div>
+              <div className="text-[10px] text-[var(--text-secondary)]">無関係区間はヒット維持</div>
             </div>
 
             <div className="rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-2.5">
@@ -601,7 +963,7 @@ export function PreviewCacheDiagnosticsPanel({
               <div className="mt-1 font-timecode text-[15px] font-semibold text-[var(--text-primary)]">
                 {plan ? `${plan.width}×${plan.height}` : "—"}
               </div>
-              <div className="text-[10px] text-[var(--text-muted)]">
+              <div className="text-[10px] text-[var(--text-secondary)]">
                 {plan
                   ? `${plan.fps}fps / ${(plan.totalDurationMs / 1_000).toFixed(1)}秒`
                   : "未計測"}
@@ -622,17 +984,437 @@ export function PreviewCacheDiagnosticsPanel({
                       : "text-[var(--tone-cyan-fg)]"
                 }`}
               >
-                {overallState === "pass"
-                  ? "合格（許容範囲内）"
-                  : overallState === "fail"
-                    ? "要確認（超過あり）"
-                    : "監視中（基準内）"}
+                {overallVerdictLabelJa}
               </div>
-              <div className="truncate text-[10px] text-[var(--text-muted)]">
-                {selectedProfile === "long_form" ? "長尺基準（60秒）" : "短尺基準（10秒）"}
+              <div className="truncate text-[10px] text-[var(--text-secondary)]">
+                {activeCustomRecipe
+                  ? `自作: ${activeCustomRecipe.name}`
+                  : selectedProfile === "long_form"
+                    ? "長尺基準（60秒）"
+                    : "短尺基準（10秒）"}
               </div>
             </div>
           </div>
+
+          {/* Operations Bar: Dedicated Undo/Redo + Custom Recipes Toggle + 3-Format Share Toggle */}
+          <div
+            data-testid="cache-ops-bar"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-3 py-1.5 text-[10px]"
+          >
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                data-testid="cache-undo-btn"
+                disabled={historyPast.length === 0 || actionBusy}
+                onClick={handleUndo}
+                className="inline-flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+              >
+                <Undo2 className="h-3 w-3 shrink-0" />
+                <span>戻す</span>
+              </button>
+              <button
+                type="button"
+                data-testid="cache-redo-btn"
+                disabled={historyFuture.length === 0 || actionBusy}
+                onClick={handleRedo}
+                className="inline-flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+              >
+                <Redo2 className="h-3 w-3 shrink-0" />
+                <span>やり直す</span>
+              </button>
+              <span
+                data-testid="cache-history-count"
+                className="font-timecode shrink-0 whitespace-nowrap text-[var(--text-secondary)]"
+              >
+                履歴 {historyPast.length}/{PREVIEW_CACHE_HISTORY_LIMIT}
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                data-testid="cache-recipes-toggle-btn"
+                aria-expanded={recipesOpen}
+                onClick={() => setRecipesOpen((prev) => !prev)}
+                className={`inline-flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[3px] border px-2 font-semibold ${
+                  recipesOpen
+                    ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--tone-cyan-fg)]"
+                    : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                }`}
+              >
+                <Bookmark className="h-3 w-3 shrink-0" />
+                <span>自作基準 ({allRecipes.length})</span>
+              </button>
+              <button
+                type="button"
+                data-testid="cache-share-toggle-btn"
+                aria-expanded={shareOpen}
+                onClick={() => setShareOpen((prev) => !prev)}
+                className={`inline-flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[3px] border px-2 font-semibold ${
+                  shareOpen
+                    ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--tone-cyan-fg)]"
+                    : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                }`}
+              >
+                <Share2 className="h-3 w-3 shrink-0" />
+                <span>診断表共有</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Collapsible Custom Benchmark Recipes Drawer */}
+          {recipesOpen && (
+            <section
+              data-testid="cache-recipes-drawer"
+              className="rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-3 text-[10px]"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="font-semibold text-[var(--text-primary)]">
+                    自作診断基準レシピ（既定2種保護）
+                  </span>
+                  <span className="text-[var(--text-secondary)]">
+                    現在適用: {formatBudgetSummary(budgets)}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <div className="relative flex items-center">
+                    <Search className="pointer-events-none absolute left-1.5 h-3 w-3 text-[var(--text-secondary)]" />
+                    <input
+                      type="text"
+                      data-testid="cache-recipe-search-input"
+                      aria-label="診断基準名・メモで検索"
+                      value={recipeSearchQuery}
+                      onChange={(e) => setRecipeSearchQuery(e.target.value)}
+                      placeholder="基準名・メモ検索"
+                      className="h-[24px] w-[144px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] pr-2 pl-6 text-[10px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+                    />
+                  </div>
+                  {recipeSearchQuery && (
+                    <button
+                      type="button"
+                      data-testid="cache-recipe-search-clear-btn"
+                      onClick={() => setRecipeSearchQuery("")}
+                      className="h-[24px] whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    >
+                      解除
+                    </button>
+                  )}
+                  <span
+                    data-testid="cache-recipe-match-count"
+                    className="font-timecode whitespace-nowrap text-[var(--text-secondary)]"
+                  >
+                    表示 {filteredRecipes.length} / {allRecipes.length} 件
+                  </span>
+                </div>
+              </div>
+
+              <div className="mt-2 grid grid-cols-2 gap-1.5 sm:grid-cols-5">
+                <label className="flex flex-col gap-0.5 text-[var(--text-secondary)]">
+                  <span>待ち上限(ms)</span>
+                  <input
+                    type="number"
+                    data-testid="cache-budget-wait-input"
+                    value={budgetWaitDraft}
+                    onChange={(e) => setBudgetWaitDraft(e.target.value)}
+                    className="h-[24px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 font-timecode text-[10px] text-[var(--text-primary)]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5 text-[var(--text-secondary)]">
+                  <span>コマ落ち上限</span>
+                  <input
+                    type="number"
+                    data-testid="cache-budget-drops-input"
+                    value={budgetDropsDraft}
+                    onChange={(e) => setBudgetDropsDraft(e.target.value)}
+                    className="h-[24px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 font-timecode text-[10px] text-[var(--text-primary)]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5 text-[var(--text-secondary)]">
+                  <span>メモリ上限(MB)</span>
+                  <input
+                    type="number"
+                    data-testid="cache-budget-memory-input"
+                    value={budgetMemoryDraft}
+                    onChange={(e) => setBudgetMemoryDraft(e.target.value)}
+                    className="h-[24px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 font-timecode text-[10px] text-[var(--text-primary)]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5 text-[var(--text-secondary)]">
+                  <span>書出上限(ms)</span>
+                  <input
+                    type="number"
+                    data-testid="cache-budget-export-input"
+                    value={budgetExportDraft}
+                    onChange={(e) => setBudgetExportDraft(e.target.value)}
+                    className="h-[24px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 font-timecode text-[10px] text-[var(--text-primary)]"
+                  />
+                </label>
+                <label className="flex flex-col gap-0.5 text-[var(--text-secondary)]">
+                  <span>再利用下限(%)</span>
+                  <input
+                    type="number"
+                    data-testid="cache-budget-hit-input"
+                    value={budgetHitPctDraft}
+                    onChange={(e) => setBudgetHitPctDraft(e.target.value)}
+                    className="h-[24px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 font-timecode text-[10px] text-[var(--text-primary)]"
+                  />
+                </label>
+              </div>
+
+              <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                <input
+                  type="text"
+                  data-testid="cache-recipe-name-input"
+                  aria-label="保存する診断基準名"
+                  value={recipeNameDraft}
+                  onChange={(e) => setRecipeNameDraft(e.target.value)}
+                  placeholder="基準名（例: CM厳格検品）"
+                  className="h-[26px] w-[190px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+                />
+                <input
+                  type="text"
+                  data-testid="cache-recipe-note-input"
+                  aria-label="診断基準のメモ"
+                  value={recipeNoteDraft}
+                  onChange={(e) => setRecipeNoteDraft(e.target.value)}
+                  placeholder="用途メモ（任意）"
+                  className="h-[26px] min-w-[160px] flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+                />
+                <button
+                  type="button"
+                  data-testid="cache-recipe-save-btn"
+                  onClick={handleSaveRecipe}
+                  className="inline-flex h-[26px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2.5 font-semibold text-[var(--tone-cyan-fg)] hover:bg-[var(--bg-hover)]"
+                >
+                  <Bookmark className="h-3 w-3 shrink-0" />
+                  <span>基準を保存</span>
+                </button>
+              </div>
+
+              {recipeFeedback && (
+                <div
+                  data-testid="cache-recipe-feedback"
+                  className={`mt-1.5 rounded-[2px] border px-2 py-1 font-medium ${
+                    recipeFeedback.tone === "success"
+                      ? "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
+                      : recipeFeedback.tone === "warning"
+                        ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                        : "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
+                  }`}
+                >
+                  {recipeFeedback.message}
+                </div>
+              )}
+
+              {filteredRecipes.length === 0 ? (
+                <div
+                  data-testid="cache-recipe-empty"
+                  className="mt-2 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-2 text-center text-[var(--text-secondary)]"
+                >
+                  条件に一致する診断基準はありません。「解除」で一覧へ戻れます。
+                </div>
+              ) : (
+                <div className="mt-2 grid max-h-[168px] grid-cols-1 gap-1.5 overflow-y-auto sm:grid-cols-2">
+                  {filteredRecipes.map((recipe) => {
+                    const isActive = !recipe.builtIn && activeCustomRecipe?.name === recipe.name;
+                    return (
+                      <div
+                        key={recipe.name}
+                        data-testid={`cache-recipe-card-${recipe.builtIn ? "builtin" : "custom"}`}
+                        className={`flex flex-col justify-between gap-1 rounded-[3px] border p-2 ${
+                          isActive
+                            ? "border-[var(--accent-focus)] bg-[var(--accent-tint)]"
+                            : "border-[var(--border-default)] bg-[var(--bg-surface)]"
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-1">
+                            {recipe.favorite && (
+                              <span className="rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1 py-0 font-semibold text-[var(--tone-amber-fg)]">
+                                ★ 固定
+                              </span>
+                            )}
+                            <span className="truncate font-semibold text-[var(--text-primary)]">
+                              {recipe.name}
+                            </span>
+                            {recipe.builtIn && (
+                              <span className="rounded-[2px] border border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] px-1 py-0 font-semibold text-[var(--tone-cyan-fg)]">
+                                既定
+                              </span>
+                            )}
+                          </div>
+                          {recipe.note && (
+                            <div className="mt-0.5 truncate text-[var(--text-secondary)]">
+                              {recipe.note}
+                            </div>
+                          )}
+                        </div>
+                        <div className="font-timecode text-[10px] text-[var(--text-secondary)]">
+                          {formatBudgetSummary(normalizeCacheBudgets(recipe.budgets).budgets)}
+                        </div>
+                        <div className="flex flex-wrap items-center justify-end gap-1">
+                          {!recipe.builtIn && (
+                            <button
+                              type="button"
+                              data-testid="cache-recipe-fav-btn"
+                              aria-label={`${recipe.name}のお気に入りを切替`}
+                              onClick={() => handleToggleFavorite(recipe.name)}
+                              className={`inline-flex h-[22px] items-center gap-0.5 whitespace-nowrap rounded-[2px] border px-1.5 font-medium ${
+                                recipe.favorite
+                                  ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                                  : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                              }`}
+                            >
+                              <Star className="h-3 w-3 shrink-0" />
+                              <span>{recipe.favorite ? "固定解除" : "お気に入り"}</span>
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            data-testid="cache-recipe-apply-btn"
+                            onClick={() => handleApplyRecipe(recipe)}
+                            className="inline-flex h-[22px] items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 font-semibold text-[var(--tone-cyan-fg)] hover:bg-[var(--bg-hover)]"
+                          >
+                            <Check className="h-3 w-3 shrink-0" />
+                            <span>適用</span>
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="cache-recipe-delete-btn"
+                            disabled={recipe.builtIn}
+                            title={
+                              recipe.builtIn
+                                ? "既定基準は保護対象のため削除できません"
+                                : "この自作基準を削除"
+                            }
+                            onClick={() => handleDeleteRecipe(recipe.name)}
+                            className="inline-flex h-[22px] items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--btn-danger-fg)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                          >
+                            <Trash2 className="h-3 w-3 shrink-0" />
+                            <span>{recipe.builtIn ? "保護" : "削除"}</span>
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          )}
+
+          {/* Collapsible 3-Format Share / Export / Safe JSON Import Drawer */}
+          {shareOpen && (
+            <section
+              data-testid="cache-share-drawer"
+              className="rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-3 text-[10px]"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="font-semibold text-[var(--text-primary)]">
+                    診断レポート・基準共有（内部ID・絶対パス非露出）
+                  </span>
+                  <div
+                    role="tablist"
+                    aria-label="診断表の書き出し形式"
+                    className="flex items-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-0.5"
+                  >
+                    {(
+                      [
+                        { id: "markdown", label: "Markdown" },
+                        { id: "csv", label: "CSV" },
+                        { id: "json", label: "JSON" },
+                      ] as const
+                    ).map((fmt) => (
+                      <button
+                        key={fmt.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={exportFormat === fmt.id}
+                        data-testid={`cache-export-format-${fmt.id}`}
+                        onClick={() => setExportFormat(fmt.id)}
+                        className={`h-[18px] whitespace-nowrap rounded-[2px] px-2 font-semibold ${
+                          exportFormat === fmt.id
+                            ? "bg-[var(--accent-tint)] text-[var(--tone-cyan-fg)]"
+                            : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                        }`}
+                      >
+                        {fmt.label}
+                      </button>
+                    ))}
+                  </div>
+                  <label className="flex items-center gap-1 text-[var(--text-secondary)]">
+                    <span>重複時の扱い</span>
+                    <select
+                      data-testid="cache-import-policy-select"
+                      value={importPolicy}
+                      onChange={(e) => setImportPolicy(e.target.value as CacheDuplicatePolicy)}
+                      className="h-[24px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-primary)]"
+                    >
+                      <option value="skip">スキップ</option>
+                      <option value="overwrite">上書き</option>
+                      <option value="rename">別名追加</option>
+                    </select>
+                  </label>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    data-testid="cache-export-generate-btn"
+                    onClick={() => handleGenerateExport(exportFormat)}
+                    className="inline-flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 font-semibold text-[var(--tone-cyan-fg)] hover:bg-[var(--bg-hover)]"
+                  >
+                    <Download className="h-3 w-3 shrink-0" />
+                    <span>書き出し</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="cache-export-copy-btn"
+                    onClick={() => void handleCopyShareText()}
+                    className="inline-flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                  >
+                    <ClipboardCopy className="h-3 w-3 shrink-0" />
+                    <span>コピー</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="cache-import-json-btn"
+                    onClick={handleImportJson}
+                    className="inline-flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-2 font-semibold text-[var(--tone-emerald-fg)] hover:bg-[var(--bg-hover)]"
+                  >
+                    <Upload className="h-3 w-3 shrink-0" />
+                    <span>JSON取り込み</span>
+                  </button>
+                </div>
+              </div>
+
+              <textarea
+                data-testid="cache-share-textarea"
+                aria-label="診断表および基準共有の入出力内容"
+                rows={5}
+                value={shareText}
+                onChange={(e) => setShareText(e.target.value)}
+                placeholder="「書き出し」で選択形式の診断レポートを生成します。JSON パックを貼り付けて「JSON取り込み」を押すと自作診断基準を安全に取り込めます。"
+                className="mt-2 w-full rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-2 font-mono text-[10px] leading-relaxed text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+              />
+
+              {shareFeedback && (
+                <div
+                  data-testid="cache-share-feedback"
+                  className={`mt-1.5 rounded-[2px] border px-2 py-1 font-medium ${
+                    shareFeedback.tone === "success"
+                      ? "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
+                      : shareFeedback.tone === "warning"
+                        ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                        : "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
+                  }`}
+                >
+                  {shareFeedback.message}
+                </div>
+              )}
+            </section>
+          )}
 
           {/* Benchmark Profile Toggle & Before/After Table */}
           <section className="rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-panel)]">
@@ -648,19 +1430,9 @@ export function PreviewCacheDiagnosticsPanel({
                     disabled={actionBusy}
                     aria-pressed={selectedProfile === "short_form"}
                     data-testid="cache-profile-short-button"
-                    onClick={() => {
-                      if (actionBusyRef.current) return;
-                      setSelectedProfile("short_form");
-                      if (onRunBenchmark) {
-                        runGuardedAction(
-                          () => onRunBenchmark("short_form"),
-                          "短尺基準の計測が完了しました。",
-                          "短尺基準の計測に失敗しました。",
-                        );
-                      }
-                    }}
+                    onClick={() => handleSelectProfileWithHistory("short_form")}
                     className={`rounded-[2px] border border-transparent px-2 py-0.5 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
-                      selectedProfile === "short_form"
+                      selectedProfile === "short_form" && !activeCustomRecipe
                         ? "bg-[var(--accent-focus)] text-[var(--accent-on-solid)]"
                         : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                     }`}
@@ -670,21 +1442,11 @@ export function PreviewCacheDiagnosticsPanel({
                   <button
                     type="button"
                     disabled={actionBusy}
-                    aria-pressed={selectedProfile === "long_form"}
+                    aria-pressed={selectedProfile === "long_form" && !activeCustomRecipe}
                     data-testid="cache-profile-long-button"
-                    onClick={() => {
-                      if (actionBusyRef.current) return;
-                      setSelectedProfile("long_form");
-                      if (onRunBenchmark) {
-                        runGuardedAction(
-                          () => onRunBenchmark("long_form"),
-                          "長尺基準の計測が完了しました。",
-                          "長尺基準の計測に失敗しました。",
-                        );
-                      }
-                    }}
+                    onClick={() => handleSelectProfileWithHistory("long_form")}
                     className={`rounded-[2px] border border-transparent px-2 py-0.5 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
-                      selectedProfile === "long_form"
+                      selectedProfile === "long_form" && !activeCustomRecipe
                         ? "bg-[var(--accent-focus)] text-[var(--accent-on-solid)]"
                         : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                     }`}
@@ -739,7 +1501,7 @@ export function PreviewCacheDiagnosticsPanel({
                         <td className="px-2 py-1.5 text-right font-timecode font-semibold text-[var(--text-primary)]">
                           {row.afterDisplay}
                         </td>
-                        <td className="px-2 py-1.5 text-right font-timecode text-[var(--text-muted)]">
+                        <td className="px-2 py-1.5 text-right font-timecode text-[var(--text-secondary)]">
                           {row.budgetDisplay}
                         </td>
                         <td className="py-1.5 pl-2 text-right">
@@ -749,7 +1511,7 @@ export function PreviewCacheDiagnosticsPanel({
                                 ? "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
                                 : row.status === "fail"
                                   ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
-                                  : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-muted)]"
+                                  : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
                             }`}
                           >
                             {row.status === "pass"
@@ -765,7 +1527,7 @@ export function PreviewCacheDiagnosticsPanel({
                 </table>
               </div>
             ) : (
-              <div className="p-3 text-[11px] text-[var(--text-muted)]">
+              <div className="p-3 text-[11px] text-[var(--text-secondary)]">
                 タイムラインにクリップを配置すると、修正前後の性能比較を表示します。
               </div>
             )}
@@ -773,70 +1535,130 @@ export function PreviewCacheDiagnosticsPanel({
 
           {/* Impacted Segments List */}
           <section className="rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-panel)]">
-            <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3 py-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3 py-2">
               <div className="flex items-center gap-1.5 font-semibold text-[var(--text-primary)]">
                 <Activity className="h-3.5 w-3.5 text-[var(--tone-cyan-fg)]" />
                 <span>区間ごとのキャッシュ状態と使用素材</span>
               </div>
-              <span className="text-[10px] text-[var(--text-muted)]">
-                全 {plan?.segments.length ?? 0} 区間（2秒単位）
+              <span
+                data-testid="cache-segment-filter-count"
+                className="font-timecode text-[10px] text-[var(--text-secondary)]"
+              >
+                表示 {filteredSegments.length} / {allSegments.length} 区間（2秒単位）
               </span>
             </div>
-            {plan && plan.segments.length > 0 ? (
+
+            {allSegments.length > 0 && (
               <div
-                data-testid="cache-diagnostics-segment-list"
-                className="max-h-[210px] divide-y divide-[var(--border-subtle)] overflow-y-auto"
+                data-testid="cache-segment-filter-bar"
+                className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-3 py-1.5 text-[10px]"
               >
-                {plan.segments.map((seg) => {
-                  const dep = dependencies[seg.index];
-                  const isInvalidated = invalidatedSet.has(seg.index) || seg.state !== "ready";
-                  return (
-                    <div
-                      key={`diag-seg-${seg.index}`}
-                      data-testid={`cache-diagnostics-segment-row-${seg.index}`}
-                      data-segment-state={seg.state}
-                      className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5"
-                    >
-                      <div className="flex min-w-0 items-center gap-2">
-                        <span className="w-[54px] shrink-0 font-timecode text-[10px] font-semibold text-[var(--text-primary)]">
-                          区間 {seg.index + 1}
-                        </span>
-                        <span className="shrink-0 font-timecode text-[10px] text-[var(--text-secondary)]">
-                          {formatSegmentTimeRange(seg.startMs, seg.endMs)}
-                        </span>
-                        {dep?.includesCompoundClip && (
-                          <span className="inline-flex shrink-0 items-center gap-0.5 rounded-[2px] border border-[var(--tone-purple-border)] bg-[var(--tone-purple-bg)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--tone-purple-fg)]">
-                            <Layers className="h-2.5 w-2.5 shrink-0" />
-                            <span>複合クリップ</span>
-                          </span>
-                        )}
-                        <span className="truncate text-[10px] text-[var(--text-muted)]">
-                          {dep && dep.sourceLabels.length > 0
-                            ? dep.sourceLabels.join(" / ")
-                            : "背景のみ"}
-                        </span>
-                      </div>
-                      <span
-                        className={`shrink-0 rounded-[2px] border px-1.5 py-0.5 text-[10px] font-semibold ${
-                          !isInvalidated
-                            ? "border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] text-[var(--tone-cyan-fg)]"
-                            : "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                <div className="flex flex-wrap items-center gap-1">
+                  {CACHE_SEGMENT_FILTER_OPTIONS.map((opt) => {
+                    const active = segmentFilter === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        data-testid={`cache-segment-filter-${opt.value}`}
+                        aria-pressed={active}
+                        onClick={() => setSegmentFilter(opt.value)}
+                        className={`h-[22px] whitespace-nowrap rounded-[2px] border px-2 font-medium transition-colors ${
+                          active
+                            ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] font-semibold text-[var(--tone-cyan-fg)]"
+                            : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                         }`}
                       >
-                        {seg.state === "ready"
-                          ? "キャッシュ済（ヒット）"
-                          : seg.state === "rendering"
-                            ? "再生成中"
-                            : seg.state === "error"
-                              ? "再生成エラー"
-                              : "再生成対象（無効化）"}
-                      </span>
-                    </div>
-                  );
-                })}
+                        {opt.labelJa}
+                      </button>
+                    );
+                  })}
+                  {hasSegmentFilter && (
+                    <button
+                      type="button"
+                      data-testid="cache-segment-filter-clear-btn"
+                      onClick={() => {
+                        setSegmentQuery("");
+                        setSegmentFilter("all");
+                      }}
+                      className="h-[22px] whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    >
+                      解除
+                    </button>
+                  )}
+                </div>
+
+                <div className="relative flex items-center">
+                  <Search className="pointer-events-none absolute left-1.5 h-3 w-3 text-[var(--text-secondary)]" />
+                  <input
+                    type="text"
+                    data-testid="cache-segment-search-input"
+                    aria-label="素材名・時刻・区間で検索"
+                    value={segmentQuery}
+                    onChange={(e) => setSegmentQuery(e.target.value)}
+                    placeholder="素材名・時刻・区間検索"
+                    className="h-[22px] w-[170px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] pr-2 pl-6 text-[10px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+                  />
+                </div>
               </div>
+            )}
+
+            {plan && allSegments.length > 0 ? (
+              filteredSegments.length === 0 ? (
+                <div
+                  data-testid="cache-segment-empty-state"
+                  className="p-3 text-center text-[11px] text-[var(--text-secondary)]"
+                >
+                  条件に一致する区間はありません。「解除」で全区間表示に戻れます。
+                </div>
+              ) : (
+                <div
+                  data-testid="cache-diagnostics-segment-list"
+                  className="max-h-[210px] divide-y divide-[var(--border-subtle)] overflow-y-auto"
+                >
+                  {filteredSegments.map((seg) => {
+                    const dep = dependencies[seg.index];
+                    const isInvalidated = invalidatedSet.has(seg.index) || seg.state !== "ready";
+                    return (
+                      <div
+                        key={`diag-seg-${seg.index}`}
+                        data-testid={`cache-diagnostics-segment-row-${seg.index}`}
+                        data-segment-state={seg.state}
+                        className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5"
+                      >
+                        <div className="flex min-w-0 items-center gap-2">
+                          <span className="w-[54px] shrink-0 font-timecode text-[10px] font-semibold text-[var(--text-primary)]">
+                            区間 {seg.index + 1}
+                          </span>
+                          <span className="shrink-0 font-timecode text-[10px] text-[var(--text-secondary)]">
+                            {formatCacheTimeRangeLabel(seg.startMs, seg.endMs)}
+                          </span>
+                          {dep?.includesCompoundClip && (
+                            <span className="inline-flex shrink-0 items-center gap-0.5 rounded-[2px] border border-[var(--tone-purple-border)] bg-[var(--tone-purple-bg)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--tone-purple-fg)]">
+                              <Layers className="h-2.5 w-2.5 shrink-0" />
+                              <span>複合クリップ</span>
+                            </span>
+                          )}
+                          <span className="truncate text-[10px] text-[var(--text-secondary)]">
+                            {formatSafeSegmentSourceLabel(dep)}
+                          </span>
+                        </div>
+                        <span
+                          className={`shrink-0 rounded-[2px] border px-1.5 py-0.5 text-[10px] font-semibold ${
+                            !isInvalidated
+                              ? "border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] text-[var(--tone-cyan-fg)]"
+                              : "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                          }`}
+                        >
+                          {segmentStateDisplayLabel(seg, invalidatedSet)}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              )
             ) : (
-              <div className="p-3 text-[11px] text-[var(--text-muted)]">
+              <div className="p-3 text-[11px] text-[var(--text-secondary)]">
                 現在キャッシュ対象の区間はありません。
               </div>
             )}
