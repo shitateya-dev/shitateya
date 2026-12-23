@@ -262,6 +262,179 @@ export function getPowerWindowShapeLabel(shape: PowerWindowShape): string {
   return POWER_WINDOW_SHAPE_OPTIONS.find((item) => item.id === shape)?.label ?? "楕円";
 }
 
+export type PowerWindowPresetParams = Omit<PowerWindowConfig, "enabled" | "showMaskOverlay">;
+
+export function extractPowerWindowParams(config: PowerWindowConfig): PowerWindowPresetParams {
+  const n = normalizePowerWindowConfig(config);
+  return {
+    shape: n.shape,
+    centerX: n.centerX,
+    centerY: n.centerY,
+    radiusX: n.radiusX,
+    radiusY: n.radiusY,
+    rotationDeg: n.rotationDeg,
+    feather: n.feather,
+    invert: n.invert,
+    grade: { ...n.grade },
+  };
+}
+
+export function clonePowerWindowParams(params: PowerWindowPresetParams): PowerWindowPresetParams {
+  return {
+    ...params,
+    grade: { ...params.grade },
+  };
+}
+
+export function arePowerWindowCoreConfigsEqual(
+  a: PowerWindowConfig,
+  b: PowerWindowConfig,
+): boolean {
+  return (
+    a.enabled === b.enabled &&
+    a.shape === b.shape &&
+    a.invert === b.invert &&
+    Math.abs(a.centerX - b.centerX) < 1e-3 &&
+    Math.abs(a.centerY - b.centerY) < 1e-3 &&
+    Math.abs(a.radiusX - b.radiusX) < 1e-3 &&
+    Math.abs(a.radiusY - b.radiusY) < 1e-3 &&
+    Math.abs(a.rotationDeg - b.rotationDeg) < 0.5 &&
+    Math.abs(a.feather - b.feather) < 1e-3 &&
+    Math.abs(a.grade.exposure - b.grade.exposure) < 1e-3 &&
+    Math.abs(a.grade.contrast - b.grade.contrast) < 1e-3 &&
+    Math.abs(a.grade.saturation - b.grade.saturation) < 1e-3 &&
+    Math.abs(a.grade.temperature - b.grade.temperature) < 1e-3
+  );
+}
+
+export function arePowerWindowConfigsEqual(a: PowerWindowConfig, b: PowerWindowConfig): boolean {
+  return a.showMaskOverlay === b.showMaskOverlay && arePowerWindowCoreConfigsEqual(a, b);
+}
+
+export function countPowerWindowDiffFields(a: PowerWindowConfig, b: PowerWindowConfig): number {
+  let count = 0;
+  if (a.enabled !== b.enabled) count += 1;
+  if (a.shape !== b.shape) count += 1;
+  if (a.invert !== b.invert) count += 1;
+  if (Math.abs(a.centerX - b.centerX) >= 0.005) count += 1;
+  if (Math.abs(a.centerY - b.centerY) >= 0.005) count += 1;
+  if (Math.abs(a.radiusX - b.radiusX) >= 0.005) count += 1;
+  if (Math.abs(a.radiusY - b.radiusY) >= 0.005) count += 1;
+  if (Math.abs(a.rotationDeg - b.rotationDeg) >= 0.5) count += 1;
+  if (Math.abs(a.feather - b.feather) >= 0.005) count += 1;
+  if (Math.abs(a.grade.exposure - b.grade.exposure) >= 0.005) count += 1;
+  if (Math.abs(a.grade.contrast - b.grade.contrast) >= 0.005) count += 1;
+  if (Math.abs(a.grade.saturation - b.grade.saturation) >= 0.005) count += 1;
+  if (Math.abs(a.grade.temperature - b.grade.temperature) >= 0.005) count += 1;
+  return count;
+}
+
+export function matchPowerWindowPresetId(config: PowerWindowConfig): PowerWindowPresetId | null {
+  if (!config.enabled) return null;
+  for (const preset of POWER_WINDOW_PRESETS) {
+    if (arePowerWindowCoreConfigsEqual(config, preset.config)) {
+      return preset.id;
+    }
+  }
+  return null;
+}
+
+export function sanitizePowerWindowParamsWithAudit(raw: unknown): {
+  params: PowerWindowPresetParams;
+  adjusted: boolean;
+} {
+  const defaults = extractPowerWindowParams(createDefaultPowerWindowConfig());
+  if (!raw || typeof raw !== "object") {
+    return { params: defaults, adjusted: true };
+  }
+  const obj = raw as Record<string, unknown>;
+  const rawGrade =
+    obj.grade && typeof obj.grade === "object" ? (obj.grade as Record<string, unknown>) : null;
+  let adjusted = rawGrade === null;
+
+  const shape: PowerWindowShape =
+    typeof obj.shape === "string" && VALID_SHAPES.has(obj.shape as PowerWindowShape)
+      ? (obj.shape as PowerWindowShape)
+      : (() => {
+          adjusted = true;
+          return defaults.shape;
+        })();
+
+  const checkNum = (
+    src: Record<string, unknown>,
+    key: string,
+    min: number,
+    max: number,
+    fallback: number,
+    digits: number,
+  ): number => {
+    const val = src[key];
+    if (typeof val !== "number" || !Number.isFinite(val) || val < min || val > max) {
+      adjusted = true;
+      return roundTo(clampRange(val as number, min, max, fallback), digits);
+    }
+    return roundTo(val, digits);
+  };
+
+  const centerX = checkNum(obj, "centerX", 0, 1, defaults.centerX, 3);
+  const centerY = checkNum(obj, "centerY", 0, 1, defaults.centerY, 3);
+  const radiusX = checkNum(
+    obj,
+    "radiusX",
+    MIN_POWER_WINDOW_RADIUS,
+    MAX_POWER_WINDOW_RADIUS,
+    defaults.radiusX,
+    3,
+  );
+  const radiusY = checkNum(
+    obj,
+    "radiusY",
+    MIN_POWER_WINDOW_RADIUS,
+    MAX_POWER_WINDOW_RADIUS,
+    defaults.radiusY,
+    3,
+  );
+  const rotationDeg = Math.round(checkNum(obj, "rotationDeg", -180, 180, defaults.rotationDeg, 0));
+  const feather = checkNum(
+    obj,
+    "feather",
+    MIN_POWER_WINDOW_FEATHER,
+    MAX_POWER_WINDOW_FEATHER,
+    defaults.feather,
+    3,
+  );
+
+  let invert = defaults.invert;
+  if (typeof obj.invert === "boolean") {
+    invert = obj.invert;
+  } else {
+    adjusted = true;
+  }
+
+  const g = rawGrade ?? {};
+  const grade: PowerWindowGrade = {
+    exposure: checkNum(g, "exposure", -2, 2, 0, 3),
+    contrast: checkNum(g, "contrast", -1, 1, 0, 3),
+    saturation: checkNum(g, "saturation", -1, 1, 0, 3),
+    temperature: checkNum(g, "temperature", -1, 1, 0, 3),
+  };
+
+  return {
+    params: {
+      shape,
+      centerX,
+      centerY,
+      radiusX,
+      radiusY,
+      rotationDeg,
+      feather,
+      invert,
+      grade,
+    },
+    adjusted,
+  };
+}
+
 export function hasActivePowerWindowGrade(grade: PowerWindowGrade): boolean {
   return (
     Math.abs(grade.exposure) > 0.001 ||
