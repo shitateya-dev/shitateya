@@ -1,4 +1,22 @@
-import { Check, Layers, RotateCcw, Sparkles, Wand2 } from "lucide-react";
+import {
+  Bookmark,
+  Check,
+  ClipboardPaste,
+  Copy,
+  Download,
+  Layers,
+  Redo2,
+  RotateCcw,
+  Search,
+  Share2,
+  Sparkles,
+  Star,
+  Trash2,
+  Undo2,
+  Upload,
+  Wand2,
+  X,
+} from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { PrecisionSlider } from "../../app/PrecisionSlider";
 import { useStudioRangeSliderDrafts } from "../../app/studioCanvasPointerGuards";
@@ -16,6 +34,39 @@ import {
   type KaraokeSubtitleConfig,
   type SubtitleBroadcastStylePreset,
 } from "./karaokeSubtitleEngine";
+import {
+  countKaraokeParamDiffs,
+  createKaraokeHistory,
+  createKaraokeRecipe,
+  deleteKaraokeRecipe,
+  extractKaraokeStyleParams,
+  filterAndSortKaraokeRecipes,
+  formatKaraokeCsv,
+  formatKaraokeJsonPack,
+  formatKaraokeMarkdown,
+  formatKaraokeRecipeSummary,
+  importKaraokeJsonPack,
+  type KaraokeAbSlot,
+  type KaraokeAbState,
+  type KaraokeCustomRecipe,
+  type KaraokeDuplicatePolicy,
+  type KaraokeExportFormat,
+  type KaraokeHistoryState,
+  type KaraokePresetStyleParams,
+  listKaraokeParamDiffLabels,
+  loadCustomKaraokeRecipes,
+  loadFavoriteKaraokeRecipeIds,
+  loadKaraokeAbSlots,
+  loadKaraokeClipboard,
+  pushKaraokeHistory,
+  redoKaraokeHistory,
+  saveCustomKaraokeRecipes,
+  saveFavoriteKaraokeRecipeIds,
+  saveKaraokeAbSlots,
+  saveKaraokeClipboard,
+  toggleFavoriteKaraokeRecipe,
+  undoKaraokeHistory,
+} from "./karaokeSubtitlePresetStore";
 
 export interface KaraokeSubtitlePanelProps {
   readonly config: KaraokeSubtitleConfig;
@@ -260,6 +311,296 @@ export function KaraokeSubtitlePanel({
   const scrubberDrafts = useStudioRangeSliderDrafts();
   const prevCueIdRef = useRef<string | null>(selectedCue?.id ?? null);
 
+  // 独自スタイルレシピ・コピー貼付・2案A/B比較・専用50段階履歴・3形式共有
+  const currentStyleParams: KaraokePresetStyleParams = useMemo(
+    () => extractKaraokeStyleParams(config),
+    [config],
+  );
+  const [historyState, setHistoryState] = useState<KaraokeHistoryState>(() =>
+    createKaraokeHistory(extractKaraokeStyleParams(config)),
+  );
+  const [customRecipes, setCustomRecipes] = useState<readonly KaraokeCustomRecipe[]>(() =>
+    loadCustomKaraokeRecipes(),
+  );
+  const [favoriteIds, setFavoriteIds] = useState<readonly string[]>(() =>
+    loadFavoriteKaraokeRecipeIds(),
+  );
+  const [clipboardParams, setClipboardParams] = useState<KaraokePresetStyleParams | null>(() =>
+    loadKaraokeClipboard(),
+  );
+  const [abState, setAbState] = useState<KaraokeAbState>(() => loadKaraokeAbSlots());
+  const [recipesOpen, setRecipesOpen] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
+  const [recipeNameInput, setRecipeNameInput] = useState("");
+  const [recipeMemoInput, setRecipeMemoInput] = useState("");
+  const [recipeSearchQuery, setRecipeSearchQuery] = useState("");
+  const [exportFormat, setExportFormat] = useState<KaraokeExportFormat>("markdown");
+  const [importPolicy, setImportPolicy] = useState<KaraokeDuplicatePolicy>("skip");
+  const [importJsonText, setImportJsonText] = useState("");
+  const [feedback, setFeedback] = useState<{
+    readonly note: string;
+    readonly isError: boolean;
+  } | null>(null);
+  const importFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const patchConfigWithHistory = (patch: Partial<KaraokeSubtitleConfig>) => {
+    const nextParams = extractKaraokeStyleParams({ ...config, ...patch });
+    setHistoryState((prev) => pushKaraokeHistory(prev, nextParams));
+    onPatchConfig(patch);
+  };
+
+  const applyFullParamsWithHistory = (params: KaraokePresetStyleParams) => {
+    setHistoryState((prev) => pushKaraokeHistory(prev, params));
+    onPatchConfig({
+      karaokeMode: params.karaokeMode,
+      activeHighlightColor: params.activeHighlightColor,
+      activePillColor: params.activePillColor,
+      passedColor: params.passedColor,
+      activePillOpacity: params.activePillOpacity,
+      unreachedOpacity: params.unreachedOpacity,
+      activeScale: params.activeScale,
+    });
+  };
+
+  const recipeListView = useMemo(
+    () => filterAndSortKaraokeRecipes(customRecipes, favoriteIds, recipeSearchQuery),
+    [customRecipes, favoriteIds, recipeSearchQuery],
+  );
+  const abDiffCount = useMemo(
+    () => countKaraokeParamDiffs(abState.slotA, abState.slotB),
+    [abState.slotA, abState.slotB],
+  );
+  const abDiffLabels = useMemo(
+    () => listKaraokeParamDiffLabels(abState.slotA, abState.slotB),
+    [abState.slotA, abState.slotB],
+  );
+  const canUndo = historyState.past.length > 0;
+  const canRedo = historyState.future.length > 0;
+
+  const sharePreview = useMemo(() => {
+    const payload = {
+      params: currentStyleParams,
+      customRecipes,
+      cueName: selectedCue?.text,
+    };
+    if (exportFormat === "markdown") {
+      return {
+        text: formatKaraokeMarkdown(payload),
+        canExport: true,
+        guardReason: null as string | null,
+      };
+    }
+    if (exportFormat === "csv") {
+      return {
+        text: formatKaraokeCsv(payload),
+        canExport: true,
+        guardReason: null as string | null,
+      };
+    }
+    const jsonRes = formatKaraokeJsonPack(customRecipes, favoriteIds);
+    if (!jsonRes.ok) {
+      return { text: "", canExport: false, guardReason: jsonRes.error };
+    }
+    return { text: jsonRes.text, canExport: true, guardReason: null as string | null };
+  }, [currentStyleParams, customRecipes, exportFormat, favoriteIds, selectedCue?.text]);
+
+  const handleUndo = () => {
+    if (busy || !canUndo) return;
+    const nextHist = undoKaraokeHistory(historyState);
+    setHistoryState(nextHist);
+    onPatchConfig({ ...nextHist.present });
+    setFeedback({
+      note: `スタイルを1段階戻しました（残り ${nextHist.past.length} 段）。`,
+      isError: false,
+    });
+  };
+
+  const handleRedo = () => {
+    if (busy || !canRedo) return;
+    const nextHist = redoKaraokeHistory(historyState);
+    setHistoryState(nextHist);
+    onPatchConfig({ ...nextHist.present });
+    setFeedback({ note: "スタイルをやり直しました。", isError: false });
+  };
+
+  const handleCopyStyle = () => {
+    if (busy) return;
+    setClipboardParams(currentStyleParams);
+    saveKaraokeClipboard(currentStyleParams);
+    setFeedback({ note: "現在のカラオケスタイルをコピーしました。", isError: false });
+  };
+
+  const handlePasteStyle = () => {
+    if (busy || !clipboardParams) return;
+    applyFullParamsWithHistory(clipboardParams);
+    setFeedback({ note: "コピーしたスタイルを貼り付けました。", isError: false });
+  };
+
+  const handleRecordAb = (slot: KaraokeAbSlot) => {
+    if (busy) return;
+    const next: KaraokeAbState =
+      slot === "A"
+        ? { ...abState, slotA: currentStyleParams, activeSlot: "A" }
+        : { ...abState, slotB: currentStyleParams, activeSlot: "B" };
+    setAbState(next);
+    saveKaraokeAbSlots(next);
+    setFeedback({ note: `${slot}案に現在のスタイルを記録しました。`, isError: false });
+  };
+
+  const handleApplyAb = (slot: KaraokeAbSlot) => {
+    if (busy) return;
+    const target = slot === "A" ? abState.slotA : abState.slotB;
+    if (!target) return;
+    applyFullParamsWithHistory(target);
+    const next: KaraokeAbState = { ...abState, activeSlot: slot };
+    setAbState(next);
+    saveKaraokeAbSlots(next);
+    setFeedback({ note: `${slot}案のスタイルを適用しました。`, isError: false });
+  };
+
+  const handleSaveRecipe = () => {
+    if (busy) return;
+    const res = createKaraokeRecipe(customRecipes, {
+      name: recipeNameInput,
+      memo: recipeMemoInput,
+      params: currentStyleParams,
+    });
+    if (!res.ok) {
+      setFeedback({ note: res.error, isError: true });
+      return;
+    }
+    setCustomRecipes(res.recipes);
+    saveCustomKaraokeRecipes(res.recipes);
+    setRecipeNameInput("");
+    setRecipeMemoInput("");
+    setFeedback({ note: `独自レシピ「${res.recipe.name}」を保存しました。`, isError: false });
+  };
+
+  const handleApplyRecipe = (recipe: KaraokeCustomRecipe) => {
+    if (busy) return;
+    applyFullParamsWithHistory(recipe.params);
+    setFeedback({ note: `レシピ「${recipe.name}」を適用しました。`, isError: false });
+  };
+
+  const handleToggleFavorite = (recipeId: string) => {
+    if (busy) return;
+    const next = toggleFavoriteKaraokeRecipe(favoriteIds, recipeId);
+    setFavoriteIds(next);
+    saveFavoriteKaraokeRecipeIds(next);
+  };
+
+  const handleDeleteRecipe = (recipe: KaraokeCustomRecipe) => {
+    if (busy) return;
+    const res = deleteKaraokeRecipe(customRecipes, recipe.id);
+    if (!res.ok) {
+      setFeedback({ note: res.error, isError: true });
+      return;
+    }
+    setCustomRecipes(res.recipes);
+    saveCustomKaraokeRecipes(res.recipes);
+    if (favoriteIds.includes(recipe.id)) {
+      const nextFavs = favoriteIds.filter((id) => id !== recipe.id);
+      setFavoriteIds(nextFavs);
+      saveFavoriteKaraokeRecipeIds(nextFavs);
+    }
+    setFeedback({ note: `独自レシピ「${recipe.name}」を削除しました。`, isError: false });
+  };
+
+  const handleCopyShareText = async () => {
+    if (!sharePreview.canExport || !sharePreview.text) {
+      setFeedback({
+        note: sharePreview.guardReason ?? "書き出す内容がありません。",
+        isError: true,
+      });
+      return;
+    }
+    try {
+      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(sharePreview.text);
+      }
+      setFeedback({
+        note: `${exportFormat === "markdown" ? "Markdown" : exportFormat.toUpperCase()} をコピーしました。`,
+        isError: false,
+      });
+    } catch {
+      setFeedback({ note: "クリップボードへのコピーに失敗しました。", isError: true });
+    }
+  };
+
+  const handleDownloadShareText = () => {
+    if (!sharePreview.canExport || !sharePreview.text) {
+      setFeedback({
+        note: sharePreview.guardReason ?? "書き出す内容がありません。",
+        isError: true,
+      });
+      return;
+    }
+    if (typeof document === "undefined" || typeof URL === "undefined") return;
+    const ext = exportFormat === "markdown" ? "md" : exportFormat;
+    const mime =
+      exportFormat === "csv"
+        ? "text/csv;charset=utf-8"
+        : exportFormat === "json"
+          ? "application/json;charset=utf-8"
+          : "text/markdown;charset=utf-8";
+    const blob = new Blob([sharePreview.text], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `karaoke-subtitle-styles.${ext}`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+    setFeedback({
+      note: `スタイル仕様表（${ext.toUpperCase()}）を書き出しました。`,
+      isError: false,
+    });
+  };
+
+  const handleImportJson = () => {
+    if (busy) return;
+    const res = importKaraokeJsonPack(importJsonText, customRecipes, favoriteIds, importPolicy);
+    if (!res.ok) {
+      setFeedback({ note: res.error ?? "JSON の取り込みに失敗しました。", isError: true });
+      return;
+    }
+    setCustomRecipes(res.recipes);
+    saveCustomKaraokeRecipes(res.recipes);
+    setFavoriteIds(res.importedFavorites);
+    saveFavoriteKaraokeRecipeIds(res.importedFavorites);
+    setImportJsonText("");
+    const parts = [
+      `追加 ${res.addedCount}`,
+      res.overwrittenCount > 0 ? `上書き ${res.overwrittenCount}` : null,
+      res.renamedCount > 0 ? `別名 ${res.renamedCount}` : null,
+      res.skippedCount > 0 ? `スキップ ${res.skippedCount}` : null,
+      res.builtinProtectedCount > 0 ? `既定保護 ${res.builtinProtectedCount}` : null,
+      res.sanitizedCount > 0 ? `補正 ${res.sanitizedCount}` : null,
+    ].filter(Boolean);
+    setFeedback({ note: `JSON を取り込みました（${parts.join("・")}）。`, isError: false });
+  };
+
+  const handleImportFileSelect = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === "string") {
+        setImportJsonText(reader.result);
+        setFeedback({
+          note: "JSON ファイルを読み込みました。「取込実行」を押してください。",
+          isError: false,
+        });
+      }
+    };
+    reader.onerror = () => {
+      setFeedback({ note: "JSON ファイルの読み込みに失敗しました。", isError: true });
+    };
+    reader.readAsText(file, "utf-8");
+    event.target.value = "";
+  };
+
   useEffect(() => {
     const currentId = selectedCue?.id ?? null;
     if (prevCueIdRef.current !== currentId) {
@@ -333,8 +674,480 @@ export function KaraokeSubtitlePanel({
   return (
     <div
       data-testid="karaoke-subtitle-panel"
-      className="space-y-2.5 text-[10px] text-[var(--text-primary)]"
+      className="min-w-0 max-w-full space-y-2.5 text-[10px] text-[var(--text-primary)]"
     >
+      {/* 専用履歴・コピー貼付・2案比較・レシピ・共有コンパクト操作バー */}
+      <div className="min-w-0 max-w-full space-y-1">
+        <div className="grid grid-cols-[minmax(0,0.85fr)_minmax(0,1.25fr)_minmax(0,0.95fr)_minmax(0,0.95fr)] gap-1">
+          <button
+            type="button"
+            data-testid="karaoke-undo-btn"
+            aria-label="スタイルを1段階戻す"
+            disabled={busy || !canUndo}
+            onClick={handleUndo}
+            className="flex h-[22px] min-w-0 items-center justify-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-0.5 text-[10px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+          >
+            <Undo2 className="h-2.5 w-2.5 shrink-0" />
+            <span>戻す</span>
+          </button>
+          <button
+            type="button"
+            data-testid="karaoke-redo-btn"
+            aria-label="スタイルをやり直す"
+            disabled={busy || !canRedo}
+            onClick={handleRedo}
+            className="flex h-[22px] min-w-0 items-center justify-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-0.5 text-[10px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+          >
+            <Redo2 className="h-2.5 w-2.5 shrink-0" />
+            <span>やり直し</span>
+          </button>
+          <button
+            type="button"
+            data-testid="karaoke-recipes-toggle-btn"
+            aria-expanded={recipesOpen}
+            disabled={busy}
+            onClick={() => setRecipesOpen((prev) => !prev)}
+            className={`flex h-[22px] min-w-0 items-center justify-center gap-0.5 whitespace-nowrap rounded-[2px] border px-0.5 text-[10px] transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
+              recipesOpen
+                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] font-medium text-[var(--text-primary)]"
+                : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            <Bookmark className="h-2.5 w-2.5 shrink-0" />
+            <span>レシピ</span>
+          </button>
+          <button
+            type="button"
+            data-testid="karaoke-share-toggle-btn"
+            aria-expanded={shareOpen}
+            disabled={busy}
+            onClick={() => setShareOpen((prev) => !prev)}
+            className={`flex h-[22px] min-w-0 items-center justify-center gap-0.5 whitespace-nowrap rounded-[2px] border px-0.5 text-[10px] transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
+              shareOpen
+                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] font-medium text-[var(--text-primary)]"
+                : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            <Share2 className="h-2.5 w-2.5 shrink-0" />
+            <span>共有</span>
+          </button>
+        </div>
+
+        <div className="grid grid-cols-2 gap-1">
+          <button
+            type="button"
+            data-testid="karaoke-copy-style-btn"
+            disabled={busy}
+            onClick={handleCopyStyle}
+            className="flex h-[22px] min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 text-[10px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+          >
+            <Copy className="h-2.5 w-2.5 shrink-0" />
+            <span>スタイルをコピー</span>
+          </button>
+          <button
+            type="button"
+            data-testid="karaoke-paste-style-btn"
+            disabled={busy || !clipboardParams}
+            onClick={handlePasteStyle}
+            className="flex h-[22px] min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 text-[10px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+          >
+            <ClipboardPaste className="h-2.5 w-2.5 shrink-0" />
+            <span>貼付</span>
+          </button>
+        </div>
+
+        <div
+          data-testid="karaoke-ab-bar"
+          className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)_auto_auto] items-center gap-1"
+        >
+          <button
+            type="button"
+            data-testid="karaoke-ab-apply-a"
+            aria-label="A案のスタイルへ切替"
+            disabled={busy || !abState.slotA}
+            onClick={() => handleApplyAb("A")}
+            className={`flex h-[22px] min-w-0 items-center justify-center whitespace-nowrap rounded-[2px] border px-1 text-[10px] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
+              abState.activeSlot === "A" && abState.slotA
+                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] font-semibold text-[var(--text-primary)]"
+                : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            A案
+          </button>
+          <button
+            type="button"
+            data-testid="karaoke-ab-record-a"
+            aria-label="現在のスタイルをA案へ記録"
+            disabled={busy}
+            onClick={() => handleRecordAb("A")}
+            className="flex h-[22px] shrink-0 items-center justify-center whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+          >
+            記録
+          </button>
+          <button
+            type="button"
+            data-testid="karaoke-ab-apply-b"
+            aria-label="B案のスタイルへ切替"
+            disabled={busy || !abState.slotB}
+            onClick={() => handleApplyAb("B")}
+            className={`flex h-[22px] min-w-0 items-center justify-center whitespace-nowrap rounded-[2px] border px-1 text-[10px] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
+              abState.activeSlot === "B" && abState.slotB
+                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] font-semibold text-[var(--text-primary)]"
+                : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            B案
+          </button>
+          <button
+            type="button"
+            data-testid="karaoke-ab-record-b"
+            aria-label="現在のスタイルをB案へ記録"
+            disabled={busy}
+            onClick={() => handleRecordAb("B")}
+            className="flex h-[22px] shrink-0 items-center justify-center whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+          >
+            記録
+          </button>
+          <span
+            data-testid="karaoke-ab-diff-badge"
+            title={
+              abDiffLabels.length > 0 ? `差分項目: ${abDiffLabels.join(" / ")}` : "A/B 差分なし"
+            }
+            className={`flex h-[22px] shrink-0 items-center justify-center whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-medium tabular-nums ${
+              abDiffCount > 0
+                ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
+            }`}
+          >
+            差分 {abDiffCount}
+          </span>
+        </div>
+      </div>
+
+      {feedback && (
+        <p
+          role={feedback.isError ? "alert" : "status"}
+          data-testid="karaoke-preset-feedback"
+          className={`rounded-[2px] border px-2 py-1 text-[10px] ${
+            feedback.isError
+              ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
+              : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--tone-cyan-fg)]"
+          }`}
+        >
+          {feedback.note}
+        </p>
+      )}
+
+      {/* 独自スタイルレシピ引き出し */}
+      {recipesOpen && (
+        <div
+          data-testid="karaoke-recipe-drawer"
+          className="min-w-0 max-w-full space-y-1.5 overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-1.5"
+        >
+          <div className="space-y-1">
+            <input
+              type="text"
+              data-testid="karaoke-recipe-name-input"
+              disabled={busy}
+              value={recipeNameInput}
+              onChange={(e) => setRecipeNameInput(e.target.value)}
+              placeholder="レシピ名（例: ライブMVサビ）"
+              aria-label="保存するスタイルレシピ名"
+              className="h-[24px] w-full min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)] focus:outline-none disabled:opacity-100"
+            />
+            <div className="flex min-w-0 gap-1">
+              <input
+                type="text"
+                data-testid="karaoke-recipe-memo-input"
+                disabled={busy}
+                value={recipeMemoInput}
+                onChange={(e) => setRecipeMemoInput(e.target.value)}
+                placeholder="メモ（任意）"
+                aria-label="スタイルレシピのメモ"
+                className="h-[24px] min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)] focus:outline-none disabled:opacity-100"
+              />
+              <button
+                type="button"
+                data-testid="karaoke-recipe-save-btn"
+                disabled={busy}
+                onClick={handleSaveRecipe}
+                className="h-[24px] shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+              >
+                保存
+              </button>
+            </div>
+          </div>
+
+          <div className="flex min-w-0 items-center gap-1">
+            <div className="relative min-w-0 flex-1">
+              <Search className="pointer-events-none absolute top-1/2 left-1.5 h-3 w-3 -translate-y-1/2 text-[var(--text-secondary)]" />
+              <input
+                type="text"
+                data-testid="karaoke-recipe-search-input"
+                disabled={busy}
+                value={recipeSearchQuery}
+                onChange={(e) => setRecipeSearchQuery(e.target.value)}
+                placeholder="レシピを検索"
+                aria-label="スタイルレシピを検索"
+                className="h-[22px] w-full min-w-0 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] pr-5 pl-5 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)] focus:outline-none disabled:opacity-100"
+              />
+              {recipeSearchQuery && (
+                <button
+                  type="button"
+                  data-testid="karaoke-recipe-search-clear"
+                  aria-label="検索をクリア"
+                  onClick={() => setRecipeSearchQuery("")}
+                  className="absolute top-1/2 right-1 -translate-y-1/2 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              )}
+            </div>
+            <span
+              data-testid="karaoke-recipe-count"
+              className="shrink-0 whitespace-nowrap text-[10px] text-[var(--text-secondary)] tabular-nums"
+            >
+              表示 {recipeListView.items.length} / {recipeListView.totalCount} 件
+            </span>
+          </div>
+
+          <div
+            data-testid="karaoke-recipe-list"
+            className="max-h-[160px] space-y-1 overflow-y-auto pr-0.5"
+          >
+            {recipeListView.items.length === 0 ? (
+              <p className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-2 text-center text-[10px] text-[var(--text-secondary)]">
+                一致するレシピが見つかりませんでした。
+              </p>
+            ) : (
+              recipeListView.items.map((recipe) => {
+                const isFav = favoriteIds.includes(recipe.id);
+                return (
+                  <div
+                    key={recipe.id}
+                    data-testid={`karaoke-recipe-item-${recipe.id}`}
+                    className="min-w-0 space-y-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-1.5"
+                  >
+                    <div className="flex min-w-0 items-center gap-1">
+                      <button
+                        type="button"
+                        data-testid={`karaoke-recipe-fav-${recipe.id}`}
+                        aria-label={`${recipe.name}をお気に入り${isFav ? "解除" : "登録"}`}
+                        aria-pressed={isFav}
+                        disabled={busy}
+                        onClick={() => handleToggleFavorite(recipe.id)}
+                        className={`shrink-0 rounded-[2px] p-0.5 disabled:cursor-not-allowed disabled:opacity-100 ${
+                          isFav
+                            ? "text-[var(--tone-amber-fg)]"
+                            : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                        }`}
+                      >
+                        <Star className="h-3 w-3" fill={isFav ? "currentColor" : "none"} />
+                      </button>
+                      <span className="min-w-0 flex-1 truncate text-[10px] font-medium text-[var(--text-primary)]">
+                        {recipe.name}
+                      </span>
+                      {recipe.builtin && (
+                        <span className="shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 text-[10px] text-[var(--text-secondary)]">
+                          既定
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        data-testid={`karaoke-recipe-delete-${recipe.id}`}
+                        aria-label={
+                          recipe.builtin ? `${recipe.name}は削除保護中` : `${recipe.name}を削除`
+                        }
+                        disabled={busy || recipe.builtin}
+                        onClick={() => handleDeleteRecipe(recipe)}
+                        className="shrink-0 rounded-[2px] border border-transparent p-0.5 text-[var(--btn-danger-fg)] hover:border-[var(--btn-danger-border)] hover:bg-[var(--btn-danger-bg)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    </div>
+                    <div className="flex min-w-0 items-center gap-1">
+                      <span
+                        aria-hidden="true"
+                        className="h-2.5 w-2.5 shrink-0 rounded-[1px] border border-[var(--border-default)]"
+                        style={{ backgroundColor: recipe.params.activeHighlightColor }}
+                      />
+                      <span
+                        aria-hidden="true"
+                        className="h-2.5 w-2.5 shrink-0 rounded-[1px] border border-[var(--border-default)]"
+                        style={{ backgroundColor: recipe.params.activePillColor }}
+                      />
+                      <span
+                        aria-hidden="true"
+                        className="h-2.5 w-2.5 shrink-0 rounded-[1px] border border-[var(--border-default)]"
+                        style={{ backgroundColor: recipe.params.passedColor }}
+                      />
+                      <span className="min-w-0 flex-1 truncate text-[10px] text-[var(--text-secondary)] tabular-nums">
+                        {formatKaraokeRecipeSummary(recipe.params)}
+                      </span>
+                    </div>
+                    {recipe.memo && (
+                      <p className="truncate text-[10px] text-[var(--text-secondary)]">
+                        {recipe.memo}
+                      </p>
+                    )}
+                    <button
+                      type="button"
+                      data-testid={`karaoke-recipe-apply-${recipe.id}`}
+                      disabled={busy}
+                      onClick={() => handleApplyRecipe(recipe)}
+                      className="flex h-[20px] w-full items-center justify-center whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                    >
+                      適用
+                    </button>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* 3形式スタイル仕様表・レシピパック共有引き出し */}
+      {shareOpen && (
+        <div
+          data-testid="karaoke-share-drawer"
+          className="min-w-0 max-w-full space-y-1.5 overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-1.5"
+        >
+          <div className="grid grid-cols-3 gap-1">
+            {(
+              [
+                ["markdown", "Markdown"],
+                ["csv", "CSV"],
+                ["json", "JSON"],
+              ] as const
+            ).map(([fmt, label]) => (
+              <button
+                key={fmt}
+                type="button"
+                data-testid={`karaoke-share-fmt-${fmt}`}
+                aria-pressed={exportFormat === fmt}
+                onClick={() => setExportFormat(fmt)}
+                className={`h-[22px] whitespace-nowrap rounded-[2px] border text-[10px] font-medium ${
+                  exportFormat === fmt
+                    ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                    : "border-[var(--border-default)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          {sharePreview.guardReason ? (
+            <p
+              role="alert"
+              data-testid="karaoke-share-guard"
+              className="rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-2 py-1.5 text-[10px] text-[var(--btn-danger-fg)]"
+            >
+              {sharePreview.guardReason}
+            </p>
+          ) : (
+            <textarea
+              readOnly
+              rows={4}
+              data-testid="karaoke-share-preview"
+              aria-label="書き出しプレビュー"
+              value={sharePreview.text}
+              className="w-full min-w-0 resize-none rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-1.5 font-mono text-[10px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+            />
+          )}
+
+          <div className="grid grid-cols-2 gap-1">
+            <button
+              type="button"
+              data-testid="karaoke-share-copy-btn"
+              disabled={!sharePreview.canExport}
+              onClick={() => void handleCopyShareText()}
+              className="flex h-[22px] items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] hover:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+            >
+              <Copy className="h-3 w-3 shrink-0" />
+              <span>コピー</span>
+            </button>
+            <button
+              type="button"
+              data-testid="karaoke-share-download-btn"
+              disabled={!sharePreview.canExport}
+              onClick={handleDownloadShareText}
+              className="flex h-[22px] items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+            >
+              <Download className="h-3 w-3 shrink-0" />
+              <span>書出</span>
+            </button>
+          </div>
+
+          <div className="space-y-1 border-t border-[var(--border-subtle)] pt-1.5">
+            <div
+              data-testid="karaoke-import-policy-row"
+              className="flex min-w-0 items-center justify-between gap-1.5"
+            >
+              <label
+                htmlFor="karaoke-import-policy"
+                className="shrink-0 whitespace-nowrap text-[10px] font-medium text-[var(--text-secondary)]"
+              >
+                重複時
+              </label>
+              <select
+                id="karaoke-import-policy"
+                data-testid="karaoke-import-policy-select"
+                disabled={busy}
+                value={importPolicy}
+                onChange={(e) => setImportPolicy(e.target.value as KaraokeDuplicatePolicy)}
+                className="h-[22px] min-w-0 flex-1 rounded-[2px] border border-[var(--select-border)] bg-[var(--select-bg)] px-1.5 text-[10px] text-[var(--select-fg)] disabled:opacity-100"
+              >
+                <option value="skip">スキップ</option>
+                <option value="overwrite">上書き</option>
+                <option value="rename">別名保存</option>
+              </select>
+            </div>
+
+            <textarea
+              rows={3}
+              data-testid="karaoke-import-textarea"
+              disabled={busy}
+              value={importJsonText}
+              onChange={(e) => setImportJsonText(e.target.value)}
+              placeholder="取り込む JSON パックを貼り付け"
+              aria-label="取り込む JSON データ"
+              className="w-full min-w-0 resize-none rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-1.5 font-mono text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)] focus:outline-none disabled:opacity-100"
+            />
+
+            <input
+              ref={importFileInputRef}
+              type="file"
+              accept=".json,application/json"
+              onChange={handleImportFileSelect}
+              className="hidden"
+            />
+
+            <div className="grid grid-cols-2 gap-1">
+              <button
+                type="button"
+                data-testid="karaoke-import-file-btn"
+                disabled={busy}
+                onClick={() => importFileInputRef.current?.click()}
+                className="flex h-[22px] items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+              >
+                <Upload className="h-3 w-3 shrink-0" />
+                <span>ファイル</span>
+              </button>
+              <button
+                type="button"
+                data-testid="karaoke-import-apply-btn"
+                disabled={busy}
+                onClick={handleImportJson}
+                className="flex h-[22px] items-center justify-center whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+              >
+                取込実行
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
       {/* 6 Broadcast & Karaoke Style Preset Cards */}
       <div className="space-y-1">
         <div className="flex items-center justify-between gap-1 text-[10px] text-[var(--text-secondary)]">
@@ -367,6 +1180,17 @@ export function KaraokeSubtitlePanel({
                   if (busy) return;
                   scrubberDrafts.cancelActive(undefined, false);
                   setManualPreviewPct(null);
+                  setHistoryState((prev) =>
+                    pushKaraokeHistory(prev, {
+                      karaokeMode: preset.karaokeMode,
+                      activeHighlightColor: preset.activeHighlightColor,
+                      activePillColor: preset.activePillColor,
+                      passedColor: preset.passedColor,
+                      activePillOpacity: preset.activePillOpacity,
+                      unreachedOpacity: preset.unreachedOpacity,
+                      activeScale: preset.activeScale,
+                    }),
+                  );
                   onSelectPreset(preset.id);
                 }}
                 className={`flex flex-col gap-1 rounded-[3px] border p-1 text-left transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
@@ -380,7 +1204,7 @@ export function KaraokeSubtitlePanel({
                   <span className="min-w-0 truncate whitespace-nowrap text-[10px] font-semibold text-[var(--text-primary)]">
                     {preset.name}
                   </span>
-                  <span className="shrink-0 whitespace-nowrap rounded-[2px] bg-[var(--bg-panel)] px-1 text-[10px] text-[var(--text-muted)]">
+                  <span className="shrink-0 whitespace-nowrap rounded-[2px] bg-[var(--bg-panel)] px-1 text-[10px] text-[var(--text-secondary)]">
                     {preset.category}
                   </span>
                 </div>
@@ -413,7 +1237,7 @@ export function KaraokeSubtitlePanel({
                 onClick={() => {
                   if (busy) return;
                   if (config.karaokeMode === option.id) return;
-                  onPatchConfig({ karaokeMode: option.id as KaraokeMode });
+                  patchConfigWithHistory({ karaokeMode: option.id as KaraokeMode });
                 }}
                 className={`flex h-[24px] items-center justify-center whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                   selected
@@ -432,7 +1256,7 @@ export function KaraokeSubtitlePanel({
       <div className="space-y-1 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 p-1.5">
         <div className="flex items-center justify-between gap-1 text-[10px] text-[var(--text-secondary)]">
           <span className="whitespace-nowrap font-medium">ライブ進行プレビュー</span>
-          <span className="shrink-0 whitespace-nowrap font-mono text-[var(--text-muted)] tabular-nums">
+          <span className="shrink-0 whitespace-nowrap font-mono text-[var(--text-secondary)] tabular-nums">
             {effectivePreviewPct}%
           </span>
         </div>
@@ -442,7 +1266,7 @@ export function KaraokeSubtitlePanel({
           previewPlayheadMs={previewPlayheadMs}
           baseStyle={baseStyle}
         />
-        <label className="flex items-center gap-1.5 text-[10px] text-[var(--text-muted)]">
+        <label className="flex items-center gap-1.5 text-[10px] text-[var(--text-secondary)]">
           <span className="shrink-0 whitespace-nowrap">再生位置</span>
           <input
             type="range"
@@ -482,7 +1306,7 @@ export function KaraokeSubtitlePanel({
               value={config.activeHighlightColor}
               onChange={(e) => {
                 if (busy) return;
-                onPatchConfig({ activeHighlightColor: e.target.value });
+                patchConfigWithHistory({ activeHighlightColor: e.target.value });
               }}
               className="h-6 w-full cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-0.5 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:opacity-100"
             />
@@ -499,7 +1323,7 @@ export function KaraokeSubtitlePanel({
               value={config.activePillColor}
               onChange={(e) => {
                 if (busy) return;
-                onPatchConfig({ activePillColor: e.target.value });
+                patchConfigWithHistory({ activePillColor: e.target.value });
               }}
               className="h-6 w-full cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-0.5 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:opacity-100"
             />
@@ -516,7 +1340,7 @@ export function KaraokeSubtitlePanel({
               value={config.passedColor}
               onChange={(e) => {
                 if (busy) return;
-                onPatchConfig({ passedColor: e.target.value });
+                patchConfigWithHistory({ passedColor: e.target.value });
               }}
               className="h-6 w-full cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-0.5 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:opacity-100"
             />
@@ -535,7 +1359,7 @@ export function KaraokeSubtitlePanel({
           disabled={busy}
           onChange={(pct) => {
             if (busy) return;
-            onPatchConfig({ activePillOpacity: pct / 100 });
+            patchConfigWithHistory({ activePillOpacity: pct / 100 });
           }}
         />
 
@@ -551,7 +1375,7 @@ export function KaraokeSubtitlePanel({
           disabled={busy}
           onChange={(pct) => {
             if (busy) return;
-            onPatchConfig({ unreachedOpacity: pct / 100 });
+            patchConfigWithHistory({ unreachedOpacity: pct / 100 });
           }}
         />
 
@@ -567,7 +1391,7 @@ export function KaraokeSubtitlePanel({
           disabled={busy}
           onChange={(pct) => {
             if (busy) return;
-            onPatchConfig({ activeScale: pct / 100 });
+            patchConfigWithHistory({ activeScale: pct / 100 });
           }}
         />
       </div>
@@ -579,11 +1403,11 @@ export function KaraokeSubtitlePanel({
       >
         <div className="flex items-center justify-between gap-1 text-[var(--text-secondary)]">
           <span className="whitespace-nowrap font-medium">文節区切りプレビュー</span>
-          <span className="shrink-0 whitespace-nowrap text-[var(--text-muted)] tabular-nums">
+          <span className="shrink-0 whitespace-nowrap text-[var(--text-secondary)] tabular-nums">
             {tokenPreview.length} ブロック
           </span>
         </div>
-        <p className="leading-relaxed text-[var(--text-muted)]">
+        <p className="leading-relaxed text-[var(--text-secondary)]">
           字幕テキストに「|」を入れると任意の区切りでハイライトできます（例: 今夜|この街で|歌おう）
         </p>
         {tokenPreview.length > 0 && (
@@ -601,7 +1425,7 @@ export function KaraokeSubtitlePanel({
               </span>
             ))}
             {tokenPreview.length > 12 && (
-              <span className="px-1 py-0.5 text-[10px] text-[var(--text-muted)]">
+              <span className="px-1 py-0.5 text-[10px] text-[var(--text-secondary)]">
                 +{tokenPreview.length - 12}
               </span>
             )}
@@ -643,7 +1467,7 @@ export function KaraokeSubtitlePanel({
               if (busy || cueCount === 0) return;
               onApplyToAll();
             }}
-            className="flex h-[24px] min-w-[116px] flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-transparent bg-[var(--accent-focus)] px-1.5 text-[10px] font-medium text-[var(--accent-on-solid)] hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+            className="flex h-[24px] min-w-[116px] flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-transparent bg-[var(--accent-focus)] px-1.5 text-[10px] font-medium text-[var(--accent-on-solid)] enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
             <Layers className="h-3 w-3 shrink-0" />
             <span>全字幕へ一括適用</span>
