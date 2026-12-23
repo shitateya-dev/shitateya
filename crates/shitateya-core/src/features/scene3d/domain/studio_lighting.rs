@@ -64,6 +64,9 @@ impl StudioEnvPreset {
 
 #[inline]
 fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+    if !edge0.is_finite() || !edge1.is_finite() || !x.is_finite() {
+        return 0.0;
+    }
     let denom = (edge1 - edge0).max(1e-5);
     let t = ((x - edge0) / denom).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
@@ -86,7 +89,11 @@ pub fn sample_studio_environment(preset: StudioEnvPreset, dir: Vec3, roughness: 
     }
 
     let d = dir.normalize_or(Vec3::UNIT_Y);
-    let r = roughness.clamp(0.04, 1.0);
+    let r = if roughness.is_finite() {
+        roughness.clamp(0.04, 1.0)
+    } else {
+        0.45
+    };
     let panel_soft = 0.08 + r * 0.46;
     let panel_energy = 1.0 / (1.0 + r * 1.9);
     let y = d.y.clamp(-1.0, 1.0);
@@ -208,8 +215,13 @@ pub fn sample_studio_environment_irradiance(preset: StudioEnvPreset, normal: Vec
     if preset == StudioEnvPreset::None {
         return Vec3::ZERO;
     }
-    let y_t = (normal.y * 0.5 + 0.5).clamp(0.0, 1.0);
-    let x_t = (normal.x * 0.5 + 0.5).clamp(0.0, 1.0);
+    let n = if normal.is_finite() {
+        normal
+    } else {
+        Vec3::UNIT_Y
+    };
+    let y_t = (n.y * 0.5 + 0.5).clamp(0.0, 1.0);
+    let x_t = (n.x * 0.5 + 0.5).clamp(0.0, 1.0);
     match preset {
         StudioEnvPreset::None => Vec3::ZERO,
         StudioEnvPreset::StudioSoftbox => {
@@ -246,11 +258,16 @@ pub fn evaluate_studio_rim_and_fill(
     n_dot_v: f32,
     rim_intensity: f32,
 ) -> Vec3 {
-    if rim_intensity <= 0.0 {
+    if !rim_intensity.is_finite() || rim_intensity <= 0.0 || !normal.is_finite() {
         return Vec3::ZERO;
     }
 
-    let om = (1.0 - n_dot_v).clamp(0.0, 1.0);
+    let safe_ndv = if n_dot_v.is_finite() {
+        n_dot_v.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    let om = (1.0 - safe_ndv).clamp(0.0, 1.0);
     let fresnel_rim = om * om * om;
 
     let (rim_dir, rim_color, fill_dir, fill_color) = match preset {
@@ -345,6 +362,17 @@ impl PreparedGroundShadow {
         width: u32,
         height: u32,
     ) -> Option<Self> {
+        if !opacity.is_finite()
+            || !camera.position.is_finite()
+            || !camera.fov_y_deg.is_finite()
+            || !(1.0..=175.0).contains(&camera.fov_y_deg)
+            || !camera.near.is_finite()
+            || !camera.far.is_finite()
+            || camera.near <= 0.0
+            || camera.far <= camera.near
+        {
+            return None;
+        }
         let clamped_opacity = opacity.clamp(0.0, 1.0);
         if footprints.is_empty() || clamped_opacity <= 0.001 || width == 0 || height == 0 {
             return None;
@@ -352,7 +380,7 @@ impl PreparedGroundShadow {
 
         let mut ground_y = f32::INFINITY;
         for fp in footprints {
-            if fp.min.y.is_finite() {
+            if fp.min.is_finite() && fp.max.is_finite() {
                 ground_y = ground_y.min(fp.min.y);
             }
         }
@@ -366,7 +394,11 @@ impl PreparedGroundShadow {
             return None;
         }
 
-        let soft = softness.clamp(0.0, 1.0);
+        let soft = if softness.is_finite() {
+            softness.clamp(0.0, 1.0)
+        } else {
+            0.45
+        };
         let mut light_ray = key_light_ray_dir.normalize_or(Vec3::new(-0.35, -0.55, -0.75));
         if light_ray.y > -0.22 {
             light_ray.y = -0.38;
@@ -393,6 +425,9 @@ impl PreparedGroundShadow {
         let h_f = height as f32;
 
         for fp in footprints {
+            if !fp.min.is_finite() || !fp.max.is_finite() {
+                continue;
+            }
             let cx = (fp.min.x + fp.max.x) * 0.5;
             let cy = (fp.min.y + fp.max.y) * 0.5;
             let cz = (fp.min.z + fp.max.z) * 0.5;
@@ -453,7 +488,11 @@ impl PreparedGroundShadow {
 
             for pt in sample_pts {
                 let clip = view_proj.mul_vec4(Vec4::from_vec3(pt, 1.0));
-                if clip.w <= camera.near.max(0.05) {
+                if !clip.x.is_finite()
+                    || !clip.y.is_finite()
+                    || !clip.w.is_finite()
+                    || clip.w <= camera.near.max(0.05)
+                {
                     behind_near = true;
                     break;
                 }
@@ -535,15 +574,18 @@ impl PreparedGroundShadow {
     /// `(px_center, py_center)` in `[0..width, 0..height]` coordinates.
     #[inline]
     pub fn sample_shadow_alpha(&self, px_center: f32, py_center: f32) -> f32 {
+        if !px_center.is_finite() || !py_center.is_finite() {
+            return 0.0;
+        }
         let ndc_x = px_center * self.inv_width * 2.0 - 1.0;
         let ndc_y = 1.0 - py_center * self.inv_height * 2.0;
         let ray_dir = self.cam_forward + self.cam_right_half_w * ndc_x + self.cam_up_half_h * ndc_y;
 
-        if ray_dir.y >= -1e-5 {
+        if !ray_dir.is_finite() || ray_dir.y >= -1e-5 {
             return 0.0;
         }
         let t = (self.ground_y - self.eye.y) / ray_dir.y;
-        if t < self.near || t > self.far {
+        if !t.is_finite() || t < self.near || t > self.far {
             return 0.0;
         }
 

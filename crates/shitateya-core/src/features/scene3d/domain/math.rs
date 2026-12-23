@@ -92,13 +92,28 @@ impl Vec3 {
     #[inline]
     pub fn normalize(self) -> Option<Self> {
         let len_sq = self.length_sq();
-        if len_sq > 1e-16 && len_sq.is_finite() {
+        if len_sq > 1e-16 && len_sq < 1e30 && len_sq.is_finite() {
             let inv_len = 1.0 / len_sq.sqrt();
-            Some(Self::new(
+            return Some(Self::new(
                 self.x * inv_len,
                 self.y * inv_len,
                 self.z * inv_len,
-            ))
+            ));
+        }
+        if !self.is_finite() {
+            return None;
+        }
+        let max_abs = self.x.abs().max(self.y.abs()).max(self.z.abs());
+        if max_abs <= 0.0 || !max_abs.is_finite() {
+            return None;
+        }
+        let sx = self.x / max_abs;
+        let sy = self.y / max_abs;
+        let sz = self.z / max_abs;
+        let scaled_len = (sx * sx + sy * sy + sz * sz).sqrt();
+        if scaled_len > 0.0 && scaled_len.is_finite() {
+            let inv_len = 1.0 / scaled_len;
+            Some(Self::new(sx * inv_len, sy * inv_len, sz * inv_len))
         } else {
             None
         }
@@ -362,8 +377,23 @@ fn linear_to_srgb_lut() -> &'static [f32; SRGB_LUT_STEPS + 1] {
     })
 }
 
+#[inline]
+fn clamp_unit_finite(channel: f32) -> f32 {
+    if channel.is_nan() {
+        0.0
+    } else if !channel.is_finite() {
+        if channel.is_sign_positive() {
+            1.0
+        } else {
+            0.0
+        }
+    } else {
+        channel.clamp(0.0, 1.0)
+    }
+}
+
 pub fn srgb_to_linear(channel: f32) -> f32 {
-    let c = channel.clamp(0.0, 1.0);
+    let c = clamp_unit_finite(channel);
     if c <= 0.04045 {
         c / 12.92
     } else {
@@ -374,7 +404,7 @@ pub fn srgb_to_linear(channel: f32) -> f32 {
 /// 4096-entry linearly-interpolated sRGB -> linear LUT (max error < 1e-6 vs exact `powf`).
 #[inline]
 pub fn srgb_to_linear_fast(channel: f32) -> f32 {
-    let c = channel.clamp(0.0, 1.0);
+    let c = clamp_unit_finite(channel);
     if c <= 0.04045 {
         return c * (1.0 / 12.92);
     }
@@ -387,7 +417,7 @@ pub fn srgb_to_linear_fast(channel: f32) -> f32 {
 }
 
 pub fn linear_to_srgb(channel: f32) -> f32 {
-    let c = channel.clamp(0.0, 1.0);
+    let c = clamp_unit_finite(channel);
     if c <= 0.003_130_8 {
         c * 12.92
     } else {
@@ -398,7 +428,7 @@ pub fn linear_to_srgb(channel: f32) -> f32 {
 /// 4096-entry linearly-interpolated linear -> sRGB LUT (max error < 2e-6 vs exact `powf`).
 #[inline]
 pub fn linear_to_srgb_fast(channel: f32) -> f32 {
-    let c = channel.clamp(0.0, 1.0);
+    let c = clamp_unit_finite(channel);
     if c <= 0.003_130_8 {
         return c * 12.92;
     }
@@ -412,17 +442,17 @@ pub fn linear_to_srgb_fast(channel: f32) -> f32 {
 
 #[inline]
 pub fn float_to_u8(value: f32) -> u8 {
-    (value.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
+    (clamp_unit_finite(value) * 255.0 + 0.5) as u8
 }
 
 /// Fast high-accuracy `x.powf(p)` for `x in (0.0, 1.0]` and `p >= 0.0` (max error < 3e-5).
 /// Avoids libm `powf` overhead inside per-pixel specular highlight loops.
 #[inline]
 pub fn fast_pow_unit(x: f32, p: f32) -> f32 {
-    if x <= 0.0 {
+    if !x.is_finite() || x <= 0.0 || !p.is_finite() || p < 0.0 {
         return 0.0;
     }
-    if x >= 1.0 {
+    if x >= 1.0 || p == 0.0 {
         return 1.0;
     }
     let bits = x.to_bits();
@@ -434,18 +464,20 @@ pub fn fast_pow_unit(x: f32, p: f32) -> f32 {
         * t
         * (1.0 + t2 * (0.333_333_34 + t2 * (0.2 + t2 * 0.142_857_15)));
     let y = p * (exp + log2_m);
-    if y <= -20.0 {
+    if !y.is_finite() || y <= -20.0 {
         return 0.0;
     }
-    let yi = y.floor();
-    let f = y - yi;
+    let y_clamped = y.min(0.0);
+    let yi = y_clamped.floor();
+    let f = y_clamped - yi;
     let z = f * std::f32::consts::LN_2;
     let exp_f = 1.0
         + z * (1.0
             + z * (0.5
                 + z * (0.166_666_67
                     + z * (0.041_666_668 + z * (0.008_333_334 + z * 0.001_388_889)))));
-    let pow2_i = f32::from_bits(((yi as i32 + 127) as u32) << 23);
+    let exp_bits = (yi as i32 + 127).clamp(0, 254) as u32;
+    let pow2_i = f32::from_bits(exp_bits << 23);
     pow2_i * exp_f
 }
 
@@ -505,6 +537,9 @@ impl Mat4 {
     }
 
     pub fn from_rotation_x(rad: f32) -> Self {
+        if !rad.is_finite() {
+            return Self::IDENTITY;
+        }
         let (s, c) = rad.sin_cos();
         Self::from_cols([
             [1.0, 0.0, 0.0, 0.0],
@@ -515,6 +550,9 @@ impl Mat4 {
     }
 
     pub fn from_rotation_y(rad: f32) -> Self {
+        if !rad.is_finite() {
+            return Self::IDENTITY;
+        }
         let (s, c) = rad.sin_cos();
         Self::from_cols([
             [c, 0.0, -s, 0.0],
@@ -525,6 +563,9 @@ impl Mat4 {
     }
 
     pub fn from_rotation_z(rad: f32) -> Self {
+        if !rad.is_finite() {
+            return Self::IDENTITY;
+        }
         let (s, c) = rad.sin_cos();
         Self::from_cols([
             [c, s, 0.0, 0.0],
@@ -536,11 +577,22 @@ impl Mat4 {
 
     /// Builds a rotation matrix from quaternion `[x, y, z, w]` (glTF node convention).
     pub fn from_quaternion(q: [f32; 4]) -> Self {
-        let len = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
+        if q.iter().any(|c| !c.is_finite()) {
+            return Self::IDENTITY;
+        }
+        let max_abs = q[0].abs().max(q[1].abs()).max(q[2].abs()).max(q[3].abs());
+        if max_abs <= 1e-8 || !max_abs.is_finite() {
+            return Self::IDENTITY;
+        }
+        let q0 = q[0] / max_abs;
+        let q1 = q[1] / max_abs;
+        let q2 = q[2] / max_abs;
+        let q3 = q[3] / max_abs;
+        let len = (q0 * q0 + q1 * q1 + q2 * q2 + q3 * q3).sqrt();
         if len <= 1e-8 || !len.is_finite() {
             return Self::IDENTITY;
         }
-        let (x, y, z, w) = (q[0] / len, q[1] / len, q[2] / len, q[3] / len);
+        let (x, y, z, w) = (q0 / len, q1 / len, q2 / len, q3 / len);
         let xx = x * x;
         let yy = y * y;
         let zz = z * z;
@@ -571,7 +623,13 @@ impl Mat4 {
 
     /// Right-handed LookAt view matrix with optional camera roll around the viewing axis.
     pub fn look_at_rh_with_roll(eye: Vec3, target: Vec3, up: Vec3, roll_deg: f32) -> Self {
-        let forward = (target - eye).normalize_or(Vec3::new(0.0, 0.0, -1.0));
+        let safe_eye = if eye.is_finite() { eye } else { Vec3::ZERO };
+        let safe_target = if target.is_finite() {
+            target
+        } else {
+            safe_eye + Vec3::new(0.0, 0.0, -1.0)
+        };
+        let forward = (safe_target - safe_eye).normalize_or(Vec3::new(0.0, 0.0, -1.0));
         let fallback_up = if forward.y.abs() > 0.98 {
             Vec3::UNIT_Z
         } else {
@@ -590,14 +648,22 @@ impl Mat4 {
         .unwrap_or(Vec3::UNIT_X);
         let true_up = right.cross(forward).normalize_or(Vec3::UNIT_Y);
 
+        let tx = -right.dot(safe_eye);
+        let ty = -true_up.dot(safe_eye);
+        let tz = forward.dot(safe_eye);
         let look = Self::from_cols([
             [right.x, true_up.x, -forward.x, 0.0],
             [right.y, true_up.y, -forward.y, 0.0],
             [right.z, true_up.z, -forward.z, 0.0],
-            [-right.dot(eye), -true_up.dot(eye), forward.dot(eye), 1.0],
+            [
+                if tx.is_finite() { tx } else { 0.0 },
+                if ty.is_finite() { ty } else { 0.0 },
+                if tz.is_finite() { tz } else { 0.0 },
+                1.0,
+            ],
         ]);
 
-        if roll_deg.abs() > 1e-6 {
+        if roll_deg.is_finite() && roll_deg.abs() > 1e-6 {
             Self::from_rotation_z(-roll_deg.to_radians()).mul_mat4(look)
         } else {
             look
@@ -606,13 +672,47 @@ impl Mat4 {
 
     /// Right-handed perspective projection mapping view-space depth `[-near, -far]` to NDC `[0.0, 1.0]`.
     pub fn perspective_rh(fov_y_deg: f32, aspect: f32, near: f32, far: f32) -> Self {
-        let f = 1.0 / (fov_y_deg.to_radians() * 0.5).tan();
-        let depth_inv = 1.0 / (near - far);
+        let safe_fov = if fov_y_deg.is_finite() {
+            fov_y_deg.clamp(1.0, 175.0)
+        } else {
+            45.0
+        };
+        let safe_aspect = if aspect.is_finite() && aspect > 0.0 {
+            aspect.max(1e-4)
+        } else {
+            1.0
+        };
+        let (safe_near, safe_far) = if near.is_finite()
+            && far.is_finite()
+            && near > 0.0
+            && far > near
+            && (far * near).is_finite()
+        {
+            (f64::from(near), f64::from(far))
+        } else {
+            (0.1_f64, 200.0_f64)
+        };
+        let f = 1.0 / (safe_fov.to_radians() * 0.5).tan();
+        let depth_inv = 1.0 / (safe_near - safe_far);
+        let m22 = (safe_far * depth_inv) as f32;
+        let m32 = ((safe_far * safe_near) * depth_inv) as f32;
+        let (m22, m32) = if m22.is_finite() && m32.is_finite() && m22 < 0.0 && m32 < 0.0 {
+            (m22, m32)
+        } else {
+            let di = 1.0 / (0.1_f64 - 200.0_f64);
+            ((200.0 * di) as f32, (200.0 * 0.1 * di) as f32)
+        };
+        let m00 = f / safe_aspect;
         Self::from_cols([
-            [f / aspect, 0.0, 0.0, 0.0],
+            [
+                if m00.is_finite() && m00 > 0.0 { m00 } else { f },
+                0.0,
+                0.0,
+                0.0,
+            ],
             [0.0, f, 0.0, 0.0],
-            [0.0, 0.0, far * depth_inv, -1.0],
-            [0.0, 0.0, (far * near) * depth_inv, 0.0],
+            [0.0, 0.0, m22, -1.0],
+            [0.0, 0.0, m32, 0.0],
         ])
     }
 
@@ -652,7 +752,7 @@ impl Mat4 {
 
     pub fn transform_point(self, p: Vec3) -> Vec3 {
         let out = self.mul_vec4(Vec4::from_vec3(p, 1.0));
-        if out.w.abs() > 1e-8 {
+        if out.w.is_finite() && out.w.abs() > 1e-8 {
             Vec3::new(out.x / out.w, out.y / out.w, out.z / out.w)
         } else {
             Vec3::new(out.x, out.y, out.z)
@@ -662,29 +762,88 @@ impl Mat4 {
     /// Computes the cofactor-based normal matrix (inverse-transpose of upper-left 3x3)
     /// so surface normals stay perpendicular even under non-uniform scaling.
     pub fn normal_matrix_3x3(self) -> [[f32; 3]; 3] {
-        let c0 = Vec3::new(self.cols[0][0], self.cols[0][1], self.cols[0][2]);
-        let c1 = Vec3::new(self.cols[1][0], self.cols[1][1], self.cols[1][2]);
-        let c2 = Vec3::new(self.cols[2][0], self.cols[2][1], self.cols[2][2]);
+        let c0 = [
+            f64::from(self.cols[0][0]),
+            f64::from(self.cols[0][1]),
+            f64::from(self.cols[0][2]),
+        ];
+        let c1 = [
+            f64::from(self.cols[1][0]),
+            f64::from(self.cols[1][1]),
+            f64::from(self.cols[1][2]),
+        ];
+        let c2 = [
+            f64::from(self.cols[2][0]),
+            f64::from(self.cols[2][1]),
+            f64::from(self.cols[2][2]),
+        ];
+        let cross = |a: [f64; 3], b: [f64; 3]| {
+            [
+                a[1] * b[2] - a[2] * b[1],
+                a[2] * b[0] - a[0] * b[2],
+                a[0] * b[1] - a[1] * b[0],
+            ]
+        };
+        let n0 = cross(c1, c2);
+        let n1 = cross(c2, c0);
+        let n2 = cross(c0, c1);
+        let det = c0[0] * n0[0] + c0[1] * n0[1] + c0[2] * n0[2];
 
-        let det = c0.dot(c1.cross(c2));
-        if det.abs() <= 1e-10 || !det.is_finite() {
-            return [[c0.x, c0.y, c0.z], [c1.x, c1.y, c1.z], [c2.x, c2.y, c2.z]];
+        let scale = if det.is_finite() && det.abs() > 1e-30 {
+            1.0 / det
+        } else {
+            1.0
+        };
+        let out = [
+            [
+                (n0[0] * scale) as f32,
+                (n0[1] * scale) as f32,
+                (n0[2] * scale) as f32,
+            ],
+            [
+                (n1[0] * scale) as f32,
+                (n1[1] * scale) as f32,
+                (n1[2] * scale) as f32,
+            ],
+            [
+                (n2[0] * scale) as f32,
+                (n2[1] * scale) as f32,
+                (n2[2] * scale) as f32,
+            ],
+        ];
+        if out.iter().flatten().all(|v| v.is_finite()) {
+            out
+        } else {
+            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
         }
-
-        let inv_det = 1.0 / det;
-        let n0 = c1.cross(c2) * inv_det;
-        let n1 = c2.cross(c0) * inv_det;
-        let n2 = c0.cross(c1) * inv_det;
-        [[n0.x, n0.y, n0.z], [n1.x, n1.y, n1.z], [n2.x, n2.y, n2.z]]
     }
 }
 
 /// Transforms a surface normal by a column-major 3x3 normal matrix and normalizes it.
 pub fn transform_normal(normal_mat: &[[f32; 3]; 3], normal: Vec3) -> Vec3 {
-    let transformed = Vec3::new(
-        normal_mat[0][0] * normal.x + normal_mat[1][0] * normal.y + normal_mat[2][0] * normal.z,
-        normal_mat[0][1] * normal.x + normal_mat[1][1] * normal.y + normal_mat[2][1] * normal.z,
-        normal_mat[0][2] * normal.x + normal_mat[1][2] * normal.y + normal_mat[2][2] * normal.z,
-    );
-    transformed.normalize_or(Vec3::UNIT_Z)
+    let tx = f64::from(normal_mat[0][0]) * f64::from(normal.x)
+        + f64::from(normal_mat[1][0]) * f64::from(normal.y)
+        + f64::from(normal_mat[2][0]) * f64::from(normal.z);
+    let ty = f64::from(normal_mat[0][1]) * f64::from(normal.x)
+        + f64::from(normal_mat[1][1]) * f64::from(normal.y)
+        + f64::from(normal_mat[2][1]) * f64::from(normal.z);
+    let tz = f64::from(normal_mat[0][2]) * f64::from(normal.x)
+        + f64::from(normal_mat[1][2]) * f64::from(normal.y)
+        + f64::from(normal_mat[2][2]) * f64::from(normal.z);
+    if !tx.is_finite() || !ty.is_finite() || !tz.is_finite() {
+        return Vec3::UNIT_Z;
+    }
+    let max_abs = tx.abs().max(ty.abs()).max(tz.abs());
+    if max_abs <= 1e-30 {
+        return Vec3::UNIT_Z;
+    }
+    let sx = tx / max_abs;
+    let sy = ty / max_abs;
+    let sz = tz / max_abs;
+    let len = (sx * sx + sy * sy + sz * sz).sqrt();
+    if len > 0.0 && len.is_finite() {
+        Vec3::new((sx / len) as f32, (sy / len) as f32, (sz / len) as f32)
+    } else {
+        Vec3::UNIT_Z
+    }
 }
