@@ -536,6 +536,9 @@ pub fn paint_text_layer(
             height
         )));
     }
+    if !placement.is_invertible() {
+        return LinearCanvas::solid(width, height, LinearRgba::TRANSPARENT);
+    }
     let fill = parse_hex_rgba(&spec.color_hex);
     let outline = spec
         .outline_color_hex

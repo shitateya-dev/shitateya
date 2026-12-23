@@ -65,11 +65,11 @@
   - `VectorPlacement::new` の境界挙動を以下のとおり確認する:
     - 相殺倍率（`scale_x = 1e20, scale_y = 1e-20`）でも `f64` 行列式により有限な `mean_scale`（`≈ 1.0`）を保つ。
     - 大倍率（`scale_x = 1e20, scale_y = 1e20`）では `mean_scale` が有限（`≈ 1e20`）かつレイアウト中心の `map` が有限で、描画関数はパニック・`NaN` を起こさない。
-    - 退化／非有限化配置（`scale = 0.0 / -1.0 / NaN / 1e-40`、`offset_x = 1e40`、`rotation_deg = NaN`）では `mean_scale` が有限かつ非負（`0.0` の場合 `!is_sign_negative()`）に保たれ、`offset_x = 1e40` のような `f32` 非有限化移動では `map` を誤って中央座標へ丸めず（`canvas_bounds` が範囲外として弾く契約を維持）、`render_shape_layer` と `paint_text_layer` はともに完全透明かつ全画素有限のキャンバスを返す（中央誤描画ゼロ）。
+    - 退化／非有限化配置（`scale = 0.0 / NaN / 1e-40`、`offset_x = 1e40`、`rotation_deg = NaN`）では `mean_scale` が有限かつ非負（`0.0` の場合 `!is_sign_negative()`）に保たれ、`offset_x = 1e40` のような `f32` 非有限化移動では `map` を誤って中央座標へ丸めず（`canvas_bounds` が範囲外として弾く契約を維持）、`render_shape_layer` と `paint_text_layer` はともに完全透明かつ全画素有限のキャンバスを返す（中央誤描画ゼロ）。負倍率（`scale_x = -1.0, scale_y = 1.0`）は鏡映として `mean_scale = 1.0`（有限・非負）となり、`flip_x = true` と一致する有限・安全な描画結果を返す。
     - `offset_x = -0.0, offset_y = -0.0, rotation_deg = -0.0` のときは `map` 座標と `mean_scale` の双方でゼロ値が `+0.0`（`!is_sign_negative()`）になる。
   - `split_text_lines` は空文字・`\n`・`\r\n`・末尾改行・混在改行を正しく分割する。
   - `plan_text_lines` は空スライスで空結果を返し、左・中央・右揃えの位置順序を守り、`-0.0` 入力で `+0.0`（`!is_sign_negative()`）を返し、`1e200`・`NaN`・`±Inf` 入力でも全行座標が有限に保たれる。
-  - `paint_text_layer` は寸法ゼロ（`0x16`・`16x0`、空 `coverage`）およびカバレッジ長不一致を `Err(RenderError::InvalidRequest)` で拒否する。`-0.0` カバレッジ（縁取り有無の双方）では全 4 チャンネルに `-0.0` を含まない（`!c.is_sign_negative()` / `to_bits()` で検証）ことを確認し、同一入力に対する再実行でビット一致の決定的な結果を返す。
+  - `paint_text_layer` は寸法ゼロ（`0x16`・`16x0`、空 `coverage`）およびカバレッジ長不一致を `Err(RenderError::InvalidRequest)` で拒否する。`-0.0` カバレッジ（縁取り有無の双方）では、公開 API 上で `all_pixels_finite()` および `+0.0` 入力との `to_rgba8()` 一致を確認し（内部線形 `f32` の `-0.0` 排除は `clamp_unit` / `with_alpha` / `over` の不変条件として担保）、同一入力に対する再実行でビット一致の決定的な結果を返す。
   - 後方互換として、芯画素（`>= 0.5`）を持つ文字マスクに過大 `outline_width`（`1e20`・`f64::MAX`）を与えた際の縁取り塗り動作（既存 `photo_render_psd_qa_681_scenarios.rs` 契約）を維持し、不正色文字列は `parse_hex_rgba` のフォールバックで有限画素を描画する。
 
 ### S6: ベクター図形ラスタライズの有限過大線幅・ゼロ寸法・退化形状・決定性
@@ -81,7 +81,7 @@
     - `Line`（`width_px: None, height_px: None, fill_hex: None, stroke_hex: Some("#ff0000")`）では、`stroke_width = 500.0` が四隅まで描画される一方、`501.0`・`1e10`・`1e38` は既定幅 `DEFAULT_LINE_WIDTH = 2.0` と完全一致する（四隅は `a == 0`、中央は不透明）。
     - 対照として全 4 種とも `stroke_width = 4.0` では四隅が透明（`a == 0`）のまま図形輪郭が描かれる。
   - 明示ゼロ寸法では、`fill_hex` 指定・`stroke_hex` + `stroke_width: 4.0` 指定の双方、さらに `Line` の `(Some(0), Some(10))`・`(Some(10), Some(0))`・`(Some(0), Some(0))` の全組み合わせにおいて、奇数寸法キャンバス（`15x15`）上でも中央に不要な点が残らず完全に透明なキャンバスを返す。
-  - `corner_radius = -0.0` は `0.0` とビット一致し、出力の全画素チャンネルは有限かつ `-0.0` を含まない（`!c.is_sign_negative()` / `to_bits()` で検証）。
+  - `corner_radius = -0.0` は公開 API 上で `0.0` と `to_rgba8()` 一致し、`all_pixels_finite()` を満たす（内部線形 `f32` の `-0.0` 排除は `ShapeGeometry` / `with_alpha` / `over` の不変条件として担保）。
   - `Line` の縦長（`height_px > width_px`）・横長（`width_px > height_px`）・既定寸法、塗り・線双方未指定（全透明）、不正色コード（有限フォールバック）、極端変形（`scale_x = 1e10`・反転・回転）、および再実行時のビット一致決定性を確認する。
 
 ## 非機能・実行条件

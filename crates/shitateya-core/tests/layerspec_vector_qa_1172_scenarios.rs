@@ -350,11 +350,30 @@ fn s2_layer_specs_numeric_bounds_negative_zero_overflow_and_patch_atomicity() {
     let text_orig = base_text.clone();
     let bad_text_patch = TextLayerPatch {
         font_size: Some(2.0),
-        outline_color_hex: Some(Some("bad".to_string())),
         ..Default::default()
     };
     assert!(bad_text_patch.apply_to(&text_orig).is_err());
     assert_eq!(text_orig, base_text);
+
+    // outline_color_hex の不正置換を単独で拒否し、正常置換を反映する
+    assert!(TextLayerPatch {
+        outline_color_hex: Some(Some("bad".to_string())),
+        ..Default::default()
+    }
+    .apply_to(&text_orig)
+    .is_err());
+    assert_eq!(text_orig, base_text);
+
+    let replaced_outline = TextLayerPatch {
+        outline_color_hex: Some(Some("#112233".to_string())),
+        ..Default::default()
+    }
+    .apply_to(&text_orig)
+    .expect("valid outline replace");
+    assert_eq!(
+        replaced_outline.outline_color_hex.as_deref(),
+        Some("#112233")
+    );
 
     let patched_text = TextLayerPatch {
         outline_width: Some(-0.0),
@@ -386,6 +405,13 @@ fn s2_layer_specs_numeric_bounds_negative_zero_overflow_and_patch_atomicity() {
         height_px: None,
     };
     assert!(base_shape.validate().is_ok());
+    assert!(ShapeLayerSpec {
+        fill_hex: None,
+        stroke_hex: None,
+        ..base_shape.clone()
+    }
+    .validate()
+    .is_err());
 
     for (sw, expected_h) in [
         (1.0, 1.0),
@@ -1222,6 +1248,18 @@ fn s4_vector_layer_spec_validation_hygiene_and_serde_roundtrip() {
         }
         assert!(s3.validate().is_err());
     }
+    for zero_field in [0.0, -0.0] {
+        let mut sf = ok_text.clone();
+        if let VectorContentSpec::Text(ref mut t) = sf.content {
+            t.font_size = zero_field;
+        }
+        assert!(sf.validate().is_err());
+        let mut sl = ok_text.clone();
+        if let VectorContentSpec::Text(ref mut t) = sl.content {
+            t.line_height = zero_field;
+        }
+        assert!(sl.validate().is_err());
+    }
 
     // 図形仕様: 塗り/線双方未指定・不正色・f32溢れ・寸法範囲
     let mut empty_paint = ok_shape.clone();
@@ -1230,6 +1268,36 @@ fn s4_vector_layer_spec_validation_hygiene_and_serde_roundtrip() {
         sh.stroke_hex = None;
     }
     assert!(empty_paint.validate().is_err());
+
+    for bad_hex in [
+        "bad",
+        "#12",
+        "#1234",
+        "#12345",
+        "#fff\n",
+        "\t#fff",
+        "\u{feff}#fff",
+        "\u{2028}#ffffff",
+        "\u{00a0}#ffffff",
+        "#ffffff\u{3000}",
+    ] {
+        let mut sf = ok_shape.clone();
+        if let VectorContentSpec::Shape(ref mut sh) = sf.content {
+            sh.fill_hex = Some(bad_hex.to_string());
+        }
+        assert!(
+            sf.validate().is_err(),
+            "shape fill_hex must reject {bad_hex:?}"
+        );
+        let mut ss = ok_shape.clone();
+        if let VectorContentSpec::Shape(ref mut sh) = ss.content {
+            sh.stroke_hex = Some(bad_hex.to_string());
+        }
+        assert!(
+            ss.validate().is_err(),
+            "shape stroke_hex must reject {bad_hex:?}"
+        );
+    }
 
     for bad_num in [f64::NAN, f64::INFINITY, -0.1, 1e308] {
         let mut s1 = ok_shape.clone();
@@ -1268,9 +1336,7 @@ fn s4_vector_layer_spec_validation_hygiene_and_serde_roundtrip() {
     assert_eq!(shape_rt, ok_shape);
 
     let legacy_shape: VectorLayerSpec = serde_json::from_str(
-        r#"{"layout_width":100,"layout_height":100,"content":{"type":"shape","fill_hex":"\#fff"}}"#
-            .replace("\\#", "#")
-            .as_str(),
+        r##"{"layout_width":100,"layout_height":100,"content":{"type":"shape","fill_hex":"#fff"}}"##,
     )
     .unwrap();
     assert!(legacy_shape.validate().is_ok());
@@ -1383,14 +1449,43 @@ fn s5_vector_placement_line_plan_and_text_paint_safety() {
                 &render_shape_layer(&shape_spec, &vp).expect("ext shape"),
                 "ext offset shape",
             );
-            // テキストは outline_width=0 なら mask があっても map/canvas で安全確認
+            assert_all_transparent(
+                &paint_text_layer(&mask, &text_spec, &vp).expect("ext text"),
+                "ext offset text",
+            );
+        } else if tr.scale_x == -1.0 {
+            let flip_vp = VectorPlacement::new(
+                32,
+                32,
+                32,
+                32,
+                &LayerTransformSpec {
+                    scale_x: 1.0,
+                    scale_y: 1.0,
+                    flip_x: true,
+                    ..Default::default()
+                },
+            );
+            let neg_shape = render_shape_layer(&shape_spec, &vp).expect("neg scale shape");
+            assert!(neg_shape.all_pixels_finite());
+            assert_eq!(
+                neg_shape.to_rgba8(),
+                render_shape_layer(&shape_spec, &flip_vp)
+                    .expect("flip shape")
+                    .to_rgba8()
+            );
             assert!(paint_text_layer(&mask, &text_spec, &vp)
-                .expect("ext text")
+                .expect("neg scale text")
                 .all_pixels_finite());
         } else {
-            assert!(render_shape_layer(&shape_spec, &vp)
-                .expect("deg shape")
-                .all_pixels_finite());
+            assert_all_transparent(
+                &render_shape_layer(&shape_spec, &vp).expect("deg shape"),
+                "deg shape",
+            );
+            assert_all_transparent(
+                &paint_text_layer(&mask, &text_spec, &vp).expect("deg text"),
+                "deg text",
+            );
         }
     }
 
@@ -1865,11 +1960,11 @@ fn s6_render_shape_layer_finite_huge_stroke_zero_dims_and_determinism() {
         width_px: Some(16),
         height_px: Some(16),
     };
-    let e1 = render_shape_layer(&ext_spec, &ext_tr_vp)
-        .expect("ext1")
-        .to_rgba8();
-    let e2 = render_shape_layer(&ext_spec, &ext_tr_vp)
-        .expect("ext2")
-        .to_rgba8();
+    let e1_canvas = render_shape_layer(&ext_spec, &ext_tr_vp).expect("ext1");
+    assert!(e1_canvas.all_pixels_finite());
+    let e1 = e1_canvas.to_rgba8();
+    let e2_canvas = render_shape_layer(&ext_spec, &ext_tr_vp).expect("ext2");
+    assert!(e2_canvas.all_pixels_finite());
+    let e2 = e2_canvas.to_rgba8();
     assert_eq!(e1, e2);
 }
