@@ -19,6 +19,33 @@ pub const MAX_TRIM_PATH_MARKER_SIZE_PX: f64 = 512.0;
 pub const MIN_TRIM_PATH_DASH_PX: f64 = 0.5;
 pub const MAX_TRIM_PATH_DASH_PX: f64 = 10_000.0;
 
+#[inline]
+fn has_forbidden_control_char(value: &str) -> bool {
+    value
+        .chars()
+        .any(|c| c.is_control() || c == '\u{2028}' || c == '\u{2029}')
+}
+
+#[inline]
+fn canonical_zero(value: f64) -> f64 {
+    if value == 0.0 {
+        0.0
+    } else {
+        value
+    }
+}
+
+fn has_finite_anchors(anchors: &[TrimPathAnchor]) -> bool {
+    anchors.iter().all(|a| {
+        a.x.is_finite()
+            && a.y.is_finite()
+            && a.handle_in_x.is_none_or(f64::is_finite)
+            && a.handle_in_y.is_none_or(f64::is_finite)
+            && a.handle_out_x.is_none_or(f64::is_finite)
+            && a.handle_out_y.is_none_or(f64::is_finite)
+    })
+}
+
 fn default_true() -> bool {
     true
 }
@@ -221,6 +248,12 @@ impl TrimPathMarkerSpec {
             )));
         }
         if let Some(ref border) = self.border_color_hex {
+            if has_forbidden_control_char(border) {
+                return Err(TimelineError::InvalidSpec(
+                    "Trim path marker border_color_hex must not contain control characters"
+                        .to_string(),
+                ));
+            }
             if !border.trim().is_empty() && parse_trim_path_hex_rgba(border).is_none() {
                 return Err(TimelineError::InvalidSpec(format!(
                     "Invalid trim path marker border_color_hex: {border}"
@@ -231,6 +264,13 @@ impl TrimPathMarkerSpec {
             return Err(TimelineError::InvalidSpec(
                 "Trim path marker rotation_offset_deg must be finite".to_string(),
             ));
+        }
+        if let Some(ref path) = self.image_path {
+            if has_forbidden_control_char(path) {
+                return Err(TimelineError::InvalidSpec(
+                    "Trim path marker image_path must not contain control characters".to_string(),
+                ));
+            }
         }
         if self.kind == TrimPathMarkerKind::Image
             && self
@@ -370,15 +410,30 @@ impl TrimPathOverlay {
 
     /// ドメイン不変条件を検証する。
     pub fn validate(&self) -> Result<(), TimelineError> {
-        if self.id.trim().is_empty() {
+        if self.id.trim().is_empty()
+            || self.id != self.id.trim()
+            || has_forbidden_control_char(&self.id)
+        {
             return Err(TimelineError::InvalidSpec(
-                "Trim path overlay id must not be empty".to_string(),
+                "Trim path overlay id must not be empty, padded with whitespace, or contain control characters"
+                    .to_string(),
+            ));
+        }
+        if has_forbidden_control_char(&self.name) {
+            return Err(TimelineError::InvalidSpec(
+                "Trim path overlay name must not contain control characters".to_string(),
             ));
         }
         if self.duration_ms == 0 {
             return Err(TimelineError::InvalidSpec(
                 "Trim path overlay duration_ms must be positive".to_string(),
             ));
+        }
+        if self.start_ms.checked_add(self.duration_ms).is_none() {
+            return Err(TimelineError::InvalidSpec(format!(
+                "Trim path overlay start_ms ({}) + duration_ms ({}) overflows u32",
+                self.start_ms, self.duration_ms
+            )));
         }
         if let Some(draw_ms) = self.draw_duration_ms {
             if draw_ms == 0 || draw_ms > self.duration_ms {
@@ -426,10 +481,13 @@ impl TrimPathOverlay {
                 "Trim path opacity must be within [0.0, 1.0]".to_string(),
             ));
         }
+        if !self.dash_length_px.is_finite() || !self.dash_gap_px.is_finite() {
+            return Err(TimelineError::InvalidSpec(
+                "Trim path dash_length_px and dash_gap_px must be finite".to_string(),
+            ));
+        }
         if self.dashed
-            && (!self.dash_length_px.is_finite()
-                || !self.dash_gap_px.is_finite()
-                || !(MIN_TRIM_PATH_DASH_PX..=MAX_TRIM_PATH_DASH_PX).contains(&self.dash_length_px)
+            && (!(MIN_TRIM_PATH_DASH_PX..=MAX_TRIM_PATH_DASH_PX).contains(&self.dash_length_px)
                 || !(MIN_TRIM_PATH_DASH_PX..=MAX_TRIM_PATH_DASH_PX).contains(&self.dash_gap_px))
         {
             return Err(TimelineError::InvalidSpec(format!(
@@ -489,6 +547,9 @@ pub struct EvaluatedTrimPath {
 
 /// `#RRGGBB` または `#RRGGBBAA` を RGBA バイト配列へ変換する。
 pub fn parse_trim_path_hex_rgba(hex: &str) -> Option<[u8; 4]> {
+    if has_forbidden_control_char(hex) {
+        return None;
+    }
     let trimmed = hex.trim().strip_prefix('#')?;
     if !trimmed.is_ascii() {
         return None;
@@ -524,7 +585,11 @@ pub fn trim_paths_active_frame_span_rational(
     let mut min_start: Option<u64> = None;
     let mut max_end: Option<u64> = None;
     for overlay in overlays {
-        if !overlay.enabled || overlay.anchors.len() < 2 || overlay.duration_ms == 0 {
+        if !overlay.enabled
+            || overlay.anchors.len() < 2
+            || overlay.duration_ms == 0
+            || !has_finite_anchors(&overlay.anchors)
+        {
             continue;
         }
         let s = overlay.start_frame_index_rational(rate);
@@ -578,14 +643,7 @@ pub fn evaluate_trim_path_at_frame_rational(
         return None;
     }
 
-    if !overlay.anchors.iter().all(|a| {
-        a.x.is_finite()
-            && a.y.is_finite()
-            && a.handle_in_x.is_none_or(f64::is_finite)
-            && a.handle_in_y.is_none_or(f64::is_finite)
-            && a.handle_out_x.is_none_or(f64::is_finite)
-            && a.handle_out_y.is_none_or(f64::is_finite)
-    }) {
+    if !has_finite_anchors(&overlay.anchors) {
         return None;
     }
 
@@ -597,23 +655,24 @@ pub fn evaluate_trim_path_at_frame_rational(
             .clamp(0.0, 1.0)
     };
     let raw_eased = overlay.easing.apply(raw_progress);
-    let eased_progress = if raw_eased.is_finite() {
+    let eased_progress = canonical_zero(if raw_eased.is_finite() {
         raw_eased.clamp(0.0, 1.0)
     } else {
         raw_progress
-    };
-    let trim_start_frac = if overlay.trim_start_pct.is_finite() {
+    });
+    let trim_start_frac = canonical_zero(if overlay.trim_start_pct.is_finite() {
         overlay.trim_start_pct.clamp(0.0, 1.0)
     } else {
         0.0
-    };
+    });
     let raw_target_end = if overlay.trim_end_pct.is_finite() {
         overlay.trim_end_pct
     } else {
         1.0
     };
-    let target_end_frac = raw_target_end.clamp(trim_start_frac, 1.0);
-    let trim_end_frac = trim_start_frac + (target_end_frac - trim_start_frac) * eased_progress;
+    let target_end_frac = canonical_zero(raw_target_end.clamp(trim_start_frac, 1.0));
+    let trim_end_frac =
+        canonical_zero(trim_start_frac + (target_end_frac - trim_start_frac) * eased_progress);
 
     let samples = build_arc_length_samples(
         &overlay.anchors,
@@ -628,15 +687,20 @@ pub fn evaluate_trim_path_at_frame_rational(
     {
         return None;
     }
-    let total_arc_length_px = samples.last().map_or(0.0, |s| s.distance);
+    let total_arc_length_px = canonical_zero(samples.last().map_or(0.0, |s| s.distance));
     if !total_arc_length_px.is_finite() {
         return None;
     }
     let start_dist = trim_start_frac * total_arc_length_px;
     let end_dist = trim_end_frac * total_arc_length_px;
-    let drawn_arc_length_px = (end_dist - start_dist).max(0.0);
+    let drawn_arc_length_px = canonical_zero((end_dist - start_dist).max(0.0));
 
     let (tip, tip_angle_rad) = sample_point_and_angle_at_distance(&samples, end_dist);
+    let tip = TrimPathPoint {
+        x: canonical_zero(tip.x),
+        y: canonical_zero(tip.y),
+    };
+    let tip_angle_rad = canonical_zero(tip_angle_rad);
     if !tip.x.is_finite() || !tip.y.is_finite() || !tip_angle_rad.is_finite() {
         return None;
     }
@@ -647,21 +711,30 @@ pub fn evaluate_trim_path_at_frame_rational(
     };
 
     let rotation_offset_rad = if overlay.marker.rotation_offset_deg.is_finite() {
-        overlay.marker.rotation_offset_deg.to_radians()
+        let deg = overlay.marker.rotation_offset_deg;
+        let norm_deg = if deg.abs() > 360.0 {
+            deg.rem_euclid(360.0)
+        } else {
+            deg
+        };
+        canonical_zero(norm_deg).to_radians()
     } else {
         0.0
     };
-    let marker_angle_rad = if overlay.marker.orient_to_path {
+    let marker_angle_rad = canonical_zero(if overlay.marker.orient_to_path {
         tip_angle_rad + rotation_offset_rad
     } else {
         rotation_offset_rad
-    };
+    });
+    if !marker_angle_rad.is_finite() {
+        return None;
+    }
 
     let show_marker = overlay.marker.kind != TrimPathMarkerKind::None
         && (drawn_arc_length_px > 1e-4 || overlay.marker.visible_at_start);
 
     Some(EvaluatedTrimPath {
-        raw_progress,
+        raw_progress: canonical_zero(raw_progress),
         eased_progress,
         trim_start_frac,
         trim_end_frac,
@@ -837,19 +910,19 @@ fn sample_point_and_angle_at_distance(
     let Some(last) = samples.last() else {
         return (
             TrimPathPoint {
-                x: first.x,
-                y: first.y,
+                x: canonical_zero(first.x),
+                y: canonical_zero(first.y),
             },
-            first.tangent_y.atan2(first.tangent_x),
+            canonical_zero(first.tangent_y.atan2(first.tangent_x)),
         );
     };
     if !target_dist.is_finite() || target_dist <= 0.0 || last.distance <= 1e-9 {
         return (
             TrimPathPoint {
-                x: first.x,
-                y: first.y,
+                x: canonical_zero(first.x),
+                y: canonical_zero(first.y),
             },
-            first.tangent_y.atan2(first.tangent_x),
+            canonical_zero(first.tangent_y.atan2(first.tangent_x)),
         );
     }
     if target_dist >= last.distance - 1e-9 {
@@ -857,10 +930,10 @@ fn sample_point_and_angle_at_distance(
             .unwrap_or((last.tangent_x, last.tangent_y));
         return (
             TrimPathPoint {
-                x: last.x,
-                y: last.y,
+                x: canonical_zero(last.x),
+                y: canonical_zero(last.y),
             },
-            ty.atan2(tx),
+            canonical_zero(ty.atan2(tx)),
         );
     }
 
@@ -871,16 +944,24 @@ fn sample_point_and_angle_at_distance(
     let s1 = &samples[i1];
     let seg_len = (s1.distance - s0.distance).max(1e-9);
     let local_t = ((target_dist - s0.distance) / seg_len).clamp(0.0, 1.0);
-    let x = s0.x + (s1.x - s0.x) * local_t;
-    let y = s0.y + (s1.y - s0.y) * local_t;
+    let inv_t = 1.0 - local_t;
+    let x = s0.x * inv_t + s1.x * local_t;
+    let y = s0.y * inv_t + s1.y * local_t;
     let dx = s1.x - s0.x;
     let dy = s1.y - s0.y;
-    let angle = if dx.hypot(dy) > 1e-6 {
+    let mag = dx.hypot(dy);
+    let angle = if mag.is_finite() && mag > 1e-6 {
         dy.atan2(dx)
     } else {
         s0.tangent_y.atan2(s0.tangent_x)
     };
-    (TrimPathPoint { x, y }, angle)
+    (
+        TrimPathPoint {
+            x: canonical_zero(x),
+            y: canonical_zero(y),
+        },
+        canonical_zero(angle),
+    )
 }
 
 fn extract_trimmed_polyline(

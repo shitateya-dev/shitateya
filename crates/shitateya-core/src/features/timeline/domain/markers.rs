@@ -16,6 +16,12 @@ const NUM_FILTERBANK_BANDS: usize = 32;
 const HARMONIC_PROFILE_BINS: usize = 16;
 const DP_TIGHTNESS: f64 = 100.0;
 
+fn has_forbidden_control_char(value: &str) -> bool {
+    value
+        .chars()
+        .any(|c| c.is_control() || c == '\u{2028}' || c == '\u{2029}')
+}
+
 fn default_true() -> bool {
     true
 }
@@ -115,14 +121,33 @@ impl TimelineMarker {
     }
 
     pub fn validate(&self) -> Result<(), TimelineError> {
-        if self.id.trim().is_empty() {
+        if self.id.trim().is_empty()
+            || self.id != self.id.trim()
+            || has_forbidden_control_char(&self.id)
+        {
             return Err(TimelineError::InvalidSpec(
-                "TimelineMarker id must not be empty".to_string(),
+                "TimelineMarker id must not be empty, padded with whitespace, or contain control characters"
+                    .to_string(),
+            ));
+        }
+        if has_forbidden_control_char(&self.label) {
+            return Err(TimelineError::InvalidSpec(
+                "TimelineMarker label must not contain control characters".to_string(),
             ));
         }
         if self.beat_in_bar == Some(0) {
             return Err(TimelineError::InvalidSpec(
                 "TimelineMarker beat_in_bar must be 1 or greater when set".to_string(),
+            ));
+        }
+        if self.bar_number == Some(0) && self.beat_in_bar == Some(1) {
+            return Err(TimelineError::InvalidSpec(
+                "TimelineMarker cannot be a downbeat (beat_in_bar=1) in pickup bar 0".to_string(),
+            ));
+        }
+        if has_forbidden_control_char(&self.color_hex) {
+            return Err(TimelineError::InvalidSpec(
+                "TimelineMarker color_hex must not contain control characters".to_string(),
             ));
         }
         validate_hex_color("TimelineMarker color_hex", &self.color_hex)?;
@@ -190,6 +215,12 @@ impl BeatDetectionOptions {
                 ));
             }
         }
+        if has_forbidden_control_char(&self.marker_color_hex) {
+            return Err(TimelineError::InvalidSpec(
+                "BeatDetectionOptions marker_color_hex must not contain control characters"
+                    .to_string(),
+            ));
+        }
         validate_hex_color(
             "BeatDetectionOptions marker_color_hex",
             &self.marker_color_hex,
@@ -256,8 +287,9 @@ pub fn estimate_beats_from_mono_pcm(
         ));
     }
 
-    let analyzed_duration_ms =
-        ((samples.len() as f64 / f64::from(sample_rate)) * 1_000.0).round() as u32;
+    let analyzed_duration_ms = ((samples.len() as f64 / f64::from(sample_rate)) * 1_000.0)
+        .round()
+        .clamp(0.0, f64::from(u32::MAX)) as u32;
     if samples.is_empty() {
         return Ok(DetectedBeats::empty(source_path, 0));
     }
@@ -285,7 +317,7 @@ pub fn estimate_beats_from_mono_pcm(
 
     let active_osf = &features.osf_beat[first_audible..=last_audible];
     let osf_std = compute_rms(active_osf);
-    if osf_std < 1e-6 {
+    if !osf_std.is_finite() || osf_std < 1e-6 {
         return Ok(DetectedBeats::empty(source_path, analyzed_duration_ms));
     }
 
@@ -316,23 +348,52 @@ pub fn estimate_beats_from_mono_pcm(
         first_audible,
         last_audible,
         options.sensitivity,
+        fps,
+        options.min_beat_interval_ms,
     );
 
     if tracked_frames.is_empty() {
         return Ok(DetectedBeats::empty(source_path, analyzed_duration_ms));
     }
 
-    let beat_times_ms: Vec<u32> = tracked_frames
-        .iter()
-        .map(|&frame_pos| {
-            let ms = (frame_pos * hop_samples as f64 / f64::from(sample_rate)) * 1_000.0;
-            ms.round().clamp(0.0, f64::from(analyzed_duration_ms)) as u32
-        })
-        .collect();
+    let mut aligned_frames: Vec<f64> = Vec::with_capacity(tracked_frames.len());
+    let mut beat_times_ms: Vec<u32> = Vec::with_capacity(tracked_frames.len());
+    for frame_pos in tracked_frames {
+        let raw_ms = (frame_pos * hop_samples as f64 / f64::from(sample_rate)) * 1_000.0;
+        let ms = raw_ms.round().clamp(0.0, f64::from(analyzed_duration_ms)) as u32;
+        let resolved_ms = if let Some(&prev_ms) = beat_times_ms.last() {
+            if ms.saturating_sub(prev_ms) < options.min_beat_interval_ms {
+                let ceil_ms =
+                    (frame_pos.ceil() * hop_samples as f64 / f64::from(sample_rate)) * 1_000.0;
+                let ceil_candidate =
+                    ceil_ms.round().clamp(0.0, f64::from(analyzed_duration_ms)) as u32;
+                if ceil_candidate.saturating_sub(prev_ms) >= options.min_beat_interval_ms {
+                    ceil_candidate
+                } else if let Some(min_allowed) = prev_ms
+                    .checked_add(options.min_beat_interval_ms)
+                    .filter(|&v| v <= analyzed_duration_ms)
+                {
+                    min_allowed
+                } else {
+                    continue;
+                }
+            } else {
+                ms
+            }
+        } else {
+            ms
+        };
+        aligned_frames.push(frame_pos);
+        beat_times_ms.push(resolved_ms);
+    }
+
+    if beat_times_ms.is_empty() {
+        return Ok(DetectedBeats::empty(source_path, analyzed_duration_ms));
+    }
 
     let estimated_bpm = refine_bpm_from_grid(tempo_period_frames, fps, &beat_times_ms);
     let (beat_positions_in_bar, bar_numbers, downbeat_times_ms) = classify_downbeats(
-        &tracked_frames,
+        &aligned_frames,
         &beat_times_ms,
         tempo_period_frames,
         &features,
@@ -630,7 +691,7 @@ fn smooth_3tap(signal: &[f64]) -> Vec<f64> {
 
 fn find_audible_bounds(frame_rms: &[f64]) -> Option<(usize, usize)> {
     let peak = frame_rms.iter().copied().fold(0.0_f64, f64::max);
-    if peak < 1e-4 {
+    if !peak.is_finite() || peak < 1e-4 {
         return None;
     }
     let thresh = peak * 0.03;
@@ -658,13 +719,13 @@ fn estimate_tempo_period_frames(osf: &[f64], fps: f64, min_bpm: f64, max_bpm: f6
     let max_lag = ((n * 3) / 4)
         .min((fps * 4.2).ceil() as usize)
         .min(n.saturating_sub(2));
-    if max_lag <= lag_min + 2 {
+    if max_lag <= lag_min.saturating_add(2) {
         return None;
     }
 
     let mut acf = vec![0.0_f64; max_lag + 1];
     let energy0: f64 = osf.iter().map(|&v| v * v).sum::<f64>() / n as f64;
-    if energy0 <= 1e-12 {
+    if !energy0.is_finite() || energy0 <= 1e-12 {
         return None;
     }
     acf[0] = 1.0;
@@ -695,7 +756,7 @@ fn estimate_tempo_period_frames(osf: &[f64], fps: f64, min_bpm: f64, max_bpm: f6
         let comb = harmonic_comb_score(&acf, lag);
         let prior = tempo_prior_weight(bpm);
         let score = comb * prior;
-        if score > best_score {
+        if score.is_finite() && score > best_score {
             best_score = score;
             best_lag = lag;
         }
@@ -708,16 +769,17 @@ fn estimate_tempo_period_frames(osf: &[f64], fps: f64, min_bpm: f64, max_bpm: f6
     // Explicit octave disambiguation:
     // 1) Guard against double-time (e.g. 8th-note hi-hats / syncopated vocals creating a 2x peak)
     let cur_bpm = (60.0 * fps) / best_lag as f64;
-    let double_lag_target = best_lag * 2;
-    if cur_bpm * 0.5 >= min_bpm && double_lag_target <= max_lag {
-        let (peak_cur_lag, r_cur) = local_acf_peak(&acf, best_lag, 2);
-        let (peak_double_lag, r_double) = local_acf_peak(&acf, double_lag_target, 3);
-        let strongly_weaker_odd_pulses = r_double > 1e-6 && r_cur < 0.72 * r_double;
-        let high_tempo_prefers_half = cur_bpm > 155.0 && r_double > 1.12 * r_cur;
-        if strongly_weaker_odd_pulses || high_tempo_prefers_half {
-            best_lag = peak_double_lag;
-        } else {
-            best_lag = peak_cur_lag;
+    if let Some(double_lag_target) = best_lag.checked_mul(2) {
+        if cur_bpm * 0.5 >= min_bpm && double_lag_target <= max_lag {
+            let (peak_cur_lag, r_cur) = local_acf_peak(&acf, best_lag, 2);
+            let (peak_double_lag, r_double) = local_acf_peak(&acf, double_lag_target, 3);
+            let strongly_weaker_odd_pulses = r_double > 1e-6 && r_cur < 0.72 * r_double;
+            let high_tempo_prefers_half = cur_bpm > 155.0 && r_double > 1.12 * r_cur;
+            if strongly_weaker_odd_pulses || high_tempo_prefers_half {
+                best_lag = peak_double_lag;
+            } else {
+                best_lag = peak_cur_lag;
+            }
         }
     }
 
@@ -813,7 +875,12 @@ fn refine_lag_subframe(acf: &[f64], base_lag: usize) -> f64 {
         }
     }
 
-    weighted_period / total_w
+    let refined = weighted_period / total_w;
+    if refined.is_finite() && refined > 0.0 {
+        refined
+    } else {
+        base_lag as f64
+    }
 }
 
 /// Stage 3: Ellis (2007) dynamic programming beat tracker.
@@ -823,6 +890,8 @@ fn track_beats_dp(
     first_audible: usize,
     last_audible: usize,
     sensitivity: f64,
+    fps: f64,
+    min_beat_interval_ms: u32,
 ) -> Vec<f64> {
     let n = osf_norm.len();
     if n == 0 || last_audible <= first_audible {
@@ -832,7 +901,11 @@ fn track_beats_dp(
     // Narrow Gaussian smoothing (~10ms sigma) absorbs sub-frame period rounding while keeping
     // tracked beat positions locked within ~10ms of actual transients.
     let local_score = gaussian_smooth(osf_norm, 1.0);
-    let active_std = compute_rms(&local_score[first_audible..=last_audible]).max(1e-6);
+    let raw_active_std = compute_rms(&local_score[first_audible..=last_audible]);
+    if !raw_active_std.is_finite() {
+        return Vec::new();
+    }
+    let active_std = raw_active_std.max(1e-6);
     let score_norm: Vec<f64> = local_score.iter().map(|&v| v / active_std).collect();
 
     // Scale DP tightness gently with sensitivity (higher sensitivity = slightly looser tracking,
@@ -840,8 +913,16 @@ fn track_beats_dp(
     let sensitivity_factor = (1.5 / sensitivity.clamp(0.8, 3.0)).clamp(0.7, 1.3);
     let tightness = DP_TIGHTNESS * sensitivity_factor;
 
-    let min_step = (period_frames * 0.55).round().max(1.0) as usize;
-    let max_step = (period_frames * 1.65).round().max((min_step + 1) as f64) as usize;
+    let min_interval_frames = ((f64::from(min_beat_interval_ms) / 1_000.0) * fps)
+        .ceil()
+        .max(1.0) as usize;
+    let min_step = (period_frames * 0.55)
+        .round()
+        .max(1.0)
+        .max(min_interval_frames as f64) as usize;
+    let max_step = (period_frames * 1.65)
+        .round()
+        .max(min_step.saturating_add(1) as f64) as usize;
     let start_window_end =
         (first_audible + (period_frames * 1.25).ceil() as usize).min(last_audible);
 
@@ -867,7 +948,7 @@ fn track_beats_dp(
                 let ratio = dt / period_frames;
                 let penalty = -tightness * ratio.ln().powi(2);
                 let cand = prev_score + penalty + score_norm[t];
-                if cand > best_score {
+                if cand.is_finite() && cand > best_score {
                     best_score = cand;
                     best_prev = Some(p);
                 }
@@ -989,7 +1070,12 @@ fn refine_bpm_from_grid(period_frames: f64, fps: f64, beat_times_ms: &[u32]) -> 
         bpm_acf
     };
     if refined.is_finite() && refined > 0.0 {
-        (refined * 100.0).round() / 100.0
+        let rounded = (refined * 100.0).round() / 100.0;
+        if rounded == 0.0 {
+            0.0
+        } else {
+            rounded
+        }
     } else {
         0.0
     }
@@ -1101,7 +1187,7 @@ fn classify_downbeats(
     for (idx, &time_ms) in beat_times_ms.iter().enumerate() {
         let beat_in_bar = (((idx + 4 - best_phase) % 4) + 1) as u8;
         if beat_in_bar == 1 {
-            current_bar += 1;
+            current_bar = current_bar.saturating_add(1);
             downbeat_times_ms.push(time_ms);
         }
         beat_positions_in_bar.push(beat_in_bar);
@@ -1142,8 +1228,9 @@ fn harmonic_change_distance(
         norm_a += a * a;
         norm_b += b * b;
     }
-    let cosine_dist = if norm_a > 1e-12 && norm_b > 1e-12 {
-        (1.0 - (dot / (norm_a.sqrt() * norm_b.sqrt())).clamp(-1.0, 1.0)).max(0.0)
+    let denom = norm_a.sqrt() * norm_b.sqrt();
+    let cosine_dist = if denom.is_finite() && denom > 1e-12 {
+        (1.0 - (dot / denom).clamp(-1.0, 1.0)).max(0.0)
     } else {
         0.0
     };
@@ -1152,7 +1239,7 @@ fn harmonic_change_distance(
 
 fn normalize_by_mean(values: &[f64]) -> Vec<f64> {
     let mean = values.iter().sum::<f64>() / values.len().max(1) as f64;
-    if mean <= 1e-9 {
+    if !mean.is_finite() || mean <= 1e-9 {
         return vec![0.0; values.len()];
     }
     values.iter().map(|&v| v / mean).collect()
