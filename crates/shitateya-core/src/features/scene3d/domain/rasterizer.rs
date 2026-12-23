@@ -1523,7 +1523,7 @@ fn shade_opaque_triangle_at(
         (a.world_pos_over_w.y * l0 + b.world_pos_over_w.y * l1 + c.world_pos_over_w.y * l2) * w,
         (a.world_pos_over_w.z * l0 + b.world_pos_over_w.z * l1 + c.world_pos_over_w.z * l2) * w,
     );
-    let mut geom_normal = Vec3::new(
+    let front_normal = Vec3::new(
         (a.world_normal_over_w.x * l0
             + b.world_normal_over_w.x * l1
             + c.world_normal_over_w.x * l2)
@@ -1538,9 +1538,11 @@ fn shade_opaque_triangle_at(
             * w,
     )
     .normalize_or(Vec3::UNIT_Z);
-    if tri.is_backface {
-        geom_normal = -geom_normal;
-    }
+    let geom_normal = if tri.is_backface {
+        -front_normal
+    } else {
+        front_normal
+    };
 
     let mut albedo = tri.base_albedo;
     let uv = if tri.has_any_texture {
@@ -1566,14 +1568,21 @@ fn shade_opaque_triangle_at(
                 + c.world_tangent_over_w[2] * l2)
                 * w,
         );
-        perturb_world_normal(
-            geom_normal,
+        // Perturb with unflipped front TBN and negate the result on backfaces (glTF 2.0 spec:
+        // negates T, B, and N uniformly on double-sided backfaces).
+        let perturbed = perturb_world_normal(
+            front_normal,
             interp_t,
             a.world_tangent_over_w[3],
             norm_tex,
             uv,
             tri.resolved.normal_scale,
-        )
+        );
+        if tri.is_backface {
+            -perturbed
+        } else {
+            perturbed
+        }
     } else {
         geom_normal
     };
@@ -2648,7 +2657,7 @@ fn rasterize_prepared_triangle_in_strip(
                                             + c.world_pos_over_w.z * l2)
                                             * w,
                                     );
-                                    let mut world_normal = Vec3::new(
+                                    let front_normal = Vec3::new(
                                         (a.world_normal_over_w.x * l0
                                             + b.world_normal_over_w.x * l1
                                             + c.world_normal_over_w.x * l2)
@@ -2663,9 +2672,11 @@ fn rasterize_prepared_triangle_in_strip(
                                             * w,
                                     )
                                     .normalize_or(Vec3::UNIT_Z);
-                                    if tri.is_backface {
-                                        world_normal = -world_normal;
-                                    }
+                                    let world_normal = if tri.is_backface {
+                                        -front_normal
+                                    } else {
+                                        front_normal
+                                    };
 
                                     let uv = if tri.has_any_texture {
                                         Vec2::new(
@@ -2760,14 +2771,19 @@ fn rasterize_prepared_triangle_in_strip(
                                                         + c.world_tangent_over_w[2] * l2)
                                                         * w,
                                                 );
-                                                perturb_world_normal(
-                                                    world_normal,
+                                                let perturbed = perturb_world_normal(
+                                                    front_normal,
                                                     interp_t,
                                                     a.world_tangent_over_w[3],
                                                     norm_tex,
                                                     uv,
                                                     tri.resolved.normal_scale,
-                                                )
+                                                );
+                                                if tri.is_backface {
+                                                    -perturbed
+                                                } else {
+                                                    perturbed
+                                                }
                                             } else {
                                                 world_normal
                                             };

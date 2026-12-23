@@ -351,7 +351,7 @@ pub fn is_grayscale_texture(texture: &MeshTexture3D) -> bool {
         .and_then(|n| n.checked_mul(4));
     if texture.width == 0
         || texture.height == 0
-        || expected.is_none_or(|n| texture.pixels.len() < n)
+        || expected.is_none_or(|n| texture.pixels.len() != n)
     {
         return false;
     }
@@ -390,7 +390,9 @@ pub fn height_map_to_normal_map(
             let xp = if x + 1 == w { 0 } else { x + 1 };
             let dx = (height_at(xp, y) - height_at(xm, y)) * strength;
             let dy = (height_at(x, yp) - height_at(x, ym)) * strength;
-            let n = Vec3::new(-dx, -dy, 1.0).normalize_or(Vec3::UNIT_Z);
+            // OpenGL / glTF 2.0 Green-Up tangent space: image row `y+1` moves down (`-Y`),
+            // so height increasing downward tilts the surface normal upward (`+dy`).
+            let n = Vec3::new(-dx, dy, 1.0).normalize_or(Vec3::UNIT_Z);
             let off = (y * w + x) * 4;
             pixels[off] = ((n.x * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0).round() as u8;
             pixels[off + 1] = ((n.y * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0).round() as u8;
@@ -855,7 +857,9 @@ pub(crate) fn compute_tangents_from_uv_range(
                 let cx = ny * uz - nz * uy;
                 let cy = nz * ux - nx * uz;
                 let cz = nx * uy - ny * ux;
-                let handedness = if cx * b[0] + cy * b[1] + cz * b[2] < 0.0 {
+                // glTF 2.0 uses top-left UV origin with OpenGL Green-Up normal maps (`+G` = `-dP/dv`),
+                // so `N x T` aligns with `-b`; flip handedness only when `(N x T) · b > 0`.
+                let handedness = if cx * b[0] + cy * b[1] + cz * b[2] > 0.0 {
                     -1.0_f32
                 } else {
                     1.0_f32

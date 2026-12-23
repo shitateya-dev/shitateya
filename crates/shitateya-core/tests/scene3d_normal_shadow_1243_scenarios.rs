@@ -482,6 +482,64 @@ fn s1_signed_direction_scale_monotonicity_tangent_and_supersample() {
         max_channel_diff(&img_with_t, &img_no_t)
     );
 
+    // Also verify Y-axis auto-computed tangent matches explicit TANGENT(w=+1.0) (OpenGL Green-Up).
+    let split_y = split_y_normal_texture();
+    let glb_y_with_t = build_normal_quad_glb(true, 1.0, Some(1.2), Some(&split_y), None);
+    let glb_y_no_t = build_normal_quad_glb(false, 1.0, Some(1.2), Some(&split_y), None);
+    let mesh_y_with_t =
+        parse_glb_bytes_with_texture_decoder(&glb_y_with_t, "y_with_t", decode_raw_texture_tag)
+            .expect("y_with_t");
+    let mesh_y_no_t =
+        parse_glb_bytes_with_texture_decoder(&glb_y_no_t, "y_no_t", decode_raw_texture_tag)
+            .expect("y_no_t");
+    let light_y = dir_only_lighting(Vec3::new(0.0, -0.7, -0.7));
+    let render_y = |m: Mesh3D| {
+        let mut s = Scene3D::new();
+        s.camera = front_camera();
+        s.lighting = light_y.clone();
+        s.add_object(SceneObject3D::new("qy", "qy", m));
+        render_scene_frame(&s, 0.0, &settings).expect("render y")
+    };
+    let img_y_with_t = render_y(mesh_y_with_t);
+    let img_y_no_t = render_y(mesh_y_no_t);
+    assert!(
+        max_channel_diff(&img_y_with_t, &img_y_no_t) <= 1,
+        "auto-computed Y tangent handedness must match explicit TANGENT(w=+1.0) (max_diff={})",
+        max_channel_diff(&img_y_with_t, &img_y_no_t)
+    );
+    let y_top = region_mean_luma(&img_y_no_t, 55, 45, 105, 70);
+    let y_bot = region_mean_luma(&img_y_no_t, 55, 90, 105, 115);
+    assert!(
+        y_top - y_bot > 20.0,
+        "auto-computed Y tangent must keep top half brighter under +Y light (top={y_top}, bot={y_bot})"
+    );
+
+    // Double-sided backface viewing from -Z must negate T, B, and N uniformly (glTF 2.0 spec):
+    // looking from -Z, the quad's +X half sits on the screen LEFT, and its negated normal
+    // faces (-X, 0, -Z) -> brighter under a light whose source sits at (-X, 0, -Z) (ray +X, 0, +Z).
+    let glb_back = build_normal_quad_glb(true, 1.0, Some(1.5), Some(&split_x), None);
+    let mesh_back = parse_glb_bytes_with_texture_decoder(&glb_back, "back", decode_raw_texture_tag)
+        .expect("back");
+    let mut s_back = Scene3D::new();
+    s_back.camera = Camera3D {
+        position: Vec3::new(0.0, 0.0, -3.0),
+        target: Vec3::ZERO,
+        up: Vec3::UNIT_Y,
+        fov_y_deg: 45.0,
+        roll_deg: 0.0,
+        near: 0.1,
+        far: 100.0,
+    };
+    s_back.lighting = dir_only_lighting(Vec3::new(0.7, 0.0, 0.7));
+    s_back.add_object(SceneObject3D::new("qb", "qb", mesh_back));
+    let img_back = render_scene_frame(&s_back, 0.0, &settings).expect("back render");
+    let back_screen_left = region_mean_luma(&img_back, 45, 55, 70, 105);
+    let back_screen_right = region_mean_luma(&img_back, 90, 55, 115, 105);
+    assert!(
+        back_screen_left - back_screen_right > 20.0,
+        "double-sided backface must negate T uniformly (screen_left={back_screen_left}, screen_right={back_screen_right})"
+    );
+
     // Non-uniform scale + rotation on the quad keeps signed lighting orientation accurate:
     // rotating 90deg around Z turns the +X split into a +Y split (illuminated by a +Y light!).
     let glb_scaled = build_normal_quad_glb(true, 1.0, Some(1.2), Some(&split_x), None);
@@ -906,6 +964,149 @@ fn s2_pcf_softness_contact_acne_rear_object_and_secondary_lights() {
         wall_shadow_off - wall_shadow_on > 35.0,
         "front caster must shadow rear normal-mapped wall (off={wall_shadow_off}, on={wall_shadow_on})"
     );
+    // Verify non-occluded area of the normal-mapped wall keeps its signed X bump contrast!
+    let wall_lit_left = region_mean_luma(&img_wall_on, 45, 45, 65, 75);
+    let wall_lit_right = region_mean_luma(&img_wall_on, 175, 45, 195, 75);
+    assert!(
+        wall_lit_left - wall_lit_right > 15.0,
+        "normal+shadow combo must preserve bump shading on lit side (left={wall_lit_left}, right={wall_lit_right})"
+    );
+
+    // Stepped mesh self-shadowing (single mesh casting onto its own lower tread without acne).
+    let mut step_verts = Vec::new();
+    let mut step_idx = Vec::new();
+    let add_box = |verts: &mut Vec<Vertex3D>,
+                   idxs: &mut Vec<u32>,
+                   x0: f32,
+                   x1: f32,
+                   y0: f32,
+                   y1: f32,
+                   z0: f32,
+                   z1: f32| {
+        let base = verts.len() as u32;
+        let faces: [([Vec3; 4], Vec3); 6] = [
+            (
+                [
+                    Vec3::new(x0, y0, z1),
+                    Vec3::new(x1, y0, z1),
+                    Vec3::new(x1, y1, z1),
+                    Vec3::new(x0, y1, z1),
+                ],
+                Vec3::UNIT_Z,
+            ),
+            (
+                [
+                    Vec3::new(x1, y0, z0),
+                    Vec3::new(x0, y0, z0),
+                    Vec3::new(x0, y1, z0),
+                    Vec3::new(x1, y1, z0),
+                ],
+                -Vec3::UNIT_Z,
+            ),
+            (
+                [
+                    Vec3::new(x1, y0, z1),
+                    Vec3::new(x1, y0, z0),
+                    Vec3::new(x1, y1, z0),
+                    Vec3::new(x1, y1, z1),
+                ],
+                Vec3::UNIT_X,
+            ),
+            (
+                [
+                    Vec3::new(x0, y0, z0),
+                    Vec3::new(x0, y0, z1),
+                    Vec3::new(x0, y1, z1),
+                    Vec3::new(x0, y1, z0),
+                ],
+                -Vec3::UNIT_X,
+            ),
+            (
+                [
+                    Vec3::new(x0, y1, z1),
+                    Vec3::new(x1, y1, z1),
+                    Vec3::new(x1, y1, z0),
+                    Vec3::new(x0, y1, z0),
+                ],
+                Vec3::UNIT_Y,
+            ),
+            (
+                [
+                    Vec3::new(x0, y0, z0),
+                    Vec3::new(x1, y0, z0),
+                    Vec3::new(x1, y0, z1),
+                    Vec3::new(x0, y0, z1),
+                ],
+                -Vec3::UNIT_Y,
+            ),
+        ];
+        for (k, (corners, n)) in faces.into_iter().enumerate() {
+            let b = base + (k * 4) as u32;
+            for p in corners {
+                verts.push(Vertex3D::new(p, n, Vec2::ZERO));
+            }
+            idxs.extend_from_slice(&[b, b + 1, b + 2, b, b + 2, b + 3]);
+        }
+    };
+    add_box(
+        &mut step_verts,
+        &mut step_idx,
+        -2.5,
+        2.5,
+        0.0,
+        0.3,
+        -1.5,
+        1.5,
+    );
+    add_box(
+        &mut step_verts,
+        &mut step_idx,
+        -2.5,
+        -0.5,
+        0.3,
+        1.6,
+        -1.5,
+        1.5,
+    );
+    let step_mesh = Mesh3D::new("step", step_verts, step_idx);
+    let mut step_scene = Scene3D::new();
+    step_scene.camera = Camera3D {
+        position: Vec3::new(0.2, 3.8, 4.4),
+        target: Vec3::new(0.0, 0.3, 0.0),
+        up: Vec3::UNIT_Y,
+        fov_y_deg: 42.0,
+        roll_deg: 0.0,
+        near: 0.1,
+        far: 100.0,
+    };
+    step_scene.lighting = dir_only_lighting(Vec3::new(0.7, -0.7, 0.0));
+    step_scene.shadow_map = ShadowMapConfig::soft_studio();
+    let mut step_obj = SceneObject3D::new("step", "step", step_mesh);
+    step_obj.material = Material3D {
+        base_color: ColorRgba::new(0.88, 0.88, 0.88, 1.0),
+        metallic: 0.0,
+        roughness: 0.85,
+        emissive: ColorRgb::BLACK,
+        double_sided: true,
+    };
+    step_scene.add_object(step_obj);
+    let img_step_on = render_scene_frame(&step_scene, 0.0, &settings).expect("step on");
+    step_scene.shadow_map.enabled = false;
+    let img_step_off = render_scene_frame(&step_scene, 0.0, &settings).expect("step off");
+    let step_shadow_on = region_mean_luma(&img_step_on, 108, 118, 128, 134);
+    let step_shadow_off = region_mean_luma(&img_step_off, 108, 118, 128, 134);
+    // Sample cleanly inside the sunlit right half of the lower tread (away from step penumbra & edge).
+    let step_lit_on = region_mean_luma(&img_step_on, 165, 102, 185, 118);
+    let step_lit_off = region_mean_luma(&img_step_off, 165, 102, 185, 118);
+    let step_lit_std = region_luma_stddev(&img_step_on, 165, 102, 185, 118);
+    assert!(
+        step_shadow_off - step_shadow_on > 35.0 && step_lit_on > step_shadow_on + 35.0,
+        "stepped mesh must self-shadow lower tread (off={step_shadow_off}, on={step_shadow_on}, lit={step_lit_on})"
+    );
+    assert!(
+        (step_lit_on - step_lit_off).abs() <= 1.0 && step_lit_std < 2.0,
+        "stepped mesh lit tread must match OFF and be free of self-shadow acne (on={step_lit_on}, off={step_lit_off}, std={step_lit_std})"
+    );
 }
 
 #[test]
@@ -973,7 +1174,8 @@ fn s2_alpha_mask_cutout_shadow_and_disabled_primary_light_fallback() {
         "ALPHA_MODE_MASK transparent hole must transmit light while opaque rim casts shadow (hole={hole_luma}, rim={rim_luma})"
     );
 
-    // Disabled / zero-intensity primary directional light falls back safely.
+    // Disabled / zero-intensity primary directional light falls back safely to the next enabled
+    // directional light so shadows still follow the active key light.
     let mut multi_light_scene =
         build_shadow_test_scene(Vec3::new(0.6, -0.8, 0.0), ShadowMapConfig::soft_studio());
     multi_light_scene.lighting.directional_lights[0].enabled = false;
@@ -981,6 +1183,50 @@ fn s2_alpha_mask_cutout_shadow_and_disabled_primary_light_fallback() {
         render_scene_frame(&multi_light_scene, 0.0, &solid_bg_settings(128, 128, 1))
             .expect("disabled primary");
     assert!(img_no_primary.opaque_pixel_count(0) > 1000);
+
+    for (first_enabled, first_intensity) in [(false, 1.4_f32), (true, 0.0_f32)] {
+        let mut fallback_scene =
+            build_shadow_test_scene(Vec3::new(0.6, -0.8, 0.0), ShadowMapConfig::soft_studio());
+        fallback_scene.lighting.directional_lights[0].enabled = first_enabled;
+        fallback_scene.lighting.directional_lights[0].intensity = first_intensity;
+        fallback_scene
+            .lighting
+            .directional_lights
+            .push(DirectionalLight {
+                direction: Vec3::new(-0.6, -0.8, 0.0), // casts shadow on -X side
+                color: ColorRgb::WHITE,
+                intensity: 1.4,
+                enabled: true,
+            });
+        let img_fb = render_scene_frame(&fallback_scene, 0.0, &solid_bg_settings(240, 240, 1))
+            .expect("fallback light render");
+        let fb_left_shadow = region_mean_luma(&img_fb, 68, 115, 92, 145);
+        let fb_right_lit = region_mean_luma(&img_fb, 148, 115, 172, 145);
+        assert!(
+            fb_right_lit - fb_left_shadow > 40.0,
+            "when directional_lights[0] is enabled={first_enabled}, intensity={first_intensity}, shadow must switch to directional_lights[1] (left={fb_left_shadow}, right={fb_right_lit})"
+        );
+    }
+
+    // MASK/BLEND mixed strip still receives shadows on opaque floor with ss=2.
+    let mut mixed_scene =
+        build_shadow_test_scene(Vec3::new(0.6, -0.8, 0.0), ShadowMapConfig::soft_studio());
+    let mut glass_pane = SceneObject3D::new("glass", "glass", create_plane_mesh(2.0, 2.0, 1));
+    glass_pane.transform.position = Vec3::new(-2.0, 0.8, 1.5);
+    glass_pane.material.base_color = ColorRgba::new(0.6, 0.8, 1.0, 0.35);
+    glass_pane.cast_shadows = false;
+    mixed_scene.add_object(glass_pane);
+    let img_mixed_on =
+        render_scene_frame(&mixed_scene, 0.0, &solid_bg_settings(240, 240, 2)).expect("mixed on");
+    mixed_scene.shadow_map.enabled = false;
+    let img_mixed_off =
+        render_scene_frame(&mixed_scene, 0.0, &solid_bg_settings(240, 240, 2)).expect("mixed off");
+    assert!(
+        region_mean_luma(&img_mixed_off, 148, 115, 172, 145)
+            - region_mean_luma(&img_mixed_on, 148, 115, 172, 145)
+            > 40.0,
+        "mixed BLEND strip with ss=2 must still receive primary directional shadows"
+    );
 }
 
 // ===========================================================================
@@ -1336,6 +1582,73 @@ norm -bm 2.0 norm_x.raw
     assert!(
         norm_right - norm_left > 20.0,
         "second MTL norm map must survive multi-MTL tex_offset remapping (left={norm_left}, right={norm_right})"
+    );
+
+    // Verify `norm` `-bm` scale (0.0 vs 1.0 vs 2.0) produces monotonic signed contrast.
+    let mut bm_diffs = Vec::new();
+    for bm in [0.0_f32, 1.0_f32, 2.0_f32] {
+        let mut bm_files = BTreeMap::new();
+        let mtl = format!("newmtl m\nKd 0.8 0.8 0.8\nPm 0.0\nPr 0.75\nnorm -bm {bm} n.raw\n");
+        let obj = "mtllib m.mtl\nv -1 -1 0\nv 1 -1 0\nv 1 1 0\nv -1 1 0\nvt 0 1\nvt 1 1\nvt 1 0\nvt 0 0\nvn 0 0 1\nusemtl m\nf 1/1/1 2/2/1 3/3/1\nf 1/1/1 3/3/1 4/4/1\n";
+        bm_files.insert("q.obj".to_string(), obj.as_bytes().to_vec());
+        bm_files.insert("m.mtl".to_string(), mtl.as_bytes().to_vec());
+        bm_files.insert("n.raw".to_string(), split_x_normal_texture());
+        let assets = MemoryAssetPort { files: bm_files };
+        let video = NoopVideoPort;
+        let f = Scene3DFlows::new(&assets, &video);
+        let m = f.load_mesh_from_file("q.obj").expect("load bm obj");
+        let mut s = Scene3D::new();
+        s.camera = front_camera();
+        s.lighting = dir_only_lighting(Vec3::new(-0.7, 0.0, -0.7));
+        s.add_object(SceneObject3D::new("q", "q", m));
+        let im = render_scene_frame(&s, 0.0, &solid_bg_settings(160, 160, 1)).expect("render bm");
+        let d = region_mean_luma(&im, 90, 55, 115, 105) - region_mean_luma(&im, 45, 55, 70, 105);
+        bm_diffs.push(d);
+    }
+    assert!(
+        bm_diffs[0].abs() < 1.0 && bm_diffs[1] > 15.0 && bm_diffs[2] > bm_diffs[1] + 5.0,
+        "OBJ `norm -bm` 0/1/2 must produce monotonic signed contrast: {bm_diffs:?}"
+    );
+
+    // Verify grayscale `map_Bump` height ramp along Y (OpenGL Green-Up):
+    // top half slopes up (low at y=0, high at y=15 -> normal tilts UP +Y),
+    // bottom half slopes down (high at y=16, low at y=31 -> normal tilts DOWN -Y).
+    let mut y_ramp_rgba = Vec::with_capacity(32 * 32 * 4);
+    for y in 0..32_usize {
+        let h_val = if y < 16 {
+            (y as f32 / 15.0) * 255.0
+        } else {
+            ((31 - y) as f32 / 15.0) * 255.0
+        };
+        let b = h_val.round() as u8;
+        for _x in 0..32_usize {
+            y_ramp_rgba.extend_from_slice(&[b, b, b, 255]);
+        }
+    }
+    let mut y_files = BTreeMap::new();
+    let y_obj = "mtllib y.mtl\nv -1 -1 0\nv 1 -1 0\nv 1 1 0\nv -1 1 0\nvt 0 1\nvt 1 1\nvt 1 0\nvt 0 0\nvn 0 0 1\nusemtl my\nf 1/1/1 2/2/1 3/3/1\nf 1/1/1 3/3/1 4/4/1\n";
+    let y_mtl = "newmtl my\nKd 0.8 0.8 0.8\nmap_Bump -bm 2.0 bump_y.raw\n";
+    y_files.insert("y.obj".to_string(), y_obj.as_bytes().to_vec());
+    y_files.insert("y.mtl".to_string(), y_mtl.as_bytes().to_vec());
+    y_files.insert(
+        "bump_y.raw".to_string(),
+        make_raw_texture_tag(32, 32, &y_ramp_rgba),
+    );
+    let y_assets = MemoryAssetPort { files: y_files };
+    let y_video = NoopVideoPort;
+    let y_flows = Scene3DFlows::new(&y_assets, &y_video);
+    let y_mesh = y_flows.load_mesh_from_file("y.obj").expect("load y bump");
+    let mut y_scene = Scene3D::new();
+    y_scene.camera = front_camera();
+    y_scene.lighting = dir_only_lighting(Vec3::new(0.0, -0.7, -0.7)); // light from +Y
+    y_scene.add_object(SceneObject3D::new("y", "y", y_mesh));
+    let y_img =
+        render_scene_frame(&y_scene, 0.0, &solid_bg_settings(160, 160, 1)).expect("render y bump");
+    let y_top = region_mean_luma(&y_img, 55, 48, 105, 68);
+    let y_bot = region_mean_luma(&y_img, 55, 92, 105, 112);
+    assert!(
+        y_top - y_bot > 15.0,
+        "grayscale map_Bump Y-ridge must illuminate upper slope (+Y) brighter than lower slope (-Y): top={y_top}, bot={y_bot}"
     );
 
     // Direct domain parser compatibility check with empty normal map table.
