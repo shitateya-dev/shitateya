@@ -12,6 +12,14 @@ fn default_one() -> f64 {
     1.0
 }
 
+fn normalize_zero(raw: f64) -> f64 {
+    if raw == 0.0 {
+        0.0
+    } else {
+        raw
+    }
+}
+
 fn sanitize_speed_multiplier(raw: f64) -> f64 {
     if raw.is_finite() {
         raw.clamp(MIN_SPEED_MULTIPLIER, MAX_SPEED_MULTIPLIER)
@@ -345,6 +353,11 @@ impl AdjustmentClip {
                 "AdjustmentClip duration_ms must be positive".to_string(),
             ));
         }
+        if self.start_ms.checked_add(self.duration_ms).is_none() {
+            return Err(TimelineError::InvalidSpec(
+                "AdjustmentClip start_ms + duration_ms overflows u32 range".to_string(),
+            ));
+        }
         self.color_adjustment.validate()?;
         if !self.zoom.is_finite()
             || !(MIN_ADJUSTMENT_ZOOM..=MAX_ADJUSTMENT_ZOOM).contains(&self.zoom)
@@ -482,6 +495,23 @@ impl AudioSplitEdit {
                 ));
             }
         }
+        if let Some(start) = self.detached_start_ms {
+            match self.detached_duration_ms {
+                Some(dur) if start.checked_add(dur).is_none() => {
+                    return Err(TimelineError::InvalidSpec(
+                        "AudioSplitEdit detached_start_ms + detached_duration_ms overflows u32 range"
+                            .to_string(),
+                    ));
+                }
+                None if start == u32::MAX => {
+                    return Err(TimelineError::InvalidSpec(
+                        "AudioSplitEdit detached_start_ms must be less than u32::MAX when duration is omitted"
+                            .to_string(),
+                    ));
+                }
+                _ => {}
+            }
+        }
         if let Some(ref path) = self.audio_source_path {
             if path.trim().is_empty() {
                 return Err(TimelineError::InvalidSpec(
@@ -497,7 +527,9 @@ impl AudioSplitEdit {
     pub fn resolve_audio_window(&self, clip: &TimelineClip) -> ResolvedAudioWindow {
         let actual_lead_in = self.audio_lead_in_ms.min(clip.start_ms);
         let speed = sanitize_speed_multiplier(clip.effective_speed());
-        let lead_in_source = (f64::from(actual_lead_in) * speed).round() as u32;
+        let lead_in_source = (f64::from(actual_lead_in) * speed)
+            .round()
+            .clamp(0.0, f64::from(u32::MAX)) as u32;
         let source_in_ms = clip.source_in_ms.saturating_sub(lead_in_source);
 
         let default_start = clip.start_ms.saturating_sub(actual_lead_in);
@@ -506,7 +538,7 @@ impl AudioSplitEdit {
             .saturating_add(self.audio_trail_out_ms)
             .max(1);
 
-        let (start_ms, duration_ms) = if self.detached {
+        let (start_ms, requested_duration_ms) = if self.detached {
             (
                 self.detached_start_ms.unwrap_or(default_start),
                 self.detached_duration_ms.unwrap_or(default_duration).max(1),
@@ -514,12 +546,14 @@ impl AudioSplitEdit {
         } else {
             (default_start, default_duration)
         };
+        let end_ms = start_ms.saturating_add(requested_duration_ms);
+        let duration_ms = end_ms.saturating_sub(start_ms);
 
         ResolvedAudioWindow {
             start_ms,
             duration_ms,
             source_in_ms,
-            end_ms: start_ms.saturating_add(duration_ms),
+            end_ms,
         }
     }
 }
@@ -549,9 +583,13 @@ impl SpeedRampSegment {
     }
 
     pub fn source_duration_ms(&self) -> u32 {
-        let out_ms = f64::from(self.output_duration_ms());
+        let out_dur = self.output_duration_ms();
+        if out_dur == 0 {
+            return 0;
+        }
+        let out_ms = f64::from(out_dur);
         let speed = sanitize_speed_multiplier(self.speed);
-        ((out_ms * speed).round().max(1.0)) as u32
+        (out_ms * speed).round().clamp(1.0, f64::from(u32::MAX)) as u32
     }
 
     pub fn validate(&self) -> Result<(), TimelineError> {
@@ -777,14 +815,14 @@ impl SpeedRampSpec {
             }
             let clamped_start = seg.start_ms.max(out_cursor);
             let clamped_end = seg.end_ms.min(output_duration_ms);
+            if clamped_end <= clamped_start {
+                continue;
+            }
             if clamped_start > out_cursor {
                 push_segment(out_cursor, clamped_start, 1.0);
-                out_cursor = clamped_start;
             }
-            if clamped_end > clamped_start {
-                push_segment(clamped_start, clamped_end, seg.speed);
-                out_cursor = clamped_end;
-            }
+            push_segment(clamped_start, clamped_end, seg.speed);
+            out_cursor = clamped_end;
         }
 
         if out_cursor < output_duration_ms {
@@ -810,7 +848,11 @@ impl SpeedRampSpec {
     pub fn total_source_duration_for_output_ms(&self, output_duration_ms: u32) -> u32 {
         self.resolved_segments_for_output(output_duration_ms)
             .last()
-            .map_or(0, |seg| (seg.src_end_sec * 1_000.0).round() as u32)
+            .map_or(0, |seg| {
+                (seg.src_end_sec * 1_000.0)
+                    .round()
+                    .clamp(0.0, f64::from(u32::MAX)) as u32
+            })
     }
 
     pub fn speed_at_output_ms(&self, output_ms: u32) -> f64 {
@@ -902,7 +944,7 @@ pub fn map_clip_output_to_source_sec(
     local_output_sec: f64,
 ) -> f64 {
     let clamped_local_sec = if local_output_sec.is_finite() {
-        local_output_sec.clamp(0.0, f64::from(u32::MAX) / 1_000.0)
+        normalize_zero(local_output_sec.clamp(0.0, f64::from(u32::MAX) / 1_000.0))
     } else {
         0.0
     };
