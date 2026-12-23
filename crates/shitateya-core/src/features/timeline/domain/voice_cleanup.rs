@@ -194,7 +194,7 @@ impl VoiceCleanupSpec {
     }
 
     pub fn validate(&self) -> Result<(), TimelineError> {
-        if self.preset_id.trim().is_empty() || self.preset_id.len() > 64 {
+        if self.preset_id.trim().is_empty() || self.preset_id.chars().count() > 64 {
             return Err(TimelineError::InvalidSpec(
                 "voice_cleanup.preset_id must be non-empty and at most 64 characters".to_string(),
             ));
@@ -414,6 +414,7 @@ impl StereoVoiceBiquad {
             || stage.frequency_hz >= nyquist
             || !stage.q.is_finite()
             || stage.q <= 0.0
+            || !stage.gain_db.is_finite()
         {
             return None;
         }
@@ -423,6 +424,9 @@ impl StereoVoiceBiquad {
         let sin_w0 = w0.sin();
         let alpha = sin_w0 / (2.0 * stage.q);
         let a = 10_f64.powf(stage.gain_db / 40.0);
+        if !a.is_finite() || a <= 0.0 {
+            return None;
+        }
 
         let (b0, b1, b2, a0, a1, a2) = match stage.kind {
             VoiceCleanupBiquadKind::HighPass => (
@@ -473,16 +477,26 @@ impl StereoVoiceBiquad {
             }
         };
 
-        if a0.abs() < 1e-12 {
+        if !a0.is_finite() || a0.abs() < 1e-12 {
             return None;
         }
         let inv_a0 = 1.0 / a0;
+        let (nb0, nb1, nb2, na1, na2) = (
+            b0 * inv_a0,
+            b1 * inv_a0,
+            b2 * inv_a0,
+            a1 * inv_a0,
+            a2 * inv_a0,
+        );
+        if ![nb0, nb1, nb2, na1, na2].into_iter().all(f64::is_finite) {
+            return None;
+        }
         Some(Self {
-            b0: b0 * inv_a0,
-            b1: b1 * inv_a0,
-            b2: b2 * inv_a0,
-            a1: a1 * inv_a0,
-            a2: a2 * inv_a0,
+            b0: nb0,
+            b1: nb1,
+            b2: nb2,
+            a1: na1,
+            a2: na2,
             z1_l: 0.0,
             z2_l: 0.0,
             z1_r: 0.0,
@@ -492,21 +506,47 @@ impl StereoVoiceBiquad {
 
     #[inline]
     fn process_stereo(&mut self, l: f64, r: f64) -> (f64, f64) {
-        let out_l = self.b0 * l + self.z1_l;
-        self.z1_l = flush_denormal(self.b1 * l - self.a1 * out_l + self.z2_l);
-        self.z2_l = flush_denormal(self.b2 * l - self.a2 * out_l);
+        let l = sanitize_sample(l);
+        let r = sanitize_sample(r);
 
-        let out_r = self.b0 * r + self.z1_r;
-        self.z1_r = flush_denormal(self.b1 * r - self.a1 * out_r + self.z2_r);
-        self.z2_r = flush_denormal(self.b2 * r - self.a2 * out_r);
+        let raw_out_l = self.b0 * l + self.z1_l;
+        let out_l = if raw_out_l.is_finite() {
+            self.z1_l = flush_denormal(self.b1 * l - self.a1 * raw_out_l + self.z2_l);
+            self.z2_l = flush_denormal(self.b2 * l - self.a2 * raw_out_l);
+            raw_out_l
+        } else {
+            self.z1_l = 0.0;
+            self.z2_l = 0.0;
+            0.0
+        };
+
+        let raw_out_r = self.b0 * r + self.z1_r;
+        let out_r = if raw_out_r.is_finite() {
+            self.z1_r = flush_denormal(self.b1 * r - self.a1 * raw_out_r + self.z2_r);
+            self.z2_r = flush_denormal(self.b2 * r - self.a2 * raw_out_r);
+            raw_out_r
+        } else {
+            self.z1_r = 0.0;
+            self.z2_r = 0.0;
+            0.0
+        };
 
         (out_l, out_r)
     }
 }
 
 #[inline]
+fn sanitize_sample(v: f64) -> f64 {
+    if v.is_finite() {
+        v
+    } else {
+        0.0
+    }
+}
+
+#[inline]
 fn flush_denormal(v: f64) -> f64 {
-    if v.abs() < 1e-24 {
+    if !v.is_finite() || v.abs() < 1e-24 {
         0.0
     } else {
         v
@@ -536,7 +576,9 @@ impl VoiceCleanupProcessor {
     }
 
     #[inline]
-    pub fn process_stereo_frame(&mut self, mut l: f64, mut r: f64) -> (f64, f64) {
+    pub fn process_stereo_frame(&mut self, l: f64, r: f64) -> (f64, f64) {
+        let mut l = sanitize_sample(l);
+        let mut r = sanitize_sample(r);
         for biquad in &mut self.biquads {
             (l, r) = biquad.process_stereo(l, r);
         }
