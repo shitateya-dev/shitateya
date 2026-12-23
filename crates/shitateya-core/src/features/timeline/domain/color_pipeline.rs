@@ -129,13 +129,7 @@ fn rgb_to_hsl_deg(r: f64, g: f64, b: f64) -> (f64, f64, f64) {
 
 #[inline]
 fn hue_channel_to_rgb(p: f64, q: f64, t_in: f64) -> f64 {
-    let mut t = t_in;
-    if t < 0.0 {
-        t += 1.0;
-    }
-    if t > 1.0 {
-        t -= 1.0;
-    }
+    let t = wrap_hue_unit(t_in);
     if t < 1.0 / 6.0 {
         return p + (q - p) * 6.0 * t;
     }
@@ -701,7 +695,8 @@ fn evaluate_monotone_hermite(points: &[ColorCurvePoint], query_x: f64, periodic:
         } else {
             let w1 = 2.0 * h[i] + h[i - 1];
             let w2 = h[i] + 2.0 * h[i - 1];
-            tangents[i] = (w1 + w2) / (w1 / d_prev + w2 / d_next);
+            let t = (w1 + w2) / (w1 / d_prev + w2 / d_next);
+            tangents[i] = if t.is_finite() { t } else { 0.0 };
         }
     }
 
@@ -738,7 +733,11 @@ fn evaluate_monotone_hermite(points: &[ColorCurvePoint], query_x: f64, periodic:
 
     let val =
         h00 * ey[seg] + h10 * dx * tangents[seg] + h01 * ey[seg + 1] + h11 * dx * tangents[seg + 1];
-    val.clamp(-1.0, 1.0)
+    if val.is_finite() {
+        val.clamp(-1.0, 1.0)
+    } else {
+        0.0
+    }
 }
 
 fn build_curve_lut(
@@ -923,6 +922,9 @@ pub fn apply_color_curves_rgba(rgba: &mut [u8], spec: &ColorCurvesSpec) {
 }
 
 fn box_blur_horizontal(src: &[f32], dst: &mut [f32], width: usize, height: usize, radius: usize) {
+    if width == 0 || height == 0 {
+        return;
+    }
     let window_size = (radius * 2 + 1) as f32;
     let inv_window = 1.0 / window_size;
     let max_x = width - 1;
@@ -934,7 +936,12 @@ fn box_blur_horizontal(src: &[f32], dst: &mut [f32], width: usize, height: usize
             sum += src[row_offset + clamped_x];
         }
         for x in 0..width {
-            dst[row_offset + x] = (sum * inv_window).max(0.0);
+            let blurred = sum * inv_window;
+            dst[row_offset + x] = if blurred.is_finite() && blurred > 0.0 {
+                blurred
+            } else {
+                0.0
+            };
             let left_idx = x.saturating_sub(radius);
             let right_idx = (x + radius + 1).min(max_x);
             sum += src[row_offset + right_idx] - src[row_offset + left_idx];
@@ -943,6 +950,9 @@ fn box_blur_horizontal(src: &[f32], dst: &mut [f32], width: usize, height: usize
 }
 
 fn box_blur_vertical(src: &[f32], dst: &mut [f32], width: usize, height: usize, radius: usize) {
+    if width == 0 || height == 0 {
+        return;
+    }
     let window_size = (radius * 2 + 1) as f32;
     let inv_window = 1.0 / window_size;
     let max_y = height - 1;
@@ -953,7 +963,12 @@ fn box_blur_vertical(src: &[f32], dst: &mut [f32], width: usize, height: usize, 
             sum += src[clamped_y * width + x];
         }
         for y in 0..height {
-            dst[y * width + x] = (sum * inv_window).max(0.0);
+            let blurred = sum * inv_window;
+            dst[y * width + x] = if blurred.is_finite() && blurred > 0.0 {
+                blurred
+            } else {
+                0.0
+            };
             let top_idx = y.saturating_sub(radius);
             let bot_idx = (y + radius + 1).min(max_y);
             sum += src[bot_idx * width + x] - src[top_idx * width + x];
