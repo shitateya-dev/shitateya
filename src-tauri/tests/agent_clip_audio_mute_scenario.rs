@@ -50,14 +50,7 @@ impl AgentSession {
     }
 
     fn tool_description(&self, tool: &str) -> Value {
-        let resp = self.request("tools/list", json!({}));
-        resp["result"]["tools"]
-            .as_array()
-            .expect("tools array")
-            .iter()
-            .find(|t| t["name"] == tool)
-            .cloned()
-            .unwrap_or_else(|| panic!("tool {tool} is listed"))
+        self.call("describe_tool", json!({ "name": tool }))
     }
 }
 

@@ -39,7 +39,7 @@ use shitateya_core::app::{CoreError, ShitateyaApp};
 use shitateya_core::features::agent_bridge::application::flows::McpDispatchFlow;
 use shitateya_core::features::agent_bridge::application::ports::McpToolExecutorPort;
 use shitateya_core::features::agent_bridge::domain::{
-    format_missing_id_hint, AgentBridgeError, FileFingerprint,
+    format_missing_id_hint, AgentBridgeError, FileFingerprint, McpToolExposureConfig,
 };
 use shitateya_core::features::project::application::flows::ProjectSnapshot;
 use shitateya_core::features::project::domain::hub::{
@@ -62,11 +62,21 @@ Usage:\n\
   shitateya --version | -V                         Print version and exit\n\
   shitateya --help | -h                            Show this help message\n\
   shitateya cli <subcommand> [args...]             Run headless CLI against shitateya-core\n\
-  shitateya mcp                                    Run headless stdio MCP server (JSON-RPC 2.0)\n\
+  shitateya mcp [options]                          Run headless stdio MCP server (JSON-RPC 2.0, default: compact 10 tools)\n\
+\n\
+MCP options:\n\
+  --tool-exposure <compact|full>                   Expose 10 resident tools (default) or all 141 tools\n\
+  --toolset <csv>                                  Expose 3 discovery meta-tools + selected domain toolset(s)\n\
+                                                   (core, video, project, photo, timeline, color, audio, subtitles,\n\
+                                                    mograph, scene3d, keying_tracking, presets, library, timesheet,\n\
+                                                    bible, transactions)\n\
+  Env fallback: SHITATEYA_MCP_TOOL_EXPOSURE=compact|full (CLI flag takes precedence)\n\
 \n\
 CLI subcommands:\n\
   shitateya cli info                               Print engine capabilities as JSON\n\
   shitateya cli tools                              List available MCP tool descriptors as JSON\n\
+  shitateya cli list-ops [--category <c>] [--query <q>] [--json]  Search/list all 138 operations (0 MCP tokens)\n\
+  shitateya cli describe-op <name> [--json]        Show inputSchema & accepted keys for one operation\n\
   shitateya cli create [name_or_file] [options]    Create a .sht project in the default projects folder
   shitateya cli init <project.sht> [options]       Create a non-destructive .sht project file at a path\n\
   shitateya cli inspect <project.sht>              Inspect canvas, media pool, layers, and timeline\n\
@@ -456,24 +466,127 @@ impl McpToolExecutorPort for ShitateyaMcpExecutor<'_> {
 /// Stateful MCP JSON-RPC 2.0 session keeping Undo/Redo history across calls.
 pub struct McpSession<'a> {
     executor: ShitateyaMcpExecutor<'a>,
+    exposure: McpToolExposureConfig,
 }
 
 impl<'a> McpSession<'a> {
+    /// Creates a session using default `compact` progressive discovery (10 resident tools).
     pub fn new(app: &'a ShitateyaApp) -> Self {
+        Self::with_exposure(app, McpToolExposureConfig::compact())
+    }
+
+    /// Creates a session with an explicit exposure policy (`compact`, `full`, or `--toolset`).
+    pub fn with_exposure(app: &'a ShitateyaApp, exposure: McpToolExposureConfig) -> Self {
         Self {
             executor: ShitateyaMcpExecutor::new(app, "agent:mcp"),
+            exposure,
         }
     }
 
     pub fn handle_line(&self, raw: &str) -> Option<Value> {
-        let flow = McpDispatchFlow::new("shitateya", env!("CARGO_PKG_VERSION"), &self.executor);
+        let flow = McpDispatchFlow::with_exposure(
+            "shitateya",
+            env!("CARGO_PKG_VERSION"),
+            &self.executor,
+            self.exposure.clone(),
+        );
         flow.handle_json_line(raw)
     }
 }
 
+pub enum McpCliAction {
+    Help,
+    Run(McpToolExposureConfig),
+}
+
+pub fn mcp_usage_text() -> &'static str {
+    "Usage: shitateya mcp [--tool-exposure compact|full] [--toolset <csv>]\n\
+\n\
+Options:\n\
+  --tool-exposure <compact|full>  Default 'compact' (3 meta + 7 core = 10 tools) or 'full' (141 tools)\n\
+  --toolset <csv>                 Expose 3 discovery meta-tools + selected toolset(s)\n\
+                                  Valid: core, video, project, photo, timeline, color, audio,\n\
+                                  subtitles, mograph, scene3d, keying_tracking, presets,\n\
+                                  library, timesheet, bible, transactions\n\
+  -h, --help                      Show this help message\n\
+\n\
+Environment:\n\
+  SHITATEYA_MCP_TOOL_EXPOSURE     Fallback for --tool-exposure (CLI flag takes precedence)\n"
+}
+
+pub fn parse_mcp_args(args: &[String], env_exposure: Option<&str>) -> Result<McpCliAction, String> {
+    let mut cli_exposure: Option<&str> = None;
+    let mut cli_toolset: Option<&str> = None;
+
+    let mut idx = 0;
+    while idx < args.len() {
+        let arg = args[idx].as_str();
+        match arg {
+            "-h" | "--help" => return Ok(McpCliAction::Help),
+            "--tool-exposure" => {
+                let Some(val) = args.get(idx + 1).filter(|v| !v.starts_with('-')) else {
+                    return Err(
+                        "--tool-exposure の値が指定されていません。'compact' または 'full' を指定してください。"
+                            .to_string(),
+                    );
+                };
+                cli_exposure = Some(val.as_str());
+                idx += 2;
+            }
+            "--toolset" => {
+                let Some(val) = args.get(idx + 1).filter(|v| !v.starts_with('-')) else {
+                    return Err(
+                        "--toolset の値が指定されていません。カンマ区切りの分野名を指定してください。"
+                            .to_string(),
+                    );
+                };
+                cli_toolset = Some(val.as_str());
+                idx += 2;
+            }
+            other if other.starts_with("--tool-exposure=") => {
+                cli_exposure = Some(&other["--tool-exposure=".len()..]);
+                idx += 1;
+            }
+            other if other.starts_with("--toolset=") => {
+                cli_toolset = Some(&other["--toolset=".len()..]);
+                idx += 1;
+            }
+            other if other.starts_with('-') => {
+                return Err(format!("不明なオプション '{other}' が指定されました。"));
+            }
+            positional => {
+                return Err(format!(
+                    "shitateya mcp は位置引数を受け取りません（指定値: '{positional}'）。"
+                ));
+            }
+        }
+    }
+
+    let config = McpToolExposureConfig::from_cli_and_env(cli_exposure, cli_toolset, env_exposure)
+        .map_err(|err| err.to_string())?;
+    Ok(McpCliAction::Run(config))
+}
+
 pub fn run_mcp() -> i32 {
+    run_mcp_with_args(&[])
+}
+
+pub fn run_mcp_with_args(args: &[String]) -> i32 {
+    let env_exposure = std::env::var("SHITATEYA_MCP_TOOL_EXPOSURE").ok();
+    let config = match parse_mcp_args(args, env_exposure.as_deref()) {
+        Ok(McpCliAction::Help) => {
+            print!("{}", mcp_usage_text());
+            return 0;
+        }
+        Ok(McpCliAction::Run(cfg)) => cfg,
+        Err(msg) => {
+            eprintln!("Error: {msg}\n\n{}", mcp_usage_text());
+            return 2;
+        }
+    };
+
     let app = ShitateyaApp::new();
-    let session = McpSession::new(&app);
+    let session = McpSession::with_exposure(&app, config);
     let stdin = io::stdin();
     let mut stdout = io::stdout();
 

@@ -272,10 +272,16 @@ fn scenario_mcp_3d_layer_and_update_3d_clip_motion_one_more_turn_front_stop() {
     let app = ShitateyaApp::with_in_memory_presets();
     let mcp = McpClient::new(&app);
 
-    // 1. tools/list exposes all 138 tools including the 3D, asset library, and scene preset tools
-    let listed = mcp.raw("tools/list", json!({}));
+    // 1. tools/list in full exposure mode exposes 141 tools (138 catalog + 3 discovery meta-tools)
+    let full_session = McpSession::with_exposure(
+        &app,
+        shitateya_core::features::agent_bridge::domain::McpToolExposureConfig::full(),
+    );
+    let listed = full_session
+        .handle_line(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
+        .expect("full tools/list responds");
     let tools = listed["result"]["tools"].as_array().expect("tools array");
-    assert_eq!(tools.len(), 138);
+    assert_eq!(tools.len(), 141);
     for expected in [
         "add_3d_layer",
         "add_3d_timeline_clip",

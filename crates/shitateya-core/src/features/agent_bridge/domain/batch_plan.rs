@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
+use super::catalog_discovery::is_discovery_meta_tool;
 use super::error_hints::{
     format_missing_id_hint, format_unknown_parameter_hint, suggest_candidates,
 };
@@ -489,6 +490,11 @@ fn validate_single_step(
     if tool_name == "batch_edit" {
         return Err(vec![format!(
             "Step {index}: nested 'batch_edit' is not allowed inside a batch plan"
+        )]);
+    }
+    if is_discovery_meta_tool(tool_name) {
+        return Err(vec![format!(
+            "Step {index}: 再帰的または発見用メタツール '{tool_name}' は batch_edit 内で呼び出せません"
         )]);
     }
 

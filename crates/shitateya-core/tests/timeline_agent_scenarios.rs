@@ -1127,7 +1127,12 @@ fn scenario_mcp_tools_call_edit_and_sht_reload_consistency() {
     // 1. Agent edits project exclusively via MCP JSON-RPC 2.0 protocol
     let agent_app = ShitateyaApp::new();
     let executor = CoreScenarioMcpExecutor { app: &agent_app };
-    let flow = McpDispatchFlow::new("shitateya", "0.0.1", &executor);
+    let flow = McpDispatchFlow::with_exposure(
+        "shitateya",
+        "0.0.1",
+        &executor,
+        shitateya_core::features::agent_bridge::domain::McpToolExposureConfig::full(),
+    );
 
     let init = flow
         .handle_json_line(r#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#)

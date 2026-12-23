@@ -830,7 +830,11 @@ mod tests {
             .handle_line(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)
             .is_none());
 
-        let tools_resp = session
+        let full_session = headless::McpSession::with_exposure(
+            &app,
+            shitateya_core::features::agent_bridge::domain::McpToolExposureConfig::full(),
+        );
+        let tools_resp = full_session
             .handle_line(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#)
             .expect("tools/list returns response");
         let tools = tools_resp["result"]["tools"]
