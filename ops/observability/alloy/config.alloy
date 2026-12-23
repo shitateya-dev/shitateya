@@ -1,0 +1,69 @@
+// Shitateya 開発専用 Grafana Alloy 設定
+// OTLP 受信（gRPC 4317 / HTTP 4318）→ Mimir / Loki / Tempo へ振り分け
+// Pyroscope 継続プロファイリングは http://127.0.0.1:4040 へ直接送信する（Slice 2 契約参照）。
+
+logging {
+	level  = "warn"
+	format = "logfmt"
+}
+
+otelcol.receiver.otlp "shitateya" {
+	grpc {
+		endpoint = "0.0.0.0:4317"
+	}
+
+	http {
+		endpoint = "0.0.0.0:4318"
+	}
+
+	output {
+		metrics = [otelcol.processor.batch.shitateya.input]
+		logs    = [otelcol.processor.batch.shitateya.input]
+		traces  = [otelcol.processor.batch.shitateya.input]
+	}
+}
+
+otelcol.processor.batch "shitateya" {
+	timeout             = "1s"
+	send_batch_size     = 256
+	send_batch_max_size = 512
+
+	output {
+		metrics = [otelcol.exporter.prometheus.mimir.input]
+		logs    = [otelcol.exporter.otlphttp.loki.input]
+		traces  = [otelcol.exporter.otlphttp.tempo.input]
+	}
+}
+
+// メトリクス: OTLP → Prometheus remote_write（Mimir 単一バイナリ）
+otelcol.exporter.prometheus "mimir" {
+	forward_to = [prometheus.remote_write.mimir.receiver]
+}
+
+prometheus.remote_write "mimir" {
+	endpoint {
+		url = "http://mimir:9009/api/v1/push"
+	}
+}
+
+// ログ: OTLP HTTP → Loki 原生 /otlp エンドポイント（trace_id を structured metadata 保持）
+otelcol.exporter.otlphttp "loki" {
+	client {
+		endpoint = "http://loki:3100/otlp"
+
+		tls {
+			insecure = true
+		}
+	}
+}
+
+// 分散トレース: OTLP HTTP → Tempo
+otelcol.exporter.otlphttp "tempo" {
+	client {
+		endpoint = "http://tempo:4318"
+
+		tls {
+			insecure = true
+		}
+	}
+}

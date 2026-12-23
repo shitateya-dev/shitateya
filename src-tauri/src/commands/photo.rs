@@ -20,22 +20,28 @@ use crate::commands::{run_blocking, AppState};
 use crate::contracts::{
     AddLayerEffectInput, AddLayerInput, AddMediaAssetsInput, AddMediaAssetsResultDto,
     AddShapeLayerInput, AddTextLayerInput, AppError, AppendLayerBrushStrokeInput,
-    ApplyAdjustmentInput, ApplyCropInput, BlendModeDto, BrushPointDto, BrushStrokeModeDto,
-    CanvasSelectionDto, CanvasSpecDto, CheckFontResolutionInput, ClearLayerBrushStrokesInput,
-    ClearSelectionInput, ColorAdjustmentDto, ColorWheelOffsetDto, ColorWheelsSpecDto,
-    CreateProjectInput, CropRectDto, CurveControlPointDto, DuplicateLayerInput, ExportImageInput,
-    ExportImageResultDto, ExportPsdInput, ExportPsdResultDto, FontResolutionDiagnosticDto,
-    FontTargetKindDto, HslAdjustmentDto, HslBandAdjustmentDto, ImageExportFormatDto,
-    ImportPsdInput, LayerBrushStrokeDto, LayerDto, LayerEffectEntryDto, LayerEffectKindDto,
-    LayerKindDto, LayerTransformDto, LevelsAdjustmentDto, LevelsChannelDto, MediaAssetDto,
-    MediaAssetKindDto, Model3dLayerSpecDto, OpenProjectInput, PhotoHistogramDto, PreviewMetaDto,
-    ProjectSnapshotDto, ProjectToneCurveDto, RemoveLayerEffectInput, RemoveLayerInput,
-    RemoveMediaAssetInput, RenameLayerInput, ReorderLayersInput, SamplePhotoPixelInput,
-    SampledPixelDto, SaveProjectInput, SelectionShapeDto, SetColorWheelsInput, SetLayerLockedInput,
-    SetLayerTransformInput, SetSelectionInput, SetToneCurveInput, SetWorkspaceInput, ShapeKindDto,
-    ShapeLayerSpecDto, TextAlignDto, TextLayerSpecDto, UpdateLayerInput,
-    UpdateProjectSettingsInput, UpdateProjectSettingsResultDto, UpdateShapeLayerInput,
-    UpdateTextLayerInput, WorkspaceModeDto,
+    ApplyAdjustmentInput, ApplyCropInput, AssetMoveDto, AssetReferenceDto, AssetUserDto,
+    AssetUserKindDto, BlendModeDto, BrushPointDto, BrushStrokeModeDto, BundleMissingAssetDto,
+    BundleProjectsInput, BundledProjectEntryDto, CanvasSelectionDto, CanvasSpecDto,
+    CheckFontResolutionInput, ClearLayerBrushStrokesInput, ClearSelectionInput, ColorAdjustmentDto,
+    ColorWheelOffsetDto, ColorWheelsSpecDto, CreateProjectInput, CropRectDto, CurveControlPointDto,
+    DuplicateLayerInput, ExcludedAssetEntryDto, ExportImageInput, ExportImageResultDto,
+    ExportPsdInput, ExportPsdResultDto, ExtractBundleProjectInput, ExtractedBundleProjectReportDto,
+    FontResolutionDiagnosticDto, FontTargetKindDto, HslAdjustmentDto, HslBandAdjustmentDto,
+    ImageExportFormatDto, ImportPsdInput, LayerBrushStrokeDto, LayerDto, LayerEffectEntryDto,
+    LayerEffectKindDto, LayerKindDto, LayerTransformDto, LevelsAdjustmentDto, LevelsChannelDto,
+    MediaAssetDto, MediaAssetKindDto, Model3dLayerSpecDto, MultiProjectBundleReportDto,
+    OpenProjectInput, PhotoHistogramDto, PreviewMetaDto, ProjectSnapshotDto, ProjectToneCurveDto,
+    RemoveLayerEffectInput, RemoveLayerInput, RemoveMediaAssetInput, RenameLayerInput,
+    ReorderLayersInput, SamplePhotoPixelInput, SampledPixelDto, SaveProjectInput,
+    SelectionShapeDto, SetColorWheelsInput, SetLayerLockedInput, SetLayerTransformInput,
+    SetSelectionInput, SetToneCurveInput, SetWorkspaceInput, ShapeKindDto, ShapeLayerSpecDto,
+    TextAlignDto, TextLayerSpecDto, UpdateLayerInput, UpdateProjectSettingsInput,
+    UpdateProjectSettingsResultDto, UpdateShapeLayerInput, UpdateTextLayerInput, WorkspaceModeDto,
+};
+use shitateya_core::features::project::domain::asset_links::{
+    AssetMove, AssetReference, AssetUser, AssetUserKind, BundleMissingAsset, BundledProjectEntry,
+    ExcludedAssetEntry, MultiProjectBundleRequest,
 };
 
 pub const MEDIA_PROTOCOL_SCHEME: &str = "shitateya-media";
@@ -782,6 +788,172 @@ fn to_media_asset_dto(project_id: &str, asset: MediaAsset) -> MediaAssetDto {
         waveform_peaks: asset.waveform_peaks,
         file_size_bytes: asset.file_size_bytes as f64,
         thumbnail_uri,
+        redistributable: asset.redistributable,
+    }
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn bundle_projects(
+    state: State<'_, AppState>,
+    input: BundleProjectsInput,
+) -> Result<MultiProjectBundleReportDto, AppError> {
+    let core = Arc::clone(&state.core);
+    run_blocking(move || {
+        let request = MultiProjectBundleRequest {
+            project_files: input.project_files,
+            output_dir: input.output_dir,
+            excluded_non_redistributable_paths: input
+                .excluded_non_redistributable_paths
+                .unwrap_or_default(),
+        };
+        let report = core.bundle_projects(&request)?;
+        Ok(MultiProjectBundleReportDto {
+            output_dir: report.output_dir,
+            bundled_projects: report
+                .bundled_projects
+                .into_iter()
+                .map(to_bundled_project_entry_dto)
+                .collect(),
+            shared_assets_dir: report.shared_assets_dir,
+            unique_shared_assets: report.unique_shared_assets,
+            total_asset_references: report.total_asset_references,
+            deduplicated_reference_count: report.deduplicated_reference_count,
+            naive_individual_bytes: report.naive_individual_bytes as f64,
+            deduplicated_shared_bytes: report.deduplicated_shared_bytes as f64,
+            dedup_saved_bytes: report.dedup_saved_bytes as f64,
+            dedup_saved_percent: report.dedup_saved_percent,
+            savings_kind: report.savings_kind,
+            excluded_non_redistributable: report
+                .excluded_non_redistributable
+                .into_iter()
+                .map(to_excluded_asset_entry_dto)
+                .collect(),
+            missing: report
+                .missing
+                .into_iter()
+                .map(to_bundle_missing_asset_dto)
+                .collect(),
+            copied_assets: report
+                .copied_assets
+                .into_iter()
+                .map(to_asset_move_dto)
+                .collect(),
+            reused_assets: report
+                .reused_assets
+                .into_iter()
+                .map(to_asset_move_dto)
+                .collect(),
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn extract_bundle_project(
+    state: State<'_, AppState>,
+    input: ExtractBundleProjectInput,
+) -> Result<ExtractedBundleProjectReportDto, AppError> {
+    let core = Arc::clone(&state.core);
+    run_blocking(move || {
+        let report = core.extract_bundle_project(&input.bundled_project_path, &input.output_dir)?;
+        Ok(ExtractedBundleProjectReportDto {
+            source_project_path: report.source_project_path,
+            output_dir: report.output_dir,
+            extracted_project_path: report.extracted_project_path,
+            assets_dir: report.assets_dir,
+            project_name: report.project_name,
+            copied_assets: report
+                .copied_assets
+                .into_iter()
+                .map(to_asset_move_dto)
+                .collect(),
+            reused_assets: report
+                .reused_assets
+                .into_iter()
+                .map(to_asset_move_dto)
+                .collect(),
+            extracted_bytes: report.extracted_bytes as f64,
+            excluded_non_redistributable: report
+                .excluded_non_redistributable
+                .into_iter()
+                .map(to_excluded_asset_entry_dto)
+                .collect(),
+            missing: report
+                .missing
+                .into_iter()
+                .map(to_asset_reference_dto)
+                .collect(),
+            settings_manifest_path: report.settings_manifest_path,
+        })
+    })
+    .await
+}
+
+fn to_asset_user_kind_dto(kind: AssetUserKind) -> AssetUserKindDto {
+    match kind {
+        AssetUserKind::Layer => AssetUserKindDto::Layer,
+        AssetUserKind::MediaAsset => AssetUserKindDto::MediaAsset,
+        AssetUserKind::TimelineClip => AssetUserKindDto::TimelineClip,
+        AssetUserKind::AudioSplitEdit => AssetUserKindDto::AudioSplitEdit,
+    }
+}
+
+fn to_asset_user_dto(user: AssetUser) -> AssetUserDto {
+    AssetUserDto {
+        kind: to_asset_user_kind_dto(user.kind),
+        id: user.id,
+        name: user.name,
+        track_id: user.track_id,
+        compound_id: user.compound_id,
+        compound_name: user.compound_name,
+    }
+}
+
+fn to_asset_reference_dto(reference: AssetReference) -> AssetReferenceDto {
+    AssetReferenceDto {
+        path: reference.path,
+        used_by: reference
+            .used_by
+            .into_iter()
+            .map(to_asset_user_dto)
+            .collect(),
+    }
+}
+
+fn to_asset_move_dto(mv: AssetMove) -> AssetMoveDto {
+    AssetMoveDto {
+        from: mv.from,
+        to: mv.to,
+    }
+}
+
+fn to_bundled_project_entry_dto(entry: BundledProjectEntry) -> BundledProjectEntryDto {
+    BundledProjectEntryDto {
+        original_path: entry.original_path,
+        bundled_project_path: entry.bundled_project_path,
+        project_name: entry.project_name,
+        asset_count: entry.asset_count,
+        missing_count: entry.missing_count,
+        excluded_count: entry.excluded_count,
+        settings_manifest_path: entry.settings_manifest_path,
+    }
+}
+
+fn to_excluded_asset_entry_dto(entry: ExcludedAssetEntry) -> ExcludedAssetEntryDto {
+    ExcludedAssetEntryDto {
+        path: entry.path,
+        reason: entry.reason,
+        used_by_projects: entry.used_by_projects,
+    }
+}
+
+fn to_bundle_missing_asset_dto(entry: BundleMissingAsset) -> BundleMissingAssetDto {
+    BundleMissingAssetDto {
+        project_path: entry.project_path,
+        path: entry.path,
+        used_by: entry.used_by.into_iter().map(to_asset_user_dto).collect(),
     }
 }
 

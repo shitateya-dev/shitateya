@@ -14,7 +14,9 @@ use shitateya_core::features::agent_bridge::domain::{
     validate_batch_plan, AgentBridgeError, BatchOperationPlan, EditingRecipeCategory,
     PreflightIssue, PreflightSeverity,
 };
-use shitateya_core::features::project::domain::asset_links::{AssetMove, AssetRelinkRequest};
+use shitateya_core::features::project::domain::asset_links::{
+    AssetMove, AssetRelinkRequest, MultiProjectBundleRequest,
+};
 use shitateya_core::features::project::domain::{normalize_project_save_path, CanvasSpec};
 use shitateya_core::features::render::domain::ImageExportFormat;
 use shitateya_core::features::timeline::domain::export_encoding::MAX_CRF;
@@ -43,6 +45,8 @@ pub(super) fn try_execute_stateless(
         "create_project" => executor.tool_create_project(args),
         "get_editing_recipes" => executor.tool_get_editing_recipes(args),
         "batch_edit" => executor.tool_batch_edit(arguments),
+        "bundle_projects" => executor.tool_bundle_projects(args),
+        "extract_bundle_project" => executor.tool_extract_bundle_project(args),
         _ => return None,
     })
 }
@@ -450,6 +454,53 @@ impl ShitateyaMcpExecutor<'_> {
         let mut response = json!(report);
         response["project_path"] = json!(saved_path);
         Ok(response)
+    }
+
+    fn tool_bundle_projects(&self, args: &Map<String, Value>) -> Result<Value, AgentBridgeError> {
+        let project_files = req_string_vec(args, "project_files")?;
+        let output_dir = required_str(args, "output_dir")?.to_string();
+        let excluded_non_redistributable_paths = match opt_array(
+            args,
+            "excluded_non_redistributable_paths",
+        )? {
+            Some(items) => {
+                let mut out = Vec::with_capacity(items.len());
+                for (idx, item) in items.iter().enumerate() {
+                    let text = item.as_str().ok_or_else(|| {
+                        AgentBridgeError::InvalidRequest(format!(
+                            "parameter 'excluded_non_redistributable_paths[{idx}]' must be a string, got {} {item}",
+                            json_type_name(item)
+                        ))
+                    })?;
+                    out.push(text.to_string());
+                }
+                out
+            }
+            None => Vec::new(),
+        };
+        let request = MultiProjectBundleRequest {
+            project_files,
+            output_dir,
+            excluded_non_redistributable_paths,
+        };
+        let report = self
+            .app
+            .bundle_projects(&request)
+            .map_err(|err| AgentBridgeError::InvalidRequest(err.to_string()))?;
+        serde_json::to_value(report).map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))
+    }
+
+    fn tool_extract_bundle_project(
+        &self,
+        args: &Map<String, Value>,
+    ) -> Result<Value, AgentBridgeError> {
+        let bundled_project_path = required_str(args, "bundled_project_path")?;
+        let output_dir = required_str(args, "output_dir")?;
+        let report = self
+            .app
+            .extract_bundle_project(bundled_project_path, output_dir)
+            .map_err(|err| AgentBridgeError::InvalidRequest(err.to_string()))?;
+        serde_json::to_value(report).map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))
     }
 
     fn tool_relink_missing_assets(

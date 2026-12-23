@@ -1,4 +1,23 @@
-import { Plus, Power, Sparkles, Trash2, Wand2, Waves } from "lucide-react";
+import {
+  Bookmark,
+  Check,
+  ClipboardCopy,
+  ClipboardPaste,
+  Copy,
+  Download,
+  Plus,
+  Power,
+  Redo2,
+  Search,
+  Share2,
+  Sparkles,
+  Star,
+  Trash2,
+  Undo2,
+  Upload,
+  Wand2,
+  Waves,
+} from "lucide-react";
 import {
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
@@ -38,6 +57,28 @@ import {
   resolveAutomationDurationMs,
   upsertAutomationPoint,
 } from "./audioAutomationEngine";
+import {
+  AUDIO_AUTOMATION_HISTORY_LIMIT,
+  type AudioAutomationDuplicatePolicy,
+  type AudioAutomationExportFormat,
+  type AudioAutomationRecipe,
+  type AudioAutomationSnapshot,
+  buildAudioAutomationExportPayload,
+  countAudioAutomationDiffs,
+  createAudioAutomationSnapshot,
+  deleteCustomAudioRecipe,
+  exportAudioAutomationByFormat,
+  filterAndSortAudioRecipes,
+  formatDuckingSummary,
+  importAudioAutomationJson,
+  loadAudioAutomationClipboard,
+  loadCustomAudioRecipes,
+  materializeVolumePoints,
+  saveAudioAutomationClipboard,
+  saveCustomAudioRecipes,
+  toggleFavoriteAudioRecipe,
+  upsertCustomAudioRecipe,
+} from "./audioAutomationPresetsStore";
 import { type AutomationLane, clampFinite } from "./audioDspTypes";
 import { buildAutomationSvgPath, formatSignedDb } from "./audioEqMath";
 
@@ -220,6 +261,41 @@ export function AudioAutomationEnvelopePanel({
   const [lastDuckingNotice, setLastDuckingNotice] = useState<string | null>(null);
   const [draftVolumePoints, setDraftVolumePoints] = useState<AudioAutomationPoint[] | null>(null);
 
+  // Custom recipes (persisted with safe recovery) & built-in 4 curve protection
+  const [recipeLoadState] = useState(() => loadCustomAudioRecipes(safeDurationMs));
+  const [customRecipes, setCustomRecipes] = useState<readonly AudioAutomationRecipe[]>(
+    recipeLoadState.recipes,
+  );
+  const [recipesOpen, setRecipesOpen] = useState(false);
+  const [recipeSearchQuery, setRecipeSearchQuery] = useState("");
+  const [recipeNameDraft, setRecipeNameDraft] = useState("");
+  const [recipeNoteDraft, setRecipeNoteDraft] = useState("");
+  const [recipeFeedback, setRecipeFeedback] = useState<{
+    readonly tone: "success" | "warning" | "danger";
+    readonly message: string;
+  } | null>(() =>
+    recipeLoadState.recovered
+      ? { tone: "warning", message: "破損した保存レシピを安全な初期状態へ復旧しました。" }
+      : null,
+  );
+
+  // Dedicated Undo/Redo history (max 50 steps) + A/B compare slots
+  const [historyPast, setHistoryPast] = useState<readonly AudioAutomationSnapshot[]>([]);
+  const [historyFuture, setHistoryFuture] = useState<readonly AudioAutomationSnapshot[]>([]);
+  const [abSlot, setAbSlot] = useState<"A" | "B">("A");
+  const [slotA, setSlotA] = useState<AudioAutomationSnapshot | null>(null);
+  const [slotB, setSlotB] = useState<AudioAutomationSnapshot | null>(null);
+
+  // 3-format Share / Export / Safe JSON Import drawer
+  const [shareOpen, setShareOpen] = useState(false);
+  const [exportFormat, setExportFormat] = useState<AudioAutomationExportFormat>("markdown");
+  const [importPolicy, setImportPolicy] = useState<AudioAutomationDuplicatePolicy>("skip");
+  const [shareText, setShareText] = useState("");
+  const [shareFeedback, setShareFeedback] = useState<{
+    readonly tone: "success" | "warning" | "danger";
+    readonly message: string;
+  } | null>(null);
+
   const svgRef = useRef<SVGSVGElement>(null);
   const dragSessionRef = useRef<{
     pointId: string;
@@ -349,6 +425,7 @@ export function AudioAutomationEnvelopePanel({
     if (!controlledDuckingOptions) {
       setInternalDuckingOptions(next);
     }
+    pushHistory();
     onDuckingOptionsChange?.(next);
   };
 
@@ -370,6 +447,7 @@ export function AudioAutomationEnvelopePanel({
     if (created) {
       setSelectedPointId(created.id);
     }
+    pushHistory();
     onVolumeChange(nextPoints, true, { immediate: true });
   };
 
@@ -513,6 +591,7 @@ export function AudioAutomationEnvelopePanel({
     if (added) {
       setSelectedPointId(added.id);
     }
+    pushHistory();
     onVolumeChange(nextPoints, true, { immediate: true });
   };
 
@@ -525,6 +604,7 @@ export function AudioAutomationEnvelopePanel({
       safeDurationMs,
     );
     if (areAutomationPointsEqual(committedVolumePoints, nextPoints) && volumeEnabled) return;
+    pushHistory();
     onVolumeChange(nextPoints, true, { immediate: true });
   };
 
@@ -532,6 +612,7 @@ export function AudioAutomationEnvelopePanel({
     if (disabled || !selectedPoint || committedVolumePoints.length <= 1) return;
     const nextPoints = removeAutomationPoint(committedVolumePoints, selectedPoint.id);
     setSelectedPointId(nextPoints[0]?.id ?? null);
+    pushHistory();
     onVolumeChange(nextPoints, volumeEnabled, { immediate: true });
   };
 
@@ -553,6 +634,7 @@ export function AudioAutomationEnvelopePanel({
           : "声クリップ未配置のためサンプル声区間から生成しました"
         : null,
     );
+    pushHistory();
     onVolumeChange(nextPoints, nextEnabled, { immediate: true });
   };
 
@@ -568,10 +650,186 @@ export function AudioAutomationEnvelopePanel({
         ? `タイムラインの声区間 (${speechRanges.length}件) から自動ダッキング生成済み`
         : "声クリップ未配置のためサンプル声区間から生成しました",
     );
+    pushHistory();
     onVolumeChange(nextPoints, true, { immediate: true });
   };
 
   const activeLaneEnabled = laneMode === "volume" ? volumeEnabled : effectivePanLane.enabled;
+
+  const currentSnapshot = useMemo(
+    () =>
+      createAudioAutomationSnapshot({
+        volumeEnabled,
+        volumePoints: committedVolumePoints,
+        panLane: effectivePanLane,
+        duckingOptions: resolvedDuckingOptions,
+      }),
+    [volumeEnabled, committedVolumePoints, effectivePanLane, resolvedDuckingOptions],
+  );
+  const effectiveSlotA = slotA ?? currentSnapshot;
+  const effectiveSlotB = slotB ?? currentSnapshot;
+  const abDiffCount = useMemo(
+    () => countAudioAutomationDiffs(effectiveSlotA, effectiveSlotB),
+    [effectiveSlotA, effectiveSlotB],
+  );
+  const filteredRecipes = useMemo(
+    () => filterAndSortAudioRecipes(customRecipes, recipeSearchQuery),
+    [customRecipes, recipeSearchQuery],
+  );
+
+  const pushHistory = () => {
+    setHistoryPast((prev) => [...prev, currentSnapshot].slice(-AUDIO_AUTOMATION_HISTORY_LIMIT));
+    setHistoryFuture([]);
+  };
+
+  const applySnapshot = (snap: AudioAutomationSnapshot, recordHist = true) => {
+    if (recordHist) pushHistory();
+    const nextVol = materializeVolumePoints(snap.volumePoints, safeDurationMs);
+    onVolumeChange(nextVol, snap.volumeEnabled, { immediate: true });
+    if (onPanLaneChange) {
+      onPanLaneChange({
+        enabled: snap.panEnabled,
+        points: snap.panPoints.map((p) => ({ timeMs: p.timeMs, value: p.value })),
+      });
+    }
+    if (!controlledDuckingOptions) {
+      setInternalDuckingOptions(snap.duckingOptions);
+    }
+    onDuckingOptionsChange?.(snap.duckingOptions);
+  };
+
+  const handleUndo = () => {
+    if (disabled || historyPast.length === 0) return;
+    const prevSnap = historyPast[historyPast.length - 1];
+    setHistoryPast((prev) => prev.slice(0, -1));
+    setHistoryFuture((prev) => [currentSnapshot, ...prev].slice(0, AUDIO_AUTOMATION_HISTORY_LIMIT));
+    applySnapshot(prevSnap, false);
+    setLastDuckingNotice(`1手戻しました（残り ${historyPast.length - 1} 手）`);
+  };
+
+  const handleRedo = () => {
+    if (disabled || historyFuture.length === 0) return;
+    const nextSnap = historyFuture[0];
+    setHistoryPast((prev) => [...prev, currentSnapshot].slice(-AUDIO_AUTOMATION_HISTORY_LIMIT));
+    setHistoryFuture((prev) => prev.slice(1));
+    applySnapshot(nextSnap, false);
+    setLastDuckingNotice(`1手やり直しました（残り ${historyFuture.length - 1} 手）`);
+  };
+
+  const handleSwitchAbSlot = (target: "A" | "B") => {
+    if (disabled || abSlot === target) return;
+    const nextA = abSlot === "A" ? currentSnapshot : effectiveSlotA;
+    const nextB = abSlot === "B" ? currentSnapshot : effectiveSlotB;
+    setSlotA(nextA);
+    setSlotB(nextB);
+    setAbSlot(target);
+    applySnapshot(target === "A" ? nextA : nextB, true);
+    setLastDuckingNotice(
+      `比較案「案${target}」へ切り替えました（差分 ${countAudioAutomationDiffs(nextA, nextB)}項目）`,
+    );
+  };
+
+  const handleCopySettings = () => {
+    saveAudioAutomationClipboard(currentSnapshot);
+    setLastDuckingNotice(
+      "現在の曲線・自動ダッキング設定をコピーしました（別トラックへ貼付可能）。",
+    );
+  };
+
+  const handlePasteSettings = () => {
+    if (disabled) return;
+    const clip = loadAudioAutomationClipboard(safeDurationMs);
+    if (!clip) {
+      setLastDuckingNotice("先に「コピー」で曲線・自動ダッキング設定を控えてください。");
+      return;
+    }
+    applySnapshot(clip, true);
+    setLastDuckingNotice("コピー済みの曲線・自動ダッキング設定を貼り付けました。");
+  };
+
+  const handleSaveRecipe = () => {
+    const res = upsertCustomAudioRecipe(customRecipes, {
+      name: recipeNameDraft,
+      note: recipeNoteDraft,
+      snapshot: currentSnapshot,
+    });
+    if (!res.ok) {
+      setRecipeFeedback({ tone: "danger", message: res.messageJa });
+      return;
+    }
+    setCustomRecipes(res.recipes);
+    saveCustomAudioRecipes(res.recipes);
+    setRecipeNameDraft("");
+    setRecipeNoteDraft("");
+    setRecipeFeedback({ tone: "success", message: res.messageJa });
+  };
+
+  const handleToggleFavorite = (name: string) => {
+    const res = toggleFavoriteAudioRecipe(customRecipes, name);
+    if (!res.ok) {
+      setRecipeFeedback({ tone: "danger", message: res.messageJa });
+      return;
+    }
+    setCustomRecipes(res.recipes);
+    saveCustomAudioRecipes(res.recipes);
+    setRecipeFeedback({ tone: "success", message: res.messageJa });
+  };
+
+  const handleDeleteRecipe = (name: string) => {
+    const res = deleteCustomAudioRecipe(customRecipes, name);
+    if (!res.ok) {
+      setRecipeFeedback({ tone: "danger", message: res.messageJa });
+      return;
+    }
+    setCustomRecipes(res.recipes);
+    saveCustomAudioRecipes(res.recipes);
+    setRecipeFeedback({ tone: "success", message: res.messageJa });
+  };
+
+  const handleGenerateExport = (fmt: AudioAutomationExportFormat) => {
+    const payload = buildAudioAutomationExportPayload({
+      activeSlotLabel: abSlot === "A" ? "案A" : "案B",
+      durationMs: safeDurationMs,
+      snapshot: currentSnapshot,
+      customRecipes,
+    });
+    const text = exportAudioAutomationByFormat(payload, fmt);
+    setShareText(text);
+    const label = fmt === "csv" ? "CSV（UTF-8 BOM付）" : fmt === "json" ? "JSON" : "Markdown";
+    setShareFeedback({
+      tone: "success",
+      message: `${label} 形式で書き出しました（内部ID・絶対パス非露出）。`,
+    });
+  };
+
+  const handleCopyShareText = async () => {
+    if (!shareText.trim()) {
+      setShareFeedback({ tone: "warning", message: "先に「書出」を実行してください。" });
+      return;
+    }
+    try {
+      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(shareText);
+      }
+      setShareFeedback({ tone: "success", message: "出力内容をコピーしました。" });
+    } catch {
+      setShareFeedback({ tone: "warning", message: "欄から選択してコピーしてください。" });
+    }
+  };
+
+  const handleImportJson = () => {
+    const res = importAudioAutomationJson(shareText, customRecipes, importPolicy, safeDurationMs);
+    if (!res.ok) {
+      setShareFeedback({ tone: "danger", message: res.messageJa });
+      return;
+    }
+    setCustomRecipes(res.recipes);
+    saveCustomAudioRecipes(res.recipes);
+    setShareFeedback({
+      tone: res.adjustedCount > 0 || res.protectedCount > 0 ? "warning" : "success",
+      message: res.messageJa,
+    });
+  };
 
   return (
     <section
@@ -589,7 +847,7 @@ export function AudioAutomationEnvelopePanel({
           <span className="text-[10px] font-semibold tracking-[0.03em] text-[var(--text-primary)]">
             音量オートメーション＆自動ダッキング
           </span>
-          <span className="hidden rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-1.5 py-[1px] text-[10px] text-[var(--text-muted)] sm:inline">
+          <span className="hidden rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-1.5 py-[1px] text-[10px] text-[var(--text-secondary)] sm:inline">
             オートメーション曲線
           </span>
 
@@ -606,7 +864,7 @@ export function AudioAutomationEnvelopePanel({
               className={`whitespace-nowrap rounded-[2px] px-1.5 py-0 text-[10px] font-semibold ${
                 laneMode === "volume"
                   ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
-                  : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
               }`}
             >
               音量 (dB)
@@ -619,7 +877,7 @@ export function AudioAutomationEnvelopePanel({
               className={`whitespace-nowrap rounded-[2px] px-1.5 py-0 text-[10px] font-semibold ${
                 laneMode === "pan"
                   ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
-                  : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
               }`}
             >
               パン (L/R)
@@ -653,7 +911,7 @@ export function AudioAutomationEnvelopePanel({
             className={`flex h-[18px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-semibold ${
               activeLaneEnabled
                 ? "border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
-                : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-muted)]"
+                : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)]"
             } disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100`}
           >
             <Power className="h-2.5 w-2.5" />
@@ -664,9 +922,407 @@ export function AudioAutomationEnvelopePanel({
 
       {/* Body */}
       <div className="space-y-2 p-2">
+        {/* Compact Operations Bar: Undo/Redo, A/B Compare, Copy/Paste, Recipes, Share */}
+        <div
+          data-testid="automation-ops-bar"
+          className="flex flex-wrap items-center justify-between gap-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-2 py-1 text-[10px]"
+        >
+          <div className="flex flex-wrap items-center gap-1">
+            <button
+              type="button"
+              data-testid="automation-undo-btn"
+              disabled={disabled || historyPast.length === 0}
+              onClick={handleUndo}
+              className="flex h-[20px] shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+            >
+              <Undo2 className="h-2.5 w-2.5 shrink-0" />
+              <span>戻す</span>
+            </button>
+            <button
+              type="button"
+              data-testid="automation-redo-btn"
+              disabled={disabled || historyFuture.length === 0}
+              onClick={handleRedo}
+              className="flex h-[20px] shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+            >
+              <Redo2 className="h-2.5 w-2.5 shrink-0" />
+              <span>やり直す</span>
+            </button>
+            <span
+              data-testid="automation-history-count"
+              className="font-timecode shrink-0 whitespace-nowrap text-[var(--text-secondary)]"
+            >
+              {historyPast.length}/{AUDIO_AUTOMATION_HISTORY_LIMIT}
+            </span>
+            <fieldset
+              aria-label="二案比較"
+              className="m-0 ml-0.5 flex shrink-0 items-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-0.5"
+            >
+              <button
+                type="button"
+                data-testid="automation-ab-a-btn"
+                disabled={disabled}
+                onClick={() => handleSwitchAbSlot("A")}
+                className={`h-[16px] whitespace-nowrap rounded-[2px] px-1.5 font-semibold disabled:opacity-100 ${
+                  abSlot === "A"
+                    ? "bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
+                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                案A
+              </button>
+              <button
+                type="button"
+                data-testid="automation-ab-b-btn"
+                disabled={disabled}
+                onClick={() => handleSwitchAbSlot("B")}
+                className={`h-[16px] whitespace-nowrap rounded-[2px] px-1.5 font-semibold disabled:opacity-100 ${
+                  abSlot === "B"
+                    ? "bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
+                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                案B
+              </button>
+            </fieldset>
+            <span
+              data-testid="automation-ab-diff-badge"
+              className={`shrink-0 whitespace-nowrap rounded-[2px] border px-1.5 py-[1px] font-timecode font-semibold ${
+                abDiffCount > 0
+                  ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                  : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)]"
+              }`}
+            >
+              差分 {abDiffCount}項目
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1">
+            <button
+              type="button"
+              data-testid="automation-copy-btn"
+              onClick={handleCopySettings}
+              className="flex h-[20px] shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            >
+              <Copy className="h-2.5 w-2.5 shrink-0" />
+              <span>コピー</span>
+            </button>
+            <button
+              type="button"
+              data-testid="automation-paste-btn"
+              disabled={disabled}
+              onClick={handlePasteSettings}
+              className="flex h-[20px] shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+            >
+              <ClipboardPaste className="h-2.5 w-2.5 shrink-0" />
+              <span>貼付</span>
+            </button>
+            <button
+              type="button"
+              data-testid="automation-recipes-toggle-btn"
+              aria-expanded={recipesOpen}
+              onClick={() => setRecipesOpen((prev) => !prev)}
+              className={`flex h-[20px] shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[2px] border px-1.5 font-semibold ${
+                recipesOpen
+                  ? "border-[var(--accent-focus)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
+                  : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              }`}
+            >
+              <Bookmark className="h-2.5 w-2.5 shrink-0" />
+              <span>レシピ ({customRecipes.length})</span>
+            </button>
+            <button
+              type="button"
+              data-testid="automation-share-toggle-btn"
+              aria-expanded={shareOpen}
+              onClick={() => setShareOpen((prev) => !prev)}
+              className={`flex h-[20px] shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[2px] border px-1.5 font-semibold ${
+                shareOpen
+                  ? "border-[var(--accent-focus)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
+                  : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              }`}
+            >
+              <Share2 className="h-2.5 w-2.5 shrink-0" />
+              <span>共有</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Collapsible Custom Recipes Drawer */}
+        {recipesOpen && (
+          <div
+            data-testid="automation-recipes-drawer"
+            className="space-y-1.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2 text-[10px]"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-1.5">
+              <span className="font-semibold text-[var(--text-primary)]">
+                独自レシピ（既定4種カーブ保護）
+              </span>
+              <div className="flex flex-wrap items-center gap-1">
+                <div className="relative flex items-center">
+                  <Search className="pointer-events-none absolute left-1.5 h-2.5 w-2.5 text-[var(--text-secondary)]" />
+                  <input
+                    type="text"
+                    data-testid="automation-recipe-search-input"
+                    aria-label="レシピ名・メモで検索"
+                    value={recipeSearchQuery}
+                    onChange={(e) => setRecipeSearchQuery(e.target.value)}
+                    placeholder="名前・メモ検索"
+                    className="h-[22px] w-[132px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] pr-1.5 pl-5 text-[10px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+                  />
+                </div>
+                {recipeSearchQuery && (
+                  <button
+                    type="button"
+                    data-testid="automation-recipe-search-clear-btn"
+                    onClick={() => setRecipeSearchQuery("")}
+                    className="h-[22px] whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                  >
+                    解除
+                  </button>
+                )}
+                <span
+                  data-testid="automation-recipe-match-count"
+                  className="font-timecode whitespace-nowrap text-[var(--text-secondary)]"
+                >
+                  表示 {filteredRecipes.length}/{customRecipes.length}
+                </span>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <input
+                type="text"
+                data-testid="automation-recipe-name-input"
+                aria-label="保存するレシピ名"
+                value={recipeNameDraft}
+                onChange={(e) => setRecipeNameDraft(e.target.value)}
+                placeholder="レシピ名（例: 対談BGM控えめ）"
+                className="h-[24px] w-[180px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+              />
+              <input
+                type="text"
+                data-testid="automation-recipe-note-input"
+                aria-label="レシピのメモ"
+                value={recipeNoteDraft}
+                onChange={(e) => setRecipeNoteDraft(e.target.value)}
+                placeholder="用途メモ（任意）"
+                className="h-[24px] min-w-[140px] flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+              />
+              <button
+                type="button"
+                data-testid="automation-recipe-save-btn"
+                onClick={handleSaveRecipe}
+                className="flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--tone-blue-bg)] px-2 font-semibold text-[var(--tone-blue-fg)] hover:bg-[var(--bg-hover)]"
+              >
+                <Bookmark className="h-3 w-3 shrink-0" />
+                <span>保存</span>
+              </button>
+            </div>
+
+            {recipeFeedback && (
+              <div
+                data-testid="automation-recipe-feedback"
+                className={`rounded-[2px] border px-2 py-1 font-medium ${
+                  recipeFeedback.tone === "success"
+                    ? "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
+                    : recipeFeedback.tone === "warning"
+                      ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                      : "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
+                }`}
+              >
+                {recipeFeedback.message}
+              </div>
+            )}
+
+            {filteredRecipes.length === 0 ? (
+              <div className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1.5 text-center text-[var(--text-secondary)]">
+                独自レシピはありません。現在の曲線・自動ダッキング設定を保存できます。
+              </div>
+            ) : (
+              <div className="grid max-h-[140px] grid-cols-1 gap-1 overflow-y-auto sm:grid-cols-2">
+                {filteredRecipes.map((recipe) => (
+                  <div
+                    key={recipe.name}
+                    data-testid="automation-recipe-card"
+                    className="flex flex-col justify-between gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-1.5"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-1">
+                        {recipe.favorite && (
+                          <span className="rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1 py-0 font-semibold text-[var(--tone-amber-fg)]">
+                            ★ 固定
+                          </span>
+                        )}
+                        <span className="truncate font-semibold text-[var(--text-primary)]">
+                          {recipe.name}
+                        </span>
+                      </div>
+                      {recipe.note && (
+                        <div className="truncate text-[var(--text-secondary)]">{recipe.note}</div>
+                      )}
+                      <div className="font-timecode text-[var(--text-secondary)]">
+                        {formatDuckingSummary(recipe.snapshot.duckingOptions)}
+                      </div>
+                    </div>
+                    <div className="flex items-center justify-end gap-1">
+                      <button
+                        type="button"
+                        data-testid="automation-recipe-fav-btn"
+                        onClick={() => handleToggleFavorite(recipe.name)}
+                        className="inline-flex h-[20px] items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                      >
+                        <Star className="h-2.5 w-2.5 shrink-0" />
+                        <span>{recipe.favorite ? "解除" : "★固定"}</span>
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="automation-recipe-apply-btn"
+                        disabled={disabled}
+                        onClick={() => {
+                          applySnapshot(recipe.snapshot, true);
+                          setRecipeFeedback({
+                            tone: "success",
+                            message: `「${recipe.name}」を適用しました。`,
+                          });
+                        }}
+                        className="inline-flex h-[20px] items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--tone-blue-bg)] px-1.5 font-semibold text-[var(--tone-blue-fg)] hover:bg-[var(--bg-hover)] disabled:opacity-100"
+                      >
+                        <Check className="h-2.5 w-2.5 shrink-0" />
+                        <span>適用</span>
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="automation-recipe-delete-btn"
+                        onClick={() => handleDeleteRecipe(recipe.name)}
+                        className="inline-flex h-[20px] items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[var(--text-secondary)] hover:text-[var(--btn-danger-fg)]"
+                      >
+                        <Trash2 className="h-2.5 w-2.5 shrink-0" />
+                        <span>削除</span>
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Collapsible 3-Format Queue Sheet & Recipe Pack Share Drawer */}
+        {shareOpen && (
+          <div
+            data-testid="automation-share-drawer"
+            className="space-y-1.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2 text-[10px]"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-1.5">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="font-semibold text-[var(--text-primary)]">
+                  キューシート・レシピ共有（内部ID非露出）
+                </span>
+                <div
+                  role="tablist"
+                  aria-label="書き出し形式"
+                  className="flex items-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-0.5"
+                >
+                  {(
+                    [
+                      { id: "markdown", label: "Markdown" },
+                      { id: "csv", label: "CSV" },
+                      { id: "json", label: "JSON" },
+                    ] as const
+                  ).map((fmt) => (
+                    <button
+                      key={fmt.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={exportFormat === fmt.id}
+                      data-testid={`automation-export-format-${fmt.id}`}
+                      onClick={() => setExportFormat(fmt.id)}
+                      className={`h-[18px] whitespace-nowrap rounded-[2px] px-1.5 font-semibold ${
+                        exportFormat === fmt.id
+                          ? "bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
+                          : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                      }`}
+                    >
+                      {fmt.label}
+                    </button>
+                  ))}
+                </div>
+                <label className="flex items-center gap-1 text-[var(--text-secondary)]">
+                  <span>重複時の扱い</span>
+                  <select
+                    data-testid="automation-import-policy-select"
+                    value={importPolicy}
+                    onChange={(e) =>
+                      setImportPolicy(e.target.value as AudioAutomationDuplicatePolicy)
+                    }
+                    className="h-[22px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 text-[10px] font-medium text-[var(--text-primary)]"
+                  >
+                    <option value="skip">スキップ</option>
+                    <option value="overwrite">上書き</option>
+                    <option value="rename">別名保存</option>
+                  </select>
+                </label>
+              </div>
+              <div className="flex flex-wrap items-center gap-1">
+                <button
+                  type="button"
+                  data-testid="automation-export-generate-btn"
+                  onClick={() => handleGenerateExport(exportFormat)}
+                  className="flex h-[22px] items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--tone-blue-bg)] px-1.5 font-semibold text-[var(--tone-blue-fg)] hover:bg-[var(--bg-hover)]"
+                >
+                  <Download className="h-2.5 w-2.5 shrink-0" />
+                  <span>書出</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="automation-export-copy-btn"
+                  onClick={() => void handleCopyShareText()}
+                  className="flex h-[22px] items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                >
+                  <ClipboardCopy className="h-2.5 w-2.5 shrink-0" />
+                  <span>コピー</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="automation-import-json-btn"
+                  onClick={handleImportJson}
+                  className="flex h-[22px] items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-1.5 font-semibold text-[var(--tone-emerald-fg)] hover:bg-[var(--bg-hover)]"
+                >
+                  <Upload className="h-2.5 w-2.5 shrink-0" />
+                  <span>読込</span>
+                </button>
+              </div>
+            </div>
+            <textarea
+              data-testid="automation-share-textarea"
+              aria-label="音量指示表とレシピパックの入出力内容"
+              rows={4}
+              value={shareText}
+              onChange={(e) => setShareText(e.target.value)}
+              placeholder="「書出」で生成。JSONを貼って「読込」で安全取込。"
+              className="w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-1.5 font-mono text-[10px] leading-snug text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+            />
+            {shareFeedback && (
+              <div
+                data-testid="automation-share-feedback"
+                className={`rounded-[2px] border px-2 py-1 font-medium ${
+                  shareFeedback.tone === "success"
+                    ? "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
+                    : shareFeedback.tone === "warning"
+                      ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                      : "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
+                }`}
+              >
+                {shareFeedback.message}
+              </div>
+            )}
+          </div>
+        )}
+
         {/* Interactive SVG Curve Canvas */}
         <div className="overflow-hidden rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] p-1">
-          <div className="mb-1 flex flex-wrap items-center justify-between gap-1 px-1 text-[10px] text-[var(--text-muted)]">
+          <div className="mb-1 flex flex-wrap items-center justify-between gap-1 px-1 text-[10px] text-[var(--text-secondary)]">
             <span>
               {laneMode === "volume"
                 ? "グラフをクリックで点を追加・ドラッグで時刻と音量(dB)を調整"
@@ -701,13 +1357,13 @@ export function AudioAutomationEnvelopePanel({
               laneMode === "volume" && !disabled ? "cursor-crosshair" : "cursor-default"
             }`}
           >
-            {/* Always-dark instrument face for crisp outer ticks in Dark & Light themes */}
+            {/* Theme-adaptive instrument face for crisp contrast in both Dark & Light themes */}
             <rect
               x={0}
               y={0}
               width={ENVELOPE_SVG_WIDTH}
               height={ENVELOPE_SVG_HEIGHT}
-              fill="var(--meter-well-bg)"
+              fill="var(--bg-panel)"
             />
 
             {/* Plot background */}
@@ -716,8 +1372,8 @@ export function AudioAutomationEnvelopePanel({
               y={ENVELOPE_PAD_TOP}
               width={ENVELOPE_SVG_WIDTH - ENVELOPE_PAD_LEFT - ENVELOPE_PAD_RIGHT}
               height={ENVELOPE_SVG_HEIGHT - ENVELOPE_PAD_TOP - ENVELOPE_PAD_BOTTOM}
-              fill="#13161b"
-              stroke="#2d3340"
+              fill="var(--bg-canvas)"
+              stroke="var(--border-default)"
               strokeWidth="1"
             />
 
@@ -736,11 +1392,8 @@ export function AudioAutomationEnvelopePanel({
                       y={ENVELOPE_PAD_TOP + 1}
                       width={width}
                       height={ENVELOPE_SVG_HEIGHT - ENVELOPE_PAD_TOP - ENVELOPE_PAD_BOTTOM - 2}
-                      fill={
-                        hasRealSpeechRanges
-                          ? "rgba(75, 141, 248, 0.14)"
-                          : "rgba(75, 141, 248, 0.07)"
-                      }
+                      fill="var(--tone-blue-bg)"
+                      fillOpacity={hasRealSpeechRanges ? 0.75 : 0.45}
                     />
                   );
                 })}
@@ -756,7 +1409,7 @@ export function AudioAutomationEnvelopePanel({
                         y1={y}
                         x2={ENVELOPE_SVG_WIDTH - ENVELOPE_PAD_RIGHT}
                         y2={y}
-                        stroke={isZero ? "#4a5364" : "#22262e"}
+                        stroke={isZero ? "var(--text-secondary)" : "var(--border-subtle)"}
                         strokeWidth={isZero ? "1.1" : "0.75"}
                         strokeDasharray={isZero ? "4 3" : undefined}
                       />
@@ -765,7 +1418,7 @@ export function AudioAutomationEnvelopePanel({
                         y={y + 3.5}
                         textAnchor="end"
                         fontSize="10"
-                        fill={isZero ? "#e2e8f0" : "#b0bacb"}
+                        fill={isZero ? "var(--text-primary)" : "var(--text-secondary)"}
                         fontFamily="ui-monospace, SFMono-Regular, monospace"
                       >
                         {dbTick > 0 ? `+${dbTick}` : `${dbTick}`}
@@ -782,7 +1435,7 @@ export function AudioAutomationEnvelopePanel({
                       y1={ENVELOPE_PAD_TOP}
                       x2={tick.x}
                       y2={ENVELOPE_SVG_HEIGHT - ENVELOPE_PAD_BOTTOM}
-                      stroke="#20242c"
+                      stroke="var(--border-subtle)"
                       strokeWidth="0.75"
                     />
                     <text
@@ -790,7 +1443,7 @@ export function AudioAutomationEnvelopePanel({
                       y={ENVELOPE_SVG_HEIGHT - 7}
                       textAnchor="middle"
                       fontSize="10"
-                      fill="#cbd5e1"
+                      fill="var(--text-secondary)"
                       fontFamily="ui-monospace, SFMono-Regular, monospace"
                     >
                       {tick.label}
@@ -801,11 +1454,8 @@ export function AudioAutomationEnvelopePanel({
                 {/* Filled envelope area */}
                 <path
                   d={volumePaths.fillPath}
-                  fill={
-                    volumeEnabled && !disabled
-                      ? "rgba(63, 185, 122, 0.16)"
-                      : "rgba(99, 105, 119, 0.08)"
-                  }
+                  fill={volumeEnabled && !disabled ? "var(--status-ok)" : "var(--text-secondary)"}
+                  fillOpacity={volumeEnabled && !disabled ? 0.14 : 0.08}
                 />
 
                 {/* Envelope curve line */}
@@ -813,7 +1463,7 @@ export function AudioAutomationEnvelopePanel({
                   data-testid="fairlight-automation-path"
                   d={volumePaths.strokePath}
                   fill="none"
-                  stroke={volumeEnabled && !disabled ? "#3fb97a" : "#636977"}
+                  stroke={volumeEnabled && !disabled ? "var(--status-ok)" : "var(--text-secondary)"}
                   strokeWidth="2"
                   strokeLinejoin="round"
                 />
@@ -836,8 +1486,9 @@ export function AudioAutomationEnvelopePanel({
                           cx={cx}
                           cy={cy}
                           r="7"
-                          fill="rgba(63, 185, 122, 0.24)"
-                          stroke="#3fb97a"
+                          fill="var(--status-ok)"
+                          fillOpacity={0.22}
+                          stroke="var(--status-ok)"
                           strokeWidth="1"
                         />
                       )}
@@ -846,8 +1497,8 @@ export function AudioAutomationEnvelopePanel({
                         cx={cx}
                         cy={cy}
                         r={isSelected ? "4.5" : "3.6"}
-                        fill={isSelected ? "#ffffff" : "#3fb97a"}
-                        stroke="#101216"
+                        fill={isSelected ? "var(--bg-canvas)" : "var(--status-ok)"}
+                        stroke="var(--text-primary)"
                         strokeWidth="1.2"
                       />
                     </g>
@@ -861,7 +1512,7 @@ export function AudioAutomationEnvelopePanel({
                   y1={zeroDbY}
                   x2={ENVELOPE_SVG_WIDTH - ENVELOPE_PAD_RIGHT}
                   y2={zeroDbY}
-                  stroke="#343841"
+                  stroke="var(--border-default)"
                   strokeWidth="1"
                   strokeDasharray="3 3"
                 />
@@ -869,7 +1520,11 @@ export function AudioAutomationEnvelopePanel({
                   data-testid="fairlight-automation-path"
                   d={panSvgPath}
                   fill="none"
-                  stroke={effectivePanLane.enabled && !disabled ? "#3a9cb5" : "#636977"}
+                  stroke={
+                    effectivePanLane.enabled && !disabled
+                      ? "var(--tone-cyan-fg)"
+                      : "var(--text-secondary)"
+                  }
                   strokeWidth="2"
                 />
               </>
@@ -987,7 +1642,7 @@ export function AudioAutomationEnvelopePanel({
                   </span>
                   <span
                     data-testid="audio-auto-ducking-source-badge"
-                    className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-1.5 py-[1px] text-[10px] text-[var(--text-muted)]"
+                    className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-1.5 py-[1px] text-[10px] text-[var(--text-secondary)]"
                   >
                     {hasRealSpeechRanges
                       ? `声区間 ${speechRanges.length} 件検出`
@@ -1000,7 +1655,7 @@ export function AudioAutomationEnvelopePanel({
                   data-testid="audio-auto-ducking-generate-btn"
                   disabled={disabled}
                   onClick={handleGenerateAutoDucking}
-                  className="flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-transparent bg-[var(--status-ok)] px-2 text-[10px] font-semibold text-[var(--status-ok-on-solid)] transition-colors hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                  className="flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-transparent bg-[var(--status-ok)] px-2 text-[10px] font-semibold text-[var(--status-ok-on-solid)] transition-colors enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                 >
                   <Wand2 className="h-3 w-3" />
                   <span>声区間から自動ダッキング生成</span>

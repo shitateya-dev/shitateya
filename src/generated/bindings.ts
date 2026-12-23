@@ -14,6 +14,8 @@ export const commands = {
 	getProject: (projectId: string, options?: InvokeOptions) => __TAURI_INVOKE<ProjectSnapshotDto_Serialize>("get_project", { projectId }, options),
 	openProject: (input: OpenProjectInput, options?: InvokeOptions) => __TAURI_INVOKE<ProjectSnapshotDto_Serialize>("open_project", { input }, options),
 	saveProject: (input: SaveProjectInput, options?: InvokeOptions) => __TAURI_INVOKE<ProjectSnapshotDto_Serialize>("save_project", { input }, options),
+	bundleProjects: (input: BundleProjectsInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<MultiProjectBundleReportDto_Serialize>("bundle_projects", { input }, options),
+	extractBundleProject: (input: ExtractBundleProjectInput, options?: InvokeOptions) => __TAURI_INVOKE<ExtractedBundleProjectReportDto_Serialize>("extract_bundle_project", { input }, options),
 	getProjectHub: (options?: InvokeOptions) => __TAURI_INVOKE<ProjectHubSnapshotDto_Serialize>("get_project_hub", undefined, options),
 	setDefaultProjectsDir: (input: SetDefaultProjectsDirInput, options?: InvokeOptions) => __TAURI_INVOKE<ProjectHubSnapshotDto_Serialize>("set_default_projects_dir", { input }, options),
 	addRegisteredProjectFolder: (input: AddRegisteredProjectFolderInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ProjectHubSnapshotDto_Serialize>("add_registered_project_folder", { input }, options),
@@ -715,6 +717,45 @@ export type AssetLibraryQueryDto_Serialize = {
 	limit?: number,
 };
 
+export type AssetMoveDto = {
+	from: string,
+	to: string,
+};
+
+export type AssetReferenceDto = AssetReferenceDto_Serialize | AssetReferenceDto_Deserialize;
+
+export type AssetReferenceDto_Deserialize = {
+	path: string,
+	usedBy: AssetUserDto_Deserialize[],
+};
+
+export type AssetReferenceDto_Serialize = {
+	path: string,
+	usedBy: AssetUserDto_Serialize[],
+};
+
+export type AssetUserDto = AssetUserDto_Serialize | AssetUserDto_Deserialize;
+
+export type AssetUserDto_Deserialize = {
+	kind: AssetUserKindDto,
+	id: string,
+	name: string,
+	trackId?: string | null,
+	compoundId?: string | null,
+	compoundName?: string | null,
+};
+
+export type AssetUserDto_Serialize = {
+	kind: AssetUserKindDto,
+	id: string,
+	name: string,
+	trackId?: string,
+	compoundId?: string,
+	compoundName?: string,
+};
+
+export type AssetUserKindDto = "layer" | "media_asset" | "timeline_clip" | "audio_split_edit";
+
 export type AssignProjectFileProductionInput = AssignProjectFileProductionInput_Serialize | AssignProjectFileProductionInput_Deserialize;
 
 export type AssignProjectFileProductionInput_Deserialize = {
@@ -923,6 +964,56 @@ export type BrushPointDto = {
 };
 
 export type BrushStrokeModeDto = "paint" | "mask_hide" | "mask_reveal";
+
+export type BundleMissingAssetDto = BundleMissingAssetDto_Serialize | BundleMissingAssetDto_Deserialize;
+
+export type BundleMissingAssetDto_Deserialize = {
+	projectPath: string,
+	path: string,
+	usedBy: AssetUserDto_Deserialize[],
+};
+
+export type BundleMissingAssetDto_Serialize = {
+	projectPath: string,
+	path: string,
+	usedBy: AssetUserDto_Serialize[],
+};
+
+export type BundleProjectsInput = BundleProjectsInput_Serialize | BundleProjectsInput_Deserialize;
+
+export type BundleProjectsInput_Deserialize = {
+	projectFiles: string[],
+	outputDir: string,
+	excludedNonRedistributablePaths?: string[] | null,
+};
+
+export type BundleProjectsInput_Serialize = {
+	projectFiles: string[],
+	outputDir: string,
+	excludedNonRedistributablePaths?: string[] | null,
+};
+
+export type BundledProjectEntryDto = BundledProjectEntryDto_Serialize | BundledProjectEntryDto_Deserialize;
+
+export type BundledProjectEntryDto_Deserialize = {
+	originalPath: string,
+	bundledProjectPath: string,
+	projectName: string,
+	assetCount: number,
+	missingCount: number,
+	excludedCount: number,
+	settingsManifestPath?: string | null,
+};
+
+export type BundledProjectEntryDto_Serialize = {
+	originalPath: string,
+	bundledProjectPath: string,
+	projectName: string,
+	assetCount: number,
+	missingCount: number,
+	excludedCount: number,
+	settingsManifestPath?: string,
+};
 
 export type CameraMotionSampleSpecDto = CameraMotionSampleSpecDto_Serialize | CameraMotionSampleSpecDto_Deserialize;
 
@@ -1854,6 +1945,12 @@ export type EvaluateAudioDspCurveInput_Serialize = {
 	numPoints: number | null,
 };
 
+export type ExcludedAssetEntryDto = {
+	path: string,
+	reason: string,
+	usedByProjects: string[],
+};
+
 export type ExportImageInput = ExportImageInput_Serialize | ExportImageInput_Deserialize;
 
 export type ExportImageInput_Deserialize = {
@@ -2085,6 +2182,41 @@ export type ExportedVideoVariantResultDto = {
 	outputPath: string,
 	durationMs: number,
 	fileSizeBytes: number | null,
+};
+
+export type ExtractBundleProjectInput = {
+	bundledProjectPath: string,
+	outputDir: string,
+};
+
+export type ExtractedBundleProjectReportDto = ExtractedBundleProjectReportDto_Serialize | ExtractedBundleProjectReportDto_Deserialize;
+
+export type ExtractedBundleProjectReportDto_Deserialize = {
+	sourceProjectPath: string,
+	outputDir: string,
+	extractedProjectPath: string,
+	assetsDir: string,
+	projectName: string,
+	copiedAssets: AssetMoveDto[],
+	reusedAssets: AssetMoveDto[],
+	extractedBytes: number | null,
+	excludedNonRedistributable: ExcludedAssetEntryDto[],
+	missing: AssetReferenceDto_Deserialize[],
+	settingsManifestPath?: string | null,
+};
+
+export type ExtractedBundleProjectReportDto_Serialize = {
+	sourceProjectPath: string,
+	outputDir: string,
+	extractedProjectPath: string,
+	assetsDir: string,
+	projectName: string,
+	copiedAssets: AssetMoveDto[],
+	reusedAssets: AssetMoveDto[],
+	extractedBytes: number | null,
+	excludedNonRedistributable: ExcludedAssetEntryDto[],
+	missing: AssetReferenceDto_Serialize[],
+	settingsManifestPath?: string,
 };
 
 export type FilmGrainSizeDto = "35mm" | "16mm" | "8mm";
@@ -2486,6 +2618,7 @@ export type MediaAssetDto_Deserialize = {
 	waveformPeaks: (number | null)[],
 	fileSizeBytes: number | null,
 	thumbnailUri: string,
+	redistributable?: boolean | null,
 };
 
 export type MediaAssetDto_Serialize = {
@@ -2500,6 +2633,7 @@ export type MediaAssetDto_Serialize = {
 	waveformPeaks: (number | null)[],
 	fileSizeBytes: number | null,
 	thumbnailUri: string,
+	redistributable?: boolean,
 };
 
 export type MediaAssetKindDto = "image" | "video" | "audio" | "psd" | "model3d";
@@ -2667,6 +2801,44 @@ export type MoveTimelineClipInput_Serialize = {
 	toTrackId: string,
 	targetStartMs: number,
 	targetStartFrame?: number,
+};
+
+export type MultiProjectBundleReportDto = MultiProjectBundleReportDto_Serialize | MultiProjectBundleReportDto_Deserialize;
+
+export type MultiProjectBundleReportDto_Deserialize = {
+	outputDir: string,
+	bundledProjects: BundledProjectEntryDto_Deserialize[],
+	sharedAssetsDir: string,
+	uniqueSharedAssets: number,
+	totalAssetReferences: number,
+	deduplicatedReferenceCount: number,
+	naiveIndividualBytes: number | null,
+	deduplicatedSharedBytes: number | null,
+	dedupSavedBytes: number | null,
+	dedupSavedPercent: number | null,
+	savingsKind: string,
+	excludedNonRedistributable: ExcludedAssetEntryDto[],
+	missing: BundleMissingAssetDto_Deserialize[],
+	copiedAssets: AssetMoveDto[],
+	reusedAssets: AssetMoveDto[],
+};
+
+export type MultiProjectBundleReportDto_Serialize = {
+	outputDir: string,
+	bundledProjects: BundledProjectEntryDto_Serialize[],
+	sharedAssetsDir: string,
+	uniqueSharedAssets: number,
+	totalAssetReferences: number,
+	deduplicatedReferenceCount: number,
+	naiveIndividualBytes: number | null,
+	deduplicatedSharedBytes: number | null,
+	dedupSavedBytes: number | null,
+	dedupSavedPercent: number | null,
+	savingsKind: string,
+	excludedNonRedistributable: ExcludedAssetEntryDto[],
+	missing: BundleMissingAssetDto_Serialize[],
+	copiedAssets: AssetMoveDto[],
+	reusedAssets: AssetMoveDto[],
 };
 
 export type NativeAudioMeterDto = {

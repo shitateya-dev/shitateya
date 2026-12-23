@@ -1,0 +1,24 @@
+# Shitateya 開発専用 Grafana Pyroscope 1.19.x 単一バイナリ設定
+target: all
+
+server:
+  http_listen_address: 0.0.0.0
+  http_listen_port: 4040
+  log_level: warn
+
+storage:
+  backend: filesystem
+  filesystem:
+    dir: /data/pyroscope
+
+pyroscopedb:
+  data_path: /data/pyroscope-db
+
+limits:
+  compactor_blocks_retention_period: 168h
+
+self_profiling:
+  disable_push: true
+
+analytics:
+  reporting_enabled: false
