@@ -2,8 +2,10 @@
 //! transform, color adjustment, blend modes, keyframes, effects, transitions,
 //! speed ramps, adjustment clips, markers, fit mode, and frame preview rendering.
 
-use std::fs;
-use std::path::Path;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::{json, Map, Value};
 use shitateya_core::app::{
@@ -27,6 +29,84 @@ use super::args::{
     validate_f64_range, validate_object_keys,
 };
 use super::ShitateyaMcpExecutor;
+
+static TEMP_FRAME_WRITE_SEQ: AtomicU64 = AtomicU64::new(1);
+const MAX_EXCLUSIVE_TMP_ATTEMPTS: usize = 1024;
+
+struct TempFrameGuard {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl Drop for TempFrameGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+fn write_frame_png_atomically(target: &Path, bytes: &[u8]) -> Result<(), AgentBridgeError> {
+    let parent = match target.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    let file_name = target
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("frame.png");
+    let ext = target
+        .extension()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("png");
+    let pid = std::process::id();
+
+    let (mut tmp_guard, mut file) = (|| {
+        for _ in 0..MAX_EXCLUSIVE_TMP_ATTEMPTS {
+            let seq = TEMP_FRAME_WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
+            let candidate = parent.join(format!(".{file_name}.shitateya-tmp-{pid}-{seq}.{ext}"));
+            match OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&candidate)
+            {
+                Ok(file) => {
+                    return Ok((
+                        TempFrameGuard {
+                            path: candidate,
+                            armed: true,
+                        },
+                        file,
+                    ));
+                }
+                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(err) => {
+                    return Err(AgentBridgeError::SyncFailure(format!(
+                        "Failed to reserve temp timeline frame PNG: {err}"
+                    )));
+                }
+            }
+        }
+        Err(AgentBridgeError::SyncFailure(format!(
+            "Exhausted attempts to reserve temp timeline frame PNG for '{}'",
+            target.display()
+        )))
+    })()?;
+
+    file.write_all(bytes)
+        .and_then(|()| file.flush())
+        .map_err(|err| {
+            AgentBridgeError::SyncFailure(format!("Failed to write timeline frame PNG: {err}"))
+        })?;
+    drop(file);
+
+    fs::rename(&tmp_guard.path, target).map_err(|err| {
+        AgentBridgeError::SyncFailure(format!("Failed to finalize timeline frame PNG: {err}"))
+    })?;
+    tmp_guard.armed = false;
+    Ok(())
+}
 
 pub(super) fn try_execute(
     executor: &ShitateyaMcpExecutor<'_>,
@@ -866,6 +946,18 @@ impl ShitateyaMcpExecutor<'_> {
             None => Some(required_u32(args, "time_ms")?),
         };
         let output_path = required_str(args, "output_path")?;
+        if output_path.trim().is_empty() {
+            return Err(AgentBridgeError::InvalidRequest(
+                "output_path must not be empty".to_string(),
+            ));
+        }
+        let target = Path::new(output_path);
+        if target.is_dir() {
+            return Err(AgentBridgeError::InvalidRequest(format!(
+                "output_path '{}' is a directory",
+                target.display()
+            )));
+        }
         let max_width = opt_u32(args, "max_width")?;
         let project_id = self.ensure_loaded(project_path)?;
 
@@ -880,7 +972,6 @@ impl ShitateyaMcpExecutor<'_> {
                 .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?,
         };
 
-        let target = Path::new(output_path);
         if let Some(parent) = target.parent() {
             if !parent.as_os_str().is_empty() {
                 fs::create_dir_all(parent).map_err(|err| {
@@ -890,9 +981,7 @@ impl ShitateyaMcpExecutor<'_> {
                 })?;
             }
         }
-        fs::write(target, &frame.bytes).map_err(|err| {
-            AgentBridgeError::SyncFailure(format!("Failed to write timeline frame PNG: {err}"))
-        })?;
+        write_frame_png_atomically(target, &frame.bytes)?;
 
         Ok(json!({
             "output_path": output_path,
