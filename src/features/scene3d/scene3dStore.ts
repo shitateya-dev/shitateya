@@ -1971,4 +1971,67 @@ export const scene3dActions = {
       }),
     }));
   },
+
+  applyCameraBookmarkSnapshot(
+    label: string,
+    camera: Camera3D,
+    dof: Scene3DDepthOfFieldConfig,
+  ): void {
+    const safeCamera: Camera3D = {
+      target: cloneVec3(camera.target),
+      distance: clampNumber(camera.distance, 0.5, 100),
+      yawDeg: Number.isFinite(camera.yawDeg) ? camera.yawDeg : DEFAULT_CAMERA_3D.yawDeg,
+      pitchDeg: clampNumber(camera.pitchDeg, -85, 85),
+      fovDeg: clampNumber(camera.fovDeg, 15, 110),
+      near: clampNumber(camera.near, 0.01, 50),
+      far: clampNumber(camera.far, 10, 5000),
+    };
+    const safeDof = normalizeScene3DDepthOfField(dof);
+    setStateWithHistory(`カメラ構図「${label}」切替`, (prev) => ({
+      ...prev,
+      camera: safeCamera,
+      dof: safeDof,
+      statusMessage: `カメラ構図「${label}」へ切り替えました`,
+    }));
+  },
+
+  applyCustomLightingRigSnapshot(
+    label: string,
+    lightingRigId: StudioLightingRigId,
+    useCustomLighting: boolean,
+    lighting: LightingRig3D,
+    environment: Scene3DEnvironmentConfig,
+  ): void {
+    const safeRigId: StudioLightingRigId = isStudioLightingRigId(lightingRigId)
+      ? lightingRigId
+      : "three_point";
+    const safeLighting: LightingRig3D = {
+      ambient: {
+        colorHex: lighting.ambient.colorHex,
+        intensity: clampNumber(lighting.ambient.intensity, 0, 3),
+      },
+      directional: {
+        enabled: Boolean(lighting.directional.enabled),
+        direction: cloneVec3(lighting.directional.direction),
+        colorHex: lighting.directional.colorHex,
+        intensity: clampNumber(lighting.directional.intensity, 0, 5),
+      },
+      point: {
+        enabled: Boolean(lighting.point.enabled),
+        position: cloneVec3(lighting.point.position),
+        colorHex: lighting.point.colorHex,
+        intensity: clampNumber(lighting.point.intensity, 0, 5),
+        range: clampNumber(lighting.point.range, 0.5, 100),
+      },
+    };
+    const safeEnvironment = normalizeScene3DEnvironment(environment);
+    setStateWithHistory(`照明リグ「${label}」適用`, (prev) => ({
+      ...prev,
+      lightingRigId: safeRigId,
+      useCustomLighting: Boolean(useCustomLighting),
+      lighting: safeLighting,
+      environment: safeEnvironment,
+      statusMessage: `照明リグ「${label}」を適用しました`,
+    }));
+  },
 };

@@ -14,6 +14,8 @@ import {
   Download,
   Eye,
   EyeOff,
+  FileJson,
+  FileText,
   Film,
   Focus,
   FolderOpen,
@@ -33,11 +35,14 @@ import {
   Repeat,
   RotateCcw,
   RotateCw,
+  Save,
   Scaling,
   ScanSearch,
+  Search,
   SkipBack,
   SlidersHorizontal,
   Square,
+  Star,
   Sun,
   Trash2,
   Type,
@@ -115,6 +120,25 @@ import {
   type TransformGizmoHandle2D,
 } from "./scene3dRenderer";
 import {
+  countActiveFavoritesForIds,
+  deleteCameraBookmark,
+  deleteCustomLightingRig,
+  exportScene3DRigPackJson,
+  filterAndSortCameraBookmarks,
+  filterAndSortCustomLightingRigs,
+  importScene3DRigPackJson,
+  loadScene3DRigPresetState,
+  type Scene3DCameraBookmark,
+  type Scene3DCustomLightingRig,
+  type Scene3DDuplicateMode,
+  type Scene3DRigPresetState,
+  saveCameraBookmark,
+  saveCustomLightingRig,
+  saveScene3DRigPresetState,
+  toggleScene3DRigFavorite,
+} from "./scene3dRigPresetStore";
+import { buildScene3DSpecCsv, buildScene3DSpecMarkdown } from "./scene3dSpecExchangeEngine";
+import {
   collectSortedScene3DKeyframeTimes,
   evaluateScene3DAtTime,
   getScene3DState,
@@ -125,6 +149,17 @@ import {
   useScene3DHistoryStatus,
   useScene3DState,
 } from "./scene3dStore";
+
+const RIG_DISABLED_BTN_CLASS =
+  "disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100";
+
+type RigFeedbackTone = "ok" | "warn" | "error";
+
+const RIG_FEEDBACK_TONE_CLASS: Record<RigFeedbackTone, string> = {
+  ok: "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]",
+  warn: "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]",
+  error: "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]",
+};
 
 const JP_TEXT3D_PRESETS: readonly string[] = ["仕立て屋", "東京", "新作公開", "SHITATEYA"];
 
@@ -263,6 +298,10 @@ export interface Scene3DStudioPanelProps {
   defaultMeshInspectPath?: string;
   defaultPngOutputPath?: string;
   defaultVideoOutputPath?: string;
+  /** 構成仕様書・共有パックセクションの初期開閉状態（既定: false） */
+  defaultSpecShareOpen?: boolean;
+  /** カメラ構図・照明リグの永続化ストレージ上書き（テスト分離用） */
+  rigStorage?: Storage | null;
 }
 
 export type Scene3DInspectorTabId = "object" | "camera" | "lighting" | "inspect";
@@ -431,10 +470,34 @@ export function Scene3DStudioPanel({
   defaultMeshInspectPath = "",
   defaultPngOutputPath = "",
   defaultVideoOutputPath = "",
+  defaultSpecShareOpen = false,
+  rigStorage,
 }: Scene3DStudioPanelProps) {
   const scene = useScene3DState();
   const gizmoMode = useScene3DGizmoMode();
   const historyStatus = useScene3DHistoryStatus();
+  const [rigPresetState, setRigPresetState] = useState<Scene3DRigPresetState>(() =>
+    loadScene3DRigPresetState(rigStorage),
+  );
+  const [camBookmarkName, setCamBookmarkName] = useState("");
+  const [camBookmarkMemo, setCamBookmarkMemo] = useState("");
+  const [camBookmarkQuery, setCamBookmarkQuery] = useState("");
+  const [camFavOnly, setCamFavOnly] = useState(false);
+  const [lightRigName, setLightRigName] = useState("");
+  const [lightRigMemo, setLightRigMemo] = useState("");
+  const [lightRigQuery, setLightRigQuery] = useState("");
+  const [lightFavOnly, setLightFavOnly] = useState(false);
+  const [specShareOpen, setSpecShareOpen] = useState(defaultSpecShareOpen);
+  const [specPreviewFormat, setSpecPreviewFormat] = useState<"markdown" | "csv" | "json">(
+    "markdown",
+  );
+  const [specExchangeText, setSpecExchangeText] = useState("");
+  const [rigDuplicateMode, setRigDuplicateMode] = useState<Scene3DDuplicateMode>("skip");
+  const [rigFeedback, setRigFeedback] = useState<{
+    tone: RigFeedbackTone;
+    message: string;
+  } | null>(null);
+  const rigFileInputRef = useRef<HTMLInputElement | null>(null);
   const [activeGizmoAxis, setActiveGizmoAxis] = useState<Scene3DGizmoAxis | null>(null);
   const [hoveredGizmoAxis, setHoveredGizmoAxis] = useState<Scene3DGizmoAxis | null>(null);
   const lastRenderPlanRef = useRef<Scene3DRenderPlan | null>(null);
@@ -551,6 +614,211 @@ export function Scene3DStudioPanel({
     () => getStudioEnvPreset(scene.environment.environmentPreset),
     [scene.environment.environmentPreset],
   );
+
+  const rigFavSet = useMemo(
+    () => new Set(rigPresetState.favoriteIds),
+    [rigPresetState.favoriteIds],
+  );
+  const camFavCount = useMemo(
+    () => countActiveFavoritesForIds(rigPresetState.cameraBookmarks, rigPresetState.favoriteIds),
+    [rigPresetState.cameraBookmarks, rigPresetState.favoriteIds],
+  );
+  const lightFavCount = useMemo(
+    () => countActiveFavoritesForIds(rigPresetState.customLightingRigs, rigPresetState.favoriteIds),
+    [rigPresetState.customLightingRigs, rigPresetState.favoriteIds],
+  );
+  const visibleCameraBookmarks = useMemo(
+    () => filterAndSortCameraBookmarks(rigPresetState, camBookmarkQuery, camFavOnly),
+    [rigPresetState, camBookmarkQuery, camFavOnly],
+  );
+  const visibleCustomLightingRigs = useMemo(
+    () => filterAndSortCustomLightingRigs(rigPresetState, lightRigQuery, lightFavOnly),
+    [rigPresetState, lightRigQuery, lightFavOnly],
+  );
+
+  useEffect(() => {
+    if (rigStorage !== undefined) {
+      setRigPresetState(loadScene3DRigPresetState(rigStorage));
+    }
+  }, [rigStorage]);
+
+  const persistRigState = (next: Scene3DRigPresetState) => {
+    setRigPresetState(next);
+    saveScene3DRigPresetState(next, rigStorage);
+  };
+
+  const downloadTextFile = (content: string, filename: string, mime: string) => {
+    const blob = new Blob([content], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = filename;
+    anchor.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const copyTextSafely = async (content: string) => {
+    try {
+      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(content);
+      }
+    } catch {
+      // Ignore clipboard failures in headless/restricted environments.
+    }
+  };
+
+  const handleSaveCameraBookmark = () => {
+    const result = saveCameraBookmark(rigPresetState, {
+      name: camBookmarkName,
+      memo: camBookmarkMemo,
+      camera: scene.camera,
+      dof: scene.dof,
+    });
+    if (!result.ok) {
+      setRigFeedback({ tone: "error", message: result.error });
+      return;
+    }
+    persistRigState(result.state);
+    setCamBookmarkName("");
+    setCamBookmarkMemo("");
+    setRigFeedback({ tone: "ok", message: `カメラ構図「${result.bookmark.name}」を保存しました` });
+  };
+
+  const handleApplyCameraBookmark = (bookmark: Scene3DCameraBookmark) => {
+    scene3dActions.applyCameraBookmarkSnapshot(bookmark.name, bookmark.camera, bookmark.dof);
+    setRigFeedback({ tone: "ok", message: `カメラ構図「${bookmark.name}」へ切り替えました` });
+  };
+
+  const handleDeleteCameraBookmark = (bookmark: Scene3DCameraBookmark) => {
+    persistRigState(deleteCameraBookmark(rigPresetState, bookmark.id));
+    setRigFeedback({ tone: "warn", message: `カメラ構図「${bookmark.name}」を削除しました` });
+  };
+
+  const handleSaveCustomLightingRig = () => {
+    const result = saveCustomLightingRig(rigPresetState, {
+      name: lightRigName,
+      memo: lightRigMemo,
+      baseRigId: scene.lightingRigId,
+      useCustomLighting: scene.useCustomLighting,
+      lighting: scene.lighting,
+      environment: scene.environment,
+    });
+    if (!result.ok) {
+      setRigFeedback({ tone: "error", message: result.error });
+      return;
+    }
+    persistRigState(result.state);
+    setLightRigName("");
+    setLightRigMemo("");
+    setRigFeedback({ tone: "ok", message: `照明リグ「${result.rig.name}」を保存しました` });
+  };
+
+  const handleApplyCustomLightingRig = (rig: Scene3DCustomLightingRig) => {
+    scene3dActions.applyCustomLightingRigSnapshot(
+      rig.name,
+      rig.baseRigId,
+      rig.useCustomLighting,
+      rig.lighting,
+      rig.environment,
+    );
+    setRigFeedback({ tone: "ok", message: `照明リグ「${rig.name}」を適用しました` });
+  };
+
+  const handleDeleteCustomLightingRig = (rig: Scene3DCustomLightingRig) => {
+    persistRigState(deleteCustomLightingRig(rigPresetState, rig.id));
+    setRigFeedback({ tone: "warn", message: `照明リグ「${rig.name}」を削除しました` });
+  };
+
+  const handleToggleRigFavorite = (id: string) => {
+    persistRigState(toggleScene3DRigFavorite(rigPresetState, id));
+  };
+
+  const handleGenerateSpecMarkdown = async (download: boolean) => {
+    const md = buildScene3DSpecMarkdown(
+      scene,
+      rigPresetState.cameraBookmarks,
+      rigPresetState.customLightingRigs,
+    );
+    setSpecPreviewFormat("markdown");
+    setSpecExchangeText(md);
+    setSpecShareOpen(true);
+    if (download) {
+      downloadTextFile(md, "scene3d-spec.md", "text/markdown;charset=utf-8");
+      setRigFeedback({ tone: "ok", message: "3D シーン構成仕様書（Markdown）を保存しました" });
+    } else {
+      await copyTextSafely(md);
+      setRigFeedback({ tone: "ok", message: "3D シーン構成仕様書（Markdown）を出力しました" });
+    }
+  };
+
+  const handleGenerateSpecCsv = async (download: boolean) => {
+    const csv = buildScene3DSpecCsv(
+      scene,
+      rigPresetState.cameraBookmarks,
+      rigPresetState.customLightingRigs,
+    );
+    setSpecPreviewFormat("csv");
+    setSpecExchangeText(csv);
+    setSpecShareOpen(true);
+    if (download) {
+      downloadTextFile(csv, "scene3d-spec.csv", "text/csv;charset=utf-8");
+      setRigFeedback({ tone: "ok", message: "3D シーン構成仕様書（BOM付CSV）を保存しました" });
+    } else {
+      await copyTextSafely(csv);
+      setRigFeedback({ tone: "ok", message: "3D シーン構成仕様書（BOM付CSV）を出力しました" });
+    }
+  };
+
+  const handleExportRigPackJson = async (download: boolean) => {
+    const result = exportScene3DRigPackJson(rigPresetState);
+    if (!result.ok) {
+      setRigFeedback({ tone: "warn", message: result.error });
+      return;
+    }
+    setSpecPreviewFormat("json");
+    setSpecExchangeText(result.json);
+    setSpecShareOpen(true);
+    if (download) {
+      downloadTextFile(result.json, "scene3d-rig-pack.json", "application/json;charset=utf-8");
+      setRigFeedback({
+        tone: "ok",
+        message: `共有パック（構図 ${result.cameraCount} / 照明 ${result.lightingCount}）を保存しました`,
+      });
+    } else {
+      await copyTextSafely(result.json);
+      setRigFeedback({
+        tone: "ok",
+        message: `共有パック（構図 ${result.cameraCount} / 照明 ${result.lightingCount}）を書き出しました`,
+      });
+    }
+  };
+
+  const handleImportRigPackText = (raw: string) => {
+    const result = importScene3DRigPackJson(rigPresetState, raw, rigDuplicateMode);
+    if (!result.ok) {
+      setRigFeedback({ tone: "error", message: result.error ?? "取り込みに失敗しました" });
+      return;
+    }
+    persistRigState(result.state);
+    setRigFeedback({
+      tone: result.rejected > 0 ? "warn" : "ok",
+      message: `取込完了: 構図(+${result.cameraAdded}/上書${result.cameraOverwritten}/省略${result.cameraSkipped})・照明(+${result.lightingAdded}/上書${result.lightingOverwritten}/省略${result.lightingSkipped})・除外${result.rejected}`,
+    });
+  };
+
+  const handleImportRigPackFile = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    try {
+      const content = await file.text();
+      setSpecPreviewFormat("json");
+      setSpecExchangeText(content);
+      handleImportRigPackText(content);
+    } catch {
+      setRigFeedback({ tone: "error", message: "ファイルの読み込みに失敗しました" });
+    }
+  };
   const resolvedDofFocusDistance = useMemo(
     () => resolveScene3DDofFocusDistance(scene.dof, evaluatedFrame.camera),
     [scene.dof, evaluatedFrame.camera],
@@ -2579,6 +2847,171 @@ export function Scene3DStudioPanel({
                   />
                 </div>
 
+                {/* 自作カメラ構図ブックマーク */}
+                <div
+                  data-testid="scene3d-camera-bookmarks-card"
+                  className="space-y-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/60 p-2"
+                >
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="flex items-center gap-1 text-[10px] font-semibold text-[var(--text-primary)]">
+                      <span>構図ブックマーク</span>
+                      <span
+                        data-testid="scene3d-camera-bookmarks-count"
+                        className="rounded-[2px] bg-[var(--bg-panel)] px-1 text-[10px] font-mono tabular-nums text-[var(--text-secondary)]"
+                      >
+                        {rigPresetState.cameraBookmarks.length}
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      data-testid="scene3d-cam-fav-filter"
+                      aria-pressed={camFavOnly}
+                      onClick={() => setCamFavOnly((v) => !v)}
+                      className={`flex h-[20px] items-center gap-0.5 rounded-[2px] border px-1.5 text-[10px] font-medium ${
+                        camFavOnly
+                          ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                          : "border-[var(--border-default)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                      }`}
+                    >
+                      <Star className={`h-2.5 w-2.5 ${camFavOnly ? "fill-current" : ""}`} />
+                      <span className="tabular-nums">{camFavCount}</span>
+                    </button>
+                  </div>
+
+                  {rigFeedback && inspectorTab === "camera" && (
+                    <div
+                      role="status"
+                      aria-live="polite"
+                      data-testid="scene3d-rig-feedback"
+                      className={`rounded-[2px] border px-1.5 py-1 text-[10px] leading-snug ${RIG_FEEDBACK_TONE_CLASS[rigFeedback.tone]}`}
+                    >
+                      {rigFeedback.message}
+                    </div>
+                  )}
+
+                  <div className="flex items-center gap-1">
+                    <input
+                      type="text"
+                      value={camBookmarkName}
+                      onChange={(e) => setCamBookmarkName(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && !isImeComposingKeyEvent(e)) {
+                          e.preventDefault();
+                          handleSaveCameraBookmark();
+                        }
+                      }}
+                      placeholder="構図名（例：正面ヒーロー）"
+                      aria-label="保存するカメラ構図名"
+                      data-testid="scene3d-cam-bookmark-name"
+                      className="h-[22px] min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      data-testid="scene3d-cam-bookmark-save"
+                      onClick={handleSaveCameraBookmark}
+                      className="flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                    >
+                      <Save className="h-3 w-3 shrink-0" />
+                      <span>構図保存</span>
+                    </button>
+                  </div>
+                  <input
+                    type="text"
+                    value={camBookmarkMemo}
+                    onChange={(e) => setCamBookmarkMemo(e.target.value)}
+                    placeholder="メモ（任意：カット用途など）"
+                    aria-label="カメラ構図のメモ"
+                    data-testid="scene3d-cam-bookmark-memo"
+                    className="h-[20px] w-full rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
+                  />
+                  <label className="flex h-[20px] items-center gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5">
+                    <Search className="h-2.5 w-2.5 shrink-0 text-[var(--text-muted)]" />
+                    <input
+                      type="search"
+                      value={camBookmarkQuery}
+                      onChange={(e) => setCamBookmarkQuery(e.target.value)}
+                      placeholder="構図を検索"
+                      aria-label="保存済みカメラ構図を検索"
+                      data-testid="scene3d-cam-bookmark-search"
+                      className="min-w-0 flex-1 bg-transparent text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+                    />
+                  </label>
+
+                  {visibleCameraBookmarks.length === 0 ? (
+                    <div
+                      data-testid="scene3d-cam-bookmarks-empty"
+                      className="rounded-[2px] border border-dashed border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-2 text-center text-[10px] text-[var(--text-muted)]"
+                    >
+                      {rigPresetState.cameraBookmarks.length === 0
+                        ? "保存済みの構図はありません。"
+                        : "条件に一致する構図がありません。"}
+                    </div>
+                  ) : (
+                    <div
+                      data-testid="scene3d-cam-bookmarks-list"
+                      className="max-h-36 space-y-1 overflow-y-auto pr-0.5"
+                    >
+                      {visibleCameraBookmarks.map((bm) => {
+                        const isFav = rigFavSet.has(bm.id);
+                        return (
+                          <div
+                            key={bm.id}
+                            data-testid="scene3d-cam-bookmark-item"
+                            className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 py-1 text-[10px]"
+                          >
+                            <div className="flex items-center justify-between gap-1">
+                              <div className="flex min-w-0 items-center gap-1">
+                                <button
+                                  type="button"
+                                  aria-label={`${bm.name} のお気に入り切替`}
+                                  aria-pressed={isFav}
+                                  data-testid="scene3d-cam-bookmark-fav-btn"
+                                  onClick={() => handleToggleRigFavorite(bm.id)}
+                                  className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-[2px] hover:bg-[var(--bg-hover)] ${
+                                    isFav
+                                      ? "text-[var(--tone-amber-fg)]"
+                                      : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                                  }`}
+                                >
+                                  <Star className={`h-3 w-3 ${isFav ? "fill-current" : ""}`} />
+                                </button>
+                                <span className="truncate font-medium text-[var(--text-primary)]">
+                                  {bm.name}
+                                </span>
+                              </div>
+                              <div className="flex shrink-0 items-center gap-1">
+                                <button
+                                  type="button"
+                                  data-testid="scene3d-cam-bookmark-apply"
+                                  onClick={() => handleApplyCameraBookmark(bm)}
+                                  className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)]"
+                                >
+                                  切替
+                                </button>
+                                <button
+                                  type="button"
+                                  aria-label={`${bm.name} を削除`}
+                                  data-testid="scene3d-cam-bookmark-delete"
+                                  onClick={() => handleDeleteCameraBookmark(bm)}
+                                  className="rounded-[2px] p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--btn-danger-fg)]"
+                                >
+                                  <Trash2 className="h-2.5 w-2.5" />
+                                </button>
+                              </div>
+                            </div>
+                            <div className="flex items-center justify-between gap-1 pl-5 text-[10px] text-[var(--text-muted)] tabular-nums">
+                              <span className="truncate">{bm.memo || "メモなし"}</span>
+                              <span className="shrink-0 font-mono">
+                                {bm.camera.fovDeg.toFixed(0)}° / {bm.camera.distance.toFixed(1)}
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
                 {/* 被写界深度（カメラボケ） */}
                 <div
                   data-testid="scene3d-dof-card"
@@ -2822,6 +3255,337 @@ export function Scene3DStudioPanel({
                   <p className="text-[10px] leading-tight text-[var(--text-muted)]">
                     {activeLightingRig.description}
                   </p>
+                </div>
+
+                {/* 自作スタジオ照明リグ（既定 5 種は削除保護） */}
+                <div
+                  data-testid="scene3d-custom-lighting-card"
+                  className="space-y-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/60 p-2"
+                >
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="flex items-center gap-1 text-[10px] font-semibold text-[var(--text-primary)]">
+                      <span>自作照明リグ</span>
+                      <span
+                        data-testid="scene3d-custom-lighting-count"
+                        className="rounded-[2px] bg-[var(--bg-panel)] px-1 text-[10px] font-mono tabular-nums text-[var(--text-secondary)]"
+                      >
+                        {rigPresetState.customLightingRigs.length}
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      data-testid="scene3d-light-fav-filter"
+                      aria-pressed={lightFavOnly}
+                      onClick={() => setLightFavOnly((v) => !v)}
+                      className={`flex h-[20px] items-center gap-0.5 rounded-[2px] border px-1.5 text-[10px] font-medium ${
+                        lightFavOnly
+                          ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                          : "border-[var(--border-default)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                      }`}
+                    >
+                      <Star className={`h-2.5 w-2.5 ${lightFavOnly ? "fill-current" : ""}`} />
+                      <span className="tabular-nums">{lightFavCount}</span>
+                    </button>
+                  </div>
+
+                  {rigFeedback && inspectorTab === "lighting" && (
+                    <div
+                      role="status"
+                      aria-live="polite"
+                      data-testid="scene3d-rig-feedback"
+                      className={`rounded-[2px] border px-1.5 py-1 text-[10px] leading-snug ${RIG_FEEDBACK_TONE_CLASS[rigFeedback.tone]}`}
+                    >
+                      {rigFeedback.message}
+                    </div>
+                  )}
+
+                  <div className="flex items-center gap-1">
+                    <input
+                      type="text"
+                      value={lightRigName}
+                      onChange={(e) => setLightRigName(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && !isImeComposingKeyEvent(e)) {
+                          e.preventDefault();
+                          handleSaveCustomLightingRig();
+                        }
+                      }}
+                      placeholder="照明名（例：金属強リム）"
+                      aria-label="保存する自作照明リグ名"
+                      data-testid="scene3d-light-rig-name"
+                      className="h-[22px] min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      data-testid="scene3d-light-rig-save"
+                      onClick={handleSaveCustomLightingRig}
+                      className="flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                    >
+                      <Save className="h-3 w-3 shrink-0" />
+                      <span>照明保存</span>
+                    </button>
+                  </div>
+                  <input
+                    type="text"
+                    value={lightRigMemo}
+                    onChange={(e) => setLightRigMemo(e.target.value)}
+                    placeholder="メモ（任意：商品撮影・ロゴ用など）"
+                    aria-label="自作照明リグのメモ"
+                    data-testid="scene3d-light-rig-memo"
+                    className="h-[20px] w-full rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
+                  />
+                  <label className="flex h-[20px] items-center gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5">
+                    <Search className="h-2.5 w-2.5 shrink-0 text-[var(--text-muted)]" />
+                    <input
+                      type="search"
+                      value={lightRigQuery}
+                      onChange={(e) => setLightRigQuery(e.target.value)}
+                      placeholder="自作照明を検索"
+                      aria-label="自作スタジオ照明リグを検索"
+                      data-testid="scene3d-light-rig-search"
+                      className="min-w-0 flex-1 bg-transparent text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+                    />
+                  </label>
+
+                  {visibleCustomLightingRigs.length === 0 ? (
+                    <div
+                      data-testid="scene3d-custom-lighting-empty"
+                      className="rounded-[2px] border border-dashed border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-2 text-center text-[10px] text-[var(--text-muted)]"
+                    >
+                      {rigPresetState.customLightingRigs.length === 0
+                        ? "保存済みの自作照明はありません（既定5種は保護されます）。"
+                        : "条件に一致する自作照明がありません。"}
+                    </div>
+                  ) : (
+                    <div
+                      data-testid="scene3d-custom-lighting-list"
+                      className="max-h-36 space-y-1 overflow-y-auto pr-0.5"
+                    >
+                      {visibleCustomLightingRigs.map((custom) => {
+                        const isFav = rigFavSet.has(custom.id);
+                        const baseSpec = getStudioLightingRig(custom.baseRigId);
+                        return (
+                          <div
+                            key={custom.id}
+                            data-testid="scene3d-custom-lighting-item"
+                            className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 py-1 text-[10px]"
+                          >
+                            <div className="flex items-center justify-between gap-1">
+                              <div className="flex min-w-0 items-center gap-1">
+                                <button
+                                  type="button"
+                                  aria-label={`${custom.name} のお気に入り切替`}
+                                  aria-pressed={isFav}
+                                  data-testid="scene3d-custom-lighting-fav-btn"
+                                  onClick={() => handleToggleRigFavorite(custom.id)}
+                                  className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-[2px] hover:bg-[var(--bg-hover)] ${
+                                    isFav
+                                      ? "text-[var(--tone-amber-fg)]"
+                                      : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                                  }`}
+                                >
+                                  <Star className={`h-3 w-3 ${isFav ? "fill-current" : ""}`} />
+                                </button>
+                                <span className="truncate font-medium text-[var(--text-primary)]">
+                                  {custom.name}
+                                </span>
+                              </div>
+                              <div className="flex shrink-0 items-center gap-1">
+                                <button
+                                  type="button"
+                                  data-testid="scene3d-custom-lighting-apply"
+                                  onClick={() => handleApplyCustomLightingRig(custom)}
+                                  className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)]"
+                                >
+                                  適用
+                                </button>
+                                <button
+                                  type="button"
+                                  aria-label={`${custom.name} を削除`}
+                                  data-testid="scene3d-custom-lighting-delete"
+                                  onClick={() => handleDeleteCustomLightingRig(custom)}
+                                  className="rounded-[2px] p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--btn-danger-fg)]"
+                                >
+                                  <Trash2 className="h-2.5 w-2.5" />
+                                </button>
+                              </div>
+                            </div>
+                            <div className="flex items-center justify-between gap-1 pl-5 text-[10px] text-[var(--text-muted)]">
+                              <span className="truncate">{custom.memo || "メモなし"}</span>
+                              <span className="shrink-0">{baseSpec.shortLabel}</span>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {/* 3D シーン構成仕様書 & カメラ・照明リグパック共有 */}
+                <div
+                  data-testid="scene3d-spec-share-card"
+                  className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/60"
+                >
+                  <button
+                    type="button"
+                    aria-expanded={specShareOpen}
+                    data-testid="scene3d-spec-share-toggle"
+                    onClick={() => setSpecShareOpen((v) => !v)}
+                    className="flex w-full items-center justify-between gap-1 px-2 py-1.5 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                  >
+                    <span className="flex items-center gap-1">
+                      <FileJson className="h-3 w-3 shrink-0" />
+                      <span>構成仕様書・共有パック</span>
+                    </span>
+                    {specShareOpen ? (
+                      <ChevronDown className="h-3 w-3 shrink-0" />
+                    ) : (
+                      <ChevronRight className="h-3 w-3 shrink-0" />
+                    )}
+                  </button>
+
+                  {specShareOpen && (
+                    <div
+                      data-testid="scene3d-spec-share-body"
+                      className="space-y-1.5 border-t border-[var(--border-subtle)] p-2"
+                    >
+                      <div className="grid grid-cols-2 gap-1">
+                        <button
+                          type="button"
+                          data-testid="scene3d-spec-export-md"
+                          onClick={() => {
+                            void handleGenerateSpecMarkdown(false);
+                          }}
+                          className="flex h-[22px] items-center justify-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                        >
+                          <FileText className="h-3 w-3 shrink-0" />
+                          <span>仕様書 MD</span>
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="scene3d-spec-export-csv"
+                          onClick={() => {
+                            void handleGenerateSpecCsv(false);
+                          }}
+                          className="flex h-[22px] items-center justify-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                        >
+                          <Download className="h-3 w-3 shrink-0" />
+                          <span>仕様書 CSV</span>
+                        </button>
+                      </div>
+                      <div className="grid grid-cols-2 gap-1">
+                        <button
+                          type="button"
+                          disabled={
+                            rigPresetState.cameraBookmarks.length === 0 &&
+                            rigPresetState.customLightingRigs.length === 0
+                          }
+                          data-testid="scene3d-rig-export-json"
+                          onClick={() => {
+                            void handleExportRigPackJson(false);
+                          }}
+                          className={`flex h-[22px] items-center justify-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${RIG_DISABLED_BTN_CLASS}`}
+                        >
+                          <Copy className="h-3 w-3 shrink-0" />
+                          <span>JSON 書出</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={
+                            rigPresetState.cameraBookmarks.length === 0 &&
+                            rigPresetState.customLightingRigs.length === 0
+                          }
+                          data-testid="scene3d-rig-download-json"
+                          onClick={() => {
+                            void handleExportRigPackJson(true);
+                          }}
+                          className={`flex h-[22px] items-center justify-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${RIG_DISABLED_BTN_CLASS}`}
+                        >
+                          <Download className="h-3 w-3 shrink-0" />
+                          <span>パック保存</span>
+                        </button>
+                      </div>
+                      <div className="flex items-center gap-1">
+                        <label className="flex min-w-0 flex-1 items-center gap-1 text-[10px] text-[var(--text-secondary)]">
+                          <span className="shrink-0">重複時</span>
+                          <select
+                            value={rigDuplicateMode}
+                            onChange={(e) =>
+                              setRigDuplicateMode(e.target.value as Scene3DDuplicateMode)
+                            }
+                            aria-label="重複リグの取り込み方法"
+                            data-testid="scene3d-rig-duplicate-mode"
+                            className="h-[22px] min-w-0 flex-1 rounded-[2px] border border-[var(--select-border)] bg-[var(--select-bg)] px-1 text-[10px] text-[var(--select-fg)] focus:border-[var(--accent-focus)] focus:outline-none"
+                          >
+                            <option value="skip">スキップ</option>
+                            <option value="rename">別名追加</option>
+                            <option value="overwrite">上書き</option>
+                          </select>
+                        </label>
+                        <input
+                          ref={rigFileInputRef}
+                          type="file"
+                          accept=".json,application/json"
+                          className="hidden"
+                          aria-label="リグパック JSON ファイルを選択"
+                          onChange={(e) => {
+                            void handleImportRigPackFile(e);
+                          }}
+                        />
+                        <button
+                          type="button"
+                          data-testid="scene3d-rig-file-btn"
+                          onClick={() => rigFileInputRef.current?.click()}
+                          className="flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                        >
+                          <Upload className="h-3 w-3 shrink-0" />
+                          <span>ファイル</span>
+                        </button>
+                      </div>
+                      <textarea
+                        value={specExchangeText}
+                        onChange={(e) => setSpecExchangeText(e.target.value)}
+                        rows={4}
+                        placeholder={
+                          specPreviewFormat === "markdown"
+                            ? "仕様書 Markdown または取り込む JSON を表示"
+                            : specPreviewFormat === "csv"
+                              ? "BOM付 CSV を表示"
+                              : "共有用 JSON パックを表示・貼り付け"
+                        }
+                        aria-label="構成仕様書または共有パックテキスト"
+                        data-testid="scene3d-spec-share-textarea"
+                        className="w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-1.5 font-mono text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
+                      />
+                      <div className="grid grid-cols-2 gap-1">
+                        <button
+                          type="button"
+                          disabled={specExchangeText.trim().length === 0}
+                          data-testid="scene3d-rig-import-json"
+                          onClick={() => handleImportRigPackText(specExchangeText)}
+                          className={`flex h-[22px] items-center justify-center gap-1 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${RIG_DISABLED_BTN_CLASS}`}
+                        >
+                          <Upload className="h-3 w-3 shrink-0" />
+                          <span>JSON 取込</span>
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="scene3d-spec-download-current"
+                          onClick={() => {
+                            if (specPreviewFormat === "csv") {
+                              void handleGenerateSpecCsv(true);
+                            } else {
+                              void handleGenerateSpecMarkdown(true);
+                            }
+                          }}
+                          className="flex h-[22px] items-center justify-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                        >
+                          <Download className="h-3 w-3 shrink-0" />
+                          <span>仕様書保存</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 {/* スタジオ HDRI 環境映り込み（ソフトボックス／暖色サンセット／ネオン夜景／自然光） */}
