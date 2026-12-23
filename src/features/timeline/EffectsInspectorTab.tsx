@@ -142,6 +142,8 @@ export function EffectsInspectorTab({
   const [analyzingMotion, setAnalyzingMotion] = useState(false);
   const [actionBusy, setActionBusy] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
+  const [shapeRepeaterError, setShapeRepeaterError] = useState<string | null>(null);
+  const activeError = localError ?? shapeRepeaterError;
   const [keyerByClip, setKeyerByClip] = useState<Record<string, KeyerConfig>>({});
   const mountedRef = useRef(true);
   const analyzingRef = useRef(false);
@@ -222,13 +224,13 @@ export function EffectsInspectorTab({
   if (!selectedClip || !activeClipKey || !activeKeyerConfig || !activeMotionState) {
     return (
       <div className="space-y-2.5 p-2.5">
-        {localError && (
+        {activeError && (
           <div
             role="alert"
             data-testid="effects-inspector-error"
             className="rounded-[3px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-2 py-1.5 text-[10px] text-[var(--btn-danger-fg)]"
           >
-            {localError}
+            {activeError}
           </div>
         )}
         <div className="p-3 text-center text-[11px] text-[var(--text-muted)]">
@@ -237,7 +239,7 @@ export function EffectsInspectorTab({
         <ShapeRepeaterSection
           projectId={projectId}
           initialOpen={initialShapeRepeaterOpen}
-          onError={setLocalError}
+          onError={setShapeRepeaterError}
         />
       </div>
     );
@@ -586,13 +588,13 @@ export function EffectsInspectorTab({
 
   return (
     <div className="space-y-2.5 p-2.5">
-      {localError && (
+      {activeError && (
         <div
           role="alert"
           data-testid="effects-inspector-error"
           className="rounded-[3px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-2 py-1.5 text-[10px] text-[var(--btn-danger-fg)]"
         >
-          {localError}
+          {activeError}
         </div>
       )}
 
@@ -1118,7 +1120,7 @@ export function EffectsInspectorTab({
       <ShapeRepeaterSection
         projectId={projectId}
         initialOpen={initialShapeRepeaterOpen}
-        onError={setLocalError}
+        onError={setShapeRepeaterError}
       />
     </div>
   );

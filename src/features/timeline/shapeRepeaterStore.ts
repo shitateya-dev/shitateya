@@ -63,6 +63,8 @@ export interface PackImportResult {
 const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 // biome-ignore lint/suspicious/noControlCharactersInRegex: reject control characters in preset text and JSON keys
 const CTRL_CHAR_RE = /[\x00-\x1F\x7F]/;
+const JSON_NUMBER_STICKY_RE = /-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/y;
+let customPresetIdSeq = 0;
 
 const snapshotsByProject = new Map<string, ProjectShapeRepeaterSnapshot>();
 const historiesByProject = new Map<string, HistoryBucket>();
@@ -361,7 +363,8 @@ export function validateStrictJsonText(
       }
       return fail("不正なリテラルです。");
     }
-    const numMatch = /^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/.exec(raw.slice(i));
+    JSON_NUMBER_STICKY_RE.lastIndex = i;
+    const numMatch = JSON_NUMBER_STICKY_RE.exec(raw);
     if (numMatch) {
       i += numMatch[0].length;
       return { ok: true };
@@ -779,7 +782,12 @@ export const shapeRepeaterStoreActions = {
       };
     }
 
-    const id = `custom_${nowMs.toString(36)}_${current.customPresets.length + 1}`;
+    const existingIds = new Set(current.customPresets.map((p) => p.id));
+    let id = "";
+    do {
+      customPresetIdSeq += 1;
+      id = `custom_${nowMs.toString(36)}_${customPresetIdSeq.toString(36)}`;
+    } while (existingIds.has(id));
     const created: CustomShapeRepeaterPreset = {
       id,
       name: textRes.name,

@@ -79,7 +79,9 @@ export function ShapeRepeaterPanel({
 }: ShapeRepeaterPanelProps) {
   const effectiveOpen = isOpen ?? initialOpen;
   const storeView = useShapeRepeaterStore(projectId);
-  const config = storeView.snapshot.config;
+  const storedConfig = storeView.snapshot.config;
+  const [draftConfig, setDraftConfig] = useState<ShapeRepeaterConfig | null>(null);
+  const config = draftConfig ?? storedConfig;
   const customPresets = storeView.snapshot.customPresets;
   const activePresetId = storeView.snapshot.activePresetId;
 
@@ -103,6 +105,8 @@ export function ShapeRepeaterPanel({
   timeSecRef.current = timeSec;
   const configRef = useRef(config);
   configRef.current = config;
+  const draftConfigRef = useRef<ShapeRepeaterConfig | null>(null);
+  draftConfigRef.current = draftConfig;
   const revokeTimersRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
   const prevProjectIdRef = useRef(projectId);
   const onErrorRef = useRef(onError);
@@ -126,9 +130,7 @@ export function ShapeRepeaterPanel({
   }, [config.strokeColorHex]);
 
   useEffect(() => {
-    if (storeView.storageError) {
-      reportError(storeView.storageError);
-    }
+    reportError(storeView.storageError);
   }, [storeView.storageError, reportError]);
 
   useEffect(() => {
@@ -152,11 +154,13 @@ export function ShapeRepeaterPanel({
       setPlaying(false);
       setTimeSec(0);
       timeSecRef.current = 0;
+      setDraftConfig(null);
+      draftConfigRef.current = null;
       setSubPanel("none");
       setStatusMessage(null);
-      reportError(null);
+      reportError(storeView.storageError);
     }
-  }, [projectId, reportError]);
+  }, [projectId, storeView.storageError, reportError]);
 
   useEffect(() => {
     if (!effectiveOpen) {
@@ -254,28 +258,52 @@ export function ShapeRepeaterPanel({
     );
   }, [activePresetId, customPresets]);
 
-  const triggerBlobDownload = (blob: Blob, filename: string) => {
+  const triggerBlobDownload = (blob: Blob, filename: string): boolean => {
     if (typeof URL === "undefined" || typeof URL.createObjectURL !== "function") {
       reportError("この環境ではファイルダウンロードに対応していません。");
+      return false;
+    }
+    try {
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = filename;
+      anchor.style.display = "none";
+      document.body.appendChild(anchor);
+      anchor.click();
+      document.body.removeChild(anchor);
+
+      const timer = setTimeout(() => {
+        revokeTimersRef.current.delete(timer);
+        URL.revokeObjectURL(url);
+      }, BLOB_REVOKE_DELAY_MS);
+      revokeTimersRef.current.add(timer);
+      return true;
+    } catch {
+      reportError("ファイルダウンロードの開始に失敗しました。");
+      return false;
+    }
+  };
+
+  const commitDraftIfPending = () => {
+    const pending = draftConfigRef.current;
+    if (!pending) return;
+    draftConfigRef.current = null;
+    setDraftConfig(null);
+    const res = shapeRepeaterStoreActions.updateConfig(projectId, pending, null);
+    if (!res.ok) {
+      reportError(res.message);
       return;
     }
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement("a");
-    anchor.href = url;
-    anchor.download = filename;
-    anchor.style.display = "none";
-    document.body.appendChild(anchor);
-    anchor.click();
-    document.body.removeChild(anchor);
-
-    const timer = setTimeout(() => {
-      revokeTimersRef.current.delete(timer);
-      URL.revokeObjectURL(url);
-    }, BLOB_REVOKE_DELAY_MS);
-    revokeTimersRef.current.add(timer);
+    reportError(null);
+    if (res.clamped && res.warnings.length > 0) {
+      setStatusMessage(res.warnings[0]);
+    }
   };
 
   const commitPatch = (patch: Partial<ShapeRepeaterConfig>, keepPreset = false) => {
+    draftConfigRef.current = null;
+    setDraftConfig(null);
     const res = shapeRepeaterStoreActions.updateConfig(
       projectId,
       patch,
@@ -361,7 +389,9 @@ export function ShapeRepeaterPanel({
       return;
     }
     const filename = sanitizeExportFilename(activePresetMeta?.name ?? "shape-repeater", "svg");
-    triggerBlobDownload(new Blob([svg], { type: "image/svg+xml;charset=utf-8" }), filename);
+    if (!triggerBlobDownload(new Blob([svg], { type: "image/svg+xml;charset=utf-8" }), filename)) {
+      return;
+    }
     reportError(null);
     setStatusMessage(`SVG（${filename}）を時刻 ${snapshotTime.toFixed(2)}s で書き出しました。`);
   };
@@ -378,7 +408,9 @@ export function ShapeRepeaterPanel({
         return;
       }
       const filename = sanitizeExportFilename(activePresetMeta?.name ?? "shape-repeater", "png");
-      triggerBlobDownload(result.blob, filename);
+      if (!triggerBlobDownload(result.blob, filename)) {
+        return;
+      }
       reportError(null);
       setStatusMessage(
         `透過 PNG（${result.sizePx}px・${filename}）を時刻 ${snapshotTime.toFixed(2)}s で書き出しました。`,
@@ -396,7 +428,11 @@ export function ShapeRepeaterPanel({
       activePresetMeta?.name ?? "shape-repeater-pack",
       "json",
     );
-    triggerBlobDownload(new Blob([json], { type: "application/json;charset=utf-8" }), filename);
+    if (
+      !triggerBlobDownload(new Blob([json], { type: "application/json;charset=utf-8" }), filename)
+    ) {
+      return;
+    }
     reportError(null);
     setStatusMessage(`共有パック（${filename}）を書き出しました。`);
   };
@@ -408,7 +444,9 @@ export function ShapeRepeaterPanel({
       note: activePresetMeta?.note,
     });
     const filename = sanitizeExportFilename(activePresetMeta?.name ?? "shape-repeater-spec", "md");
-    triggerBlobDownload(new Blob([md], { type: "text/markdown;charset=utf-8" }), filename);
+    if (!triggerBlobDownload(new Blob([md], { type: "text/markdown;charset=utf-8" }), filename)) {
+      return;
+    }
     reportError(null);
     setStatusMessage(`仕様シート Markdown（${filename}）を書き出しました。`);
   };
@@ -420,7 +458,9 @@ export function ShapeRepeaterPanel({
       note: activePresetMeta?.note,
     });
     const filename = sanitizeExportFilename(activePresetMeta?.name ?? "shape-repeater-spec", "csv");
-    triggerBlobDownload(new Blob([csv], { type: "text/csv;charset=utf-8" }), filename);
+    if (!triggerBlobDownload(new Blob([csv], { type: "text/csv;charset=utf-8" }), filename)) {
+      return;
+    }
     reportError(null);
     setStatusMessage(`仕様シート CSV（${filename}）を書き出しました。`);
   };
@@ -497,8 +537,15 @@ export function ShapeRepeaterPanel({
           onChange={(e) => {
             const parsed = Number(e.target.value);
             if (!Number.isFinite(parsed)) return;
-            commitPatch({ [key]: integer ? Math.round(parsed) : parsed });
+            const nextVal = integer ? Math.round(parsed) : parsed;
+            const base = draftConfigRef.current ?? storedConfig;
+            const nextDraft = { ...base, [key]: nextVal };
+            draftConfigRef.current = nextDraft;
+            setDraftConfig(nextDraft);
           }}
+          onPointerUp={commitDraftIfPending}
+          onKeyUp={commitDraftIfPending}
+          onBlur={commitDraftIfPending}
           className="st-range w-full"
         />
       </label>
@@ -567,6 +614,21 @@ export function ShapeRepeaterPanel({
       );
     }
     if (config.shape === "radial_line") {
+      if (inst.strokeWidth <= 0 && !inst.fillColorHex) {
+        return (
+          <line
+            key={inst.index}
+            x1={-half}
+            y1={0}
+            x2={half}
+            y2={0}
+            stroke="none"
+            strokeWidth={0}
+            opacity={0}
+            transform={transform}
+          />
+        );
+      }
       const lineStroke = inst.strokeWidth > 0 ? inst.strokeColorHex : fillAttr;
       const lineWidth = inst.strokeWidth > 0 ? inst.strokeWidth : Math.max(2, config.sizePx * 0.08);
       return (

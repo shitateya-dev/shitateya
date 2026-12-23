@@ -976,8 +976,8 @@ export function evaluateShapeRepeaterAtTime(
     }
 
     const cumulativeScale = baseStepRatio ** i;
-    const animScaleFactor =
-      timeSec === 0 && config.loopMode !== "once" && config.delayMs === 0 ? 1 : 0.72 + 0.28 * eased;
+    const clampedEased = Math.min(1, Math.max(0, eased));
+    const animScaleFactor = 1 + 0.28 * Math.sin(clampedEased * Math.PI);
     const scale = clampNum(cumulativeScale * animScaleFactor * pulse, 0.05, 8, 1);
 
     const animRotationDeg = eased * 360 * (config.layout === "radial" ? 0.25 : 0.125);
@@ -987,12 +987,7 @@ export function evaluateShapeRepeaterAtTime(
 
     const rampT = config.copies === 1 ? 0 : i / (config.copies - 1);
     const baseOpacity = config.startOpacity + (config.endOpacity - config.startOpacity) * rampT;
-    const opacity = clampNum(
-      baseOpacity * (0.65 + 0.35 * Math.min(1, Math.max(0, eased))),
-      0,
-      1,
-      1,
-    );
+    const opacity = clampNum(baseOpacity * (0.65 + 0.35 * clampedEased), 0, 1, 1);
 
     const hueShift = config.hueShiftPerCopyDeg * i;
     const lightShift = config.lightnessShiftPerCopyPct * i;
@@ -1117,11 +1112,23 @@ function buildShapeElementSvg(config: ShapeRepeaterConfig, inst: EvaluatedShapeI
       return `    <rect x="${formatSvgNumber(-half, 2)}" y="${formatSvgNumber(-h / 2, 2)}" width="${formatSvgNumber(config.sizePx, 2)}" height="${formatSvgNumber(h, 2)}" rx="${formatSvgNumber(rx, 2)}" ry="${formatSvgNumber(rx, 2)}" fill="${fillAttr}" stroke="${strokeAttr}" stroke-width="${swAttr}" opacity="${opAttr}" transform="${transform}"/>`;
     }
     case "radial_line": {
+      if (inst.strokeWidth <= 0 && !inst.fillColorHex) {
+        return `    <line x1="${formatSvgNumber(-half, 2)}" y1="0" x2="${formatSvgNumber(half, 2)}" y2="0" stroke="none" stroke-width="0" opacity="0" transform="${transform}"/>`;
+      }
       const lineStroke = inst.strokeWidth > 0 ? inst.strokeColorHex : fillAttr;
       const lineWidth = inst.strokeWidth > 0 ? inst.strokeWidth : Math.max(2, config.sizePx * 0.08);
       return `    <line x1="${formatSvgNumber(-half, 2)}" y1="0" x2="${formatSvgNumber(half, 2)}" y2="0" stroke="${lineStroke}" stroke-width="${formatSvgNumber(lineWidth, 2)}" stroke-linecap="round" opacity="${opAttr}" transform="${transform}"/>`;
     }
   }
+}
+
+function sanitizeSvgMetadataText(raw: string): string {
+  return stripLocalPaths(raw)
+    .replace(/\uFEFF/g, "")
+    .replace(/\b(?:javascript|vbscript|data)\s*:/gi, "[blocked]:")
+    .replace(/https?:\s*\/\//gi, "[external-uri]:")
+    .replace(/\/\//g, "/")
+    .replace(/-0\.0+(?![0-9])/g, "0");
 }
 
 export function buildShapeRepeaterSvg(
@@ -1140,7 +1147,7 @@ export function buildShapeRepeaterSvg(
     ),
   );
   const titleText = escapeXmlText(
-    stripLocalPaths(meta?.presetName?.trim() || "Shitateya Shape Repeater"),
+    sanitizeSvgMetadataText(meta?.presetName?.trim() || "Shitateya Shape Repeater"),
   );
   const descParts = [
     `shape=${config.shape}`,
@@ -1149,21 +1156,15 @@ export function buildShapeRepeaterSvg(
     `t=${formatSvgNumber(evaluated.timeSec, 3)}s`,
   ];
   if (meta?.note && meta.note.trim().length > 0) {
-    descParts.push(
-      stripLocalPaths(meta.note.trim()).replace(
-        /\b(?:javascript|vbscript|data)\s*:/gi,
-        "[blocked]:",
-      ),
-    );
+    descParts.push(sanitizeSvgMetadataText(meta.note.trim()));
   }
   const descText = escapeXmlText(descParts.join(" | "));
-  const titleTextClean = titleText.replace(/\b(?:javascript|vbscript|data)\s*:/gi, "[blocked]:");
   const body = evaluated.instances.map((inst) => buildShapeElementSvg(config, inst)).join("\n");
 
   return [
     '<?xml version="1.0" encoding="UTF-8"?>',
     `<svg xmlns="http://www.w3.org/2000/svg" version="1.1" width="${size}" height="${size}" viewBox="0 0 ${SHAPE_REPEATER_VIEWBOX_SIZE} ${SHAPE_REPEATER_VIEWBOX_SIZE}">`,
-    `  <title>${titleTextClean}</title>`,
+    `  <title>${titleText}</title>`,
     `  <desc>${descText}</desc>`,
     "  <g>",
     body,
@@ -1221,32 +1222,55 @@ export function validateGeneratedSvg(svg: string): {
   }
   XML_FORBIDDEN_CTRL_RE.lastIndex = 0;
 
-  if (/<!DOCTYPE|<!ENTITY/i.test(svg)) {
-    issues.push("DOCTYPE / ENTITY 宣言が含まれています。");
+  if (/<!DOCTYPE|<!ENTITY|<!\[CDATA\[|<\?xml-stylesheet/i.test(svg)) {
+    issues.push(
+      "禁止された XML 宣言・処理命令（DOCTYPE/ENTITY/CDATA/xml-stylesheet）が含まれています。",
+    );
   }
   if (/\b(?:javascript|vbscript|data)\s*:/i.test(svg)) {
     issues.push("危険な URI スキームが含まれています。");
   }
-  if (/&#(?:x0*(?:6a|4a|64|44)|0*(?:106|74|100|68));/i.test(svg)) {
-    issues.push("数値実体参照によるスキーム難読化の可能性があります。");
+  if (/&#(?:x[0-9a-fA-F]+|[0-9]+);/.test(svg)) {
+    issues.push("数値実体参照は許可されません。");
   }
-  if (/(?:^|[\s"'=])-0\.0+\b/.test(svg)) {
+  if (/-0\.0+(?![0-9])/.test(svg)) {
     issues.push("負ゼロ表記 (-0.0) が含まれています。");
   }
 
-  const tagRe = /<\s*\/?\s*([A-Za-z][A-Za-z0-9:_-]*)([^>]*)>/g;
-  for (const match of svg.matchAll(tagRe)) {
-    const tag = match[1].toLowerCase();
-    const attrsRaw = match[2];
+  const withoutXmlDecl = svg.replace(/^\s*<\?xml\s[^?]*\?>/, "");
+  const stack: string[] = [];
+  let sawSvgRoot = false;
+  let validWidth = false;
+  let validHeight = false;
+  let validViewBox = false;
+  let validXmlns = false;
+
+  const tagRe = /<\s*(\/?)\s*([A-Za-z][A-Za-z0-9:_-]*)([^>]*?)(\/?)>/g;
+  for (const match of withoutXmlDecl.matchAll(tagRe)) {
+    const isClosing = match[1] === "/";
+    const tag = match[2].toLowerCase();
+    const attrsRaw = match[3];
+    const isSelfClosing = match[4] === "/";
     if (!ALLOWED_SVG_TAGS.has(tag)) {
       issues.push(`非許可要素 <${tag}> が含まれています。`);
     }
-    if (match[0].startsWith("</")) continue;
+    if (isClosing) {
+      const expected = stack.pop();
+      if (expected !== tag) {
+        issues.push(`XML タグの不整合を検出しました（</${tag}>）。`);
+      }
+      continue;
+    }
+    if (!isSelfClosing) {
+      stack.push(tag);
+    }
 
-    const attrRe = /([A-Za-z_:][A-Za-z0-9_.:-]*)\s*=\s*"([^"]*)"/g;
+    const attrRe = /([A-Za-z_:][A-Za-z0-9_.:-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
+    let strippedAttrs = attrsRaw;
     for (const attrMatch of attrsRaw.matchAll(attrRe)) {
+      strippedAttrs = strippedAttrs.replace(attrMatch[0], " ");
       const name = attrMatch[1];
-      const value = attrMatch[2];
+      const value = attrMatch[2] ?? attrMatch[3] ?? "";
       const lowerName = name.toLowerCase();
       if (lowerName.startsWith("on")) {
         issues.push(`イベント属性 ${name} が含まれています。`);
@@ -1257,15 +1281,47 @@ export function validateGeneratedSvg(svg: string): {
       } else if (lowerName === "xmlns") {
         if (value !== "http://www.w3.org/2000/svg") {
           issues.push(`不正な xmlns: ${value}`);
+        } else if (tag === "svg") {
+          validXmlns = true;
         }
       } else if (/(?:https?:|\/\/)/i.test(value)) {
         issues.push(`属性 ${name} に外部 URI が含まれています。`);
+      } else if (tag === "svg") {
+        if (name === "width") {
+          const w = Number(value);
+          validWidth = Number.isFinite(w) && w > 0;
+        } else if (name === "height") {
+          const h = Number(value);
+          validHeight = Number.isFinite(h) && h > 0;
+        } else if (name === "viewBox") {
+          const parts = value.trim().split(/\s+/).map(Number);
+          validViewBox =
+            parts.length === 4 &&
+            parts.every((p) => Number.isFinite(p)) &&
+            parts[2] > 0 &&
+            parts[3] > 0;
+        }
       }
+    }
+    if (strippedAttrs.trim().length > 0) {
+      issues.push(`不正な属性構文を検出しました（<${tag}>）。`);
+    }
+    if (tag === "svg") {
+      sawSvgRoot = true;
     }
   }
 
-  if (!svg.includes('xmlns="http://www.w3.org/2000/svg"')) {
-    issues.push('xmlns="http://www.w3.org/2000/svg" がありません。');
+  if (stack.length > 0) {
+    issues.push(`閉じられていない XML 要素が残っています: ${stack.join(", ")}`);
+  }
+  if (!sawSvgRoot || !validXmlns) {
+    issues.push('xmlns="http://www.w3.org/2000/svg" を持つ <svg> ルートがありません。');
+  }
+  if (!validWidth || !validHeight) {
+    issues.push("<svg> の width / height は正の有限数である必要があります。");
+  }
+  if (!validViewBox) {
+    issues.push("<svg> の viewBox が不正です。");
   }
   return { ok: issues.length === 0, issues };
 }
@@ -1382,6 +1438,10 @@ export function renderShapeRepeaterToCanvas(
 
     traceShapePathOnContext(ctx, config);
     if (config.shape === "radial_line") {
+      if (inst.strokeWidth <= 0 && !inst.fillColorHex) {
+        ctx.restore();
+        continue;
+      }
       ctx.strokeStyle =
         inst.strokeWidth > 0 ? inst.strokeColorHex : (inst.fillColorHex ?? config.strokeColorHex);
       ctx.lineWidth = inst.strokeWidth > 0 ? inst.strokeWidth : Math.max(2, config.sizePx * 0.08);
@@ -1436,16 +1496,17 @@ export async function exportShapeRepeaterPngBlob(
 }
 
 export function sanitizeCsvTextCell(raw: string): string {
-  const cleaned = stripLocalPaths(stripXmlForbiddenChars(raw ?? ""));
-  const trimmedLeading = cleaned.replace(/^[\t ]+/, "");
+  const cleaned = stripLocalPaths(stripXmlForbiddenChars(raw ?? "")).replace(/\uFEFF/g, "");
+  const trimmedLeading = cleaned.replace(/^[\s\u3000]+/, "");
+  const startsWithCtrl =
+    cleaned.length > 0 && (cleaned[0] === "\t" || cleaned[0] === "\r" || cleaned[0] === "\n");
   const needsFormulaGuard =
-    trimmedLeading.length > 0 &&
-    (trimmedLeading[0] === "=" ||
-      trimmedLeading[0] === "+" ||
-      trimmedLeading[0] === "-" ||
-      trimmedLeading[0] === "@" ||
-      cleaned[0] === "\t" ||
-      cleaned[0] === "\r");
+    startsWithCtrl ||
+    (trimmedLeading.length > 0 &&
+      (trimmedLeading[0] === "=" ||
+        trimmedLeading[0] === "+" ||
+        trimmedLeading[0] === "-" ||
+        trimmedLeading[0] === "@"));
   const guarded = needsFormulaGuard ? `'${cleaned}` : cleaned;
   return `"${guarded.replace(/"/g, '""')}"`;
 }

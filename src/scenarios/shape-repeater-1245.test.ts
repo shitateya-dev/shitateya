@@ -161,6 +161,27 @@ describe("Issue #1245: モーショングラフィックス図形リピーター
       }
     }
 
+    // 作品切替時の破損 localStorage 復旧エラー通知
+    mockStorage.setItem(getShapeRepeaterStorageKey("proj-corrupt"), "{broken-json");
+    expect(getShapeRepeaterStoreView("proj-corrupt").storageError).toBeTruthy();
+
+    // 周期境界 t=0 と t=durationSec のスケール連続性（delayMs=0, loop, bpmSync=false）
+    const loopCfg = {
+      ...DEFAULT_SHAPE_REPEATER_CONFIG,
+      layout: "linear" as const,
+      copies: 2,
+      delayMs: 0,
+      durationSec: 2,
+      loopMode: "loop" as const,
+      bpmSyncEnabled: false,
+    };
+    const atStart = evaluateShapeRepeaterAtTime(loopCfg, 0);
+    const atEnd = evaluateShapeRepeaterAtTime(loopCfg, 2);
+    const atNear = evaluateShapeRepeaterAtTime(loopCfg, 0.01);
+    expect(atStart.instances[0].scale).toBeCloseTo(1, 3);
+    expect(atEnd.instances[0].scale).toBeCloseTo(1, 3);
+    expect(Math.abs(atNear.instances[0].scale - atStart.instances[0].scale)).toBeLessThan(0.05);
+
     // 複利乗算スケール検証（time=0, delay=0, loop, bpmSync=false で animScaleFactor=1）
     const scaleRes = evaluateShapeRepeaterAtTime(
       {
@@ -334,12 +355,47 @@ describe("Issue #1245: モーショングラフィックス図形リピーター
     expect(svg).toContain('xmlns="http://www.w3.org/2000/svg"');
     expect(svg).toContain("&lt;script&gt;");
 
-    // 危険 SVG は検証で確実に弾かれる
+    // 危険 SVG は検証で確実に弾かれる（単一引用符・数値実体参照・xml-stylesheet・CDATA・未閉じ・負ゼロ・viewBox・width=0）
     expect(validateGeneratedSvg('<svg xmlns="http://www.w3.org/2000/svg"><script/></svg>').ok).toBe(
       false,
     );
     expect(
       validateGeneratedSvg('<svg xmlns="http://www.w3.org/2000/svg"><g onclick="x"/></svg>').ok,
+    ).toBe(false);
+    expect(
+      validateGeneratedSvg(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 10 10'><g onclick='alert(1)'/></svg>",
+      ).ok,
+    ).toBe(false);
+    expect(
+      validateGeneratedSvg(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 10 10'><g href='https://evil.example'/></svg>",
+      ).ok,
+    ).toBe(false);
+    expect(
+      validateGeneratedSvg(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 10 10"><title>j&#97;vascript:alert(1)</title></svg>',
+      ).ok,
+    ).toBe(false);
+    expect(
+      validateGeneratedSvg(
+        '<?xml-stylesheet type="text/xsl" href="evil.xsl"?><svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 10 10"/>',
+      ).ok,
+    ).toBe(false);
+    expect(
+      validateGeneratedSvg(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 10 10"><g transform="translate(-0.0 0)"/></svg>',
+      ).ok,
+    ).toBe(false);
+    expect(
+      validateGeneratedSvg(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="0" height="10" viewBox="0 0 10 10"/>',
+      ).ok,
+    ).toBe(false);
+    expect(
+      validateGeneratedSvg(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 10 10"><g>',
+      ).ok,
     ).toBe(false);
     expect(
       validateGeneratedSvg('<svg xmlns="http://www.w3.org/2000/svg"><foreignObject/></svg>').ok,
@@ -355,6 +411,53 @@ describe("Issue #1245: モーショングラフィックス図形リピーター
     expect(validateGeneratedSvg('<svg xmlns="http://www.w3.org/2000/svg" width="-0.0"/>').ok).toBe(
       false,
     );
+
+    // プリセット名に外部 URI / -0.0 / BOM が含まれても自身が出力する SVG は常に安全検証を通過
+    const metaSvg = buildShapeRepeaterSvg(DEFAULT_SHAPE_REPEATER_CONFIG, 0, {
+      presetName: "テスト https://example.com -0.0 \uFEFF",
+      note: "参照 //cdn.example.com/a.js -0.00",
+    });
+    expect(validateGeneratedSvg(metaSvg).ok).toBe(true);
+    expect(metaSvg).not.toContain("https://");
+    expect(metaSvg).not.toContain("//cdn.example.com");
+    expect(metaSvg).not.toContain("-0.0");
+
+    // radial_line 不可視状態（塗り OFF・線幅 0）は SVG・Canvas PNG の両方で stroke されない
+    const lineStrokeSpy = vi.fn();
+    const fakeLineCanvas = {
+      width: 0,
+      height: 0,
+      getContext: () => ({
+        clearRect: vi.fn(),
+        save: vi.fn(),
+        restore: vi.fn(),
+        scale: vi.fn(),
+        translate: vi.fn(),
+        rotate: vi.fn(),
+        beginPath: vi.fn(),
+        moveTo: vi.fn(),
+        lineTo: vi.fn(),
+        fill: vi.fn(),
+        stroke: lineStrokeSpy,
+        globalAlpha: 1,
+        fillStyle: "",
+        strokeStyle: "",
+        lineWidth: 1,
+        lineCap: "butt",
+      }),
+    } as unknown as HTMLCanvasElement;
+    renderShapeRepeaterToCanvas(
+      fakeLineCanvas,
+      {
+        ...DEFAULT_SHAPE_REPEATER_CONFIG,
+        shape: "radial_line",
+        fillEnabled: false,
+        strokeWidth: 0,
+      },
+      0,
+      128,
+    );
+    expect(lineStrokeSpy).not.toHaveBeenCalled();
 
     // ファイル名サニタイズ
     expect(sanitizeExportFilename("../CON", "svg")).toBe("shape-repeater.svg");
@@ -426,6 +529,10 @@ describe("Issue #1245: モーショングラフィックス図形リピーター
     expect(csv).not.toContain("file://");
     expect(csv).not.toContain("\\\\srv\\share");
     expect(sanitizeCsvTextCell("  @cmd")).toBe(`"'  @cmd"`);
+    expect(sanitizeCsvTextCell("\t")).toBe(`"'\t"`);
+    expect(sanitizeCsvTextCell("\n=1+1")).toBe(`"'\n=1+1"`);
+    expect(sanitizeCsvTextCell("\u3000=SUM(1,2)")).toBe(`"'\u3000=SUM(1,2)"`);
+    expect(sanitizeCsvTextCell("\uFEFFabc")).toBe(`"abc"`);
     expect(stripLocalPaths("C:\\Users\\bob\\x.png")).toBe("[path-removed]");
 
     // Markdown 無害化
@@ -482,6 +589,21 @@ describe("Issue #1245: モーショングラフィックス図形リピーター
     expect(validateStrictJsonText('{"constructor":1}').ok).toBe(false);
     expect(validateStrictJsonText('{"a\\u0000b":1}').ok).toBe(false);
     expect(validateStrictJsonText('{"\\u0061":1,"a":2}').ok).toBe(false);
+
+    // 削除後の同一 ms 新規作成で ID 重複しない
+    const pA = shapeRepeaterStoreActions.saveCustomPreset("proj-id", "one", "");
+    const pB = shapeRepeaterStoreActions.saveCustomPreset("proj-id", "two", "");
+    expect(pA.ok && pB.ok).toBe(true);
+    if (pA.ok) shapeRepeaterStoreActions.deleteCustomPreset("proj-id", pA.preset?.id ?? "");
+    const pC = shapeRepeaterStoreActions.saveCustomPreset("proj-id", "three", "");
+    expect(pC.ok).toBe(true);
+    expect(pC.preset?.id).not.toBe(pB.preset?.id);
+
+    // 1 MiB・10,000 ノード近傍の巨大数値配列でも O(N) で即座に検証完了（DoS 回帰）
+    const manyNums = `{"a":[${Array(9980).fill("0").join(",")}],"b":"${"x".repeat(950_000)}"}`;
+    const startMs = Date.now();
+    expect(validateStrictJsonText(manyNums).ok).toBe(true);
+    expect(Date.now() - startMs).toBeLessThan(1000);
 
     // 暗黙丸め拒否（copies 範囲外）
     expect(
