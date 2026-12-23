@@ -105,11 +105,15 @@ class TestNode {
       list.filter((entry) => !(entry.fn === fn && entry.capture === capture)),
     );
   }
+  private _textContent = "";
   get textContent(): string {
-    return this.childNodes.map((c) => c.textContent).join("");
+    return this.childNodes.length > 0
+      ? this.childNodes.map((c) => c.textContent).join("")
+      : this._textContent;
   }
-  set textContent(_val: string) {
+  set textContent(val: string) {
     this.childNodes = [];
+    this._textContent = String(val);
   }
   contains(other: TestNode | null): boolean {
     let cur = other;
@@ -589,6 +593,41 @@ describe("Issue #1189: SpeedRampPanel & AudioSpatialPitchPanel 徹底 QA", () =>
       expect(onChange).toHaveBeenCalledTimes(0);
     }
 
+    // 無効ドラフト中に再フォーカスしても下書きが保持され、パネル Escape で有効値復帰＋aria-invalid 解除
+    await act(async () => {
+      callHandler(speedInput, "onFocus", {});
+    });
+    expect(speedInput.value).toBe("2.5xyz");
+    const panelEl = must(harness.container.findByTestId("speed-ramp-panel"), "panel");
+    const panelEsc = makeKeyEvent(panelEl, { key: "Escape" });
+    await act(async () => {
+      callHandler(panelEl, "onKeyDown", panelEsc);
+    });
+    expect(panelEsc.preventDefault).toHaveBeenCalledTimes(1);
+    expect(speedInput.getAttribute("aria-invalid")).toBeNull();
+    expect(speedInput.value).toBe(String(cfg.points[0]?.speed));
+
+    // Delete / Backspace の repeat: true 長押しでは速度点を削除しない
+    const speedPointNode = must(
+      harness.container
+        .querySelectorAll("circle")
+        .find((c) => c.getAttribute("data-speed-point-id") === cfg.points[0]?.id),
+      "speed point circle",
+    );
+    await act(async () => {
+      callHandler(
+        speedPointNode,
+        "onKeyDown",
+        makeKeyEvent(speedPointNode, { key: "Delete", repeat: true }),
+      );
+      callHandler(
+        speedPointNode,
+        "onKeyDown",
+        makeKeyEvent(speedPointNode, { key: "Backspace", repeat: true }),
+      );
+    });
+    expect(onChange).toHaveBeenCalledTimes(0);
+
     // 全角数字・全角小数点は正規化して 1 回だけ確定（IME/repeat は無視）
     await act(async () => {
       speedInput.value = "２．５";
@@ -747,38 +786,87 @@ describe("Issue #1189: SpeedRampPanel & AudioSpatialPitchPanel 徹底 QA", () =>
     );
     const importBtn = must(harness.container.findByTestId("speed-ramp-import-json"), "importBtn");
 
-    const badJsonCases = [
-      buildDeepJson(30),
-      `{"schema":"${SPEED_RAMP_PACK_SCHEMA}","presets":[{"name":"a\\nb","sourceDurationMs":4000,"config":{"points":[],"freezes":[]}}]}`,
-      `{"__proto__":{"polluted":true},"schema":"${SPEED_RAMP_PACK_SCHEMA}","presets":[]}`,
-      `{"schema":"${SPEED_RAMP_PACK_SCHEMA}","presets":[{"name":"bad","config":{"points":[{"sourceTimeMs":1e309,"speed":2}]}}]}`,
-      `{"schema":"${SPEED_RAMP_PACK_SCHEMA}","presets":[{"name":"bad\u0007","sourceDurationMs":4000,"config":{"points":[],"freezes":[]}}]}`,
-      " ".repeat(1_048_577),
+    const over1MiBJson = `{"schema":"${SPEED_RAMP_PACK_SCHEMA}","presets":[],"pad":"${"a".repeat(1_048_576)}"}`;
+    const manyNodesJson = `{"schema":"${SPEED_RAMP_PACK_SCHEMA}","presets":[${Array.from({ length: 10_005 }, () => "0").join(",")}]}`;
+    const badJsonCases: Array<{ readonly raw: string; readonly expected?: string }> = [
+      { raw: buildDeepJson(30), expected: "24 階層" },
+      { raw: manyNodesJson, expected: "10,000 件" },
+      {
+        raw: `{"schema":"${SPEED_RAMP_PACK_SCHEMA}","presets":[{"name":"a\\nb","sourceDurationMs":4000,"config":{"points":[],"freezes":[]}}]}`,
+      },
+      { raw: `{"__proto__":{"polluted":true},"schema":"${SPEED_RAMP_PACK_SCHEMA}","presets":[]}` },
+      {
+        raw: `{"schema":"${SPEED_RAMP_PACK_SCHEMA}","presets":[{"a\\u0007":1,"name":"ok"}]}`,
+        expected: "キー名",
+      },
+      {
+        raw: `{"schema":"${SPEED_RAMP_PACK_SCHEMA}","presets":[{"name":"bad","config":{"points":[{"sourceTimeMs":1e309,"speed":2}]}}]}`,
+        expected: "非有限",
+      },
+      {
+        raw: `{"schema":"${SPEED_RAMP_PACK_SCHEMA}","presets":[{"name":"bad\u0007","sourceDurationMs":4000,"config":{"points":[],"freezes":[]}}]}`,
+      },
+      { raw: over1MiBJson, expected: "1 MiB" },
     ];
-    for (const bad of badJsonCases) {
+    for (const { raw, expected } of badJsonCases) {
       await act(async () => {
-        shareArea.value = bad;
+        shareArea.value = raw;
         callHandler(shareArea, "onChange", { target: shareArea });
       });
       await act(async () => {
         callHandler(importBtn, "onClick", {});
       });
-      expect(shareArea.getAttribute("aria-invalid"), `bad len=${bad.length}`).toBe("true");
-      expect(harness.container.findByTestId("speed-ramp-tool-feedback")?.getAttribute("role")).toBe(
-        "alert",
-      );
+      expect(shareArea.getAttribute("aria-invalid"), `bad len=${raw.length}`).toBe("true");
+      const fb = harness.container.findByTestId("speed-ramp-tool-feedback");
+      expect(fb?.getAttribute("role")).toBe("alert");
+      if (expected) {
+        expect(fb?.textContent).toContain(expected);
+      }
     }
+
+    // 検索欄の制御文字拒否 + aria-invalid（見本ドロワーへ切り替えて検証）
+    await act(async () => {
+      callHandler(
+        must(harness.container.findByTestId("speed-ramp-presets-drawer-toggle"), "reopenPresets"),
+        "onClick",
+        {},
+      );
+    });
+    const searchInput = must(harness.container.findByTestId("speed-ramp-preset-search"), "search");
+    await act(async () => {
+      searchInput.value = "a\u0007b";
+      callHandler(searchInput, "onChange", { target: searchInput });
+    });
+    expect(searchInput.getAttribute("aria-invalid")).toBe("true");
+    await act(async () => {
+      searchInput.value = "";
+      callHandler(searchInput, "onChange", { target: searchInput });
+    });
+    expect(searchInput.getAttribute("aria-invalid")).toBeNull();
+    // 共有ドロワーへ戻す（再マウントされるため参照を再取得）
+    await act(async () => {
+      callHandler(
+        must(harness.container.findByTestId("speed-ramp-share-drawer-toggle"), "reopenShare"),
+        "onClick",
+        {},
+      );
+    });
+    const shareArea2 = must(
+      harness.container.findByTestId("speed-ramp-share-textarea"),
+      "shareArea2",
+    );
+    const importBtn2 = must(harness.container.findByTestId("speed-ramp-import-json"), "importBtn2");
 
     // 0件取込（空配列 & 全件スキップ）→ 下書き保持 + role="alert"
     const emptyPack = JSON.stringify({ schema: SPEED_RAMP_PACK_SCHEMA, presets: [] }, null, 2);
     await act(async () => {
-      shareArea.value = emptyPack;
-      callHandler(shareArea, "onChange", { target: shareArea });
+      shareArea2.value = emptyPack;
+      callHandler(shareArea2, "onChange", { target: shareArea2 });
     });
     await act(async () => {
-      callHandler(importBtn, "onClick", {});
+      callHandler(importBtn2, "onClick", {});
     });
-    expect(shareArea.value).toBe(emptyPack);
+    expect(shareArea2.value).toBe(emptyPack);
     expect(harness.container.findByTestId("speed-ramp-tool-feedback")?.getAttribute("role")).toBe(
       "alert",
     );
@@ -801,13 +889,13 @@ describe("Issue #1189: SpeedRampPanel & AudioSpatialPitchPanel 徹底 QA", () =>
       2,
     );
     await act(async () => {
-      shareArea.value = validFormatted;
-      callHandler(shareArea, "onChange", { target: shareArea });
+      shareArea2.value = validFormatted;
+      callHandler(shareArea2, "onChange", { target: shareArea2 });
     });
     await act(async () => {
-      callHandler(importBtn, "onClick", {});
+      callHandler(importBtn2, "onClick", {});
     });
-    expect(shareArea.getAttribute("aria-invalid")).toBeNull();
+    expect(shareArea2.getAttribute("aria-invalid")).toBeNull();
     expect(harness.container.findByTestId("speed-ramp-tool-feedback")?.getAttribute("role")).toBe(
       "status",
     );
@@ -876,19 +964,90 @@ describe("Issue #1189: SpeedRampPanel & AudioSpatialPitchPanel 徹底 QA", () =>
       "status",
     );
 
-    // 連続ダウンロード中にアンマウント → 残り URL を全回収
+    // クリップボード非対応 & anchor.click 例外時は即時解放と role="alert"
+    vi.stubGlobal("navigator", { clipboard: undefined });
+    await act(async () => {
+      await callHandler(
+        must(harness.container.findByTestId("speed-ramp-share-copy"), "shareCopyNoApi"),
+        "onClick",
+        {},
+      );
+    });
+    expect(harness.container.findByTestId("speed-ramp-tool-feedback")?.getAttribute("role")).toBe(
+      "alert",
+    );
+    harness.doc.onCreateElement = (el) => {
+      if (el.tagName === "A") {
+        el.clickHook = () => {
+          throw new Error("download blocked");
+        };
+      }
+    };
     await act(async () => {
       callHandler(
-        must(harness.container.findByTestId("speed-ramp-share-download"), "dlBtnB"),
+        must(harness.container.findByTestId("speed-ramp-share-download"), "dlFail"),
         "onClick",
         {},
       );
     });
     await Promise.resolve();
-    expect(createdUrls).toHaveLength(2);
-    expect(revokedUrls).toHaveLength(1);
-    await harness.unmount();
     expect(revokedUrls).toContain("blob:test-2");
+    expect(harness.container.findByTestId("speed-ramp-tool-feedback")?.getAttribute("role")).toBe(
+      "alert",
+    );
+
+    // 正常ダウンロード予約中にアンマウント → 残り URL を全回収
+    harness.doc.onCreateElement = (el) => {
+      if (el.tagName === "A") el.clickHook = () => {};
+    };
+    await act(async () => {
+      callHandler(
+        must(harness.container.findByTestId("speed-ramp-share-download"), "dlPending"),
+        "onClick",
+        {},
+      );
+    });
+    await Promise.resolve();
+    expect(revokedUrls).not.toContain("blob:test-3");
+
+    // クリップ切替後の初回編集が親 onChange へ届き、activeDrawer・検索条件は維持される
+    onChange.mockClear();
+    await act(async () => {
+      callHandler(
+        must(harness.container.findByTestId("speed-ramp-reverse-toggle"), "revToggle"),
+        "onClick",
+        {},
+      );
+    });
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(harness.container.findByTestId("speed-ramp-share-drawer")).not.toBeNull();
+
+    // 同期連打ロック & 例外可視化（同一ティック 2 連打は 1 回のみ実行）
+    const throwingOnChange = vi.fn(() => {
+      throw new Error("boom");
+    });
+    await harness.render(
+      createElement(SpeedRampPanel, {
+        clipId: "clip_b",
+        sourceDurationMs: 6000,
+        playheadOffsetMs: 0,
+        config: cfg,
+        onChange: throwingOnChange,
+      }),
+    );
+    const revBtn = must(harness.container.findByTestId("speed-ramp-reverse-toggle"), "revBtn");
+    await act(async () => {
+      callHandler(revBtn, "onClick", {});
+      callHandler(revBtn, "onClick", {});
+    });
+    expect(throwingOnChange).toHaveBeenCalledTimes(1);
+    expect(harness.container.findByTestId("speed-ramp-tool-feedback")?.getAttribute("role")).toBe(
+      "alert",
+    );
+
+    // 連続ダウンロード中にアンマウント → 残り URL を全回収
+    await harness.unmount();
+    expect(revokedUrls).toContain("blob:test-3");
 
     // 二重マウントの useId 一意性 & window keydown リスナーゼロ検査
     const src = readFileSync(
@@ -999,24 +1158,72 @@ describe("Issue #1189: SpeedRampPanel & AudioSpatialPitchPanel 徹底 QA", () =>
       "importArea",
     );
     const importBtn = must(harness.container.findByTestId("spatial-import-json-btn"), "importBtn");
-    for (const bad of [
-      buildDeepJson(30),
-      `{"__proto__":{"x":1},"presets":[]}`,
-      `{"presets":[{"name":"x\\ny","params":{"reverb":{"enabled":true}}}]}`,
-      `{"presets":[{"name":"x","params":{"reverb":{"decaySec":1e309}}}]}`,
+    const over1MiBSpatial = `{"schema":"${AUDIO_SPATIAL_PRESET_PACK_SCHEMA}","presets":[],"pad":"${"a".repeat(1_048_576)}"}`;
+    const manyNodesSpatial = `{"presets":[${Array.from({ length: 10_005 }, () => "0").join(",")}]}`;
+    for (const { raw, expected } of [
+      { raw: buildDeepJson(30), expected: "24 階層" },
+      { raw: manyNodesSpatial, expected: "10,000 件" },
+      { raw: `{"__proto__":{"x":1},"presets":[]}` },
+      { raw: `{"presets":[{"a\\u0007":1,"name":"ok"}]}`, expected: "キー名" },
+      { raw: `{"presets":[{"name":"x\\ny","params":{"reverb":{"enabled":true}}}]}` },
+      {
+        raw: `{"presets":[{"name":"x","params":{"reverb":{"decaySec":1e309}}}]}`,
+        expected: "非有限",
+      },
+      { raw: over1MiBSpatial, expected: "1 MiB" },
     ]) {
       await act(async () => {
-        importArea.value = bad;
+        importArea.value = raw;
         callHandler(importArea, "onChange", { target: importArea });
       });
       await act(async () => {
         callHandler(importBtn, "onClick", {});
       });
       expect(importArea.getAttribute("aria-invalid")).toBe("true");
-      expect(
-        harness.container.findByTestId("spatial-exchange-feedback")?.getAttribute("role"),
-      ).toBe("alert");
+      const fb = harness.container.findByTestId("spatial-exchange-feedback");
+      expect(fb?.getAttribute("role")).toBe("alert");
+      if (expected) {
+        expect(fb?.textContent).toContain(expected);
+      }
     }
+
+    // 整形済み正規 JSON の新規取り込み成功（誤警告ゼロ）
+    const validImportPack = JSON.stringify(
+      {
+        schema: AUDIO_SPATIAL_PRESET_PACK_SCHEMA,
+        version: 1,
+        presets: [
+          {
+            name: "整形新規プリセット",
+            note: "整形済み",
+            params: {
+              reverb: {
+                enabled: true,
+                roomPreset: "small_room",
+                roomSize: 0.4,
+                decaySec: 1.2,
+                preDelayMs: 12,
+                damping: 0.5,
+                wetMix: 0.3,
+              },
+            },
+          },
+        ],
+      },
+      null,
+      2,
+    );
+    await act(async () => {
+      importArea.value = validImportPack;
+      callHandler(importArea, "onChange", { target: importArea });
+    });
+    await act(async () => {
+      callHandler(importBtn, "onClick", {});
+    });
+    expect(importArea.getAttribute("aria-invalid")).toBeNull();
+    expect(harness.container.findByTestId("spatial-exchange-feedback")?.getAttribute("role")).toBe(
+      "status",
+    );
 
     const dupPack = JSON.stringify(
       {
@@ -1129,24 +1336,184 @@ describe("Issue #1189: SpeedRampPanel & AudioSpatialPitchPanel 徹底 QA", () =>
     await Promise.resolve();
     expect(currentChain.spatial.reverb.wetMix).toBeCloseTo(chainB.spatial.reverb.wetMix, 2);
 
-    // Escape 可視制御: 閉じたドロワー時は preventDefault せず、開いた可視通知は解除する
+    // Escape 可視制御: まず可視の presetFeedback/exchangeFeedback を消去し、
+    // 再度 exchangeFeedback のみを作ってドロワーを閉じた状態では Escape を消費しないことを確認
     const rootDetails = must(
       harness.container.findByTestId("audio-spatial-pitch-panel"),
       "rootDetails",
     );
+    const exchangeToggle = must(
+      harness.container.findByTestId("spatial-exchange-toggle"),
+      "exchangeToggle",
+    );
+    const clearBothEsc = makeKeyEvent(rootDetails, { key: "Escape" });
+    await act(async () => {
+      callHandler(rootDetails, "onKeyDown", clearBothEsc);
+    });
+    expect(clearBothEsc.preventDefault).toHaveBeenCalledTimes(1);
+    expect(harness.container.findByTestId("spatial-preset-feedback")).toBeNull();
+    expect(harness.container.findByTestId("spatial-exchange-feedback")).toBeNull();
+
+    // exchangeFeedback のみを再作成してドロワーを閉じる
+    writeText.mockResolvedValueOnce(undefined);
+    await act(async () => {
+      await callHandler(
+        must(harness.container.findByTestId("spatial-copy-json-btn"), "copyForHiddenTest"),
+        "onClick",
+        {},
+      );
+    });
+    expect(harness.container.findByTestId("spatial-exchange-feedback")).not.toBeNull();
+    await act(async () => {
+      callHandler(exchangeToggle, "onClick", {});
+    });
+    const hiddenEsc = makeKeyEvent(rootDetails, { key: "Escape" });
+    await act(async () => {
+      callHandler(rootDetails, "onKeyDown", hiddenEsc);
+    });
+    expect(hiddenEsc.preventDefault).not.toHaveBeenCalled();
+    expect(hiddenEsc.stopPropagation).not.toHaveBeenCalled();
+
+    // ドロワーを再展開すると通知が残っており、<select> 外で Escape すると消去する
+    await act(async () => {
+      callHandler(exchangeToggle, "onClick", {});
+    });
+    expect(harness.container.findByTestId("spatial-exchange-feedback")).not.toBeNull();
+    // <select> フォーカス中の Escape は保護される
+    const policySelect = must(
+      harness.container.findByTestId("spatial-import-policy-select"),
+      "policySelect",
+    );
+    const selectEsc = makeKeyEvent(policySelect, { key: "Escape" });
+    await act(async () => {
+      callHandler(rootDetails, "onKeyDown", selectEsc);
+    });
+    expect(selectEsc.preventDefault).not.toHaveBeenCalled();
+
     const escEvent = makeKeyEvent(rootDetails, { key: "Escape" });
     await act(async () => {
       callHandler(rootDetails, "onKeyDown", escEvent);
     });
     expect(escEvent.preventDefault).toHaveBeenCalledTimes(1);
     expect(harness.container.findByTestId("spatial-exchange-feedback")).toBeNull();
-    const escEvent2 = makeKeyEvent(rootDetails, { key: "Escape" });
-    await act(async () => {
-      callHandler(rootDetails, "onKeyDown", escEvent2);
-    });
-    expect(escEvent2.preventDefault).not.toHaveBeenCalled();
 
-    // pan SVG NaN rect 拒否
+    // 同一ティック連打ロック（reverb / echo / pitch ボタン）& 同期例外 role="alert"
+    const revToggle = must(harness.container.findByTestId("spatial-reverb-toggle"), "revToggle");
+    const echoToggle = must(harness.container.findByTestId("spatial-echo-toggle"), "echoToggle");
+    const pitchChip = must(harness.container.findByTestId("spatial-pitch-chip-plus7"), "pitchChip");
+    const sameTickSpy = vi.fn();
+    await harness.render(
+      createElement(AudioSpatialPitchPanel, {
+        chain: chainB,
+        durationMs: 10_000,
+        trackScopeKey: "track-b",
+        defaultOpen: true,
+        defaultExchangeOpen: true,
+        onChangeChain: sameTickSpy,
+      }),
+    );
+    await act(async () => {
+      callHandler(revToggle, "onClick", {});
+      callHandler(revToggle, "onClick", {});
+      callHandler(echoToggle, "onClick", {});
+      callHandler(echoToggle, "onClick", {});
+      callHandler(pitchChip, "onClick", {});
+      callHandler(pitchChip, "onClick", {});
+    });
+    expect(sameTickSpy).toHaveBeenCalledTimes(3);
+
+    // 同期例外を role="alert" で可視化
+    await harness.render(
+      createElement(AudioSpatialPitchPanel, {
+        chain: chainB,
+        durationMs: 10_000,
+        trackScopeKey: "track-b",
+        defaultOpen: true,
+        defaultExchangeOpen: true,
+        onChangeChain: () => {
+          throw new Error("boom");
+        },
+      }),
+    );
+    await act(async () => {
+      callHandler(
+        must(harness.container.findByTestId("spatial-reverb-toggle"), "revToggleErr"),
+        "onClick",
+        {},
+      );
+    });
+    expect(harness.container.findByTestId("spatial-preset-feedback")?.getAttribute("role")).toBe(
+      "alert",
+    );
+
+    // trackScopeKey 不変での外部 chain 変更は未解決エラー/下書きを消さない
+    const nameInputErr = must(
+      harness.container.findByTestId("spatial-preset-name-input"),
+      "nameErr",
+    );
+    await act(async () => {
+      nameInputErr.value = "a\u0007";
+      callHandler(nameInputErr, "onChange", { target: nameInputErr });
+    });
+    await act(async () => {
+      callHandler(
+        must(harness.container.findByTestId("spatial-preset-save-btn"), "saveErr"),
+        "onClick",
+        {},
+      );
+    });
+    expect(nameInputErr.getAttribute("aria-invalid")).toBe("true");
+    await harness.render(
+      createElement(AudioSpatialPitchPanel, {
+        chain: applyBackendReverbPresetToChain(createDefaultFairlightChain(), "plate"),
+        durationMs: 10_000,
+        trackScopeKey: "track-b",
+        defaultOpen: true,
+        defaultExchangeOpen: true,
+        onChangeChain: () => {},
+      }),
+    );
+    expect(nameInputErr.getAttribute("aria-invalid")).toBe("true");
+    expect(nameInputErr.value).toBe("a\u0007");
+
+    // disabled=true 時はパンプリセット/追加/削除ハンドラも完全遮断
+    const disabledSpy = vi.fn();
+    await harness.render(
+      createElement(AudioSpatialPitchPanel, {
+        chain: chainB,
+        durationMs: 10_000,
+        trackScopeKey: "track-b",
+        disabled: true,
+        defaultOpen: true,
+        defaultExchangeOpen: true,
+        onChangeChain: disabledSpy,
+      }),
+    );
+    await act(async () => {
+      callHandler(
+        must(harness.container.findByTestId("spatial-pan-preset-l2r"), "pL2r"),
+        "onClick",
+        {},
+      );
+      callHandler(
+        must(harness.container.findByTestId("spatial-pan-add-point"), "pAdd"),
+        "onClick",
+        {},
+      );
+    });
+    expect(disabledSpy).toHaveBeenCalledTimes(0);
+
+    // pan SVG NaN rect 拒否 (disabled 復帰)
+    await harness.render(
+      createElement(AudioSpatialPitchPanel, {
+        chain: chainB,
+        durationMs: 10_000,
+        trackScopeKey: "track-b",
+        defaultOpen: true,
+        defaultExchangeOpen: true,
+        onChangeChain,
+      }),
+    );
     const panSvg = must(harness.container.findByTestId("spatial-pan-svg"), "panSvg");
     panSvg.rect = { left: 0, top: 0, width: Number.NaN, height: 104, right: 0, bottom: 104 };
     const beforePan = emitted.length;

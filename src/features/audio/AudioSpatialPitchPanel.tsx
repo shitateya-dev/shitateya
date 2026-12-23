@@ -1241,9 +1241,11 @@ export function AudioSpatialPitchPanel({
                 aria-pressed={reverb.enabled}
                 disabled={disabled}
                 onClick={() =>
-                  emitSpatialChange(
-                    applyInteractiveReverbEdit(chain, { enabled: !reverb.enabled }),
-                    true,
+                  runSyncGuarded("reverb-toggle", "preset", () =>
+                    emitSpatialChange(
+                      applyInteractiveReverbEdit(chain, { enabled: !reverb.enabled }),
+                      true,
+                    ),
                   )
                 }
                 className={`flex h-[20px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-semibold ${DISABLED_CONTROL_CLS} ${
@@ -1270,18 +1272,20 @@ export function AudioSpatialPitchPanel({
                     data-testid={`spatial-reverb-preset-${preset.id}`}
                     aria-pressed={active}
                     disabled={disabled}
-                    onClick={() => {
-                      const nextChain = applyBackendReverbPresetToChain(chain, preset.id);
-                      if (
-                        areAudioSpatialParamsEqual(
-                          currentSpatialParams,
-                          extractAudioSpatialParams(nextChain, safeDurationMs),
-                        )
-                      ) {
-                        return;
-                      }
-                      emitSpatialChange(nextChain, true);
-                    }}
+                    onClick={() =>
+                      runSyncGuarded(`reverb-preset-${preset.id}`, "preset", () => {
+                        const nextChain = applyBackendReverbPresetToChain(chain, preset.id);
+                        if (
+                          areAudioSpatialParamsEqual(
+                            currentSpatialParams,
+                            extractAudioSpatialParams(nextChain, safeDurationMs),
+                          )
+                        ) {
+                          return;
+                        }
+                        emitSpatialChange(nextChain, true);
+                      })
+                    }
                     className={`h-[22px] shrink-0 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors ${DISABLED_CONTROL_CLS} ${
                       active && reverb.enabled
                         ? "border-[var(--tone-purple-border)] bg-[var(--tone-purple-bg)] font-semibold text-[var(--tone-purple-fg)]"
@@ -1420,9 +1424,11 @@ export function AudioSpatialPitchPanel({
                   aria-pressed={echo.pingPong}
                   disabled={disabled}
                   onClick={() =>
-                    emitSpatialChange(
-                      applyInteractiveEchoEdit(chain, { pingPong: !echo.pingPong }),
-                      true,
+                    runSyncGuarded("echo-pingpong-toggle", "preset", () =>
+                      emitSpatialChange(
+                        applyInteractiveEchoEdit(chain, { pingPong: !echo.pingPong }),
+                        true,
+                      ),
                     )
                   }
                   className={`flex h-[20px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-semibold ${DISABLED_CONTROL_CLS} ${
@@ -1440,9 +1446,11 @@ export function AudioSpatialPitchPanel({
                   aria-pressed={echo.enabled}
                   disabled={disabled}
                   onClick={() =>
-                    emitSpatialChange(
-                      applyInteractiveEchoEdit(chain, { enabled: !echo.enabled }),
-                      true,
+                    runSyncGuarded("echo-toggle", "preset", () =>
+                      emitSpatialChange(
+                        applyInteractiveEchoEdit(chain, { enabled: !echo.enabled }),
+                        true,
+                      ),
                     )
                   }
                   className={`flex h-[20px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-semibold ${DISABLED_CONTROL_CLS} ${
@@ -1596,18 +1604,20 @@ export function AudioSpatialPitchPanel({
                     data-testid={`spatial-pitch-chip-${chip.id}`}
                     aria-pressed={isSelected}
                     disabled={disabled}
-                    onClick={() => {
-                      const nextChain = applyInteractivePitchEdit(chain, chip.semitones);
-                      if (
-                        areAudioSpatialParamsEqual(
-                          currentSpatialParams,
-                          extractAudioSpatialParams(nextChain, safeDurationMs),
-                        )
-                      ) {
-                        return;
-                      }
-                      emitSpatialChange(nextChain, true);
-                    }}
+                    onClick={() =>
+                      runSyncGuarded(`pitch-chip-${chip.id}`, "preset", () => {
+                        const nextChain = applyInteractivePitchEdit(chain, chip.semitones);
+                        if (
+                          areAudioSpatialParamsEqual(
+                            currentSpatialParams,
+                            extractAudioSpatialParams(nextChain, safeDurationMs),
+                          )
+                        ) {
+                          return;
+                        }
+                        emitSpatialChange(nextChain, true);
+                      })
+                    }
                     className={`h-[22px] shrink-0 whitespace-nowrap rounded-[2px] border px-2 text-[10px] font-medium transition-colors ${DISABLED_CONTROL_CLS} ${
                       isSelected
                         ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"

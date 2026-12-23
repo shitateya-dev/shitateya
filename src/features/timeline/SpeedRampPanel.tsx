@@ -509,6 +509,7 @@ function DraftNumericInput({
   testId,
   ariaLabel,
   resetKey,
+  resetToken = 0,
   value,
   step,
   disabled,
@@ -523,6 +524,7 @@ function DraftNumericInput({
   readonly testId?: string;
   readonly ariaLabel?: string;
   readonly resetKey?: string;
+  readonly resetToken?: number;
   readonly value: number;
   readonly step: number;
   readonly disabled: boolean;
@@ -542,6 +544,7 @@ function DraftNumericInput({
   const cancelRef = useRef(false);
   const settledRef = useRef(false);
   const prevResetKeyRef = useRef(resetKey);
+  const prevResetTokenRef = useRef(resetToken);
 
   const updateDraft = (next: string | null) => {
     draftRef.current = next;
@@ -550,14 +553,16 @@ function DraftNumericInput({
 
   useEffect(() => {
     const keyChanged = prevResetKeyRef.current !== resetKey;
+    const tokenChanged = prevResetTokenRef.current !== resetToken;
     prevResetKeyRef.current = resetKey;
-    if (disabled || keyChanged) {
+    prevResetTokenRef.current = resetToken;
+    if (disabled || keyChanged || tokenChanged) {
       draftRef.current = null;
       setDraft(null);
       cancelRef.current = false;
       settledRef.current = false;
     }
-  }, [disabled, resetKey]);
+  }, [disabled, resetKey, resetToken]);
 
   const commitDraft = (raw: string, fromEnter: boolean, target: HTMLInputElement) => {
     if (settledRef.current || draftRef.current === null) return;
@@ -590,9 +595,12 @@ function DraftNumericInput({
       onFocus={() => {
         cancelRef.current = false;
         settledRef.current = false;
-        updateDraft(String(value));
+        if (draftRef.current === null) {
+          updateDraft(String(value));
+        }
       }}
       onChange={(e) => {
+        cancelRef.current = false;
         settledRef.current = false;
         if (invalid) onClearInvalid?.();
         updateDraft(e.target.value);
@@ -681,6 +689,7 @@ export function SpeedRampPanel({
   const [invalidFields, setInvalidFields] = useState<ReadonlySet<SpeedRampInvalidField>>(
     () => new Set(),
   );
+  const [numericResetToken, setNumericResetToken] = useState(0);
   const [toolFeedback, setToolFeedback] = useState<{
     readonly tone: "ok" | "warn";
     readonly text: string;
@@ -1126,7 +1135,18 @@ export function SpeedRampPanel({
     e.preventDefault();
     e.stopPropagation();
     setToolFeedback(null);
-    if (hasVisibleInvalid) setInvalidFields(new Set());
+    if (hasVisibleInvalid) {
+      const hasNumericInvalid = Array.from(invalidFields).some(
+        (field) =>
+          field === "freezeHold" ||
+          field.startsWith("pointSpeed:") ||
+          field.startsWith("freezeRow:"),
+      );
+      setInvalidFields(new Set());
+      if (hasNumericInvalid) {
+        setNumericResetToken((prev) => prev + 1);
+      }
+    }
   };
 
   const { viewport } = curveGeometry;
@@ -1303,7 +1323,8 @@ export function SpeedRampPanel({
       actions.updatePoint(point.id, { speed: Number((point.speed - speedStep).toFixed(2)) });
     } else if (e.key === "Delete" || e.key === "Backspace") {
       e.preventDefault();
-      actions.removePoint(point.id);
+      if (e.repeat) return;
+      runSyncGuarded(`rm-pt-${point.id}`, () => actions.removePoint(point.id));
     }
   };
 
@@ -2229,6 +2250,7 @@ export function SpeedRampPanel({
           id={freezeHoldInputId}
           testId="speed-ramp-freeze-hold-input"
           resetKey={clipId}
+          resetToken={numericResetToken}
           step={50}
           disabled={disabled}
           value={freezeHoldMs}
@@ -2350,6 +2372,7 @@ export function SpeedRampPanel({
                   <DraftNumericInput
                     ariaLabel={`${formatDurationSeconds(pt.sourceTimeMs)} の速度倍率`}
                     resetKey={clipId}
+                    resetToken={numericResetToken}
                     step={0.05}
                     disabled={disabled}
                     value={pt.speed}
@@ -2440,6 +2463,7 @@ export function SpeedRampPanel({
                   <DraftNumericInput
                     ariaLabel={`${formatDurationSeconds(fz.sourceTimeMs)} のフリーズ静止時間`}
                     resetKey={clipId}
+                    resetToken={numericResetToken}
                     step={50}
                     disabled={disabled}
                     value={fz.holdDurationMs}
