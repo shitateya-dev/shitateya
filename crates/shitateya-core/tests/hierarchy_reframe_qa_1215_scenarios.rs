@@ -7,6 +7,8 @@
 //! 超越関数（sin / cos）を含む出力のベースライン照合は raw ビット固定ではなく
 //! 1e-5 以内の許容誤差比較とし、整数・JSON 文字列のみ厳密一致とする。
 
+use std::collections::BTreeMap;
+
 use shitateya_core::features::timeline::domain::transform_hierarchy::{
     bake_reparent_transform_at_ms, bake_unparent_transform_at_ms,
     compensate_anchor_change_preserving_visual, detect_parent_cycle,
@@ -16,10 +18,10 @@ use shitateya_core::features::timeline::domain::transform_hierarchy::{
 };
 use shitateya_core::features::timeline::domain::{
     build_reframed_sequence_for_variant, build_variant_output_filename, ClipColorAdjustment,
-    ClipTransform, KeyframeProperty, KeyframeSpec, RationalFps, SpeedRampSegment, SpeedRampSpec,
-    SubtitleCue, SubtitlePosition, SubtitleStyle, TimelineClip, TimelineSequence, TrackKind,
-    VideoAspectReframeMode, VideoVariantTargetSpec, BLUR_FILL_TRACK_ID,
-    MAX_SUBTITLE_LETTER_SPACING, MIN_SUBTITLE_LETTER_SPACING,
+    ClipTransform, GapPolicy, ImageSequenceClipSpec, KeyframeProperty, KeyframeSpec, RationalFps,
+    SpeedRampSegment, SpeedRampSpec, SubtitleCue, SubtitlePosition, SubtitleStyle, TimelineClip,
+    TimelineSequence, TrackKind, VideoAspectReframeMode, VideoVariantTargetSpec,
+    BLUR_FILL_TRACK_ID, MAX_SUBTITLE_LETTER_SPACING, MIN_SUBTITLE_LETTER_SPACING,
 };
 
 const TOLERANCE: f64 = 1e-5;
@@ -229,6 +231,16 @@ fn scenario_1_parent_selection_rejects_cycles_and_unsafe_ids() {
         })),
     );
 
+    let ctrl_64 = "\u{0007}".repeat(64);
+    let long_a = "a".repeat(200);
+    let long_b = "b".repeat(200);
+    let long_cycle = detect_parent_cycle(&long_a, &long_b, |id| {
+        (id == long_b).then_some(long_a.as_str())
+    });
+    assert_message_is_safe("長尺 200 文字循環", &err_text(long_cycle));
+    let long_self = detect_parent_cycle(&long_a, &long_a, |_| None);
+    assert_message_is_safe("長尺 200 文字自己循環", &err_text(long_self));
+
     // 3. 怪しい ID（子・親のどちら側でも、仕様の検証でも拒否）
     let long = "x".repeat(257);
     let bad_ids: Vec<(&str, String)> = vec![
@@ -239,6 +251,7 @@ fn scenario_1_parent_selection_rejects_cycles_and_unsafe_ids() {
         ("ゼロ幅文字", "clip\u{200B}a".to_string()),
         ("双方向制御文字", "clip\u{202E}a".to_string()),
         ("制御文字", "clip\u{0007}a".to_string()),
+        ("制御文字 64 連続", ctrl_64),
         ("改行混入", "clip\na".to_string()),
         ("末尾改行", "clip\n".to_string()),
         ("DEL", "clip\u{007F}".to_string()),
@@ -695,6 +708,36 @@ fn scenario_3_bake_keeps_visual_and_survives_abnormal_times_and_singular_parent(
             .expect("負のゼロ");
     assert_clean("負のゼロ入力の焼き込み", &baked_values(&neg));
 
+    // 祖先と子で異なる尺の独立クランプ
+    let mut short_anc = ancestor("p_short", tr(0.0, 0.0, 1.0, 0.0), 0.0, 0.0);
+    short_anc.duration_ms = 500;
+    short_anc.keyframes = vec![
+        kf("pa0", KeyframeProperty::PanX, 0, 0.0),
+        kf("pa1", KeyframeProperty::PanX, 500, 0.4),
+    ];
+    let diff_dur_hier = ResolvedClipHierarchy {
+        anchor_x: 0.0,
+        anchor_y: 0.0,
+        ancestors: vec![short_anc],
+    };
+    let child_1000 = bake_unparent_transform_at_ms(
+        0,
+        2000,
+        &tr(0.0, 0.0, 1.0, 0.0),
+        &no_kf,
+        &diff_dur_hier,
+        1000.0,
+        1920,
+        1080,
+        30,
+    )
+    .expect("異なる尺");
+    assert_close(
+        "祖先尺で独立クランプ",
+        &[child_1000.transform.pan_x],
+        &[0.4],
+    );
+
     // 3. 累積拡大率が実質 0（det <= 1e-12）の新しい親：TS と同じ案内文で拒否
     let singular: Vec<ResolvedHierarchyAncestor> = (0..5)
         .map(|i| ancestor(&format!("s{i}"), tr(0.0, 0.0, 0.01, 0.0), 0.0, 0.0))
@@ -907,6 +950,7 @@ fn scenario_5_reframe_request_strings_and_resolutions_are_guarded() {
         );
     }
     let long_key = "x".repeat(10_000);
+    let ctrl_key_64 = "\u{0007}".repeat(64);
     let rejected = [
         "co\u{0007}ver",
         "cov\u{FEFF}er",
@@ -916,6 +960,7 @@ fn scenario_5_reframe_request_strings_and_resolutions_are_guarded() {
         "   ",
         "zoom",
         long_key.as_str(),
+        ctrl_key_64.as_str(),
     ];
     for raw in rejected {
         let msg = err_text(VideoAspectReframeMode::parse_key(raw));
@@ -939,6 +984,13 @@ fn scenario_5_reframe_request_strings_and_resolutions_are_guarded() {
         "a\u{0007}b".to_string(),
         "a\u{2028}b".to_string(),
         "a\u{2029}b".to_string(),
+        "a\n".to_string(),
+        "\ra".to_string(),
+        "a\u{2028}".to_string(),
+        "a\u{0085}".to_string(),
+        "a\u{200B}b".to_string(),
+        "a\u{202E}b".to_string(),
+        "a\u{FEFF}b".to_string(),
         long_129,
     ];
     for bad in &bad_texts {
@@ -1084,6 +1136,15 @@ fn scenario_5_reframe_request_strings_and_resolutions_are_guarded() {
     assert_eq!(
         build_variant_output_filename(&trim_after_trunc, ""),
         format!("{}.mp4", "a".repeat(119))
+    );
+    assert_eq!(
+        build_variant_output_filename(".\u{3000}name\u{3000}.", ""),
+        "name.mp4"
+    );
+    let fullwidth_trunc = format!("{}\u{3000}end", "b".repeat(119));
+    assert_eq!(
+        build_variant_output_filename(&fullwidth_trunc, ""),
+        format!("{}.mp4", "b".repeat(119))
     );
 }
 
@@ -1278,12 +1339,36 @@ fn scenario_6_reframe_sanitizes_clips_subtitles_and_is_idempotent() {
         offset_y: f64::NEG_INFINITY,
         ..SubtitleStyle::default()
     };
-    let no_reflow_src = master(
+    let clamped_style = SubtitleStyle {
+        font_size: 56,
+        outline_width: 99.0,
+        letter_spacing: 999.0,
+        offset_x: 5.0,
+        offset_y: -5.0,
+        ..SubtitleStyle::default()
+    };
+    let mut no_reflow_src = master(
         1920,
         1080,
         vec![clip("c1", ClipTransform::default())],
-        vec![subtitle("s_keep", "元の本文を維持する", raw_style)],
+        vec![
+            subtitle("s_keep", "元の本文を維持する", raw_style),
+            subtitle("s_clamp", "範囲外だけ収める", clamped_style),
+        ],
     );
+    let mut hidden_sub = no_reflow_src.tracks[2].clone();
+    hidden_sub.id = "sub_hidden".to_string();
+    hidden_sub.visible = false;
+    hidden_sub.subtitle_cues = vec![subtitle(
+        "s_hidden",
+        "非表示",
+        SubtitleStyle {
+            font_size: 72,
+            outline_width: 99.0,
+            ..SubtitleStyle::default()
+        },
+    )];
+    no_reflow_src.tracks.push(hidden_sub);
     let no_reflow_out = build_reframed_sequence_for_variant(
         &no_reflow_src,
         &variant(
@@ -1295,12 +1380,13 @@ fn scenario_6_reframe_sanitizes_clips_subtitles_and_is_idempotent() {
             false,
         ),
     );
-    let kept_cue = &no_reflow_out
+    let sub_cues = &no_reflow_out
         .tracks
         .iter()
-        .find(|t| t.kind == TrackKind::Subtitle)
+        .find(|t| t.id == "sub_1")
         .expect("字幕")
-        .subtitle_cues[0];
+        .subtitle_cues;
+    let kept_cue = &sub_cues[0];
     assert_eq!(kept_cue.style.font_size, 56);
     assert_eq!(kept_cue.text, "元の本文を維持する");
     assert_clean(
@@ -1312,6 +1398,19 @@ fn scenario_6_reframe_sanitizes_clips_subtitles_and_is_idempotent() {
             kept_cue.style.offset_y,
         ],
     );
+    assert_eq!(sub_cues[1].style.outline_width, 24.0);
+    assert_eq!(
+        sub_cues[1].style.letter_spacing,
+        MAX_SUBTITLE_LETTER_SPACING
+    );
+    assert_eq!(sub_cues[1].style.offset_x, 1.0);
+    assert_eq!(sub_cues[1].style.offset_y, -1.0);
+    let hidden_out = no_reflow_out
+        .tracks
+        .iter()
+        .find(|t| t.id == "sub_hidden")
+        .expect("非表示字幕");
+    assert_eq!(hidden_out.subtitle_cues[0].style.outline_width, 99.0);
 
     // 2c. 横長→縦長・下寄せの offset_y 順序（±1 -> -0.05 -> -0.35..0.0）
     for (input_y, expected_y) in [(f64::NAN, -0.05_f64), (0.5, 0.0), (-0.9, -0.35)] {
@@ -1386,6 +1485,19 @@ fn scenario_6_reframe_sanitizes_clips_subtitles_and_is_idempotent() {
     ramp_src
         .clip_source_fps
         .insert("c1".to_string(), RationalFps { num: 30, den: 1 });
+    ramp_src.clip_image_sequences.insert(
+        "c1".to_string(),
+        ImageSequenceClipSpec {
+            prefix: "cel_".to_string(),
+            pad_width: 4,
+            start_number: 1,
+            end_number: 1,
+            frames: BTreeMap::from([(1, "/tmp/cel_0001.png".to_string())]),
+            missing_indices: Vec::new(),
+            gap_policy: GapPolicy::HoldPrevious,
+            substitute_path: None,
+        },
+    );
     let blur_9_16 = variant("a", "b", 1080, 1920, VideoAspectReframeMode::BlurFill, true);
     let blur_1_1 = variant("a", "b", 1080, 1080, VideoAspectReframeMode::BlurFill, true);
     let once = build_reframed_sequence_for_variant(&ramp_src, &blur_9_16);
@@ -1409,6 +1521,11 @@ fn scenario_6_reframe_sanitizes_clips_subtitles_and_is_idempotent() {
         "倍速の対応表が重複しない"
     );
     assert_eq!(twice.clip_source_fps.len(), once.clip_source_fps.len());
+    assert_eq!(
+        twice.clip_image_sequences.len(),
+        once.clip_image_sequences.len(),
+        "連番画像の対応表が重複しない"
+    );
     let flat_ids: Vec<&str> = twice
         .speed_ramps
         .iter()
@@ -1461,6 +1578,28 @@ fn scenario_6_reframe_sanitizes_clips_subtitles_and_is_idempotent() {
         dup_json_before,
         serde_json::to_string(&dup_src).expect("JSON")
     );
+
+    let dup_collision_src = master(
+        1920,
+        1080,
+        vec![
+            clip("dup", ClipTransform::default()),
+            clip("dup_2", ClipTransform::default()),
+            clip("dup", ClipTransform::default()),
+        ],
+        Vec::new(),
+    );
+    let dup_collision_out = build_reframed_sequence_for_variant(&dup_collision_src, &blur_9_16);
+    let bg_col = dup_collision_out
+        .tracks
+        .iter()
+        .find(|t| t.id == BLUR_FILL_TRACK_ID)
+        .expect("背景");
+    let mut col_ids: Vec<&str> = bg_col.clips.iter().map(|c| c.id.as_str()).collect();
+    assert_eq!(col_ids.len(), 3);
+    col_ids.sort_unstable();
+    col_ids.dedup();
+    assert_eq!(col_ids.len(), 3, "既存 _2 ID と衝突しました");
 
     // 6. 空映像トラック・source_path 空・duration 0・3D クリップは背景を作らず正常終了
     let empty_src = master(1920, 1080, Vec::new(), Vec::new());

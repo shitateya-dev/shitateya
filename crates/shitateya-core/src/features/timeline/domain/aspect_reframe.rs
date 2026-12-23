@@ -80,24 +80,33 @@ fn trim_whitespace_and_bom(raw: &str) -> &str {
     raw.trim_matches(|c: char| c.is_whitespace() || c == '\u{FEFF}')
 }
 
+#[inline]
+fn trim_horizontal_whitespace_and_bom(raw: &str) -> &str {
+    raw.trim_matches(|c: char| matches!(c, ' ' | '\t' | '\u{3000}' | '\u{00A0}' | '\u{FEFF}'))
+}
+
 fn sanitize_key_for_error(raw: &str) -> String {
     let mut out = String::new();
-    for (count, ch) in raw.chars().enumerate() {
-        if count >= MAX_DIAGNOSTIC_KEY_CHARS {
+    let mut out_len = 0usize;
+    for ch in raw.chars() {
+        let piece = if is_unsafe_meta_char(ch) {
+            format!("\\u{{{:04X}}}", ch as u32)
+        } else {
+            ch.to_string()
+        };
+        let piece_len = piece.chars().count();
+        if out_len + piece_len > MAX_DIAGNOSTIC_KEY_CHARS {
             out.push('…');
             break;
         }
-        if is_unsafe_meta_char(ch) {
-            out.push_str(&format!("\\u{{{:04X}}}", ch as u32));
-        } else {
-            out.push(ch);
-        }
+        out.push_str(&piece);
+        out_len += piece_len;
     }
     out
 }
 
 fn validate_variant_text(raw: &str, field_name: &str) -> Result<(), TimelineError> {
-    let trimmed = trim_whitespace_and_bom(raw);
+    let trimmed = trim_horizontal_whitespace_and_bom(raw);
     if trimmed.is_empty() {
         return Err(TimelineError::InvalidSpec(format!(
             "Video variant target {field_name} must not be empty"
@@ -317,9 +326,11 @@ pub fn sanitize_variant_filename_component(raw: &str) -> String {
             c => c,
         })
         .collect();
-    let trimmed = cleaned.trim_matches(['.', ' ', '_']);
+    let trimmed = cleaned.trim_matches(|c: char| matches!(c, '.' | '_') || c.is_whitespace());
     let truncated: String = trimmed.chars().take(MAX_FILENAME_COMPONENT_CHARS).collect();
-    truncated.trim_matches(['.', ' ', '_']).to_string()
+    truncated
+        .trim_matches(|c: char| matches!(c, '.' | '_') || c.is_whitespace())
+        .to_string()
 }
 
 /// Builds the deterministic MP4 filename for a multi-aspect variant

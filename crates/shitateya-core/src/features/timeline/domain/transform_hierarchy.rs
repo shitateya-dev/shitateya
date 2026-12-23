@@ -24,8 +24,10 @@ pub const MAX_ANCHOR_COORD: f64 = 2.0;
 const MAX_HIERARCHY_DEPTH: usize = 64;
 /// クリップ ID の許容最大文字数（Unicode スカラー値数）。
 const MAX_CLIP_ID_CHARS: usize = 256;
-/// エラー案内文に埋め込む生 ID の最大表示文字数。
+/// エラー案内文に埋め込む生 ID の最大出力文字数。
 const MAX_DIAGNOSTIC_ID_CHARS: usize = 64;
+/// 循環経路表示（`chain.join(" → ")`）の最大出力文字数。
+const MAX_DIAGNOSTIC_CHAIN_CHARS: usize = 240;
 /// 平行移動（pan）の許容範囲。
 const MIN_PAN_COORD: f64 = -4.0;
 const MAX_PAN_COORD: f64 = 4.0;
@@ -47,18 +49,34 @@ fn is_unsafe_id_char(ch: char) -> bool {
         )
 }
 
-fn sanitize_id_for_diagnostic(raw: &str) -> String {
+fn truncate_chars(text: &str, max_chars: usize) -> String {
     let mut out = String::new();
-    for (count, ch) in raw.chars().enumerate() {
-        if count >= MAX_DIAGNOSTIC_ID_CHARS {
+    for (idx, ch) in text.chars().enumerate() {
+        if idx >= max_chars {
             out.push('…');
             break;
         }
-        if is_unsafe_id_char(ch) {
-            out.push_str(&format!("\\u{{{:04X}}}", ch as u32));
+        out.push(ch);
+    }
+    out
+}
+
+fn sanitize_id_for_diagnostic(raw: &str) -> String {
+    let mut out = String::new();
+    let mut out_len = 0usize;
+    for ch in raw.chars() {
+        let piece = if is_unsafe_id_char(ch) {
+            format!("\\u{{{:04X}}}", ch as u32)
         } else {
-            out.push(ch);
+            ch.to_string()
+        };
+        let piece_len = piece.chars().count();
+        if out_len + piece_len > MAX_DIAGNOSTIC_ID_CHARS {
+            out.push('…');
+            break;
         }
+        out.push_str(&piece);
+        out_len += piece_len;
     }
     out
 }
@@ -716,7 +734,8 @@ where
     let parent_id = validate_clip_id(candidate_parent_id, "親クリップ ID")?;
     if child_id == parent_id {
         return Err(TimelineError::InvalidSpec(format!(
-            "クリップ「{child_id}」自身を親には指定できません（自己循環になるため反映しませんでした）。"
+            "クリップ「{}」自身を親には指定できません（自己循環になるため反映しませんでした）。",
+            sanitize_id_for_diagnostic(child_id)
         )));
     }
 
@@ -733,9 +752,9 @@ where
         let next_parent = validate_clip_id(raw_next, "親クリップ ID")?;
         chain.push(next_parent.to_string());
         if next_parent == child_id || !visited.insert(next_parent.to_string()) {
+            let summary = truncate_chars(&chain.join(" → "), MAX_DIAGNOSTIC_CHAIN_CHARS);
             return Err(TimelineError::InvalidSpec(format!(
-                "親子関係が循環するため指定できません（循環経路: {}）。既存の状態は変更されていません。",
-                chain.join(" → ")
+                "親子関係が循環するため指定できません（循環経路: {summary}）。既存の状態は変更されていません。"
             )));
         }
         cursor = next_parent;
