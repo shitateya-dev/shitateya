@@ -184,7 +184,7 @@ export function ImageSequencePanel({
   const commitLoopCountDraft = (rawValue?: string) => {
     if (!activeSequence || !timingSummary) return;
     const normalized = normalizeNumericDraftText(rawValue ?? loopCountDraft);
-    const parsed = /^-?\d+$/.test(normalized) ? Number.parseInt(normalized, 10) : Number.NaN;
+    const parsed = /^[+-]?\d+$/.test(normalized) ? Number.parseInt(normalized, 10) : Number.NaN;
     if (!Number.isFinite(parsed)) {
       setLoopCountDraft(String(timingSummary.loopCount));
       return;
@@ -203,9 +203,9 @@ export function ImageSequencePanel({
     if (!activeSequence) return;
     const trimmed = (rawValue ?? substituteDraft).trim();
     if (!trimmed) {
+      const fallback = activeSequence.substitutePath ?? "gap_placeholder.png";
+      setSubstituteDraft(fallback);
       if (activeSequence.missingIndices.length > 0) {
-        const fallback = activeSequence.substitutePath ?? "gap_placeholder.png";
-        setSubstituteDraft(fallback);
         setLocalError("欠番を補う指定画像パスを入力してください。");
       }
       return;
@@ -223,6 +223,7 @@ export function ImageSequencePanel({
   const handleLoopInputKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
     if (isImeComposingStudioKey(e)) return;
     if (e.key === "Enter") {
+      if (e.repeat) return;
       e.preventDefault();
       e.stopPropagation();
       skipLoopBlurCommitRef.current = true;
@@ -231,6 +232,7 @@ export function ImageSequencePanel({
     } else if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
+      if (e.repeat) return;
       skipLoopBlurCommitRef.current = true;
       setLoopCountDraft(String(activeLoopCount));
       e.currentTarget.blur();
@@ -240,6 +242,7 @@ export function ImageSequencePanel({
   const handleSubstituteInputKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
     if (isImeComposingStudioKey(e)) return;
     if (e.key === "Enter") {
+      if (e.repeat) return;
       e.preventDefault();
       e.stopPropagation();
       skipSubstituteBlurCommitRef.current = true;
@@ -248,6 +251,7 @@ export function ImageSequencePanel({
     } else if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
+      if (e.repeat) return;
       skipSubstituteBlurCommitRef.current = true;
       setSubstituteDraft(activeSequence?.substitutePath ?? "gap_placeholder.png");
       e.currentTarget.blur();
@@ -259,6 +263,7 @@ export function ImageSequencePanel({
     if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
+      if (e.repeat) return;
       e.currentTarget.blur();
     }
   };
@@ -492,7 +497,7 @@ export function ImageSequencePanel({
                     data-testid="image-sequence-clear-btn"
                     title="読み込み済みの連番を解除してやり直す"
                     onClick={handleClearSequence}
-                    className="flex shrink-0 items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)] hover:border-[var(--status-danger)] hover:text-[var(--status-danger)]"
+                    className="flex shrink-0 items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)] hover:border-[var(--btn-danger-border)] hover:text-[var(--btn-danger-fg)]"
                   >
                     <Trash2 className="h-2.5 w-2.5" />
                     <span>連番解除</span>
@@ -564,6 +569,7 @@ export function ImageSequencePanel({
                       data-testid="image-sequence-reverse-toggle"
                       aria-pressed={timingSummary.reverse}
                       onClick={() => {
+                        setLocalError(null);
                         setPreviewIndex(0);
                         imageSequenceStoreActions.setTiming(activeSequence.clipId, {
                           reverse: !timingSummary.reverse,
@@ -934,7 +940,7 @@ export function ImageSequencePanel({
                   <Download className="h-3 w-3 shrink-0 text-[var(--tone-blue-fg)]" />
                   <span>{exporting ? "書き出し中..." : "透過PNG連番を書き出す"}</span>
                 </button>
-                {lastExportSummary && !localError && (
+                {lastExportSummary && !visibleError && (
                   <p
                     role="status"
                     data-testid="png-seq-export-summary"

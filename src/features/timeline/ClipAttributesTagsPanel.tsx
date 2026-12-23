@@ -199,6 +199,7 @@ export function ClipAttributesTagsPanel({
 
   const selectedCategoryCount = countSelectedAttributeCategories(selection);
   const canPaste = Boolean(projectState.copiedAttributes) && hasAnyAttributeSelected(selection);
+  const sameColorListVisible = showSameColorList && sameColorMatches.length > 0;
 
   // Drain any queued selected-clip-scoped studio mutations after React commits selectClip().
   useEffect(() => {
@@ -255,11 +256,17 @@ export function ClipAttributesTagsPanel({
           const following = pendingQueueRef.current[0];
           if (following) {
             studio.selectClip(following.trackId, following.clipId);
-          } else if (pendingRestoreRef.current) {
-            const restore = pendingRestoreRef.current;
-            pendingRestoreRef.current = null;
-            if (restore.trackId && restore.clipId) {
-              studio.selectClip(restore.trackId, restore.clipId);
+          } else {
+            if (pendingRestoreRef.current) {
+              const restore = pendingRestoreRef.current;
+              pendingRestoreRef.current = null;
+              if (restore.trackId && restore.clipId) {
+                studio.selectClip(restore.trackId, restore.clipId);
+              }
+            }
+            busyRef.current = false;
+            if (mountedRef.current) {
+              setBusy(false);
             }
           }
         }
@@ -324,7 +331,14 @@ export function ClipAttributesTagsPanel({
     scopeLabel: string,
   ) => {
     const copied = projectState.copiedAttributes;
-    if (busyRef.current || !copied || !hasAnyAttributeSelected(selection) || targets.length === 0) {
+    if (
+      busyRef.current ||
+      processingQueuedRef.current ||
+      pendingQueueRef.current.length > 0 ||
+      !copied ||
+      !hasAnyAttributeSelected(selection) ||
+      targets.length === 0
+    ) {
       return;
     }
 
@@ -476,7 +490,11 @@ export function ClipAttributesTagsPanel({
         );
       }
     } finally {
-      if (runGen === scopeGenRef.current) {
+      if (
+        runGen === scopeGenRef.current &&
+        pendingQueueRef.current.length === 0 &&
+        !processingQueuedRef.current
+      ) {
         busyRef.current = false;
         if (mountedRef.current) {
           setBusy(false);
@@ -540,7 +558,15 @@ export function ClipAttributesTagsPanel({
   };
 
   const handleCloseGaps = async () => {
-    if (busyRef.current || !activeGapTrack || closeGapsPlan.shifts.length === 0) return;
+    if (
+      busyRef.current ||
+      processingQueuedRef.current ||
+      pendingQueueRef.current.length > 0 ||
+      !activeGapTrack ||
+      closeGapsPlan.shifts.length === 0
+    ) {
+      return;
+    }
     const runGen = scopeGenRef.current;
     busyRef.current = true;
     setBusy(true);
@@ -580,7 +606,14 @@ export function ClipAttributesTagsPanel({
 
   const handleUndoCloseGaps = async () => {
     const undoSnap = projectState.lastGapCloseUndo;
-    if (busyRef.current || !undoSnap) return;
+    if (
+      busyRef.current ||
+      processingQueuedRef.current ||
+      pendingQueueRef.current.length > 0 ||
+      !undoSnap
+    ) {
+      return;
+    }
     const runGen = scopeGenRef.current;
     busyRef.current = true;
     setBusy(true);
@@ -622,14 +655,14 @@ export function ClipAttributesTagsPanel({
         if (event.key !== "Escape" || event.defaultPrevented || isImeComposingStudioKey(event)) {
           return;
         }
-        if (showSameColorList) {
+        if (sameColorListVisible) {
           event.preventDefault();
           event.stopPropagation();
-          setShowSameColorList(false);
+          if (!event.repeat) setShowSameColorList(false);
         } else if (statusState) {
           event.preventDefault();
           event.stopPropagation();
-          setStatusState(null);
+          if (!event.repeat) setStatusState(null);
         }
       }}
       className="space-y-2.5 bg-[var(--bg-panel)] px-2.5 py-2 text-[10px] text-[var(--text-primary)]"
@@ -773,6 +806,7 @@ export function ClipAttributesTagsPanel({
         onKeyDown={(event) => {
           if (
             !showSameColorList ||
+            !sameColorListVisible ||
             event.key !== "Escape" ||
             event.defaultPrevented ||
             isImeComposingStudioKey(event)
@@ -781,7 +815,7 @@ export function ClipAttributesTagsPanel({
           }
           event.preventDefault();
           event.stopPropagation();
-          setShowSameColorList(false);
+          if (!event.repeat) setShowSameColorList(false);
         }}
         className="space-y-1.5 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]/70 p-2"
       >
@@ -858,7 +892,7 @@ export function ClipAttributesTagsPanel({
           </span>
         </button>
 
-        {showSameColorList && sameColorMatches.length > 0 && (
+        {sameColorListVisible && (
           <section
             data-testid="clip-tag-same-color-list"
             aria-label="同色タグクリップ一覧"

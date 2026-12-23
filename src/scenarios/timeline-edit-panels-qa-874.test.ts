@@ -5,9 +5,11 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { StudioStateController } from "../app/useStudioState";
 import { AutoCutScenePanel } from "../features/timeline/AutoCutScenePanel";
+import * as autoCutEngine from "../features/timeline/autoCutSceneEngine";
 import { ClipAttributesTagsPanel } from "../features/timeline/ClipAttributesTagsPanel";
 import { clipAttributesTagsActions } from "../features/timeline/clipAttributesTagsStore";
 import { ImageSequencePanel } from "../features/timeline/ImageSequencePanel";
+import { IMAGE_SEQUENCE_LOOP_MAX } from "../features/timeline/imageSequenceEngine";
 import {
   getImageSequenceState,
   imageSequenceStoreActions,
@@ -17,9 +19,9 @@ import { MulticamSwitcherPanel } from "../features/timeline/MulticamSwitcherPane
 import type { MulticamGroup } from "../features/timeline/multicamEngine";
 import { ProEditsInspectorTab } from "../features/timeline/ProEditsInspectorTab";
 import {
-  getProEditsState,
   proEditsStoreActions,
   resetProEditsState,
+  subscribeProEditsState,
 } from "../features/timeline/proEditsStore";
 import {
   createDefaultBeatGridConfig,
@@ -683,16 +685,96 @@ describe("Issue #874: タイムライン高度編集6パネル 操作安全性�
       1500,
     );
 
-    // Shift input accepts "-" without eager clamping
+    // Shift input accepts "-1200" AND "+1200" / "＋１２００" without eager clamping
     const shiftInput = must(h.container.byTestId("marker-shift-input"), "shiftInput");
     act(() => {
       callHandler(shiftInput, "onChange", { target: { value: "-1200" } });
     });
     expect(shiftInput.value).toBe("-1200");
-
-    // LIFO Escape: (1) inline editor closes first, IO drawer stays open
     act(() => {
-      const r1 = callHandler(panel, "onKeyDown", { key: "Escape" });
+      callHandler(shiftInput, "onChange", { target: { value: "＋１２００" } });
+    });
+    act(() => {
+      callHandler(shiftInput, "onKeyDown", { key: "Enter" });
+      callHandler(shiftInput, "onBlur");
+    });
+    expect(shiftInput.value).toBe("1200");
+
+    // Invalid "-" on shift input blurred then Shift button clicked -> alert, NO shift with old value
+    const shiftCallsBeforeInvalid = onChangeMarkers.mock.calls.length;
+    act(() => {
+      callHandler(shiftInput, "onChange", { target: { value: "-" } });
+    });
+    act(() => {
+      callHandler(shiftInput, "onBlur");
+    });
+    act(() => {
+      callHandler(must(h.container.byTestId("marker-shift-apply-btn"), "shiftApply"), "onClick");
+    });
+    expect(onChangeMarkers.mock.calls.length).toBe(shiftCallsBeforeInvalid);
+    expect(must(h.container.byTestId("markers-ops-status"), "opsStatus").getAttribute("role")).toBe(
+      "alert",
+    );
+
+    // Offset (-100 / +120) and snap threshold (120) + out-of-range BPM clamp
+    const offsetInput = must(h.container.byTestId("beat-offset-input"), "offsetInput");
+    act(() => {
+      callHandler(offsetInput, "onChange", { target: { value: "-100" } });
+    });
+    act(() => {
+      callHandler(offsetInput, "onKeyDown", { key: "Enter" });
+      callHandler(offsetInput, "onBlur");
+    });
+    expect(onChangeBeatConfig.mock.lastCall?.[0].offsetMs).toBe(-100);
+    act(() => {
+      callHandler(offsetInput, "onChange", { target: { value: "+120" } });
+    });
+    act(() => {
+      callHandler(offsetInput, "onKeyDown", { key: "Enter" });
+    });
+    expect(onChangeBeatConfig.mock.lastCall?.[0].offsetMs).toBe(120);
+
+    const snapInput = must(h.container.byTestId("beat-snap-threshold"), "snapInput");
+    act(() => {
+      callHandler(snapInput, "onChange", { target: { value: "120" } });
+    });
+    act(() => {
+      callHandler(snapInput, "onKeyDown", { key: "Enter" });
+      callHandler(snapInput, "onBlur");
+    });
+    expect(onChangeBeatConfig.mock.lastCall?.[0].snapThresholdMs).toBe(120);
+
+    const beatCallsBeforeClamp = onChangeBeatConfig.mock.calls.length;
+    act(() => {
+      callHandler(bpmInput, "onChange", { target: { value: "999" } });
+    });
+    act(() => {
+      callHandler(bpmInput, "onKeyDown", { key: "Enter" });
+    });
+    expect(onChangeBeatConfig.mock.lastCall?.[0].bpm).toBe(300);
+    // Unchanged re-commit fires 0 extra updates
+    const callsAfterClamp = onChangeBeatConfig.mock.calls.length;
+    expect(callsAfterClamp).toBe(beatCallsBeforeClamp + 1);
+    act(() => {
+      callHandler(bpmInput, "onBlur");
+    });
+    expect(onChangeBeatConfig.mock.calls.length).toBe(callsAfterClamp);
+
+    // Repeat Escape does NOT tear down multiple layers
+    const chapterCheckbox = must(h.container.byTestId("marker-edit-chapter"), "chapterChk");
+    act(() => {
+      const rep = callHandler(panel, "onKeyDown", {
+        key: "Escape",
+        repeat: true,
+        target: chapterCheckbox,
+      });
+      expect(rep.propagationStopped).toBe(true);
+    });
+    expect(h.container.byTestId("marker-inline-editor")).not.toBeNull();
+
+    // LIFO Escape from checkbox closes inline editor FIRST (not swallowed as text entry!), IO drawer stays open
+    act(() => {
+      const r1 = callHandler(panel, "onKeyDown", { key: "Escape", target: chapterCheckbox });
       expect(r1.propagationStopped).toBe(true);
     });
     expect(h.container.byTestId("marker-inline-editor")).toBeNull();
@@ -704,6 +786,12 @@ describe("Issue #874: タイムライン高度編集6パネル 操作安全性�
       expect(r2.propagationStopped).toBe(true);
     });
     expect(h.container.byTestId("markers-import-export-drawer")).toBeNull();
+
+    // Clear prior shift alert status before clipboard check
+    act(() => {
+      const rClear = callHandler(panel, "onKeyDown", { key: "Escape" });
+      expect(rClear.propagationStopped).toBe(true);
+    });
 
     // 4. Clipboard missing -> role="alert" & no fake "コピー済み"
     setGlobal("navigator", {});
@@ -727,16 +815,43 @@ describe("Issue #874: タイムライン高度編集6パネル 操作安全性�
       "alert",
     );
 
-    // Clipboard success replaces alert with role="status" and shows コピー済み
-    writeText.mockResolvedValueOnce(undefined);
+    // Clipboard double-click re-entrancy lock (single writeText call while pending)
+    let resolveCopy!: () => void;
+    writeText.mockImplementationOnce(
+      () =>
+        new Promise<void>((res) => {
+          resolveCopy = res;
+        }),
+    );
     await act(async () => {
       callHandler(copyChaptersBtn, "onClick");
+      callHandler(copyChaptersBtn, "onClick");
+    });
+    expect(writeText).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      resolveCopy();
       await Promise.resolve();
     });
     expect(must(h.container.byTestId("markers-ops-status"), "opsStatus").getAttribute("role")).toBe(
       "status",
     );
     expect(copyChaptersBtn.textContent).toContain("コピー済み");
+
+    // Re-open IO drawer and test CSV copy rejection -> role="alert"
+    act(() => {
+      callHandler(ioToggle, "onClick");
+    });
+    writeText.mockRejectedValueOnce(new Error("csv denied"));
+    await act(async () => {
+      callHandler(must(h.container.byTestId("marker-copy-csv-btn"), "csvCopy"), "onClick");
+      await Promise.resolve();
+    });
+    expect(must(h.container.byTestId("markers-ops-status"), "opsStatus").getAttribute("role")).toBe(
+      "alert",
+    );
+    act(() => {
+      callHandler(panel, "onKeyDown", { key: "Escape" }); // close IO drawer
+    });
 
     // (3) Next Escape clears opsStatus, (4) subsequent Escape propagates
     act(() => {
@@ -749,11 +864,31 @@ describe("Issue #874: タイムライン高度編集6パネル 操作安全性�
       expect(r4.propagationStopped).toBe(false);
     });
 
-    // 5. Disabled prop removes parent opacity-60 and disables children
+    // 5. Filtering out selected marker closes inline editor; disabled removes parent opacity-60 & discards dirty draft
+    act(() => {
+      callHandler(
+        must(
+          h.container.findAll((el) => el.getAttribute("data-marker-seek") === "m1")[0],
+          "markerSeek2",
+        ),
+        "onClick",
+      );
+    });
+    expect(h.container.byTestId("marker-inline-editor")).not.toBeNull();
+    const filterInput = must(h.container.byTestId("marker-filter-query"), "filter");
+    act(() => {
+      callHandler(filterInput, "onChange", { target: { value: "zzzzzz" } });
+    });
+    expect(h.container.byTestId("marker-inline-editor")).toBeNull();
+
+    // Dirty BPM draft discarded on disabled flip
+    act(() => {
+      callHandler(bpmInput, "onChange", { target: { value: "222" } });
+    });
     h.rerender(
       createElement(MarkersBeatPanel, {
         markers: initialMarkers,
-        beatConfig: createDefaultBeatGridConfig(),
+        beatConfig: { ...createDefaultBeatGridConfig(), bpm: 140 },
         playheadMs: 0,
         totalDurationMs: 60_000,
         disabled: true,
@@ -766,6 +901,7 @@ describe("Issue #874: タイムライン高度編集6パネル 操作安全性�
     expect(disabledPanel.getAttribute("class") ?? "").not.toContain("opacity-60");
     expect(must(h.container.byTestId("marker-filter-query"), "search").disabled).toBe(true);
     expect(must(h.container.byTestId("beat-bpm-input"), "bpm").disabled).toBe(true);
+    expect(must(h.container.byTestId("beat-bpm-input"), "bpm").value).toBe("140");
   });
 
   it("シナリオ 3: ProEditsInspectorTab はビート検出連打抑止・失敗alert→成功status置換・無変更抑止・10px SVGラベルを守る", async () => {
@@ -833,8 +969,89 @@ describe("Issue #874: タイムライン高度編集6パネル 操作安全性�
       must(h.container.byTestId("pro-beat-detection-notice"), "notice").getAttribute("role"),
     ).toBe("status");
 
-    // Re-click active beat filter is a no-op (state untouched)
-    expect(getProEditsState().beatMarkerDisplayMode).toBe("all_beats");
+    // Re-click active beat filter really clicks button and fires 0 subscriber notifications
+    act(() => {
+      proEditsStoreActions.addManualMarker(500, "Beat", "#38bdf8");
+    });
+    const beatAllBtn = h.container.byTestId("beat-filter-all");
+    const storeListener = vi.fn();
+    const unsub = subscribeProEditsState(storeListener);
+    if (beatAllBtn) {
+      act(() => {
+        callHandler(beatAllBtn, "onClick");
+      });
+    }
+    expect(storeListener).not.toHaveBeenCalled();
+    unsub();
+
+    // Active transition re-click is a no-op
+    const transBtn = must(h.container.byTestId("transition-style-cross_dissolve"), "transBtn");
+    const transSpy = studio.setSelectedClipTransition as ReturnType<typeof vi.fn>;
+    act(() => {
+      callHandler(transBtn, "onClick");
+    });
+    const afterFirstTrans = transSpy.mock.calls.length;
+    expect(afterFirstTrans).toBe(1);
+    act(() => {
+      callHandler(transBtn, "onClick");
+    });
+    expect(transSpy).toHaveBeenCalledTimes(afterFirstTrans);
+
+    // Escape on pro-markers-section dismisses beatNotice (then propagates when empty)
+    const markersSec = must(h.container.byTestId("pro-markers-section"), "markersSec");
+    expect(h.container.byTestId("pro-beat-detection-notice")).not.toBeNull();
+    act(() => {
+      const r1 = callHandler(markersSec, "onKeyDown", { key: "Escape", repeat: true });
+      expect(r1.propagationStopped).toBe(true);
+    });
+    expect(h.container.byTestId("pro-beat-detection-notice")).not.toBeNull();
+    act(() => {
+      const r2 = callHandler(markersSec, "onKeyDown", { key: "Escape" });
+      expect(r2.propagationStopped).toBe(true);
+    });
+    expect(h.container.byTestId("pro-beat-detection-notice")).toBeNull();
+    act(() => {
+      const r3 = callHandler(markersSec, "onKeyDown", { key: "Escape" });
+      expect(r3.propagationStopped).toBe(false);
+    });
+
+    // Project switch discards stale in-flight beat detection
+    let resolveStaleBeat!: (v: {
+      sourceName: string;
+      estimatedBpm: number;
+      beatCount: number;
+      downbeatCount: number;
+      mode: "bpm_grid";
+    }) => void;
+    detectSpy.mockImplementationOnce(
+      () =>
+        new Promise((res) => {
+          resolveStaleBeat = res;
+        }),
+    );
+    await act(async () => {
+      callHandler(detectBtn, "onClick");
+    });
+    h.rerender(
+      createElement(ProEditsInspectorTab, {
+        studio: makeStudio({
+          selectedClipId: "c1",
+          project: { id: "proj-new", name: "N" } as never,
+        }),
+        selectedClip: clip,
+      }),
+    );
+    await act(async () => {
+      resolveStaleBeat({
+        sourceName: "OLD",
+        estimatedBpm: 99,
+        beatCount: 2,
+        downbeatCount: 1,
+        mode: "bpm_grid",
+      });
+      await Promise.resolve();
+    });
+    expect(h.container.byTestId("pro-beat-detection-notice")).toBeNull();
 
     // SpeedRampCurveGraph uses fontSize="10" and semantic tokens
     const proSrc = readRepoFile("src/features/timeline/ProEditsInspectorTab.tsx");
@@ -929,12 +1146,42 @@ describe("Issue #874: タイムライン高度編集6パネル 操作安全性�
     expect(h.container.byTestId("multicam-committed-badge")).toBeNull();
     expect(h.container.byTestId("multicam-sync-status")).toBeNull();
 
-    // Responsive grid & zero translucent accent-focus
+    // Responsive grid uses auto-rows-auto on narrow viewports (zero overlap) & zero translucent accent-focus
     const grid = must(h.container.byTestId("multicam-angle-grid"), "grid");
     expect(grid.getAttribute("class") ?? "").toContain("grid-cols-1");
+    expect(grid.getAttribute("class") ?? "").toContain("auto-rows-auto");
     expect(grid.getAttribute("class") ?? "").toContain("sm:grid-cols-2");
     const mcSrc = readRepoFile("src/features/timeline/MulticamSwitcherPanel.tsx");
     expect(mcSrc).not.toMatch(/accent-focus\)\]\//);
+
+    // Same-count angle swap clears committed badge
+    h.rerender(
+      createElement(MulticamSwitcherPanel, {
+        group: groupB,
+        playheadMs: 0,
+        totalDurationMs: 10_000,
+        onChangeGroup: vi.fn(),
+        onCommitClips: vi.fn(),
+      }),
+    );
+    act(() => {
+      callHandler(must(h.container.byTestId("multicam-commit-clips-btn"), "commit2"), "onClick");
+    });
+    expect(h.container.byTestId("multicam-committed-badge")).not.toBeNull();
+    const groupBNudged: MulticamGroup = {
+      ...groupB,
+      angles: groupB.angles.map((a, i) => (i === 0 ? { ...a, syncOffsetMs: 250 } : a)),
+    };
+    h.rerender(
+      createElement(MulticamSwitcherPanel, {
+        group: groupBNudged,
+        playheadMs: 0,
+        totalDurationMs: 10_000,
+        onChangeGroup: vi.fn(),
+        onCommitClips: vi.fn(),
+      }),
+    );
+    expect(h.container.byTestId("multicam-committed-badge")).toBeNull();
   });
 
   it("シナリオ 3: ClipAttributesTagsPanel はギャップ詰め失敗 alert・作品切替クリア・LIFO Esc を保護する", async () => {
@@ -983,7 +1230,7 @@ describe("Issue #874: タイムライン高度編集6パネル 操作安全性�
       must(h.container.byTestId("clip-attrs-tags-status"), "status").getAttribute("role"),
     ).toBe("status");
 
-    // Open same-color list -> LIFO Esc closes list first, then status
+    // Open same-color list -> LIFO Esc closes list first, repeat Escape consumed, then status, then propagates
     act(() => {
       callHandler(
         must(h.container.byTestId("clip-tag-select-same-color-btn"), "sameBtn"),
@@ -993,11 +1240,43 @@ describe("Issue #874: タイムライン高度編集6パネル 操作安全性�
     expect(h.container.byTestId("clip-tag-same-color-list")).not.toBeNull();
     const panel = must(h.container.byTestId("clip-attributes-tags-panel"), "panel");
     act(() => {
+      const rep = callHandler(panel, "onKeyDown", { key: "Escape", repeat: true });
+      expect(rep.propagationStopped).toBe(true);
+    });
+    expect(h.container.byTestId("clip-tag-same-color-list")).not.toBeNull();
+    act(() => {
       const r1 = callHandler(panel, "onKeyDown", { key: "Escape" });
       expect(r1.propagationStopped).toBe(true);
     });
     expect(h.container.byTestId("clip-tag-same-color-list")).toBeNull();
     expect(h.container.byTestId("clip-attrs-tags-status")).not.toBeNull();
+    act(() => {
+      const r2 = callHandler(panel, "onKeyDown", { key: "Escape" });
+      expect(r2.propagationStopped).toBe(true);
+    });
+    expect(h.container.byTestId("clip-attrs-tags-status")).toBeNull();
+    act(() => {
+      const r3 = callHandler(panel, "onKeyDown", { key: "Escape" });
+      expect(r3.propagationStopped).toBe(false);
+    });
+
+    // Double-click gap close keeps synchronous busyRef lock
+    let resolveMove!: () => void;
+    moveSpy.mockImplementationOnce(
+      () =>
+        new Promise<void>((res) => {
+          resolveMove = res;
+        }),
+    );
+    await act(async () => {
+      callHandler(closeBtn, "onClick");
+      callHandler(closeBtn, "onClick");
+    });
+    expect(moveSpy).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      resolveMove();
+      await Promise.resolve();
+    });
 
     // Project switch clears status & list
     const studioB = makeStudio(
@@ -1079,7 +1358,10 @@ describe("Issue #874: タイムライン高度編集6パネル 操作安全性�
     });
     expect(h.container.byTestId("image-sequence-error")).not.toBeNull();
 
-    // Native cancel event on replace file input preserves error
+    // Click replace-slot-btn-3 THEN fire native cancel -> preserves error and clears pending replacement
+    act(() => {
+      callHandler(must(h.container.byTestId("replace-slot-btn-3"), "rep3"), "onClick");
+    });
     const replaceInput = must(
       h.container.byTestId("image-sequence-replace-file-input"),
       "replaceInput",
@@ -1089,7 +1371,29 @@ describe("Issue #874: タイムライン高度編集6パネル 操作安全性�
     });
     expect(h.container.byTestId("image-sequence-error")).not.toBeNull();
 
-    // Switch sequence A -> B resets previewIndex to 0 & clears local error
+    // Signed + clamp loop test (e.g. "+999" clamps to max, "0" clamps to min)
+    act(() => {
+      callHandler(loopInput, "onChange", { target: { value: "+999" } });
+    });
+    act(() => {
+      callHandler(loopInput, "onKeyDown", { key: "Enter" });
+    });
+    expect(getImageSequenceState().sequences.find((s) => s.clipId === "seq-a")?.loopCount).toBe(
+      IMAGE_SEQUENCE_LOOP_MAX,
+    );
+
+    // Reverse toggle clears localError
+    act(() => {
+      callHandler(must(h.container.byTestId("image-sequence-reverse-toggle"), "rev"), "onClick");
+    });
+    expect(h.container.byTestId("image-sequence-error")).toBeNull();
+
+    // Start preview playback -> switching sequence A -> B stops playback & resets previewIndex to 0
+    const playBtn = must(h.container.byTestId("image-sequence-preview-play-btn"), "playBtn");
+    act(() => {
+      callHandler(playBtn, "onClick");
+    });
+    expect(playBtn.getAttribute("aria-pressed")).toBe("true");
     h.rerender(
       createElement(ImageSequencePanel, {
         studio: makeStudio({ selectedClipId: "seq-b" }),
@@ -1097,11 +1401,16 @@ describe("Issue #874: タイムライン高度編集6パネル 操作安全性�
       }),
     );
     expect(
+      must(h.container.byTestId("image-sequence-preview-play-btn"), "playBtnB").getAttribute(
+        "aria-pressed",
+      ),
+    ).toBe("false");
+    expect(
       must(h.container.byTestId("image-sequence-preview-counter"), "ctr").textContent,
     ).toContain("再生 1/");
     expect(h.container.byTestId("image-sequence-error")).toBeNull();
 
-    // Export double-click synchronous guard + rejection alert
+    // Export double-click synchronous guard + rejection alert hides stale lastExportSummary
     let rejectExport!: (err: Error) => void;
     const exportSpy = vi
       .spyOn(imageSequenceStoreActions, "exportTransparentSequence")
@@ -1125,22 +1434,125 @@ describe("Issue #874: タイムライン高度編集6パネル 操作安全性�
     expect(must(h.container.byTestId("image-sequence-error"), "err").getAttribute("role")).toBe(
       "alert",
     );
+    expect(h.container.byTestId("png-seq-export-summary")).toBeNull();
     expect(exportBtn.disabled).toBe(false);
+
+    // Clear button uses WCAG AA danger hover tokens (no bare --status-danger)
+    const imgSrc = readRepoFile("src/features/timeline/ImageSequencePanel.tsx");
+    expect(imgSrc).not.toContain("hover:text-[var(--status-danger)]");
   });
 
-  it("シナリオ 3 & 4: AutoCutScenePanel はエラー通知と Esc 消去を守り、全6パネルが10px未満文字・低透過無効・固定白黒クラスを含まない", () => {
-    const clip = makeClip("c1", "A", 0, 4000);
-    const studioNoTrack = makeStudio({ selectedClipId: "c1" }, []);
+  it("シナリオ 3 & 4: AutoCutScenePanel は連打抑止・失敗alert→成功status・stale破棄・checkbox含めたEsc消去を守り、全6パネルが規約を満たす", async () => {
+    const clipA = makeClip("c1", "A", 0, 4000);
+    const clipB = makeClip("c2", "B", 4000, 4000);
+    const extractSpy = vi.spyOn(autoCutEngine, "extractEnvelopeFromMediaUrl");
+
+    // 1. Analyze rejection -> role="alert"
+    let rejectAnalyze!: (err: Error) => void;
+    extractSpy.mockImplementationOnce(
+      () =>
+        new Promise((_res, rej) => {
+          rejectAnalyze = rej;
+        }),
+    );
     const h = mountWithHarness(
       createElement(AutoCutScenePanel, {
-        studio: studioNoTrack,
-        selectedClip: clip,
+        studio: makeStudio({ selectedClipId: "c1" }),
+        selectedClip: clipA,
         initialOpen: true,
         initialMode: "silence",
       }),
     );
+    const analyzeBtn = must(h.container.byTestId("silence-analyze-btn"), "analyzeBtn");
+    // Double-click synchronously calls extractEnvelopeFromMediaUrl ONCE
+    await act(async () => {
+      callHandler(analyzeBtn, "onClick");
+      callHandler(analyzeBtn, "onClick");
+    });
+    expect(extractSpy).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      rejectAnalyze(new Error("decode fail"));
+      await Promise.resolve();
+    });
+    expect(must(h.container.byTestId("auto-cut-scene-feedback"), "fb").getAttribute("role")).toBe(
+      "alert",
+    );
+
+    // 2. Repeat Escape consumed, single Escape dismisses feedback, next Escape propagates
     const body = must(h.container.byTestId("auto-cut-scene-body"), "body");
-    expect(body).not.toBeNull();
+    act(() => {
+      const rep = callHandler(body, "onKeyDown", { key: "Escape", repeat: true });
+      expect(rep.propagationStopped).toBe(true);
+    });
+    expect(h.container.byTestId("auto-cut-scene-feedback")).not.toBeNull();
+    act(() => {
+      const r1 = callHandler(body, "onKeyDown", { key: "Escape" });
+      expect(r1.propagationStopped).toBe(true);
+    });
+    expect(h.container.byTestId("auto-cut-scene-feedback")).toBeNull();
+    act(() => {
+      const r2 = callHandler(body, "onKeyDown", { key: "Escape" });
+      expect(r2.propagationStopped).toBe(false);
+    });
+
+    // 3. Stale async response discarded after clip switch A -> B
+    let resolveStale!: (
+      v: Awaited<ReturnType<typeof autoCutEngine.extractEnvelopeFromMediaUrl>>,
+    ) => void;
+    extractSpy.mockImplementationOnce(
+      () =>
+        new Promise((res) => {
+          resolveStale = res;
+        }),
+    );
+    await act(async () => {
+      callHandler(analyzeBtn, "onClick");
+    });
+    h.rerender(
+      createElement(AutoCutScenePanel, {
+        studio: makeStudio({ selectedClipId: "c2" }),
+        selectedClip: clipB,
+        initialOpen: true,
+        initialMode: "silence",
+      }),
+    );
+    await act(async () => {
+      resolveStale({
+        envelope: [{ offsetMs: 0, durationMs: 4000, peak: 0.002, rms: 0.001, db: -55 }],
+        sourceMode: "waveform_peaks",
+      });
+      await Promise.resolve();
+    });
+    expect(h.container.byTestId("silence-envelope-placeholder")).not.toBeNull();
+
+    // 4. Missing track on apply -> role="alert" (not silent return)
+    extractSpy.mockResolvedValueOnce({
+      envelope: [
+        { offsetMs: 0, durationMs: 1000, peak: 0.5, rms: 0.35, db: -10 },
+        { offsetMs: 1000, durationMs: 2000, peak: 0.002, rms: 0.001, db: -55 },
+        { offsetMs: 3000, durationMs: 1000, peak: 0.5, rms: 0.35, db: -10 },
+      ],
+      sourceMode: "waveform_peaks",
+    });
+    h.rerender(
+      createElement(AutoCutScenePanel, {
+        studio: makeStudio({ selectedClipId: "c1" }, []),
+        selectedClip: clipA,
+        initialOpen: true,
+        initialMode: "silence",
+      }),
+    );
+    await act(async () => {
+      callHandler(must(h.container.byTestId("silence-analyze-btn"), "a2"), "onClick");
+      await Promise.resolve();
+    });
+    await act(async () => {
+      callHandler(must(h.container.byTestId("silence-apply-cut-btn"), "applyBtn"), "onClick");
+      await Promise.resolve();
+    });
+    expect(
+      must(h.container.byTestId("auto-cut-scene-feedback"), "noTrackAlert").getAttribute("role"),
+    ).toBe("alert");
 
     // Static contract audit across all 6 panels
     const files = [

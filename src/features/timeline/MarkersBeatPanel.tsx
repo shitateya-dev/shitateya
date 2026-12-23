@@ -24,6 +24,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { isTextEntryFocusTarget } from "../../app/modalFocusGuards";
 import { normalizeNumericDraftText } from "../../app/pointerImeGuards";
 import { isImeComposingStudioKey } from "../../app/studioCanvasPointerGuards";
 import {
@@ -254,11 +255,7 @@ export function createMarkersBeatPanelActions(params: {
 }
 
 function isEditableEventTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) {
-    return false;
-  }
-  const tag = target.tagName;
-  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable;
+  return isTextEntryFocusTarget(target);
 }
 
 const DISABLED_BTN_CLS =
@@ -308,6 +305,8 @@ export function MarkersBeatPanel({
   const skipBpmBlurRef = useRef(false);
   const skipOffsetBlurRef = useRef(false);
   const skipSnapBlurRef = useRef(false);
+  const shiftInvalidOnBlurRef = useRef(false);
+  const chaptersTextRef = useRef("");
 
   const usesExternalHistory = Boolean(externalOnUndo && externalOnRedo);
   const canUndo = usesExternalHistory ? Boolean(externalCanUndo) : localPast.length > 0;
@@ -484,6 +483,7 @@ export function MarkersBeatPanel({
   }, [filteredMarkers, selectedMarkerId]);
 
   // Clear copied badge whenever chapter output changes
+  chaptersTextRef.current = youtubeChapters.text;
   const prevChapterTextRef = useRef(youtubeChapters.text);
   useEffect(() => {
     if (prevChapterTextRef.current !== youtubeChapters.text) {
@@ -494,14 +494,14 @@ export function MarkersBeatPanel({
 
   const parseStrictInteger = (raw: string): number | null => {
     const normalized = normalizeNumericDraftText(raw);
-    if (!/^-?\d+$/.test(normalized)) return null;
+    if (!/^[+-]?\d+$/.test(normalized)) return null;
     const parsed = Number.parseInt(normalized, 10);
     return Number.isFinite(parsed) ? parsed : null;
   };
 
   const parseStrictDecimal = (raw: string): number | null => {
     const normalized = normalizeNumericDraftText(raw);
-    if (!/^-?(?:\d+\.?\d*|\.\d+)$/.test(normalized)) return null;
+    if (!/^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(normalized)) return null;
     const parsed = Number.parseFloat(normalized);
     return Number.isFinite(parsed) ? parsed : null;
   };
@@ -573,6 +573,7 @@ export function MarkersBeatPanel({
     (event: ReactKeyboardEvent<HTMLInputElement>) => {
       if (isImeComposingStudioKey(event)) return;
       if (event.key === "Enter") {
+        if (event.repeat) return;
         event.preventDefault();
         event.stopPropagation();
         skipRef.current = true;
@@ -581,6 +582,7 @@ export function MarkersBeatPanel({
       } else if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();
+        if (event.repeat) return;
         skipRef.current = true;
         onCancel();
         event.currentTarget.blur();
@@ -594,6 +596,7 @@ export function MarkersBeatPanel({
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
+      if (event.repeat) return;
       event.currentTarget.blur();
     }
   };
@@ -618,15 +621,15 @@ export function MarkersBeatPanel({
       if (selectedMarkerId !== null) {
         event.preventDefault();
         event.stopPropagation();
-        setSelectedMarkerId(null);
+        if (!event.repeat) setSelectedMarkerId(null);
       } else if (ioDrawerOpen) {
         event.preventDefault();
         event.stopPropagation();
-        setIoDrawerOpen(false);
+        if (!event.repeat) setIoDrawerOpen(false);
       } else if (opsStatus !== null) {
         event.preventDefault();
         event.stopPropagation();
-        setOpsStatus(null);
+        if (!event.repeat) setOpsStatus(null);
       }
       return;
     }
@@ -660,10 +663,11 @@ export function MarkersBeatPanel({
       setOpsStatus({ ok: false, message: "クリップボードへアクセスできませんでした。" });
       return;
     }
+    const targetText = youtubeChapters.text;
     copyBusyRef.current = true;
     try {
-      await navigator.clipboard.writeText(youtubeChapters.text);
-      if (!mountedRef.current) return;
+      await navigator.clipboard.writeText(targetText);
+      if (!mountedRef.current || chaptersTextRef.current !== targetText) return;
       setCopiedChapters(true);
       setOpsStatus({ ok: true, message: "YouTube チャプターをクリップボードへコピーしました。" });
       if (copyResetTimerRef.current !== null) {
@@ -703,6 +707,11 @@ export function MarkersBeatPanel({
 
   const handleBatchShiftFromDraft = () => {
     if (disabled) return;
+    if (shiftInvalidOnBlurRef.current) {
+      shiftInvalidOnBlurRef.current = false;
+      setOpsStatus({ ok: false, message: "シフト時間には整数を入力してください。" });
+      return;
+    }
     const parsed = commitShiftDraft();
     if (parsed === null) {
       setOpsStatus({ ok: false, message: "シフト時間には整数を入力してください。" });
@@ -931,6 +940,7 @@ export function MarkersBeatPanel({
                 if (event.key === "Escape") {
                   event.preventDefault();
                   event.stopPropagation();
+                  if (event.repeat) return;
                   if (filterQuery) {
                     setFilterQuery("");
                   } else {
@@ -1260,6 +1270,7 @@ export function MarkersBeatPanel({
             value={shiftDeltaDraftText}
             onChange={(e) => {
               skipShiftBlurRef.current = false;
+              shiftInvalidOnBlurRef.current = false;
               setShiftDeltaDraftText(e.target.value);
             }}
             onBlur={(e) => {
@@ -1267,7 +1278,8 @@ export function MarkersBeatPanel({
                 skipShiftBlurRef.current = false;
                 return;
               }
-              commitShiftDraft(e.currentTarget.value);
+              const parsed = commitShiftDraft(e.currentTarget.value);
+              shiftInvalidOnBlurRef.current = parsed === null;
             }}
             onKeyDown={makeNumericDraftKeyDown(
               skipShiftBlurRef,

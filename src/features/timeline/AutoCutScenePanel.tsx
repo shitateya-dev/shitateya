@@ -8,6 +8,7 @@ import {
   VolumeX,
 } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { isTextEntryFocusTarget } from "../../app/modalFocusGuards";
 import { PrecisionSlider } from "../../app/PrecisionSlider";
 import { isImeComposingStudioKey } from "../../app/studioCanvasPointerGuards";
 import { formatRulerLabel, formatTimecode } from "../../app/timecode";
@@ -829,13 +830,11 @@ export function AutoCutScenePanel({
           if (event.key !== "Escape" || isImeComposingStudioKey(event) || event.defaultPrevented) {
             return;
           }
-          const target = event.target as HTMLElement | null;
-          const tag = target?.tagName?.toUpperCase() ?? "";
-          if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+          if (isTextEntryFocusTarget(event.target)) return;
           if (feedbackNote) {
             event.preventDefault();
             event.stopPropagation();
-            setFeedbackNote(null);
+            if (!event.repeat) setFeedbackNote(null);
           }
         }}
         className="space-y-2 px-2.5 py-2"

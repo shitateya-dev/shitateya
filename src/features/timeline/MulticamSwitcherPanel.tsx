@@ -382,14 +382,16 @@ export function MulticamSwitcherPanel({
     }
   }, [group.id]);
 
-  const prevCutsKeyRef = useRef(`${group.id}:${group.cuts.length}:${totalDurationMs}`);
+  const cutsSignature = `${group.id}:${totalDurationMs}:${group.cuts
+    .map((c) => `${c.id}:${c.angleId}:${c.startMs}`)
+    .join(",")}:${group.angles.map((a) => `${a.id}:${a.syncOffsetMs}:${a.assetId}`).join(",")}`;
+  const prevCutsKeyRef = useRef(cutsSignature);
   useEffect(() => {
-    const nextKey = `${group.id}:${group.cuts.length}:${totalDurationMs}`;
-    if (prevCutsKeyRef.current !== nextKey) {
-      prevCutsKeyRef.current = nextKey;
+    if (prevCutsKeyRef.current !== cutsSignature) {
+      prevCutsKeyRef.current = cutsSignature;
       setCommittedCount(null);
     }
-  }, [group.id, group.cuts.length, totalDurationMs]);
+  }, [cutsSignature]);
 
   const actions = useMemo(
     () =>
@@ -463,7 +465,7 @@ export function MulticamSwitcherPanel({
     totalDurationMs > 0 ? Math.max(0, Math.min(100, (playheadMs / totalDurationMs) * 100)) : 0;
 
   const handlePanelKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
-    if (disabled || event.repeat || event.metaKey || event.ctrlKey || event.altKey) {
+    if (disabled || event.metaKey || event.ctrlKey || event.altKey) {
       return;
     }
     if (isImeComposingStudioKey(event)) {
@@ -476,8 +478,11 @@ export function MulticamSwitcherPanel({
       if (selectedSegmentStartMs !== null) {
         event.preventDefault();
         event.stopPropagation();
-        setSelectedSegmentStartMs(null);
+        if (!event.repeat) setSelectedSegmentStartMs(null);
       }
+      return;
+    }
+    if (event.repeat) {
       return;
     }
     const slot = resolveMulticamAngleSlotFromKey(event.key);
@@ -618,10 +623,10 @@ export function MulticamSwitcherPanel({
         </div>
       ) : null}
 
-      {/* 2x2 Camera Angle Viewer Grid (1 column on narrow viewports, 2x2 on sm+) */}
+      {/* 2x2 Camera Angle Viewer Grid (1 column scrollable on narrow viewports, 2x2 on sm+) */}
       <div
         data-testid="multicam-angle-grid"
-        className="grid min-h-0 flex-1 grid-cols-1 auto-rows-fr gap-1.5 overflow-y-auto sm:grid-cols-2 sm:grid-rows-2"
+        className="grid min-h-0 flex-1 grid-cols-1 auto-rows-auto gap-1.5 overflow-y-auto sm:grid-cols-2 sm:grid-rows-2 sm:auto-rows-fr"
       >
         {CAMERA_SLOTS.map((slot) => {
           const angle = angleBySlot.get(slot);
@@ -631,7 +636,7 @@ export function MulticamSwitcherPanel({
               <div
                 key={`empty-slot-${slot}`}
                 data-testid={`multicam-angle-empty-${slot}`}
-                className="flex min-h-0 flex-col items-center justify-center gap-1 rounded-[3px] border border-dashed border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-1.5 text-[var(--text-muted)]"
+                className="flex min-h-[64px] flex-col items-center justify-center gap-1 rounded-[3px] border border-dashed border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-1.5 text-[var(--text-muted)] sm:min-h-0"
               >
                 <div className="flex items-center gap-1">
                   <Camera className="h-3.5 w-3.5 shrink-0" />
@@ -681,7 +686,7 @@ export function MulticamSwitcherPanel({
               key={angle.id}
               data-testid={`multicam-angle-card-${angle.index}`}
               data-active={isActive ? "true" : "false"}
-              className={`flex min-h-0 flex-col overflow-hidden rounded-[3px] border bg-[var(--bg-panel)] transition-colors ${
+              className={`flex min-h-[72px] flex-col overflow-hidden rounded-[3px] border bg-[var(--bg-panel)] transition-colors sm:min-h-0 ${
                 isActive
                   ? "border-[var(--btn-danger-border)] shadow-[0_0_0_1px_var(--btn-danger-border)]"
                   : "border-[var(--border-default)] hover:border-[var(--accent-focus)]"

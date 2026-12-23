@@ -13,6 +13,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { type DragEvent, useEffect, useRef, useState } from "react";
+import { isTextEntryFocusTarget } from "../../app/modalFocusGuards";
 import { PrecisionSlider } from "../../app/PrecisionSlider";
 import { isImeComposingStudioKey } from "../../app/studioCanvasPointerGuards";
 import { formatTrackDisplayName } from "../../app/studioTypes";
@@ -156,12 +157,26 @@ export function ProEditsInspectorTab({ studio, selectedClip }: ProEditsInspector
   const [detectingBeatsLocal, setDetectingBeatsLocal] = useState(false);
   const [beatNotice, setBeatNotice] = useState<{ ok: boolean; message: string } | null>(null);
   const beatBusyRef = useRef(false);
+  const beatReqGenRef = useRef(0);
   const mountedRef = useRef(true);
+  const activeProjectId = studio.project?.id ?? null;
+  const prevProjectIdRef = useRef<string | null>(activeProjectId);
+
+  useEffect(() => {
+    if (prevProjectIdRef.current !== activeProjectId) {
+      prevProjectIdRef.current = activeProjectId;
+      beatReqGenRef.current += 1;
+      beatBusyRef.current = false;
+      setDetectingBeatsLocal(false);
+      setBeatNotice(null);
+    }
+  }, [activeProjectId]);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      beatReqGenRef.current += 1;
       beatBusyRef.current = false;
     };
   }, []);
@@ -293,6 +308,8 @@ export function ProEditsInspectorTab({ studio, selectedClip }: ProEditsInspector
 
   const handleDetectBeats = async () => {
     if (beatBusyRef.current || proEdits.detectingBeats) return;
+    const reqGen = beatReqGenRef.current + 1;
+    beatReqGenRef.current = reqGen;
     beatBusyRef.current = true;
     setDetectingBeatsLocal(true);
     setBeatNotice(null);
@@ -319,14 +336,14 @@ export function ProEditsInspectorTab({ studio, selectedClip }: ProEditsInspector
         ),
         replaceExistingBeats: true,
       });
-      if (mountedRef.current) {
+      if (mountedRef.current && reqGen === beatReqGenRef.current) {
         setBeatNotice({
           ok: true,
           message: `ビート ${summary.beatCount} 拍を検出しました（${summary.estimatedBpm.toFixed(1)} BPM）`,
         });
       }
     } catch (err) {
-      if (mountedRef.current) {
+      if (mountedRef.current && reqGen === beatReqGenRef.current) {
         setBeatNotice({
           ok: false,
           message:
@@ -336,9 +353,11 @@ export function ProEditsInspectorTab({ studio, selectedClip }: ProEditsInspector
         });
       }
     } finally {
-      beatBusyRef.current = false;
-      if (mountedRef.current) {
-        setDetectingBeatsLocal(false);
+      if (reqGen === beatReqGenRef.current) {
+        beatBusyRef.current = false;
+        if (mountedRef.current) {
+          setDetectingBeatsLocal(false);
+        }
       }
     }
   };
@@ -1220,13 +1239,11 @@ export function ProEditsInspectorTab({ studio, selectedClip }: ProEditsInspector
           if (event.key !== "Escape" || isImeComposingStudioKey(event) || event.defaultPrevented) {
             return;
           }
-          const target = event.target as HTMLElement | null;
-          const tag = target?.tagName?.toUpperCase() ?? "";
-          if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+          if (isTextEntryFocusTarget(event.target)) return;
           if (beatNotice) {
             event.preventDefault();
             event.stopPropagation();
-            setBeatNotice(null);
+            if (!event.repeat) setBeatNotice(null);
           }
         }}
       >
