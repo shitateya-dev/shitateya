@@ -1,12 +1,17 @@
 import {
   AlertTriangle,
   CheckCircle2,
+  Copy,
   Download,
   FileUp,
   Minus,
   Plus,
+  Redo2,
   RotateCcw,
+  Search,
   Table2,
+  Trash2,
+  Upload,
   X,
 } from "lucide-react";
 import { type ChangeEvent, useEffect, useMemo, useRef, useState } from "react";
@@ -34,6 +39,23 @@ import {
   saveXdtsSession,
   type XdtsSessionStorageLike,
 } from "./xdtsSession";
+import {
+  exportXdtsCsv,
+  exportXdtsJson,
+  exportXdtsMarkdown,
+  filterXdtsGrid,
+  formatXdtsImportSummary,
+  loadSavedXdtsPacks,
+  planXdtsPackImport,
+  pushXdtsHistory,
+  saveXdtsPacks,
+  XDTS_FILTER_OPTIONS,
+  XDTS_MAX_HISTORY,
+  type XdtsExportFormat,
+  type XdtsFilterMode,
+  type XdtsImportConflictPolicy,
+  type XdtsSavedPackSnapshot,
+} from "./xdtsTimesheetExport";
 
 export interface XdtsTimesheetStudioModalProps {
   readonly open: boolean;
@@ -123,7 +145,21 @@ export function XdtsTimesheetStudioModal({
   const [selected, setSelected] = useState<{ trackNo: number; segmentIndex: number } | null>(null);
   const [moveInput, setMoveInput] = useState("");
   const [notice, setNotice] = useState<Notice | null>(null);
+  const [redoStack, setRedoStack] = useState<XdtsSwitchEdit[]>([]);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [filterMode, setFilterMode] = useState<XdtsFilterMode>("all");
+  const [exportFormat, setExportFormat] = useState<XdtsExportFormat>("markdown");
+  const [copiedExport, setCopiedExport] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
+  const [importPolicy, setImportPolicy] = useState<XdtsImportConflictPolicy>("skip");
+  const [importJsonText, setImportJsonText] = useState("");
+  const [shareFeedback, setShareFeedback] = useState<{
+    readonly tone: "ok" | "error";
+    readonly text: string;
+  } | null>(null);
+  const [savedPacks, setSavedPacks] = useState<XdtsSavedPackSnapshot[]>(() => loadSavedXdtsPacks());
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const importFileInputRef = useRef<HTMLInputElement>(null);
   const modalRef = useRef<HTMLDivElement>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
@@ -141,9 +177,13 @@ export function XdtsTimesheetStudioModal({
     setOriginal(res.doc);
     setCurrent(res.doc);
     setEdits([]);
+    setRedoStack([]);
     setAvailableByLabel({});
     setSelected(null);
     setNotice(null);
+    setSearchQuery("");
+    setFilterMode("all");
+    setShareFeedback(null);
     return true;
   };
 
@@ -219,6 +259,18 @@ export function XdtsTimesheetStudioModal({
     });
   }, [table, original]);
 
+  const filteredGrid = useMemo(
+    () => filterXdtsGrid(resolved, table?.duration ?? 0, searchQuery, filterMode, missingKeys),
+    [resolved, table, searchQuery, filterMode, missingKeys],
+  );
+
+  const formattedExportText = useMemo(() => {
+    if (!original || !current) return "";
+    if (exportFormat === "csv") return exportXdtsCsv(original, current, missing);
+    if (exportFormat === "json") return exportXdtsJson(original, current, missing);
+    return exportXdtsMarkdown(original, current, missing);
+  }, [original, current, missing, exportFormat]);
+
   if (!open) return null;
 
   const selectedTrack = table?.cellTracks.find((t) => t.trackNo === selected?.trackNo) ?? null;
@@ -264,7 +316,8 @@ export function XdtsTimesheetStudioModal({
       return;
     }
     setCurrent(res.doc);
-    setEdits((prev) => [...prev, edit]);
+    setEdits((prev) => pushXdtsHistory(prev, edit, XDTS_MAX_HISTORY));
+    setRedoStack([]);
     setMoveInput(String(targetFrameOneBased));
     setNotice({
       tone: "ok",
@@ -272,25 +325,45 @@ export function XdtsTimesheetStudioModal({
     });
   };
 
+  const syncSelectionFromDoc = (doc: XdtsDocument) => {
+    if (!selected) return;
+    const nextTrack = doc.tables[tableIndex]?.cellTracks.find(
+      (t) => t.trackNo === selected.trackNo,
+    );
+    const nextSeg = nextTrack?.segments[selected.segmentIndex];
+    if (nextSeg) {
+      setMoveInput(frameLabel(nextSeg.startFrame));
+    } else {
+      setSelected(null);
+      setMoveInput("");
+    }
+  };
+
   const handleUndoLastEdit = () => {
     if (!original || edits.length === 0) return;
+    const undone = edits[edits.length - 1];
     const nextEdits = edits.slice(0, -1);
     const replayed = applyXdtsEdits(original, nextEdits);
     setCurrent(replayed.doc);
     setEdits(replayed.applied);
-    if (selected) {
-      const nextTrack = replayed.doc.tables[tableIndex]?.cellTracks.find(
-        (t) => t.trackNo === selected.trackNo,
-      );
-      const nextSeg = nextTrack?.segments[selected.segmentIndex];
-      if (nextSeg) {
-        setMoveInput(frameLabel(nextSeg.startFrame));
-      } else {
-        setSelected(null);
-        setMoveInput("");
-      }
+    if (undone) {
+      setRedoStack((prev) => [undone, ...prev].slice(0, XDTS_MAX_HISTORY));
     }
+    syncSelectionFromDoc(replayed.doc);
     setNotice({ tone: "ok", message: "直前の編集を 1 件取り消しました" });
+  };
+
+  const handleRedoEdit = () => {
+    if (!original || redoStack.length === 0) return;
+    const nextEdit = redoStack[0];
+    if (!nextEdit) return;
+    const nextEdits = pushXdtsHistory(edits, nextEdit, XDTS_MAX_HISTORY);
+    const replayed = applyXdtsEdits(original, nextEdits);
+    setCurrent(replayed.doc);
+    setEdits(replayed.applied);
+    setRedoStack((prev) => prev.slice(1));
+    syncSelectionFromDoc(replayed.doc);
+    setNotice({ tone: "ok", message: "取り消した編集を 1 件やり直しました" });
   };
 
   const handleMoveInputSubmit = () => {
@@ -306,6 +379,7 @@ export function XdtsTimesheetStudioModal({
     if (!original) return;
     setCurrent(original);
     setEdits([]);
+    setRedoStack([]);
     if (selected) {
       const origSeg = original.tables[tableIndex]?.cellTracks.find(
         (t) => t.trackNo === selected.trackNo,
@@ -320,13 +394,104 @@ export function XdtsTimesheetStudioModal({
     setOriginal(null);
     setCurrent(null);
     setEdits([]);
+    setRedoStack([]);
     setAvailableByLabel({});
     setSelected(null);
     setNotice(null);
     setLoadError(null);
     setPasteText("");
     setMoveInput("");
+    setSearchQuery("");
+    setFilterMode("all");
+    setShareFeedback(null);
     clearXdtsSession(storage);
+  };
+
+  const handleCopyExport = async () => {
+    try {
+      await navigator.clipboard.writeText(formattedExportText);
+      setCopiedExport(true);
+      setShareFeedback({
+        tone: "ok",
+        text: `${
+          exportFormat === "csv"
+            ? "CSV（UTF-8 BOM）"
+            : exportFormat === "json"
+              ? "共有用 JSON"
+              : "Markdown 差分レポート"
+        }をコピーしました。`,
+      });
+      window.setTimeout(() => setCopiedExport(false), 1600);
+    } catch {
+      setCopiedExport(false);
+    }
+  };
+
+  const handleDownloadExport = () => {
+    const ext = exportFormat === "csv" ? "csv" : exportFormat === "json" ? "json" : "md";
+    const mime =
+      exportFormat === "csv"
+        ? "text/csv;charset=utf-8"
+        : exportFormat === "json"
+          ? "application/json;charset=utf-8"
+          : "text/markdown;charset=utf-8";
+    try {
+      const blob = new Blob([formattedExportText], { type: mime });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `${fileBaseName}-diff.${ext}`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+    } catch {
+      // Download may be blocked in headless contexts.
+    }
+    setShareFeedback({ tone: "ok", text: `${ext.toUpperCase()} ファイルを保存しました。` });
+  };
+
+  const applyImportText = (rawJson: string) => {
+    if (!original || !current) return;
+    const plan = planXdtsPackImport(rawJson, current, edits, savedPacks, importPolicy, tableIndex);
+    if (!plan.ok) {
+      setShareFeedback({ tone: "error", text: plan.error });
+      return;
+    }
+    if (plan.editsToApply.length > 0) {
+      let nextEdits = edits;
+      for (const edit of plan.editsToApply) {
+        nextEdits = pushXdtsHistory(nextEdits, edit, XDTS_MAX_HISTORY);
+      }
+      const replayed = applyXdtsEdits(original, nextEdits);
+      setCurrent(replayed.doc);
+      setEdits(replayed.applied);
+      setRedoStack([]);
+      syncSelectionFromDoc(replayed.doc);
+    }
+    setSavedPacks(plan.savedPacks);
+    saveXdtsPacks(plan.savedPacks);
+    setShareFeedback({ tone: "ok", text: formatXdtsImportSummary(plan.stats) });
+  };
+
+  const handleImportFile = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    try {
+      const text = await file.text();
+      setImportJsonText(text);
+      applyImportText(text);
+    } catch {
+      setShareFeedback({ tone: "error", text: "ファイルの読み込みに失敗しました。" });
+    }
+  };
+
+  const handleDeleteSavedPack = (titleJa: string) => {
+    const next = savedPacks.filter((p) => p.titleJa !== titleJa);
+    setSavedPacks(next);
+    saveXdtsPacks(next);
+    setShareFeedback({ tone: "ok", text: `比較案「${titleJa}」を削除しました。` });
   };
 
   const handleExport = () => {
@@ -445,7 +610,7 @@ export function XdtsTimesheetStudioModal({
                   type="button"
                   data-testid="xdts-load-btn"
                   onClick={() => loadText(pasteText)}
-                  className="h-[28px] rounded-[4px] bg-[var(--accent-focus)] px-3 text-[11px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110"
+                  className="h-[28px] rounded-[4px] bg-[var(--accent-focus)] px-3 text-[11px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110"
                 >
                   貼り付けた内容を読み込む
                 </button>
@@ -504,97 +669,178 @@ export function XdtsTimesheetStudioModal({
                 </span>
               </div>
               <div
+                data-testid="xdts-filter-bar"
+                className="flex shrink-0 flex-wrap items-center justify-between gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-[10px]"
+              >
+                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+                  <div className="relative w-[190px] max-w-full">
+                    <Search className="pointer-events-none absolute left-1.5 top-1/2 h-3 w-3 -translate-y-1/2 text-[var(--text-muted)]" />
+                    <input
+                      type="text"
+                      data-testid="xdts-search-input"
+                      aria-label="列名・絵番号・コマ番号で検索"
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder="列名・絵番号・コマ検索"
+                      className="h-[24px] w-full rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-canvas)] pl-5 pr-1.5 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
+                    />
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1">
+                    {XDTS_FILTER_OPTIONS.map((opt) => {
+                      const active = filterMode === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          data-testid={`xdts-filter-${opt.id}`}
+                          aria-pressed={active}
+                          onClick={() => setFilterMode(opt.id)}
+                          className={`h-[22px] rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors ${
+                            active
+                              ? "border-[var(--accent-focus)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
+                              : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <span
+                    data-testid="xdts-filter-count"
+                    className="font-mono text-[10px] tabular-nums text-[var(--text-secondary)]"
+                  >
+                    表示 列 {filteredGrid.visibleTracks.length}/{resolved.length}・コマ{" "}
+                    {filteredGrid.visibleFrames.length}/{frameNumbers.length}
+                  </span>
+                  {(searchQuery.trim().length > 0 || filterMode !== "all") && (
+                    <button
+                      type="button"
+                      data-testid="xdts-filter-clear-btn"
+                      onClick={() => {
+                        setSearchQuery("");
+                        setFilterMode("all");
+                      }}
+                      className="h-[22px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                    >
+                      解除
+                    </button>
+                  )}
+                </div>
+              </div>
+              <div
                 data-testid="xdts-grid"
                 className="min-h-0 flex-1 overflow-auto bg-[var(--bg-canvas)]"
               >
-                <table className="w-full border-collapse text-[11px] tabular-nums">
-                  <thead className="sticky top-0 z-10 bg-[var(--bg-surface)]">
-                    <tr>
-                      <th className="w-[46px] border-b border-r border-[var(--border-default)] px-1 py-1 text-right text-[10px] font-medium text-[var(--text-muted)]">
-                        コマ
-                      </th>
-                      {resolved.map(({ track }) => (
-                        <th
-                          key={track.trackNo}
-                          className="min-w-[76px] border-b border-r border-[var(--border-default)] px-1 py-1 text-center text-[11px] font-semibold"
-                        >
-                          <div>{track.label}</div>
-                          {(() => {
-                            const roleText = trackRoleLabel(track.role);
-                            const showRole = roleText !== track.label;
-                            if (!showRole && !track.edited) return null;
-                            return (
-                              <div className="text-[10px] font-normal text-[var(--text-muted)]">
-                                {showRole ? roleText : ""}
-                                {showRole && track.edited ? "・" : ""}
-                                {track.edited ? "編集済み" : ""}
-                              </div>
-                            );
-                          })()}
+                {filteredGrid.visibleTracks.length === 0 ||
+                filteredGrid.visibleFrames.length === 0 ? (
+                  <div
+                    data-testid="xdts-filter-empty"
+                    className="flex h-full items-center justify-center p-6 text-[11px] text-[var(--text-secondary)]"
+                  >
+                    現在の検索・絞り込み条件に該当する列またはコマはありません。
+                  </div>
+                ) : (
+                  <table className="w-full border-collapse text-[11px] tabular-nums">
+                    <thead className="sticky top-0 z-10 bg-[var(--bg-surface)]">
+                      <tr>
+                        <th className="w-[46px] border-b border-r border-[var(--border-default)] px-1 py-1 text-right text-[10px] font-medium text-[var(--text-muted)]">
+                          コマ
                         </th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {frameNumbers.map((frame) => (
-                      <tr key={frame} className={frame % 2 === 0 ? "" : "bg-[var(--bg-panel)]/50"}>
-                        <td className="border-r border-[var(--border-subtle)] px-1 text-right text-[10px] text-[var(--text-muted)]">
-                          {frameLabel(frame)}
-                        </td>
-                        {resolved.map(({ track, cells, originalCells, starts }) => {
-                          const segIdx = starts.get(frame);
-                          const isStart = segIdx !== undefined;
-                          const seg = isStart ? track.segments[segIdx] : null;
-                          const cell = cells[frame];
-                          const isSelected =
-                            selected?.trackNo === track.trackNo && selected.segmentIndex === segIdx;
-                          const isMissing = missingKeys.has(`${track.label}:${frame}`);
-                          const changed = originalCells !== null && originalCells[frame] !== cell;
-                          const clickable = isStart && (segIdx ?? 0) >= 1;
-                          return (
-                            <td
-                              key={track.trackNo}
-                              data-testid={`xdts-cell-${track.trackNo}-${frame}`}
-                              className={`h-[20px] border-r border-[var(--border-subtle)] px-1 text-center ${
-                                isSelected
-                                  ? "bg-[var(--accent-tint)] ring-1 ring-inset ring-[var(--accent-focus)]"
-                                  : changed
-                                    ? "bg-[var(--tone-amber-bg)]"
-                                    : ""
-                              }`}
-                            >
-                              {isStart && seg ? (
-                                <button
-                                  type="button"
-                                  disabled={!clickable}
-                                  onClick={() => selectSwitch(track.trackNo, segIdx ?? 0, frame)}
-                                  title={
-                                    clickable
-                                      ? `絵 ${seg.cell ?? "空白"} の切替位置（コマ ${frameLabel(frame)}）を選ぶ`
-                                      : "最初の絵の開始位置は動かせません"
-                                  }
-                                  className={`w-full rounded-[2px] px-1 font-semibold ${
-                                    seg.cell === null
-                                      ? "text-[var(--text-muted)]"
-                                      : isMissing
-                                        ? "text-[var(--btn-danger-fg)] underline decoration-wavy"
-                                        : "text-[var(--text-primary)]"
-                                  } ${clickable ? "hover:bg-[var(--bg-hover)]" : "cursor-default"}`}
-                                >
-                                  {seg.cell ?? "×"}
-                                </button>
-                              ) : (
-                                <span className="text-[var(--text-muted)]">
-                                  {cell === null ? "" : "│"}
-                                </span>
-                              )}
-                            </td>
-                          );
-                        })}
+                        {filteredGrid.visibleTracks.map(({ track }) => (
+                          <th
+                            key={track.trackNo}
+                            className="min-w-[76px] border-b border-r border-[var(--border-default)] px-1 py-1 text-center text-[11px] font-semibold"
+                          >
+                            <div>{track.label}</div>
+                            {(() => {
+                              const roleText = trackRoleLabel(track.role);
+                              const showRole = roleText !== track.label;
+                              if (!showRole && !track.edited) return null;
+                              return (
+                                <div className="text-[10px] font-normal text-[var(--text-muted)]">
+                                  {showRole ? roleText : ""}
+                                  {showRole && track.edited ? "・" : ""}
+                                  {track.edited ? "編集済み" : ""}
+                                </div>
+                              );
+                            })()}
+                          </th>
+                        ))}
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody>
+                      {filteredGrid.visibleFrames.map((frame) => (
+                        <tr
+                          key={frame}
+                          className={frame % 2 === 0 ? "" : "bg-[var(--bg-panel)]/50"}
+                        >
+                          <td className="border-r border-[var(--border-subtle)] px-1 text-right text-[10px] text-[var(--text-muted)]">
+                            {frameLabel(frame)}
+                          </td>
+                          {filteredGrid.visibleTracks.map(
+                            ({ track, cells, originalCells, starts }) => {
+                              const segIdx = starts.get(frame);
+                              const isStart = segIdx !== undefined;
+                              const seg = isStart ? track.segments[segIdx] : null;
+                              const cell = cells[frame];
+                              const isSelected =
+                                selected?.trackNo === track.trackNo &&
+                                selected.segmentIndex === segIdx;
+                              const isMissing = missingKeys.has(`${track.label}:${frame}`);
+                              const changed =
+                                originalCells !== null && originalCells[frame] !== cell;
+                              const clickable = isStart && (segIdx ?? 0) >= 1;
+                              return (
+                                <td
+                                  key={track.trackNo}
+                                  data-testid={`xdts-cell-${track.trackNo}-${frame}`}
+                                  className={`h-[20px] border-r border-[var(--border-subtle)] px-1 text-center ${
+                                    isSelected
+                                      ? "bg-[var(--accent-tint)] ring-1 ring-inset ring-[var(--accent-focus)]"
+                                      : changed
+                                        ? "bg-[var(--tone-amber-bg)]"
+                                        : ""
+                                  }`}
+                                >
+                                  {isStart && seg ? (
+                                    <button
+                                      type="button"
+                                      disabled={!clickable}
+                                      onClick={() =>
+                                        selectSwitch(track.trackNo, segIdx ?? 0, frame)
+                                      }
+                                      title={
+                                        clickable
+                                          ? `絵 ${seg.cell ?? "空白"} の切替位置（コマ ${frameLabel(frame)}）を選ぶ`
+                                          : "最初の絵の開始位置は動かせません"
+                                      }
+                                      className={`w-full rounded-[2px] px-1 font-semibold ${
+                                        seg.cell === null
+                                          ? "text-[var(--text-muted)]"
+                                          : isMissing
+                                            ? "text-[var(--btn-danger-fg)] underline decoration-wavy"
+                                            : "text-[var(--text-primary)]"
+                                      } ${clickable ? "hover:bg-[var(--bg-hover)]" : "cursor-default"}`}
+                                    >
+                                      {seg.cell ?? "×"}
+                                    </button>
+                                  ) : (
+                                    <span className="text-[var(--text-muted)]">
+                                      {cell === null ? "" : "│"}
+                                    </span>
+                                  )}
+                                </td>
+                              );
+                            },
+                          )}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
               </div>
             </section>
 
@@ -641,7 +887,7 @@ export function XdtsTimesheetStudioModal({
                         type="button"
                         data-testid="xdts-move-apply"
                         onClick={handleMoveInputSubmit}
-                        className="h-[26px] flex-1 rounded-[3px] bg-[var(--accent-focus)] px-2 text-[10.5px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110"
+                        className="h-[26px] flex-1 rounded-[3px] bg-[var(--accent-focus)] px-2 text-[10.5px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110"
                       >
                         この位置へ移動
                       </button>
@@ -832,12 +1078,177 @@ export function XdtsTimesheetStudioModal({
                 </div>
               )}
 
+              {/* 3-format report export & JSON share */}
+              <div className="space-y-1.5 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-1">
+                  <div className="text-[11px] font-semibold">切替・差分レポート書出</div>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      data-testid="xdts-export-copy-btn"
+                      onClick={() => void handleCopyExport()}
+                      className="inline-flex h-[22px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                    >
+                      <Copy className="h-2.5 w-2.5" />
+                      <span>{copiedExport ? "コピー済" : "コピー"}</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="xdts-export-download-btn"
+                      onClick={handleDownloadExport}
+                      className="inline-flex h-[22px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                    >
+                      <Download className="h-2.5 w-2.5" />
+                      <span>保存</span>
+                    </button>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1">
+                  {(
+                    [
+                      { id: "markdown", label: "Markdown" },
+                      { id: "csv", label: "CSV" },
+                      { id: "json", label: "JSON" },
+                    ] as const
+                  ).map((fmt) => (
+                    <button
+                      key={fmt.id}
+                      type="button"
+                      data-testid={`xdts-export-format-${fmt.id}`}
+                      aria-pressed={exportFormat === fmt.id}
+                      onClick={() => setExportFormat(fmt.id)}
+                      className={`h-[22px] flex-1 rounded-[2px] border px-1.5 text-[10px] font-medium ${
+                        exportFormat === fmt.id
+                          ? "border-[var(--accent-focus)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
+                          : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                      }`}
+                    >
+                      {fmt.label}
+                    </button>
+                  ))}
+                </div>
+                <pre
+                  data-testid="xdts-export-preview"
+                  className="m-0 max-h-[104px] overflow-auto rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-1.5 font-mono text-[10px] leading-relaxed whitespace-pre-wrap text-[var(--text-primary)] select-text"
+                >
+                  {formattedExportText}
+                </pre>
+
+                <details
+                  open={shareOpen || undefined}
+                  onToggle={(e) => setShareOpen((e.currentTarget as HTMLDetailsElement).open)}
+                  data-testid="xdts-share-drawer"
+                  className="rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)]"
+                >
+                  <summary className="flex cursor-pointer list-none items-center justify-between px-2 py-1 text-[10px] font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]">
+                    <span>共有データ読込・比較案（{savedPacks.length}件）</span>
+                    <span className="font-normal text-[var(--text-muted)]">開閉</span>
+                  </summary>
+                  <div className="space-y-1.5 border-t border-[var(--border-subtle)] p-2">
+                    <div className="flex flex-wrap items-center justify-between gap-1">
+                      <label className="inline-flex items-center gap-1 text-[10px] text-[var(--text-secondary)]">
+                        <span>重複時</span>
+                        <select
+                          data-testid="xdts-import-policy"
+                          value={importPolicy}
+                          onChange={(e) =>
+                            setImportPolicy(e.target.value as XdtsImportConflictPolicy)
+                          }
+                          className="h-[22px] rounded-[2px] border border-[var(--select-border)] bg-[var(--select-bg)] px-1 text-[10px] text-[var(--select-fg)]"
+                        >
+                          <option value="skip">スキップ</option>
+                          <option value="overwrite">上書き</option>
+                          <option value="rename">別名追加</option>
+                        </select>
+                      </label>
+                      <div className="flex items-center gap-1">
+                        <input
+                          ref={importFileInputRef}
+                          type="file"
+                          accept=".json,application/json"
+                          onChange={(e) => void handleImportFile(e)}
+                          className="hidden"
+                        />
+                        <button
+                          type="button"
+                          data-testid="xdts-import-file-btn"
+                          onClick={() => importFileInputRef.current?.click()}
+                          className="inline-flex h-[22px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                        >
+                          <Upload className="h-2.5 w-2.5" />
+                          <span>ファイル</span>
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="xdts-import-apply-btn"
+                          onClick={() => applyImportText(importJsonText)}
+                          className="inline-flex h-[22px] items-center rounded-[2px] border border-[var(--accent-focus)] bg-[var(--tone-blue-bg)] px-2 text-[10px] font-semibold text-[var(--tone-blue-fg)] hover:bg-[var(--bg-hover)]"
+                        >
+                          読込
+                        </button>
+                      </div>
+                    </div>
+                    <textarea
+                      data-testid="xdts-import-textarea"
+                      aria-label="共有 JSON"
+                      rows={3}
+                      value={importJsonText}
+                      onChange={(e) => setImportJsonText(e.target.value)}
+                      placeholder="shitateya-xdts-timesheet-pack v1 の JSON…"
+                      className="w-full resize-none rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-1.5 font-mono text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
+                    />
+                    {savedPacks.length > 0 && (
+                      <div data-testid="xdts-saved-packs-list" className="space-y-1">
+                        {savedPacks.map((pack) => (
+                          <div
+                            key={pack.titleJa}
+                            className="flex items-center justify-between gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-1 text-[10px]"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="truncate font-medium text-[var(--text-primary)]">
+                                {pack.titleJa}
+                              </div>
+                              <div className="truncate font-mono text-[10px] text-[var(--text-secondary)]">
+                                {pack.trackCount}列 / 差分 {pack.diffCount} / 不足{" "}
+                                {pack.missingCount}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              aria-label={`${pack.titleJa} を削除`}
+                              onClick={() => handleDeleteSavedPack(pack.titleJa)}
+                              className="flex h-[20px] w-[20px] shrink-0 items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--btn-danger-fg)]"
+                            >
+                              <Trash2 className="h-2.5 w-2.5" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </details>
+
+                {shareFeedback && (
+                  <div
+                    data-testid="xdts-share-feedback"
+                    role={shareFeedback.tone === "error" ? "alert" : "status"}
+                    className={`rounded-[3px] border px-2 py-1 text-[10px] font-medium ${
+                      shareFeedback.tone === "error"
+                        ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
+                        : "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
+                    }`}
+                  >
+                    {shareFeedback.text}
+                  </div>
+                )}
+              </div>
+
               <div className="mt-auto flex flex-col gap-1.5">
                 <button
                   type="button"
                   data-testid="xdts-export-btn"
                   onClick={handleExport}
-                  className="inline-flex h-[32px] items-center justify-center gap-1.5 rounded-[4px] bg-[var(--accent-focus)] px-3 text-[11.5px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110"
+                  className="inline-flex h-[32px] items-center justify-center gap-1.5 rounded-[4px] bg-[var(--accent-focus)] px-3 text-[11.5px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110"
                 >
                   <Download className="h-3.5 w-3.5" />
                   <span>XDTS として書き戻し（別ファイルで保存）</span>
@@ -848,22 +1259,32 @@ export function XdtsTimesheetStudioModal({
                     data-testid="xdts-undo-last-btn"
                     disabled={edits.length === 0}
                     onClick={handleUndoLastEdit}
-                    className="inline-flex h-[28px] flex-1 items-center justify-center gap-1 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[11px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:bg-[var(--bg-active)] disabled:text-[var(--text-secondary)] disabled:opacity-100"
+                    className="inline-flex h-[28px] flex-1 items-center justify-center gap-1 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10.5px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:bg-[var(--bg-active)] disabled:text-[var(--text-secondary)] disabled:opacity-100"
                   >
                     <RotateCcw className="h-3 w-3" />
                     <span>直前を戻す</span>
                   </button>
                   <button
                     type="button"
-                    data-testid="xdts-reset-edits-btn"
-                    disabled={edits.length === 0}
-                    onClick={handleResetEdits}
-                    className="inline-flex h-[28px] flex-1 items-center justify-center gap-1 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[11px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:bg-[var(--bg-active)] disabled:text-[var(--text-secondary)] disabled:opacity-100"
+                    data-testid="xdts-redo-btn"
+                    disabled={redoStack.length === 0}
+                    onClick={handleRedoEdit}
+                    className="inline-flex h-[28px] flex-1 items-center justify-center gap-1 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10.5px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:bg-[var(--bg-active)] disabled:text-[var(--text-secondary)] disabled:opacity-100"
                   >
-                    <RotateCcw className="h-3 w-3" />
-                    <span>すべて取り消す</span>
+                    <Redo2 className="h-3 w-3" />
+                    <span>やり直す</span>
                   </button>
                 </div>
+                <button
+                  type="button"
+                  data-testid="xdts-reset-edits-btn"
+                  disabled={edits.length === 0}
+                  onClick={handleResetEdits}
+                  className="inline-flex h-[26px] items-center justify-center gap-1 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10.5px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:bg-[var(--bg-active)] disabled:text-[var(--text-secondary)] disabled:opacity-100"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  <span>すべて取り消す</span>
+                </button>
               </div>
             </aside>
           </div>
