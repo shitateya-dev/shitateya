@@ -25,6 +25,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -81,6 +82,8 @@ import {
   getInterpolationLabel,
   importSpeedRampJson,
   loadSpeedRampPresets,
+  MAX_SPEED_RAMP_MEMO_LENGTH,
+  MAX_SPEED_RAMP_NAME_LENGTH,
   persistSpeedRampPresets,
   SPEED_RAMP_CONFLICT_OPTIONS,
   type SpeedRampAbSlot,
@@ -278,6 +281,228 @@ const SVG_WIDTH = 320;
 const SVG_HEIGHT = 176;
 const DISABLED_BTN_CLASS =
   "disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100";
+const MAX_IMPORT_JSON_BYTES = 1_048_576;
+const MAX_JSON_DEPTH = 24;
+const MAX_JSON_NODES = 10_000;
+const MAX_SPEED_RAMP_NAME_BYTES = MAX_SPEED_RAMP_NAME_LENGTH * 4;
+const MAX_SPEED_RAMP_MEMO_BYTES = MAX_SPEED_RAMP_MEMO_LENGTH * 4;
+const OBJECT_URL_REVOKE_DELAY_MS = 1_500;
+const DANGEROUS_JSON_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+const SINGLE_LINE_JSON_FIELDS = new Set(["name", "memo", "note"]);
+
+function hasSingleLineControlChar(text: string): boolean {
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (
+      code <= 0x1f ||
+      (code >= 0x7f && code <= 0x9f) ||
+      code === 0x2028 ||
+      code === 0x2029 ||
+      code === 0xfeff
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasMultiLineControlChar(text: string): boolean {
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code === 0x09 || code === 0x0a || code === 0x0d) continue;
+    if (
+      code <= 0x1f ||
+      (code >= 0x7f && code <= 0x9f) ||
+      code === 0x2028 ||
+      code === 0x2029 ||
+      code === 0xfeff
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function utf8ByteLength(text: string): number {
+  return new TextEncoder().encode(text).length;
+}
+
+function isSelectElementTarget(target: EventTarget | null): boolean {
+  return Boolean(
+    target && typeof target === "object" && (target as { tagName?: string }).tagName === "SELECT",
+  );
+}
+
+function createKeyDeduper(): (base: string) => string {
+  const counts = new Map<string, number>();
+  return (base: string) => {
+    const seen = (counts.get(base) ?? 0) + 1;
+    counts.set(base, seen);
+    return seen === 1 ? base : `${base}__${seen}`;
+  };
+}
+
+function normalizeStrictNumericDraft(raw: string): string | null {
+  if (hasSingleLineControlChar(raw)) return null;
+  return raw
+    .trim()
+    .replace(/[０-９]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
+    .replace(/．/g, ".")
+    .replace(/＋/g, "+")
+    .replace(/[－−]/g, "-");
+}
+
+function validateStrictNumericDraft(
+  raw: string,
+  options: {
+    readonly min: number;
+    readonly max: number;
+    readonly integerOnly: boolean;
+    readonly label: string;
+    readonly unit: string;
+  },
+):
+  | { readonly ok: true; readonly value: number }
+  | { readonly ok: false; readonly message: string } {
+  const { min, max, integerOnly, label, unit } = options;
+  const normalized = normalizeStrictNumericDraft(raw);
+  if (normalized === null) {
+    return { ok: false, message: `${label}に制御文字が含まれています。` };
+  }
+  if (normalized.length === 0) {
+    return { ok: false, message: `${label}を入力してください（${min}〜${max}${unit}）。` };
+  }
+  if (normalized.includes("ー")) {
+    return {
+      ok: false,
+      message: `${label}に長音記号「ー」は使用できません。半角数値または「-」を入力してください。`,
+    };
+  }
+  const pattern = integerOnly ? /^[+-]?\d+$/ : /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/;
+  if (!pattern.test(normalized)) {
+    return {
+      ok: false,
+      message: integerOnly
+        ? `${label}は ${min}〜${max}${unit} の整数で入力してください。`
+        : `${label}は ${min}〜${max}${unit} の数値で入力してください。`,
+    };
+  }
+  const parsed = Number(normalized);
+  if (!Number.isFinite(parsed) || parsed < min || parsed > max) {
+    return {
+      ok: false,
+      message: `${label}は ${min}〜${max}${unit} の範囲内で入力してください。`,
+    };
+  }
+  return { ok: true, value: parsed };
+}
+
+function validateSingleLineField(
+  raw: string,
+  options: {
+    readonly label: string;
+    readonly maxChars: number;
+    readonly maxBytes: number;
+    readonly required?: boolean;
+  },
+): { readonly ok: true } | { readonly ok: false; readonly message: string } {
+  const { label, maxChars, maxBytes, required = false } = options;
+  if (hasSingleLineControlChar(raw)) {
+    return { ok: false, message: `${label}に制御文字・改行は使用できません。` };
+  }
+  if (required && raw.trim().length === 0) {
+    return { ok: false, message: `${label}を入力してください。` };
+  }
+  if (Array.from(raw).length > maxChars) {
+    return { ok: false, message: `${label}は ${maxChars} 文字以内で入力してください。` };
+  }
+  if (utf8ByteLength(raw) > maxBytes) {
+    return { ok: false, message: `${label}のデータ長が上限（${maxBytes} バイト）を超えています。` };
+  }
+  return { ok: true };
+}
+
+function validateSafeJsonInput(
+  rawJson: string,
+): { readonly ok: true } | { readonly ok: false; readonly message: string } {
+  if (!rawJson.trim()) {
+    return { ok: false, message: "取り込む JSON テキストを入力欄へ貼り付けてください。" };
+  }
+  if (hasMultiLineControlChar(rawJson)) {
+    return { ok: false, message: "JSON テキストに使用できない制御文字が含まれています。" };
+  }
+  if (utf8ByteLength(rawJson) > MAX_IMPORT_JSON_BYTES) {
+    return { ok: false, message: "JSON データが上限サイズ（1 MiB）を超えています。" };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch {
+    return { ok: false, message: "JSON の形式が正しくありません。内容を確認してください。" };
+  }
+  const stack: Array<{
+    readonly value: unknown;
+    readonly depth: number;
+    readonly fieldName: string | null;
+  }> = [{ value: parsed, depth: 0, fieldName: null }];
+  let nodes = 0;
+  while (stack.length > 0) {
+    const current = stack.pop();
+    if (!current) continue;
+    nodes += 1;
+    if (nodes > MAX_JSON_NODES) {
+      return { ok: false, message: "JSON の項目数が上限（10,000 件）を超えています。" };
+    }
+    if (current.depth > MAX_JSON_DEPTH) {
+      return { ok: false, message: "JSON の入れ子が上限（24 階層）を超えています。" };
+    }
+    const { value, depth, fieldName } = current;
+    if (typeof value === "number" && !Number.isFinite(value)) {
+      return { ok: false, message: "JSON 内に非有限の数値が含まれています。" };
+    }
+    if (
+      typeof value === "string" &&
+      fieldName !== null &&
+      SINGLE_LINE_JSON_FIELDS.has(fieldName) &&
+      hasSingleLineControlChar(value)
+    ) {
+      return {
+        ok: false,
+        message: `JSON の「${fieldName}」項目に制御文字・改行は使用できません。`,
+      };
+    }
+    if (Array.isArray(value)) {
+      for (let i = 0; i < value.length; i += 1) {
+        stack.push({ value: value[i], depth: depth + 1, fieldName: null });
+      }
+      continue;
+    }
+    if (value && typeof value === "object") {
+      const record = value as Record<string, unknown>;
+      const keys = Object.keys(record);
+      for (let i = 0; i < keys.length; i += 1) {
+        const key = keys[i];
+        if (DANGEROUS_JSON_KEYS.has(key)) {
+          return { ok: false, message: "JSON に安全でないキー名が含まれています。" };
+        }
+        if (hasSingleLineControlChar(key)) {
+          return { ok: false, message: "JSON のキー名に制御文字・改行は使用できません。" };
+        }
+        stack.push({ value: record[key], depth: depth + 1, fieldName: key });
+      }
+    }
+  }
+  return { ok: true };
+}
+
+type SpeedRampInvalidField =
+  | "presetName"
+  | "presetMemo"
+  | "presetSearch"
+  | "shareText"
+  | "freezeHold"
+  | `pointSpeed:${string}`
+  | `freezeRow:${string}`;
 
 function DraftNumericInput({
   id,
@@ -285,11 +510,12 @@ function DraftNumericInput({
   ariaLabel,
   resetKey,
   value,
-  min,
-  max,
   step,
   disabled,
-  parse,
+  invalid = false,
+  validate,
+  onInvalid,
+  onClearInvalid,
   onCommit,
   className,
 }: {
@@ -298,11 +524,16 @@ function DraftNumericInput({
   readonly ariaLabel?: string;
   readonly resetKey?: string;
   readonly value: number;
-  readonly min: number;
-  readonly max: number;
   readonly step: number;
   readonly disabled: boolean;
-  readonly parse: (raw: string) => number | null;
+  readonly invalid?: boolean;
+  readonly validate: (
+    raw: string,
+  ) =>
+    | { readonly ok: true; readonly value: number }
+    | { readonly ok: false; readonly message: string };
+  readonly onInvalid?: (message: string) => void;
+  readonly onClearInvalid?: () => void;
   readonly onCommit: (next: number) => void;
   readonly className: string;
 }) {
@@ -328,13 +559,21 @@ function DraftNumericInput({
     }
   }, [disabled, resetKey]);
 
-  const commitDraft = (raw: string) => {
+  const commitDraft = (raw: string, fromEnter: boolean, target: HTMLInputElement) => {
     if (settledRef.current || draftRef.current === null) return;
+    const result = validate(raw);
+    if (!result.ok) {
+      onInvalid?.(result.message);
+      return;
+    }
     settledRef.current = true;
-    const parsed = parse(raw);
+    onClearInvalid?.();
     updateDraft(null);
-    if (parsed !== null && Number.isFinite(parsed) && Math.abs(parsed - value) > 1e-9) {
-      onCommit(parsed);
+    if (Math.abs(result.value - value) > 1e-9) {
+      onCommit(result.value);
+    }
+    if (fromEnter) {
+      target.blur();
     }
   };
 
@@ -343,10 +582,9 @@ function DraftNumericInput({
       id={id}
       data-testid={testId}
       aria-label={ariaLabel}
-      type="number"
-      min={min}
-      max={max}
-      step={step}
+      aria-invalid={invalid || undefined}
+      type="text"
+      inputMode={step < 1 ? "decimal" : "numeric"}
       disabled={disabled}
       value={draft ?? String(value)}
       onFocus={() => {
@@ -356,6 +594,7 @@ function DraftNumericInput({
       }}
       onChange={(e) => {
         settledRef.current = false;
+        if (invalid) onClearInvalid?.();
         updateDraft(e.target.value);
       }}
       onBlur={(e) => {
@@ -365,25 +604,30 @@ function DraftNumericInput({
           updateDraft(null);
           return;
         }
-        commitDraft(e.target.value);
+        commitDraft(e.target.value, false, e.currentTarget);
       }}
       onKeyDown={(e) => {
         if (isImeComposingStudioKey(e)) return;
+        if (e.repeat && (e.key === "Enter" || e.key === "Escape")) {
+          e.preventDefault();
+          e.stopPropagation();
+          return;
+        }
         if (e.key === "Enter") {
           e.preventDefault();
           e.stopPropagation();
-          commitDraft(e.currentTarget.value);
-          e.currentTarget.blur();
+          commitDraft(e.currentTarget.value, true, e.currentTarget);
         } else if (e.key === "Escape") {
           e.preventDefault();
           e.stopPropagation();
           cancelRef.current = true;
           settledRef.current = true;
           updateDraft(null);
+          onClearInvalid?.();
           e.currentTarget.blur();
         }
       }}
-      className={className}
+      className={`${className} ${invalid ? "border-[var(--btn-danger-border)]" : ""}`}
     />
   );
 }
@@ -407,7 +651,16 @@ export function SpeedRampPanel({
   onPasteConfig,
   disabled = false,
 }: SpeedRampPanelProps) {
+  const rawUid = useId();
+  const safeUid = rawUid.replace(/[^a-zA-Z0-9_-]/g, "_");
+  const freezeHatchId = `freeze-hatch-${safeUid}`;
+  const freezeHoldInputId = `freeze-hold-input-${safeUid}`;
   const svgRef = useRef<SVGSVGElement>(null);
+  const mountedRef = useRef(true);
+  const copyInFlightRef = useRef(false);
+  const clipScopeGenRef = useRef(0);
+  const syncLocksRef = useRef<Set<string>>(new Set());
+  const pendingObjectUrlsRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
   const [selectedPointId, setSelectedPointId] = useState<string | null>(
     config.points[0]?.id ?? null,
   );
@@ -425,6 +678,9 @@ export function SpeedRampPanel({
   const [conflictPolicy, setConflictPolicy] = useState<SpeedRampConflictPolicy>("skip");
   const [shareText, setShareText] = useState("");
   const [shareFormat, setShareFormat] = useState<"md" | "csv" | "json">("json");
+  const [invalidFields, setInvalidFields] = useState<ReadonlySet<SpeedRampInvalidField>>(
+    () => new Set(),
+  );
   const [toolFeedback, setToolFeedback] = useState<{
     readonly tone: "ok" | "warn";
     readonly text: string;
@@ -544,148 +800,333 @@ export function SpeedRampPanel({
     );
   }, [slotA, slotB]);
 
+  const setFieldInvalid = (field: SpeedRampInvalidField, isInvalid: boolean) => {
+    setInvalidFields((prev) => {
+      if (isInvalid === prev.has(field)) return prev;
+      const next = new Set(prev);
+      if (isInvalid) next.add(field);
+      else next.delete(field);
+      return next;
+    });
+  };
+
+  const clearFieldInvalid = (field: SpeedRampInvalidField) => {
+    setFieldInvalid(field, false);
+  };
+
+  const runSyncGuarded = (opKey: string, fn: () => void) => {
+    if (disabled || syncLocksRef.current.has(opKey)) return;
+    syncLocksRef.current.add(opKey);
+    try {
+      fn();
+    } catch {
+      setToolFeedback({
+        tone: "warn",
+        text: "操作の処理に失敗しました。入力内容を確認して再度お試しください。",
+      });
+    } finally {
+      queueMicrotask(() => {
+        syncLocksRef.current.delete(opKey);
+      });
+    }
+  };
+
+  const revokeObjectUrlNow = (url: string) => {
+    const timer = pendingObjectUrlsRef.current.get(url);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      pendingObjectUrlsRef.current.delete(url);
+    }
+    try {
+      URL.revokeObjectURL(url);
+    } catch {
+      // Ignore revoke errors
+    }
+  };
+
+  const scheduleObjectUrlRevoke = (url: string) => {
+    const timer = setTimeout(() => {
+      revokeObjectUrlNow(url);
+    }, OBJECT_URL_REVOKE_DELAY_MS);
+    pendingObjectUrlsRef.current.set(url, timer);
+  };
+
   const updateAndPersistPresets = (next: readonly SpeedRampPresetRecord[]) => {
     setCustomPresets(next);
     persistSpeedRampPresets(next);
   };
 
   const handleSaveCustomPreset = () => {
-    const result = saveSpeedRampPreset(customPresets, {
-      name: presetNameInput,
-      memo: presetMemoInput,
-      sourceDurationMs: safeDurationMs,
-      config: liveConfig,
+    runSyncGuarded("save-preset", () => {
+      const nameCheck = validateSingleLineField(presetNameInput, {
+        label: "独自見本名",
+        maxChars: MAX_SPEED_RAMP_NAME_LENGTH,
+        maxBytes: MAX_SPEED_RAMP_NAME_BYTES,
+        required: true,
+      });
+      if (!nameCheck.ok) {
+        setFieldInvalid("presetName", true);
+        setToolFeedback({ tone: "warn", text: nameCheck.message });
+        return;
+      }
+      const memoCheck = validateSingleLineField(presetMemoInput, {
+        label: "独自見本メモ",
+        maxChars: MAX_SPEED_RAMP_MEMO_LENGTH,
+        maxBytes: MAX_SPEED_RAMP_MEMO_BYTES,
+      });
+      if (!memoCheck.ok) {
+        setFieldInvalid("presetMemo", true);
+        setToolFeedback({ tone: "warn", text: memoCheck.message });
+        return;
+      }
+      clearFieldInvalid("presetName");
+      clearFieldInvalid("presetMemo");
+      const result = saveSpeedRampPreset(customPresets, {
+        name: presetNameInput,
+        memo: presetMemoInput,
+        sourceDurationMs: safeDurationMs,
+        config: liveConfig,
+      });
+      if (!result.ok) {
+        setFieldInvalid("presetName", true);
+        setToolFeedback({ tone: "warn", text: result.message });
+        return;
+      }
+      updateAndPersistPresets(result.presets);
+      setPresetNameInput("");
+      setPresetMemoInput("");
+      setToolFeedback({ tone: "ok", text: result.message });
     });
-    if (!result.ok) {
-      setToolFeedback({ tone: "warn", text: result.message });
-      return;
-    }
-    updateAndPersistPresets(result.presets);
-    setPresetNameInput("");
-    setPresetMemoInput("");
-    setToolFeedback({ tone: "ok", text: result.message });
   };
 
   const handleApplyCustomPreset = (preset: SpeedRampPresetRecord) => {
-    const scaled = scaleSpeedRampConfigToDuration(
-      preset.config,
-      preset.sourceDurationMs,
-      safeDurationMs,
-    );
-    onChange(scaled);
-    setSelectedPointId(scaled.points[0]?.id ?? null);
-    setToolFeedback({ tone: "ok", text: `独自見本「${preset.name}」を適用しました。` });
+    runSyncGuarded("apply-preset", () => {
+      const scaled = scaleSpeedRampConfigToDuration(
+        preset.config,
+        preset.sourceDurationMs,
+        safeDurationMs,
+      );
+      onChange(scaled);
+      setSelectedPointId(scaled.points[0]?.id ?? null);
+      setToolFeedback({ tone: "ok", text: `独自見本「${preset.name}」を適用しました。` });
+    });
   };
 
   const handleToggleFavorite = (presetId: string) => {
-    const next = toggleSpeedRampPresetFavorite(customPresets, presetId);
-    updateAndPersistPresets(next);
+    runSyncGuarded(`fav-${presetId}`, () => {
+      const next = toggleSpeedRampPresetFavorite(customPresets, presetId);
+      updateAndPersistPresets(next);
+    });
   };
 
   const handleDeleteCustomPreset = (presetId: string) => {
-    const result = deleteSpeedRampPreset(customPresets, presetId);
-    if (!result.ok) {
-      setToolFeedback({ tone: "warn", text: result.message });
-      return;
-    }
-    updateAndPersistPresets(result.presets);
-    setToolFeedback({ tone: "ok", text: result.message });
+    runSyncGuarded(`del-${presetId}`, () => {
+      const result = deleteSpeedRampPreset(customPresets, presetId);
+      if (!result.ok) {
+        setToolFeedback({ tone: "warn", text: result.message });
+        return;
+      }
+      updateAndPersistPresets(result.presets);
+      setToolFeedback({ tone: "ok", text: result.message });
+    });
   };
 
   const handleRecordSlot = (label: "A" | "B") => {
-    const captured = captureSpeedRampAbSlot(label, liveConfig, safeDurationMs);
-    if (label === "A") setSlotA(captured);
-    else setSlotB(captured);
-    setToolFeedback({
-      tone: "ok",
-      text: `案${label}を記録しました（出力 ${formatDurationSeconds(captured.retimedDurationMs)}）。`,
+    runSyncGuarded(`record-${label}`, () => {
+      const captured = captureSpeedRampAbSlot(label, liveConfig, safeDurationMs);
+      if (label === "A") setSlotA(captured);
+      else setSlotB(captured);
+      setToolFeedback({
+        tone: "ok",
+        text: `案${label}を記録しました（出力 ${formatDurationSeconds(captured.retimedDurationMs)}）。`,
+      });
     });
   };
 
   const handleApplySlot = (slot: SpeedRampAbSlot | null) => {
-    if (!slot) return;
-    const scaled = scaleSpeedRampConfigToDuration(
-      slot.config,
-      slot.sourceDurationMs,
-      safeDurationMs,
-    );
-    onChange(scaled);
-    setSelectedPointId(scaled.points[0]?.id ?? null);
-    setToolFeedback({ tone: "ok", text: `案${slot.label}の速度カーブへ切り替えました。` });
+    runSyncGuarded("apply-slot", () => {
+      if (!slot) return;
+      const scaled = scaleSpeedRampConfigToDuration(
+        slot.config,
+        slot.sourceDurationMs,
+        safeDurationMs,
+      );
+      onChange(scaled);
+      setSelectedPointId(scaled.points[0]?.id ?? null);
+      setToolFeedback({ tone: "ok", text: `案${slot.label}の速度カーブへ切り替えました。` });
+    });
   };
 
   const handleRunExport = (format: "md" | "csv" | "json", shouldDownload: boolean) => {
-    setShareFormat(format);
-    const result =
-      format === "md"
-        ? exportSpeedRampMarkdown(liveConfig, safeDurationMs, customPresets)
-        : format === "csv"
-          ? exportSpeedRampCsv(liveConfig, safeDurationMs, customPresets)
-          : exportSpeedRampJson(customPresets);
-    if (!result.ok) {
-      setToolFeedback({ tone: "warn", text: result.message });
-      return;
-    }
-    setShareText(result.content);
-    setToolFeedback({ tone: "ok", text: result.message });
-    if (shouldDownload && typeof document !== "undefined" && typeof URL !== "undefined") {
-      try {
-        const mime =
-          format === "csv"
-            ? "text/csv;charset=utf-8"
-            : format === "md"
-              ? "text/markdown;charset=utf-8"
-              : "application/json;charset=utf-8";
-        const blob = new Blob([result.content], { type: mime });
-        const url = URL.createObjectURL(blob);
-        const anchor = document.createElement("a");
-        anchor.href = url;
-        anchor.download = result.filename;
-        anchor.click();
-        URL.revokeObjectURL(url);
-      } catch {
-        setToolFeedback({
-          tone: "warn",
-          text: "ファイル保存に失敗しました。コピーをご利用ください。",
-        });
+    runSyncGuarded(`export-${format}-${shouldDownload ? "dl" : "txt"}`, () => {
+      setShareFormat(format);
+      const result =
+        format === "md"
+          ? exportSpeedRampMarkdown(liveConfig, safeDurationMs, customPresets)
+          : format === "csv"
+            ? exportSpeedRampCsv(liveConfig, safeDurationMs, customPresets)
+            : exportSpeedRampJson(customPresets);
+      if (!result.ok) {
+        setToolFeedback({ tone: "warn", text: result.message });
+        return;
       }
-    }
+      clearFieldInvalid("shareText");
+      setShareText(result.content);
+      setToolFeedback({ tone: "ok", text: result.message });
+      if (shouldDownload) {
+        if (
+          typeof document === "undefined" ||
+          typeof URL === "undefined" ||
+          typeof URL.createObjectURL !== "function"
+        ) {
+          setToolFeedback({
+            tone: "warn",
+            text: "この環境ではファイル保存に対応していません。コピーをご利用ください。",
+          });
+          return;
+        }
+        let createdUrl: string | null = null;
+        try {
+          const mime =
+            format === "csv"
+              ? "text/csv;charset=utf-8"
+              : format === "md"
+                ? "text/markdown;charset=utf-8"
+                : "application/json;charset=utf-8";
+          const blob = new Blob([result.content], { type: mime });
+          createdUrl = URL.createObjectURL(blob);
+          const anchor = document.createElement("a");
+          anchor.href = createdUrl;
+          anchor.download = result.filename;
+          anchor.click();
+          scheduleObjectUrlRevoke(createdUrl);
+        } catch {
+          if (createdUrl) revokeObjectUrlNow(createdUrl);
+          setToolFeedback({
+            tone: "warn",
+            text: "ファイル保存に失敗しました。コピーをご利用ください。",
+          });
+        }
+      }
+    });
   };
 
   const handleCopyShareText = async () => {
+    if (disabled || copyInFlightRef.current) return;
     if (!shareText.trim()) {
+      setFieldInvalid("shareText", true);
       setToolFeedback({
         tone: "warn",
         text: "先に Markdown / CSV / JSON のいずれかを生成してください。",
       });
       return;
     }
-    try {
-      await navigator.clipboard?.writeText(shareText);
-      setToolFeedback({ tone: "ok", text: "出力内容をクリップボードへコピーしました。" });
-    } catch {
+    if (typeof navigator === "undefined" || typeof navigator.clipboard?.writeText !== "function") {
       setToolFeedback({
         tone: "warn",
-        text: "コピーに失敗しました。テキスト欄から直接コピーしてください。",
+        text: "クリップボードへのコピーに非対応です。テキスト欄から直接コピーしてください。",
       });
+      return;
+    }
+    const gen = clipScopeGenRef.current;
+    copyInFlightRef.current = true;
+    try {
+      await navigator.clipboard.writeText(shareText);
+      if (mountedRef.current && clipScopeGenRef.current === gen) {
+        clearFieldInvalid("shareText");
+        setToolFeedback({ tone: "ok", text: "出力内容をクリップボードへコピーしました。" });
+      }
+    } catch {
+      if (mountedRef.current && clipScopeGenRef.current === gen) {
+        setToolFeedback({
+          tone: "warn",
+          text: "コピーに失敗しました。テキスト欄から直接コピーしてください。",
+        });
+      }
+    } finally {
+      if (clipScopeGenRef.current === gen) {
+        copyInFlightRef.current = false;
+      }
     }
   };
 
   const handleImportJson = () => {
-    if (!shareText.trim()) {
-      setToolFeedback({
-        tone: "warn",
-        text: "取り込む JSON テキストを入力欄へ貼り付けてください。",
-      });
+    runSyncGuarded("import-json", () => {
+      const jsonCheck = validateSafeJsonInput(shareText);
+      if (!jsonCheck.ok) {
+        setFieldInvalid("shareText", true);
+        setToolFeedback({ tone: "warn", text: jsonCheck.message });
+        return;
+      }
+      const result = importSpeedRampJson(shareText, customPresets, conflictPolicy);
+      if (!result.ok) {
+        setFieldInvalid("shareText", true);
+        setToolFeedback({ tone: "warn", text: result.message });
+        return;
+      }
+      const changedCount = result.added + result.overwritten + result.renamed;
+      if (changedCount === 0) {
+        setFieldInvalid("shareText", true);
+        setToolFeedback({
+          tone: "warn",
+          text: `${result.message}（反映された項目は 0 件のため、入力内容は保持しています。）`,
+        });
+        return;
+      }
+      clearFieldInvalid("shareText");
+      updateAndPersistPresets(result.presets);
+      setToolFeedback({ tone: "ok", text: result.message });
+    });
+  };
+
+  const handleLocalInputKeyDown = (
+    e: ReactKeyboardEvent<HTMLInputElement | HTMLTextAreaElement>,
+    field: SpeedRampInvalidField,
+    onEnter?: () => void,
+  ) => {
+    if (isImeComposingStudioKey(e)) return;
+    if (e.repeat && (e.key === "Enter" || e.key === "Escape")) {
+      e.preventDefault();
+      e.stopPropagation();
       return;
     }
-    const result = importSpeedRampJson(shareText, customPresets, conflictPolicy);
-    if (!result.ok) {
-      setToolFeedback({ tone: "warn", text: result.message });
+    if (e.key === "Escape") {
+      if (invalidFields.has(field)) {
+        e.preventDefault();
+        e.stopPropagation();
+        clearFieldInvalid(field);
+        setToolFeedback(null);
+      } else {
+        e.preventDefault();
+        e.stopPropagation();
+        e.currentTarget.blur();
+      }
       return;
     }
-    updateAndPersistPresets(result.presets);
-    setToolFeedback({ tone: "ok", text: result.message });
+    if (e.key === "Enter" && onEnter) {
+      e.preventDefault();
+      e.stopPropagation();
+      onEnter();
+    }
+  };
+
+  const handlePanelKeyDown = (e: ReactKeyboardEvent<HTMLElement>) => {
+    if (isImeComposingStudioKey(e) || e.repeat || e.key !== "Escape") return;
+    if (isSelectElementTarget(e.target) || dragControllerRef.current?.isActive()) return;
+    const hasVisibleInvalid = Array.from(invalidFields).some((field) => {
+      if (field === "presetName" || field === "presetMemo" || field === "presetSearch") {
+        return activeDrawer === "presets";
+      }
+      if (field === "shareText") {
+        return activeDrawer === "share";
+      }
+      return true;
+    });
+    if (!toolFeedback && !hasVisibleInvalid) return;
+    e.preventDefault();
+    e.stopPropagation();
+    setToolFeedback(null);
+    if (hasVisibleInvalid) setInvalidFields(new Set());
   };
 
   const { viewport } = curveGeometry;
@@ -747,25 +1188,49 @@ export function SpeedRampPanel({
   }
 
   useEffect(() => {
+    mountedRef.current = true;
+    const pendingUrls = pendingObjectUrlsRef.current;
     return () => {
+      mountedRef.current = false;
       dragControllerRef.current?.dispose();
+      for (const [url, timer] of pendingUrls.entries()) {
+        clearTimeout(timer);
+        try {
+          URL.revokeObjectURL(url);
+        } catch {
+          // Ignore revoke errors
+        }
+      }
+      pendingUrls.clear();
     };
   }, []);
 
   useEffect(() => {
     if (disabled) {
       dragControllerRef.current?.cancel();
+      setInvalidFields(new Set());
     }
   }, [disabled]);
 
-  // clipId 切替時は進行中ドラッグを無確定で破棄・復元する
+  // clipId 切替時は進行中ドラッグとローカル編集状態・複製世代を安全に初期化する
   const prevClipIdRef = useRef(clipId);
   useEffect(() => {
     if (prevClipIdRef.current !== clipId) {
       prevClipIdRef.current = clipId;
+      clipScopeGenRef.current += 1;
+      copyInFlightRef.current = false;
       dragControllerRef.current?.cancel();
+      setSelectedPointId(config.points[0]?.id ?? null);
+      setFreezeHoldMs(DEFAULT_FREEZE_HOLD_MS);
+      setSlotA(null);
+      setSlotB(null);
+      setPresetNameInput("");
+      setPresetMemoInput("");
+      setShareText("");
+      setToolFeedback(null);
+      setInvalidFields(new Set());
     }
-  }, [clipId]);
+  }, [clipId, config.points]);
 
   const handlePointPointerDown = (e: ReactPointerEvent<SVGCircleElement>, point: SpeedPoint) => {
     const controller = dragControllerRef.current;
@@ -847,12 +1312,21 @@ export function SpeedRampPanel({
   const plotTop = viewport.padTop;
   const plotBottom = viewport.height - viewport.padBottom;
 
+  const speedTickKey = createKeyDeduper();
+  const timeTickKey = createKeyDeduper();
+  const freezeZoneKey = createKeyDeduper();
+  const svgPointKey = createKeyDeduper();
+  const presetCardKey = createKeyDeduper();
+  const pointRowKey = createKeyDeduper();
+  const freezeRowKey = createKeyDeduper();
+
   return (
     <section
       data-testid="speed-ramp-panel"
       data-clip-id={clipId}
       aria-label="スピードランプ・リタイムコントロール"
-      className={`space-y-2 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2 ${
+      onKeyDown={handlePanelKeyDown}
+      className={`min-w-0 max-w-full space-y-2 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2 ${
         disabled ? "pointer-events-none" : ""
       }`}
     >
@@ -894,7 +1368,7 @@ export function SpeedRampPanel({
       </div>
 
       {/* Playhead Telemetry Strip */}
-      <div className="flex items-center justify-between rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1 text-[10px] tabular-nums text-[var(--text-muted)]">
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-0.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1 text-[10px] tabular-nums text-[var(--text-muted)]">
         <span>
           再生位置:{" "}
           <strong className="font-medium text-[var(--text-primary)]">
@@ -927,7 +1401,7 @@ export function SpeedRampPanel({
                 disabled={disabled || !canUndo}
                 data-testid="speed-ramp-undo-btn"
                 title="直前の速度変更を元に戻す"
-                onClick={onUndo}
+                onClick={() => runSyncGuarded("undo", () => onUndo())}
                 className="flex h-[22px] items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 <Undo2 className="h-2.5 w-2.5 shrink-0" />
@@ -940,7 +1414,7 @@ export function SpeedRampPanel({
                 disabled={disabled || !canRedo}
                 data-testid="speed-ramp-redo-btn"
                 title="取り消した速度変更をやり直す"
-                onClick={onRedo}
+                onClick={() => runSyncGuarded("redo", () => onRedo())}
                 className="flex h-[22px] items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 <Redo2 className="h-2.5 w-2.5 shrink-0" />
@@ -953,7 +1427,7 @@ export function SpeedRampPanel({
                 disabled={disabled}
                 data-testid="speed-ramp-copy-btn"
                 title="このクリップの速度カーブをコピー"
-                onClick={onCopyConfig}
+                onClick={() => runSyncGuarded("copy-cfg", () => onCopyConfig())}
                 className="flex h-[22px] items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 <Copy className="h-2.5 w-2.5 shrink-0" />
@@ -972,7 +1446,7 @@ export function SpeedRampPanel({
                       ? "コピー元と同じクリップには貼り付けできません"
                       : "コピーした速度カーブをこのクリップの尺へ合わせて貼り付け"
                 }
-                onClick={onPasteConfig}
+                onClick={() => runSyncGuarded("paste-cfg", () => onPasteConfig())}
                 className="flex h-[22px] items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 <ClipboardPaste className="h-2.5 w-2.5 shrink-0" />
@@ -1002,10 +1476,12 @@ export function SpeedRampPanel({
             disabled={disabled}
             data-speed-preset={preset.id}
             title={preset.description}
-            onClick={() => {
-              const next = actions.selectPreset(preset.id);
-              setSelectedPointId(next.points[0]?.id ?? null);
-            }}
+            onClick={() =>
+              runSyncGuarded(`preset-${preset.id}`, () => {
+                const next = actions.selectPreset(preset.id);
+                setSelectedPointId(next.points[0]?.id ?? null);
+              })
+            }
             className="h-[22px] whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
             {preset.label}
@@ -1015,10 +1491,12 @@ export function SpeedRampPanel({
           type="button"
           disabled={disabled}
           data-testid="speed-ramp-reset"
-          onClick={() => {
-            actions.reset();
-            setSelectedPointId(null);
-          }}
+          onClick={() =>
+            runSyncGuarded("reset", () => {
+              actions.reset();
+              setSelectedPointId(null);
+            })
+          }
           className="flex h-[22px] items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
         >
           <RotateCcw className="h-2.5 w-2.5 shrink-0" />
@@ -1074,13 +1552,13 @@ export function SpeedRampPanel({
 
       {toolFeedback && (
         <p
-          role="status"
+          role={toolFeedback.tone === "warn" ? "alert" : "status"}
           data-testid="speed-ramp-tool-feedback"
-          aria-live="polite"
+          aria-live={toolFeedback.tone === "warn" ? "assertive" : "polite"}
           className={`rounded-[2px] border px-2 py-1 text-[10px] leading-snug ${
             toolFeedback.tone === "ok"
               ? "border-[var(--status-ok)] bg-[var(--bg-panel)] text-[var(--text-primary)]"
-              : "border-[var(--status-warn)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+              : "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
           }`}
         >
           {toolFeedback.text}
@@ -1153,10 +1631,19 @@ export function SpeedRampPanel({
               disabled={disabled}
               data-testid="speed-ramp-preset-name-input"
               aria-label="独自見本名"
+              aria-invalid={invalidFields.has("presetName") || undefined}
               placeholder="見本名（例: 錆前スロー導入）"
               value={presetNameInput}
-              onChange={(e) => setPresetNameInput(e.target.value)}
-              className={`h-[24px] w-full min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)] ${DISABLED_BTN_CLASS}`}
+              onChange={(e) => {
+                setPresetNameInput(e.target.value);
+                if (invalidFields.has("presetName")) clearFieldInvalid("presetName");
+              }}
+              onKeyDown={(e) => handleLocalInputKeyDown(e, "presetName", handleSaveCustomPreset)}
+              className={`h-[24px] w-full min-w-0 rounded-[2px] border bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)] ${
+                invalidFields.has("presetName")
+                  ? "border-[var(--btn-danger-border)]"
+                  : "border-[var(--border-default)]"
+              } ${DISABLED_BTN_CLASS}`}
             />
             <div className="flex items-center gap-1">
               <input
@@ -1164,10 +1651,19 @@ export function SpeedRampPanel({
                 disabled={disabled}
                 data-testid="speed-ramp-preset-memo-input"
                 aria-label="独自見本メモ"
+                aria-invalid={invalidFields.has("presetMemo") || undefined}
                 placeholder="用途メモ（任意）"
                 value={presetMemoInput}
-                onChange={(e) => setPresetMemoInput(e.target.value)}
-                className={`h-[24px] min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)] ${DISABLED_BTN_CLASS}`}
+                onChange={(e) => {
+                  setPresetMemoInput(e.target.value);
+                  if (invalidFields.has("presetMemo")) clearFieldInvalid("presetMemo");
+                }}
+                onKeyDown={(e) => handleLocalInputKeyDown(e, "presetMemo", handleSaveCustomPreset)}
+                className={`h-[24px] min-w-0 flex-1 rounded-[2px] border bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)] ${
+                  invalidFields.has("presetMemo")
+                    ? "border-[var(--btn-danger-border)]"
+                    : "border-[var(--border-default)]"
+                } ${DISABLED_BTN_CLASS}`}
               />
               <button
                 type="button"
@@ -1191,10 +1687,44 @@ export function SpeedRampPanel({
                   disabled={disabled}
                   data-testid="speed-ramp-preset-search"
                   aria-label="独自見本を検索"
+                  aria-invalid={invalidFields.has("presetSearch") || undefined}
                   placeholder="名前・メモで検索"
                   value={presetSearch}
-                  onChange={(e) => setPresetSearch(e.target.value)}
-                  className={`h-[22px] w-full min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] pr-1.5 pl-5 text-[10px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)] ${DISABLED_BTN_CLASS}`}
+                  onChange={(e) => {
+                    const nextVal = e.target.value;
+                    setPresetSearch(nextVal);
+                    const check = validateSingleLineField(nextVal, {
+                      label: "検索語",
+                      maxChars: MAX_SPEED_RAMP_NAME_LENGTH,
+                      maxBytes: MAX_SPEED_RAMP_NAME_BYTES,
+                    });
+                    if (!check.ok) {
+                      setFieldInvalid("presetSearch", true);
+                      setToolFeedback({ tone: "warn", text: check.message });
+                    } else if (invalidFields.has("presetSearch")) {
+                      clearFieldInvalid("presetSearch");
+                    }
+                  }}
+                  onKeyDown={(e) =>
+                    handleLocalInputKeyDown(e, "presetSearch", () => {
+                      const check = validateSingleLineField(presetSearch, {
+                        label: "検索語",
+                        maxChars: MAX_SPEED_RAMP_NAME_LENGTH,
+                        maxBytes: MAX_SPEED_RAMP_NAME_BYTES,
+                      });
+                      if (!check.ok) {
+                        setFieldInvalid("presetSearch", true);
+                        setToolFeedback({ tone: "warn", text: check.message });
+                      } else {
+                        clearFieldInvalid("presetSearch");
+                      }
+                    })
+                  }
+                  className={`h-[22px] w-full min-w-0 rounded-[2px] border bg-[var(--bg-canvas)] pr-1.5 pl-5 text-[10px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)] ${
+                    invalidFields.has("presetSearch")
+                      ? "border-[var(--btn-danger-border)]"
+                      : "border-[var(--border-default)]"
+                  } ${DISABLED_BTN_CLASS}`}
                 />
               </div>
               <button
@@ -1227,7 +1757,7 @@ export function SpeedRampPanel({
               <div className="max-h-40 space-y-1 overflow-y-auto pr-0.5">
                 {filteredPresets.map((preset) => (
                   <div
-                    key={preset.id}
+                    key={presetCardKey(preset.id)}
                     data-testid="speed-ramp-custom-preset-card"
                     className="space-y-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-1.5"
                   >
@@ -1389,13 +1919,23 @@ export function SpeedRampPanel({
             })}
           </div>
           <textarea
+            disabled={disabled}
             data-testid="speed-ramp-share-textarea"
             aria-label="リタイム指示表・共有パック"
+            aria-invalid={invalidFields.has("shareText") || undefined}
             placeholder="MD表 / CSV表 / JSON の出力確認、または取り込みたい JSON をここへ貼り付け"
             value={shareText}
-            onChange={(e) => setShareText(e.target.value)}
+            onChange={(e) => {
+              setShareText(e.target.value);
+              if (invalidFields.has("shareText")) clearFieldInvalid("shareText");
+            }}
+            onKeyDown={(e) => handleLocalInputKeyDown(e, "shareText")}
             rows={4}
-            className="w-full min-w-0 resize-y rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-1.5 font-mono text-[10px] leading-snug text-[var(--text-primary)] outline-none placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)]"
+            className={`w-full min-w-0 resize-y rounded-[2px] border bg-[var(--bg-canvas)] p-1.5 font-mono text-[10px] leading-snug text-[var(--text-primary)] outline-none placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)] ${
+              invalidFields.has("shareText")
+                ? "border-[var(--btn-danger-border)]"
+                : "border-[var(--border-default)]"
+            } ${DISABLED_BTN_CLASS}`}
           />
         </div>
       )}
@@ -1417,7 +1957,7 @@ export function SpeedRampPanel({
         >
           <defs>
             <pattern
-              id={`freeze-hatch-${clipId}`}
+              id={freezeHatchId}
               width="6"
               height="6"
               patternUnits="userSpaceOnUse"
@@ -1450,7 +1990,7 @@ export function SpeedRampPanel({
           {curveGeometry.speedTicks.map((tick) => {
             const isUnity = Math.abs(tick.speed - 1) < 1e-6;
             return (
-              <g key={`speed_${tick.speed}`}>
+              <g key={speedTickKey(`speed_${tick.speed}`)}>
                 <line
                   x1={plotLeft}
                   y1={tick.svgY}
@@ -1475,7 +2015,7 @@ export function SpeedRampPanel({
 
           {/* Vertical time grid lines */}
           {curveGeometry.timeTicks.map((tick) => (
-            <g key={`time_${tick.sourceTimeMs}`}>
+            <g key={timeTickKey(`time_${tick.sourceTimeMs}`)}>
               <line
                 x1={tick.svgX}
                 y1={plotTop}
@@ -1508,13 +2048,13 @@ export function SpeedRampPanel({
               Math.min(plotRight - labelPillW * 0.5 - 1, rectX + zone.widthPx * 0.5),
             );
             return (
-              <g key={zone.id} data-freeze-zone-id={zone.id}>
+              <g key={freezeZoneKey(zone.id)} data-freeze-zone-id={zone.id}>
                 <rect
                   x={rectX}
                   y={plotTop}
                   width={zone.widthPx}
                   height={plotBottom - plotTop}
-                  fill={`url(#freeze-hatch-${clipId})`}
+                  fill={`url(#${freezeHatchId})`}
                   stroke="var(--tone-cyan-border)"
                   strokeOpacity="0.65"
                   strokeWidth="1"
@@ -1592,7 +2132,7 @@ export function SpeedRampPanel({
           {curveGeometry.points.map((pt) => {
             const isSelected = activeSelectedPoint?.id === pt.id;
             return (
-              <g key={pt.id}>
+              <g key={svgPointKey(pt.id)}>
                 <circle
                   data-speed-point-id={pt.id}
                   cx={pt.svgX}
@@ -1627,10 +2167,12 @@ export function SpeedRampPanel({
             type="button"
             disabled={disabled}
             data-testid="speed-ramp-add-point"
-            onClick={() => {
-              const added = actions.addPointAtPlayhead();
-              setSelectedPointId(added.id);
-            }}
+            onClick={() =>
+              runSyncGuarded("add-point", () => {
+                const added = actions.addPointAtPlayhead();
+                setSelectedPointId(added.id);
+              })
+            }
             className="flex shrink-0 items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
             <Plus className="h-2.5 w-2.5 text-[var(--accent-focus)]" />
@@ -1646,7 +2188,7 @@ export function SpeedRampPanel({
           disabled={disabled}
           data-testid="speed-ramp-reverse-toggle"
           aria-pressed={liveConfig.reverse}
-          onClick={() => actions.toggleReverse()}
+          onClick={() => runSyncGuarded("toggle-reverse", () => actions.toggleReverse())}
           className={`flex h-[24px] items-center justify-center gap-1 rounded-[2px] border px-2 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
             liveConfig.reverse
               ? "border-[var(--tone-purple-border)] bg-[var(--tone-purple-bg)] text-[var(--tone-purple-fg)]"
@@ -1662,7 +2204,7 @@ export function SpeedRampPanel({
           disabled={disabled}
           data-testid="speed-ramp-pitch-toggle"
           aria-pressed={liveConfig.preservePitch}
-          onClick={() => actions.togglePreservePitch()}
+          onClick={() => runSyncGuarded("toggle-pitch", () => actions.togglePreservePitch())}
           className={`flex h-[24px] items-center justify-center gap-1 rounded-[2px] border px-2 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
             liveConfig.preservePitch
               ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
@@ -1678,25 +2220,34 @@ export function SpeedRampPanel({
       <div className="flex flex-wrap items-center gap-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1.5">
         <Snowflake className="h-3.5 w-3.5 shrink-0 text-[var(--tone-cyan-fg)]" />
         <label
-          htmlFor={`freeze-hold-input-${clipId}`}
+          htmlFor={freezeHoldInputId}
           className="shrink-0 text-[10px] text-[var(--text-secondary)]"
         >
           静止時間
         </label>
         <DraftNumericInput
-          id={`freeze-hold-input-${clipId}`}
+          id={freezeHoldInputId}
           testId="speed-ramp-freeze-hold-input"
           resetKey={clipId}
-          min={MIN_FREEZE_HOLD_MS}
-          max={MAX_FREEZE_HOLD_MS}
           step={50}
           disabled={disabled}
           value={freezeHoldMs}
-          parse={(raw) => {
-            const parsed = Number.parseInt(raw, 10);
-            return Number.isFinite(parsed) ? clampFreezeHoldMs(parsed) : null;
+          invalid={invalidFields.has("freezeHold")}
+          validate={(raw) =>
+            validateStrictNumericDraft(raw, {
+              min: MIN_FREEZE_HOLD_MS,
+              max: MAX_FREEZE_HOLD_MS,
+              integerOnly: true,
+              label: "静止時間",
+              unit: "ms",
+            })
+          }
+          onInvalid={(message) => {
+            setFieldInvalid("freezeHold", true);
+            setToolFeedback({ tone: "warn", text: message });
           }}
-          onCommit={(next) => setFreezeHoldMs(next)}
+          onClearInvalid={() => clearFieldInvalid("freezeHold")}
+          onCommit={(next) => setFreezeHoldMs(clampFreezeHoldMs(next))}
           className={`h-[22px] w-20 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-right font-mono text-[10px] tabular-nums text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)] ${DISABLED_BTN_CLASS}`}
         />
         <span className="text-[10px] text-[var(--text-muted)]">ms</span>
@@ -1704,7 +2255,9 @@ export function SpeedRampPanel({
           type="button"
           disabled={disabled}
           data-testid="speed-ramp-insert-freeze"
-          onClick={() => actions.insertFreezeAtPlayhead(freezeHoldMs)}
+          onClick={() =>
+            runSyncGuarded("insert-freeze", () => actions.insertFreezeAtPlayhead(freezeHoldMs))
+          }
           className={`ml-auto flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] px-2 text-[10px] font-medium text-[var(--tone-cyan-fg)] hover:bg-[var(--tone-cyan-bg-hover)] ${DISABLED_BTN_CLASS}`}
         >
           <Snowflake className="h-2.5 w-2.5" />
@@ -1718,7 +2271,7 @@ export function SpeedRampPanel({
           <span className="shrink-0 whitespace-nowrap text-[var(--text-secondary)]">
             フレーム補間方式
           </span>
-          <span className="truncate text-[10px] text-[var(--text-muted)]">
+          <span className="min-w-0 truncate text-[10px] text-[var(--text-muted)]">
             {
               FRAME_INTERPOLATION_OPTIONS.find((opt) => opt.id === liveConfig.interpolation)
                 ?.description
@@ -1740,7 +2293,9 @@ export function SpeedRampPanel({
                 data-interpolation-mode={option.id}
                 aria-pressed={active}
                 title={option.description}
-                onClick={() => actions.setInterpolation(option.id)}
+                onClick={() =>
+                  runSyncGuarded(`interp-${option.id}`, () => actions.setInterpolation(option.id))
+                }
                 className={`flex min-h-[24px] flex-auto items-center justify-center whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium leading-tight transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                   active
                     ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
@@ -1766,12 +2321,13 @@ export function SpeedRampPanel({
               倍率 {MIN_SPEED_MULTIPLIER}x〜{MAX_SPEED_MULTIPLIER}x
             </span>
           </div>
-          <div className="space-y-1">
+          <div className="max-h-56 space-y-1 overflow-y-auto pr-0.5">
             {liveConfig.points.map((pt) => {
               const isSelected = activeSelectedPoint?.id === pt.id;
+              const fieldKey: SpeedRampInvalidField = `pointSpeed:${pt.id}`;
               return (
                 <div
-                  key={pt.id}
+                  key={pointRowKey(pt.id)}
                   data-speed-point-row={pt.id}
                   className={`flex flex-wrap items-center gap-1 rounded-[2px] border px-1.5 py-1 text-[10px] ${
                     isSelected
@@ -1783,6 +2339,7 @@ export function SpeedRampPanel({
                     type="button"
                     disabled={disabled}
                     onClick={() => {
+                      if (disabled) return;
                       setSelectedPointId(pt.id);
                       onSeekOffsetMs?.(pt.sourceTimeMs);
                     }}
@@ -1793,16 +2350,25 @@ export function SpeedRampPanel({
                   <DraftNumericInput
                     ariaLabel={`${formatDurationSeconds(pt.sourceTimeMs)} の速度倍率`}
                     resetKey={clipId}
-                    min={MIN_SPEED_MULTIPLIER}
-                    max={MAX_SPEED_MULTIPLIER}
                     step={0.05}
                     disabled={disabled}
                     value={pt.speed}
-                    parse={(raw) => {
-                      const parsed = Number.parseFloat(raw);
-                      return Number.isFinite(parsed) ? clampSpeed(parsed) : null;
+                    invalid={invalidFields.has(fieldKey)}
+                    validate={(raw) =>
+                      validateStrictNumericDraft(raw, {
+                        min: MIN_SPEED_MULTIPLIER,
+                        max: MAX_SPEED_MULTIPLIER,
+                        integerOnly: false,
+                        label: "速度倍率",
+                        unit: "x",
+                      })
+                    }
+                    onInvalid={(message) => {
+                      setFieldInvalid(fieldKey, true);
+                      setToolFeedback({ tone: "warn", text: message });
                     }}
-                    onCommit={(speed) => actions.updatePoint(pt.id, { speed })}
+                    onClearInvalid={() => clearFieldInvalid(fieldKey)}
+                    onCommit={(speed) => actions.updatePoint(pt.id, { speed: clampSpeed(speed) })}
                     className={`h-[20px] w-14 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 text-right font-mono text-[10px] tabular-nums text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)] ${DISABLED_BTN_CLASS}`}
                   />
                   <span className="text-[10px] text-[var(--text-muted)]">x</span>
@@ -1815,7 +2381,11 @@ export function SpeedRampPanel({
                           type="button"
                           disabled={disabled}
                           aria-pressed={active}
-                          onClick={() => actions.updatePoint(pt.id, { ease: easeOpt.id })}
+                          onClick={() =>
+                            runSyncGuarded(`ease-${pt.id}-${easeOpt.id}`, () =>
+                              actions.updatePoint(pt.id, { ease: easeOpt.id }),
+                            )
+                          }
                           className={`h-[19px] rounded-[2px] border border-transparent px-1 text-[10px] ${DISABLED_BTN_CLASS} ${
                             active
                               ? "bg-[var(--accent-tint)] font-medium text-[var(--text-primary)]"
@@ -1830,7 +2400,9 @@ export function SpeedRampPanel({
                       type="button"
                       disabled={disabled}
                       aria-label={`速度点 ${formatDurationSeconds(pt.sourceTimeMs)} を削除`}
-                      onClick={() => actions.removePoint(pt.id)}
+                      onClick={() =>
+                        runSyncGuarded(`rm-pt-${pt.id}`, () => actions.removePoint(pt.id))
+                      }
                       className={`ml-0.5 flex h-[19px] w-[19px] items-center justify-center rounded-[2px] border border-transparent text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--btn-danger-fg)] ${DISABLED_BTN_CLASS}`}
                     >
                       <Trash2 className="h-2.5 w-2.5" />
@@ -1852,43 +2424,63 @@ export function SpeedRampPanel({
           <div className="text-[10px] font-medium text-[var(--tone-cyan-fg)]">
             フリーズフレーム ({liveConfig.freezes.length})
           </div>
-          {liveConfig.freezes.map((fz) => (
-            <div
-              key={fz.id}
-              data-freeze-row={fz.id}
-              className="flex flex-wrap items-center gap-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-1 text-[10px]"
-            >
-              <Snowflake className="h-2.5 w-2.5 shrink-0 text-[var(--tone-cyan-fg)]" />
-              <span className="font-mono tabular-nums text-[var(--text-secondary)]">
-                @{formatDurationSeconds(fz.sourceTimeMs)}
-              </span>
-              <DraftNumericInput
-                ariaLabel={`${formatDurationSeconds(fz.sourceTimeMs)} のフリーズ静止時間`}
-                resetKey={clipId}
-                min={MIN_FREEZE_HOLD_MS}
-                max={MAX_FREEZE_HOLD_MS}
-                step={50}
-                disabled={disabled}
-                value={fz.holdDurationMs}
-                parse={(raw) => {
-                  const parsed = Number.parseInt(raw, 10);
-                  return Number.isFinite(parsed) ? clampFreezeHoldMs(parsed) : null;
-                }}
-                onCommit={(holdDurationMs) => actions.updateFreeze(fz.id, { holdDurationMs })}
-                className={`ml-auto h-[20px] w-20 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 text-right font-mono text-[10px] tabular-nums text-[var(--text-primary)] outline-none focus:border-[var(--tone-cyan-border)] ${DISABLED_BTN_CLASS}`}
-              />
-              <span className="text-[10px] text-[var(--text-muted)]">ms</span>
-              <button
-                type="button"
-                disabled={disabled}
-                aria-label={`フリーズ ${formatDurationSeconds(fz.sourceTimeMs)} を削除`}
-                onClick={() => actions.removeFreeze(fz.id)}
-                className={`flex h-[19px] w-[19px] items-center justify-center rounded-[2px] border border-transparent text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--btn-danger-fg)] ${DISABLED_BTN_CLASS}`}
-              >
-                <Trash2 className="h-2.5 w-2.5" />
-              </button>
-            </div>
-          ))}
+          <div className="max-h-44 space-y-1 overflow-y-auto pr-0.5">
+            {liveConfig.freezes.map((fz) => {
+              const fieldKey: SpeedRampInvalidField = `freezeRow:${fz.id}`;
+              return (
+                <div
+                  key={freezeRowKey(fz.id)}
+                  data-freeze-row={fz.id}
+                  className="flex flex-wrap items-center gap-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-1 text-[10px]"
+                >
+                  <Snowflake className="h-2.5 w-2.5 shrink-0 text-[var(--tone-cyan-fg)]" />
+                  <span className="font-mono tabular-nums text-[var(--text-secondary)]">
+                    @{formatDurationSeconds(fz.sourceTimeMs)}
+                  </span>
+                  <DraftNumericInput
+                    ariaLabel={`${formatDurationSeconds(fz.sourceTimeMs)} のフリーズ静止時間`}
+                    resetKey={clipId}
+                    step={50}
+                    disabled={disabled}
+                    value={fz.holdDurationMs}
+                    invalid={invalidFields.has(fieldKey)}
+                    validate={(raw) =>
+                      validateStrictNumericDraft(raw, {
+                        min: MIN_FREEZE_HOLD_MS,
+                        max: MAX_FREEZE_HOLD_MS,
+                        integerOnly: true,
+                        label: "フリーズ静止時間",
+                        unit: "ms",
+                      })
+                    }
+                    onInvalid={(message) => {
+                      setFieldInvalid(fieldKey, true);
+                      setToolFeedback({ tone: "warn", text: message });
+                    }}
+                    onClearInvalid={() => clearFieldInvalid(fieldKey)}
+                    onCommit={(holdDurationMs) =>
+                      actions.updateFreeze(fz.id, {
+                        holdDurationMs: clampFreezeHoldMs(holdDurationMs),
+                      })
+                    }
+                    className={`ml-auto h-[20px] w-20 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 text-right font-mono text-[10px] tabular-nums text-[var(--text-primary)] outline-none focus:border-[var(--tone-cyan-border)] ${DISABLED_BTN_CLASS}`}
+                  />
+                  <span className="text-[10px] text-[var(--text-muted)]">ms</span>
+                  <button
+                    type="button"
+                    disabled={disabled}
+                    aria-label={`フリーズ ${formatDurationSeconds(fz.sourceTimeMs)} を削除`}
+                    onClick={() =>
+                      runSyncGuarded(`rm-fz-${fz.id}`, () => actions.removeFreeze(fz.id))
+                    }
+                    className={`flex h-[19px] w-[19px] items-center justify-center rounded-[2px] border border-transparent text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--btn-danger-fg)] ${DISABLED_BTN_CLASS}`}
+                  >
+                    <Trash2 className="h-2.5 w-2.5" />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
         </div>
       )}
 
@@ -1898,7 +2490,7 @@ export function SpeedRampPanel({
           type="button"
           disabled={disabled}
           data-testid="speed-ramp-apply"
-          onClick={() => actions.apply()}
+          onClick={() => runSyncGuarded("apply", () => actions.apply())}
           className="flex h-[26px] w-full items-center justify-center gap-1.5 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[10px] font-semibold text-[var(--text-primary)] transition-colors enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
         >
           <Check className="h-3 w-3" />
