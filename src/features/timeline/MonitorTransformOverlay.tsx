@@ -474,10 +474,10 @@ export function MonitorTransformOverlay({
       const point = toOverlayPoint(event.clientX, event.clientY);
       const started = controllerRef.current?.startClipDrag(mode, point);
       if (started) {
+        attachWindowDragListeners(event.pointerId);
         if (trySetPointerCaptureSafe(event.currentTarget, event.pointerId)) {
           capturedTargetRef.current = { target: event.currentTarget, pointerId: event.pointerId };
         }
-        attachWindowDragListeners(event.pointerId);
       }
     },
     [attachWindowDragListeners, clearResetHud, toOverlayPoint],
@@ -495,10 +495,10 @@ export function MonitorTransformOverlay({
       const point = toOverlayPoint(event.clientX, event.clientY);
       const started = controllerRef.current?.startSubtitleDrag(cue, point);
       if (started) {
+        attachWindowDragListeners(event.pointerId);
         if (trySetPointerCaptureSafe(event.currentTarget, event.pointerId)) {
           capturedTargetRef.current = { target: event.currentTarget, pointerId: event.pointerId };
         }
-        attachWindowDragListeners(event.pointerId);
       }
     },
     [attachWindowDragListeners, clearResetHud, toOverlayPoint],

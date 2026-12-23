@@ -4,8 +4,9 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { invokeTopModalEscapeHandler } from "../app/useStudioShortcuts";
+import { invokeTopModalEscapeHandler, registerModalEscapeHandler } from "../app/useStudioShortcuts";
 import type { StudioStateController } from "../app/useStudioState";
+import { compoundSequenceStoreActions } from "../features/timeline/compoundSequenceStore";
 import { MonitorTransformOverlay } from "../features/timeline/MonitorTransformOverlay";
 import { monitorSafeZoneActions } from "../features/timeline/monitorSafeZoneStore";
 import { computeSubtitleScreenBox } from "../features/timeline/monitorTransformMath";
@@ -432,6 +433,8 @@ function callReact(el: HarnessElement, name: string, event: Record<string, unkno
     ...event,
   };
   if (typeof fn === "function") (fn as (e: Record<string, unknown>) => unknown)(ev);
+  // Mirror React 19 clearing event.currentTarget after synchronous dispatch returns
+  ev.currentTarget = null;
   return { defaultPrevented, propagationStopped };
 }
 
@@ -593,6 +596,7 @@ afterEach(() => {
   }
   timelineEditingStoreActions.clearClipSelection();
   monitorSafeZoneActions.setAspectMask("none");
+  compoundSequenceStoreActions.exitCompoundClip();
   restoreGlobals();
   vi.restoreAllMocks();
 });
@@ -642,21 +646,26 @@ describe("Issue #939: TimelineInspector / TitleTemplatesPanel / SafeZoneOverlay 
     }
     expect(moveTimelineClip).toHaveBeenCalledTimes(0);
 
-    // Esc 取消はモーダル Esc を先取りし、直後 blur でも誤コミットしない
+    // Esc 取消は外枠モーダル Esc を先取りし、React 19 の currentTarget=null 化後もクラッシュせず、直後 blur でも誤コミットしない
     const outerModalEscape = vi.fn();
-    act(() => {
-      callReact(startInput, "onFocus");
-      setInputValue(startInput, "77");
-    });
-    act(() => {
-      expect(invokeTopModalEscapeHandler()).toBe(true);
-    });
-    expect(outerModalEscape).toHaveBeenCalledTimes(0);
-    act(() => {
-      callReact(startInput, "onBlur");
-    });
-    expect(startInput.value).toBe("30");
-    expect(moveTimelineClip).toHaveBeenCalledTimes(0);
+    const unregOuter = registerModalEscapeHandler(outerModalEscape);
+    try {
+      act(() => {
+        callReact(startInput, "onFocus");
+        setInputValue(startInput, "77");
+      });
+      act(() => {
+        expect(invokeTopModalEscapeHandler()).toBe(true);
+      });
+      expect(outerModalEscape).toHaveBeenCalledTimes(0);
+      act(() => {
+        callReact(startInput, "onBlur");
+      });
+      expect(startInput.value).toBe("30");
+      expect(moveTimelineClip).toHaveBeenCalledTimes(0);
+    } finally {
+      unregOuter();
+    }
 
     // 正常な全角整数 Enter→Blur は 1 回だけ確定する
     act(() => {
@@ -777,14 +786,55 @@ describe("Issue #939: TimelineInspector / TitleTemplatesPanel / SafeZoneOverlay 
       callReact(twInput, "onBlur");
     });
     expect(twInput.value).toBe("5000");
+    // 文字送り完了時間を 3000ms にしてから表示時間を 1000ms へ縮小 → 互換警告 & 挿入ボタン無効化
     act(() => {
       callReact(twInput, "onFocus");
-      setInputValue(twInput, "");
-    });
-    act(() => {
+      setInputValue(twInput, "３０００");
       callReact(twInput, "onBlur");
     });
-    expect(twInput.value).toBe("");
+    expect(twInput.value).toBe("3000");
+    act(() => {
+      callReact(durInput, "onFocus");
+      setInputValue(durInput, "１０００");
+      callReact(durInput, "onKeyDown", { key: "Enter" });
+    });
+    expect(durInput.value).toBe("1000");
+    expect(h.container.byTestId("title-animation-compatibility-notice")).not.toBeNull();
+    expect(h.container.requireByTestId("title-insert-button").disabled).toBe(true);
+
+    // テンプレート切替時は未確定ドラフトを破棄して新テンプレートの値へリセットされる
+    act(() => {
+      callReact(durInput, "onFocus");
+      setInputValue(durInput, "7777");
+    });
+    const secondCardBtn = h.container.findAll(
+      (el) =>
+        el.tagName === "BUTTON" &&
+        el.getAttribute("aria-pressed") === "false" &&
+        !el.hasAttribute("data-favorite-template-id") &&
+        !el.hasAttribute("data-delete-custom-template-id") &&
+        el.parentElement?.hasAttribute("data-template-id") === true,
+    )[0];
+    expect(secondCardBtn).toBeDefined();
+    act(() => {
+      callReact(secondCardBtn, "onClick");
+    });
+    const resetDuration = durInput.value;
+    expect(resetDuration).not.toBe("7777");
+
+    // 再度未確定ドラフトを入力した状態で disabled=true へ切り替えるとドラフトが安全に破棄される
+    act(() => {
+      callReact(durInput, "onFocus");
+      setInputValue(durInput, "8888");
+    });
+    h.rerender(
+      createElement(TitleTemplatesPanel, {
+        storage: makeMemoryStorage(),
+        disabled: true,
+        initialOverrides: { animationIn: "typewriter", durationMs: 5000 },
+      }),
+    );
+    expect(h.container.requireByTestId("title-input-duration-ms").value).toBe(resetDuration);
   });
 
   it("シナリオ 2-1: SafeZoneToolbar のスライダーは Escape / pointercancel で復元し、マスク解除で中断、非表示ピルは透過する", () => {
@@ -810,6 +860,24 @@ describe("Issue #939: TimelineInspector / TitleTemplatesPanel / SafeZoneOverlay 
     act(() => {
       h.window.dispatchEvent({ type: "keydown", key: "Escape" });
       setInputValue(slider, "0.15");
+    });
+    expect(onOpacityChange).toHaveBeenCalledTimes(0);
+
+    // activeGuides becoming empty cancels active guide opacity slider drag
+    act(() => {
+      slider.dispatchEvent({ type: "pointerdown", pointerId: 3, button: 0 });
+      setInputValue(slider, "0.3");
+    });
+    h.rerender(
+      createElement(SafeZoneToolbar, {
+        activeGuides: [],
+        opacity: 0.7,
+        onToggleGuide: vi.fn(),
+        onOpacityChange,
+      }),
+    );
+    act(() => {
+      h.window.dispatchEvent({ type: "pointerup", pointerId: 3, button: 0 });
     });
     expect(onOpacityChange).toHaveBeenCalledTimes(0);
 
@@ -870,11 +938,13 @@ describe("Issue #939: TimelineInspector / TitleTemplatesPanel / SafeZoneOverlay 
     const nw = h.container.requireByTestId("monitor-transform-handle-nw");
     const rotate = h.container.requireByTestId("monitor-transform-handle-rotate");
 
-    // 1st pointer starts drag
+    // 1st pointer starts drag and actually HOLDS pointer capture
     act(() => {
       nw.dispatchEvent({ type: "pointerdown", pointerId: 10, button: 0, clientX: 0, clientY: 0 });
     });
     expect(nw.setPointerCaptureCalls).toBe(1);
+    expect(nw.hasPointerCapture(10)).toBe(true);
+    expect(nw.releasePointerCaptureCalls).toBe(0);
 
     // Competing 2nd pointer does NOT call setPointerCapture
     act(() => {
@@ -887,6 +957,7 @@ describe("Issue #939: TimelineInspector / TitleTemplatesPanel / SafeZoneOverlay 
       });
     });
     expect(rotate.setPointerCaptureCalls).toBe(0);
+    expect(nw.hasPointerCapture(10)).toBe(true);
 
     // IME composing Escape does NOT cancel drag
     act(() => {
@@ -911,16 +982,51 @@ describe("Issue #939: TimelineInspector / TitleTemplatesPanel / SafeZoneOverlay 
     expect(h.container.byTestId("monitor-transform-overlay")?.getAttribute("data-dragging")).toBe(
       "idle",
     );
+    expect(nw.hasPointerCapture(10)).toBe(false);
     expect(nw.releasePointerCaptureCalls).toBe(1);
     expect(onCommitClip).toHaveBeenCalledTimes(0);
 
-    // Subtitle slider keyboard navigation: Home (top) < End (bottom)
+    // Reset HUD appears on pivot double-click and clears immediately on clip switch
+    const pivot = h.container.requireByTestId("monitor-transform-pivot");
+    act(() => {
+      callReact(pivot, "onDoubleClick");
+    });
+    expect(h.container.byTestId("monitor-transform-hud")).not.toBeNull();
+    h.rerender(
+      createElement(MonitorTransformOverlay, {
+        enabled: true,
+        canvasRect: { left: 0, top: 0, width: 640, height: 360 },
+        frameWidth: 1920,
+        frameHeight: 1080,
+        playheadMs: 1000,
+        selectedClip: makeClip({ id: "clip-2" }),
+        activeSubtitleCues: [cue],
+        onPreviewClipTransform: onPreviewClip,
+        onCommitClipTransform: onCommitClip,
+        onCommitSubtitleCue: onCommitSub,
+      }),
+    );
+    expect(h.container.byTestId("monitor-transform-hud")).toBeNull();
+
+    // Subtitle slider keyboard navigation: ArrowUp 2%, Shift+ArrowUp 10%, Home (top) < End (bottom)
     const subHandle = h.container.requireByTestId("monitor-subtitle-drag-handle");
     act(() => {
       subHandle.dispatchEvent({ type: "keydown", key: "Home", isComposing: true });
       subHandle.dispatchEvent({ type: "keydown", key: "Home", repeat: true });
     });
     expect(onCommitSub).toHaveBeenCalledTimes(0);
+
+    act(() => {
+      subHandle.dispatchEvent({ type: "keydown", key: "ArrowUp" });
+    });
+    const upCue = onCommitSub.mock.calls.at(-1)?.[0] as SubtitleCueDto;
+    expect(upCue.style.offsetY).toBeCloseTo(-0.02, 3);
+
+    act(() => {
+      subHandle.dispatchEvent({ type: "keydown", key: "ArrowUp", shiftKey: true });
+    });
+    const shiftUpCue = onCommitSub.mock.calls.at(-1)?.[0] as SubtitleCueDto;
+    expect(shiftUpCue.style.offsetY).toBeCloseTo(-0.1, 3);
 
     act(() => {
       subHandle.dispatchEvent({ type: "keydown", key: "Home" });
@@ -1090,6 +1196,112 @@ describe("Issue #939: TimelineInspector / TitleTemplatesPanel / SafeZoneOverlay 
     });
     expect(clearClipSelection).toHaveBeenCalledTimes(0);
     expect(h.container.byTestId("inspector-batch-error")?.getAttribute("role")).toBe("alert");
+
+    // クリップ切替時に batchError がクリアされる
+    h.rerender(
+      createElement(TimelineInspector, {
+        studio: makeStudioStub([clip1, clip2], "c2", { removeTimelineClip, clearClipSelection }),
+      }),
+    );
+    expect(h.container.byTestId("inspector-batch-error")).toBeNull();
+
+    // 一括リップル削除の途中失敗でも選択を保持して role='alert'
+    const rippleBtn = h.container.requireByTestId("inspector-batch-ripple-delete-btn");
+    removeTimelineClip.mockRejectedValueOnce(new Error("ripple failed"));
+    await act(async () => {
+      rippleBtn.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(clearClipSelection).toHaveBeenCalledTimes(0);
+    expect(h.container.byTestId("inspector-batch-error")?.getAttribute("role")).toBe("alert");
+  });
+
+  it("シナリオ 3-3: 複合内素材パス空欄は role='alert'、Esc 復元、updateCompoundNestedClip の null 返却も無言失敗せず alert 表示する", async () => {
+    const innerClip = makeClip({ id: "inner-1", name: "Inner", sourcePath: "/tmp/in.mp4" });
+    const innerTrack = {
+      id: "v1",
+      name: "V1",
+      kind: "video" as const,
+      locked: false,
+      muted: false,
+      visible: true,
+      solo: false,
+      clips: [innerClip],
+      subtitleCues: [],
+    };
+    const updateCompoundNestedClip = vi.fn().mockResolvedValueOnce(null);
+    const rootTimeline = {
+      projectId: "proj-compound-939",
+      fps: 30,
+      totalDurationMs: 6000,
+      activeMixPreset: "full_mix",
+      duckingRules: [],
+      tracks: [
+        {
+          ...innerTrack,
+          clips: [
+            makeClip({
+              id: "proxy-1",
+              name: "Comp",
+              compoundClipId: "comp-1",
+              sourcePath: "compound://comp-1",
+            }),
+          ],
+        },
+      ],
+    } as unknown as TimelineSnapshotDto_Serialize;
+    compoundSequenceStoreActions.initFromTimeline(rootTimeline);
+    const comp = compoundSequenceStoreActions.nestClipsIntoCompound(
+      [{ trackId: "v1", clipId: "proxy-1" }],
+      { name: "Comp" },
+    );
+    expect(comp).not.toBeNull();
+    const compId = comp?.id ?? "";
+    const openedState = compoundSequenceStoreActions.openCompoundClip(compId);
+    const openedTrack =
+      openedState.sequences.find((s) => s.id === openedState.activeSequenceId)?.compoundClips[
+        compId
+      ].nestedTracks[0] ?? innerTrack;
+    const openedClip = openedTrack.clips[0];
+    const studio = {
+      ...makeStudioStub([], openedClip.id, { updateCompoundNestedClip }),
+      project: { id: "proj-compound-939", name: "CompTest", mediaPool: [] },
+      timeline: rootTimeline,
+      selectedTrackId: openedTrack.id,
+      selectedClipId: openedClip.id,
+      lastError: null,
+    } as unknown as StudioStateController;
+
+    const h = mount(createElement(TimelineInspector, { studio }));
+    const pathInput = h.container.requireByTestId("nested-clip-source-path-input");
+    // Empty path shows alert
+    act(() => {
+      callReact(pathInput, "onFocus");
+      setInputValue(pathInput, "   ");
+      callReact(pathInput, "onKeyDown", { key: "Enter" });
+    });
+    expect(h.container.byTestId("inspector-compound-cycle-error")?.getAttribute("role")).toBe(
+      "alert",
+    );
+    // Non-IME Escape restores draft & clears error
+    act(() => {
+      callReact(pathInput, "onKeyDown", { key: "Escape" });
+    });
+    expect(pathInput.value).toBe(openedClip.sourcePath);
+    expect(h.container.byTestId("inspector-compound-cycle-error")).toBeNull();
+    // updateCompoundNestedClip returning null shows honest alert (not silent)
+    act(() => {
+      callReact(pathInput, "onFocus");
+      setInputValue(pathInput, "/tmp/new-source.mp4");
+    });
+    await act(async () => {
+      callReact(pathInput, "onKeyDown", { key: "Enter" });
+      await Promise.resolve();
+    });
+    expect(h.container.byTestId("inspector-compound-cycle-error")?.getAttribute("role")).toBe(
+      "alert",
+    );
   });
 
   it("シナリオ 4: 対象 4 コンポーネントに 10px 未満・hover:brightness-110・disabled:opacity-<100・UI 固定色が存在しない", () => {

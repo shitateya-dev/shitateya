@@ -208,11 +208,15 @@ export function TimelineInspector({
   const [compoundCycleError, setCompoundCycleError] = useState<string | null>(null);
   const [frameEditError, setFrameEditError] = useState<string | null>(null);
   const [batchError, setBatchError] = useState<string | null>(null);
+  const [compoundActionError, setCompoundActionError] = useState<string | null>(null);
   const [batchBusy, setBatchBusy] = useState(false);
   const [compoundBusy, setCompoundBusy] = useState(false);
   const batchBusyRef = useRef(false);
   const compoundBusyRef = useRef(false);
   const isMountedRef = useRef(true);
+  const latestStudioErrorRef = useRef<string | null>(studio.lastError ?? null);
+  latestStudioErrorRef.current = studio.lastError ?? null;
+  const nestedEscapeUnregRef = useRef<(() => void) | null>(null);
   const selectionKey = `${currentCompound?.id ?? "root"}:${selectedTrack?.id ?? ""}:${selectedClip?.id ?? ""}`;
   const activeSelectionKeyRef = useRef(selectionKey);
   activeSelectionKeyRef.current = selectionKey;
@@ -221,6 +225,8 @@ export function TimelineInspector({
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
+      nestedEscapeUnregRef.current?.();
+      nestedEscapeUnregRef.current = null;
     };
   }, []);
 
@@ -243,6 +249,8 @@ export function TimelineInspector({
       setNestedNameDraft(nextName);
       setCompoundCycleError(null);
       setFrameEditError(null);
+      setBatchError(null);
+      setCompoundActionError(null);
     }
   }, [selectionKey, selectedClip?.sourcePath, selectedClip?.name]);
   const isSelectedVideoClip = Boolean(selectedClip && selectedTrack?.kind === "video");
@@ -369,24 +377,24 @@ export function TimelineInspector({
 
   const cancelStartFrameDraft = () => {
     startFrameFocusedRef.current = false;
-    setStartFrameDraft(String(selectedClipStartFrame));
+    setStartFrameDraft(String(latestFrameValuesRef.current.start));
   };
 
   const commitDurationFramesDraft = (raw: string) => {
     const parsed = parseStrictMinInteger(raw, 1);
     if (parsed === null) {
-      setDurationFramesDraft(String(selectedClipDurationFrames));
+      setDurationFramesDraft(String(latestFrameValuesRef.current.duration));
       return;
     }
     setDurationFramesDraft(String(parsed));
-    if (parsed !== selectedClipDurationFrames) {
+    if (parsed !== latestFrameValuesRef.current.duration) {
       void handleSetVideoClipDurationFrames(parsed);
     }
   };
 
   const cancelDurationFramesDraft = () => {
     durationFramesFocusedRef.current = false;
-    setDurationFramesDraft(String(selectedClipDurationFrames));
+    setDurationFramesDraft(String(latestFrameValuesRef.current.duration));
   };
   const activeSpeedRamp = useClipSpeedRampState(selectedClip);
   const speedRampHistory = useClipSpeedRampHistoryStatus(selectedClip?.id ?? null);
@@ -605,8 +613,11 @@ export function TimelineInspector({
           },
         );
         if (!isMountedRef.current || activeSelectionKeyRef.current !== reqKey) return;
-        if (!updated && studio.lastError) {
-          setCompoundCycleError(studio.lastError);
+        if (!updated) {
+          setCompoundCycleError(
+            latestStudioErrorRef.current ??
+              "素材の差し替えに失敗しました。パスと状態をご確認ください。",
+          );
         }
       } catch {
         if (!isMountedRef.current || activeSelectionKeyRef.current !== reqKey) return;
@@ -624,6 +635,7 @@ export function TimelineInspector({
 
   const handleInspectorPlaceLinked = async () => {
     if (compoundBusyRef.current || !selectedCompoundSpec || !activeCompoundContext) return;
+    const reqKey = activeSelectionKeyRef.current;
     const targetTrack =
       activeCompoundContext.sequence.tracks.find(
         (t) => t.id === (selectedTrack?.id ?? selectedCompoundSpec.hostTrackId),
@@ -631,6 +643,7 @@ export function TimelineInspector({
     if (!targetTrack) return;
     compoundBusyRef.current = true;
     setCompoundBusy(true);
+    setCompoundActionError(null);
     try {
       const nextStartMs = findNextNonOverlappingStartMs(
         targetTrack,
@@ -645,11 +658,17 @@ export function TimelineInspector({
           nextStartMs,
           { usageLabel, episodeLabel: fallbackEpisodeLabel },
         );
-        if (res && isMountedRef.current) {
+        if (!isMountedRef.current || activeSelectionKeyRef.current !== reqKey) return;
+        if (res) {
           timelineEditingStoreActions.setSelectedClips([
             { trackId: targetTrack.id, clipId: res.clipId },
           ]);
           studio.selectClip(targetTrack.id, res.clipId);
+        } else {
+          setCompoundActionError(
+            latestStudioErrorRef.current ??
+              "共有配置の作成に失敗しました。時間をおいて再度お試しください。",
+          );
         }
         return;
       }
@@ -659,15 +678,18 @@ export function TimelineInspector({
         usageLabel,
         episodeLabel: fallbackEpisodeLabel,
       });
-      if (placed && isMountedRef.current) {
+      if (!isMountedRef.current || activeSelectionKeyRef.current !== reqKey) return;
+      if (placed) {
         timelineEditingStoreActions.setSelectedClips([
           { trackId: targetTrack.id, clipId: placed.id },
         ]);
         studio.selectClip(targetTrack.id, placed.id);
+      } else {
+        setCompoundActionError("共有配置の作成に失敗しました。時間をおいて再度お試しください。");
       }
     } catch {
-      if (isMountedRef.current) {
-        setBatchError("共有配置の作成に失敗しました。時間をおいて再度お試しください。");
+      if (isMountedRef.current && activeSelectionKeyRef.current === reqKey) {
+        setCompoundActionError("共有配置の作成に失敗しました。時間をおいて再度お試しください。");
       }
     } finally {
       compoundBusyRef.current = false;
@@ -677,6 +699,7 @@ export function TimelineInspector({
 
   const handleInspectorDuplicateIndependent = async () => {
     if (compoundBusyRef.current || !selectedCompoundSpec || !activeCompoundContext) return;
+    const reqKey = activeSelectionKeyRef.current;
     const targetTrack =
       activeCompoundContext.sequence.tracks.find(
         (t) => t.id === (selectedTrack?.id ?? selectedCompoundSpec.hostTrackId),
@@ -684,6 +707,7 @@ export function TimelineInspector({
     if (!targetTrack) return;
     compoundBusyRef.current = true;
     setCompoundBusy(true);
+    setCompoundActionError(null);
     try {
       const nextStartMs = findNextNonOverlappingStartMs(
         targetTrack,
@@ -700,11 +724,17 @@ export function TimelineInspector({
             episodeLabel: fallbackEpisodeLabel,
           },
         );
-        if (res && isMountedRef.current) {
+        if (!isMountedRef.current || activeSelectionKeyRef.current !== reqKey) return;
+        if (res) {
           timelineEditingStoreActions.setSelectedClips([
             { trackId: targetTrack.id, clipId: res.clipId },
           ]);
           studio.selectClip(targetTrack.id, res.clipId);
+        } else {
+          setCompoundActionError(
+            latestStudioErrorRef.current ??
+              "独立した写しの作成に失敗しました。時間をおいて再度お試しください。",
+          );
         }
         return;
       }
@@ -718,15 +748,22 @@ export function TimelineInspector({
           episodeLabel: fallbackEpisodeLabel,
         },
       );
-      if (res.clip && isMountedRef.current) {
+      if (!isMountedRef.current || activeSelectionKeyRef.current !== reqKey) return;
+      if (res.clip) {
         timelineEditingStoreActions.setSelectedClips([
           { trackId: targetTrack.id, clipId: res.clip.id },
         ]);
         studio.selectClip(targetTrack.id, res.clip.id);
+      } else {
+        setCompoundActionError(
+          "独立した写しの作成に失敗しました。時間をおいて再度お試しください。",
+        );
       }
     } catch {
-      if (isMountedRef.current) {
-        setBatchError("独立した写しの作成に失敗しました。時間をおいて再度お試しください。");
+      if (isMountedRef.current && activeSelectionKeyRef.current === reqKey) {
+        setCompoundActionError(
+          "独立した写しの作成に失敗しました。時間をおいて再度お試しください。",
+        );
       }
     } finally {
       compoundBusyRef.current = false;
@@ -736,8 +773,10 @@ export function TimelineInspector({
 
   const handleInspectorUnlinkInstance = async () => {
     if (compoundBusyRef.current || !selectedTrack || !selectedClip) return;
+    const reqKey = activeSelectionKeyRef.current;
     compoundBusyRef.current = true;
     setCompoundBusy(true);
+    setCompoundActionError(null);
     try {
       if (studio.unlinkCompoundClipInstance) {
         await studio.unlinkCompoundClipInstance(selectedTrack.id, selectedClip.id);
@@ -745,8 +784,8 @@ export function TimelineInspector({
       }
       compoundSequenceStoreActions.unlinkCompoundInstance(selectedTrack.id, selectedClip.id);
     } catch {
-      if (isMountedRef.current) {
-        setBatchError("連動解除に失敗しました。時間をおいて再度お試しください。");
+      if (isMountedRef.current && activeSelectionKeyRef.current === reqKey) {
+        setCompoundActionError("連動解除に失敗しました。時間をおいて再度お試しください。");
       }
     } finally {
       compoundBusyRef.current = false;
@@ -1379,14 +1418,14 @@ export function TimelineInspector({
                   )}
                 </div>
 
-                {batchError && (
+                {compoundActionError && (
                   <div
                     role="alert"
                     data-testid="inspector-compound-action-error"
                     className="flex items-start gap-1.5 rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-2 py-1 text-[10px] text-[var(--btn-danger-fg)]"
                   >
                     <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />
-                    <span className="leading-relaxed">{batchError}</span>
+                    <span className="leading-relaxed">{compoundActionError}</span>
                   </div>
                 )}
 
@@ -1451,6 +1490,22 @@ export function TimelineInspector({
                       data-testid="nested-clip-source-path-input"
                       type="text"
                       value={nestedSourceDraft}
+                      onFocus={(e) => {
+                        const inputEl = e.currentTarget;
+                        nestedEscapeUnregRef.current?.();
+                        nestedEscapeUnregRef.current = registerModalEscapeHandler(() => {
+                          nestedEscapeUnregRef.current?.();
+                          nestedEscapeUnregRef.current = null;
+                          setNestedSourceDraft(prevNestedSyncRef.current.sourcePath);
+                          setNestedNameDraft(prevNestedSyncRef.current.name);
+                          setCompoundCycleError(null);
+                          inputEl.blur();
+                        });
+                      }}
+                      onBlur={() => {
+                        nestedEscapeUnregRef.current?.();
+                        nestedEscapeUnregRef.current = null;
+                      }}
                       onChange={(e) => {
                         setNestedSourceDraft(e.target.value);
                         if (compoundCycleError) setCompoundCycleError(null);
@@ -1619,14 +1674,20 @@ export function TimelineInspector({
                       inputMode="numeric"
                       value={startFrameDraft}
                       onFocus={(e) => {
+                        const inputEl = e.currentTarget;
                         startFrameFocusedRef.current = true;
                         startFrameEscUnregRef.current?.();
                         startFrameEscUnregRef.current = registerModalEscapeHandler(() => {
+                          startFrameEscUnregRef.current?.();
+                          startFrameEscUnregRef.current = null;
                           cancelStartFrameDraft();
-                          e.currentTarget.blur();
+                          inputEl.blur();
                         });
                       }}
-                      onChange={(e) => setStartFrameDraft(e.target.value)}
+                      onChange={(e) => {
+                        startFrameFocusedRef.current = true;
+                        setStartFrameDraft(e.target.value);
+                      }}
                       onBlur={(e) => {
                         startFrameEscUnregRef.current?.();
                         startFrameEscUnregRef.current = null;
@@ -1702,14 +1763,20 @@ export function TimelineInspector({
                       inputMode="numeric"
                       value={durationFramesDraft}
                       onFocus={(e) => {
+                        const inputEl = e.currentTarget;
                         durationFramesFocusedRef.current = true;
                         durationFramesEscUnregRef.current?.();
                         durationFramesEscUnregRef.current = registerModalEscapeHandler(() => {
+                          durationFramesEscUnregRef.current?.();
+                          durationFramesEscUnregRef.current = null;
                           cancelDurationFramesDraft();
-                          e.currentTarget.blur();
+                          inputEl.blur();
                         });
                       }}
-                      onChange={(e) => setDurationFramesDraft(e.target.value)}
+                      onChange={(e) => {
+                        durationFramesFocusedRef.current = true;
+                        setDurationFramesDraft(e.target.value);
+                      }}
                       onBlur={(e) => {
                         durationFramesEscUnregRef.current?.();
                         durationFramesEscUnregRef.current = null;

@@ -469,12 +469,15 @@ function LiveTitleAspectPreview({ payload, aspect }: LiveMonitorPreviewProps) {
   const { resolvedSettings, coordinates, visualVariant, animation } = payload;
   const isVertical = aspect === "9:16";
   const boxBg = hexToRgba(resolvedSettings.backgroundColor, resolvedSettings.backgroundOpacity);
+  const safeFontSizePx = Number.isFinite(resolvedSettings.fontSizePx)
+    ? Math.max(
+        MIN_TITLE_FONT_SIZE_PX,
+        Math.min(MAX_TITLE_FONT_SIZE_PX, resolvedSettings.fontSizePx),
+      )
+    : 40;
   const previewFontPx = Math.max(
     11,
-    Math.min(
-      isVertical ? 18 : 22,
-      Math.round(resolvedSettings.fontSizePx * (isVertical ? 0.28 : 0.34)),
-    ),
+    Math.min(isVertical ? 18 : 22, Math.round(safeFontSizePx * (isVertical ? 0.28 : 0.34))),
   );
   const previewSubPx = Math.max(10, Math.round(previewFontPx * 0.56));
 
@@ -818,7 +821,7 @@ export function TitleTemplatesPanel({
 
   const cancelDurationDraft = () => {
     durationFocusedRef.current = false;
-    setDurationDraft(String(activeSettings.durationMs));
+    setDurationDraft(String(latestTitleDraftDefaultsRef.current.durationMs));
   };
 
   const commitTypewriterDraft = (raw: string) => {
@@ -849,9 +852,8 @@ export function TitleTemplatesPanel({
 
   const cancelTypewriterDraft = () => {
     typewriterFocusedRef.current = false;
-    setTypewriterDraft(
-      overrides.typewriterRevealMs == null ? "" : String(overrides.typewriterRevealMs),
-    );
+    const tw = latestTitleDraftDefaultsRef.current.typewriterRevealMs;
+    setTypewriterDraft(tw == null ? "" : String(tw));
   };
 
   const rawBgOpacity = sliderDrafts.getValue("bgOpacity", activeSettings.backgroundOpacity);
@@ -1618,14 +1620,20 @@ export function TitleTemplatesPanel({
                 data-testid="title-input-duration-ms"
                 value={durationDraft}
                 onFocus={(event) => {
+                  const inputEl = event.currentTarget;
                   durationFocusedRef.current = true;
                   durationEscapeUnregRef.current?.();
                   durationEscapeUnregRef.current = registerModalEscapeHandler(() => {
+                    durationEscapeUnregRef.current?.();
+                    durationEscapeUnregRef.current = null;
                     cancelDurationDraft();
-                    event.currentTarget.blur();
+                    inputEl.blur();
                   });
                 }}
-                onChange={(event) => setDurationDraft(event.target.value)}
+                onChange={(event) => {
+                  durationFocusedRef.current = true;
+                  setDurationDraft(event.target.value);
+                }}
                 onBlur={(event) => {
                   durationEscapeUnregRef.current?.();
                   durationEscapeUnregRef.current = null;
@@ -1773,14 +1781,20 @@ export function TitleTemplatesPanel({
               placeholder={String(Math.round(activeSettings.durationMs * 0.6))}
               value={typewriterDraft}
               onFocus={(event) => {
+                const inputEl = event.currentTarget;
                 typewriterFocusedRef.current = true;
                 typewriterEscapeUnregRef.current?.();
                 typewriterEscapeUnregRef.current = registerModalEscapeHandler(() => {
+                  typewriterEscapeUnregRef.current?.();
+                  typewriterEscapeUnregRef.current = null;
                   cancelTypewriterDraft();
-                  event.currentTarget.blur();
+                  inputEl.blur();
                 });
               }}
-              onChange={(event) => setTypewriterDraft(event.target.value)}
+              onChange={(event) => {
+                typewriterFocusedRef.current = true;
+                setTypewriterDraft(event.target.value);
+              }}
               onBlur={(event) => {
                 typewriterEscapeUnregRef.current?.();
                 typewriterEscapeUnregRef.current = null;

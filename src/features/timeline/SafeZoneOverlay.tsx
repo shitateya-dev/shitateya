@@ -402,6 +402,12 @@ export function SafeZoneToolbar({
     }
   }, [activeMask, maskOpacityDrafts]);
 
+  useEffect(() => {
+    if (activeGuides.length === 0) {
+      guideOpacityDrafts.cancelActive(undefined, true);
+    }
+  }, [activeGuides.length, guideOpacityDrafts]);
+
   return (
     <div
       role="toolbar"
