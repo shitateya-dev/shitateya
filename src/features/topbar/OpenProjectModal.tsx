@@ -193,18 +193,38 @@ export function OpenProjectModal({
   type SubEditorId = "defaultDir" | "addFolder" | "addSeries" | "cardAssign" | "tagEditor";
   const subEditorStackRef = useRef(createLifoSubEditorStack<SubEditorId>());
 
+  // 各サブ編集欄を個別に同期し、既に開いている別欄のスタック順位を崩さない真の LIFO を保つ
   useEffect(() => {
-    const stack = subEditorStackRef.current;
-    stack.syncOpen("defaultDir", editingDefaultDir);
-    stack.syncOpen("addFolder", addingFolder);
-    stack.syncOpen("addSeries", addingSeries);
-    stack.syncOpen("cardAssign", Boolean(editingCardPath));
-    stack.syncOpen("tagEditor", Boolean(tagEditorPath));
-  }, [editingDefaultDir, addingFolder, addingSeries, editingCardPath, tagEditorPath]);
+    subEditorStackRef.current.syncOpen("defaultDir", open && editingDefaultDir);
+  }, [open, editingDefaultDir]);
+
+  useEffect(() => {
+    subEditorStackRef.current.syncOpen("addFolder", open && addingFolder);
+  }, [open, addingFolder]);
+
+  useEffect(() => {
+    subEditorStackRef.current.syncOpen("addSeries", open && addingSeries);
+  }, [open, addingSeries]);
+
+  useEffect(() => {
+    subEditorStackRef.current.syncOpen("cardAssign", open && editingCardPath !== null);
+  }, [open, editingCardPath]);
+
+  useEffect(() => {
+    subEditorStackRef.current.syncOpen("tagEditor", open && tagEditorPath !== null);
+  }, [open, tagEditorPath]);
 
   useEffect(() => {
     if (!open) {
       subEditorStackRef.current.clear();
+      setEditingDefaultDir(false);
+      setAddingFolder(false);
+      setAddingSeries(false);
+      setEditingCardPath(null);
+      setCardAssignmentDraft(null);
+      setTagEditorPath(null);
+      setNewTagDraft("");
+      setTagError(null);
     }
     return () => {
       subEditorStackRef.current.clear();

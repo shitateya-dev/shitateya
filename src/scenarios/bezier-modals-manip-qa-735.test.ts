@@ -205,7 +205,7 @@ describe("Issue #735: ベジェ曲線・タイムシート・追従補正・主�
       onCancel,
     });
 
-    const threeDecimalOrigin: CubicBezierCurve = { x1: 0.425, y1: 0.125, x2: 0.58, y2: 0.995 };
+    const threeDecimalOrigin: CubicBezierCurve = { x1: 0.425, y1: 0.125, x2: 0.585, y2: 0.995 };
     const layout = createBezierSvgLayout(threeDecimalOrigin, 240, 176);
 
     // 右クリック・中クリックは無視
@@ -231,7 +231,7 @@ describe("Issue #735: ベジェ曲線・タイムシート・追従補正・主�
     ).toBe(false);
     expect(controller.isActive()).toBe(false);
 
-    // setPointerCapture が例外を投げてもドラッグ開始でき、小数3桁値の無移動クリックは 0 コミット
+    // setPointerCapture が例外を投げてもドラッグ開始でき、小数3桁値の無移動クリック・同座標更新は 0 コミットで P2 も丸め壊さない
     expect(
       controller.begin({
         pointerId: 1,
@@ -242,10 +242,25 @@ describe("Issue #735: ベジェ曲線・タイムシート・追従補正・主�
         target,
       }),
     ).toBe(true);
+    expect(controller.updateHandle(1, 0.425, 0.125)).toBe(true);
     expect(controller.commit(1)).toBe(false);
     expect(onCommit).toHaveBeenCalledTimes(0);
     expect(onCancel).toHaveBeenCalledTimes(0);
     expect(win.listenerCount("pointermove")).toBe(0);
+
+    // P1 を実ドラッグしても未操作の P2 小数3桁値 (0.585, 0.995) が一切変質しない
+    controller.begin({
+      pointerId: 2,
+      button: 0,
+      handle: "p1",
+      originCurve: threeDecimalOrigin,
+      layout,
+      target,
+    });
+    controller.updateHandle(2, 0.25, 0.5);
+    expect(controller.commit(2)).toBe(true);
+    expect(onCommit).toHaveBeenLastCalledWith({ x1: 0.25, y1: 0.5, x2: 0.585, y2: 0.995 });
+    onCommit.mockClear();
 
     // 連続ドラッグ＋別 pointerId 無視＋同一ティック最新値での 1 回確定
     expect(
@@ -373,10 +388,10 @@ describe("Issue #735: ベジェ曲線・タイムシート・追従補正・主�
         dragging: true,
       }),
     ).toBeNull();
-    // 境界 x1 === 0 での ArrowLeft は無変更 (null)
+    // 境界 x1 === 0 での ArrowLeft は無変更 (null) かつ P2 小数3桁値 (0.585) でも誤確定しない
     expect(
       computeNextBezierHandleFromKey({
-        curve: { x1: 0, y1: 0, x2: 0.58, y2: 1 },
+        curve: { x1: 0, y1: 0, x2: 0.585, y2: 1 },
         handle: "p1",
         event: { key: "ArrowLeft" },
         disabled: false,
@@ -452,16 +467,17 @@ describe("Issue #735: ベジェ曲線・タイムシート・追従補正・主�
       blurFocusedTextEntryInModal({ contains: () => false }, { activeElement: fakeInput }),
     ).toBe(false);
 
-    // 複数サブ編集欄の真の LIFO 閉じ順（OpenProjectModal 用）
+    // 複数サブ編集欄の真の LIFO 閉じ順（逆順: 先に tagEditor → 後に addSeries でも後から開いた方を先に閉じる）
     const stack = createLifoSubEditorStack<
       "defaultDir" | "addFolder" | "addSeries" | "tagEditor"
     >();
-    stack.syncOpen("addSeries", true);
     stack.syncOpen("tagEditor", true);
-    expect(stack.popLatest()).toBe("tagEditor");
-    stack.syncOpen("tagEditor", false);
+    stack.syncOpen("addSeries", true);
+    expect(stack.peek()).toBe("addSeries");
     expect(stack.popLatest()).toBe("addSeries");
     stack.syncOpen("addSeries", false);
+    expect(stack.popLatest()).toBe("tagEditor");
+    stack.syncOpen("tagEditor", false);
     expect(stack.popLatest()).toBeNull();
 
     // IME 変換中判定（WebKit/Tauri keyCode === 229 を含む）
@@ -511,6 +527,7 @@ describe("Issue #735: ベジェ曲線・タイムシート・追従補正・主�
     const att = createDefaultFollowAttachment("mosaic_blur");
     expect(isSameFollowAttachment(att, { ...att })).toBe(true);
     expect(isSameFollowAttachment(att, { ...att, offsetX: att.offsetX + 1 })).toBe(false);
+    expect(isSameFollowAttachment(att, { ...att, blurRadiusPx: att.blurRadiusPx + 2 })).toBe(false);
 
     const ov1 = normalizeManualOverride({
       id: "ov_1",
@@ -542,6 +559,15 @@ describe("Issue #735: ベジェ曲線・タイムシート・追従補正・主�
     tracker.syncExternalConfig(otherClipConfig, live80);
     expect(tracker.shouldEmitCommit({ ...otherClipConfig })).toBe(false);
     expect(tracker.shouldEmitCommit({ ...otherClipConfig, strength: 55 })).toBe(true);
+
+    // 回帰: 65 → commit(80) → Undo(65) → Redo(80) → 再編集(65) で commit が握り潰されない
+    const undoRedoTracker = createStabilizationCommitTracker(base);
+    undoRedoTracker.markCommitted(live80);
+    // 外部 Undo 65 (確定済みなので pendingLive は null)
+    undoRedoTracker.syncExternalConfig(base, null);
+    // 外部 Redo 80 (pendingLive が null なので 80 へ正常追従)
+    undoRedoTracker.syncExternalConfig(live80, null);
+    expect(undoRedoTracker.shouldEmitCommit(base)).toBe(true);
   });
 
   it("シナリオ 8: ProjectSettingsModal の pointer + mouse 複合背景ガードが誤閉じ・二重閉じを完全に防ぐ", () => {
@@ -583,6 +609,30 @@ describe("Issue #735: ベジェ曲線・タイムシート・追従補正・主�
     guard.mouseUp({ button: 0, isBackdropTarget: true });
     expect(onClose).toHaveBeenCalledTimes(0);
     busy = false;
+
+    // 負例 5: 背景外リリース（要素 onPointerUp なし・window pointerup(1) のみ）後にロックせず、次の正当クリック(1)と別ポインター(2)が両方動作する
+    guard.pointerDown({ pointerId: 1, button: 0, isBackdropTarget: true });
+    guard.mouseDown({ button: 0, isBackdropTarget: true });
+    win.dispatch("pointerup", { pointerId: 1 });
+    expect(onClose).toHaveBeenCalledTimes(0);
+    expect(win.listenerCount("blur")).toBe(0);
+    expect(win.listenerCount("pointerup")).toBe(0);
+    expect(win.listenerCount("mouseup")).toBe(0);
+    // 次の正当クリック(1)が確実に 1 回閉じる
+    guard.pointerDown({ pointerId: 1, button: 0, isBackdropTarget: true });
+    guard.mouseDown({ button: 0, isBackdropTarget: true });
+    guard.pointerUp({ pointerId: 1, button: 0, isBackdropTarget: true });
+    guard.mouseUp({ button: 0, isBackdropTarget: true });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    onClose.mockClear();
+    // 背景外 pointercancel(2) 後もリスナー残留なく次タッチ(2)が閉じる
+    guard.pointerDown({ pointerId: 2, button: 0, isBackdropTarget: true });
+    win.dispatch("pointercancel", { pointerId: 2 });
+    expect(win.listenerCount("blur")).toBe(0);
+    guard.pointerDown({ pointerId: 2, button: 0, isBackdropTarget: true });
+    guard.pointerUp({ pointerId: 2, button: 0, isBackdropTarget: true });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    onClose.mockClear();
 
     // 正例 1: pointerdown(1) → mousedown → pointerup(1) → mouseup ⇒ ちょうど 1 回（二重閉じなし）
     guard.pointerDown({ pointerId: 1, button: 0, isBackdropTarget: true });

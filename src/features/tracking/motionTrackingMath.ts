@@ -1760,6 +1760,7 @@ export function isSameFollowAttachment(
     a.lockX === b.lockX &&
     a.lockY === b.lockY &&
     Math.abs(a.scaleMultiplier - b.scaleMultiplier) <= 1e-6 &&
+    Math.abs(a.blurRadiusPx - b.blurRadiusPx) <= 1e-6 &&
     a.mosaicBlockPx === b.mosaicBlockPx
   );
 }

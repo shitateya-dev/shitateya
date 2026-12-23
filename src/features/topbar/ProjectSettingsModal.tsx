@@ -5,7 +5,6 @@ import {
   createDualBackdropCloseGuard,
   type DualBackdropCloseGuard,
 } from "../../app/modalFocusGuards";
-import { isImeComposingStudioKey } from "../../app/studioCanvasPointerGuards";
 import { inferAspectPresetFromCanvas } from "../../app/studioTypes";
 import { registerModalEscapeHandler } from "../../app/useStudioShortcuts";
 import type { StudioStateController } from "../../app/useStudioState";
@@ -527,9 +526,6 @@ export function ProjectSettingsModal({
                     min={MIN_DIMENSION_PX}
                     max={MAX_DIMENSION_PX}
                     value={draft.width}
-                    onKeyDown={(e) => {
-                      if (isImeComposingStudioKey(e)) return;
-                    }}
                     onChange={(e) => handleDimensionChange("width", Number(e.target.value))}
                     className="w-full rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] text-[var(--text-primary)] tabular-nums outline-none focus:border-[var(--accent-focus)]"
                   />
@@ -554,9 +550,6 @@ export function ProjectSettingsModal({
                     min={MIN_DIMENSION_PX}
                     max={MAX_DIMENSION_PX}
                     value={draft.height}
-                    onKeyDown={(e) => {
-                      if (isImeComposingStudioKey(e)) return;
-                    }}
                     onChange={(e) => handleDimensionChange("height", Number(e.target.value))}
                     className="w-full rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] text-[var(--text-primary)] tabular-nums outline-none focus:border-[var(--accent-focus)]"
                   />

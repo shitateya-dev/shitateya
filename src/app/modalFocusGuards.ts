@@ -139,7 +139,7 @@ export function createDualBackdropCloseGuard(options: {
 }): DualBackdropCloseGuard {
   let activePointerId: number | null = null;
   let mouseDownOnBackdrop = false;
-  let cleanupBlur: (() => void) | null = null;
+  let cleanupWindow: (() => void) | null = null;
 
   const win =
     options.windowTarget !== undefined
@@ -148,9 +148,9 @@ export function createDualBackdropCloseGuard(options: {
         ? window
         : null;
 
-  const clearBlurListener = () => {
-    const prev = cleanupBlur;
-    cleanupBlur = null;
+  const clearWindowListeners = () => {
+    const prev = cleanupWindow;
+    cleanupWindow = null;
     prev?.();
   };
 
@@ -161,7 +161,7 @@ export function createDualBackdropCloseGuard(options: {
 
   const clearAll = () => {
     activePointerId = null;
-    clearBlurListener();
+    clearWindowListeners();
     invalidateMouse();
   };
 
@@ -173,15 +173,32 @@ export function createDualBackdropCloseGuard(options: {
     },
   });
 
-  const ensureBlurListener = () => {
-    if (!win || cleanupBlur) return;
+  const ensureWindowListeners = () => {
+    if (!win || cleanupWindow) return;
     const handleBlur: EventListener = () => {
       pointerGuard.reset();
       clearAll();
     };
+    const handleWinPointerUpOrCancel: EventListener = (rawEvent) => {
+      const evt = rawEvent as PointerEvent;
+      if (activePointerId !== null && activePointerId === evt.pointerId) {
+        clearAll();
+      }
+    };
+    const handleWinMouseUp: EventListener = () => {
+      if (activePointerId === null && mouseDownOnBackdrop) {
+        clearAll();
+      }
+    };
     win.addEventListener("blur", handleBlur);
-    cleanupBlur = () => {
+    win.addEventListener("pointerup", handleWinPointerUpOrCancel);
+    win.addEventListener("pointercancel", handleWinPointerUpOrCancel);
+    win.addEventListener("mouseup", handleWinMouseUp);
+    cleanupWindow = () => {
       win.removeEventListener("blur", handleBlur);
+      win.removeEventListener("pointerup", handleWinPointerUpOrCancel);
+      win.removeEventListener("pointercancel", handleWinPointerUpOrCancel);
+      win.removeEventListener("mouseup", handleWinMouseUp);
     };
   };
 
@@ -194,7 +211,7 @@ export function createDualBackdropCloseGuard(options: {
       }
       if (activePointerId !== null) return;
       activePointerId = pointerId;
-      ensureBlurListener();
+      ensureWindowListeners();
       pointerGuard.pointerDown({ pointerId, button, isBackdropTarget });
     },
 
@@ -203,7 +220,7 @@ export function createDualBackdropCloseGuard(options: {
         return false;
       }
       activePointerId = null;
-      clearBlurListener();
+      clearWindowListeners();
       // 後続 mouseup での二重閉鎖を防ぐため、同一 pointerId 解放時に mouse 側フラグも必ず落とす
       invalidateMouse();
       if (options.isBusy()) {
@@ -216,7 +233,7 @@ export function createDualBackdropCloseGuard(options: {
     pointerCancel(pointerId) {
       if (activePointerId === pointerId) {
         activePointerId = null;
-        clearBlurListener();
+        clearWindowListeners();
         invalidateMouse();
       }
       pointerGuard.pointerCancel(pointerId);
@@ -226,7 +243,7 @@ export function createDualBackdropCloseGuard(options: {
       const armed = !options.isBusy() && isPrimaryPointerEvent({ button }) && isBackdropTarget;
       mouseDownOnBackdrop = armed;
       if (armed) {
-        ensureBlurListener();
+        ensureWindowListeners();
       }
       pointerGuard.mouseDown({ button, isBackdropTarget });
     },
@@ -238,7 +255,7 @@ export function createDualBackdropCloseGuard(options: {
       if (activePointerId !== null) {
         return false;
       }
-      clearBlurListener();
+      clearWindowListeners();
       if (started && isPrimaryPointerEvent({ button }) && isBackdropTarget && !options.isBusy()) {
         options.onClose();
         return true;

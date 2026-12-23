@@ -21,10 +21,7 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { blurFocusedTextEntryInModal } from "../../app/modalFocusGuards";
-import {
-  isImeComposingStudioKey,
-  useStudioBackdropCloseGuard,
-} from "../../app/studioCanvasPointerGuards";
+import { useStudioBackdropCloseGuard } from "../../app/studioCanvasPointerGuards";
 import {
   type PhotoExportFormatOption,
   PROJECT_ASPECT_PRESETS,
@@ -1192,9 +1189,6 @@ export function ExportModal({
               <input
                 type="text"
                 value={fileName}
-                onKeyDown={(e) => {
-                  if (isImeComposingStudioKey(e)) return;
-                }}
                 onChange={(e) => setFileName(e.target.value)}
                 className="w-full rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2.5 py-1.5 text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
               />

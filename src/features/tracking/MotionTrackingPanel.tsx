@@ -357,6 +357,9 @@ export function MotionTrackingPanel({
   const draftStartOriginRef = useRef<number>(draftOverrideStartMs);
   const draftEndOriginRef = useRef<number>(draftOverrideEndMs);
   const lastEmittedLiveStabRef = useRef<StabilizationConfig | null>(null);
+  const prevExternalStabRef = useRef<StabilizationConfig | null>(
+    stabilization ? normalizeStabilizationConfig(stabilization) : null,
+  );
   const stabCommitTrackerRef = useRef<StabilizationCommitTracker | null>(null);
 
   const activeTab = tab ?? internalTab;
@@ -372,9 +375,19 @@ export function MotionTrackingPanel({
   }
 
   useEffect(() => {
-    if (!stabilization) return;
+    if (!stabilization) {
+      prevExternalStabRef.current = null;
+      return;
+    }
     const normalized = normalizeStabilizationConfig(stabilization);
-    stabCommitTrackerRef.current?.syncExternalConfig(normalized, lastEmittedLiveStabRef.current);
+    const prevExternal = prevExternalStabRef.current;
+    prevExternalStabRef.current = normalized;
+    if (prevExternal && isSameStabilizationConfig(prevExternal, normalized)) {
+      return;
+    }
+    const pendingLive = lastEmittedLiveStabRef.current;
+    lastEmittedLiveStabRef.current = null;
+    stabCommitTrackerRef.current?.syncExternalConfig(normalized, pendingLive);
   }, [stabilization]);
 
   const defaultTrackResult = useMemo(
@@ -599,7 +612,7 @@ export function MotionTrackingPanel({
     }
     if (shouldCommit) {
       tracker?.markCommitted(nextConfig);
-      lastEmittedLiveStabRef.current = nextConfig;
+      lastEmittedLiveStabRef.current = null;
       onStabilizationCommit?.(nextConfig, nextResult);
     }
   };
@@ -637,7 +650,7 @@ export function MotionTrackingPanel({
     }
     if (shouldCommit) {
       stabCommitTrackerRef.current?.markCommitted(nextStab);
-      lastEmittedLiveStabRef.current = nextStab;
+      lastEmittedLiveStabRef.current = null;
       onStabilizationCommit?.(nextStab, nextResult);
     }
   };

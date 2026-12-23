@@ -71,6 +71,26 @@ export interface BezierHandleDragController {
   getOriginCurve: () => CubicBezierCurve | null;
 }
 
+function clampHandleCoord(value: number, min: number, max: number, precision: number): number {
+  const safe = Number.isFinite(value) ? value : min;
+  return Number(Math.max(min, Math.min(max, safe)).toFixed(precision));
+}
+
+function updateBezierHandlePoint(
+  baseCurve: CubicBezierCurve,
+  handle: BezierHandleId,
+  x: number,
+  y: number,
+  precision = 3,
+): CubicBezierCurve {
+  const clampedX = clampHandleCoord(x, MIN_BEZIER_X, MAX_BEZIER_X, precision);
+  const clampedY = clampHandleCoord(y, MIN_BEZIER_Y, MAX_BEZIER_Y, precision);
+  // 未操作側の制御点は丸めずそのまま保持し、小数 3 桁値の誤変質・誤確定を防ぐ
+  return handle === "p1"
+    ? { ...baseCurve, x1: clampedX, y1: clampedY }
+    : { ...baseCurve, x2: clampedX, y2: clampedY };
+}
+
 export function createBezierHandleDragController(options: {
   readonly windowTarget?: ActiveDragWindowTargetLike | null;
   readonly registerModalEscape?: (onEscape: () => void) => () => void;
@@ -90,11 +110,12 @@ export function createBezierHandleDragController(options: {
       ? (event, active) => {
           const coords = options.resolveCoordsFromEvent?.(event, active.origin.layout);
           if (!coords) return;
-          const next = clampCubicBezier(
-            active.origin.handle === "p1"
-              ? { ...active.origin.curve, x1: coords.x, y1: coords.y }
-              : { ...active.origin.curve, x2: coords.x, y2: coords.y },
-            2,
+          const next = updateBezierHandlePoint(
+            active.origin.curve,
+            active.origin.handle,
+            coords.x,
+            coords.y,
+            3,
           );
           session.update(event.pointerId, next);
           options.onDraftChange?.(next, active.origin.handle);
@@ -132,12 +153,7 @@ export function createBezierHandleDragController(options: {
     updateHandle(pointerId, x, y) {
       const active = session.getActive();
       if (!active || active.pointerId !== pointerId) return false;
-      const next = clampCubicBezier(
-        active.origin.handle === "p1"
-          ? { ...active.origin.curve, x1: x, y1: y }
-          : { ...active.origin.curve, x2: x, y2: y },
-        2,
-      );
+      const next = updateBezierHandlePoint(active.origin.curve, active.origin.handle, x, y, 3);
       const updated = session.update(pointerId, next);
       if (updated) {
         options.onDraftChange?.(next, active.origin.handle);
@@ -205,12 +221,7 @@ export function computeNextBezierHandleFromKey(params: {
       return null;
   }
 
-  const next = clampCubicBezier(
-    params.handle === "p1"
-      ? { ...params.curve, x1: nextX, y1: nextY }
-      : { ...params.curve, x2: nextX, y2: nextY },
-    2,
-  );
+  const next = updateBezierHandlePoint(params.curve, params.handle, nextX, nextY, 3);
   return areCubicBezierCurvesEqual(params.curve, next) ? null : next;
 }
 
@@ -398,10 +409,6 @@ export function BezierCurveEditor({
     emitIfChanged(clampCubicBezier({ ...curve, [field]: parsed }, 3));
   };
 
-  const handleNumericFieldKeyDown = (e: ReactKeyboardEvent<HTMLInputElement>) => {
-    if (isImeComposingStudioKey(e)) return;
-  };
-
   const handlePresetSelect = (presetId: NamedBezierCurveId) => {
     if (disabled) return;
     if (dragControllerRef.current?.isActive()) {
@@ -415,7 +422,7 @@ export function BezierCurveEditor({
     if (dragControllerRef.current?.isActive()) {
       dragControllerRef.current.cancel();
     }
-    emitIfChanged(clampCubicBezier(defaultCurve, 2));
+    emitIfChanged(clampCubicBezier(defaultCurve, 3));
   };
 
   const handleHandleKeyDown = (handle: BezierHandleId, e: ReactKeyboardEvent<SVGCircleElement>) => {
@@ -715,7 +722,6 @@ export function BezierCurveEditor({
               step={0.05}
               value={Number(displayCurve[item.key].toFixed(2))}
               onChange={(e) => handleNumericFieldChange(item.key, e.target.value)}
-              onKeyDown={handleNumericFieldKeyDown}
               className="min-w-[68px] flex-1 bg-transparent text-right text-[11px] font-medium text-[var(--text-primary)] tabular-nums outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none disabled:cursor-not-allowed disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             />
           </label>
