@@ -6,13 +6,16 @@ import {
   Copy,
   Download,
   ExternalLink,
+  FileSpreadsheet,
   Film,
   FolderPlus,
   Image as ImageIcon,
   Library,
   Music,
   Pencil,
+  Pin,
   Plus,
+  Redo2,
   RefreshCw,
   Scale,
   Search,
@@ -20,6 +23,7 @@ import {
   Star,
   Tag,
   Trash2,
+  Undo2,
   X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -37,6 +41,7 @@ import {
   type WorldBibleContext,
 } from "../bible";
 import { AssetComparisonPanel } from "./AssetComparisonPanel";
+import { AssetLibraryExchangePanel } from "./AssetLibraryExchangePanel";
 import { AssetStyleBiblePanel } from "./AssetStyleBiblePanel";
 import { AudioAssetPreviewBar } from "./AudioAssetPreviewBar";
 import {
@@ -51,8 +56,14 @@ import {
   inferAssetKindFromPath,
 } from "./assetLibraryClient";
 import {
+  type AssetBibleLinkFilter,
+  filterEntriesByBibleAndFavorite,
+  sortEntriesWithFavoritesFirst,
+} from "./assetLibraryExchangeEngine";
+import {
   type AssetLibraryRegisterPrefill,
   assetLibraryActions,
+  MAX_STYLE_BIBLE_REFERENCES,
   useAssetLibraryState,
 } from "./assetLibraryStore";
 import { extractTopLibraryTags, filterLibraryEntries } from "./assetLibraryStyleBible";
@@ -239,6 +250,9 @@ export function SharedAssetLibraryModal({
     mergeRegisterPrefill(state.pendingRegisterPrefill),
   );
   const [fallbackThumbIds, setFallbackThumbIds] = useState<Record<string, true>>({});
+  const [exchangeOpen, setExchangeOpen] = useState(false);
+  const [bulkTagInput, setBulkTagInput] = useState("");
+  const [confirmBatchDelete, setConfirmBatchDelete] = useState(false);
   const inspectorScrollRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -283,28 +297,49 @@ export function SharedAssetLibraryModal({
     });
   }, [open]);
 
-  const filteredEntries = useMemo(
-    () =>
-      filterLibraryEntries(state.entries, {
-        text: state.searchText,
-        kind: state.kindFilter,
-        tag: state.selectedTag,
-        selectedTags: state.selectedTags,
-        minRating: state.minRating,
-        onlyWithScript: state.onlyWithScript,
-        sortBy: state.sortBy,
-      }),
-    [
-      state.entries,
-      state.kindFilter,
-      state.minRating,
-      state.onlyWithScript,
-      state.searchText,
-      state.selectedTag,
-      state.selectedTags,
-      state.sortBy,
-    ],
-  );
+  const favoriteIdSet = useMemo(() => new Set(state.favoriteEntryIds), [state.favoriteEntryIds]);
+
+  const bibleLinkedIdSet = useMemo(() => {
+    const linked = new Set<string>();
+    for (const entry of state.entries) {
+      if (findBibleEntriesBySampleAssetId(bibleState.entries, entry.id).length > 0) {
+        linked.add(entry.id);
+      }
+    }
+    return linked;
+  }, [state.entries, bibleState.entries]);
+
+  const filteredEntries = useMemo(() => {
+    const baseFiltered = filterLibraryEntries(state.entries, {
+      text: state.searchText,
+      kind: state.kindFilter,
+      tag: state.selectedTag,
+      selectedTags: state.selectedTags,
+      minRating: state.minRating,
+      onlyWithScript: state.onlyWithScript,
+      sortBy: state.sortBy,
+    });
+    const extraFiltered = filterEntriesByBibleAndFavorite(baseFiltered, {
+      onlyFavorites: state.onlyFavorites,
+      favoriteIdSet,
+      bibleLinkFilter: state.bibleLinkFilter,
+      bibleLinkedIdSet,
+    });
+    return sortEntriesWithFavoritesFirst(extraFiltered, favoriteIdSet);
+  }, [
+    state.entries,
+    state.kindFilter,
+    state.minRating,
+    state.onlyWithScript,
+    state.onlyFavorites,
+    state.bibleLinkFilter,
+    state.searchText,
+    state.selectedTag,
+    state.selectedTags,
+    state.sortBy,
+    favoriteIdSet,
+    bibleLinkedIdSet,
+  ]);
 
   const kindCounts = useMemo(() => {
     const counts: Record<AssetLibraryKindFilter, number> = {
@@ -403,7 +438,9 @@ export function SharedAssetLibraryModal({
     (state.kindFilter !== "all" ? 1 : 0) +
     selectedTagKeySet.size +
     (state.minRating > 0 ? 1 : 0) +
-    (state.onlyWithScript ? 1 : 0);
+    (state.onlyWithScript ? 1 : 0) +
+    (state.onlyFavorites ? 1 : 0) +
+    (state.bibleLinkFilter !== "all" ? 1 : 0);
 
   const isWideInspector = !state.registerFormOpen && state.inspectorMode !== "detail";
   const isConsistencyInspector =
@@ -667,6 +704,52 @@ export function SharedAssetLibraryModal({
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5">
+            <div className="flex items-center gap-0.5">
+              <button
+                type="button"
+                data-testid="asset-library-undo-btn"
+                disabled={state.mutating || state.historyPast.length === 0}
+                onClick={() => void assetLibraryActions.undoLibraryHistory()}
+                title={
+                  state.historyPast.length > 0
+                    ? `元に戻す: ${state.historyPast[state.historyPast.length - 1].label}`
+                    : "元に戻せる操作はありません"
+                }
+                aria-label="共有ライブラリーの操作を元に戻す"
+                className="flex h-[28px] w-[28px] shrink-0 items-center justify-center rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+              >
+                <Undo2 className="h-3.5 w-3.5" strokeWidth={1.8} />
+              </button>
+              <button
+                type="button"
+                data-testid="asset-library-redo-btn"
+                disabled={state.mutating || state.historyFuture.length === 0}
+                onClick={() => void assetLibraryActions.redoLibraryHistory()}
+                title={
+                  state.historyFuture.length > 0
+                    ? `やり直す: ${state.historyFuture[0].label}`
+                    : "やり直せる操作はありません"
+                }
+                aria-label="共有ライブラリーの操作をやり直す"
+                className="flex h-[28px] w-[28px] shrink-0 items-center justify-center rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+              >
+                <Redo2 className="h-3.5 w-3.5" strokeWidth={1.8} />
+              </button>
+            </div>
+            <button
+              type="button"
+              data-testid="asset-library-exchange-toggle-btn"
+              aria-pressed={exchangeOpen}
+              onClick={() => setExchangeOpen((prev) => !prev)}
+              className={`flex h-[28px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[4px] border px-2 text-[11px] font-medium transition-colors ${
+                exchangeOpen
+                  ? "border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
+                  : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              }`}
+            >
+              <FileSpreadsheet className="h-3.5 w-3.5 shrink-0" strokeWidth={1.8} />
+              <span>台帳入出力</span>
+            </button>
             <button
               type="button"
               data-testid="asset-library-open-register-btn"
@@ -849,6 +932,52 @@ export function SharedAssetLibraryModal({
                     <Code2 className="h-3 w-3 shrink-0" />
                     <span>スクリプト付き</span>
                   </button>
+                  <button
+                    type="button"
+                    aria-pressed={state.onlyFavorites}
+                    data-testid="asset-library-filter-favorites-only"
+                    onClick={() => assetLibraryActions.setOnlyFavorites(!state.onlyFavorites)}
+                    className={`flex h-[24px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[3px] border px-2 text-[10px] font-medium transition-colors ${
+                      state.onlyFavorites
+                        ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                        : "border-[var(--border-default)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    }`}
+                  >
+                    <Pin className="h-3 w-3 shrink-0" />
+                    <span>お気に入り固定 ({favoriteIdSet.size})</span>
+                  </button>
+                  <select
+                    aria-label="設定資料紐付け絞り込み"
+                    data-testid="asset-library-filter-bible-link"
+                    value={state.bibleLinkFilter}
+                    onChange={(event) =>
+                      assetLibraryActions.setBibleLinkFilter(
+                        event.target.value as AssetBibleLinkFilter,
+                      )
+                    }
+                    className="h-[24px] shrink-0 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-secondary)] focus:border-[var(--accent-focus)] focus:outline-none"
+                  >
+                    <option value="all">設定紐付け: すべて</option>
+                    <option value="linked">設定資料に紐付け済 ({bibleLinkedIdSet.size})</option>
+                    <option value="unlinked">
+                      設定資料に未紐付け (
+                      {Math.max(0, state.entries.length - bibleLinkedIdSet.size)})
+                    </option>
+                  </select>
+                  {filteredEntries.length > 0 && (
+                    <button
+                      type="button"
+                      data-testid="asset-library-select-all-btn"
+                      onClick={() =>
+                        assetLibraryActions.selectAllVisibleEntries(
+                          filteredEntries.map((item) => item.id),
+                        )
+                      }
+                      className="h-[24px] shrink-0 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                    >
+                      表示中を全選択
+                    </button>
+                  )}
                   {activeFiltersCount > 0 && (
                     <button
                       type="button"
@@ -890,6 +1019,20 @@ export function SharedAssetLibraryModal({
               )}
             </div>
 
+            {exchangeOpen && (
+              <AssetLibraryExchangePanel
+                visibleEntries={filteredEntries}
+                allEntries={state.entries}
+                favoriteIdSet={favoriteIdSet}
+                bibleLinkedIdSet={bibleLinkedIdSet}
+                mutating={state.mutating}
+                onClose={() => setExchangeOpen(false)}
+                onImportCatalogJson={async (rawJson, mode) => {
+                  await assetLibraryActions.importCatalogPack(rawJson, mode);
+                }}
+              />
+            )}
+
             {/* Visual Grid */}
             <div className="min-h-0 flex-1 overflow-y-auto p-3">
               {filteredEntries.length === 0 ? (
@@ -926,6 +1069,8 @@ export function SharedAssetLibraryModal({
                       selectedEntry?.id === entry.id;
                     const pickOrder = pickedOrderMap.get(entry.id) ?? null;
                     const isPicked = pickOrder !== null;
+                    const isFavorite = favoriteIdSet.has(entry.id);
+                    const isBibleLinked = bibleLinkedIdSet.has(entry.id);
                     const kindMeta = ASSET_KIND_META[entry.kind];
                     const geoBadge = formatCompactGeometryBadge(entry.geometry);
                     return (
@@ -1028,10 +1173,43 @@ export function SharedAssetLibraryModal({
                                   entry.originalFilename}
                               </div>
                             </button>
+                            <button
+                              type="button"
+                              aria-pressed={isFavorite}
+                              aria-label={
+                                isFavorite
+                                  ? `${entry.title}のお気に入り固定を解除`
+                                  : `${entry.title}をお気に入り固定`
+                              }
+                              title={
+                                isFavorite ? "お気に入り固定を解除" : "お気に入り固定（先頭表示）"
+                              }
+                              data-testid={`asset-library-fav-${entry.id}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                assetLibraryActions.toggleFavoriteEntry(entry.id);
+                              }}
+                              className={`flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-[3px] border transition-colors ${
+                                isFavorite
+                                  ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                                  : "border-transparent bg-transparent text-[var(--text-muted)] hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                              }`}
+                            >
+                              <Pin className="h-3 w-3" strokeWidth={isFavorite ? 2.2 : 1.7} />
+                            </button>
                           </div>
 
                           <div className="flex items-center justify-between gap-1 pt-0.5">
                             <div className="flex min-w-0 flex-wrap items-center gap-1">
+                              {isBibleLinked && (
+                                <span
+                                  data-testid={`asset-library-bible-badge-${entry.id}`}
+                                  className="inline-flex items-center gap-0.5 rounded-[3px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--tone-emerald-fg)]"
+                                >
+                                  <BookOpen className="h-2.5 w-2.5" />
+                                  <span>設定済</span>
+                                </span>
+                              )}
                               {entry.recipe.tags.slice(0, 2).map((tag) => (
                                 <span
                                   key={tag}
@@ -1123,11 +1301,116 @@ export function SharedAssetLibraryModal({
                   <button
                     type="button"
                     data-testid="asset-library-clear-selection-btn"
-                    onClick={() => assetLibraryActions.clearPickedEntries()}
+                    onClick={() => {
+                      setConfirmBatchDelete(false);
+                      assetLibraryActions.clearPickedEntries();
+                    }}
                     className="h-[26px] shrink-0 whitespace-nowrap rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-[10.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                   >
                     選択解除
                   </button>
+                </div>
+
+                {/* Bulk Organize Row: Tags / Rating / Delete */}
+                <div className="flex w-full flex-wrap items-center justify-between gap-1.5 border-t border-[var(--border-subtle)] pt-1.5">
+                  <div className="flex flex-wrap items-center gap-1">
+                    <input
+                      type="text"
+                      data-testid="asset-library-bulk-tag-input"
+                      value={bulkTagInput}
+                      onChange={(e) => setBulkTagInput(e.target.value)}
+                      placeholder="例: 定番, 背景"
+                      aria-label="一括操作するタグ"
+                      className="h-[24px] w-44 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      data-testid="asset-library-bulk-add-tag-btn"
+                      disabled={state.mutating || bulkTagInput.trim().length === 0}
+                      onClick={() => {
+                        void assetLibraryActions
+                          .batchAddTags(
+                            pickedEntries.map((e) => e.id),
+                            bulkTagInput,
+                          )
+                          .then((res) => {
+                            if (res.updatedCount > 0) setBulkTagInput("");
+                          });
+                      }}
+                      className="h-[24px] whitespace-nowrap rounded-[3px] border border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] px-2 text-[10px] font-medium text-[var(--tone-blue-fg)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                    >
+                      タグ追加
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="asset-library-bulk-remove-tag-btn"
+                      disabled={state.mutating || bulkTagInput.trim().length === 0}
+                      onClick={() => {
+                        void assetLibraryActions
+                          .batchRemoveTags(
+                            pickedEntries.map((e) => e.id),
+                            bulkTagInput,
+                          )
+                          .then((res) => {
+                            if (res.updatedCount > 0) setBulkTagInput("");
+                          });
+                      }}
+                      className="h-[24px] whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                    >
+                      タグ削除
+                    </button>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1">
+                    <span className="text-[10px] text-[var(--text-secondary)]">一括評価:</span>
+                    {[1, 2, 3, 4, 5].map((star) => (
+                      <button
+                        key={star}
+                        type="button"
+                        data-testid={`asset-library-bulk-rating-${star}`}
+                        disabled={state.mutating}
+                        onClick={() =>
+                          void assetLibraryActions.batchSetRating(
+                            pickedEntries.map((e) => e.id),
+                            star,
+                          )
+                        }
+                        className="flex h-[24px] items-center gap-0.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] tabular-nums text-[var(--tone-amber-fg)] hover:border-[var(--tone-amber-border)] hover:bg-[var(--tone-amber-bg)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                      >
+                        <Star className="h-2.5 w-2.5 fill-current" />
+                        <span>{star}</span>
+                      </button>
+                    ))}
+                    <span className="mx-0.5 h-3.5 w-[1px] bg-[var(--border-default)]" />
+                    {confirmBatchDelete ? (
+                      <button
+                        type="button"
+                        data-testid="asset-library-bulk-delete-confirm-btn"
+                        disabled={state.mutating}
+                        onClick={() => {
+                          setConfirmBatchDelete(false);
+                          void assetLibraryActions.batchDeleteEntries(
+                            pickedEntries.map((e) => e.id),
+                          );
+                        }}
+                        className="flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg-hover)] px-2 text-[10px] font-semibold text-[var(--btn-danger-fg)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                        <span>{pickedEntries.length}件を削除確定</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        data-testid="asset-library-bulk-delete-btn"
+                        disabled={state.mutating}
+                        onClick={() => setConfirmBatchDelete(true)}
+                        className="flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-2 text-[10px] font-medium text-[var(--btn-danger-fg)] hover:bg-[var(--btn-danger-bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                        <span>一括削除</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
               </div>
             )}
@@ -1537,7 +1820,7 @@ export function SharedAssetLibraryModal({
               />
             ) : state.inspectorMode === "style_bible" ? (
               <AssetStyleBiblePanel
-                pickedEntries={pickedEntries}
+                pickedEntries={pickedEntries.slice(0, MAX_STYLE_BIBLE_REFERENCES)}
                 candidateEntries={filteredEntries.length >= 2 ? filteredEntries : state.entries}
                 worldBibleCitations={pickedWorldBibleCitations}
                 targetTheme={state.styleBibleTargetTheme}

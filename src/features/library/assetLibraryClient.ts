@@ -42,6 +42,7 @@ export interface AssetLibraryClient {
     request: UpdateAssetLibraryEntryRequestDto_Deserialize,
   ): Promise<AssetLibraryEntryDto_Serialize>;
   deleteEntry(entryId: string): Promise<void>;
+  restoreEntry?(entry: AssetLibraryEntryDto_Serialize): Promise<AssetLibraryEntryDto_Serialize>;
   importToProject(params: {
     projectId: string;
     projectName?: string | null;
@@ -875,6 +876,16 @@ export function createBrowserAssetLibraryClient(options?: {
       }
       memoryEntries = memoryEntries.filter((item) => item.id !== entryId);
       persist();
+    },
+
+    async restoreEntry(entry) {
+      const cloned = structuredClone(entry);
+      const exists = memoryEntries.some((item) => item.id === cloned.id);
+      memoryEntries = exists
+        ? memoryEntries.map((item) => (item.id === cloned.id ? cloned : item))
+        : [cloned, ...memoryEntries];
+      persist();
+      return structuredClone(cloned);
     },
 
     async importToProject({ projectId, projectName, entryId }) {
