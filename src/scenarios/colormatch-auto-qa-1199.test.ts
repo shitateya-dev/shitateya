@@ -839,7 +839,7 @@ describe("Issue #1199: 色合わせ比較パネル＆音量オートメーショ
     expect(repBtnEv.preventDefault).toHaveBeenCalledTimes(1);
     expect(repBtnEv.stopPropagation).toHaveBeenCalledTimes(1);
 
-    // 2. ColorMatchWipePanel: 共有ドロワー + スポイト待機時はスポイト解除が優先
+    // 2. ColorMatchWipePanel: スポイト ON → 共有ドロワー開 の順でも capture 経路 Escape はスポイト解除が優先
     await h.render(
       createElement(ColorMatchWipePanel, {
         config: createDefaultColorMatchWipeConfig(),
@@ -847,10 +847,10 @@ describe("Issue #1199: 色合わせ比較パネル＆音量オートメーショ
       }),
     );
     await act(async () => {
-      clickEl(h.container.findByTestId("color-match-share-toggle") as TestElement);
+      clickEl(h.container.findByTestId("wb-eyedropper-toggle") as TestElement);
     });
     await act(async () => {
-      clickEl(h.container.findByTestId("wb-eyedropper-toggle") as TestElement);
+      clickEl(h.container.findByTestId("color-match-share-toggle") as TestElement);
     });
     expect(h.container.findByTestId("color-match-share-drawer")).not.toBeNull();
     expect(h.container.findByTestId("wb-eyedropper-toggle")?.getAttribute("aria-pressed")).toBe(
@@ -858,11 +858,23 @@ describe("Issue #1199: 色合わせ比較パネル＆音量オートメーショ
     );
 
     await act(async () => {
-      h.dispatchWindowKey("Escape");
+      expect(invokeTopModalEscapeHandler()).toBe(true);
     });
     expect(h.container.findByTestId("wb-eyedropper-toggle")?.getAttribute("aria-pressed")).toBe(
       "false",
     );
+    expect(h.container.findByTestId("color-match-share-drawer")).not.toBeNull();
+
+    // 入力欄フォーカス中の capture 経路 Escape は入力復帰が優先され、ドロワーは開いたまま
+    const wpR = h.container.findByTestId("wb-white-point-r") as TestElement;
+    await act(async () => {
+      focusEl(wpR);
+      setInputValue(wpR, "1.");
+    });
+    await act(async () => {
+      expect(invokeTopModalEscapeHandler()).toBe(true);
+    });
+    expect(wpR.value).toBe("255");
     expect(h.container.findByTestId("color-match-share-drawer")).not.toBeNull();
 
     await act(async () => {
@@ -1222,6 +1234,42 @@ describe("Issue #1199: 色合わせ比較パネル＆音量オートメーショ
       });
       expect(closeSpy).toHaveBeenCalledTimes(1);
       expect(refChanges).toHaveLength(0);
+
+      // 同一マイクロタスク連続アップロード競合: 先着遅延解決を破棄し後着を採用、両方 bitmap.close()
+      const resolvers: Array<(bm: { close: () => void }) => void> = [];
+      const closeSpies = [vi.fn(), vi.fn()];
+      Object.defineProperty(globalThis, "createImageBitmap", {
+        configurable: true,
+        writable: true,
+        value: () =>
+          new Promise<{ close: () => void }>((res) => {
+            resolvers.push(res);
+          }),
+      });
+      await h.render(
+        createElement(ColorMatchWipePanel, {
+          config: createDefaultColorMatchWipeConfig(),
+          onChange: () => {},
+          onCaptureReference: (r) => refChanges.push(r),
+          disabled: false,
+        }),
+      );
+      const fileInput2 = h.container.findByTestId("shot-match-reference-file-input") as TestElement;
+      fileInput2.files = [{ name: "first.png" } as File];
+      const p1 = getReactProps(fileInput2).onChange({ currentTarget: fileInput2 });
+      fileInput2.files = [{ name: "second.png" } as File];
+      const p2 = getReactProps(fileInput2).onChange({ currentTarget: fileInput2 });
+      expect(resolvers).toHaveLength(2);
+      await act(async () => {
+        resolvers[1]({ close: closeSpies[1] });
+        await p2;
+        resolvers[0]({ close: closeSpies[0] });
+        await p1;
+      });
+      expect(closeSpies[0]).toHaveBeenCalledTimes(1);
+      expect(closeSpies[1]).toHaveBeenCalledTimes(1);
+      expect(refChanges).toHaveLength(1);
+      expect((refChanges[0] as { label: string }).label).toBe("second.png");
     } finally {
       Object.defineProperty(globalThis, "createImageBitmap", {
         configurable: true,
@@ -1229,6 +1277,90 @@ describe("Issue #1199: 色合わせ比較パネル＆音量オートメーショ
         value: prevCreateBitmap,
       });
     }
+
+    // UTF-8 1 MiB 厳密境界（1,048,576 OK / 1,048,577 NG）・深さ32超・キー制御文字拒否・異ターゲット非干渉
+    await h.render(
+      createElement(ColorMatchWipePanel, {
+        config: createDefaultColorMatchWipeConfig(),
+        onChange: () => {},
+      }),
+    );
+    await act(async () => {
+      clickEl(h.container.findByTestId("color-match-share-toggle") as TestElement);
+    });
+    const shareTa2 = h.container.findByTestId("color-match-share-textarea") as TestElement;
+    const importBtn2 = h.container.findByTestId("color-match-import-button") as TestElement;
+    const prefix = `{"schema":"${COLOR_MATCH_PACK_SCHEMA}","presets":[{"name":"境界値","note":"`;
+    const suffix = '"}]}';
+    const baseBytes = new TextEncoder().encode(prefix + suffix).byteLength;
+    const exact1MiB = `${prefix}${"a".repeat(1_048_576 - baseBytes)}${suffix}`;
+    expect(new TextEncoder().encode(exact1MiB).byteLength).toBe(1_048_576);
+    await act(async () => {
+      setInputValue(shareTa2, exact1MiB);
+    });
+    await act(async () => {
+      clickEl(importBtn2);
+    });
+    expect(shareTa2.getAttribute("aria-invalid")).toBeNull();
+
+    const over1Byte = `${prefix}${"a".repeat(1_048_577 - baseBytes)}${suffix}`;
+    await act(async () => {
+      setInputValue(shareTa2, over1Byte);
+    });
+    await act(async () => {
+      clickEl(importBtn2);
+    });
+    expect(h.container.findByTestId("color-match-share-error")?.textContent).toContain("1 MiB");
+
+    const deepJson = `${'{"a":'.repeat(34)}1${"}".repeat(34)}`;
+    await act(async () => {
+      setInputValue(shareTa2, deepJson);
+    });
+    await act(async () => {
+      clickEl(importBtn2);
+    });
+    expect(h.container.findByTestId("color-match-share-error")?.textContent).toContain("深さ");
+
+    const ctrlKeyJson = `{"schema":"${COLOR_MATCH_PACK_SCHEMA}","bad\\u0000key":1,"presets":[{"name":"x"}]}`;
+    await act(async () => {
+      setInputValue(shareTa2, ctrlKeyJson);
+    });
+    await act(async () => {
+      clickEl(importBtn2);
+    });
+    expect(h.container.findByTestId("color-match-share-error")?.textContent).toContain("制御文字");
+
+    const twoPack = JSON.stringify({
+      schema: COLOR_MATCH_PACK_SCHEMA,
+      presets: [
+        {
+          name: "並立A",
+          note: "",
+          settings: extractCoreSettings(createDefaultColorMatchWipeConfig()),
+        },
+        {
+          name: "並立B",
+          note: "",
+          settings: extractCoreSettings(createDefaultColorMatchWipeConfig()),
+        },
+      ],
+    });
+    await act(async () => {
+      setInputValue(shareTa2, twoPack);
+    });
+    await act(async () => {
+      clickEl(importBtn2);
+    });
+    const favBtns = h.container.findAll(
+      (el) => el.getAttribute("aria-label")?.includes("お気に入り切り替え") ?? false,
+    );
+    expect(favBtns.length).toBeGreaterThanOrEqual(2);
+    await act(async () => {
+      clickEl(favBtns[0]);
+      clickEl(favBtns[1]);
+    });
+    expect(favBtns[0].getAttribute("aria-pressed")).toBe("true");
+    expect(favBtns[1].getAttribute("aria-pressed")).toBe("true");
     expect(consoleErrorSpy).not.toHaveBeenCalled();
   });
 
@@ -1284,6 +1416,27 @@ describe("Issue #1199: 色合わせ比較パネル＆音量オートメーショ
       "alert",
     );
     expect(h.container.findByTestId("automation-history-count")?.textContent).toBe("2/50");
+    // 補償呼び出しにより親の volumeEnabled も false のまま保持される
+    expect(
+      h.container
+        .findByTestId("audio-automation-envelope-panel")
+        ?.getAttribute("data-volume-automation-enabled"),
+    ).toBe("false");
+
+    // パンタブ表示中でも onPanLaneChange 例外が role="alert" で可視表示される
+    const panTab = h.container.findAll(
+      (el) => el.getAttribute("role") === "tab" && el.textContent.includes("パン"),
+    )[0];
+    await act(async () => {
+      clickEl(panTab);
+    });
+    throwPanRef.current = true;
+    await act(async () => {
+      clickEl(h.container.findByTestId("automation-lane-toggle") as TestElement);
+    });
+    expect(h.container.findByTestId("audio-auto-ducking-notice")?.getAttribute("role")).toBe(
+      "alert",
+    );
     expect(consoleErrorSpy).not.toHaveBeenCalled();
   });
 

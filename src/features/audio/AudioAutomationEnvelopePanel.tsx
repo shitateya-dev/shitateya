@@ -685,6 +685,7 @@ export function AudioAutomationEnvelopePanel({
 
   const timeFocusedRef = useRef(false);
   const gainFocusedRef = useRef(false);
+  const focusedEscapeHandlerRef = useRef<(() => boolean) | null>(null);
   const skipNextTimeBlurRef = useRef(false);
   const skipNextGainBlurRef = useRef(false);
   const timeOriginRef = useRef("0");
@@ -782,20 +783,38 @@ export function AudioAutomationEnvelopePanel({
     setDraftVolumePoints(null);
   }, [clearAbortListeners]);
 
-  // 閉鎖時は Escape 非消費、開いた順で LIFO 1 枚閉鎖（再オープン時も最新順で最前面へ登録）
+  // 閉鎖時は Escape 非消費、開いた順で LIFO 1 枚閉鎖（ドラッグ→入力復帰→ドロワー閉鎖の順を capture 経路でも保証）
   useEffect(() => {
     if (!recipesOpen) return;
     return registerModalEscapeHandler(() => {
+      if (dragSessionRef.current) {
+        cancelActivePointDrag();
+        return;
+      }
+      const focusedEsc = focusedEscapeHandlerRef.current;
+      if (focusedEsc?.()) {
+        focusedEscapeHandlerRef.current = null;
+        return;
+      }
       setRecipesOpen(false);
     });
-  }, [recipesOpen]);
+  }, [recipesOpen, cancelActivePointDrag]);
 
   useEffect(() => {
     if (!shareOpen) return;
     return registerModalEscapeHandler(() => {
+      if (dragSessionRef.current) {
+        cancelActivePointDrag();
+        return;
+      }
+      const focusedEsc = focusedEscapeHandlerRef.current;
+      if (focusedEsc?.()) {
+        focusedEscapeHandlerRef.current = null;
+        return;
+      }
       setShareOpen(false);
     });
-  }, [shareOpen]);
+  }, [shareOpen, cancelActivePointDrag]);
 
   useEffect(() => {
     if (disabled || laneMode !== "volume") {
@@ -1113,8 +1132,11 @@ export function AudioAutomationEnvelopePanel({
     nextPoints: AudioAutomationPoint[],
   ) => {
     if (areAutomationPointsEqual(originPoints, nextPoints)) return;
+    const movedPt =
+      nextPoints.find((pt) => pt.id === selectedPointIdRef.current) ?? nextPoints[0] ?? null;
     executeVolumeMutation(nextPoints, true, {
       recordHistory: true,
+      resetDraftsForPt: movedPt,
       errorFallback: "選択点の移動確定に失敗しました",
     });
   };
@@ -1361,6 +1383,7 @@ export function AudioAutomationEnvelopePanel({
   };
 
   const handleNumericInputBlur = (field: "time" | "gain") => {
+    focusedEscapeHandlerRef.current = null;
     if (field === "time") {
       timeFocusedRef.current = false;
       if (skipNextTimeBlurRef.current) {
@@ -1641,6 +1664,12 @@ export function AudioAutomationEnvelopePanel({
     const prevSlotB = slotBRef.current;
     const prevDucking = internalDuckingRef.current;
     const prevSel = selectedPointIdRef.current;
+    const prevVolPoints = committedVolumePoints.map((p) => ({ ...p }));
+    const prevVolEnabled = volumeEnabled;
+    const prevPanLane: AutomationLane = {
+      enabled: effectivePanLane.enabled,
+      points: effectivePanLane.points.map((p) => ({ timeMs: p.timeMs, value: p.value })),
+    };
 
     const recordHist = options?.recordHist ?? true;
     const targetPast =
@@ -1657,13 +1686,17 @@ export function AudioAutomationEnvelopePanel({
     const nextVol = materializeVolumePoints(snap.volumePoints, safeDurationMs);
     const nextSel = nextVol[0] ?? null;
 
+    let volumeCommitted = false;
+    let panCommitted = false;
     try {
       latestOnVolumeChangeRef.current(nextVol, snap.volumeEnabled, { immediate: true });
+      volumeCommitted = true;
       if (latestOnPanLaneChangeRef.current) {
         latestOnPanLaneChangeRef.current({
           enabled: snap.panEnabled,
           points: snap.panPoints.map((p) => ({ timeMs: p.timeMs, value: p.value })),
         });
+        panCommitted = true;
       }
       if (!controlledDuckingOptions) {
         internalDuckingRef.current = snap.duckingOptions;
@@ -1675,7 +1708,21 @@ export function AudioAutomationEnvelopePanel({
       options?.onSuccess?.();
       return true;
     } catch (err) {
-      // Partial callback failure rollback: restore previous UI state, history, AB, and notify clearly
+      // Compensate already-succeeded parent callbacks to prevent torn state across volume/pan/ducking
+      if (panCommitted && latestOnPanLaneChangeRef.current) {
+        try {
+          latestOnPanLaneChangeRef.current(prevPanLane);
+        } catch {
+          // Ignore secondary rollback callback failure
+        }
+      }
+      if (volumeCommitted) {
+        try {
+          latestOnVolumeChangeRef.current(prevVolPoints, prevVolEnabled, { immediate: true });
+        } catch {
+          // Ignore secondary rollback callback failure
+        }
+      }
       setHistorySynced(prevPast, prevFuture);
       setAbSynced(prevAbSlot, prevSlotA, prevSlotB);
       setSelectedPointIdSynced(prevSel);
@@ -2348,8 +2395,22 @@ export function AudioAutomationEnvelopePanel({
                     onFocus={() => {
                       if (recipeSearchError === null)
                         recipeSearchOriginRef.current = recipeSearchQuery;
+                      focusedEscapeHandlerRef.current = () => {
+                        if (recipeSearchError !== null || recipeSearchQuery.length > 0) {
+                          skipNextRecipeSearchBlurRef.current = true;
+                          setRecipeSearchQuery(recipeSearchOriginRef.current);
+                          setEffectiveRecipeSearchQuery(recipeSearchOriginRef.current);
+                          setRecipeSearchError(null);
+                          if (typeof document !== "undefined") {
+                            (document.activeElement as { blur?: () => void } | null)?.blur?.();
+                          }
+                          return true;
+                        }
+                        return false;
+                      };
                     }}
                     onBlur={() => {
+                      focusedEscapeHandlerRef.current = null;
                       if (skipNextRecipeSearchBlurRef.current) {
                         skipNextRecipeSearchBlurRef.current = false;
                       }
@@ -2426,8 +2487,21 @@ export function AudioAutomationEnvelopePanel({
                 value={recipeNameDraft}
                 onFocus={() => {
                   if (recipeNameError === null) recipeNameOriginRef.current = recipeNameDraft;
+                  focusedEscapeHandlerRef.current = () => {
+                    if (recipeNameError !== null || recipeNameDraft.length > 0) {
+                      skipNextRecipeNameBlurRef.current = true;
+                      setRecipeNameDraft(recipeNameOriginRef.current);
+                      setRecipeNameError(null);
+                      if (typeof document !== "undefined") {
+                        (document.activeElement as { blur?: () => void } | null)?.blur?.();
+                      }
+                      return true;
+                    }
+                    return false;
+                  };
                 }}
                 onBlur={() => {
+                  focusedEscapeHandlerRef.current = null;
                   if (skipNextRecipeNameBlurRef.current) {
                     skipNextRecipeNameBlurRef.current = false;
                     return;
@@ -2469,8 +2543,21 @@ export function AudioAutomationEnvelopePanel({
                 value={recipeNoteDraft}
                 onFocus={() => {
                   if (recipeNoteError === null) recipeNoteOriginRef.current = recipeNoteDraft;
+                  focusedEscapeHandlerRef.current = () => {
+                    if (recipeNoteError !== null || recipeNoteDraft.length > 0) {
+                      skipNextRecipeNoteBlurRef.current = true;
+                      setRecipeNoteDraft(recipeNoteOriginRef.current);
+                      setRecipeNoteError(null);
+                      if (typeof document !== "undefined") {
+                        (document.activeElement as { blur?: () => void } | null)?.blur?.();
+                      }
+                      return true;
+                    }
+                    return false;
+                  };
                 }}
                 onBlur={() => {
+                  focusedEscapeHandlerRef.current = null;
                   if (skipNextRecipeNoteBlurRef.current) {
                     skipNextRecipeNoteBlurRef.current = false;
                     return;
@@ -2751,6 +2838,20 @@ export function AudioAutomationEnvelopePanel({
               value={shareText}
               onFocus={() => {
                 if (shareError === null) shareTextOriginRef.current = shareText;
+                focusedEscapeHandlerRef.current = () => {
+                  if (shareError !== null) {
+                    setShareText(shareTextOriginRef.current);
+                    setShareError(null);
+                    if (typeof document !== "undefined") {
+                      (document.activeElement as { blur?: () => void } | null)?.blur?.();
+                    }
+                    return true;
+                  }
+                  return false;
+                };
+              }}
+              onBlur={() => {
+                focusedEscapeHandlerRef.current = null;
               }}
               onChange={(e) => {
                 setShareText(e.target.value);
@@ -3029,6 +3130,15 @@ export function AudioAutomationEnvelopePanel({
                       timeFocusedRef.current = true;
                       if (timeError === null)
                         timeOriginRef.current = formatPointTimeDraft(selectedPoint);
+                      focusedEscapeHandlerRef.current = () => {
+                        timeFocusedRef.current = false;
+                        skipNextTimeBlurRef.current = true;
+                        revertNumericField("time");
+                        if (typeof document !== "undefined") {
+                          (document.activeElement as { blur?: () => void } | null)?.blur?.();
+                        }
+                        return true;
+                      };
                     }}
                     onBlur={() => handleNumericInputBlur("time")}
                     onKeyDown={(e) => handleNumericInputKeyDown("time", e)}
@@ -3059,6 +3169,15 @@ export function AudioAutomationEnvelopePanel({
                       gainFocusedRef.current = true;
                       if (gainError === null)
                         gainOriginRef.current = formatPointGainDraft(selectedPoint);
+                      focusedEscapeHandlerRef.current = () => {
+                        gainFocusedRef.current = false;
+                        skipNextGainBlurRef.current = true;
+                        revertNumericField("gain");
+                        if (typeof document !== "undefined") {
+                          (document.activeElement as { blur?: () => void } | null)?.blur?.();
+                        }
+                        return true;
+                      };
                     }}
                     onBlur={() => handleNumericInputBlur("gain")}
                     onKeyDown={(e) => handleNumericInputKeyDown("gain", e)}
@@ -3228,20 +3347,6 @@ export function AudioAutomationEnvelopePanel({
                   onChange={(next) => commitDuckingOptions({ holdMs: next })}
                 />
               </div>
-
-              {lastDuckingNotice && (
-                <div
-                  role={lastDuckingTone === "error" ? "alert" : "status"}
-                  data-testid="audio-auto-ducking-notice"
-                  className={`text-[10px] ${
-                    lastDuckingTone === "error"
-                      ? "rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-2 py-0.5 font-medium text-[var(--btn-danger-fg)]"
-                      : "text-[var(--status-ok)]"
-                  }`}
-                >
-                  {lastDuckingNotice}
-                </div>
-              )}
             </div>
           </>
         ) : (
@@ -3264,6 +3369,19 @@ export function AudioAutomationEnvelopePanel({
             >
               L → R パン移動
             </button>
+          </div>
+        )}
+        {lastDuckingNotice && (
+          <div
+            role={lastDuckingTone === "error" ? "alert" : "status"}
+            data-testid="audio-auto-ducking-notice"
+            className={`text-[10px] ${
+              lastDuckingTone === "error"
+                ? "rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-2 py-0.5 font-medium text-[var(--btn-danger-fg)]"
+                : "text-[var(--status-ok)]"
+            }`}
+          >
+            {lastDuckingNotice}
           </div>
         )}
       </div>

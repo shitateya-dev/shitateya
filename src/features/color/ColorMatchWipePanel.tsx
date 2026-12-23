@@ -741,6 +741,8 @@ export function ColorMatchWipePanel({
   const wpFocusedRef = useRef<[boolean, boolean, boolean]>([false, false, false]);
   const skipNextWpBlurRef = useRef<[boolean, boolean, boolean]>([false, false, false]);
   const wpOriginRef = useRef<[string, string, string]>(rgbDraftTuple(config.whitePointRgb));
+  const eyedropperArmedRef = useRef(eyedropperArmed);
+  const focusedEscapeHandlerRef = useRef<(() => boolean) | null>(null);
   const presetNameOriginRef = useRef("");
   const presetNoteOriginRef = useRef("");
   const searchOriginRef = useRef("");
@@ -756,6 +758,7 @@ export function ColorMatchWipePanel({
   onResetRef.current = onReset;
   disabledRef.current = disabled;
   presetStoreRef.current = presetStore;
+  eyedropperArmedRef.current = eyedropperArmed;
 
   const acquireOpLock = useCallback((op: string, targetId = "panel"): boolean => {
     const key = `${op}:${targetId}`;
@@ -880,10 +883,23 @@ export function ColorMatchWipePanel({
     displayWipePct,
   ]);
 
-  // 共有ドロワー開時のみ Escape を LIFO 登録（閉鎖時は背後へ素通し）
+  // 共有ドロワー開時のみ Escape を LIFO 登録（ドラッグ→スポイト→入力復帰→ドロワー閉鎖の順を capture 経路でも保証）
   useEffect(() => {
     if (!shareDrawerOpen) return;
     return registerModalEscapeHandler(() => {
+      if (wipeDragRef.current?.isActive()) {
+        wipeDragRef.current.cancel();
+        return;
+      }
+      if (eyedropperArmedRef.current) {
+        setEyedropperArmed(false);
+        return;
+      }
+      const focusedEsc = focusedEscapeHandlerRef.current;
+      if (focusedEsc?.()) {
+        focusedEscapeHandlerRef.current = null;
+        return;
+      }
       setShareDrawerOpen(false);
     });
   }, [shareDrawerOpen]);
@@ -1016,7 +1032,8 @@ export function ColorMatchWipePanel({
       };
     },
   ): boolean => {
-    const prevCore = extractCoreSettings(configRef.current);
+    const prevConfig = configRef.current;
+    const prevCore = extractCoreSettings(prevConfig);
     const prevLastEmitted = lastEmittedCoreRef.current;
     const prevUndo = undoStackRef.current;
     const prevRedo = redoStackRef.current;
@@ -1038,11 +1055,20 @@ export function ColorMatchWipePanel({
     if (options?.nextAb) {
       setAbSynced(options.nextAb.slotA, options.nextAb.slotB, options.nextAb.active);
     }
+    let onChangeSucceeded = false;
     try {
       onChangeRef.current(nextConfig);
+      onChangeSucceeded = true;
       options?.afterCommit?.();
       return true;
     } catch (err) {
+      if (onChangeSucceeded) {
+        try {
+          onChangeRef.current(prevConfig);
+        } catch {
+          // Ignore secondary rollback callback failure
+        }
+      }
       lastEmittedCoreRef.current = prevLastEmitted;
       setUndoRedoSynced(prevUndo, prevRedo);
       setAbSynced(prevSlotA, prevSlotB, prevActive);
@@ -1168,10 +1194,21 @@ export function ColorMatchWipePanel({
   const handleWhitePointFocus = (channelIndex: 0 | 1 | 2) => {
     wpFocusedRef.current[channelIndex] = true;
     wpOriginRef.current[channelIndex] = String(clampByte(config.whitePointRgb[channelIndex]));
+    focusedEscapeHandlerRef.current = () => {
+      wpFocusedRef.current[channelIndex] = false;
+      skipNextWpBlurRef.current[channelIndex] = true;
+      revertWhitePointChannel(channelIndex);
+      if (typeof document !== "undefined") {
+        const el = document.activeElement as { blur?: () => void } | null;
+        el?.blur?.();
+      }
+      return true;
+    };
   };
 
   const handleWhitePointBlur = (channelIndex: 0 | 1 | 2) => {
     wpFocusedRef.current[channelIndex] = false;
+    focusedEscapeHandlerRef.current = null;
     if (skipNextWpBlurRef.current[channelIndex]) {
       skipNextWpBlurRef.current[channelIndex] = false;
       return;
@@ -1374,7 +1411,6 @@ export function ColorMatchWipePanel({
     const file = input.files?.[0];
     input.value = "";
     if (!file || disabled) return;
-    if (!acquireOpLock("uploadRef", "file")) return;
 
     const myGen = ++uploadGenRef.current;
     const isStale = () =>
@@ -1431,7 +1467,6 @@ export function ColorMatchWipePanel({
           // Ignore close failures
         }
       }
-      releaseOpLock("uploadRef", "file");
     }
   };
 
@@ -2250,6 +2285,21 @@ export function ColorMatchWipePanel({
               disabled={disabled}
               onFocus={() => {
                 if (shareError === null) shareJsonOriginRef.current = shareJsonText;
+                focusedEscapeHandlerRef.current = () => {
+                  if (shareError !== null) {
+                    setShareJsonText(shareJsonOriginRef.current);
+                    setShareError(null);
+                    if (typeof document !== "undefined") {
+                      const el = document.activeElement as { blur?: () => void } | null;
+                      el?.blur?.();
+                    }
+                    return true;
+                  }
+                  return false;
+                };
+              }}
+              onBlur={() => {
+                focusedEscapeHandlerRef.current = null;
               }}
               onChange={(e) => {
                 setShareJsonText(e.currentTarget.value);
@@ -2477,7 +2527,7 @@ export function ColorMatchWipePanel({
                 )
               }
               onKeyDown={handleButtonKeyDown}
-              className={`whitespace-nowrap rounded-[2px] px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
+              className={`whitespace-nowrap rounded-[2px] border border-transparent px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
                 effectiveCompareMode === "reference-current"
                   ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
                   : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -2501,7 +2551,9 @@ export function ColorMatchWipePanel({
             precision={0}
             disabled={disabled || !config.wipeEnabled}
             onChange={(nextPct) =>
-              onChange(updateWipeSettingsInConfig(config, { wipePositionPct: nextPct }))
+              emitCoreChange(updateWipeSettingsInConfig(config, { wipePositionPct: nextPct }), {
+                recordUndo: false,
+              })
             }
           />
         </div>
@@ -2567,7 +2619,7 @@ export function ColorMatchWipePanel({
               aria-label="白点カラーピッカー"
               value={rgbToHex(config.whitePointRgb)}
               onChange={handleWhitePointColorInput}
-              className="h-4 w-5 cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-transparent p-0"
+              className="h-4 w-5 cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-transparent p-0 disabled:cursor-not-allowed"
             />
           </label>
 
@@ -2713,6 +2765,7 @@ export function ColorMatchWipePanel({
           <input
             ref={fileInputRef}
             type="file"
+            disabled={disabled}
             accept="image/png,image/jpeg,image/webp"
             data-testid="shot-match-reference-file-input"
             aria-label="基準カット画像を読み込み"
@@ -2872,8 +2925,21 @@ export function ColorMatchWipePanel({
             aria-errormessage={presetNameError ? `${baseId}-preset-name-err` : undefined}
             onFocus={() => {
               if (presetNameError === null) presetNameOriginRef.current = presetNameInput;
+              focusedEscapeHandlerRef.current = () => {
+                if (presetNameError !== null || presetNameInput.length > 0) {
+                  skipNextPresetNameBlurRef.current = true;
+                  setPresetNameInput(presetNameOriginRef.current);
+                  setPresetNameError(null);
+                  if (typeof document !== "undefined") {
+                    (document.activeElement as { blur?: () => void } | null)?.blur?.();
+                  }
+                  return true;
+                }
+                return false;
+              };
             }}
             onBlur={() => {
+              focusedEscapeHandlerRef.current = null;
               if (skipNextPresetNameBlurRef.current) {
                 skipNextPresetNameBlurRef.current = false;
                 return;
@@ -2918,8 +2984,21 @@ export function ColorMatchWipePanel({
             aria-errormessage={presetNoteError ? `${baseId}-preset-note-err` : undefined}
             onFocus={() => {
               if (presetNoteError === null) presetNoteOriginRef.current = presetNoteInput;
+              focusedEscapeHandlerRef.current = () => {
+                if (presetNoteError !== null || presetNoteInput.length > 0) {
+                  skipNextPresetNoteBlurRef.current = true;
+                  setPresetNoteInput(presetNoteOriginRef.current);
+                  setPresetNoteError(null);
+                  if (typeof document !== "undefined") {
+                    (document.activeElement as { blur?: () => void } | null)?.blur?.();
+                  }
+                  return true;
+                }
+                return false;
+              };
             }}
             onBlur={() => {
+              focusedEscapeHandlerRef.current = null;
               if (skipNextPresetNoteBlurRef.current) {
                 skipNextPresetNoteBlurRef.current = false;
                 return;
@@ -2989,8 +3068,22 @@ export function ColorMatchWipePanel({
                 aria-errormessage={searchError ? `${baseId}-preset-search-err` : undefined}
                 onFocus={() => {
                   if (searchError === null) searchOriginRef.current = searchQuery;
+                  focusedEscapeHandlerRef.current = () => {
+                    if (searchError !== null || searchQuery.length > 0) {
+                      skipNextSearchBlurRef.current = true;
+                      setSearchQuery(searchOriginRef.current);
+                      setEffectiveSearchQuery(searchOriginRef.current);
+                      setSearchError(null);
+                      if (typeof document !== "undefined") {
+                        (document.activeElement as { blur?: () => void } | null)?.blur?.();
+                      }
+                      return true;
+                    }
+                    return false;
+                  };
                 }}
                 onBlur={() => {
+                  focusedEscapeHandlerRef.current = null;
                   if (skipNextSearchBlurRef.current) {
                     skipNextSearchBlurRef.current = false;
                     return;
