@@ -434,7 +434,7 @@ impl AssetLibraryPort for FsAssetLibraryStore {
         }
         if entry.kind == AssetLibraryKind::Image {
             let ext = extract_extension_lower(&entry.original_filename).unwrap_or_default();
-            if ext != "psd" {
+            if ext == "avif" {
                 crate::shared::image_io::decode_image_file(source).map_err(|err| {
                     AssetLibraryError::InvalidSpec(format!(
                         "画像ファイル '{}' を検証できないため共有素材ライブラリーへ登録できません: {err}",
