@@ -1134,6 +1134,131 @@ export async function executeThreePointEditOnClient(params: {
   };
 }
 
+export interface ApplyTextBasedTimelineEditInput {
+  readonly nextTimeline: TimelineSnapshotDto_Serialize;
+  readonly previousTimeline: TimelineSnapshotDto_Serialize;
+  readonly updatedTrackIds: readonly string[];
+  readonly summary: string;
+}
+
+export type ApplyTextBasedTimelineEditResult =
+  | { readonly ok: true; readonly timeline: TimelineSnapshotDto_Serialize }
+  | { readonly ok: false; readonly rolledBack: boolean; readonly error: string };
+
+async function applyTrackDiffOnClient(
+  client: StudioClient,
+  projectId: string,
+  fromTimeline: TimelineSnapshotDto_Serialize,
+  toTimeline: TimelineSnapshotDto_Serialize,
+  targetTrackIds: readonly string[],
+): Promise<TimelineSnapshotDto_Serialize> {
+  const targetSet = new Set(targetTrackIds);
+  let latest = fromTimeline;
+
+  for (const fromTrack of fromTimeline.tracks) {
+    if (!targetSet.has(fromTrack.id)) continue;
+    const toTrack = toTimeline.tracks.find((t) => t.id === fromTrack.id);
+    if (!toTrack) continue;
+
+    if (fromTrack.kind === "subtitle") {
+      const nextCueIds = new Set(toTrack.subtitleCues.map((c) => c.id));
+      for (const cue of fromTrack.subtitleCues) {
+        if (!nextCueIds.has(cue.id)) {
+          latest = await client.removeSubtitleCue({
+            projectId,
+            trackId: fromTrack.id,
+            cueId: cue.id,
+          });
+        }
+      }
+      for (const cue of toTrack.subtitleCues) {
+        latest = await client.upsertSubtitleCue({
+          projectId,
+          trackId: fromTrack.id,
+          cue,
+        });
+      }
+      continue;
+    }
+
+    for (const clip of fromTrack.clips) {
+      latest = await client.removeTimelineClip({
+        projectId,
+        trackId: fromTrack.id,
+        clipId: clip.id,
+      });
+    }
+    for (const clip of toTrack.clips) {
+      latest = await client.addTimelineClip({
+        projectId,
+        trackId: fromTrack.id,
+        placementMode: "exact",
+        clip: clip as unknown as Parameters<StudioClient["addTimelineClip"]>[0]["clip"],
+      });
+    }
+  }
+
+  return latest;
+}
+
+export async function executeTextBasedTimelineEditOnClient(params: {
+  readonly client: StudioClient;
+  readonly projectId: string;
+  readonly input: ApplyTextBasedTimelineEditInput;
+}): Promise<ApplyTextBasedTimelineEditResult> {
+  const { client, projectId, input } = params;
+  const { nextTimeline, previousTimeline, updatedTrackIds, summary } = input;
+
+  // Browser mode: atomic snapshot replacement preserving 100% of clip & timeline metadata + native Undo/Redo
+  const browserReplacer = (
+    client as StudioClient & {
+      replaceBrowserTimeline?: (
+        pid: string,
+        next: TimelineSnapshotDto_Serialize,
+        label: string,
+      ) => TimelineSnapshotDto_Serialize | null;
+    }
+  ).replaceBrowserTimeline;
+  if (typeof browserReplacer === "function") {
+    const replaced = browserReplacer.call(client, projectId, nextTimeline, summary);
+    if (!replaced) {
+      return {
+        ok: false,
+        rolledBack: true,
+        error: "ブラウザタイムラインのスナップショット更新に失敗しました",
+      };
+    }
+    return { ok: true, timeline: replaced };
+  }
+
+  // Generic / Tauri command mode: transactional track diff with automatic rollback on partial failure
+  try {
+    const updated = await applyTrackDiffOnClient(
+      client,
+      projectId,
+      previousTimeline,
+      nextTimeline,
+      updatedTrackIds,
+    );
+    return { ok: true, timeline: updated };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "タイムライン適用中にエラーが発生しました";
+    try {
+      const current = await client.getTimeline(projectId);
+      await applyTrackDiffOnClient(client, projectId, current, previousTimeline, updatedTrackIds);
+      return { ok: false, rolledBack: true, error: message };
+    } catch (rollbackErr) {
+      const rollbackMsg =
+        rollbackErr instanceof Error ? rollbackErr.message : "ロールバック中にエラーが発生しました";
+      return {
+        ok: false,
+        rolledBack: false,
+        error: `${message}（ロールバック失敗: ${rollbackMsg}）`,
+      };
+    }
+  }
+}
+
 export interface ApplySilenceRippleCutResult {
   readonly timeline: TimelineSnapshotDto_Serialize;
   readonly trackId: string;
@@ -2050,6 +2175,9 @@ export interface StudioStateController {
     clipId: string,
     speechSegments: readonly SpeechSegment[],
   ) => Promise<ApplySilenceRippleCutResult | null>;
+  applyTextBasedTimelineEdit?: (
+    input: ApplyTextBasedTimelineEditInput,
+  ) => Promise<ApplyTextBasedTimelineEditResult>;
   applyBatchSceneSplits?: (
     trackId: string,
     clipId: string,
@@ -4349,6 +4477,34 @@ export function useStudioState(
     [client, project, runAction, timeline],
   );
 
+  const applyTextBasedTimelineEdit = useCallback(
+    async (input: ApplyTextBasedTimelineEditInput): Promise<ApplyTextBasedTimelineEditResult> => {
+      if (!project || !timeline) {
+        return {
+          ok: false,
+          rolledBack: true,
+          error: "プロジェクトまたはタイムラインが開かれていません",
+        };
+      }
+      const result = await executeTextBasedTimelineEditOnClient({
+        client,
+        projectId: project.id,
+        input,
+      });
+      if (result.ok) {
+        setTimeline(result.timeline);
+        setIsDirty(true);
+        setStatusMessage(input.summary);
+      } else if (!result.rolledBack) {
+        setLastError(result.error);
+      } else {
+        setStatusMessage(`ロールバックしました: ${result.error}`);
+      }
+      return result;
+    },
+    [client, project, timeline],
+  );
+
   const applyBatchSceneSplits = useCallback(
     async (
       trackId: string,
@@ -6265,6 +6421,7 @@ export function useStudioState(
     commitMulticamClips,
     applyThreePointEdit,
     applySilenceRippleCut,
+    applyTextBasedTimelineEdit,
     applyBatchSceneSplits,
     addTrack,
     toggleTrackMute,
