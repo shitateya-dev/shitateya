@@ -2,6 +2,7 @@ import {
   AlertTriangle,
   ArrowDown,
   ArrowUp,
+  BookmarkCheck,
   Check,
   CheckCircle2,
   ClipboardCopy,
@@ -12,6 +13,7 @@ import {
   FileSpreadsheet,
   FileText,
   Film,
+  GitCompareArrows,
   Image as ImageIcon,
   Layers,
   Loader2,
@@ -21,7 +23,9 @@ import {
   Redo2,
   RotateCcw,
   Search,
+  Share2,
   Square,
+  Star,
   Trash2,
   Undo2,
   Upload,
@@ -72,6 +76,26 @@ import {
   type RenderQueueStatusFilter,
   restoreQueueSnapshotPreservingRunning,
 } from "./renderQueueExchangeEngine";
+import {
+  ALLOWED_DELIVER_PRESET_IDS,
+  ALLOWED_QUEUE_STATUS_FILTERS,
+  compareQueueSlots,
+  DELIVER_PRESET_SHORT_LABELS,
+  deleteCustomQueuePolicy,
+  exportQueuePolicyPackJson,
+  filterAndSortQueuePolicies,
+  importQueuePolicyPackJson,
+  loadQueuePolicies,
+  neutralizeQueueCsv,
+  QUEUE_STATUS_FILTER_LABELS,
+  type QueuePolicyDuplicatePolicy,
+  type RenderQueueCompareSlot,
+  type RenderQueuePolicy,
+  type RenderQueuePolicyConfig,
+  saveCustomQueuePolicy,
+  saveQueuePolicies,
+  toggleQueuePolicyFavorite,
+} from "./renderQueuePolicyStore";
 
 const INLINE_RENDER_FORMATS: readonly RenderQueueFormat[] = [
   "mp4_h264",
@@ -289,6 +313,44 @@ export function RenderQueuePanel({
   const [historyPast, setHistoryPast] = useState<RenderQueueJob[][]>([]);
   const [historyFuture, setHistoryFuture] = useState<RenderQueueJob[][]>([]);
   const templateFileInputRef = useRef<HTMLInputElement | null>(null);
+  const policyFileInputRef = useRef<HTMLInputElement | null>(null);
+  const [policyDrawer, setPolicyDrawer] = useState<"compare" | "policies" | "share" | null>(null);
+  const [policies, setPolicies] = useState<RenderQueuePolicy[]>(() => loadQueuePolicies());
+  const [policySearch, setPolicySearch] = useState("");
+  const [policyName, setPolicyName] = useState("");
+  const [policyMemo, setPolicyMemo] = useState("");
+  const [policyPresetIds, setPolicyPresetIds] = useState<DeliverPresetId[]>(["youtube_1080p"]);
+  const [policyNotice, setPolicyNotice] = useState<{
+    tone: "ok" | "warn";
+    message: string;
+  } | null>(null);
+  const [slotA, setSlotA] = useState<RenderQueueCompareSlot | null>(null);
+  const [slotB, setSlotB] = useState<RenderQueueCompareSlot | null>(null);
+  const [policyDupPolicy, setPolicyDupPolicy] = useState<QueuePolicyDuplicatePolicy>("skip");
+  const [policyImportText, setPolicyImportText] = useState("");
+  const [policyPackCopied, setPolicyPackCopied] = useState(false);
+
+  const visiblePolicies = useMemo(
+    () => filterAndSortQueuePolicies(policies, policySearch),
+    [policies, policySearch],
+  );
+  const policyPackExport = useMemo(() => exportQueuePolicyPackJson(policies), [policies]);
+  const slotDiff = useMemo(
+    () => (slotA && slotB ? compareQueueSlots(slotA, slotB) : null),
+    [slotA, slotB],
+  );
+  const currentPresetIds = useMemo<DeliverPresetId[]>(() => {
+    const unique: DeliverPresetId[] = [];
+    for (const j of jobs) {
+      if (
+        ALLOWED_DELIVER_PRESET_IDS.includes(j.presetId as DeliverPresetId) &&
+        !unique.includes(j.presetId as DeliverPresetId)
+      ) {
+        unique.push(j.presetId as DeliverPresetId);
+      }
+    }
+    return unique.length > 0 ? unique : policyPresetIds;
+  }, [jobs, policyPresetIds]);
 
   const statusCounts = useMemo(() => computeStatusFilterCounts(jobs), [jobs]);
   const visibleJobs = useMemo(
@@ -306,7 +368,9 @@ export function RenderQueuePanel({
   const exchangePreviewText = useMemo(() => {
     if (exportFormat === "markdown") return exportRenderQueueManifestMarkdown(exportTargetJobs);
     if (exportFormat === "csv") {
-      return exportRenderQueueManifestCsv(exportTargetJobs, { includeBom: false });
+      return neutralizeQueueCsv(
+        exportRenderQueueManifestCsv(exportTargetJobs, { includeBom: false }),
+      );
     }
     return exportRenderQueueTemplateJson(exportTargetJobs);
   }, [exportFormat, exportTargetJobs]);
@@ -446,7 +510,7 @@ export function RenderQueuePanel({
           : "application/json;charset=utf-8";
     const content =
       exportFormat === "csv"
-        ? exportRenderQueueManifestCsv(exportTargetJobs, { includeBom: true })
+        ? neutralizeQueueCsv(exportRenderQueueManifestCsv(exportTargetJobs, { includeBom: true }))
         : exchangePreviewText;
     const blob = new Blob([content], { type: mime });
     const url = URL.createObjectURL(blob);
@@ -536,11 +600,564 @@ export function RenderQueuePanel({
     });
   };
 
+  const commitPolicies = (next: RenderQueuePolicy[]) => {
+    setPolicies(next);
+    saveQueuePolicies(next);
+  };
+
+  const captureCurrentSlot = (): RenderQueueCompareSlot => {
+    const queueTotals = computeQueueTotals(jobs);
+    const now = new Date();
+    const hh = String(now.getHours()).padStart(2, "0");
+    const mm = String(now.getMinutes()).padStart(2, "0");
+    return {
+      config: {
+        namingTemplate: namingTemplate.trim() || BULK_NAMING_DEFAULT_TEMPLATE,
+        statusFilter,
+        presetIds: [...currentPresetIds],
+      },
+      jobCount: jobs.length,
+      estimatedBytes: queueTotals.totalEstimatedBytes,
+      capturedAt: `${hh}:${mm}`,
+    };
+  };
+
+  const applyPolicyConfig = (config: RenderQueuePolicyConfig, label: string) => {
+    setNamingTemplate(config.namingTemplate);
+    if (ALLOWED_QUEUE_STATUS_FILTERS.includes(config.statusFilter)) {
+      setStatusFilter(config.statusFilter);
+    }
+    setPolicyPresetIds([...config.presetIds]);
+    setPolicyNotice({ tone: "ok", message: `「${label}」の条件を適用しました` });
+  };
+
+  const handleSavePolicy = () => {
+    const result = saveCustomQueuePolicy(policies, {
+      name: policyName,
+      memo: policyMemo,
+      config: {
+        namingTemplate: namingTemplate.trim() || BULK_NAMING_DEFAULT_TEMPLATE,
+        statusFilter,
+        presetIds: currentPresetIds,
+      },
+    });
+    if (!result.saved) {
+      setPolicyNotice({ tone: "warn", message: result.error ?? "運用方針を保存できませんでした" });
+      return;
+    }
+    commitPolicies(result.policies);
+    setPolicyName("");
+    setPolicyMemo("");
+    setPolicyNotice({ tone: "ok", message: `運用方針「${result.saved.name}」を保存しました` });
+  };
+
+  const handleTogglePolicyFavorite = (id: string) => {
+    const next = toggleQueuePolicyFavorite(policies, id);
+    commitPolicies(next);
+  };
+
+  const handleDeletePolicy = (id: string, name: string) => {
+    const result = deleteCustomQueuePolicy(policies, id);
+    if (!result.deleted) {
+      setPolicyNotice({ tone: "warn", message: result.error ?? "削除できませんでした" });
+      return;
+    }
+    commitPolicies(result.policies);
+    setPolicyNotice({ tone: "ok", message: `「${name}」を削除しました` });
+  };
+
+  const handleExpandPolicyPresets = (policy: RenderQueuePolicy) => {
+    if (isRunning) return;
+    const added = policy.config.presetIds.map((presetId) =>
+      createPresetRenderJob({
+        presetId,
+        projectId,
+        baseFileName,
+        durationMs,
+        layerCount,
+      }),
+    );
+    commitWithHistory([...jobs, ...added]);
+    applyPolicyConfig(policy.config, policy.name);
+    setPolicyNotice({
+      tone: "ok",
+      message: `「${policy.name}」を適用し ${added.length} 件のジョブを追加しました`,
+    });
+  };
+
+  const handleCopyPolicyPack = async () => {
+    try {
+      await navigator.clipboard.writeText(policyPackExport.json);
+      setPolicyPackCopied(true);
+      setPolicyNotice({ tone: "ok", message: "運用方針パック JSON をコピーしました" });
+      setTimeout(() => setPolicyPackCopied(false), 1800);
+    } catch {
+      setPolicyNotice({ tone: "warn", message: "クリップボードへのコピーに失敗しました" });
+    }
+  };
+
+  const handleDownloadPolicyPack = () => {
+    const blob = new Blob([policyPackExport.json], { type: "application/json;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "render-queue-policies.json";
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+    setPolicyNotice({
+      tone: policyPackExport.warning ? "warn" : "ok",
+      message: policyPackExport.warning ?? "render-queue-policies.json を保存しました",
+    });
+  };
+
+  const handleImportPolicyPack = () => {
+    const result = importQueuePolicyPackJson(policyImportText, policies, policyDupPolicy);
+    if (!result.ok) {
+      setPolicyNotice({ tone: "warn", message: result.error ?? "取り込みに失敗しました" });
+      return;
+    }
+    commitPolicies(result.policies);
+    setPolicyNotice({
+      tone: "ok",
+      message: `取込完了: 追加 ${result.imported} / 上書 ${result.overwritten} / 改名 ${result.renamed} / 省略 ${result.skipped}`,
+    });
+  };
+
+  const handlePolicyPackFile = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.currentTarget.files?.[0];
+    event.currentTarget.value = "";
+    if (!file) return;
+    try {
+      const text = await file.text();
+      setPolicyImportText(text);
+      setPolicyNotice({ tone: "ok", message: `「${file.name}」を読み込みました` });
+    } catch {
+      setPolicyNotice({ tone: "warn", message: "ファイルの読み込みに失敗しました" });
+    }
+  };
+
   return (
     <div
       data-testid="render-queue-panel"
       className="space-y-2.5 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-2.5"
     >
+      {/* Compact Policy / Compare / Share Toolbar */}
+      <div
+        data-testid="rq-policy-ops-bar"
+        className="flex flex-wrap items-center justify-between gap-1.5 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5"
+      >
+        <div className="flex flex-wrap items-center gap-1">
+          <button
+            type="button"
+            data-testid="rq-drawer-compare-btn"
+            onClick={() => setPolicyDrawer((prev) => (prev === "compare" ? null : "compare"))}
+            className={`inline-flex h-[24px] items-center gap-1 rounded-[2px] border px-2 text-[10px] font-medium ${
+              policyDrawer === "compare"
+                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            <GitCompareArrows className="h-3 w-3 text-[var(--accent-focus)]" />
+            <span>2案比較</span>
+          </button>
+          <button
+            type="button"
+            data-testid="rq-drawer-policies-btn"
+            onClick={() => setPolicyDrawer((prev) => (prev === "policies" ? null : "policies"))}
+            className={`inline-flex h-[24px] items-center gap-1 rounded-[2px] border px-2 text-[10px] font-medium ${
+              policyDrawer === "policies"
+                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            <BookmarkCheck className="h-3 w-3 text-[var(--accent-focus)]" />
+            <span>運用方針 ({policies.length})</span>
+          </button>
+          <button
+            type="button"
+            data-testid="rq-drawer-share-btn"
+            onClick={() => setPolicyDrawer((prev) => (prev === "share" ? null : "share"))}
+            className={`inline-flex h-[24px] items-center gap-1 rounded-[2px] border px-2 text-[10px] font-medium ${
+              policyDrawer === "share"
+                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            <Share2 className="h-3 w-3 text-[var(--accent-focus)]" />
+            <span>パック共有</span>
+          </button>
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5 text-[10px] tabular-nums text-[var(--text-secondary)]">
+          {slotDiff && (
+            <span
+              data-testid="rq-compare-diff-badge"
+              className="rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-1.5 py-0.5 font-semibold text-[var(--text-primary)]"
+            >
+              差分 {slotDiff.diffCount}項目
+            </span>
+          )}
+          <span>独自 {policyPackExport.customCount} 件</span>
+        </div>
+      </div>
+
+      {policyNotice && (
+        <p
+          data-testid="rq-policy-notice"
+          className={`m-0 text-[10px] leading-snug ${
+            policyNotice.tone === "warn" ? "text-[var(--status-warn)]" : "text-[var(--status-ok)]"
+          }`}
+        >
+          {policyNotice.message}
+        </p>
+      )}
+
+      {policyDrawer === "compare" && (
+        <div
+          data-testid="rq-compare-drawer"
+          className="space-y-2 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2.5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-1.5">
+            <span className="text-[11px] font-semibold text-[var(--text-primary)]">
+              2案 A/B キュー構成比較
+            </span>
+            <div className="flex flex-wrap items-center gap-1">
+              <button
+                type="button"
+                data-testid="rq-capture-a-btn"
+                onClick={() => {
+                  setSlotA(captureCurrentSlot());
+                  setPolicyNotice({ tone: "ok", message: "現在の構成を A案 に記録しました" });
+                }}
+                className="h-[24px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)]"
+              >
+                A案に記録
+              </button>
+              <button
+                type="button"
+                data-testid="rq-capture-b-btn"
+                onClick={() => {
+                  setSlotB(captureCurrentSlot());
+                  setPolicyNotice({ tone: "ok", message: "現在の構成を B案 に記録しました" });
+                }}
+                className="h-[24px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)]"
+              >
+                B案に記録
+              </button>
+              {slotA && (
+                <button
+                  type="button"
+                  data-testid="rq-recall-a-btn"
+                  onClick={() => applyPolicyConfig(slotA.config, "A案")}
+                  className="h-[24px] rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                >
+                  A案を適用
+                </button>
+              )}
+              {slotB && (
+                <button
+                  type="button"
+                  data-testid="rq-recall-b-btn"
+                  onClick={() => applyPolicyConfig(slotB.config, "B案")}
+                  className="h-[24px] rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                >
+                  B案を適用
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+            {(
+              [
+                ["A案", slotA],
+                ["B案", slotB],
+              ] as const
+            ).map(([label, slot]) => (
+              <div
+                key={label}
+                className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1.5 text-[10px]"
+              >
+                <div className="flex items-center justify-between font-semibold text-[var(--text-primary)]">
+                  <span>{label}</span>
+                  <span className="tabular-nums text-[var(--text-secondary)]">
+                    {slot ? `${slot.capturedAt} 記録` : "未記録"}
+                  </span>
+                </div>
+                {slot ? (
+                  <p className="mt-1 mb-0 tabular-nums text-[var(--text-secondary)]">
+                    {slot.jobCount}件 / {formatByteSize(slot.estimatedBytes)} /{" "}
+                    {QUEUE_STATUS_FILTER_LABELS[slot.config.statusFilter]}
+                  </p>
+                ) : (
+                  <p className="mt-1 mb-0 text-[var(--text-secondary)]">
+                    「{label}に記録」で現在の構成を保存できます
+                  </p>
+                )}
+              </div>
+            ))}
+          </div>
+
+          {slotDiff && (
+            <div className="overflow-x-auto rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)]">
+              <table className="w-full border-collapse text-left text-[10px] tabular-nums">
+                <thead>
+                  <tr className="border-b border-[var(--border-subtle)] text-[var(--text-secondary)]">
+                    <th className="px-2 py-1 font-medium">比較項目</th>
+                    <th className="px-2 py-1 font-medium">A案</th>
+                    <th className="px-2 py-1 font-medium">B案</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {slotDiff.items.map((item) => (
+                    <tr
+                      key={item.key}
+                      className={`border-b border-[var(--border-subtle)] last:border-b-0 ${
+                        item.changed ? "bg-[var(--accent-tint)]" : ""
+                      }`}
+                    >
+                      <td className="px-2 py-1 font-medium text-[var(--text-primary)]">
+                        {item.label}
+                      </td>
+                      <td className="px-2 py-1 text-[var(--text-secondary)]">{item.valueA}</td>
+                      <td className="px-2 py-1 font-medium text-[var(--text-primary)]">
+                        {item.valueB}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+
+      {policyDrawer === "policies" && (
+        <div
+          data-testid="rq-policies-drawer"
+          className="space-y-2 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2.5"
+        >
+          <div className="flex flex-wrap items-center gap-1.5">
+            <input
+              type="text"
+              aria-label="運用方針名"
+              data-testid="rq-policy-name-input"
+              placeholder="運用方針名（例: 春キャンペーン納品）"
+              value={policyName}
+              onChange={(e) => setPolicyName(e.target.value)}
+              className="h-[26px] min-w-[150px] flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)] focus:outline-none"
+            />
+            <input
+              type="text"
+              aria-label="運用方針メモ"
+              data-testid="rq-policy-memo-input"
+              placeholder="メモ（任意）"
+              value={policyMemo}
+              onChange={(e) => setPolicyMemo(e.target.value)}
+              className="h-[26px] min-w-[130px] flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)] focus:outline-none"
+            />
+            <button
+              type="button"
+              data-testid="rq-policy-save-btn"
+              onClick={handleSavePolicy}
+              className="h-[26px] shrink-0 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2.5 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            >
+              現在設定を保存
+            </button>
+          </div>
+
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-[var(--text-secondary)]" />
+            <input
+              type="search"
+              aria-label="運用方針を検索"
+              data-testid="rq-policy-search-input"
+              placeholder="運用方針名・メモで検索"
+              value={policySearch}
+              onChange={(e) => setPolicySearch(e.target.value)}
+              className="h-[24px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] pl-6 pr-2 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)] focus:outline-none"
+            />
+          </div>
+
+          <div className="max-h-[210px] space-y-1 overflow-y-auto pr-0.5">
+            {visiblePolicies.length === 0 ? (
+              <p className="m-0 rounded-[2px] border border-dashed border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-3 text-center text-[10px] text-[var(--text-secondary)]">
+                該当する運用方針はありません
+              </p>
+            ) : (
+              visiblePolicies.map((policy) => (
+                <div
+                  key={policy.id}
+                  data-testid={`rq-policy-item-${policy.name}`}
+                  className="flex flex-wrap items-center justify-between gap-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1.5"
+                >
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-1">
+                      <button
+                        type="button"
+                        aria-label={`${policy.name} をお気に入り切替`}
+                        data-testid={`rq-policy-star-${policy.name}`}
+                        onClick={() => handleTogglePolicyFavorite(policy.id)}
+                        className={`inline-flex h-4 w-4 items-center justify-center rounded-[2px] ${
+                          policy.favorite
+                            ? "text-[var(--status-warn)]"
+                            : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                        }`}
+                      >
+                        <Star className={`h-3 w-3 ${policy.favorite ? "fill-current" : ""}`} />
+                      </button>
+                      <span className="truncate text-[10.5px] font-semibold text-[var(--text-primary)]">
+                        {policy.name}
+                      </span>
+                      {policy.builtin && (
+                        <span className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0.5 text-[10px] text-[var(--text-secondary)]">
+                          既定
+                        </span>
+                      )}
+                    </div>
+                    <p className="m-0 truncate text-[10px] text-[var(--text-secondary)]">
+                      {policy.memo ||
+                        policy.config.presetIds
+                          .map((id) => DELIVER_PRESET_SHORT_LABELS[id])
+                          .join("・")}
+                    </p>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => applyPolicyConfig(policy.config, policy.name)}
+                      className="h-[22px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-primary)] hover:border-[var(--accent-focus)]"
+                    >
+                      条件適用
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isRunning}
+                      onClick={() => handleExpandPolicyPresets(policy)}
+                      className="h-[22px] rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                    >
+                      キュー展開
+                    </button>
+                    {!policy.builtin && (
+                      <button
+                        type="button"
+                        aria-label={`${policy.name} を削除`}
+                        onClick={() => handleDeletePolicy(policy.id, policy.name)}
+                        className="inline-flex h-[22px] w-[22px] items-center justify-center rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--btn-danger-border)] hover:bg-[var(--btn-danger-bg)] hover:text-[var(--btn-danger-fg)]"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      )}
+
+      {policyDrawer === "share" && (
+        <div
+          data-testid="rq-policy-share-drawer"
+          className="space-y-2 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2.5"
+        >
+          {policyPackExport.warning && (
+            <p
+              data-testid="rq-policy-share-warning"
+              className="m-0 rounded-[2px] border border-[var(--status-warn)]/60 bg-[var(--status-warn)]/10 px-2 py-1 text-[10px] text-[var(--status-warn)]"
+            >
+              {policyPackExport.warning}
+            </p>
+          )}
+          <div className="flex flex-wrap items-center justify-between gap-1.5">
+            <span className="text-[11px] font-semibold text-[var(--text-primary)]">
+              運用方針パック共有 (JSON)
+            </span>
+            <div className="flex flex-wrap items-center gap-1">
+              <button
+                type="button"
+                data-testid="rq-policy-copy-json-btn"
+                onClick={() => void handleCopyPolicyPack()}
+                className="inline-flex h-[24px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] text-[var(--text-primary)] hover:border-[var(--accent-focus)]"
+              >
+                {policyPackCopied ? (
+                  <Check className="h-3 w-3 text-[var(--status-ok)]" />
+                ) : (
+                  <ClipboardCopy className="h-3 w-3" />
+                )}
+                <span>{policyPackCopied ? "コピー済み" : "JSONコピー"}</span>
+              </button>
+              <button
+                type="button"
+                data-testid="rq-policy-download-json-btn"
+                onClick={handleDownloadPolicyPack}
+                className="inline-flex h-[24px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] text-[var(--text-primary)] hover:border-[var(--accent-focus)]"
+              >
+                <Download className="h-3 w-3" />
+                <span>JSON保存</span>
+              </button>
+            </div>
+          </div>
+
+          <pre
+            data-testid="rq-policy-export-json"
+            className="m-0 max-h-[96px] overflow-auto rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-2 font-mono text-[10px] leading-relaxed text-[var(--text-primary)]"
+          >
+            {policyPackExport.json}
+          </pre>
+
+          <div className="space-y-1.5 border-t border-[var(--border-subtle)] pt-2">
+            <div className="flex flex-wrap items-center justify-between gap-1.5">
+              <select
+                aria-label="方針重複時の扱い"
+                data-testid="rq-policy-dup-select"
+                value={policyDupPolicy}
+                onChange={(e) => setPolicyDupPolicy(e.target.value as QueuePolicyDuplicatePolicy)}
+                className="h-[24px] rounded-[2px] border border-[var(--select-border)] bg-[var(--select-bg)] px-2 text-[10px] text-[var(--select-fg)]"
+              >
+                <option value="skip">同名あり: スキップ</option>
+                <option value="overwrite">同名あり: 上書き（既定保護）</option>
+                <option value="rename">同名あり: 改名して追加</option>
+              </select>
+              <div className="flex flex-wrap items-center gap-1">
+                <input
+                  ref={policyFileInputRef}
+                  type="file"
+                  accept="application/json,.json"
+                  className="hidden"
+                  onChange={(e) => void handlePolicyPackFile(e)}
+                />
+                <button
+                  type="button"
+                  onClick={() => policyFileInputRef.current?.click()}
+                  className="inline-flex h-[24px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] text-[var(--text-primary)] hover:border-[var(--accent-focus)]"
+                >
+                  <Upload className="h-3 w-3" />
+                  <span>ファイル読込</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="rq-policy-import-btn"
+                  onClick={handleImportPolicyPack}
+                  className="h-[24px] rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2.5 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                >
+                  パック取込
+                </button>
+              </div>
+            </div>
+            <textarea
+              aria-label="取り込む運用方針パック JSON"
+              data-testid="rq-policy-import-textarea"
+              value={policyImportText}
+              onChange={(e) => setPolicyImportText(e.target.value)}
+              placeholder="共有された運用方針パック JSON を貼り付けてください"
+              className="h-[60px] w-full resize-none rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-2 font-mono text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)] focus:outline-none"
+            />
+          </div>
+        </div>
+      )}
+
       {/* Quick-add studio delivery preset strip */}
       <div className="space-y-1.5" data-testid="render-queue-preset-strip">
         <div className="flex items-center justify-between">
@@ -548,7 +1165,7 @@ export function RenderQueuePanel({
             <Layers className="h-3.5 w-3.5 text-[var(--accent-focus)]" />
             <span>納品プリセットをキューへ追加</span>
           </span>
-          <span className="tabular-nums text-[10px] text-[var(--text-muted)]">
+          <span className="tabular-nums text-[10px] text-[var(--text-secondary)]">
             全 {DELIVER_PRESETS.length} 種
           </span>
         </div>
@@ -608,7 +1225,7 @@ export function RenderQueuePanel({
               setNamingTemplate(e.target.value);
             }}
             placeholder="{project}_{preset}_{date}"
-            className="h-[26px] min-w-[160px] flex-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 font-mono text-[10.5px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+            className="h-[26px] min-w-[160px] flex-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 font-mono text-[10.5px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           />
           <button
             type="button"
@@ -659,7 +1276,7 @@ export function RenderQueuePanel({
       >
         <div className="flex flex-wrap items-center gap-1.5">
           <div className="relative min-w-[160px] flex-1">
-            <Search className="pointer-events-none absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-[var(--text-muted)]" />
+            <Search className="pointer-events-none absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-[var(--text-secondary)]" />
             <input
               type="search"
               data-testid="render-queue-search-input"
@@ -667,7 +1284,7 @@ export function RenderQueuePanel({
               placeholder="出力名・プリセット・形式で検索"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              className="h-[24px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] pl-6 pr-2 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
+              className="h-[24px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] pl-6 pr-2 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)] focus:outline-none"
             />
           </div>
 
@@ -937,7 +1554,7 @@ export function RenderQueuePanel({
                   value={importJsonText}
                   onChange={(e) => setImportJsonText(e.target.value)}
                   placeholder="書き出した構成テンプレート JSON を貼り付けるか、「JSON ファイル選択」から読み込んでください"
-                  className="h-[68px] w-full resize-none rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-2 font-mono text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
+                  className="h-[68px] w-full resize-none rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-2 font-mono text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)] focus:outline-none"
                 />
               </div>
             )}
@@ -1043,7 +1660,7 @@ export function RenderQueuePanel({
             <p className="m-0 font-medium text-[var(--text-primary)]">
               レンダーキューにジョブがありません
             </p>
-            <p className="mt-1 mb-0 text-[10px] text-[var(--text-muted)]">
+            <p className="mt-1 mb-0 text-[10px] text-[var(--text-secondary)]">
               上の納品プリセット、または「静止画」「動画」タブの「キューへ追加」から複数形式を登録して一括書き出しできます。
             </p>
           </div>
@@ -1097,7 +1714,7 @@ export function RenderQueuePanel({
                       onChange={() => toggleSelectJob(job.id)}
                       className="h-3.5 w-3.5 shrink-0 accent-[var(--accent-focus)]"
                     />
-                    <span className="tabular-nums text-[10px] text-[var(--text-muted)]">
+                    <span className="tabular-nums text-[10px] text-[var(--text-secondary)]">
                       #{idx + 1}
                     </span>
                     <JobMediaIcon job={job} />
@@ -1210,14 +1827,14 @@ export function RenderQueuePanel({
                   >
                     見積もり {formatByteSize(job.estimatedBytes)}
                   </span>
-                  <span className="text-[var(--text-muted)]">
+                  <span className="text-[var(--text-secondary)]">
                     ({formatEstimatedRenderDuration(estSeconds)})
                   </span>
                 </div>
 
                 {/* Row 3: inline output filename editor */}
                 <div className="flex items-center gap-1.5">
-                  <span className="shrink-0 text-[10px] text-[var(--text-muted)]">出力名</span>
+                  <span className="shrink-0 text-[10px] text-[var(--text-secondary)]">出力名</span>
                   <input
                     type="text"
                     aria-label={`出力ファイル名 (${job.label})`}
@@ -1346,7 +1963,7 @@ export function RenderQueuePanel({
                     data-testid="render-queue-start-btn"
                     disabled={isRunning || totals.queuedCount === 0}
                     onClick={onStartBatch}
-                    className="border border-transparent inline-flex items-center gap-1 rounded-[3px] bg-[var(--accent-focus)] px-3 py-1 text-[11px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                    className="border border-transparent inline-flex items-center gap-1 rounded-[3px] bg-[var(--accent-focus)] px-3 py-1 text-[11px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                   >
                     <Play className="h-3 w-3 fill-current" />
                     <span>{isRunning ? "バッチ書き出し中..." : "すべて書き出し開始"}</span>
