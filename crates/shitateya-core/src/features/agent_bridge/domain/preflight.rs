@@ -240,6 +240,12 @@ pub struct PreflightProject {
     pub tracks: Vec<PreflightTrack>,
 }
 
+fn has_invalid_path_chars(raw_path: &str) -> bool {
+    raw_path
+        .chars()
+        .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}' | '\u{feff}'))
+}
+
 /// Pure pre-export preflight inspection over a project snapshot and an injected
 /// asset-existence predicate (zero filesystem I/O in domain).
 pub fn run_preflight<F>(project: &PreflightProject, mut asset_exists: F) -> PreflightReport
@@ -251,12 +257,17 @@ where
 
     let mut source_durations: HashMap<&str, u32> = HashMap::new();
     for asset in &project.media_pool {
+        if has_invalid_path_chars(&asset.path) {
+            continue;
+        }
         if let Some(dur) = asset.duration_ms {
             let trimmed = asset.path.trim();
-            source_durations
-                .entry(trimmed)
-                .and_modify(|existing| *existing = (*existing).min(dur))
-                .or_insert(dur);
+            if !trimmed.is_empty() {
+                source_durations
+                    .entry(trimmed)
+                    .and_modify(|existing| *existing = (*existing).min(dur))
+                    .or_insert(dur);
+            }
         }
     }
 
@@ -288,8 +299,20 @@ fn check_missing_assets<F>(
     F: FnMut(&str) -> bool,
 {
     for asset in &project.media_pool {
+        let invalid_chars = has_invalid_path_chars(&asset.path);
         let trimmed = asset.path.trim();
-        if trimmed.is_empty() || !asset_exists(trimmed) {
+        if invalid_chars || trimmed.is_empty() || !asset_exists(trimmed) {
+            let message_ja = if invalid_chars {
+                format!(
+                    "メディアプール素材 '{}' ({}) のファイルパスに使用できない制御文字・行区切り文字・BOM が含まれています。",
+                    asset.name, asset.id
+                )
+            } else {
+                format!(
+                    "メディアプール素材 '{}' ({}) のファイルが見つかりません: '{}'",
+                    asset.name, asset.id, asset.path
+                )
+            };
             push_unique_issue(
                 issues,
                 emitted,
@@ -297,10 +320,7 @@ fn check_missing_assets<F>(
                     severity: PreflightSeverity::Error,
                     code: PreflightIssueCode::MissingAsset,
                     target_id: asset.id.clone(),
-                    message_ja: format!(
-                        "メディアプール素材 '{}' ({}) のファイルが見つかりません: '{}'",
-                        asset.name, asset.id, asset.path
-                    ),
+                    message_ja,
                     suggestion_ja:
                         "素材ファイルのパスを実在するファイルへ差し替えるか、不要であればメディアプールから削除してください。"
                             .to_string(),
@@ -314,8 +334,20 @@ fn check_missing_assets<F>(
         let Some(ref path) = layer.source_path else {
             continue;
         };
+        let invalid_chars = has_invalid_path_chars(path);
         let trimmed = path.trim();
-        if trimmed.is_empty() || !asset_exists(trimmed) {
+        if invalid_chars || trimmed.is_empty() || !asset_exists(trimmed) {
+            let message_ja = if invalid_chars {
+                format!(
+                    "レイヤー '{}' ({}) が参照する画像パスに使用できない制御文字・行区切り文字・BOM が含まれています。",
+                    layer.name, layer.id
+                )
+            } else {
+                format!(
+                    "レイヤー '{}' ({}) が参照する画像ファイルが見つかりません: '{}'",
+                    layer.name, layer.id, path
+                )
+            };
             push_unique_issue(
                 issues,
                 emitted,
@@ -323,10 +355,7 @@ fn check_missing_assets<F>(
                     severity: PreflightSeverity::Error,
                     code: PreflightIssueCode::MissingAsset,
                     target_id: layer.id.clone(),
-                    message_ja: format!(
-                        "レイヤー '{}' ({}) が参照する画像ファイルが見つかりません: '{}'",
-                        layer.name, layer.id, path
-                    ),
+                    message_ja,
                     suggestion_ja:
                         "レイヤーの参照先ファイルパスを実在する画像へ更新するか、レイヤーを削除してください。"
                             .to_string(),
@@ -338,8 +367,20 @@ fn check_missing_assets<F>(
 
     for track in &project.tracks {
         for clip in &track.clips {
+            let invalid_chars = has_invalid_path_chars(&clip.source_path);
             let trimmed = clip.source_path.trim();
-            if trimmed.is_empty() || !asset_exists(trimmed) {
+            if invalid_chars || trimmed.is_empty() || !asset_exists(trimmed) {
+                let message_ja = if invalid_chars {
+                    format!(
+                        "トラック '{}' のクリップ '{}' ({}) が参照する素材パスに使用できない制御文字・行区切り文字・BOM が含まれています。",
+                        track.id, clip.name, clip.id
+                    )
+                } else {
+                    format!(
+                        "トラック '{}' のクリップ '{}' ({}) が参照する素材ファイルが見つかりません: '{}'",
+                        track.id, clip.name, clip.id, clip.source_path
+                    )
+                };
                 push_unique_issue(
                     issues,
                     emitted,
@@ -347,10 +388,7 @@ fn check_missing_assets<F>(
                         severity: PreflightSeverity::Error,
                         code: PreflightIssueCode::MissingAsset,
                         target_id: clip.id.clone(),
-                        message_ja: format!(
-                            "トラック '{}' のクリップ '{}' ({}) が参照する素材ファイルが見つかりません: '{}'",
-                            track.id, clip.name, clip.id, clip.source_path
-                        ),
+                        message_ja,
                         suggestion_ja:
                             "欠損した素材ファイルを元の場所へ戻すか、クリップの参照先を実在する素材へ差し替えてください。"
                                 .to_string(),
@@ -392,10 +430,17 @@ fn check_clip_ranges_and_visibility(
                         font_resolution: None,
                     },
                 );
-            } else if let Some(source_duration_ms) = clip
-                .source_duration_ms
-                .or_else(|| source_durations.get(clip.source_path.trim()).copied())
-            {
+            } else if let Some(source_duration_ms) = clip.source_duration_ms.or_else(|| {
+                if has_invalid_path_chars(&clip.source_path) {
+                    return None;
+                }
+                let trimmed = clip.source_path.trim();
+                if trimmed.is_empty() {
+                    None
+                } else {
+                    source_durations.get(trimmed).copied()
+                }
+            }) {
                 let consumed_source_ms =
                     (f64::from(clip.duration_ms) * clip.speed).ceil().max(0.0) as u64;
                 let required_end_ms =
@@ -410,10 +455,14 @@ fn check_clip_ranges_and_visibility(
                             clip.source_in_ms, source_duration_ms
                         )
                     } else if max_duration_ms == 0 {
-                        format!(
-                            "再生速度（speed={}）を下げるか、source_in_ms を下げてください。",
-                            clip.speed
-                        )
+                        if clip.source_in_ms > 0 {
+                            format!(
+                                "再生速度（speed={}）を下げるか、source_in_ms を下げてください。",
+                                clip.speed
+                            )
+                        } else {
+                            format!("再生速度（speed={}）を下げてください。", clip.speed)
+                        }
                     } else {
                         format!(
                             "source_in_ms を下げるか、duration_ms を {}ms 以下へ短縮してください。",
@@ -480,6 +529,17 @@ fn check_video_clip_visibility(
     }
 
     if !clip.opacity.is_finite() || clip.opacity <= MIN_VISIBLE_OPACITY {
+        let message_ja = if !clip.opacity.is_finite() {
+            format!(
+                "映像クリップ '{}' ({}) の不透明度が非有限値（opacity={}）のため書き出し映像に正しく表示されません。",
+                clip.name, clip.id, clip.opacity
+            )
+        } else {
+            format!(
+                "映像クリップ '{}' ({}) の不透明度が 0 に近いため（opacity={}）書き出し映像に表示されません。",
+                clip.name, clip.id, clip.opacity
+            )
+        };
         push_unique_issue(
             issues,
             emitted,
@@ -487,10 +547,7 @@ fn check_video_clip_visibility(
                 severity: PreflightSeverity::Warning,
                 code: PreflightIssueCode::InvisibleClip,
                 target_id: clip.id.clone(),
-                message_ja: format!(
-                    "映像クリップ '{}' ({}) の不透明度が 0 に近いため（opacity={}）書き出し映像に表示されません。",
-                    clip.name, clip.id, clip.opacity
-                ),
+                message_ja,
                 suggestion_ja:
                     "意図的な非表示でなければ opacity を 0.01〜1.0 の範囲（例: 1.0）へ引き上げてください。"
                         .to_string(),
@@ -735,14 +792,14 @@ fn check_audible_audio(
             (
                 "すべての音声クリップが不正な時間範囲／再生速度、またはミュート／ソロ除外／非表示／極小音量の状態のため、無音の動画になります。"
                     .to_string(),
-                "時間範囲・再生速度の修正とあわせ、音声トラック・映像トラックおよびクリップのミュート・ソロ・表示設定・音量（volume_db > -60 dB）を見直してください。"
+                "時間範囲・再生速度の修正とあわせ、音声トラック・映像トラックおよびクリップのミュート・ソロ・表示設定・音量（volume_db > -59.5 dB）を見直してください。"
                     .to_string(),
             )
         } else {
             (
                 "すべての音声トラックまたは音声クリップがミュート／ソロ除外／非表示／極小音量の状態のため、無音の動画になります。"
                     .to_string(),
-                "音声トラック・映像トラックおよびクリップのミュート・ソロ・表示設定を見直し、音量（volume_db）が -60 dB を上回るよう調整してください。"
+                "音声トラック・映像トラックおよびクリップのミュート・ソロ・表示設定を見直し、音量（volume_db）が -59.5 dB を上回るよう調整してください。"
                     .to_string(),
             )
         };
@@ -774,7 +831,13 @@ fn format_preflight_missing_glyphs(missing_glyphs: &[char]) -> String {
     let shown: Vec<String> = unique
         .iter()
         .take(MAX_DISPLAY)
-        .map(|&ch| format!("{ch} (U+{:04X})", u32::from(ch)))
+        .map(|&ch| {
+            if ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}' | '\u{feff}') {
+                format!("U+{:04X}", u32::from(ch))
+            } else {
+                format!("{ch} (U+{:04X})", u32::from(ch))
+            }
+        })
         .collect();
     if unique.len() > MAX_DISPLAY {
         format!(
