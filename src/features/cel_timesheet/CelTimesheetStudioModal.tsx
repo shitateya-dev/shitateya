@@ -1,6 +1,7 @@
 import {
   ArrowLeft,
   ArrowRight,
+  Bookmark,
   ChevronLeft,
   ChevronRight,
   ClipboardCopy,
@@ -16,12 +17,16 @@ import {
   Redo2,
   RefreshCw,
   RotateCcw,
+  Save,
+  Search,
+  Share2,
+  Star,
   Trash2,
   Undo2,
   Upload,
   X,
 } from "lucide-react";
-import { type ChangeEvent, useEffect, useRef, useState } from "react";
+import { type ChangeEvent, useEffect, useMemo, useRef, useState } from "react";
 import { blurFocusedTextEntryInModal } from "../../app/modalFocusGuards";
 import {
   isImeComposingStudioKey,
@@ -29,6 +34,26 @@ import {
 } from "../../app/studioCanvasPointerGuards";
 import { registerModalEscapeHandler } from "../../app/useStudioShortcuts";
 import { saveXdtsSession } from "../timesheet/xdtsSession";
+import {
+  type CelExportFormat,
+  type CelFilterStatus,
+  type CelImportPolicy,
+  type CelTimingRecipe,
+  celRecipeToXdtsText,
+  deleteCustomCelRecipe,
+  exportCelSheetCsv,
+  exportCelSheetJson,
+  exportCelSheetMarkdown,
+  extractCelRecipeLayers,
+  filterCelRecipes,
+  filterCelSheetLayers,
+  getAllCelRecipes,
+  importCelSheetPack,
+  loadCustomCelRecipes,
+  saveCustomCelRecipes,
+  toggleFavoriteCelRecipe,
+  upsertCustomCelRecipe,
+} from "./celTimesheetExport";
 import {
   celTimesheetActions,
   countCellUsages,
@@ -91,6 +116,24 @@ export function CelTimesheetStudioModal({ open, onClose }: CelTimesheetStudioMod
   const [xdtsStatus, setXdtsStatus] = useState<{ tone: "ok" | "error"; message: string } | null>(
     null,
   );
+  // Filter, timing recipes, and 3-format progress sheet share state
+  const [filterQuery, setFilterQuery] = useState("");
+  const [filterStatus, setFilterStatus] = useState<CelFilterStatus>("all");
+  const [recipesOpen, setRecipesOpen] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
+  const [customRecipes, setCustomRecipes] = useState<readonly CelTimingRecipe[]>(() =>
+    loadCustomCelRecipes(),
+  );
+  const [recipeNameDraft, setRecipeNameDraft] = useState("");
+  const [recipeNoteDraft, setRecipeNoteDraft] = useState("");
+  const [recipeSearchQuery, setRecipeSearchQuery] = useState("");
+  const [exportFormat, setExportFormat] = useState<CelExportFormat>("markdown");
+  const [importPolicy, setImportPolicy] = useState<CelImportPolicy>("rename");
+  const [shareText, setShareText] = useState("");
+  const [toolsFeedback, setToolsFeedback] = useState<{
+    readonly tone: "ok" | "warn" | "error";
+    readonly message: string;
+  } | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const modalRef = useRef<HTMLDivElement | null>(null);
   const onCloseRef = useRef(onClose);
@@ -169,6 +212,16 @@ export function CelTimesheetStudioModal({ open, onClose }: CelTimesheetStudioMod
   useEffect(() => {
     if (!open) setIsPlaying(false);
   }, [open]);
+
+  const filteredSheet = useMemo(
+    () => filterCelSheetLayers(sheet.layers, filterQuery, filterStatus),
+    [sheet.layers, filterQuery, filterStatus],
+  );
+  const allRecipes = useMemo(() => getAllCelRecipes(customRecipes), [customRecipes]);
+  const filteredRecipes = useMemo(
+    () => filterCelRecipes(allRecipes, recipeSearchQuery),
+    [allRecipes, recipeSearchQuery],
+  );
 
   if (!open) return null;
 
@@ -352,6 +405,121 @@ export function CelTimesheetStudioModal({ open, onClose }: CelTimesheetStudioMod
     );
   };
 
+  const handleSaveRecipe = () => {
+    const res = upsertCustomCelRecipe(customRecipes, {
+      name: recipeNameDraft,
+      note: recipeNoteDraft,
+      fps: sheet.fps,
+      totalFrames: sheet.totalFrames,
+      layers: extractCelRecipeLayers(sheet),
+    });
+    if (!res.ok) {
+      setToolsFeedback({ tone: "warn", message: res.message });
+      return;
+    }
+    setCustomRecipes(res.recipes);
+    saveCustomCelRecipes(res.recipes);
+    setRecipeNameDraft("");
+    setRecipeNoteDraft("");
+    setToolsFeedback({
+      tone: "ok",
+      message: res.updated
+        ? `定番レシピ「${res.recipe.name}」を更新しました`
+        : `定番レシピ「${res.recipe.name}」を保存しました`,
+    });
+  };
+
+  const handleApplyRecipe = (recipe: CelTimingRecipe) => {
+    const xdts = celRecipeToXdtsText(recipe.layers, recipe.fps, recipe.totalFrames);
+    const res = celTimesheetActions.importFromXdtsText(xdts);
+    if (res.ok) {
+      setToolsFeedback({
+        tone: "ok",
+        message: `定番レシピ「${recipe.name}」を適用しました（元に戻すで復帰可能）`,
+      });
+    } else {
+      setToolsFeedback({ tone: "error", message: res.error ?? "レシピ適用に失敗しました" });
+    }
+  };
+
+  const handleToggleFavoriteRecipe = (name: string) => {
+    const next = toggleFavoriteCelRecipe(customRecipes, name);
+    setCustomRecipes(next);
+    saveCustomCelRecipes(next);
+  };
+
+  const handleDeleteRecipe = (name: string) => {
+    const res = deleteCustomCelRecipe(customRecipes, name);
+    if (!res.deleted) {
+      setToolsFeedback({ tone: "warn", message: "既定レシピは削除できません" });
+      return;
+    }
+    setCustomRecipes(res.recipes);
+    saveCustomCelRecipes(res.recipes);
+    setToolsFeedback({ tone: "ok", message: `定番レシピ「${name}」を削除しました` });
+  };
+
+  const buildProgressExport = (fmt: CelExportFormat) => {
+    if (fmt === "markdown") return exportCelSheetMarkdown(sheet);
+    if (fmt === "csv") return exportCelSheetCsv(sheet);
+    return exportCelSheetJson(sheet, customRecipes);
+  };
+
+  const handleExportProgress = (fmt: CelExportFormat = exportFormat) => {
+    const res = buildProgressExport(fmt);
+    if (!res.ok) {
+      setToolsFeedback({ tone: "warn", message: res.message });
+      return;
+    }
+    setShareText(res.text);
+    const label = fmt === "markdown" ? "Markdown" : fmt === "csv" ? "CSV（BOM・数式防御）" : "JSON";
+    setToolsFeedback({
+      tone: "ok",
+      message: `${res.count} 区間を ${label} 形式で書き出しました（内部IDなし）`,
+    });
+  };
+
+  const handleCopyShareText = () => {
+    const res = buildProgressExport(exportFormat);
+    const text = shareText.trim() || (res.ok ? res.text : "");
+    if (!text) {
+      setToolsFeedback({
+        tone: "warn",
+        message: res.ok ? "コピーする内容がありません" : res.message,
+      });
+      return;
+    }
+    if (!shareText.trim() && res.ok) setShareText(res.text);
+    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(text).catch(() => undefined);
+    }
+    setToolsFeedback({ tone: "ok", message: "進行表テキストをクリップボードへコピーしました" });
+  };
+
+  const handleImportPack = () => {
+    const res = importCelSheetPack(shareText, customRecipes, sheet.totalFrames, importPolicy);
+    if (!res.ok) {
+      setToolsFeedback({ tone: "error", message: res.message });
+      return;
+    }
+    setCustomRecipes(res.recipes);
+    saveCustomCelRecipes(res.recipes);
+    if (res.appliedLayers && res.appliedLayers.length > 0) {
+      const xdts = celRecipeToXdtsText(res.appliedLayers, res.appliedFps, res.appliedTotalFrames);
+      celTimesheetActions.importFromXdtsText(xdts);
+    }
+    const s = res.summary;
+    const parts = [`追加 ${s.added}件`, `上書き ${s.overwritten}件`, `スキップ ${s.skipped}件`];
+    if (s.renamed > 0) parts.push(`別名 ${s.renamed}件`);
+    if (s.normalized > 0) parts.push(`補正 ${s.normalized}箇所`);
+    if (s.invalid > 0) parts.push(`無効 ${s.invalid}件`);
+    if (s.protectedBuiltIn > 0) parts.push(`既定保護 ${s.protectedBuiltIn}件`);
+    setToolsFeedback({
+      tone: s.invalid > 0 || s.normalized > 0 || s.protectedBuiltIn > 0 ? "warn" : "ok",
+      message: `取り込み完了: ${parts.join("・")}`,
+    });
+  };
+
   const handleReset = () => {
     setIsPlaying(false);
     celTimesheetActions.resetToDefault();
@@ -473,7 +641,7 @@ export function CelTimesheetStudioModal({ open, onClose }: CelTimesheetStudioMod
               disabled={sheet.undoCount === 0}
               onClick={handleUndo}
               title="元に戻す (Ctrl/Cmd+Z)"
-              className="inline-flex items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1 text-[10.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-45"
+              className="inline-flex items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1 text-[10.5px] font-medium text-[var(--text-primary)] enabled:hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               <Undo2 className="h-3 w-3" />
               <span>元に戻す</span>
@@ -484,7 +652,7 @@ export function CelTimesheetStudioModal({ open, onClose }: CelTimesheetStudioMod
               disabled={sheet.redoCount === 0}
               onClick={handleRedo}
               title="やり直す (Ctrl/Cmd+Shift+Z)"
-              className="inline-flex items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1 text-[10.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-45"
+              className="inline-flex items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1 text-[10.5px] font-medium text-[var(--text-primary)] enabled:hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               <Redo2 className="h-3 w-3" />
               <span>やり直す</span>
@@ -546,7 +714,7 @@ export function CelTimesheetStudioModal({ open, onClose }: CelTimesheetStudioMod
               type="button"
               data-testid="cel-play-btn"
               onClick={() => setIsPlaying((prev) => !prev)}
-              className="inline-flex h-[26px] items-center gap-1 rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-2.5 text-[10.5px] font-semibold text-[var(--accent-on-solid)] hover:opacity-90"
+              className="inline-flex h-[26px] items-center gap-1 rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-2.5 text-[10.5px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110"
             >
               {isPlaying ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
               <span>{isPlaying ? "停止" : "再生"}</span>
@@ -616,68 +784,407 @@ export function CelTimesheetStudioModal({ open, onClose }: CelTimesheetStudioMod
               </div>
             )}
 
+            {/* Search, Status Filter, Timing Recipes & 3-Format Progress Share Bar */}
             <div
-              data-testid="cel-timesheet-grid"
-              className="grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-4"
+              data-testid="cel-filter-bar"
+              className="flex flex-col gap-1.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2"
             >
-              {sheet.layers.map((layer) => (
-                <section
-                  key={layer.id}
-                  data-testid={`cel-layer-${layer.id}`}
-                  className="flex flex-col gap-1.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2"
+              <div className="flex flex-wrap items-center gap-1.5">
+                <div className="relative min-w-[160px] flex-1">
+                  <Search className="pointer-events-none absolute top-1/2 left-2 h-3 w-3 -translate-y-1/2 text-[var(--text-secondary)]" />
+                  <input
+                    type="text"
+                    data-testid="cel-filter-search-input"
+                    placeholder="列名・絵名・コマ番号で検索"
+                    value={filterQuery}
+                    onChange={(e) => setFilterQuery(e.target.value)}
+                    className="h-[24px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] pr-2 pl-6 text-[10.5px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)]"
+                  />
+                </div>
+                <div className="flex flex-wrap items-center gap-1">
+                  {(
+                    [
+                      ["all", "すべて"],
+                      ["active", "作画区間"],
+                      ["hold", "止め"],
+                      ["blank", "空セル"],
+                    ] as const
+                  ).map(([id, label]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      data-testid={`cel-filter-status-${id}`}
+                      aria-pressed={filterStatus === id}
+                      onClick={() => setFilterStatus(id)}
+                      className={`h-[24px] rounded-[2px] border px-2 text-[10px] font-medium transition-colors ${
+                        filterStatus === id
+                          ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                          : "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                <span
+                  data-testid="cel-filter-count"
+                  className="shrink-0 whitespace-nowrap font-timecode text-[10px] text-[var(--text-secondary)]"
                 >
-                  <div className="flex items-center justify-between border-b border-[var(--border-subtle)] pb-1">
-                    <span className="inline-flex items-center gap-1 font-semibold text-[var(--text-primary)]">
-                      <Layers className="h-3.5 w-3.5 text-[var(--accent-focus)]" />
-                      <span>{layer.name}</span>
-                    </span>
-                    <span className="text-[10px] tabular-nums text-[var(--text-secondary)]">
-                      {layer.exposures.length} 区間
+                  表示 {filteredSheet.matchedCount} / {filteredSheet.totalCount} 区間
+                </span>
+                {(filterQuery || filterStatus !== "all") && (
+                  <button
+                    type="button"
+                    data-testid="cel-filter-clear-btn"
+                    onClick={() => {
+                      setFilterQuery("");
+                      setFilterStatus("all");
+                    }}
+                    className="inline-flex h-[24px] items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                  >
+                    <X className="h-2.5 w-2.5" />
+                    解除
+                  </button>
+                )}
+              </div>
+
+              <div
+                data-testid="cel-tools-bar"
+                className="flex flex-wrap items-center gap-1.5 border-t border-[var(--border-subtle)] pt-1.5"
+              >
+                <button
+                  type="button"
+                  data-testid="cel-recipes-toggle"
+                  aria-expanded={recipesOpen}
+                  onClick={() => setRecipesOpen((prev) => !prev)}
+                  className={`inline-flex h-[24px] items-center gap-1 rounded-[2px] border px-2 text-[10px] font-medium ${
+                    recipesOpen
+                      ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                      : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                  }`}
+                >
+                  <Bookmark className="h-3 w-3" />
+                  定番レシピ ({allRecipes.length})
+                </button>
+                <button
+                  type="button"
+                  data-testid="cel-share-toggle"
+                  aria-expanded={shareOpen}
+                  onClick={() => {
+                    const nextOpen = !shareOpen;
+                    setShareOpen(nextOpen);
+                    if (nextOpen && !shareText.trim()) {
+                      const res = buildProgressExport(exportFormat);
+                      if (res.ok) setShareText(res.text);
+                    }
+                  }}
+                  className={`inline-flex h-[24px] items-center gap-1 rounded-[2px] border px-2 text-[10px] font-medium ${
+                    shareOpen
+                      ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                      : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                  }`}
+                >
+                  <Share2 className="h-3 w-3" />
+                  進行表書出・共有
+                </button>
+              </div>
+
+              {recipesOpen ? (
+                <div
+                  data-testid="cel-recipes-drawer"
+                  className="flex flex-col gap-1.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-2"
+                >
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <input
+                      type="text"
+                      data-testid="cel-recipe-name-input"
+                      placeholder="レシピ名（例：会話まばたき）"
+                      value={recipeNameDraft}
+                      onChange={(e) => setRecipeNameDraft(e.target.value)}
+                      className="h-[24px] min-w-[140px] flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-secondary)]"
+                    />
+                    <input
+                      type="text"
+                      data-testid="cel-recipe-note-input"
+                      placeholder="用途メモ（任意）"
+                      value={recipeNoteDraft}
+                      onChange={(e) => setRecipeNoteDraft(e.target.value)}
+                      className="h-[24px] min-w-[140px] flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-secondary)]"
+                    />
+                    <button
+                      type="button"
+                      data-testid="cel-recipe-save-btn"
+                      onClick={handleSaveRecipe}
+                      className="inline-flex h-[24px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-2.5 text-[10px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110"
+                    >
+                      <Save className="h-3 w-3" />
+                      保存
+                    </button>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <div className="relative min-w-0 flex-1">
+                      <Search className="pointer-events-none absolute top-1/2 left-2 h-2.5 w-2.5 -translate-y-1/2 text-[var(--text-secondary)]" />
+                      <input
+                        type="text"
+                        data-testid="cel-recipe-search-input"
+                        placeholder="レシピ名・メモで検索"
+                        value={recipeSearchQuery}
+                        onChange={(e) => setRecipeSearchQuery(e.target.value)}
+                        className="h-[22px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] pr-2 pl-6 text-[10px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-secondary)]"
+                      />
+                    </div>
+                    <span className="shrink-0 font-timecode text-[10px] text-[var(--text-secondary)]">
+                      {filteredRecipes.length}/{allRecipes.length}件
                     </span>
                   </div>
-                  <div className="flex flex-col gap-1">
-                    {layer.exposures.map((run) => {
-                      const label = run.cellKey
-                        ? (layer.cellLabels[run.cellKey] ?? "未登録")
-                        : "空セル（透過）";
-                      const isSelected =
-                        selectedLayer?.id === layer.id && selectedRun?.id === run.id;
-                      const isCurrent =
-                        resolvedSource >= run.startFrame &&
-                        resolvedSource < run.startFrame + run.durationFrames;
-                      return (
+                  <div className="grid max-h-[140px] grid-cols-1 gap-1 overflow-y-auto sm:grid-cols-2">
+                    {filteredRecipes.length === 0 ? (
+                      <p className="col-span-full m-0 py-1.5 text-center text-[10px] text-[var(--text-secondary)]">
+                        一致するレシピはありません
+                      </p>
+                    ) : (
+                      filteredRecipes.map((recipe) => (
+                        <div
+                          key={`${recipe.builtIn ? "bi" : "cu"}:${recipe.name}`}
+                          data-testid={`cel-recipe-item-${recipe.name}`}
+                          className="flex items-start justify-between gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => handleApplyRecipe(recipe)}
+                            className="flex min-w-0 flex-1 flex-col items-start gap-0.5 text-left"
+                          >
+                            <span className="flex w-full min-w-0 items-center gap-1">
+                              <span className="truncate text-[10px] font-semibold text-[var(--text-primary)]">
+                                {recipe.name}
+                              </span>
+                              {recipe.builtIn ? (
+                                <span className="shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 text-[10px] text-[var(--text-secondary)]">
+                                  既定
+                                </span>
+                              ) : null}
+                            </span>
+                            {recipe.note ? (
+                              <span className="line-clamp-1 w-full text-[10px] text-[var(--text-secondary)]">
+                                {recipe.note}
+                              </span>
+                            ) : null}
+                          </button>
+                          {!recipe.builtIn ? (
+                            <div className="flex shrink-0 items-center gap-0.5">
+                              <button
+                                type="button"
+                                aria-label={`${recipe.name} をお気に入り切替`}
+                                aria-pressed={recipe.favorite}
+                                onClick={() => handleToggleFavoriteRecipe(recipe.name)}
+                                className={`inline-flex h-5 w-5 items-center justify-center rounded-[2px] border ${
+                                  recipe.favorite
+                                    ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                                    : "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                                }`}
+                              >
+                                <Star
+                                  className="h-2.5 w-2.5"
+                                  fill={recipe.favorite ? "currentColor" : "none"}
+                                />
+                              </button>
+                              <button
+                                type="button"
+                                aria-label={`${recipe.name} を削除`}
+                                onClick={() => handleDeleteRecipe(recipe.name)}
+                                className="inline-flex h-5 w-5 items-center justify-center rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--btn-danger-bg)] hover:text-[var(--btn-danger-fg)]"
+                              >
+                                <Trash2 className="h-2.5 w-2.5" />
+                              </button>
+                            </div>
+                          ) : null}
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+              ) : null}
+
+              {shareOpen ? (
+                <div
+                  data-testid="cel-share-drawer"
+                  className="flex flex-col gap-1.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-2"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-1.5">
+                    <div className="flex items-center gap-1">
+                      {(["markdown", "csv", "json"] as const).map((fmt) => (
                         <button
-                          key={run.id}
+                          key={fmt}
                           type="button"
-                          data-testid={`cel-run-${run.id}`}
-                          onClick={() => syncEditorFromRun(layer.id, run.id)}
-                          className={`flex w-full flex-col gap-0.5 rounded-[2px] border px-2 py-1 text-left text-[10.5px] transition-colors ${
-                            isSelected
-                              ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
-                              : run.cellKey === null
-                                ? "border-dashed border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:border-[var(--accent-focus)]"
-                                : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:border-[var(--accent-focus)]"
+                          data-testid={`cel-export-format-${fmt}`}
+                          aria-pressed={exportFormat === fmt}
+                          onClick={() => {
+                            setExportFormat(fmt);
+                            const res = buildProgressExport(fmt);
+                            if (res.ok) setShareText(res.text);
+                          }}
+                          className={`h-[22px] rounded-[2px] border px-2 text-[10px] font-medium ${
+                            exportFormat === fmt
+                              ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                              : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
                           }`}
                         >
-                          <div className="flex items-center justify-between gap-1 tabular-nums">
-                            <span className="font-semibold">
-                              {isCurrent ? "▸ " : ""}
-                              {run.startFrame + 1}〜{run.startFrame + run.durationFrames} コマ
-                            </span>
-                            <span className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0.5 text-[10px] text-[var(--text-secondary)]">
-                              {run.hold ? "止め" : `${run.durationFrames}コマ打ち`}
-                            </span>
-                          </div>
-                          <div className="truncate text-[10px] text-[var(--text-secondary)]">
-                            {label}
-                          </div>
+                          {fmt === "markdown" ? "Markdown" : fmt.toUpperCase()}
                         </button>
-                      );
-                    })}
+                      ))}
+                    </div>
+                    <label className="flex items-center gap-1 text-[10px] text-[var(--text-secondary)]">
+                      <span className="whitespace-nowrap">重複時の扱い</span>
+                      <select
+                        data-testid="cel-import-policy-select"
+                        value={importPolicy}
+                        onChange={(e) => setImportPolicy(e.target.value as CelImportPolicy)}
+                        className="h-[22px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-primary)] outline-none"
+                      >
+                        <option value="rename">別名追加</option>
+                        <option value="overwrite">上書き</option>
+                        <option value="skip">スキップ</option>
+                      </select>
+                    </label>
                   </div>
-                </section>
-              ))}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      data-testid="cel-export-progress-btn"
+                      onClick={() => handleExportProgress(exportFormat)}
+                      className="inline-flex h-[24px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                    >
+                      <Download className="h-3 w-3" />
+                      書き出し
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="cel-share-copy-btn"
+                      onClick={handleCopyShareText}
+                      className="inline-flex h-[24px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                    >
+                      <Copy className="h-3 w-3" />
+                      コピー
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="cel-share-import-btn"
+                      onClick={handleImportPack}
+                      className="inline-flex h-[24px] items-center gap-1 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-active)]"
+                    >
+                      <Upload className="h-3 w-3" />
+                      JSON取り込み
+                    </button>
+                  </div>
+                  <textarea
+                    data-testid="cel-share-textarea"
+                    rows={4}
+                    placeholder="書き出した進行表、または受け取った共有 JSON を貼り付け"
+                    value={shareText}
+                    onChange={(e) => setShareText(e.target.value)}
+                    className="w-full resize-y rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-1.5 font-mono text-[10px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-secondary)]"
+                  />
+                </div>
+              ) : null}
+
+              {toolsFeedback ? (
+                <div
+                  role={toolsFeedback.tone === "error" ? "alert" : "status"}
+                  data-testid="cel-tools-feedback"
+                  className={`rounded-[2px] border px-2 py-1 text-[10px] ${
+                    toolsFeedback.tone === "error"
+                      ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
+                      : toolsFeedback.tone === "warn"
+                        ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                        : "border-[var(--status-ok)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
+                  }`}
+                >
+                  {toolsFeedback.message}
+                </div>
+              ) : null}
             </div>
+
+            {filteredSheet.matchedCount === 0 ? (
+              <div
+                data-testid="cel-filter-empty"
+                className="flex flex-col items-center justify-center gap-1.5 rounded-[3px] border border-dashed border-[var(--border-default)] bg-[var(--bg-surface)] p-4 text-center text-[10.5px] text-[var(--text-secondary)]"
+              >
+                <span>条件に一致するセル区間が見つかりませんでした。</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFilterQuery("");
+                    setFilterStatus("all");
+                  }}
+                  className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-0.5 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                >
+                  絞り込みを解除
+                </button>
+              </div>
+            ) : (
+              <div
+                data-testid="cel-timesheet-grid"
+                className="grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-4"
+              >
+                {filteredSheet.layers.map((layer) => (
+                  <section
+                    key={layer.id}
+                    data-testid={`cel-layer-${layer.id}`}
+                    className="flex flex-col gap-1.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2"
+                  >
+                    <div className="flex items-center justify-between border-b border-[var(--border-subtle)] pb-1">
+                      <span className="inline-flex items-center gap-1 font-semibold text-[var(--text-primary)]">
+                        <Layers className="h-3.5 w-3.5 text-[var(--accent-focus)]" />
+                        <span>{layer.name}</span>
+                      </span>
+                      <span className="text-[10px] tabular-nums text-[var(--text-secondary)]">
+                        {layer.exposures.length} 区間
+                      </span>
+                    </div>
+                    <div className="flex flex-col gap-1">
+                      {layer.exposures.map((run) => {
+                        const label = run.cellKey
+                          ? (layer.cellLabels[run.cellKey] ?? "未登録")
+                          : "空セル（透過）";
+                        const isSelected =
+                          selectedLayer?.id === layer.id && selectedRun?.id === run.id;
+                        const isCurrent =
+                          resolvedSource >= run.startFrame &&
+                          resolvedSource < run.startFrame + run.durationFrames;
+                        return (
+                          <button
+                            key={run.id}
+                            type="button"
+                            data-testid={`cel-run-${run.id}`}
+                            onClick={() => syncEditorFromRun(layer.id, run.id)}
+                            className={`flex w-full flex-col gap-0.5 rounded-[2px] border px-2 py-1 text-left text-[10.5px] transition-colors ${
+                              isSelected
+                                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
+                                : run.cellKey === null
+                                  ? "border-dashed border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:border-[var(--accent-focus)]"
+                                  : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:border-[var(--accent-focus)]"
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-1 tabular-nums">
+                              <span className="font-semibold">
+                                {isCurrent ? "▸ " : ""}
+                                {run.startFrame + 1}〜{run.startFrame + run.durationFrames} コマ
+                              </span>
+                              <span className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0.5 text-[10px] text-[var(--text-secondary)]">
+                                {run.hold ? "止め" : `${run.durationFrames}コマ打ち`}
+                              </span>
+                            </div>
+                            <div className="truncate text-[10px] text-[var(--text-secondary)]">
+                              {label}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </section>
+                ))}
+              </div>
+            )}
 
             {/* Quick Operations (preserved from #490) */}
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
@@ -697,7 +1204,7 @@ export function CelTimesheetStudioModal({ open, onClose }: CelTimesheetStudioMod
                     type="button"
                     data-testid="cel-update-mouth-btn"
                     onClick={handleUpdateMouth}
-                    className="inline-flex shrink-0 items-center gap-1 rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-2.5 py-1 text-[11px] font-semibold text-[var(--accent-on-solid)] hover:opacity-90"
+                    className="inline-flex shrink-0 items-center gap-1 rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-2.5 py-1 text-[11px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110"
                   >
                     <RefreshCw className="h-3 w-3" />
                     <span>一括反映</span>
@@ -842,7 +1349,7 @@ export function CelTimesheetStudioModal({ open, onClose }: CelTimesheetStudioMod
                     type="button"
                     data-testid="cel-edit-apply-btn"
                     onClick={handleApplyEdit}
-                    className="w-full rounded-[3px] bg-[var(--accent-focus)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--accent-on-solid)] hover:opacity-90"
+                    className="w-full rounded-[3px] bg-[var(--accent-focus)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110"
                   >
                     この内容で区間を更新
                   </button>
@@ -879,7 +1386,7 @@ export function CelTimesheetStudioModal({ open, onClose }: CelTimesheetStudioMod
                       type="button"
                       data-testid="cel-delete-btn"
                       onClick={handleDelete}
-                      className="inline-flex items-center justify-center gap-0.5 rounded-[3px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-1.5 py-1 text-[10px] text-[var(--btn-danger-fg)] hover:opacity-90"
+                      className="inline-flex items-center justify-center gap-0.5 rounded-[3px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-1.5 py-1 text-[10px] text-[var(--btn-danger-fg)] enabled:hover:bg-[var(--btn-danger-bg-hover)]"
                     >
                       <Trash2 className="h-3 w-3" />
                       <span>削除</span>
@@ -942,7 +1449,7 @@ export function CelTimesheetStudioModal({ open, onClose }: CelTimesheetStudioMod
                   type="button"
                   data-testid="cel-xdts-export-btn"
                   onClick={handleExportXdts}
-                  className="inline-flex items-center justify-center gap-1 rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 py-1 text-[10.5px] font-semibold text-[var(--text-primary)] hover:opacity-90"
+                  className="inline-flex items-center justify-center gap-1 rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 py-1 text-[10.5px] font-semibold text-[var(--text-primary)] enabled:hover:bg-[var(--bg-active)]"
                 >
                   <span>XDTS へ書き出し</span>
                 </button>
@@ -988,7 +1495,7 @@ export function CelTimesheetStudioModal({ open, onClose }: CelTimesheetStudioMod
                   type="button"
                   data-testid="cel-xdts-import-btn"
                   onClick={handleImportXdts}
-                  className="inline-flex flex-1 items-center justify-center gap-1 rounded-[3px] bg-[var(--accent-focus)] px-2 py-1 text-[10.5px] font-semibold text-[var(--accent-on-solid)] hover:opacity-90"
+                  className="inline-flex flex-1 items-center justify-center gap-1 rounded-[3px] bg-[var(--accent-focus)] px-2 py-1 text-[10.5px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110"
                 >
                   <Upload className="h-3 w-3" />
                   <span>XDTS から取り込む</span>
