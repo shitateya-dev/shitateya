@@ -136,11 +136,29 @@ enum SpillChannel {
 }
 
 #[inline]
+fn normalize_zero(v: f64) -> f64 {
+    if v == 0.0 {
+        0.0
+    } else {
+        v
+    }
+}
+
+#[inline]
 fn clamp01(v: f64) -> f64 {
     if !v.is_finite() {
         0.0
     } else {
-        v.clamp(0.0, 1.0)
+        normalize_zero(v.clamp(0.0, 1.0))
+    }
+}
+
+#[inline]
+fn sanitize_scale(scale: f64) -> f64 {
+    if scale.is_finite() && scale > 0.0 {
+        scale.clamp(0.1, 1.0)
+    } else {
+        1.0
     }
 }
 
@@ -155,15 +173,15 @@ fn rgb_to_ycbcr709(r: f64, g: f64, b: f64) -> (f64, f64, f64) {
     let r0 = clamp01(r);
     let g0 = clamp01(g);
     let b0 = clamp01(b);
-    let y = REC709_KR * r0 + REC709_KG * g0 + REC709_KB * b0;
-    let cb = (b0 - y) / REC709_CB_DIVISOR;
-    let cr = (r0 - y) / REC709_CR_DIVISOR;
+    let y = normalize_zero(REC709_KR * r0 + REC709_KG * g0 + REC709_KB * b0);
+    let cb = normalize_zero((b0 - y) / REC709_CB_DIVISOR);
+    let cr = normalize_zero((r0 - y) / REC709_CR_DIVISOR);
     (y, cb, cr)
 }
 
 #[inline]
 fn compute_rec709_luma(r: f64, g: f64, b: f64) -> f64 {
-    REC709_KR * clamp01(r) + REC709_KG * clamp01(g) + REC709_KB * clamp01(b)
+    normalize_zero(REC709_KR * clamp01(r) + REC709_KG * clamp01(g) + REC709_KB * clamp01(b))
 }
 
 #[inline]
@@ -176,6 +194,9 @@ fn compute_chroma_matte_alpha(
     similarity: f64,
     smoothness: f64,
 ) -> f64 {
+    if !key_cb.is_finite() || !key_cr.is_finite() {
+        return 1.0;
+    }
     let (_, cb, cr) = rgb_to_ycbcr709(r, g, b);
     let dist = (cb - key_cb).hypot(cr - key_cr);
     let sim = clamp01(similarity);
@@ -276,54 +297,57 @@ fn apply_spill_suppression_rgb(
     channel: SpillChannel,
     strength: f64,
 ) -> (f64, f64, f64) {
+    let r0 = clamp01(r);
+    let g0 = clamp01(g);
+    let b0 = clamp01(b);
     let s = clamp01(strength);
     if s <= 1e-6 {
-        return (r, g, b);
+        return (r0, g0, b0);
     }
     match channel {
         SpillChannel::Green => {
-            let avg_other = (r + b) * 0.5;
-            let spill = (g - avg_other).max(0.0);
+            let avg_other = (r0 + b0) * 0.5;
+            let spill = (g0 - avg_other).max(0.0);
             if spill <= 1e-6 {
-                return (r, g, b);
+                return (r0, g0, b0);
             }
             let reduction = spill * s;
-            let g_suppressed = g - reduction;
+            let g_suppressed = g0 - reduction;
             let luma_delta = REC709_KG * reduction;
             (
-                clamp01(r + luma_delta),
+                clamp01(r0 + luma_delta),
                 clamp01(g_suppressed + luma_delta),
-                clamp01(b + luma_delta),
+                clamp01(b0 + luma_delta),
             )
         }
         SpillChannel::Blue => {
-            let avg_other = (r + g) * 0.5;
-            let spill = (b - avg_other).max(0.0);
+            let avg_other = (r0 + g0) * 0.5;
+            let spill = (b0 - avg_other).max(0.0);
             if spill <= 1e-6 {
-                return (r, g, b);
+                return (r0, g0, b0);
             }
             let reduction = spill * s;
-            let b_suppressed = b - reduction;
+            let b_suppressed = b0 - reduction;
             let luma_delta = REC709_KB * reduction;
             (
-                clamp01(r + luma_delta),
-                clamp01(g + luma_delta),
+                clamp01(r0 + luma_delta),
+                clamp01(g0 + luma_delta),
                 clamp01(b_suppressed + luma_delta),
             )
         }
         SpillChannel::Red => {
-            let avg_other = (g + b) * 0.5;
-            let spill = (r - avg_other).max(0.0);
+            let avg_other = (g0 + b0) * 0.5;
+            let spill = (r0 - avg_other).max(0.0);
             if spill <= 1e-6 {
-                return (r, g, b);
+                return (r0, g0, b0);
             }
             let reduction = spill * s;
-            let r_suppressed = r - reduction;
+            let r_suppressed = r0 - reduction;
             let luma_delta = REC709_KR * reduction;
             (
                 clamp01(r_suppressed + luma_delta),
-                clamp01(g + luma_delta),
-                clamp01(b + luma_delta),
+                clamp01(g0 + luma_delta),
+                clamp01(b0 + luma_delta),
             )
         }
     }
@@ -333,7 +357,12 @@ fn morph_pass_2d(src: &[f32], width: usize, height: usize, radius: usize, erode:
     if radius == 0 || width == 0 || height == 0 {
         return src.to_vec();
     }
-    let len = width * height;
+    let Some(len) = width.checked_mul(height) else {
+        return src.to_vec();
+    };
+    if src.len() < len {
+        return src.to_vec();
+    }
     let mut horiz = vec![0.0_f32; len];
     let mut out = vec![0.0_f32; len];
 
@@ -341,7 +370,7 @@ fn morph_pass_2d(src: &[f32], width: usize, height: usize, radius: usize, erode:
         let row = y * width;
         for x in 0..width {
             let x_start = x.saturating_sub(radius);
-            let x_end = (x + radius).min(width - 1);
+            let x_end = x.saturating_add(radius).min(width - 1);
             let mut best = if erode { 1.0_f32 } else { 0.0_f32 };
             for k in x_start..=x_end {
                 let val = src[row + k];
@@ -355,7 +384,7 @@ fn morph_pass_2d(src: &[f32], width: usize, height: usize, radius: usize, erode:
 
     for y in 0..height {
         let y_start = y.saturating_sub(radius);
-        let y_end = (y + radius).min(height - 1);
+        let y_end = y.saturating_add(radius).min(height - 1);
         for x in 0..width {
             let mut best = if erode { 1.0_f32 } else { 0.0_f32 };
             for k in y_start..=y_end {
@@ -388,7 +417,7 @@ fn apply_matte_choke_2d(
     }
 
     let erode = c > 0.0;
-    let scaled_radius = c.abs() * MAX_CHOKE_RADIUS_PX * scale.clamp(0.1, 1.0);
+    let scaled_radius = c.abs() * MAX_CHOKE_RADIUS_PX * sanitize_scale(scale);
     let radius_ceil = (scaled_radius.ceil() as usize).max(1);
     let radius_floor = scaled_radius.floor() as usize;
     let frac = (scaled_radius - (radius_floor as f64)) as f32;
@@ -404,7 +433,7 @@ fn apply_matte_choke_2d(
     let upper = morph_pass_2d(&matte, width, height, radius_ceil, erode);
     let mut blended = vec![0.0_f32; matte.len()];
     for i in 0..blended.len() {
-        blended[i] = base[i] + (upper[i] - base[i]) * frac;
+        blended[i] = clamp01(f64::from(base[i] + (upper[i] - base[i]) * frac)) as f32;
     }
     blended
 }
@@ -414,7 +443,12 @@ fn box_blur_2d(src: &[f32], width: usize, height: usize, radius: usize) -> Vec<f
     if radius == 0 || width == 0 || height == 0 {
         return src.to_vec();
     }
-    let len = width * height;
+    let Some(len) = width.checked_mul(height) else {
+        return src.to_vec();
+    };
+    if src.len() < len {
+        return src.to_vec();
+    }
     let mut horiz = vec![0.0_f32; len];
     let mut out = vec![0.0_f32; len];
 
@@ -427,10 +461,10 @@ fn box_blur_2d(src: &[f32], width: usize, height: usize, radius: usize) -> Vec<f
             sum += f64::from(src[row + k]);
         }
         let mut count = (init_end + 1) as f64;
-        horiz[row] = (sum / count) as f32;
+        horiz[row] = clamp01(sum / count) as f32;
 
         for x in 1..width {
-            if x + radius < width {
+            if x.saturating_add(radius) < width {
                 sum += f64::from(src[row + x + radius]);
                 count += 1.0;
             }
@@ -438,7 +472,7 @@ fn box_blur_2d(src: &[f32], width: usize, height: usize, radius: usize) -> Vec<f
                 sum -= f64::from(src[row + x - radius - 1]);
                 count -= 1.0;
             }
-            horiz[row + x] = (sum / count.max(1.0)) as f32;
+            horiz[row + x] = clamp01(sum / count.max(1.0)) as f32;
         }
     }
 
@@ -450,10 +484,10 @@ fn box_blur_2d(src: &[f32], width: usize, height: usize, radius: usize) -> Vec<f
             sum += f64::from(horiz[k * width + x]);
         }
         let mut count = (init_end + 1) as f64;
-        out[x] = (sum / count) as f32;
+        out[x] = clamp01(sum / count) as f32;
 
         for y in 1..height {
-            if y + radius < height {
+            if y.saturating_add(radius) < height {
                 sum += f64::from(horiz[(y + radius) * width + x]);
                 count += 1.0;
             }
@@ -461,7 +495,7 @@ fn box_blur_2d(src: &[f32], width: usize, height: usize, radius: usize) -> Vec<f
                 sum -= f64::from(horiz[(y - radius - 1) * width + x]);
                 count -= 1.0;
             }
-            out[y * width + x] = (sum / count.max(1.0)) as f32;
+            out[y * width + x] = clamp01(sum / count.max(1.0)) as f32;
         }
     }
 
@@ -479,7 +513,7 @@ fn apply_matte_feather_2d(
     if f < 1e-4 || width == 0 || height == 0 {
         return matte;
     }
-    let scaled_radius = f * MAX_FEATHER_RADIUS_PX * scale.clamp(0.1, 1.0);
+    let scaled_radius = f * MAX_FEATHER_RADIUS_PX * sanitize_scale(scale);
     let radius_floor = scaled_radius.floor() as usize;
     let radius_ceil = (scaled_radius.ceil() as usize).max(1);
     let frac = (scaled_radius - (radius_floor as f64)) as f32;
@@ -501,7 +535,7 @@ fn apply_matte_feather_2d(
     let upper = blur_once(&matte, radius_ceil);
     let mut blended = vec![0.0_f32; matte.len()];
     for i in 0..blended.len() {
-        blended[i] = base[i] + (upper[i] - base[i]) * frac;
+        blended[i] = clamp01(f64::from(base[i] + (upper[i] - base[i]) * frac)) as f32;
     }
     blended
 }
@@ -528,16 +562,17 @@ pub fn apply_clip_keyer_rgba_scaled(
     }
     let w = width as usize;
     let h = height as usize;
-    let pixel_count = w.saturating_mul(h);
-    if pixel_count == 0 || rgba.len() < pixel_count.saturating_mul(4) {
+    let Some(pixel_count) = w.checked_mul(h) else {
+        return;
+    };
+    let Some(required_len) = pixel_count.checked_mul(4) else {
+        return;
+    };
+    if pixel_count == 0 || rgba.len() < required_len {
         return;
     }
 
-    let scale = if preview_scale.is_finite() && preview_scale > 0.0 {
-        preview_scale.clamp(0.1, 1.0)
-    } else {
-        1.0
-    };
+    let scale = sanitize_scale(preview_scale);
 
     let key_rgb = [
         f64::from(spec.key_color[0]) / 255.0,
@@ -595,7 +630,7 @@ pub fn apply_clip_keyer_rgba_scaled(
         if src_a_u8 == 0 {
             continue;
         }
-        let m = f64::from(m_raw).clamp(0.0, 1.0);
+        let m = clamp01(f64::from(m_raw));
         let final_matte = if spec.invert { 1.0 - m } else { m };
         let src_a = f64::from(src_a_u8) / 255.0;
         rgba[idx + 3] = (clamp01(src_a * final_matte) * 255.0).round() as u8;
@@ -745,5 +780,46 @@ mod tests {
         assert_eq!(parsed, ClipKeyerSpec::default());
         assert!(!parsed.is_active());
         assert!(parsed.validate().is_ok());
+    }
+
+    #[test]
+    fn negative_zero_nonfinite_scale_and_blur_bounds() {
+        let pos_zero_bits = 0.0_f64.to_bits();
+        assert_eq!(clamp01(-0.0).to_bits(), pos_zero_bits);
+        assert_eq!(clamp01(f64::NAN).to_bits(), pos_zero_bits);
+        assert_eq!(clamp01(f64::NEG_INFINITY).to_bits(), pos_zero_bits);
+        let (y, cb, cr) = rgb_to_ycbcr709(-0.0, -0.0, -0.0);
+        assert_eq!(y.to_bits(), pos_zero_bits);
+        assert_eq!(cb.to_bits(), pos_zero_bits);
+        assert_eq!(cr.to_bits(), pos_zero_bits);
+        assert_eq!(
+            compute_rec709_luma(-0.0, -0.0, -0.0).to_bits(),
+            pos_zero_bits
+        );
+
+        let (sr, sg, sb) =
+            apply_spill_suppression_rgb(f64::NAN, -0.0, 2.0, SpillChannel::Green, 0.0);
+        assert_eq!(sr.to_bits(), pos_zero_bits);
+        assert_eq!(sg.to_bits(), pos_zero_bits);
+        assert_eq!(sb, 1.0);
+
+        let alpha_nf = compute_chroma_matte_alpha(0.0, 1.0, 0.0, f64::NAN, 0.0, 0.2, 0.0);
+        assert_eq!(alpha_nf, 1.0);
+
+        // Non-finite scale must sanitize to 1.0 instead of poisoning the matte with NaN.
+        let sample = vec![0.0_f32, 0.0, 1.0, 1.0];
+        let choked_nf = apply_matte_choke_2d(sample.clone(), 2, 2, 0.37, f64::NAN);
+        let choked_1 = apply_matte_choke_2d(sample.clone(), 2, 2, 0.37, 1.0);
+        assert_eq!(choked_nf, choked_1);
+        let feather_nf = apply_matte_feather_2d(sample.clone(), 2, 2, 0.31, f64::NAN);
+        let feather_1 = apply_matte_feather_2d(sample, 2, 2, 0.31, 1.0);
+        assert_eq!(feather_nf, feather_1);
+
+        // Running-sum blur stays strictly within [+0.0, 1.0].
+        let blurred = box_blur_2d(&[-0.0_f32, 1.5, f32::NAN, 0.5], 2, 2, 1);
+        for v in blurred {
+            assert!(v.is_finite() && (0.0..=1.0).contains(&v));
+            assert!(!v.is_sign_negative());
+        }
     }
 }

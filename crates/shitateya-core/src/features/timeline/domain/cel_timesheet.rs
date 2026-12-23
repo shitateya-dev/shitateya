@@ -57,6 +57,38 @@ pub struct CelFrameLayerHit {
     pub asset_path: String,
 }
 
+fn has_forbidden_text_char(raw: &str) -> bool {
+    raw.chars().any(|c| {
+        c.is_control()
+            || matches!(c, '\u{2028}' | '\u{2029}' | '\u{feff}')
+            || (c.is_whitespace() && !c.is_ascii_whitespace())
+    })
+}
+
+fn validate_raw_text(label: &str, raw: &str) -> Result<(), TimelineError> {
+    if has_forbidden_text_char(raw) {
+        return Err(TimelineError::InvalidSpec(format!(
+            "{label} must not contain control, invisible, or non-ASCII whitespace characters"
+        )));
+    }
+    if raw.trim().is_empty() {
+        return Err(TimelineError::InvalidSpec(format!(
+            "{label} must not be empty"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_canonical_key(label: &str, raw: &str) -> Result<(), TimelineError> {
+    validate_raw_text(label, raw)?;
+    if raw != raw.trim() {
+        return Err(TimelineError::InvalidSpec(format!(
+            "{label} must not have leading or trailing whitespace"
+        )));
+    }
+    Ok(())
+}
+
 /// Maps an output frame index under a playback speed factor to a single integer source frame.
 /// Always floors to guarantee step (non-interpolated) selection with zero blending across cells.
 pub fn map_output_frame_to_source_frame(
@@ -75,6 +107,9 @@ pub fn map_output_frame_to_source_frame(
         ));
     }
     let product = f64::from(output_frame) * speed_factor;
+    if !product.is_finite() {
+        return Ok(total_frames - 1);
+    }
     let nearest = product.round();
     let tol = 1e-12 * product.abs().max(1.0);
     let raw = if (nearest - product).abs() <= tol {
@@ -95,22 +130,25 @@ impl CelTimesheetSpec {
         }
         let mut seen_layer_ids = std::collections::BTreeSet::new();
         for layer in &self.layers {
-            if layer.id.trim().is_empty() || layer.name.trim().is_empty() {
-                return Err(TimelineError::InvalidSpec(
-                    "Timesheet layer id and name must not be empty".to_string(),
-                ));
-            }
-            if !seen_layer_ids.insert(layer.id.as_str()) {
+            validate_canonical_key("Timesheet layer id", &layer.id)?;
+            validate_raw_text("Timesheet layer name", &layer.name)?;
+            if !seen_layer_ids.insert(layer.id.trim()) {
                 return Err(TimelineError::InvalidSpec(format!(
                     "Duplicate timesheet layer id '{}'",
                     layer.id
                 )));
             }
+            let mut seen_cell_keys = std::collections::BTreeSet::new();
             for (cell_key, asset_path) in &layer.cells {
-                if cell_key.trim().is_empty() || asset_path.trim().is_empty() {
+                validate_canonical_key(&format!("Cell key on layer '{}'", layer.name), cell_key)?;
+                validate_raw_text(
+                    &format!("Cell asset path on layer '{}'", layer.name),
+                    asset_path,
+                )?;
+                if !seen_cell_keys.insert(cell_key.trim()) {
                     return Err(TimelineError::InvalidSpec(format!(
-                        "Cell key and asset path must not be empty on layer '{}'",
-                        layer.name
+                        "Duplicate cell key '{}' on layer '{}'",
+                        cell_key, layer.name
                     )));
                 }
             }
@@ -143,6 +181,10 @@ impl CelTimesheetSpec {
                     )));
                 }
                 if let Some(ref key) = run.cell_key {
+                    validate_canonical_key(
+                        &format!("Exposure cell key on layer '{}'", layer.name),
+                        key,
+                    )?;
                     if !layer.cells.contains_key(key) {
                         return Err(TimelineError::InvalidSpec(format!(
                             "Unknown cell key '{}' referenced on layer '{}'",
@@ -169,10 +211,19 @@ impl CelTimesheetSpec {
 
         let mut hits = Vec::new();
         for layer in sorted_layers {
-            if let Some(run) = layer.exposures.iter().find(|r| {
-                frame_index >= r.start_frame
-                    && frame_index < r.start_frame.saturating_add(r.duration_frames)
-            }) {
+            let mut matched_run: Option<&CelExposureRun> = None;
+            for r in &layer.exposures {
+                let end = r
+                    .start_frame
+                    .checked_add(r.duration_frames)
+                    .ok_or_else(|| {
+                        TimelineError::InvalidSpec("Exposure frame range overflow".to_string())
+                    })?;
+                if matched_run.is_none() && frame_index >= r.start_frame && frame_index < end {
+                    matched_run = Some(r);
+                }
+            }
+            if let Some(run) = matched_run {
                 if let Some(ref key) = run.cell_key {
                     let path = layer.cells.get(key).ok_or_else(|| {
                         TimelineError::InvalidSpec(format!(
@@ -201,11 +252,7 @@ impl CelTimesheetSpec {
         cell_key: &str,
         new_asset_path: String,
     ) -> Result<(), TimelineError> {
-        if new_asset_path.trim().is_empty() {
-            return Err(TimelineError::InvalidSpec(
-                "Replacement cell asset path must not be empty".to_string(),
-            ));
-        }
+        validate_raw_text("Replacement cell asset path", &new_asset_path)?;
         let matching_count = self.layers.iter().filter(|l| l.id == layer_id).count();
         if matching_count > 1 {
             return Err(TimelineError::InvalidSpec(format!(
@@ -266,6 +313,7 @@ impl CelTimesheetSpec {
 pub const XDTS_HEADER_LINE: &str = "exchangeDigitalTimeSheet Save Data";
 pub const XDTS_BLANK_VALUE: &str = "SYMBOL_NULL_CELL";
 pub const MAX_XDTS_DURATION: u32 = 1_000_000;
+pub const MAX_XDTS_FPS: u32 = 240;
 
 /// Converts a validated `CelTimesheetSpec` into Toei XDTS v5 text
 /// (`exchangeDigitalTimeSheet Save Data` header + JSON).
@@ -276,6 +324,18 @@ pub const MAX_XDTS_DURATION: u32 = 1_000_000;
 /// `header.shitateyaCelMeta` for lossless round-trip.
 pub fn cel_timesheet_to_xdts_text(sheet: &CelTimesheetSpec) -> Result<String, TimelineError> {
     sheet.validate()?;
+    if sheet.fps > MAX_XDTS_FPS {
+        return Err(TimelineError::InvalidSpec(format!(
+            "XDTS fps must be within 1..={MAX_XDTS_FPS} (got {})",
+            sheet.fps
+        )));
+    }
+    if sheet.total_frames > MAX_XDTS_DURATION {
+        return Err(TimelineError::InvalidSpec(format!(
+            "XDTS duration must be within 1..={MAX_XDTS_DURATION} (got {})",
+            sheet.total_frames
+        )));
+    }
     let mut sorted_layers: Vec<&CelSheetLayer> = sheet.layers.iter().collect();
     sorted_layers.sort_by_key(|l| (l.z_order, l.id.as_str()));
     let total_frames = sheet.total_frames;
@@ -296,7 +356,10 @@ pub fn cel_timesheet_to_xdts_text(sheet: &CelTimesheetSpec) -> Result<String, Ti
             }
             let end = run
                 .start_frame
-                .saturating_add(run.duration_frames)
+                .checked_add(run.duration_frames)
+                .ok_or_else(|| {
+                    TimelineError::InvalidSpec("Exposure frame range overflow".to_string())
+                })?
                 .min(total_frames);
             let value = match run.cell_key {
                 Some(ref key) => key.clone(),
@@ -402,12 +465,28 @@ pub fn xdts_text_to_cel_timesheet(
     cell_assets: Option<&BTreeMap<String, BTreeMap<String, String>>>,
 ) -> Result<CelTimesheetSpec, TimelineError> {
     let stripped = raw_text.strip_prefix('\u{feff}').unwrap_or(raw_text);
+    if stripped.starts_with('\u{feff}') {
+        return Err(TimelineError::InvalidSpec(
+            "XDTS text contains multiple leading BOM characters".to_string(),
+        ));
+    }
     let normalized = stripped.replace("\r\n", "\n").replace('\r', "\n");
     if normalized.trim().is_empty() {
         return Err(TimelineError::InvalidSpec("XDTS text is empty".to_string()));
     }
     let body = match normalized.split_once('\n') {
-        Some((first, rest)) if first.trim() == XDTS_HEADER_LINE => rest,
+        Some((first, rest)) if first.contains(XDTS_HEADER_LINE) => {
+            if has_forbidden_text_char(first) {
+                return Err(TimelineError::InvalidSpec(
+                    "XDTS header line contains forbidden control, invisible, or non-ASCII whitespace characters".to_string(),
+                ));
+            }
+            if first.trim() == XDTS_HEADER_LINE {
+                rest
+            } else {
+                normalized.as_str()
+            }
+        }
         None if normalized.trim() == XDTS_HEADER_LINE => "",
         _ => normalized.as_str(),
     };
@@ -445,30 +524,51 @@ pub fn xdts_text_to_cel_timesheet(
         for h in headers {
             if h.get("fieldId").and_then(serde_json::Value::as_i64) == Some(0) {
                 if let Some(names) = h.get("names").and_then(serde_json::Value::as_array) {
-                    header_names = names
-                        .iter()
-                        .map(|v| {
-                            v.as_str()
-                                .map(str::to_string)
-                                .unwrap_or_else(|| v.to_string())
-                        })
-                        .collect();
+                    let mut validated_names = Vec::with_capacity(names.len());
+                    for v in names {
+                        match v {
+                            serde_json::Value::String(s) => {
+                                if has_forbidden_text_char(s) {
+                                    return Err(TimelineError::InvalidSpec(
+                                        "XDTS header layer name contains forbidden control, invisible, or non-ASCII whitespace characters".to_string(),
+                                    ));
+                                }
+                                validated_names.push(s.clone());
+                            }
+                            other => validated_names.push(other.to_string()),
+                        }
+                    }
+                    header_names = validated_names;
                     break;
                 }
             }
         }
     }
 
-    let meta_obj = root_obj
+    let meta_obj = match root_obj
         .get("header")
         .and_then(serde_json::Value::as_object)
         .and_then(|h| h.get("shitateyaCelMeta"))
-        .and_then(serde_json::Value::as_object);
-    let fps = meta_obj
-        .and_then(|m| m.get("fps"))
-        .and_then(serde_json::Value::as_u64)
-        .filter(|&f| f > 0 && f <= 240)
-        .map_or(24, |f| f as u32);
+    {
+        None | Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::Object(obj)) => Some(obj),
+        Some(_) => {
+            return Err(TimelineError::InvalidSpec(
+                "XDTS shitateyaCelMeta must be a JSON object".to_string(),
+            ));
+        }
+    };
+    let fps = match meta_obj.and_then(|m| m.get("fps")) {
+        None | Some(serde_json::Value::Null) => 24,
+        Some(v) => v
+            .as_u64()
+            .filter(|&f| f > 0 && f <= u64::from(MAX_XDTS_FPS))
+            .ok_or_else(|| {
+                TimelineError::InvalidSpec(format!(
+                    "XDTS shitateyaCelMeta.fps must be an integer within 1..={MAX_XDTS_FPS}"
+                ))
+            })? as u32,
+    };
     let meta_layers: Vec<&serde_json::Map<String, serde_json::Value>> = meta_obj
         .and_then(|m| m.get("layers"))
         .and_then(serde_json::Value::as_array)
@@ -478,6 +578,89 @@ pub fn xdts_text_to_cel_timesheet(
                 .collect()
         })
         .unwrap_or_default();
+
+    // Validate all meta_layers entries upfront so invalid/unmatched metadata never slips through.
+    for ml in &meta_layers {
+        match ml.get("id") {
+            None | Some(serde_json::Value::Null) => {}
+            Some(serde_json::Value::String(raw_id)) => {
+                validate_raw_text("XDTS shitateyaCelMeta layer id", raw_id)?;
+            }
+            Some(_) => {
+                return Err(TimelineError::InvalidSpec(
+                    "XDTS shitateyaCelMeta layer id must be a string".to_string(),
+                ));
+            }
+        }
+        match ml.get("name") {
+            None | Some(serde_json::Value::Null) => {}
+            Some(serde_json::Value::String(raw_name)) => {
+                validate_raw_text("XDTS shitateyaCelMeta layer name", raw_name)?;
+            }
+            Some(_) => {
+                return Err(TimelineError::InvalidSpec(
+                    "XDTS shitateyaCelMeta layer name must be a string".to_string(),
+                ));
+            }
+        }
+        match ml.get("zOrder") {
+            None | Some(serde_json::Value::Null) => {}
+            Some(v) => {
+                v.as_i64()
+                    .and_then(|z| i32::try_from(z).ok())
+                    .ok_or_else(|| {
+                        TimelineError::InvalidSpec(
+                            "XDTS shitateyaCelMeta zOrder must be an integer within i32 range"
+                                .to_string(),
+                        )
+                    })?;
+            }
+        }
+        match ml.get("cellAssets") {
+            None | Some(serde_json::Value::Null) => {}
+            Some(serde_json::Value::Object(meta_cells)) => {
+                let mut seen_meta_keys = std::collections::BTreeSet::new();
+                for (raw_k, raw_v) in meta_cells {
+                    validate_raw_text("XDTS cellAssets key", raw_k)?;
+                    let raw_path = raw_v.as_str().ok_or_else(|| {
+                        TimelineError::InvalidSpec(
+                            "XDTS cellAssets path must be a string".to_string(),
+                        )
+                    })?;
+                    validate_raw_text("XDTS cellAssets path", raw_path)?;
+                    if !seen_meta_keys.insert(raw_k.trim()) {
+                        return Err(TimelineError::InvalidSpec(format!(
+                            "Duplicate trimmed cell key '{}' in XDTS cellAssets",
+                            raw_k.trim()
+                        )));
+                    }
+                }
+            }
+            Some(_) => {
+                return Err(TimelineError::InvalidSpec(
+                    "XDTS cellAssets must be a JSON object".to_string(),
+                ));
+            }
+        }
+    }
+
+    // Validate all external cell_assets entries upfront (outer layer_id, inner key/path, duplicates).
+    if let Some(all_overrides) = cell_assets {
+        for (raw_layer_id, override_map) in all_overrides {
+            validate_canonical_key("cell_assets layer id", raw_layer_id)?;
+            let mut seen_override_keys = std::collections::BTreeSet::new();
+            for (raw_k, raw_path) in override_map {
+                validate_raw_text("cell_assets key", raw_k)?;
+                validate_raw_text("cell_assets path", raw_path)?;
+                if !seen_override_keys.insert(raw_k.trim()) {
+                    return Err(TimelineError::InvalidSpec(format!(
+                        "Duplicate trimmed cell key '{}' in cell_assets for layer '{raw_layer_id}'",
+                        raw_k.trim()
+                    )));
+                }
+            }
+        }
+    }
 
     let fields = table
         .get("fields")
@@ -508,10 +691,18 @@ pub fn xdts_text_to_cel_timesheet(
     let mut consumed_meta = std::collections::BTreeSet::new();
     let mut layers = Vec::with_capacity(raw_tracks.len());
     for (idx, raw_track) in raw_tracks.iter().enumerate() {
-        let track_no = raw_track
-            .get("trackNo")
-            .and_then(serde_json::Value::as_u64)
-            .map_or(idx, |n| n as usize);
+        let track_no = match raw_track.get("trackNo") {
+            None | Some(serde_json::Value::Null) => idx,
+            Some(v) => v
+                .as_u64()
+                .and_then(|n| usize::try_from(n).ok())
+                .ok_or_else(|| {
+                    TimelineError::InvalidSpec(
+                        "XDTS trackNo must be a non-negative integer within usize range"
+                            .to_string(),
+                    )
+                })?,
+        };
         let name = header_names
             .get(track_no)
             .or_else(|| header_names.get(idx))
@@ -563,10 +754,18 @@ pub fn xdts_text_to_cel_timesheet(
             slug_xdts_layer_id(&name, idx, &mut used_ids)
         };
 
-        let z_order = meta_layer
-            .and_then(|m| m.get("zOrder"))
-            .and_then(serde_json::Value::as_i64)
-            .map_or(idx as i32, |z| z as i32);
+        let z_order = match meta_layer.and_then(|m| m.get("zOrder")) {
+            None | Some(serde_json::Value::Null) => idx as i32,
+            Some(v) => v
+                .as_i64()
+                .and_then(|z| i32::try_from(z).ok())
+                .ok_or_else(|| {
+                    TimelineError::InvalidSpec(
+                        "XDTS shitateyaCelMeta zOrder must be an integer within i32 range"
+                            .to_string(),
+                    )
+                })?,
+        };
 
         let mut cells: BTreeMap<String, String> = BTreeMap::new();
         if let Some(meta_cells) = meta_layer
@@ -574,23 +773,15 @@ pub fn xdts_text_to_cel_timesheet(
             .and_then(serde_json::Value::as_object)
         {
             for (k, v) in meta_cells {
-                if let Some(path) = v.as_str() {
-                    let trimmed_key = k.trim();
-                    if !trimmed_key.is_empty() && !path.trim().is_empty() {
-                        cells.insert(trimmed_key.to_string(), path.to_string());
-                    }
-                }
+                let path = v.as_str().ok_or_else(|| {
+                    TimelineError::InvalidSpec("XDTS cellAssets path must be a string".to_string())
+                })?;
+                cells.insert(k.trim().to_string(), path.to_string());
             }
         }
         if let Some(override_map) = cell_assets.and_then(|m| m.get(&layer_id)) {
             for (k, v) in override_map {
-                let trimmed_key = k.trim();
-                if trimmed_key.is_empty() || v.trim().is_empty() {
-                    return Err(TimelineError::InvalidSpec(
-                        "cell_assets keys and paths must not be empty".to_string(),
-                    ));
-                }
-                cells.insert(trimmed_key.to_string(), v.clone());
+                cells.insert(k.trim().to_string(), v.clone());
             }
         }
 
@@ -640,6 +831,11 @@ pub fn xdts_text_to_cel_timesheet(
             let cell_key = match raw_val {
                 None | Some(serde_json::Value::Null) => None,
                 Some(serde_json::Value::String(s)) => {
+                    if has_forbidden_text_char(s) {
+                        return Err(TimelineError::InvalidSpec(format!(
+                            "XDTS frame cell key on track '{name}' contains forbidden control, invisible, or non-ASCII whitespace characters"
+                        )));
+                    }
                     let trimmed = s.trim();
                     if trimmed.is_empty()
                         || trimmed == XDTS_BLANK_VALUE
@@ -686,7 +882,14 @@ pub fn xdts_text_to_cel_timesheet(
             }
             for (e_idx, (start_frame, cell_key)) in entries.iter().enumerate() {
                 let next_start = entries.get(e_idx + 1).map_or(total_frames, |(nf, _)| *nf);
-                let duration_frames = next_start - *start_frame;
+                let duration_frames = next_start
+                    .checked_sub(*start_frame)
+                    .filter(|&d| d > 0)
+                    .ok_or_else(|| {
+                        TimelineError::InvalidSpec(format!(
+                            "Invalid XDTS exposure duration on track '{name}'"
+                        ))
+                    })?;
                 if let Some(ref key) = cell_key {
                     if !cells.contains_key(key) {
                         return Err(TimelineError::InvalidSpec(format!(
