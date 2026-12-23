@@ -662,7 +662,7 @@ pub(crate) fn effective_karaoke_letter_spacing_px(
     font_size_f: f64,
     scale: f64,
 ) -> f64 {
-    if spec.letter_spacing_em.abs() > 1e-4 {
+    if spec.letter_spacing_em.is_finite() && spec.letter_spacing_em.abs() > 1e-4 {
         spec.letter_spacing_em.clamp(-0.02, 0.3) * font_size_f
     } else if style.letter_spacing.is_finite() {
         style
@@ -1035,9 +1035,13 @@ fn style_scaled_to_font(base: &SubtitleStyle, target_font: u32) -> SubtitleStyle
     let orig = base.font_size.max(8);
     let ratio = f64::from(target_font) / f64::from(orig);
     scaled.font_size = target_font;
-    scaled.outline_width = (base.outline_width * ratio).clamp(0.0, 24.0);
-    scaled.letter_spacing = (base.letter_spacing * ratio)
-        .clamp(MIN_SUBTITLE_LETTER_SPACING, MAX_SUBTITLE_LETTER_SPACING);
+    scaled.outline_width = sanitize_f64(base.outline_width * ratio, 0.0, 0.0, 24.0);
+    scaled.letter_spacing = sanitize_f64(
+        base.letter_spacing * ratio,
+        0.0,
+        MIN_SUBTITLE_LETTER_SPACING,
+        MAX_SUBTITLE_LETTER_SPACING,
+    );
     scaled
 }
 

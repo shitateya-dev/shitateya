@@ -369,9 +369,9 @@ fn s2_karaoke_timing_clusters_nonfinite_and_sweep_composite() {
                 letter_spacing_em: bad,
                 ..KaraokeSubtitleSpec::default()
             };
-            // キュー中間時刻 (1500ms) で Passed / Active / Upcoming 全分岐を通過させる
+            // 1250ms で Word/Char/Sweep いずれも Passed / Active / Upcoming 全分岐を通過させる
             let svg =
-                build_karaoke_subtitle_svg_with_font(&cue, &spec, 1_500, 1280, 720, "Sans", 700);
+                build_karaoke_subtitle_svg_with_font(&cue, &spec, 1_250, 1280, 720, "Sans", 700);
             assert_no_nonfinite_svg_tokens(&svg, &format!("karaoke {mode:?} bad={bad}"));
             if matches!(mode, KaraokeMode::Word | KaraokeMode::Char) {
                 assert!(svg.contains("font-size="), "font-size が出力されること");
@@ -404,7 +404,7 @@ fn s2_karaoke_timing_clusters_nonfinite_and_sweep_composite() {
     let word_color_svg = build_karaoke_subtitle_svg_with_font(
         &color_cue,
         &bad_color_spec,
-        1_500,
+        1_250,
         1280,
         720,
         "Sans",
@@ -569,7 +569,15 @@ fn s2_karaoke_timing_clusters_nonfinite_and_sweep_composite() {
     );
 
     let mut out_ovf = vec![sentinel; base4.len()];
-    composite_karaoke_sweep_frame_rgba(&base4, &hi4, u32::MAX, 4, &[valid_line], 500, &mut out_ovf);
+    composite_karaoke_sweep_frame_rgba(
+        &base4,
+        &hi4,
+        u32::MAX,
+        u32::MAX,
+        std::slice::from_ref(&valid_line),
+        500,
+        &mut out_ovf,
+    );
     assert!(
         out_ovf.iter().all(|&b| b == sentinel),
         "寸法オーバーフロー時は変更しないこと"
@@ -764,7 +772,7 @@ fn s3_markers_min_beat_interval_edge_cases_and_validation() {
 
     // 4. 極端サンプルレート・空・極短・無音・DC・単一インパルス
     for (label, samples, rate) in [
-        ("sr_1", track_120.as_slice(), 1_u32),
+        ("sr_1", &track_120[..100], 1_u32),
         ("sr_max", &track_120[..100], u32::MAX),
         ("empty", &[][..], sr),
         ("short_3", &[0.5_f32, -0.5, 0.5][..], sr),
