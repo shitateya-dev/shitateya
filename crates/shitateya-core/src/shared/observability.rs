@@ -1733,6 +1733,15 @@ fn format_folded_nanoseconds(report: &pprof::Report, sample_rate_hz: u32) -> Str
             continue;
         }
         let mut names: Vec<String> = Vec::new();
+        // Root with the sanitized thread name (matching standard pprof flamegraphs),
+        // which both groups CPU time per thread in Pyroscope and prevents dropping
+        // samples whose inner frames lack symbol names on stripped system libraries.
+        let thread_label = frames
+            .thread_name_or_id()
+            .replace([';', '\r', '\n', ' '], "_");
+        if !thread_label.is_empty() {
+            names.push(thread_label);
+        }
         // `pprof` stores frames leaf-first; Pyroscope folded expects root-first (`root;mid;leaf`).
         for frame in frames.frames.iter().rev() {
             for symbol in frame.iter().rev() {

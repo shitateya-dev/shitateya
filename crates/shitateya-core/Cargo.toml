@@ -20,3 +20,6 @@ thiserror = { workspace = true }
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 pprof = { version = "0.15", default-features = false }
+
+[target.'cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))'.dependencies]
+pprof = { version = "0.15", default-features = false, features = ["framehop-unwinder"] }
