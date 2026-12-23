@@ -105,9 +105,16 @@ impl DepthOfFieldConfig {
     #[inline]
     pub fn resolve_focus_distance(&self, camera: &Camera3D) -> f32 {
         if self.auto_focus_subject {
-            let dist = (camera.target - camera.position).length();
-            if dist.is_finite() {
-                dist.clamp(0.1, 500.0)
+            if camera.target.is_finite() && camera.position.is_finite() {
+                let dx = f64::from(camera.target.x) - f64::from(camera.position.x);
+                let dy = f64::from(camera.target.y) - f64::from(camera.position.y);
+                let dz = f64::from(camera.target.z) - f64::from(camera.position.z);
+                let dist = (dx * dx + dy * dy + dz * dz).sqrt();
+                if dist.is_finite() {
+                    dist.clamp(0.1, 500.0) as f32
+                } else {
+                    default_focus_distance()
+                }
             } else {
                 default_focus_distance()
             }
@@ -124,6 +131,7 @@ impl DepthOfFieldConfig {
 #[inline]
 pub fn ndc_z_to_camera_distance(ndc_z: f32, near: f32, far: f32) -> f32 {
     if !ndc_z.is_finite()
+        || ndc_z < 0.0
         || ndc_z >= 1.0
         || !near.is_finite()
         || !far.is_finite()
@@ -132,16 +140,18 @@ pub fn ndc_z_to_camera_distance(ndc_z: f32, near: f32, far: f32) -> f32 {
     {
         return f32::INFINITY;
     }
-    let prod = far * near;
-    if !prod.is_finite() {
+    let prod_f32 = far * near;
+    if !prod_f32.is_finite() {
         return f32::INFINITY;
     }
-    let z = ndc_z.clamp(0.0, 1.0);
-    let denom = far - z * (far - near);
-    if !denom.is_finite() || denom <= 1e-6 {
+    let z = f64::from(ndc_z);
+    let n = f64::from(near);
+    let f = f64::from(far);
+    let denom = f - z * (f - n);
+    if !denom.is_finite() || denom <= 1e-12 {
         far
     } else {
-        let dist = prod / denom;
+        let dist = ((f * n) / denom) as f32;
         if dist.is_finite() {
             dist
         } else {
@@ -163,8 +173,11 @@ pub fn compute_coc_px(
     blur_radius: f32,
 ) -> f32 {
     if !linear_depth.is_finite()
+        || linear_depth <= 0.0
         || !focus_distance.is_finite()
+        || focus_distance <= 0.0
         || !focus_range.is_finite()
+        || focus_range <= 0.0
         || !blur_radius.is_finite()
         || blur_radius <= 0.01
     {
@@ -183,7 +196,8 @@ pub fn compute_coc_px(
     } else {
         1.0
     };
-    (t * f64::from(blur_radius)).max(0.0) as f32
+    let clamped_blur = f64::from(blur_radius.min(24.0));
+    (t * clamped_blur).max(0.0) as f32
 }
 
 #[inline]
@@ -286,14 +300,22 @@ pub fn apply_depth_of_field_rgba(
     }
     let w = width as usize;
     let h = height as usize;
-    let pixel_count = w * h;
-    if out_pixels.len() < pixel_count * 4 || ndc_depth.len() < pixel_count {
+    let Some(pixel_count) = w.checked_mul(h) else {
+        return;
+    };
+    let Some(byte_count) = pixel_count.checked_mul(4) else {
+        return;
+    };
+    if out_pixels.len() < byte_count || ndc_depth.len() < pixel_count {
         return;
     }
 
+    let (ax0, ax1, ay0, ay1) = active_rect;
+    if ax0 >= ax1 || ay0 >= ay1 {
+        return;
+    }
     let blur_radius = dof.blur_radius.clamp(0.0, 24.0);
     let pad = blur_radius.ceil() as u32;
-    let (ax0, ax1, ay0, ay1) = active_rect;
     let roi_x0 = ax0.saturating_sub(pad).min(width) as usize;
     let roi_x1 = ax1.saturating_add(pad).min(width) as usize;
     let roi_y0 = ay0.saturating_sub(pad).min(height) as usize;
@@ -322,14 +344,19 @@ pub fn apply_depth_of_field_rgba(
     }
 
     // 1. Convert ROI to premultiplied RGBA, linear camera depth, and per-pixel CoC.
-    let roi_pixels = roi_w * roi_h;
+    let Some(roi_pixels) = roi_w.checked_mul(roi_h) else {
+        return;
+    };
     let mut src_premul = vec![[0.0_f32; 4]; roi_pixels];
     let mut lin_depth = vec![f32::INFINITY; roi_pixels];
     let mut coc_buf = vec![0.0_f32; roi_pixels];
 
     let tiles_x = roi_w.div_ceil(TILE_SIZE);
     let tiles_y = roi_h.div_ceil(TILE_SIZE);
-    let mut tile_max_coc = vec![0.0_f32; tiles_x * tiles_y];
+    let Some(tile_count) = tiles_x.checked_mul(tiles_y) else {
+        return;
+    };
+    let mut tile_max_coc = vec![0.0_f32; tile_count];
     let mut any_blur = false;
 
     for ry in 0..roi_h {
@@ -368,7 +395,7 @@ pub fn apply_depth_of_field_rgba(
     // 2. Dilate tile-max CoC by ceil(blur_radius / TILE_SIZE) so tiles adjacent to blurred
     //    foreground silhouettes gather the bleeding foreground bokeh halo cleanly.
     let tile_dilate = (blur_radius.ceil() as usize).div_ceil(TILE_SIZE);
-    let mut dilated_tile_coc = vec![0.0_f32; tiles_x * tiles_y];
+    let mut dilated_tile_coc = vec![0.0_f32; tile_count];
     for ty in 0..tiles_y {
         let ty0 = ty.saturating_sub(tile_dilate);
         let ty1 = (ty + tile_dilate).min(tiles_y - 1);
@@ -404,7 +431,9 @@ pub fn apply_depth_of_field_rgba(
         1
     };
 
-    let row_bytes = w * 4;
+    let Some(row_bytes) = w.checked_mul(4) else {
+        return;
+    };
     let active_out_slice = &mut out_pixels[roi_y0 * row_bytes..roi_y1 * row_bytes];
 
     if parallel_threads <= 1 {

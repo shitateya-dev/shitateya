@@ -64,7 +64,7 @@ impl StudioEnvPreset {
 
 #[inline]
 fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
-    if !edge0.is_finite() || !edge1.is_finite() || !x.is_finite() {
+    if !edge0.is_finite() || !edge1.is_finite() || !x.is_finite() || edge1 <= edge0 {
         return 0.0;
     }
     let denom = (edge1 - edge0).max(1e-5);
@@ -215,11 +215,7 @@ pub fn sample_studio_environment_irradiance(preset: StudioEnvPreset, normal: Vec
     if preset == StudioEnvPreset::None {
         return Vec3::ZERO;
     }
-    let n = if normal.is_finite() {
-        normal
-    } else {
-        Vec3::UNIT_Y
-    };
+    let n = normal.normalize_or(Vec3::UNIT_Y);
     let y_t = (n.y * 0.5 + 0.5).clamp(0.0, 1.0);
     let x_t = (n.x * 0.5 + 0.5).clamp(0.0, 1.0);
     match preset {
@@ -262,6 +258,8 @@ pub fn evaluate_studio_rim_and_fill(
         return Vec3::ZERO;
     }
 
+    let n = normal.normalize_or(Vec3::UNIT_Y);
+    let rim_int = rim_intensity.clamp(0.0, 2.0);
     let safe_ndv = if n_dot_v.is_finite() {
         n_dot_v.clamp(0.0, 1.0)
     } else {
@@ -297,10 +295,10 @@ pub fn evaluate_studio_rim_and_fill(
         ),
     };
 
-    let rim_align = (normal.dot(rim_dir) * 0.5 + 0.5).clamp(0.15, 1.0);
-    let rim = rim_color * (fresnel_rim * rim_align * rim_intensity * 0.85);
-    let fill_ndotl = normal.dot(fill_dir).max(0.0);
-    let fill = fill_color * (fill_ndotl * rim_intensity * 0.28);
+    let rim_align = (n.dot(rim_dir) * 0.5 + 0.5).clamp(0.15, 1.0);
+    let rim = rim_color * (fresnel_rim * rim_align * rim_int * 0.85);
+    let fill_ndotl = n.dot(fill_dir).max(0.0);
+    let fill = fill_color * (fill_ndotl * rim_int * 0.28);
     rim + fill
 }
 
@@ -364,12 +362,16 @@ impl PreparedGroundShadow {
     ) -> Option<Self> {
         if !opacity.is_finite()
             || !camera.position.is_finite()
+            || !camera.target.is_finite()
+            || !camera.up.is_finite()
+            || !camera.roll_deg.is_finite()
             || !camera.fov_y_deg.is_finite()
             || !(1.0..=175.0).contains(&camera.fov_y_deg)
             || !camera.near.is_finite()
             || !camera.far.is_finite()
             || camera.near <= 0.0
             || camera.far <= camera.near
+            || view_proj.cols.iter().flatten().any(|v| !v.is_finite())
         {
             return None;
         }
@@ -381,7 +383,7 @@ impl PreparedGroundShadow {
         let mut ground_y = f32::INFINITY;
         for fp in footprints {
             if fp.min.is_finite() && fp.max.is_finite() {
-                ground_y = ground_y.min(fp.min.y);
+                ground_y = ground_y.min(fp.min.y.min(fp.max.y));
             }
         }
         if !ground_y.is_finite() {
@@ -413,6 +415,14 @@ impl PreparedGroundShadow {
         let aspect = width as f32 / height as f32;
         let half_h = (camera.fov_y_deg.to_radians() * 0.5).tan();
         let half_w = half_h * aspect;
+        if !cam_right.is_finite()
+            || !cam_up.is_finite()
+            || !cam_forward.is_finite()
+            || !half_h.is_finite()
+            || !half_w.is_finite()
+        {
+            return None;
+        }
 
         let mut casters = Vec::with_capacity(footprints.len());
         let mut s_min_x = width;
@@ -428,13 +438,29 @@ impl PreparedGroundShadow {
             if !fp.min.is_finite() || !fp.max.is_finite() {
                 continue;
             }
-            let cx = (fp.min.x + fp.max.x) * 0.5;
-            let cy = (fp.min.y + fp.max.y) * 0.5;
-            let cz = (fp.min.z + fp.max.z) * 0.5;
-            let hx = ((fp.max.x - fp.min.x) * 0.5).max(0.16);
-            let hz = ((fp.max.z - fp.min.z) * 0.5).max(0.16);
-            let elevation = (fp.min.y - ground_y).max(0.0);
+            let min_x = f64::from(fp.min.x.min(fp.max.x));
+            let max_x = f64::from(fp.min.x.max(fp.max.x));
+            let min_y = f64::from(fp.min.y.min(fp.max.y));
+            let max_y = f64::from(fp.min.y.max(fp.max.y));
+            let min_z = f64::from(fp.min.z.min(fp.max.z));
+            let max_z = f64::from(fp.min.z.max(fp.max.z));
+            let cx = ((min_x + max_x) * 0.5) as f32;
+            let cy = ((min_y + max_y) * 0.5) as f32;
+            let cz = ((min_z + max_z) * 0.5) as f32;
+            let hx = (((max_x - min_x) * 0.5) as f32).max(0.16);
+            let hz = (((max_z - min_z) * 0.5) as f32).max(0.16);
+            let elevation = (min_y as f32 - ground_y).max(0.0);
             let center_h = (cy - ground_y).max(0.08);
+            if !cx.is_finite()
+                || !cy.is_finite()
+                || !cz.is_finite()
+                || !hx.is_finite()
+                || !hz.is_finite()
+                || !elevation.is_finite()
+                || !center_h.is_finite()
+            {
+                continue;
+            }
 
             // Key-light projected offset along the ground plane.
             let proj_scale = (center_h * 0.42).min(1.8) / (-light_ray.y).max(0.35);
@@ -467,6 +493,25 @@ impl PreparedGroundShadow {
             let world_max_x = cx + reach_x;
             let world_min_z = cz - reach_z;
             let world_max_z = cz + reach_z;
+            let inv_rx_ao = 1.0 / rx_ao;
+            let inv_rz_ao = 1.0 / rz_ao;
+            let inv_rx_soft = 1.0 / rx_soft;
+            let inv_rz_soft = 1.0 / rz_soft;
+            if !world_min_x.is_finite()
+                || !world_max_x.is_finite()
+                || !world_min_z.is_finite()
+                || !world_max_z.is_finite()
+                || !inv_rx_ao.is_finite()
+                || !inv_rz_ao.is_finite()
+                || !inv_rx_soft.is_finite()
+                || !inv_rz_soft.is_finite()
+                || inv_rx_ao <= 0.0
+                || inv_rz_ao <= 0.0
+                || inv_rx_soft <= 0.0
+                || inv_rz_soft <= 0.0
+            {
+                continue;
+            }
 
             // Project 4 corners + 4 midpoints of the world shadow quad to get tight screen bounds.
             let sample_pts = [
@@ -516,10 +561,14 @@ impl PreparedGroundShadow {
                 && local_max_y >= 0.0
                 && local_min_y <= h_f
             {
-                let x0 = (local_min_x.floor().max(0.0) as u32).min(width);
-                let x1 = ((local_max_x.ceil() as i32 + 1).max(0) as u32).min(width);
-                let y0 = (local_min_y.floor().max(0.0) as u32).min(height);
-                let y1 = ((local_max_y.ceil() as i32 + 1).max(0) as u32).min(height);
+                let x0 = (local_min_x.floor().clamp(0.0, w_f) as u32).min(width);
+                let x1 = (local_max_x.ceil().clamp(0.0, w_f) as u32)
+                    .saturating_add(1)
+                    .min(width);
+                let y0 = (local_min_y.floor().clamp(0.0, h_f) as u32).min(height);
+                let y1 = (local_max_y.ceil().clamp(0.0, h_f) as u32)
+                    .saturating_add(1)
+                    .min(height);
                 if x0 < x1 && y0 < y1 {
                     s_min_x = s_min_x.min(x0);
                     s_max_x = s_max_x.max(x1);
@@ -534,10 +583,10 @@ impl PreparedGroundShadow {
                 cz,
                 cx_cast,
                 cz_cast,
-                inv_rx_ao: 1.0 / rx_ao,
-                inv_rz_ao: 1.0 / rz_ao,
-                inv_rx_soft: 1.0 / rx_soft,
-                inv_rz_soft: 1.0 / rz_soft,
+                inv_rx_ao,
+                inv_rz_ao,
+                inv_rx_soft,
+                inv_rz_soft,
                 ao_weight,
                 cast_exp,
                 max_alpha,
@@ -591,6 +640,9 @@ impl PreparedGroundShadow {
 
         let hit_x = self.eye.x + ray_dir.x * t;
         let hit_z = self.eye.z + ray_dir.z * t;
+        if !hit_x.is_finite() || !hit_z.is_finite() {
+            return 0.0;
+        }
 
         let mut transmittance = 1.0_f32;
         for c in &self.casters {
@@ -605,7 +657,7 @@ impl PreparedGroundShadow {
             let dx_cast = (hit_x - c.cx_cast) * c.inv_rx_soft;
             let dz_cast = (hit_z - c.cz_cast) * c.inv_rz_soft;
             let d2_cast = dx_cast * dx_cast + dz_cast * dz_cast;
-            let cast_term = if d2_cast < 3.6 {
+            let cast_term = if d2_cast.is_finite() && d2_cast < 3.6 {
                 let win = 1.0 - smoothstep(2.4, 3.6, d2_cast);
                 (-c.cast_exp * d2_cast).exp() * win * 0.74
             } else {
@@ -615,7 +667,7 @@ impl PreparedGroundShadow {
             let dx_ao = (hit_x - c.cx) * c.inv_rx_ao;
             let dz_ao = (hit_z - c.cz) * c.inv_rz_ao;
             let d2_ao = dx_ao * dx_ao + dz_ao * dz_ao;
-            let ao_term = if d2_ao < 3.2 && c.ao_weight > 0.001 {
+            let ao_term = if d2_ao.is_finite() && d2_ao < 3.2 && c.ao_weight > 0.001 {
                 let win = 1.0 - smoothstep(2.0, 3.2, d2_ao);
                 (-2.35 * d2_ao).exp() * win * c.ao_weight
             } else {
@@ -623,7 +675,7 @@ impl PreparedGroundShadow {
             };
 
             let obj_a = (cast_term + ao_term).min(1.0) * c.max_alpha;
-            if obj_a > 0.001 {
+            if obj_a.is_finite() && obj_a > 0.001 {
                 transmittance *= 1.0 - obj_a;
             }
         }
@@ -641,14 +693,28 @@ impl PreparedGroundShadow {
         alpha_mode: AlphaMode,
     ) {
         let out_w = width as usize;
+        let Some(row_stride) = out_w.checked_mul(4) else {
+            return;
+        };
+        if row_stride == 0 {
+            return;
+        }
+        let max_rows = out_pixels.len() / row_stride;
+        let y_start = (self.screen_min_y as usize).min(max_rows);
+        let y_end = (self.screen_max_y as usize).min(max_rows);
+        let x_start = (self.screen_min_x as usize).min(out_w);
+        let x_end = (self.screen_max_x as usize).min(out_w);
+        if y_start >= y_end || x_start >= x_end {
+            return;
+        }
         const INV_255: f32 = 1.0 / 255.0;
 
-        for oy in self.screen_min_y..self.screen_max_y {
+        for oy in y_start..y_end {
             let py_center = oy as f32 + 0.5;
-            let row_base = (oy as usize) * out_w * 4;
+            let row_base = oy * row_stride;
 
-            for ox in self.screen_min_x..self.screen_max_x {
-                let idx = row_base + (ox as usize) * 4;
+            for ox in x_start..x_end {
+                let idx = row_base + ox * 4;
                 let fg_a_u8 = out_pixels[idx + 3];
                 // Opaque 3D model pixels completely occlude the shadow underneath.
                 if fg_a_u8 == 255 {
