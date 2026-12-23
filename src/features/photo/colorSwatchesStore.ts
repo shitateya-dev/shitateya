@@ -4,7 +4,10 @@ import {
   type BuiltinColorPaletteId,
   describeColorInJapanese,
   type ExtractedColorSwatch,
+  type ImportedPaletteEntry,
+  isSwatchSortOrder,
   normalizeSwatchHex,
+  type SwatchSortOrder,
 } from "./colorSwatchesEngine";
 
 export const PHOTO_COLOR_SWATCHES_STORAGE_KEY = "shitateya.photo.colorSwatches.v1";
@@ -27,9 +30,12 @@ export interface ColorSwatchesStoreState {
   readonly extractedSourceLabel: string | null;
   readonly activeColorHex: string;
   readonly contrastBgHex: string;
+  readonly favoriteHexes: readonly string[];
+  readonly sortOrder: SwatchSortOrder;
+  readonly favoritesOnly: boolean;
 }
 
-const MAX_CUSTOM_SWATCHES = 32;
+const MAX_CUSTOM_SWATCHES = 64;
 const MAX_RECENT_COLORS = 10;
 
 const VALID_TABS = new Set<ColorSwatchesTabId>(["builtin", "brand", "extracted"]);
@@ -47,6 +53,9 @@ function createDefaultStoreState(): ColorSwatchesStoreState {
     extractedSourceLabel: null,
     activeColorHex: "#FFD600",
     contrastBgHex: "#141518",
+    favoriteHexes: [],
+    sortOrder: "registered",
+    favoritesOnly: false,
   };
 }
 
@@ -172,6 +181,26 @@ function readPersistedState(): ColorSwatchesStoreState {
         ? normalizeSwatchHex(record.contrastBgHex, defaults.contrastBgHex)
         : defaults.contrastBgHex;
 
+    const favoriteHexes: string[] = [];
+    if (Array.isArray(record.favoriteHexes)) {
+      const seenFav = new Set<string>();
+      for (const entry of record.favoriteHexes) {
+        if (typeof entry !== "string") continue;
+        const hex = normalizeSwatchHex(entry, "");
+        if (!hex || seenFav.has(hex)) continue;
+        seenFav.add(hex);
+        favoriteHexes.push(hex);
+        if (favoriteHexes.length >= MAX_CUSTOM_SWATCHES * 2) break;
+      }
+    }
+
+    const sortOrder: SwatchSortOrder = isSwatchSortOrder(record.sortOrder)
+      ? record.sortOrder
+      : defaults.sortOrder;
+
+    const favoritesOnly =
+      typeof record.favoritesOnly === "boolean" ? record.favoritesOnly : defaults.favoritesOnly;
+
     return {
       activeTab,
       selectedBuiltinPaletteId,
@@ -181,6 +210,9 @@ function readPersistedState(): ColorSwatchesStoreState {
       extractedSourceLabel,
       activeColorHex,
       contrastBgHex,
+      favoriteHexes,
+      sortOrder,
+      favoritesOnly,
     };
   } catch {
     return defaults;
@@ -328,6 +360,84 @@ export const colorSwatchesActions = {
       ...currentState,
       customSwatches: nextSwatches,
     });
+  },
+
+  toggleFavoriteHex(hex: string): ColorSwatchesStoreState {
+    const normalized = normalizeSwatchHex(hex, "");
+    if (!normalized) return currentState;
+    const exists = currentState.favoriteHexes.includes(normalized);
+    const nextFavorites = exists
+      ? currentState.favoriteHexes.filter((item) => item !== normalized)
+      : [normalized, ...currentState.favoriteHexes].slice(0, MAX_CUSTOM_SWATCHES * 2);
+    return emit({
+      ...currentState,
+      favoriteHexes: nextFavorites,
+    });
+  },
+
+  setSortOrder(sortOrder: SwatchSortOrder): ColorSwatchesStoreState {
+    if (!isSwatchSortOrder(sortOrder) || currentState.sortOrder === sortOrder) {
+      return currentState;
+    }
+    return emit({
+      ...currentState,
+      sortOrder,
+    });
+  },
+
+  setFavoritesOnly(favoritesOnly: boolean): ColorSwatchesStoreState {
+    if (currentState.favoritesOnly === favoritesOnly) return currentState;
+    return emit({
+      ...currentState,
+      favoritesOnly,
+    });
+  },
+
+  importCustomSwatches(entries: readonly ImportedPaletteEntry[]): {
+    addedCount: number;
+    skippedDuplicateCount: number;
+    state: ColorSwatchesStoreState;
+  } {
+    const existingHexSet = new Set<string>(
+      currentState.customSwatches.map((item) => normalizeSwatchHex(item.hex, "")),
+    );
+    const added: CustomColorSwatch[] = [];
+    let skippedDuplicateCount = 0;
+
+    for (const entry of entries) {
+      const normalized = normalizeSwatchHex(entry.hex, "");
+      if (!normalized) continue;
+      if (existingHexSet.has(normalized)) {
+        skippedDuplicateCount += 1;
+        continue;
+      }
+      if (currentState.customSwatches.length + added.length >= MAX_CUSTOM_SWATCHES) {
+        skippedDuplicateCount += 1;
+        continue;
+      }
+      existingHexSet.add(normalized);
+      added.push({
+        id: `brand_${Date.now().toString(36)}_${swatchIdCounter++}`,
+        name: (entry.name.trim() || describeColorInJapanese(normalized)).slice(0, 32),
+        hex: normalized,
+        createdAt: new Date().toISOString(),
+      });
+    }
+
+    if (added.length === 0) {
+      return { addedCount: 0, skippedDuplicateCount, state: currentState };
+    }
+
+    const nextState = emit({
+      ...currentState,
+      activeTab: "brand",
+      customSwatches: [...added, ...currentState.customSwatches].slice(0, MAX_CUSTOM_SWATCHES),
+    });
+    return {
+      addedCount: added.length,
+      skippedDuplicateCount,
+      state: nextState,
+    };
   },
 
   setExtractedPalette(

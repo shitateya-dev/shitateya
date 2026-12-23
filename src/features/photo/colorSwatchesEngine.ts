@@ -761,3 +761,511 @@ export function suggestReadableForeground(
     candidates,
   };
 }
+
+// ---------------------------------------------------------------------------
+// 検索・並び替え・お気に入り優先表示（Issue #671）
+// ---------------------------------------------------------------------------
+
+export type SwatchSortOrder = "registered" | "hue" | "luminance" | "name";
+
+export const SWATCH_SORT_OPTIONS: readonly {
+  readonly id: SwatchSortOrder;
+  readonly label: string;
+}[] = [
+  { id: "registered", label: "登録順" },
+  { id: "hue", label: "色相順" },
+  { id: "luminance", label: "明るさ順" },
+  { id: "name", label: "名前順" },
+];
+
+export interface FilterAndSortSwatchesOptions {
+  readonly query: string;
+  readonly sortBy: SwatchSortOrder;
+  readonly favoriteHexSet?: ReadonlySet<string>;
+  readonly favoritesOnly?: boolean;
+}
+
+export function isSwatchSortOrder(value: unknown): value is SwatchSortOrder {
+  return value === "registered" || value === "hue" || value === "luminance" || value === "name";
+}
+
+export function filterAndSortSwatches<T extends { readonly name: string; readonly hex: string }>(
+  items: readonly T[],
+  options: FilterAndSortSwatchesOptions,
+): T[] {
+  const normalizedQuery = options.query.trim().toLowerCase();
+  const queryNoHash = normalizedQuery.startsWith("#") ? normalizedQuery.slice(1) : normalizedQuery;
+  const favSet = options.favoriteHexSet;
+
+  const indexed = items
+    .map((item, idx) => {
+      const hexUpper = normalizeSwatchHex(item.hex, "#000000");
+      return {
+        item,
+        idx,
+        hexUpper,
+        isFavorite: favSet ? favSet.has(hexUpper) : false,
+      };
+    })
+    .filter((entry) => {
+      if (options.favoritesOnly && !entry.isFavorite) {
+        return false;
+      }
+      if (!normalizedQuery) return true;
+      const nameLower = entry.item.name.toLowerCase();
+      const hexLower = entry.hexUpper.toLowerCase();
+      return (
+        nameLower.includes(normalizedQuery) ||
+        hexLower.includes(normalizedQuery) ||
+        (queryNoHash.length > 0 && hexLower.slice(1).includes(queryNoHash))
+      );
+    });
+
+  indexed.sort((a, b) => {
+    if (a.isFavorite !== b.isFavorite) {
+      return a.isFavorite ? -1 : 1;
+    }
+    switch (options.sortBy) {
+      case "hue": {
+        const ra = hexToRgb(a.hexUpper);
+        const rb = hexToRgb(b.hexUpper);
+        const ha = rgbToHsl(ra.r, ra.g, ra.b);
+        const hb = rgbToHsl(rb.r, rb.g, rb.b);
+        const aGray = ha.s < 8;
+        const bGray = hb.s < 8;
+        if (aGray !== bGray) return aGray ? 1 : -1;
+        if (aGray && bGray) {
+          const lumDiff = hb.l - ha.l;
+          if (Math.abs(lumDiff) > 1e-6) return lumDiff;
+          return a.idx - b.idx;
+        }
+        const hueDiff = ha.h - hb.h;
+        if (Math.abs(hueDiff) > 1e-6) return hueDiff;
+        return hb.l - ha.l || a.idx - b.idx;
+      }
+      case "luminance": {
+        const lumDiff = computeRelativeLuminance(b.hexUpper) - computeRelativeLuminance(a.hexUpper);
+        if (Math.abs(lumDiff) > 1e-6) return lumDiff;
+        return a.idx - b.idx;
+      }
+      case "name": {
+        const cmp = a.item.name.localeCompare(b.item.name, "ja");
+        if (cmp !== 0) return cmp;
+        return a.idx - b.idx;
+      }
+      default:
+        return a.idx - b.idx;
+    }
+  });
+
+  return indexed.map((entry) => entry.item);
+}
+
+// ---------------------------------------------------------------------------
+// 外部パレット双方向交換（HEX / CSS 変数 / JSON / GIMP .gpl）（Issue #671）
+// ---------------------------------------------------------------------------
+
+export type ExternalPaletteFormat = "hex" | "css" | "json" | "gpl";
+
+export interface ImportedPaletteEntry {
+  readonly hex: string;
+  readonly name: string;
+}
+
+export interface PaletteImportResult {
+  readonly ok: boolean;
+  readonly format: ExternalPaletteFormat;
+  readonly entries: readonly ImportedPaletteEntry[];
+  readonly invalidCount: number;
+  readonly duplicateInInputCount: number;
+  readonly error?: string;
+}
+
+const STRICT_HEX_6_RE = /^#([0-9a-fA-F]{6})$/;
+const STRICT_HEX_3_RE = /^#([0-9a-fA-F])([0-9a-fA-F])([0-9a-fA-F])$/;
+
+export function strictNormalizeHex(input: string): string | null {
+  const trimmed = input.trim();
+  if (!trimmed) return null;
+  const candidate = trimmed.startsWith("#") ? trimmed : `#${trimmed}`;
+  if (STRICT_HEX_6_RE.test(candidate)) {
+    return candidate.toUpperCase();
+  }
+  const shortMatch = STRICT_HEX_3_RE.exec(candidate);
+  if (shortMatch) {
+    const [, r, g, b] = shortMatch;
+    return `#${r}${r}${g}${g}${b}${b}`.toUpperCase();
+  }
+  return null;
+}
+
+function finalizeImportEntries(
+  rawEntries: readonly ImportedPaletteEntry[],
+  format: ExternalPaletteFormat,
+  invalidCount: number,
+): PaletteImportResult {
+  const seen = new Set<string>();
+  const entries: ImportedPaletteEntry[] = [];
+  let duplicateInInputCount = 0;
+
+  for (const raw of rawEntries) {
+    const hex = strictNormalizeHex(raw.hex);
+    if (!hex) continue;
+    if (seen.has(hex)) {
+      duplicateInInputCount += 1;
+      continue;
+    }
+    seen.add(hex);
+    const cleanedName = raw.name.trim().slice(0, 32) || describeColorInJapanese(hex);
+    entries.push({ hex, name: cleanedName });
+  }
+
+  if (entries.length === 0) {
+    return {
+      ok: false,
+      format,
+      entries: [],
+      invalidCount,
+      duplicateInInputCount,
+      error: "有効なカラーコードが見つかりませんでした",
+    };
+  }
+
+  return {
+    ok: true,
+    format,
+    entries,
+    invalidCount,
+    duplicateInInputCount,
+  };
+}
+
+export function detectExternalPaletteFormat(raw: string): ExternalPaletteFormat {
+  const trimmed = raw.trim();
+  if (/^GIMP Palette\b/im.test(trimmed)) return "gpl";
+  if (trimmed.startsWith("{") || trimmed.startsWith("[")) return "json";
+  if (/--[a-zA-Z0-9_-]+\s*:/.test(trimmed)) return "css";
+  return "hex";
+}
+
+export function parseHexPaletteInput(raw: string): PaletteImportResult {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return {
+      ok: false,
+      format: "hex",
+      entries: [],
+      invalidCount: 0,
+      duplicateInInputCount: 0,
+      error: "取り込むテキストが空です",
+    };
+  }
+
+  const rawEntries: ImportedPaletteEntry[] = [];
+  let invalidCount = 0;
+
+  const lines = trimmed.split(/\r?\n/);
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) continue;
+
+    // 1行に「色名: #RRGGBB」形式が単独である場合
+    const labeledMatch =
+      /^([^#,;\t]+?)\s*[:=]\s*(#[0-9a-fA-F]{3,6}|[0-9a-fA-F]{3}|[0-9a-fA-F]{6})\s*;?$/.exec(line);
+    if (labeledMatch) {
+      const hex = strictNormalizeHex(labeledMatch[2]);
+      if (hex) {
+        rawEntries.push({ hex, name: labeledMatch[1].trim() });
+      } else {
+        invalidCount += 1;
+      }
+      continue;
+    }
+
+    // 複数 HEX トークン（カンマ・空白・セミコロン区切り）
+    const tokens = line
+      .split(/[\s,;]+/)
+      .map((t) => t.trim())
+      .filter((t) => t.length > 0);
+    for (const token of tokens) {
+      const hex = strictNormalizeHex(token);
+      if (hex) {
+        rawEntries.push({ hex, name: describeColorInJapanese(hex) });
+      } else {
+        invalidCount += 1;
+      }
+    }
+  }
+
+  return finalizeImportEntries(rawEntries, "hex", invalidCount);
+}
+
+export function parseCssPaletteInput(raw: string): PaletteImportResult {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return {
+      ok: false,
+      format: "css",
+      entries: [],
+      invalidCount: 0,
+      duplicateInInputCount: 0,
+      error: "CSS 変数テキストが空です",
+    };
+  }
+
+  const rawEntries: ImportedPaletteEntry[] = [];
+  let invalidCount = 0;
+
+  const declRe = /--([a-zA-Z0-9_-]+)\s*:\s*([^;\n}]+);?(?:[ \t]*\/\*\s*([^*]*?)\s*\*\/)?/g;
+  let match: RegExpExecArray | null = declRe.exec(trimmed);
+  let matchedAny = false;
+  while (match !== null) {
+    matchedAny = true;
+    const varName = match[1];
+    const valueRaw = match[2].trim();
+    const commentName = match[3]?.trim();
+    const hex = strictNormalizeHex(valueRaw);
+    if (hex) {
+      const fallbackName = varName.replace(/[-_]+/g, " ").trim();
+      rawEntries.push({
+        hex,
+        name: commentName || fallbackName || describeColorInJapanese(hex),
+      });
+    } else {
+      invalidCount += 1;
+    }
+    match = declRe.exec(trimmed);
+  }
+
+  if (!matchedAny) {
+    return {
+      ok: false,
+      format: "css",
+      entries: [],
+      invalidCount: 1,
+      duplicateInInputCount: 0,
+      error: "有効な CSS カスタムプロパティ（--name: #RRGGBB;）が見つかりませんでした",
+    };
+  }
+
+  return finalizeImportEntries(rawEntries, "css", invalidCount);
+}
+
+export function parseJsonPaletteInput(raw: string): PaletteImportResult {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return {
+      ok: false,
+      format: "json",
+      entries: [],
+      invalidCount: 0,
+      duplicateInInputCount: 0,
+      error: "JSON テキストが空です",
+    };
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return {
+      ok: false,
+      format: "json",
+      entries: [],
+      invalidCount: 1,
+      duplicateInInputCount: 0,
+      error: "JSON の構文が正しくありません",
+    };
+  }
+
+  let list: unknown[] | null = null;
+  if (Array.isArray(parsed)) {
+    list = parsed;
+  } else if (parsed && typeof parsed === "object") {
+    const obj = parsed as Record<string, unknown>;
+    if (Array.isArray(obj.swatches)) {
+      list = obj.swatches;
+    } else if (Array.isArray(obj.colors)) {
+      list = obj.colors;
+    }
+  }
+
+  if (!list) {
+    return {
+      ok: false,
+      format: "json",
+      entries: [],
+      invalidCount: 1,
+      duplicateInInputCount: 0,
+      error: "JSON は配列または swatches / colors 配列を含むオブジェクトにしてください",
+    };
+  }
+
+  const rawEntries: ImportedPaletteEntry[] = [];
+  let invalidCount = 0;
+
+  for (const item of list) {
+    if (typeof item === "string") {
+      const hex = strictNormalizeHex(item);
+      if (hex) {
+        rawEntries.push({ hex, name: describeColorInJapanese(hex) });
+      } else {
+        invalidCount += 1;
+      }
+      continue;
+    }
+    if (item && typeof item === "object") {
+      const rec = item as Record<string, unknown>;
+      const hexCandidate =
+        typeof rec.hex === "string" ? rec.hex : typeof rec.color === "string" ? rec.color : "";
+      const hex = strictNormalizeHex(hexCandidate);
+      if (!hex) {
+        invalidCount += 1;
+        continue;
+      }
+      const name =
+        typeof rec.name === "string" && rec.name.trim().length > 0
+          ? rec.name.trim()
+          : describeColorInJapanese(hex);
+      rawEntries.push({ hex, name });
+      continue;
+    }
+    invalidCount += 1;
+  }
+
+  return finalizeImportEntries(rawEntries, "json", invalidCount);
+}
+
+export function parseGplPaletteInput(raw: string): PaletteImportResult {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return {
+      ok: false,
+      format: "gpl",
+      entries: [],
+      invalidCount: 0,
+      duplicateInInputCount: 0,
+      error: "GIMP パレット（.gpl）テキストが空です",
+    };
+  }
+
+  const rawEntries: ImportedPaletteEntry[] = [];
+  let invalidCount = 0;
+
+  const lines = trimmed.split(/\r?\n/);
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (
+      line.startsWith("#") ||
+      /^GIMP Palette$/i.test(line) ||
+      /^Name\s*:/i.test(line) ||
+      /^Columns\s*:/i.test(line)
+    ) {
+      continue;
+    }
+
+    const match = /^(-?\d+)\s+(-?\d+)\s+(-?\d+)(?:\s+(.*))?$/.exec(line);
+    if (!match) {
+      invalidCount += 1;
+      continue;
+    }
+    const r = Number.parseInt(match[1], 10);
+    const g = Number.parseInt(match[2], 10);
+    const b = Number.parseInt(match[3], 10);
+    if (
+      !Number.isInteger(r) ||
+      !Number.isInteger(g) ||
+      !Number.isInteger(b) ||
+      r < 0 ||
+      r > 255 ||
+      g < 0 ||
+      g > 255 ||
+      b < 0 ||
+      b > 255
+    ) {
+      invalidCount += 1;
+      continue;
+    }
+    const hex = rgbToHex(r, g, b);
+    const name = match[4]?.trim() || describeColorInJapanese(hex);
+    rawEntries.push({ hex, name });
+  }
+
+  return finalizeImportEntries(rawEntries, "gpl", invalidCount);
+}
+
+export function parseExternalPalette(
+  raw: string,
+  format: ExternalPaletteFormat | "auto" = "auto",
+): PaletteImportResult {
+  const resolvedFormat = format === "auto" ? detectExternalPaletteFormat(raw) : format;
+  switch (resolvedFormat) {
+    case "css":
+      return parseCssPaletteInput(raw);
+    case "json":
+      return parseJsonPaletteInput(raw);
+    case "gpl":
+      return parseGplPaletteInput(raw);
+    default:
+      return parseHexPaletteInput(raw);
+  }
+}
+
+function toSafeCssVarSlug(name: string, index: number): string {
+  const ascii = name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  if (ascii.length >= 2) {
+    return ascii;
+  }
+  return `color-${String(index + 1).padStart(2, "0")}`;
+}
+
+export function exportPaletteToCss(
+  swatches: readonly { readonly name: string; readonly hex: string }[],
+): string {
+  const usedNames = new Map<string, number>();
+  const lines = swatches.map((swatch, idx) => {
+    const base = toSafeCssVarSlug(swatch.name, idx);
+    const count = usedNames.get(base) ?? 0;
+    usedNames.set(base, count + 1);
+    const varName = count === 0 ? base : `${base}-${count + 1}`;
+    const safeComment = swatch.name.replace(/\*\//g, "").trim();
+    const hex = normalizeSwatchHex(swatch.hex, "#000000");
+    return `  --${varName}: ${hex}; /* ${safeComment || hex} */`;
+  });
+  return `:root {\n${lines.join("\n")}\n}`;
+}
+
+export function exportPaletteToJson(
+  swatches: readonly { readonly name: string; readonly hex: string }[],
+  paletteName = "Shitateya Palette",
+): string {
+  return JSON.stringify(
+    {
+      version: 1,
+      name: paletteName,
+      swatches: swatches.map((swatch) => ({
+        name: swatch.name,
+        hex: normalizeSwatchHex(swatch.hex, "#000000"),
+      })),
+    },
+    null,
+    2,
+  );
+}
+
+export function exportPaletteToGpl(
+  swatches: readonly { readonly name: string; readonly hex: string }[],
+  paletteName = "Shitateya Palette",
+): string {
+  const header = ["GIMP Palette", `Name: ${paletteName}`, "Columns: 4", "#"];
+  const rows = swatches.map((swatch) => {
+    const { r, g, b } = hexToRgb(swatch.hex);
+    const name = swatch.name.replace(/[\r\n]+/g, " ").trim() || describeColorInJapanese(swatch.hex);
+    return `${String(r).padStart(3, " ")} ${String(g).padStart(3, " ")} ${String(b).padStart(3, " ")} ${name}`;
+  });
+  return [...header, ...rows].join("\n");
+}
