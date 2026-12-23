@@ -14,7 +14,9 @@ import {
   SkipForward,
   Trash2,
 } from "lucide-react";
-import { type ChangeEvent, useEffect, useMemo, useRef, useState } from "react";
+import { type ChangeEvent, type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
+import { normalizeNumericDraftText } from "../../app/pointerImeGuards";
+import { isImeComposingStudioKey } from "../../app/studioCanvasPointerGuards";
 import type { StudioStateController } from "../../app/useStudioState";
 import type { TimelineClipDto_Serialize } from "../../generated/bindings";
 import {
@@ -62,9 +64,17 @@ export function ImageSequencePanel({
   const [replacingFrameNumber, setReplacingFrameNumber] = useState<number | null>(null);
   const [previewPlaying, setPreviewPlaying] = useState(false);
   const [previewIndex, setPreviewIndex] = useState(0);
+  const [loopCountDraft, setLoopCountDraft] = useState("1");
+  const [exporting, setExporting] = useState(false);
+  const [localError, setLocalError] = useState<string | null>(null);
   const importFileRef = useRef<HTMLInputElement | null>(null);
   const replaceFileRef = useRef<HTMLInputElement | null>(null);
   const substituteFileRef = useRef<HTMLInputElement | null>(null);
+  const exportBusyRef = useRef(false);
+  const seqGenRef = useRef(0);
+  const mountedRef = useRef(true);
+  const skipLoopBlurCommitRef = useRef(false);
+  const skipSubstituteBlurCommitRef = useRef(false);
 
   const activeSequence = useMemo(() => {
     if (selectedClip) {
@@ -110,12 +120,148 @@ export function ImageSequencePanel({
   }, [previewPlaying, playbackFrames.length, fps]);
 
   const activeSequenceKey = activeSequence?.clipId ?? null;
+  const activeLoopCount = timingSummary?.loopCount ?? 1;
+  const activeSubstitutePath = activeSequence?.substitutePath ?? null;
+  const prevSequenceKeyRef = useRef<string | null>(activeSequenceKey);
+
   useEffect(() => {
-    if (activeSequenceKey === null) {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      seqGenRef.current += 1;
+      exportBusyRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevSequenceKeyRef.current !== activeSequenceKey) {
+      prevSequenceKeyRef.current = activeSequenceKey;
+      seqGenRef.current += 1;
+      exportBusyRef.current = false;
+      setExporting(false);
       setPreviewPlaying(false);
       setPreviewIndex(0);
+      setReplacingFrameNumber(null);
+      setLocalError(null);
+      setSubstituteDraft(activeSubstitutePath ?? "gap_placeholder.png");
     }
-  }, [activeSequenceKey]);
+  }, [activeSequenceKey, activeSubstitutePath]);
+
+  const prevLoopSyncRef = useRef("");
+  useEffect(() => {
+    const key = `${activeSequenceKey}:${activeLoopCount}`;
+    if (prevLoopSyncRef.current !== key) {
+      prevLoopSyncRef.current = key;
+      setLoopCountDraft(String(activeLoopCount));
+    }
+  }, [activeSequenceKey, activeLoopCount]);
+
+  const prevSubSyncRef = useRef("");
+  useEffect(() => {
+    const key = `${activeSequenceKey}:${activeSubstitutePath ?? ""}`;
+    if (prevSubSyncRef.current !== key) {
+      prevSubSyncRef.current = key;
+      if (activeSubstitutePath !== null) {
+        setSubstituteDraft(activeSubstitutePath);
+      }
+    }
+  }, [activeSequenceKey, activeSubstitutePath]);
+
+  // Listen for native file picker 'cancel' events so cancelled picks preserve prior errors and clear pending slot
+  const prevOpenRef = useRef(open);
+  useEffect(() => {
+    prevOpenRef.current = open;
+    const replaceInput = replaceFileRef.current;
+    const handleReplaceCancel = () => {
+      setReplacingFrameNumber(null);
+    };
+    replaceInput?.addEventListener("cancel", handleReplaceCancel);
+    return () => {
+      replaceInput?.removeEventListener("cancel", handleReplaceCancel);
+    };
+  }, [open]);
+
+  const commitLoopCountDraft = (rawValue?: string) => {
+    if (!activeSequence || !timingSummary) return;
+    const normalized = normalizeNumericDraftText(rawValue ?? loopCountDraft);
+    const parsed = /^-?\d+$/.test(normalized) ? Number.parseInt(normalized, 10) : Number.NaN;
+    if (!Number.isFinite(parsed)) {
+      setLoopCountDraft(String(timingSummary.loopCount));
+      return;
+    }
+    const clamped = Math.max(IMAGE_SEQUENCE_LOOP_MIN, Math.min(IMAGE_SEQUENCE_LOOP_MAX, parsed));
+    setLoopCountDraft(String(clamped));
+    if (clamped === timingSummary.loopCount) return;
+    setLocalError(null);
+    setPreviewIndex(0);
+    imageSequenceStoreActions.setTiming(activeSequence.clipId, {
+      loopCount: clamped,
+    });
+  };
+
+  const commitSubstituteDraft = (rawValue?: string) => {
+    if (!activeSequence) return;
+    const trimmed = (rawValue ?? substituteDraft).trim();
+    if (!trimmed) {
+      if (activeSequence.missingIndices.length > 0) {
+        const fallback = activeSequence.substitutePath ?? "gap_placeholder.png";
+        setSubstituteDraft(fallback);
+        setLocalError("欠番を補う指定画像パスを入力してください。");
+      }
+      return;
+    }
+    if (
+      trimmed === activeSequence.substitutePath &&
+      activeSequence.gapPolicy === "substitute_path"
+    ) {
+      return;
+    }
+    setLocalError(null);
+    imageSequenceStoreActions.setGapPolicy(activeSequence.clipId, "substitute_path", trimmed);
+  };
+
+  const handleLoopInputKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (isImeComposingStudioKey(e)) return;
+    if (e.key === "Enter") {
+      e.preventDefault();
+      e.stopPropagation();
+      skipLoopBlurCommitRef.current = true;
+      commitLoopCountDraft(e.currentTarget.value);
+      e.currentTarget.blur();
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      skipLoopBlurCommitRef.current = true;
+      setLoopCountDraft(String(activeLoopCount));
+      e.currentTarget.blur();
+    }
+  };
+
+  const handleSubstituteInputKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (isImeComposingStudioKey(e)) return;
+    if (e.key === "Enter") {
+      e.preventDefault();
+      e.stopPropagation();
+      skipSubstituteBlurCommitRef.current = true;
+      commitSubstituteDraft(e.currentTarget.value);
+      e.currentTarget.blur();
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      skipSubstituteBlurCommitRef.current = true;
+      setSubstituteDraft(activeSequence?.substitutePath ?? "gap_placeholder.png");
+      e.currentTarget.blur();
+    }
+  };
+
+  const handlePlainTextKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (isImeComposingStudioKey(e)) return;
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      e.currentTarget.blur();
+    }
+  };
 
   const handleStepPreview = (delta: number) => {
     if (playbackFrames.length === 0) return;
@@ -146,6 +292,7 @@ export function ImageSequencePanel({
   const handleImportFiles = (e: ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
     if (!files || files.length === 0) return;
+    setLocalError(null);
     const names = Array.from(files).map((f) => f.name);
     imageSequenceStoreActions.importFromPaths(names, {
       trackId: activeTrackId,
@@ -155,6 +302,7 @@ export function ImageSequencePanel({
   };
 
   const handleLoadSampleSequence = () => {
+    setLocalError(null);
     imageSequenceStoreActions.importFromPaths(createSampleGapSequencePaths(), {
       trackId: activeTrackId,
       name: "作画セル連番（1〜10）",
@@ -164,6 +312,8 @@ export function ImageSequencePanel({
 
   const handleSelectGapPolicy = (policy: ImageSequenceGapPolicy) => {
     if (!activeSequence) return;
+    if (policy === activeSequence.gapPolicy && policy !== "substitute_path") return;
+    setLocalError(null);
     const subPath =
       policy === "substitute_path"
         ? activeSequence.substitutePath || substituteDraft.trim() || "gap_placeholder.png"
@@ -174,6 +324,7 @@ export function ImageSequencePanel({
   const handleSubstituteFilePicked = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file || !activeSequence) return;
+    setLocalError(null);
     setSubstituteDraft(file.name);
     imageSequenceStoreActions.setGapPolicy(activeSequence.clipId, "substitute_path", file.name);
     e.target.value = "";
@@ -181,22 +332,50 @@ export function ImageSequencePanel({
 
   const handleReplaceFilePicked = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file || !activeSequence || replacingFrameNumber === null) return;
+    if (!file || !activeSequence || replacingFrameNumber === null) {
+      setReplacingFrameNumber(null);
+      return;
+    }
+    setLocalError(null);
     imageSequenceStoreActions.replaceFrame(activeSequence.clipId, replacingFrameNumber, file.name);
     setReplacingFrameNumber(null);
     e.target.value = "";
   };
 
-  const handleExportSequence = () => {
-    if (!activeSequence) return;
-    void imageSequenceStoreActions.exportTransparentSequence(activeSequence.clipId, {
-      outputDir: exportDirDraft,
-      prefix: exportPrefixDraft,
-      startNumber: 1,
-      padWidth: exportPadWidth,
-      transparentBackground: transparentBg,
-    });
+  const handleExportSequence = async () => {
+    if (!activeSequence || exportBusyRef.current) return;
+    const reqGen = seqGenRef.current;
+    const targetClipId = activeSequence.clipId;
+    exportBusyRef.current = true;
+    setExporting(true);
+    setLocalError(null);
+    try {
+      await imageSequenceStoreActions.exportTransparentSequence(targetClipId, {
+        outputDir: exportDirDraft,
+        prefix: exportPrefixDraft,
+        startNumber: 1,
+        padWidth: exportPadWidth,
+        transparentBackground: transparentBg,
+      });
+    } catch (err) {
+      if (mountedRef.current && reqGen === seqGenRef.current) {
+        setLocalError(
+          err instanceof Error
+            ? `透過PNG連番の書き出しに失敗しました: ${err.message}`
+            : "透過PNG連番の書き出しに失敗しました。",
+        );
+      }
+    } finally {
+      if (reqGen === seqGenRef.current) {
+        exportBusyRef.current = false;
+        if (mountedRef.current) {
+          setExporting(false);
+        }
+      }
+    }
   };
+
+  const visibleError = localError ?? lastError;
 
   const badgeText = activeSequence
     ? activeSequence.missingIndices.length > 0
@@ -270,9 +449,9 @@ export function ImageSequencePanel({
               type="button"
               data-testid="image-sequence-import-btn"
               onClick={() => importFileRef.current?.click()}
-              className="flex items-center gap-1 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 py-1 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--accent-focus)]/25"
+              className="flex items-center gap-1 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 py-1 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--tone-blue-bg-hover)]"
             >
-              <FolderOpen className="h-3 w-3 shrink-0 text-[var(--accent-focus)]" />
+              <FolderOpen className="h-3 w-3 shrink-0 text-[var(--tone-blue-fg)]" />
               <span>連番PNGを読込</span>
             </button>
             <button
@@ -285,13 +464,13 @@ export function ImageSequencePanel({
             </button>
           </div>
 
-          {lastError && (
+          {visibleError && (
             <div
               role="alert"
               data-testid="image-sequence-error"
               className="rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-2 py-1 text-[10px] text-[var(--btn-danger-fg)]"
             >
-              {lastError}
+              {visibleError}
             </div>
           )}
 
@@ -346,11 +525,11 @@ export function ImageSequencePanel({
                   data-testid="image-sequence-timing-controls"
                   className="space-y-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2"
                 >
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-[10px] font-medium text-[var(--text-secondary)]">
                       コマ打ち
                     </span>
-                    <div className="flex items-center gap-1">
+                    <div className="flex flex-wrap items-center gap-1">
                       {IMAGE_SEQUENCE_HOLD_OPTIONS.map((hold) => {
                         const active = timingSummary.holdFrames === hold;
                         return (
@@ -360,6 +539,8 @@ export function ImageSequencePanel({
                             data-testid={`image-sequence-hold-${hold}`}
                             aria-pressed={active}
                             onClick={() => {
+                              if (active) return;
+                              setLocalError(null);
                               setPreviewIndex(0);
                               imageSequenceStoreActions.setTiming(activeSequence.clipId, {
                                 holdFrames: hold,
@@ -400,17 +581,22 @@ export function ImageSequencePanel({
                     <label className="flex items-center gap-1 text-[10px] text-[var(--text-secondary)]">
                       <span>ループ</span>
                       <input
-                        type="number"
+                        type="text"
+                        inputMode="numeric"
                         data-testid="image-sequence-loop-input"
-                        min={IMAGE_SEQUENCE_LOOP_MIN}
-                        max={IMAGE_SEQUENCE_LOOP_MAX}
-                        value={timingSummary.loopCount}
+                        value={loopCountDraft}
                         onChange={(e) => {
-                          setPreviewIndex(0);
-                          imageSequenceStoreActions.setTiming(activeSequence.clipId, {
-                            loopCount: Number.parseInt(e.target.value, 10) || 1,
-                          });
+                          skipLoopBlurCommitRef.current = false;
+                          setLoopCountDraft(e.target.value);
                         }}
+                        onBlur={(e) => {
+                          if (skipLoopBlurCommitRef.current) {
+                            skipLoopBlurCommitRef.current = false;
+                            return;
+                          }
+                          commitLoopCountDraft(e.currentTarget.value);
+                        }}
+                        onKeyDown={handleLoopInputKeyDown}
                         className="h-[22px] w-12 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 text-right font-timecode text-[10px] text-[var(--text-primary)] tabular-nums outline-none focus:border-[var(--accent-focus)]"
                       />
                       <span>回</span>
@@ -533,6 +719,7 @@ export function ImageSequencePanel({
               {/* Missing Frame Alert */}
               {activeSequence.missingIndices.length > 0 && (
                 <div
+                  role="status"
                   data-testid="image-sequence-missing-banner"
                   className="flex items-start gap-1.5 rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-2 py-1.5 text-[10px] text-[var(--tone-amber-fg)]"
                 >
@@ -554,7 +741,7 @@ export function ImageSequencePanel({
                 <div className="text-[10px] font-medium text-[var(--text-secondary)]">
                   欠番の扱い
                 </div>
-                <div className="grid grid-cols-3 gap-1">
+                <div className="grid grid-cols-1 gap-1 min-[320px]:grid-cols-3">
                   {GAP_POLICY_OPTIONS.map((opt) => {
                     const selected = activeSequence.gapPolicy === opt.value;
                     return (
@@ -583,17 +770,19 @@ export function ImageSequencePanel({
                       type="text"
                       aria-label="欠番の指定画像パス"
                       data-testid="gap-substitute-path-input"
-                      value={activeSequence.substitutePath ?? substituteDraft}
+                      value={substituteDraft}
                       onChange={(e) => {
+                        skipSubstituteBlurCommitRef.current = false;
                         setSubstituteDraft(e.target.value);
-                        if (e.target.value.trim()) {
-                          imageSequenceStoreActions.setGapPolicy(
-                            activeSequence.clipId,
-                            "substitute_path",
-                            e.target.value,
-                          );
-                        }
                       }}
+                      onBlur={(e) => {
+                        if (skipSubstituteBlurCommitRef.current) {
+                          skipSubstituteBlurCommitRef.current = false;
+                          return;
+                        }
+                        commitSubstituteDraft(e.currentTarget.value);
+                      }}
+                      onKeyDown={handleSubstituteInputKeyDown}
                       placeholder="例: gap_placeholder.png"
                       className="h-[22px] min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
                     />
@@ -638,7 +827,7 @@ export function ImageSequencePanel({
                         data-slot-kind={slot.kind}
                         className={`flex items-center gap-1.5 rounded-[2px] border px-1.5 py-1 text-[10px] ${
                           slot.isMissingSlot
-                            ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)]/50"
+                            ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)]"
                             : "border-[var(--border-subtle)] bg-[var(--bg-surface)]"
                         }`}
                       >
@@ -691,6 +880,7 @@ export function ImageSequencePanel({
                       data-testid="png-seq-export-prefix-input"
                       value={exportPrefixDraft}
                       onChange={(e) => setExportPrefixDraft(e.target.value)}
+                      onKeyDown={handlePlainTextKeyDown}
                       className="h-[22px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
                     />
                   </label>
@@ -699,7 +889,10 @@ export function ImageSequencePanel({
                     <select
                       data-testid="png-seq-export-pad-select"
                       value={exportPadWidth}
-                      onChange={(e) => setExportPadWidth(Number.parseInt(e.target.value, 10))}
+                      onChange={(e) => {
+                        const parsed = Number.parseInt(e.target.value, 10);
+                        setExportPadWidth(Number.isFinite(parsed) ? parsed : 4);
+                      }}
                       className="h-[22px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
                     >
                       <option value={0}>なし（1, 2, 10）</option>
@@ -717,6 +910,7 @@ export function ImageSequencePanel({
                     data-testid="png-seq-export-dir-input"
                     value={exportDirDraft}
                     onChange={(e) => setExportDirDraft(e.target.value)}
+                    onKeyDown={handlePlainTextKeyDown}
                     className="h-[22px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
                   />
                 </label>
@@ -733,14 +927,16 @@ export function ImageSequencePanel({
                 <button
                   type="button"
                   data-testid="png-seq-export-btn"
-                  onClick={handleExportSequence}
-                  className="flex w-full items-center justify-center gap-1 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 py-1 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--accent-focus)]/25"
+                  disabled={exporting}
+                  onClick={() => void handleExportSequence()}
+                  className="flex w-full items-center justify-center gap-1 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 py-1 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--tone-blue-bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                 >
-                  <Download className="h-3 w-3 shrink-0 text-[var(--accent-focus)]" />
-                  <span>透過PNG連番を書き出す</span>
+                  <Download className="h-3 w-3 shrink-0 text-[var(--tone-blue-fg)]" />
+                  <span>{exporting ? "書き出し中..." : "透過PNG連番を書き出す"}</span>
                 </button>
-                {lastExportSummary && (
+                {lastExportSummary && !localError && (
                   <p
+                    role="status"
                     data-testid="png-seq-export-summary"
                     className="text-[10px] text-[var(--status-ok)]"
                   >

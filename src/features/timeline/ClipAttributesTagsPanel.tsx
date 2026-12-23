@@ -8,7 +8,7 @@ import {
   Tag,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { isImeComposingStudioKey } from "../../app/studioCanvasPointerGuards";
 import { formatRulerLabel } from "../../app/timecode";
 import type { StudioStateController } from "../../app/useStudioState";
@@ -88,14 +88,19 @@ export function ClipAttributesTagsPanel({
   );
   const [showSameColorList, setShowSameColorList] = useState(false);
   const [includeLeadingGap, setIncludeLeadingGap] = useState(false);
-  const [statusNote, setStatusNote] = useState<string | null>(null);
+  const [statusState, setStatusState] = useState<{ ok: boolean; message: string } | null>(null);
   const [busy, setBusy] = useState(false);
+
+  const setStatusNote = useCallback((message: string | null, ok = true) => {
+    setStatusState(message ? { ok, message } : null);
+  }, []);
 
   const pendingQueueRef = useRef<PendingSelectedClipPaste[]>([]);
   const pendingRestoreRef = useRef<PendingSelectionRestore | null>(null);
   const processingQueuedRef = useRef(false);
   const busyRef = useRef(false);
   const scopeGenRef = useRef(0);
+  const mountedRef = useRef(true);
 
   // Clear queued selection-scoped mutations and invalidate in-flight async work on unmount or project switch
   const prevProjectScopeRef = useRef(projectScopeId);
@@ -108,11 +113,15 @@ export function ClipAttributesTagsPanel({
       processingQueuedRef.current = false;
       busyRef.current = false;
       setBusy(false);
+      setStatusState(null);
+      setShowSameColorList(false);
     }
   }, [projectScopeId]);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       scopeGenRef.current += 1;
       pendingQueueRef.current = [];
       pendingRestoreRef.current = null;
@@ -225,6 +234,21 @@ export function ClipAttributesTagsPanel({
             await studio.addClipEffect(fx);
           }
         }
+      } catch (err) {
+        if (runGen === scopeGenRef.current && mountedRef.current) {
+          pendingQueueRef.current = [];
+          const restore = pendingRestoreRef.current;
+          pendingRestoreRef.current = null;
+          if (restore?.trackId && restore.clipId) {
+            studio.selectClip(restore.trackId, restore.clipId);
+          }
+          setStatusNote(
+            err instanceof Error
+              ? `属性の反映に失敗しました: ${err.message}`
+              : "属性の反映に失敗しました。",
+            false,
+          );
+        }
       } finally {
         if (runGen === scopeGenRef.current) {
           processingQueuedRef.current = false;
@@ -241,7 +265,7 @@ export function ClipAttributesTagsPanel({
         }
       }
     })();
-  }, [studio]);
+  }, [studio, setStatusNote]);
 
   const handleToggleCategory = (category: ClipAttributeCategory) => {
     setSelection((prev) => ({
@@ -434,11 +458,29 @@ export function ClipAttributesTagsPanel({
       const categoryNames = CLIP_ATTRIBUTE_CATEGORIES.filter((c) => selection[c.id])
         .map((c) => c.shortLabel)
         .join("・");
-      setStatusNote(`${scopeLabel}（${targets.length}件）へ「${categoryNames}」を貼り付けました。`);
+      if (mountedRef.current) {
+        setStatusNote(
+          `${scopeLabel}（${targets.length}件）へ「${categoryNames}」を貼り付けました。`,
+          true,
+        );
+      }
+    } catch (err) {
+      if (runGen === scopeGenRef.current && mountedRef.current) {
+        pendingQueueRef.current = [];
+        pendingRestoreRef.current = null;
+        setStatusNote(
+          err instanceof Error
+            ? `属性の貼り付けに失敗しました: ${err.message}`
+            : "属性の貼り付けに失敗しました。",
+          false,
+        );
+      }
     } finally {
       if (runGen === scopeGenRef.current) {
         busyRef.current = false;
-        setBusy(false);
+        if (mountedRef.current) {
+          setBusy(false);
+        }
       }
     }
   };
@@ -511,13 +553,27 @@ export function ClipAttributesTagsPanel({
       if (closeGapsPlan.undoSnapshot) {
         clipAttributesTagsActions.recordGapCloseUndo(projectScopeId, closeGapsPlan.undoSnapshot);
       }
-      setStatusNote(
-        `空きギャップ ${closeGapsPlan.gaps.length} 箇所（合計 ${formatGapDurationSeconds(closeGapsPlan.totalReclaimedMs)}）を詰めました。`,
-      );
+      if (mountedRef.current) {
+        setStatusNote(
+          `空きギャップ ${closeGapsPlan.gaps.length} 箇所（合計 ${formatGapDurationSeconds(closeGapsPlan.totalReclaimedMs)}）を詰めました。`,
+          true,
+        );
+      }
+    } catch (err) {
+      if (runGen === scopeGenRef.current && mountedRef.current) {
+        setStatusNote(
+          err instanceof Error
+            ? `ギャップ詰めに失敗しました: ${err.message}`
+            : "ギャップ詰めに失敗しました。",
+          false,
+        );
+      }
     } finally {
       if (runGen === scopeGenRef.current) {
         busyRef.current = false;
-        setBusy(false);
+        if (mountedRef.current) {
+          setBusy(false);
+        }
       }
     }
   };
@@ -536,18 +592,46 @@ export function ClipAttributesTagsPanel({
       }
       if (runGen !== scopeGenRef.current) return;
       clipAttributesTagsActions.clearGapCloseUndo(projectScopeId);
-      setStatusNote(`ギャップ詰めを取り消し、元の開始位置へ戻しました。`);
+      if (mountedRef.current) {
+        setStatusNote(`ギャップ詰めを取り消し、元の開始位置へ戻しました。`, true);
+      }
+    } catch (err) {
+      if (runGen === scopeGenRef.current && mountedRef.current) {
+        setStatusNote(
+          err instanceof Error
+            ? `ギャップ詰めの取り消しに失敗しました: ${err.message}`
+            : "ギャップ詰めの取り消しに失敗しました。",
+          false,
+        );
+      }
     } finally {
       if (runGen === scopeGenRef.current) {
         busyRef.current = false;
-        setBusy(false);
+        if (mountedRef.current) {
+          setBusy(false);
+        }
       }
     }
   };
 
   return (
-    <div
+    <section
+      aria-label="クリップ属性・色タグ・ギャップ詰め"
       data-testid="clip-attributes-tags-panel"
+      onKeyDown={(event) => {
+        if (event.key !== "Escape" || event.defaultPrevented || isImeComposingStudioKey(event)) {
+          return;
+        }
+        if (showSameColorList) {
+          event.preventDefault();
+          event.stopPropagation();
+          setShowSameColorList(false);
+        } else if (statusState) {
+          event.preventDefault();
+          event.stopPropagation();
+          setStatusState(null);
+        }
+      }}
       className="space-y-2.5 bg-[var(--bg-panel)] px-2.5 py-2 text-[10px] text-[var(--text-primary)]"
     >
       {/* 1. Selective Paste Attributes */}
@@ -717,7 +801,7 @@ export function ClipAttributesTagsPanel({
 
         <fieldset
           aria-label="クリップ色タグパレット"
-          className="m-0 flex items-center justify-between gap-1 border-0 p-0 py-0.5"
+          className="m-0 flex flex-wrap items-center justify-between gap-1 border-0 p-0 py-0.5"
         >
           {CLIP_COLOR_TAGS.map((tag) => {
             const active = selectedClipTagId === tag.id;
@@ -826,13 +910,13 @@ export function ClipAttributesTagsPanel({
         {/* Track Highlight Filter */}
         <div
           data-testid="clip-tag-filter-row"
-          className="flex items-center justify-between gap-1 border-t border-[var(--border-subtle)] pt-1.5"
+          className="flex flex-wrap items-center justify-between gap-1 border-t border-[var(--border-subtle)] pt-1.5"
         >
           <span className="flex shrink-0 items-center gap-1 text-[10px] text-[var(--text-muted)] whitespace-nowrap">
             <Filter className="h-2.5 w-2.5" />
             <span>強調表示:</span>
           </span>
-          <div className="flex min-w-0 items-center gap-1">
+          <div className="flex min-w-0 flex-wrap items-center gap-1">
             <button
               type="button"
               data-testid="clip-tag-filter-all"
@@ -896,7 +980,7 @@ export function ClipAttributesTagsPanel({
           )}
         </div>
 
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <span
             data-testid="clip-gap-summary"
             className={`min-w-0 truncate rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium tabular-nums ${
@@ -947,14 +1031,19 @@ export function ClipAttributesTagsPanel({
         </div>
       </section>
 
-      {statusNote && (
+      {statusState && (
         <p
+          role={statusState.ok ? "status" : "alert"}
           data-testid="clip-attrs-tags-status"
-          className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[10px] leading-snug text-[var(--text-secondary)]"
+          className={`rounded-[2px] border px-2 py-1 text-[10px] leading-snug ${
+            statusState.ok
+              ? "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
+              : "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
+          }`}
         >
-          {statusNote}
+          {statusState.message}
         </p>
       )}
-    </div>
+    </section>
   );
 }

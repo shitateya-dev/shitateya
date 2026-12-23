@@ -12,8 +12,9 @@ import {
   Shuffle,
   Trash2,
 } from "lucide-react";
-import { type DragEvent, useState } from "react";
+import { type DragEvent, useEffect, useRef, useState } from "react";
 import { PrecisionSlider } from "../../app/PrecisionSlider";
+import { isImeComposingStudioKey } from "../../app/studioCanvasPointerGuards";
 import { formatTrackDisplayName } from "../../app/studioTypes";
 import { formatRulerLabel } from "../../app/timecode";
 import type { StudioStateController } from "../../app/useStudioState";
@@ -90,11 +91,17 @@ function SpeedRampCurveGraph({ ramp }: { ramp: SpeedRampSpec }) {
         y1={oneXY}
         x2={width - padX}
         y2={oneXY}
-        stroke="#4b5160"
+        stroke="var(--border-default)"
         strokeDasharray="3 3"
         strokeWidth="1"
       />
-      <text x={width - padX - 2} y={oneXY - 3} textAnchor="end" fontSize="8" fill="#636977">
+      <text
+        x={width - padX - 2}
+        y={oneXY - 3}
+        textAnchor="end"
+        fontSize="10"
+        fill="var(--text-secondary)"
+      >
         1.0x
       </text>
 
@@ -102,7 +109,7 @@ function SpeedRampCurveGraph({ ramp }: { ramp: SpeedRampSpec }) {
         <>
           <polyline
             fill="none"
-            stroke="#38bdf8"
+            stroke="var(--tone-cyan-fg)"
             strokeWidth="1.75"
             strokeLinejoin="miter"
             points={points.join(" ")}
@@ -112,13 +119,20 @@ function SpeedRampCurveGraph({ ramp }: { ramp: SpeedRampSpec }) {
             const cy = speedToY(seg.speed);
             return (
               <g key={seg.id}>
-                <circle cx={cx} cy={cy} r="2.5" fill="#e6e8ec" stroke="#38bdf8" strokeWidth="1" />
+                <circle
+                  cx={cx}
+                  cy={cy}
+                  r="2.5"
+                  fill="var(--bg-canvas)"
+                  stroke="var(--tone-cyan-fg)"
+                  strokeWidth="1.25"
+                />
                 <text
                   x={cx}
-                  y={Math.max(10, cy - 5)}
+                  y={Math.max(11, cy - 5)}
                   textAnchor="middle"
-                  fontSize="8"
-                  fill="#9aa0ad"
+                  fontSize="10"
+                  fill="var(--text-secondary)"
                 >
                   {seg.speed.toFixed(1)}x
                 </text>
@@ -139,6 +153,18 @@ export function ProEditsInspectorTab({ studio, selectedClip }: ProEditsInspector
   const [speedRampOpen, setSpeedRampOpen] = useState(true);
   const [markersOpen, setMarkersOpen] = useState(true);
   const [draggingTransitionId, setDraggingTransitionId] = useState<TransitionStyleId | null>(null);
+  const [detectingBeatsLocal, setDetectingBeatsLocal] = useState(false);
+  const [beatNotice, setBeatNotice] = useState<{ ok: boolean; message: string } | null>(null);
+  const beatBusyRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      beatBusyRef.current = false;
+    };
+  }, []);
 
   const timeline = studio.timeline;
 
@@ -198,10 +224,12 @@ export function ProEditsInspectorTab({ studio, selectedClip }: ProEditsInspector
   const handleSelectTransitionStyle = (style: TransitionStyleId | null) => {
     if (!selectedClip) return;
     if (!style) {
+      if (!activeTransitionStyle && !storedTransition) return;
       proEditsStoreActions.setStyledTransition(selectedClip.id, null);
       void studio.setSelectedClipTransition(null);
       return;
     }
+    if (activeTransitionStyle === style && storedTransition !== null) return;
     const meta = findTransitionStyleMeta(style);
     const nextDuration = storedTransition?.durationMs ?? meta.defaultDurationMs;
     proEditsStoreActions.setStyledTransition(selectedClip.id, {
@@ -231,19 +259,31 @@ export function ProEditsInspectorTab({ studio, selectedClip }: ProEditsInspector
     if (!selectedClip || !activeTransitionStyle) return;
     const meta = findTransitionStyleMeta(activeTransitionStyle);
     const nextDuration = patch.durationMs ?? activeTransitionDurationMs;
+    const nextIntensity = patch.intensity ?? activeTransitionIntensity;
+    const nextColorHex = meta.supportsColor
+      ? (patch.colorHex ?? storedTransition?.colorHex ?? meta.defaultColorHex ?? "#ffffff")
+      : null;
+    const nextAngleDeg = meta.supportsAngle
+      ? (patch.angleDeg ?? storedTransition?.angleDeg ?? meta.defaultAngleDeg ?? 35)
+      : null;
+    if (
+      storedTransition &&
+      storedTransition.durationMs === nextDuration &&
+      storedTransition.intensity === nextIntensity &&
+      storedTransition.colorHex === nextColorHex &&
+      storedTransition.angleDeg === nextAngleDeg
+    ) {
+      return;
+    }
     proEditsStoreActions.setStyledTransition(selectedClip.id, {
       clipId: selectedClip.id,
       style: activeTransitionStyle,
       durationMs: nextDuration,
-      intensity: patch.intensity ?? activeTransitionIntensity,
-      colorHex: meta.supportsColor
-        ? (patch.colorHex ?? storedTransition?.colorHex ?? meta.defaultColorHex ?? "#ffffff")
-        : null,
-      angleDeg: meta.supportsAngle
-        ? (patch.angleDeg ?? storedTransition?.angleDeg ?? meta.defaultAngleDeg ?? 35)
-        : null,
+      intensity: nextIntensity,
+      colorHex: nextColorHex,
+      angleDeg: nextAngleDeg,
     });
-    if (patch.durationMs !== undefined) {
+    if (patch.durationMs !== undefined && patch.durationMs !== activeTransitionDurationMs) {
       void studio.setSelectedClipTransition({
         kind: mapTransitionStyleToLegacyKind(activeTransitionStyle),
         durationMs: nextDuration,
@@ -251,27 +291,56 @@ export function ProEditsInspectorTab({ studio, selectedClip }: ProEditsInspector
     }
   };
 
-  const handleDetectBeats = () => {
-    const bgmTrack = timeline?.tracks.find((t) => t.kind === "audio_bgm");
-    const firstBgmClip = bgmTrack?.clips[0];
-    const matchedAsset = firstBgmClip
-      ? studio.mediaAssets.find((a) => a.path === firstBgmClip.sourcePath)
-      : undefined;
-    const durationMs =
-      firstBgmClip?.durationMs ?? Math.max(8000, timeline?.totalDurationMs ?? 12000);
-    const offsetMs = firstBgmClip?.startMs ?? 0;
+  const handleDetectBeats = async () => {
+    if (beatBusyRef.current || proEdits.detectingBeats) return;
+    beatBusyRef.current = true;
+    setDetectingBeatsLocal(true);
+    setBeatNotice(null);
+    try {
+      const bgmTrack = timeline?.tracks.find((t) => t.kind === "audio_bgm");
+      const firstBgmClip = bgmTrack?.clips[0];
+      const matchedAsset = firstBgmClip
+        ? studio.mediaAssets.find((a) => a.path === firstBgmClip.sourcePath)
+        : undefined;
+      const durationMs =
+        firstBgmClip?.durationMs ?? Math.max(8000, timeline?.totalDurationMs ?? 12000);
+      const offsetMs = firstBgmClip?.startMs ?? 0;
 
-    void proEditsStoreActions.detectBeatsToMarkers({
-      projectId: studio.project?.id,
-      sourcePath: firstBgmClip?.sourcePath,
-      sourceName: firstBgmClip?.name ?? "タイムライン BGM",
-      timelineOffsetMs: offsetMs,
-      durationMs,
-      targetBpm: proEdits.beatTargetBpm,
-      sensitivity: proEdits.beatSensitivity,
-      waveformPeaks: matchedAsset?.waveformPeaks.filter((v): v is number => typeof v === "number"),
-      replaceExistingBeats: true,
-    });
+      const summary = await proEditsStoreActions.detectBeatsToMarkers({
+        projectId: studio.project?.id,
+        sourcePath: firstBgmClip?.sourcePath,
+        sourceName: firstBgmClip?.name ?? "タイムライン BGM",
+        timelineOffsetMs: offsetMs,
+        durationMs,
+        targetBpm: proEdits.beatTargetBpm,
+        sensitivity: proEdits.beatSensitivity,
+        waveformPeaks: matchedAsset?.waveformPeaks.filter(
+          (v): v is number => typeof v === "number",
+        ),
+        replaceExistingBeats: true,
+      });
+      if (mountedRef.current) {
+        setBeatNotice({
+          ok: true,
+          message: `ビート ${summary.beatCount} 拍を検出しました（${summary.estimatedBpm.toFixed(1)} BPM）`,
+        });
+      }
+    } catch (err) {
+      if (mountedRef.current) {
+        setBeatNotice({
+          ok: false,
+          message:
+            err instanceof Error
+              ? `ビート検出に失敗しました: ${err.message}`
+              : "ビート検出に失敗しました。",
+        });
+      }
+    } finally {
+      beatBusyRef.current = false;
+      if (mountedRef.current) {
+        setDetectingBeatsLocal(false);
+      }
+    }
   };
 
   const handleUpdateSplitEdit = (patch: Partial<AudioSplitEditSpec>) => {
@@ -387,7 +456,7 @@ export function ProEditsInspectorTab({ studio, selectedClip }: ProEditsInspector
                           ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                           : selectedClip
                             ? "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                            : "border-[var(--border-default)] bg-[var(--bg-surface)]/75 text-[var(--text-secondary)] hover:border-[var(--tone-cyan-border)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                            : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--tone-cyan-border)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                     }`}
                   >
                     {item.label}
@@ -486,7 +555,7 @@ export function ProEditsInspectorTab({ studio, selectedClip }: ProEditsInspector
                 type="button"
                 data-testid="inspector-add-adjustment-btn"
                 onClick={() => proEditsStoreActions.addAdjustmentClip(studio.playheadMs, 2000)}
-                className="flex h-[24px] flex-1 items-center justify-center gap-1 rounded-[2px] border border-[var(--tone-purple-border)] bg-[var(--tone-purple-bg-strong)] px-2 text-[10px] font-medium text-[var(--tone-purple-fg)] hover:bg-[var(--tone-purple-bg-hover)]"
+                className="flex h-[24px] min-w-0 flex-1 items-center justify-center gap-1 rounded-[2px] border border-[var(--tone-purple-border)] bg-[var(--tone-purple-bg-strong)] px-2 text-[10px] font-medium text-[var(--tone-purple-fg)] hover:bg-[var(--tone-purple-bg-hover)]"
               >
                 <Plus className="h-3 w-3 text-[var(--tone-purple-icon)]" />
                 <span>現在位置に調整クリップを追加</span>
@@ -764,7 +833,7 @@ export function ProEditsInspectorTab({ studio, selectedClip }: ProEditsInspector
                                   });
                                 }
                               }}
-                              className="h-[22px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)]"
+                              className="h-[22px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                             >
                               <option value="all">すべての映像トラック</option>
                               <option value="selected">
@@ -812,6 +881,7 @@ export function ProEditsInspectorTab({ studio, selectedClip }: ProEditsInspector
                               </div>
                               {targetIds.length === 0 && (
                                 <p
+                                  role="status"
                                   data-testid="adjustment-target-scope-empty-hint"
                                   className="rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1.5 py-1 text-[10px] text-[var(--tone-amber-fg)]"
                                 >
@@ -835,7 +905,7 @@ export function ProEditsInspectorTab({ studio, selectedClip }: ProEditsInspector
                                     applyBelowTrackId: e.target.value,
                                   })
                                 }
-                                className="h-[22px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)]"
+                                className="h-[22px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                               >
                                 {videoTracks.map((track) => (
                                   <option key={track.id} value={track.id}>
@@ -1143,7 +1213,23 @@ export function ProEditsInspectorTab({ studio, selectedClip }: ProEditsInspector
       </section>
 
       {/* 5. Markers & BGM Beat Detection */}
-      <section data-testid="pro-markers-section">
+      <section
+        aria-label="マーカー・BGM ビート"
+        data-testid="pro-markers-section"
+        onKeyDown={(event) => {
+          if (event.key !== "Escape" || isImeComposingStudioKey(event) || event.defaultPrevented) {
+            return;
+          }
+          const target = event.target as HTMLElement | null;
+          const tag = target?.tagName?.toUpperCase() ?? "";
+          if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+          if (beatNotice) {
+            event.preventDefault();
+            event.stopPropagation();
+            setBeatNotice(null);
+          }
+        }}
+      >
         <button
           type="button"
           onClick={() => setMarkersOpen((o) => !o)}
@@ -1195,12 +1281,14 @@ export function ProEditsInspectorTab({ studio, selectedClip }: ProEditsInspector
               <button
                 type="button"
                 data-testid="inspector-detect-beats-btn"
-                disabled={proEdits.detectingBeats}
-                onClick={handleDetectBeats}
-                className="flex h-[24px] flex-1 items-center justify-center gap-1 rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--tone-amber-bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                disabled={proEdits.detectingBeats || detectingBeatsLocal}
+                onClick={() => void handleDetectBeats()}
+                className="flex h-[24px] min-w-0 flex-1 items-center justify-center gap-1 rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--tone-amber-bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
-                <Activity className="h-3 w-3 text-[var(--tone-amber-fg)]" />
-                <span>{proEdits.detectingBeats ? "解析中..." : "BGM ビート検出"}</span>
+                <Activity className="h-3 w-3 shrink-0 text-[var(--tone-amber-fg)]" />
+                <span className="truncate">
+                  {proEdits.detectingBeats || detectingBeatsLocal ? "解析中..." : "BGM ビート検出"}
+                </span>
               </button>
               <button
                 type="button"
@@ -1223,14 +1311,28 @@ export function ProEditsInspectorTab({ studio, selectedClip }: ProEditsInspector
               )}
             </div>
 
+            {beatNotice && (
+              <p
+                role={beatNotice.ok ? "status" : "alert"}
+                data-testid="pro-beat-detection-notice"
+                className={`rounded-[2px] border px-2 py-1 text-[10px] ${
+                  beatNotice.ok
+                    ? "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
+                    : "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
+                }`}
+              >
+                {beatNotice.message}
+              </p>
+            )}
+
             {beatCount > 0 && (
-              <div className="flex items-center justify-between gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 px-1.5 py-1 text-[10px]">
-                <div className="flex items-center gap-2 text-[var(--text-secondary)]">
-                  <span className="flex items-center gap-1">
+              <div className="flex flex-wrap items-center justify-between gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-1 text-[10px]">
+                <div className="flex flex-wrap items-center gap-2 text-[var(--text-secondary)]">
+                  <span className="flex items-center gap-1 whitespace-nowrap">
                     <span className="h-2 w-2 rounded-[1px] bg-[var(--tone-amber-border)]" />
                     <span>小節の頭 ({downbeatCount})</span>
                   </span>
-                  <span className="flex items-center gap-1">
+                  <span className="flex items-center gap-1 whitespace-nowrap">
                     <span className="h-2 w-2 rounded-[1px] bg-[var(--tone-cyan-border)]" />
                     <span>表拍 ({Math.max(0, beatCount - downbeatCount)})</span>
                   </span>
@@ -1240,11 +1342,14 @@ export function ProEditsInspectorTab({ studio, selectedClip }: ProEditsInspector
                     type="button"
                     data-testid="beat-filter-all"
                     aria-pressed={proEdits.beatMarkerDisplayMode === "all_beats"}
-                    onClick={() => proEditsStoreActions.setBeatMarkerDisplayMode("all_beats")}
-                    className={`rounded-[2px] border px-1.5 py-0.5 text-[10px] transition-colors ${
+                    onClick={() => {
+                      if (proEdits.beatMarkerDisplayMode === "all_beats") return;
+                      proEditsStoreActions.setBeatMarkerDisplayMode("all_beats");
+                    }}
+                    className={`whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[10px] transition-colors ${
                       proEdits.beatMarkerDisplayMode === "all_beats"
                         ? "border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] text-[var(--text-primary)]"
-                        : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                        : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                     }`}
                   >
                     全表拍
@@ -1253,11 +1358,14 @@ export function ProEditsInspectorTab({ studio, selectedClip }: ProEditsInspector
                     type="button"
                     data-testid="beat-filter-downbeats"
                     aria-pressed={proEdits.beatMarkerDisplayMode === "downbeats_only"}
-                    onClick={() => proEditsStoreActions.setBeatMarkerDisplayMode("downbeats_only")}
-                    className={`rounded-[2px] border px-1.5 py-0.5 text-[10px] transition-colors ${
+                    onClick={() => {
+                      if (proEdits.beatMarkerDisplayMode === "downbeats_only") return;
+                      proEditsStoreActions.setBeatMarkerDisplayMode("downbeats_only");
+                    }}
+                    className={`whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[10px] transition-colors ${
                       proEdits.beatMarkerDisplayMode === "downbeats_only"
                         ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
-                        : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                        : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                     }`}
                   >
                     小節の頭のみ

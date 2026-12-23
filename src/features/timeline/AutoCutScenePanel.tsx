@@ -359,11 +359,13 @@ export function AutoCutScenePanel({
   const [feedbackState, setFeedbackState] = useState<{
     readonly clipId: string;
     readonly note: string;
+    readonly isError?: boolean;
   } | null>(null);
 
   const selectedClipId = selectedClip?.id ?? "";
   const activeClipIdRef = useRef(selectedClipId);
   activeClipIdRef.current = selectedClipId;
+  const mountedRef = useRef(true);
   const silenceBusyRef = useRef(false);
   const sceneBusyRef = useRef(false);
   const silenceRequestGenRef = useRef(0);
@@ -386,7 +388,9 @@ export function AutoCutScenePanel({
   }, [selectedClipId]);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       silenceRequestGenRef.current += 1;
       sceneRequestGenRef.current += 1;
       silenceBusyRef.current = false;
@@ -399,9 +403,13 @@ export function AutoCutScenePanel({
   );
   const feedbackNote =
     feedbackState && feedbackState.clipId === selectedClipId ? feedbackState.note : null;
+  const feedbackIsError =
+    feedbackState && feedbackState.clipId === selectedClipId
+      ? Boolean(feedbackState.isError)
+      : false;
 
-  const setFeedbackNote = (note: string | null) => {
-    setFeedbackState(note ? { clipId: selectedClipId, note } : null);
+  const setFeedbackNote = (note: string | null, isError = false) => {
+    setFeedbackState(note ? { clipId: selectedClipId, note, isError } : null);
   };
 
   const fps = studio.timeline?.fps ?? 30;
@@ -515,16 +523,37 @@ export function AutoCutScenePanel({
         envelope: extracted.envelope,
         sourceMode: extracted.sourceMode,
       });
+    } catch (err) {
+      if (
+        mountedRef.current &&
+        reqGen === silenceRequestGenRef.current &&
+        activeClipIdRef.current === targetClip.id
+      ) {
+        setFeedbackState({
+          clipId: targetClip.id,
+          note:
+            err instanceof Error
+              ? `無音解析に失敗しました: ${err.message}`
+              : "無音解析に失敗しました。",
+          isError: true,
+        });
+      }
     } finally {
       if (reqGen === silenceRequestGenRef.current) {
         silenceBusyRef.current = false;
-        setAnalyzingSilence(false);
+        if (mountedRef.current) {
+          setAnalyzingSilence(false);
+        }
       }
     }
   };
 
   const handleApplySilenceCut = async () => {
-    if (!selectedClip || !selectedTrackId || !silenceResult) return;
+    if (!selectedClip || !silenceResult) return;
+    if (!selectedTrackId) {
+      setFeedbackNote("対象トラックが見つかりませんでした。", true);
+      return;
+    }
     if (silenceBusyRef.current || sceneBusyRef.current) return;
     if (silenceResult.silenceSegments.length === 0 || silenceResult.speechSegments.length === 0) {
       setFeedbackNote("カット対象となる無音区間がありません。");
@@ -553,6 +582,7 @@ export function AutoCutScenePanel({
           setFeedbackState({
             clipId: applied.replacementClipIds[0] ?? targetClip.id,
             note: `無音を一括カットしました（-${(applied.totalSavedMs / 1000).toFixed(1)}秒・${applied.replacementClipIds.length}クリップ）`,
+            isError: false,
           });
         }
       } else {
@@ -565,12 +595,29 @@ export function AutoCutScenePanel({
         if (reqGen !== silenceRequestGenRef.current || activeClipIdRef.current !== targetClip.id) {
           return;
         }
-        setFeedbackNote("無音カットを適用しました。");
+        setFeedbackNote("無音カットを適用しました。", false);
+      }
+    } catch (err) {
+      if (
+        mountedRef.current &&
+        reqGen === silenceRequestGenRef.current &&
+        activeClipIdRef.current === targetClip.id
+      ) {
+        setFeedbackState({
+          clipId: targetClip.id,
+          note:
+            err instanceof Error
+              ? `無音カットの適用に失敗しました: ${err.message}`
+              : "無音カットの適用に失敗しました。",
+          isError: true,
+        });
       }
     } finally {
       if (reqGen === silenceRequestGenRef.current) {
         silenceBusyRef.current = false;
-        setApplyingSilence(false);
+        if (mountedRef.current) {
+          setApplyingSilence(false);
+        }
       }
     }
   };
@@ -629,16 +676,37 @@ export function AutoCutScenePanel({
         frames: sampled.frames,
         sourceMode: sampled.sourceMode,
       });
+    } catch (err) {
+      if (
+        mountedRef.current &&
+        reqGen === sceneRequestGenRef.current &&
+        activeClipIdRef.current === targetClip.id
+      ) {
+        setFeedbackState({
+          clipId: targetClip.id,
+          note:
+            err instanceof Error
+              ? `シーン切替解析に失敗しました: ${err.message}`
+              : "シーン切替解析に失敗しました。",
+          isError: true,
+        });
+      }
     } finally {
       if (reqGen === sceneRequestGenRef.current) {
         sceneBusyRef.current = false;
-        setAnalyzingScene(false);
+        if (mountedRef.current) {
+          setAnalyzingScene(false);
+        }
       }
     }
   };
 
   const handleApplyBatchSceneSplits = async () => {
-    if (!selectedClip || !selectedTrackId || enabledSceneCuts.length === 0) return;
+    if (!selectedClip || enabledSceneCuts.length === 0) return;
+    if (!selectedTrackId) {
+      setFeedbackNote("対象トラックが見つかりませんでした。", true);
+      return;
+    }
     if (sceneBusyRef.current || silenceBusyRef.current) return;
     const targetClip = selectedClip;
     const reqGen = sceneRequestGenRef.current + 1;
@@ -659,6 +727,7 @@ export function AutoCutScenePanel({
           setSceneCache(null);
           setFeedbackNote(
             `${applied.splitCount} か所で一括分割しました（全 ${applied.resultingClipCount} クリップ）`,
+            false,
           );
         }
       } else {
@@ -670,12 +739,29 @@ export function AutoCutScenePanel({
           return;
         }
         setSceneCache(null);
-        setFeedbackNote(`${plan.splitTimestampsDescMs.length} か所で一括分割しました。`);
+        setFeedbackNote(`${plan.splitTimestampsDescMs.length} か所で一括分割しました。`, false);
+      }
+    } catch (err) {
+      if (
+        mountedRef.current &&
+        reqGen === sceneRequestGenRef.current &&
+        activeClipIdRef.current === targetClip.id
+      ) {
+        setFeedbackState({
+          clipId: targetClip.id,
+          note:
+            err instanceof Error
+              ? `一括分割の適用に失敗しました: ${err.message}`
+              : "一括分割の適用に失敗しました。",
+          isError: true,
+        });
       }
     } finally {
       if (reqGen === sceneRequestGenRef.current) {
         sceneBusyRef.current = false;
-        setApplyingScene(false);
+        if (mountedRef.current) {
+          setApplyingScene(false);
+        }
       }
     }
   };
@@ -874,7 +960,7 @@ export function AutoCutScenePanel({
                     data-testid={`silence-segment-item-${idx}`}
                     disabled={isBusy}
                     onClick={() => studio.setPlayheadMs(selectedClip.startMs + seg.startMs)}
-                    className="flex w-full items-center justify-between gap-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[10px] text-[var(--text-secondary)] hover:border-[#f43f5e]/60 hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                    className="flex w-full flex-wrap items-center justify-between gap-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[10px] text-[var(--text-secondary)] hover:border-[#f43f5e]/60 hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                   >
                     <span className="flex items-center gap-1.5 whitespace-nowrap">
                       <span className="h-2 w-2 shrink-0 rounded-[1px] bg-[#f43f5e]" />
@@ -1014,7 +1100,7 @@ export function AutoCutScenePanel({
                       data-testid={`scene-cut-jump-${idx}`}
                       disabled={isBusy}
                       onClick={() => studio.setPlayheadMs(selectedClip.startMs + cut.offsetMs)}
-                      className="min-w-0 truncate text-[10px] text-[var(--accent-focus)] hover:underline disabled:cursor-not-allowed disabled:text-[var(--select-fg-disabled)] tabular-nums"
+                      className="min-w-0 truncate text-[10px] text-[var(--tone-blue-fg)] hover:underline disabled:cursor-not-allowed disabled:text-[var(--select-fg-disabled)] tabular-nums"
                     >
                       {formatTimecode(selectedClip.startMs + cut.offsetMs, fps)}
                     </button>
@@ -1063,8 +1149,13 @@ export function AutoCutScenePanel({
 
         {feedbackNote && (
           <p
+            role={feedbackIsError ? "alert" : "status"}
             data-testid="auto-cut-scene-feedback"
-            className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[10px] text-[var(--accent-focus)]"
+            className={`rounded-[2px] border px-2 py-1 text-[10px] ${
+              feedbackIsError
+                ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
+                : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--tone-cyan-fg)]"
+            }`}
           >
             {feedbackNote}
           </p>
