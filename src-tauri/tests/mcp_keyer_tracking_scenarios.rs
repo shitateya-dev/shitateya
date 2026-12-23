@@ -548,12 +548,12 @@ fn create_base_project(mcp: &McpClient<'_>, project_path: &str, name: &str, fps:
 }
 
 #[test]
-fn scenario_tools_list_exposes_132_tools_including_keyer_tracking() {
+fn scenario_tools_list_exposes_138_tools_including_keyer_tracking() {
     let app = ShitateyaApp::with_in_memory_presets();
     let mcp = McpClient::new(&app);
     let listed = mcp.raw("tools/list", json!({}));
     let tools = listed["result"]["tools"].as_array().expect("tools array");
-    assert_eq!(tools.len(), 132, "expected exact 132 MCP tools");
+    assert_eq!(tools.len(), 138, "expected exact 138 MCP tools");
     let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
     for expected in [
         "get_clip_keyer_tracking_state",

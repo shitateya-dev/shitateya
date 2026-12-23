@@ -3007,6 +3007,53 @@ impl TimelineSequence {
             .or_else(|| self.default_karaoke_subtitle.clone())
     }
 
+    pub fn set_cel_timesheet(
+        &mut self,
+        sheet: Option<cel_timesheet::CelTimesheetSpec>,
+    ) -> Result<(), TimelineError> {
+        if let Some(ref s) = sheet {
+            s.validate()?;
+        }
+        self.cel_timesheet = sheet;
+        Ok(())
+    }
+
+    /// Returns a clone with any synthetic `BlurFill` backdrop track and its mirrored
+    /// speed ramps removed so re-applying a different aspect ratio or reframe mode never
+    /// nests backdrops or leaves orphan speed ramps.
+    pub fn without_synthetic_reframe_backdrop(&self) -> TimelineSequence {
+        let mut cleaned = self.clone();
+        let bg_prefix = format!("{BLUR_FILL_TRACK_ID}_");
+        cleaned.tracks.retain(|t| t.id != BLUR_FILL_TRACK_ID);
+        cleaned
+            .speed_ramps
+            .retain(|r| !r.clip_id.starts_with(&bg_prefix));
+        cleaned
+    }
+
+    /// Applies a multi-aspect reframe plan in place for Undo/Redo-tracked persistence.
+    /// Rejects sequences containing compound clips so nested definitions and metadata
+    /// are never flattened or lost, preserves `edit_transactions`, and strips any prior
+    /// synthetic `BlurFill` backdrop track and mirrored speed ramps before replanning.
+    pub fn apply_aspect_reframe(
+        &mut self,
+        target: &VideoVariantTargetSpec,
+    ) -> Result<(), TimelineError> {
+        target.validate()?;
+        if self.has_compound_clips() {
+            return Err(TimelineError::InvalidSpec(
+                "Cannot destructively apply aspect reframe to a sequence containing compound clips"
+                    .to_string(),
+            ));
+        }
+        let saved_transactions = self.edit_transactions.clone();
+        let cleaned = self.without_synthetic_reframe_backdrop();
+        let mut reframed = build_reframed_sequence_for_variant(&cleaned, target);
+        reframed.edit_transactions = saved_transactions;
+        *self = reframed;
+        Ok(())
+    }
+
     pub fn add_model3d_clip(
         &mut self,
         track_id: &str,

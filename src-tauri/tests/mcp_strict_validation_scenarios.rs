@@ -933,8 +933,8 @@ fn scenario_all_86_mcp_tools_reject_wrong_types_and_unknown_keys_without_mutatin
     let tools = listed["result"]["tools"].as_array().expect("tools array");
     assert_eq!(
         tools.len(),
-        132,
-        "expected exact 132 MCP tools (including #510 bible sync, #481 idempotent tx, #621 R5 compositing, #633 R2 mograph/image sequence, #647 studio parity & #658 keyer/tracking) in tools/list, got {}",
+        138,
+        "expected exact 138 MCP tools (including #510 bible sync, #481 idempotent tx, #621 R5 compositing, #633 R2 mograph/image sequence, #647 studio parity, #658 keyer/tracking & #706 color/cel/karaoke/reframe) in tools/list, got {}",
         tools.len()
     );
 

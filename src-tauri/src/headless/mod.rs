@@ -9,6 +9,7 @@ mod args;
 mod audio;
 mod bible;
 mod cli;
+mod color_cel_karaoke;
 mod compositing;
 mod keyer_tracking;
 mod library;
@@ -440,6 +441,9 @@ impl McpToolExecutorPort for ShitateyaMcpExecutor<'_> {
             return result;
         }
         if let Some(result) = keyer_tracking::try_execute(self, tool_name, project_path, args) {
+            return result;
+        }
+        if let Some(result) = color_cel_karaoke::try_execute(self, tool_name, project_path, args) {
             return result;
         }
 

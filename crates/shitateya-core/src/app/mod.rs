@@ -2425,6 +2425,30 @@ impl ShitateyaApp {
         )
     }
 
+    pub fn set_cel_timesheet(
+        &self,
+        project_id: &str,
+        sheet: Option<crate::features::timeline::domain::cel_timesheet::CelTimesheetSpec>,
+        source: &str,
+    ) -> Result<TimelineSequence, CoreError> {
+        self.record_timeline_edit(project_id, source, "Cel timesheet updated", || {
+            Ok(self.timeline_flows().set_cel_timesheet(project_id, sheet)?)
+        })
+    }
+
+    pub fn apply_aspect_reframe(
+        &self,
+        project_id: &str,
+        target: &VideoVariantTargetSpec,
+        source: &str,
+    ) -> Result<TimelineSequence, CoreError> {
+        self.record_timeline_edit(project_id, source, "Aspect reframe applied", || {
+            Ok(self
+                .timeline_flows()
+                .apply_aspect_reframe(project_id, target)?)
+        })
+    }
+
     pub fn set_track_voice_cleanup(
         &self,
         project_id: &str,

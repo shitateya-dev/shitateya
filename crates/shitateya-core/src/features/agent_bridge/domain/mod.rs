@@ -2527,6 +2527,105 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
                 }
             }),
         ),
+        tool(
+            "get_clip_advanced_color",
+            "Read-only inspection of DaVinci-style ClipAdvancedColorSpec (film_look, node_graph, hsl_qualifier, color_curves, power_window, lut) for a single top-level video clip or all clips when clip_id is omitted. Includes has_active_effect, has_animated_grain, and LUT resolution status.",
+            json!({
+                "type": "object",
+                "required": ["project_path"],
+                "properties": {
+                    "project_path": { "type": "string", "description": "Target .sht project path" },
+                    "clip_id": { "type": "string", "description": "Optional top-level video clip ID to inspect" }
+                }
+            }),
+        ),
+        tool(
+            "set_clip_advanced_color",
+            "Set, partially update, individually clear (clear_*), or fully clear (clear: true) the 6 backend-persisted ClipAdvancedColorSpec stages on a top-level video clip with strict validation, Undo/Redo, empty-entry pruning, and idempotent no-op when unchanged.",
+            json!({
+                "type": "object",
+                "required": ["project_path", "clip_id"],
+                "properties": {
+                    "project_path": { "type": "string", "description": "Target .sht project path" },
+                    "clip_id": { "type": "string", "description": "Target top-level video clip ID" },
+                    "clear": { "type": "boolean", "description": "Set true to remove all advanced color stages (mutually exclusive)" },
+                    "clear_film_look": { "type": "boolean" },
+                    "clear_node_graph": { "type": "boolean" },
+                    "clear_hsl_qualifier": { "type": "boolean" },
+                    "clear_color_curves": { "type": "boolean" },
+                    "clear_power_window": { "type": "boolean" },
+                    "clear_lut": { "type": "boolean" },
+                    "film_look": { "type": "object", "description": "Partial FilmLookSpec patch (halation, bloom, grain, warmth, shadow_fade, vignette, split_tone, monochrome, preset_id)" },
+                    "node_graph": { "type": "object", "description": "ColorNodeGraphSpec (version, topology, nodes, selected_node_id, active_template_id; max 8 nodes, unique IDs, primary node required when non-empty)" },
+                    "hsl_qualifier": { "type": "object", "description": "Partial HslQualifierSpec patch (hue/sat/lum key ranges, invert, show_matte_overlay, grade)" },
+                    "color_curves": { "type": "object", "description": "Partial ColorCurvesSpec patch (enabled, preset_id, hue_vs_hue, hue_vs_sat, hue_vs_lum, lum_vs_sat)" },
+                    "power_window": { "type": "object", "description": "Partial PowerWindowSpec patch (shape, center, radius, rotation_deg, feather, invert, show_mask_overlay, grade)" },
+                    "lut": { "type": "object", "description": "Partial ClipLutSpec patch (selected_lut_id validated against builtin/custom LUTs, intensity 0.0..=1.0, bypassed)" }
+                }
+            }),
+        ),
+        tool(
+            "get_cel_timesheet",
+            "Read-only inspection of the project's CelTimesheetSpec (fps, total_frames, layers, cells, exposures), with optional Toei XDTS v5 text export preview (include_xdts: true) and step-evaluated frame hits (evaluate_frame).",
+            json!({
+                "type": "object",
+                "required": ["project_path"],
+                "properties": {
+                    "project_path": { "type": "string", "description": "Target .sht project path" },
+                    "include_xdts": { "type": "boolean", "description": "Include Toei XDTS v5 text export preview when a timesheet is present" },
+                    "evaluate_frame": { "type": "integer", "description": "Optional 0-based frame index to evaluate via step selection" }
+                }
+            }),
+        ),
+        tool(
+            "set_cel_timesheet",
+            "Set, import from Toei XDTS v5 text (xdts_text with optional cell_assets override; accepts SYMBOL_NULL_CELL and NULL blank markers), or clear (clear: true) the project CelTimesheetSpec with strict validation, Undo/Redo, .sht persistence, and idempotent no-op.",
+            json!({
+                "type": "object",
+                "required": ["project_path"],
+                "properties": {
+                    "project_path": { "type": "string", "description": "Target .sht project path" },
+                    "clear": { "type": "boolean", "description": "Set true to clear cel_timesheet (mutually exclusive)" },
+                    "timesheet": { "type": "object", "description": "Full CelTimesheetSpec object { fps, total_frames, layers }" },
+                    "xdts_text": { "type": "string", "description": "Toei XDTS v5 text (with or without exchangeDigitalTimeSheet Save Data header)" },
+                    "cell_assets": { "type": "object", "description": "Optional map of layer_id -> { cell_key: asset_path } used with xdts_text" }
+                }
+            }),
+        ),
+        tool(
+            "set_subtitle_karaoke",
+            "Set, partially update, or clear KaraokeSubtitleSpec on a single subtitle cue (scope: 'cue') or as the project-wide default (scope: 'default', optional apply_to_existing_cues). Enforces strict lowercase #rrggbb hex and renderer-exact numeric bounds with Undo/Redo and idempotency.",
+            json!({
+                "type": "object",
+                "required": ["project_path", "scope"],
+                "properties": {
+                    "project_path": { "type": "string", "description": "Target .sht project path" },
+                    "scope": { "type": "string", "enum": ["cue", "default"], "description": "Target scope: 'cue' (single cue) or 'default' (project-wide default)" },
+                    "track_id": { "type": "string", "description": "Subtitle track ID for scope='cue' (defaults to 'sub_1')" },
+                    "cue_id": { "type": "string", "description": "Subtitle cue ID (required for scope='cue', forbidden for scope='default')" },
+                    "apply_to_existing_cues": { "type": "boolean", "description": "For scope='default' only: also overwrite all existing subtitle cues" },
+                    "clear": { "type": "boolean", "description": "Set true to clear karaoke configuration (mutually exclusive)" },
+                    "karaoke": { "type": "object", "description": "Partial KaraokeSubtitleSpec patch (karaoke_mode, active_highlight_color, active_pill_color, active_pill_opacity, active_scale, active_glow_color, passed_color, unreached_opacity, font_weight, letter_spacing_em, box_border_color, box_border_radius_px, custom_token_weights, preset_id)" }
+                }
+            }),
+        ),
+        tool(
+            "apply_aspect_reframe",
+            "Inspect (dry_run: true) or apply (dry_run: false) a multi-aspect video reframe plan (16:9, 9:16, 1:1, 4:5, or custom even-normalized 16..=7680 dimensions) with cover_crop, blur_fill, or contain_letterbox framing and subtitle safe-margin reflow. Guards compound clips, preserves edit_transactions, prevents duplicate __reframe_blur_bg backdrops/ramps, and supports Undo/Redo.",
+            json!({
+                "type": "object",
+                "required": ["project_path"],
+                "properties": {
+                    "project_path": { "type": "string", "description": "Target .sht project path" },
+                    "preset": { "type": "string", "enum": ["16:9", "9:16", "1:1", "4:5", "custom"], "description": "Target aspect ratio preset (16:9=1920x1080, 9:16=1080x1920, 1:1=1080x1080, 4:5=1080x1350)" },
+                    "width": { "type": "integer", "description": "Target width (16..=7680, rounded even); required for custom, allowed if matching non-custom preset" },
+                    "height": { "type": "integer", "description": "Target height (16..=7680, rounded even); required for custom, allowed if matching non-custom preset" },
+                    "reframe_mode": { "type": "string", "enum": ["cover_crop", "blur_fill", "contain_letterbox"], "default": "blur_fill" },
+                    "subtitle_safe_reflow": { "type": "boolean", "default": true },
+                    "dry_run": { "type": "boolean", "default": false, "description": "When true, return planned dimensions, backdrop insertion, and reflowed subtitles without mutating .sht" }
+                }
+            }),
+        ),
     ]
 }
 
