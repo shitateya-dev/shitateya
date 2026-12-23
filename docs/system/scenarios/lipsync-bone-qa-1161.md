@@ -53,7 +53,7 @@
       - `LipsyncEvalPanel.tsx` の JSON 取り込みは **1 MB（1,000,000 bytes）** 上限を検証（ちょうど許可・+1 拒否・マルチバイト日本語で文字数＜上限かつバイト数＞上限も拒否）。超過・破損・不正スキーマ時は `role="alert"` で理由を表示しつつ `shareText` 下書きを保持する。
       - `BoneDeformEvalStudioModal.tsx` の JSON 取り込みは **2 MB（2,097,152 bytes）** 上限を検証（同様に境界ちょうど・+1・マルチバイトを検証）。超過・破損時は `role="alert"` を出して `importDraft` を保持する。
     - **ファイル読込（`BoneDeformEvalStudioModal.tsx`）**：`FileReader` を用い、次の厳密ルールで検証する。
-      - MIME／拡張子：非空の MIME が指定されている場合、許可 MIME（`application/json`、`text/json`、`text/plain`）以外（例：`image/png` 等）は拡張子が `.json` であっても拒否する。MIME が空文字列の場合のみ `.json`（大小文字非依存）拡張子で許可する。
+      - MIME／拡張子：拡張子が `.json`（大小文字非依存）以外の場合は MIME に関わらず拒否する（`evil.png` + `application/json` 拒否）。非空の MIME（`;...` パラメータ除去後）が指定されている場合、許可 MIME（`application/json`、`text/json`、`text/plain`）以外（例：`image/png` 等）も拒否する。
       - サイズ：`file.size > 2,097,152` を読込前に拒否し、`onload` 後も `typeof reader.result === "string"` と UTF-8 バイト長（`<= 2,097,152`）を再検証する。
       - `onerror`・予期しない `onabort`・非文字列結果では `role="alert"` で通知し、既存 `importDraft` を上書きしない。
     - `LipsyncEvalPanel.tsx` のレシピ保存は空白のみ・制御文字・行区切り・長文・既定同名に対して `role="alert"` でエラー／安全補正を通知し、エラー時は `recipeNameDraft` / `recipeNoteDraft` を保持する。

@@ -119,6 +119,33 @@ function stripUnsafeCharsForLipsync(raw: string): { value: string; adjusted: boo
   return { value: out, adjusted };
 }
 
+function sanitizeDecodedJsonValue(value: unknown): { value: unknown; adjustedCount: number } {
+  if (typeof value === "string") {
+    const clean = stripUnsafeCharsForLipsync(value);
+    return { value: clean.value, adjustedCount: clean.adjusted ? 1 : 0 };
+  }
+  if (Array.isArray(value)) {
+    let adjustedCount = 0;
+    const next = value.map((item) => {
+      const res = sanitizeDecodedJsonValue(item);
+      adjustedCount += res.adjustedCount;
+      return res.value;
+    });
+    return { value: next, adjustedCount };
+  }
+  if (typeof value === "object" && value !== null) {
+    let adjustedCount = 0;
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      const cleanVal = sanitizeDecodedJsonValue(v);
+      adjustedCount += cleanVal.adjustedCount;
+      out[k] = cleanVal.value;
+    }
+    return { value: out, adjustedCount };
+  }
+  return { value, adjustedCount: 0 };
+}
+
 function parseFiniteSliderValue(raw: string): number | null {
   const trimmed = raw.trim();
   if (trimmed.length === 0) return null;
@@ -803,9 +830,13 @@ export function LipsyncEvalPanel({
   );
 
   const allRecipes = useMemo(() => listAllLipsyncRecipes(customRecipes), [customRecipes]);
+  const sanitizedRecipeSearchQuery = useMemo(
+    () => stripUnsafeCharsForLipsync(recipeSearchQuery).value,
+    [recipeSearchQuery],
+  );
   const filteredRecipes = useMemo(
-    () => filterLipsyncRecipes(allRecipes, recipeSearchQuery),
-    [allRecipes, recipeSearchQuery],
+    () => filterLipsyncRecipes(allRecipes, sanitizedRecipeSearchQuery),
+    [allRecipes, sanitizedRecipeSearchQuery],
   );
 
   const recordHistory = (snapshotDoc: LipsyncEvalDocument, charId: string) => {
@@ -1136,8 +1167,20 @@ export function LipsyncEvalPanel({
       });
       return;
     }
-    const cleanRaw = stripUnsafeCharsForLipsync(shareText);
-    const res = importLipsyncJson(cleanRaw.value, customRecipes, importPolicy);
+    let textForImport = shareText;
+    let decodedAdjustedCount = 0;
+    const trimmed = shareText.trim();
+    if (trimmed.length > 0) {
+      try {
+        const parsed = JSON.parse(trimmed) as unknown;
+        const sanitized = sanitizeDecodedJsonValue(parsed);
+        decodedAdjustedCount = sanitized.adjustedCount;
+        textForImport = JSON.stringify(sanitized.value);
+      } catch {
+        // Leave raw text untouched so importLipsyncJson reports malformed JSON cleanly.
+      }
+    }
+    const res = importLipsyncJson(textForImport, customRecipes, importPolicy);
     if (!res.ok) {
       setShareFeedback({ tone: "danger", message: res.messageJa });
       return;
@@ -1146,12 +1189,13 @@ export function LipsyncEvalPanel({
     saveCustomLipsyncRecipes(res.recipes);
     setShareFeedback({
       tone:
-        res.adjustedCount > 0 || res.protectedCount > 0 || cleanRaw.adjusted
+        res.adjustedCount > 0 || res.protectedCount > 0 || decodedAdjustedCount > 0
           ? "warning"
           : "success",
-      message: cleanRaw.adjusted
-        ? `${res.messageJa}（制御文字・行区切りを除去しました）`
-        : res.messageJa,
+      message:
+        decodedAdjustedCount > 0
+          ? `${res.messageJa}（制御文字・行区切りを除去しました: ${decodedAdjustedCount}件）`
+          : res.messageJa,
     });
   };
 

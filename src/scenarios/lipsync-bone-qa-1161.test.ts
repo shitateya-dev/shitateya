@@ -17,12 +17,17 @@ import {
   createDefaultBoneDeformProjectState,
   evaluateBoneDeformation,
 } from "../features/photo/boneDeformEvalEngine";
+import { BONE_EVAL_SHARE_SCHEMA } from "../features/photo/boneDeformEvalExport";
 import {
   boneDeformEvalActions,
   getBoneDeformEvalState,
   resolveProjectBoneDeformEval,
 } from "../features/photo/boneDeformEvalStore";
 import { LipsyncEvalPanel } from "../features/storyboard/LipsyncEvalPanel";
+import {
+  LIPSYNC_EXPORT_SCHEMA,
+  LIPSYNC_EXPORT_VERSION,
+} from "../features/storyboard/lipsyncEvalExport";
 import {
   getLipsyncEvalState,
   lipsyncEvalActions,
@@ -729,7 +734,7 @@ describe("Issue #1161: 口パク評価画面・ボーン変形評価画面 QA �
     expect(shareNoApi?.getAttribute("role")).toBe("alert");
     expect(shareNoApi?.textContent).not.toContain("コピーしました");
 
-    // 4) UTF-8 1 MB 境界（マルチバイト日本語: 文字数 < 1,000,000 かつ byteLength > 1,000,000 で拒否＆下書き保持）
+    // 4) UTF-8 1 MB 境界（ちょうど許可 / +1 拒否 / マルチバイト拒否＆下書き保持）
     const shareArea = h.container.byTestId("lipsync-share-textarea");
     const overMultibyte = "あ".repeat(340_000); // 1,020,000 UTF-8 bytes
     expect(overMultibyte.length).toBeLessThan(1_000_000);
@@ -743,6 +748,92 @@ describe("Issue #1161: 口パク評価画面・ボーン変形評価画面 QA �
     expect(overFeedback?.getAttribute("role")).toBe("alert");
     expect(overFeedback?.textContent).toContain("1 MB");
     expect(shareArea?.value).toBe(overMultibyte);
+
+    // ちょうど 1,000,000 バイト（サイズ上限で拒否されないこと：JSON構文エラーまで進む）
+    const exact1Mb = " ".repeat(1_000_000);
+    act(() => {
+      setInputValue(shareArea, exact1Mb);
+    });
+    act(() => {
+      h.container.byTestId("lipsync-import-json-btn")?.click();
+    });
+    expect(h.container.byTestId("lipsync-share-feedback")?.textContent).not.toContain("1 MB");
+
+    // 1,000,001 バイトは拒否される
+    act(() => {
+      setInputValue(shareArea, `${exact1Mb} `);
+    });
+    act(() => {
+      h.container.byTestId("lipsync-import-json-btn")?.click();
+    });
+    expect(h.container.byTestId("lipsync-share-feedback")?.textContent).toContain("1 MB");
+
+    // 整形済み正規 JSON ラウンドトリップ（誤警告なし・success）＋ JSONエスケープ済み U+2028/U+2029/U+0085 除去・警告通知
+    const prettyValidJson = JSON.stringify(
+      {
+        schema: LIPSYNC_EXPORT_SCHEMA,
+        version: LIPSYNC_EXPORT_VERSION,
+        recipes: [
+          {
+            name: "整形ラウンドトリップ",
+            note: "正常なメモ",
+            favorite: false,
+            params: {
+              silenceGateThreshold: 0.08,
+              vowelSensitivity: 1.0,
+              minHoldFrames: 2,
+              minPauseFrames: 10,
+              blinkCadenceFrames: 36,
+              blinkSensitivity: 1.0,
+            },
+          },
+        ],
+      },
+      null,
+      2,
+    );
+    act(() => {
+      setInputValue(shareArea, prettyValidJson);
+    });
+    act(() => {
+      h.container.byTestId("lipsync-import-json-btn")?.click();
+    });
+    const prettyFb = h.container.byTestId("lipsync-share-feedback");
+    expect(prettyFb?.getAttribute("role")).toBe("status");
+    expect(prettyFb?.textContent).not.toContain("制御文字・行区切りを除去しました");
+
+    const escapedUnsafeJson = JSON.stringify(
+      {
+        schema: LIPSYNC_EXPORT_SCHEMA,
+        version: LIPSYNC_EXPORT_VERSION,
+        recipes: [
+          {
+            name: "エスケープ検証",
+            note: "テスト\u2028行\u2029区切\u0085",
+            favorite: false,
+            params: {
+              silenceGateThreshold: 0.08,
+              vowelSensitivity: 1.0,
+              minHoldFrames: 2,
+              minPauseFrames: 10,
+              blinkCadenceFrames: 36,
+              blinkSensitivity: 1.0,
+            },
+          },
+        ],
+      },
+      null,
+      2,
+    );
+    act(() => {
+      setInputValue(shareArea, escapedUnsafeJson);
+    });
+    act(() => {
+      h.container.byTestId("lipsync-import-json-btn")?.click();
+    });
+    const escFb = h.container.byTestId("lipsync-share-feedback");
+    expect(escFb?.getAttribute("role")).toBe("alert");
+    expect(escFb?.textContent).toContain("制御文字・行区切りを除去しました");
 
     // 5) レポートタブ: クリップボード API 不在 & reject 時に「コピーしました」を出さず role="alert"
     act(() => {
@@ -781,6 +872,45 @@ describe("Issue #1161: 口パク評価画面・ボーン変形評価画面 QA �
     expect(h.container.byTestId("lipsync-copy-report-btn")?.textContent).not.toContain(
       "コピーしました",
     );
+
+    // 6) レポートコピーと共有コピーの独立 reqId（共有コピー拒否がレポートコピー成功通知を潰さない）
+    const dReport = deferred<void>();
+    const dShare = deferred<void>();
+    const writeTextDual = vi
+      .fn()
+      .mockReturnValueOnce(dReport.promise)
+      .mockReturnValueOnce(dShare.promise);
+    vi.stubGlobal("navigator", { clipboard: { writeText: writeTextDual } });
+    act(() => {
+      h.container.byTestId("lipsync-copy-report-btn")?.click();
+      h.container.byTestId("lipsync-export-copy-btn")?.click();
+    });
+    await act(async () => {
+      dShare.reject(new Error("share failed"));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      dReport.resolve();
+      await dReport.promise;
+    });
+    expect(h.container.byTestId("lipsync-copy-report-status")).not.toBeNull();
+    expect(h.container.byTestId("lipsync-share-feedback")?.getAttribute("role")).toBe("alert");
+
+    // 7) アンマウント後の遅延解決で console.error や例外が出ないこと
+    const dLate = deferred<void>();
+    vi.stubGlobal("navigator", {
+      clipboard: { writeText: vi.fn().mockReturnValue(dLate.promise) },
+    });
+    act(() => {
+      h.container.byTestId("lipsync-copy-report-btn")?.click();
+    });
+    h.unmount();
+    activeHarnesses = [];
+    await act(async () => {
+      dLate.resolve();
+      await dLate.promise;
+    });
   });
 
   it("シナリオ 3: LipsyncEvalPanel の IME 保護・個別同期 LIFO・実順序 Escape repeat:true 抑止・アンマウント時不要 emit なし", () => {
@@ -976,6 +1106,18 @@ describe("Issue #1161: 口パク評価画面・ボーン変形評価画面 QA �
     expect(textarea?.value).toBe('{"keep":true}');
     expect(createdReaders).toHaveLength(0);
 
+    // 拡張子 .png + application/json (MIME 偽装) も拒否
+    act(() => {
+      if (fileInput) {
+        callReactHandler(fileInput, "onChange", {
+          target: { files: [makeFakeFile("evil.png", 100, "application/json")], value: "x" },
+        });
+      }
+    });
+    expect(scope.byTestId("bone-share-error")?.getAttribute("role")).toBe("alert");
+    expect(textarea?.value).toBe('{"keep":true}');
+    expect(createdReaders).toHaveLength(0);
+
     // 2MB 超サイズ
     act(() => {
       if (fileInput) {
@@ -991,11 +1133,80 @@ describe("Issue #1161: 口パク評価画面・ボーン変形評価画面 QA �
     expect(textarea?.value).toBe('{"keep":true}');
     expect(createdReaders).toHaveLength(0);
 
-    // FileReader 読込中保護（ボタン無効化・Escape・背景クリック・閉じるボタンすべて抑止＋role="alert"）
+    // 貼付テキストの UTF-8 2MB 境界（マルチバイト日本語拒否 & 下書き保持）
+    const overBoneMultibyte = "い".repeat(700_000); // 2,100,000 UTF-8 bytes
+    expect(overBoneMultibyte.length).toBeLessThan(2_097_152);
+    act(() => {
+      setInputValue(textarea, overBoneMultibyte);
+    });
+    act(() => {
+      scope.byTestId("bone-import-apply-btn")?.click();
+    });
+    expect(scope.byTestId("bone-share-error")?.getAttribute("role")).toBe("alert");
+    expect(scope.byTestId("bone-share-error")?.textContent).toContain("2 MB");
+    expect(textarea?.value).toBe(overBoneMultibyte);
+    act(() => {
+      setInputValue(textarea, '{"keep":true}');
+    });
+
+    // 整形済み正規 JSON ラウンドトリップ（誤補正なし）＋ エスケープ済み U+2028/U+2029/U+0085 除去・補正計上
+    const prettyBoneJson = JSON.stringify(
+      {
+        schema: BONE_EVAL_SHARE_SCHEMA,
+        version: 1,
+        poses: [
+          {
+            nameJa: "整形姿勢",
+            noteJa: "正常メモ",
+            angles: { shoulderDeg: -20, elbowDeg: -35, wristDeg: 0 },
+            favorite: false,
+          },
+        ],
+      },
+      null,
+      2,
+    );
+    act(() => {
+      setInputValue(textarea, prettyBoneJson);
+    });
+    act(() => {
+      scope.byTestId("bone-import-apply-btn")?.click();
+    });
+    expect(scope.byTestId("bone-share-notice")?.textContent).not.toContain("補正");
+    expect(scope.byTestId("bone-share-error")).toBeNull();
+
+    const escapedBoneJson = JSON.stringify(
+      {
+        schema: BONE_EVAL_SHARE_SCHEMA,
+        version: 1,
+        poses: [
+          {
+            nameJa: "制御姿勢\u2028",
+            noteJa: "メモ\u2029\u0085",
+            angles: { shoulderDeg: -20, elbowDeg: -35, wristDeg: 0 },
+            favorite: false,
+          },
+        ],
+      },
+      null,
+      2,
+    );
+    act(() => {
+      setInputValue(textarea, escapedBoneJson);
+    });
+    act(() => {
+      scope.byTestId("bone-import-apply-btn")?.click();
+    });
+    expect(scope.byTestId("bone-share-notice")?.textContent).toContain("補正");
+    act(() => {
+      setInputValue(textarea, '{"keep":true}');
+    });
+
+    // FileReader 読込中保護（valid.json + text/plain を許可し、読込中はボタン無効・Escape・背景・ドロワーXを抑止・内側クリックは誤エラーなし）
     act(() => {
       if (fileInput) {
         callReactHandler(fileInput, "onChange", {
-          target: { files: [makeFakeFile("a.json", 100, "application/json")], value: "x" },
+          target: { files: [makeFakeFile("a.json", 100, "text/plain;charset=utf-8")], value: "x" },
         });
       }
     });
@@ -1004,6 +1215,26 @@ describe("Issue #1161: 口パク評価画面・ボーン変形評価画面 QA �
     expect(scope.byTestId("bone-import-file-btn")?.disabled).toBe(true);
     expect(scope.byTestId("bone-import-apply-btn")?.disabled).toBe(true);
 
+    // ダイアログ内側クリックでは「読み込み中」エラーを誤点灯しない
+    const modalBackdrop = scope.byTestId("bone-deform-eval-studio-modal");
+    const modalInner = scope.byTestId("bone-share-drawer");
+    act(() => {
+      if (modalBackdrop && modalInner) {
+        callReactHandler(modalBackdrop, "onMouseDown", { button: 0, target: modalInner });
+      }
+    });
+    expect(scope.byTestId("bone-share-error")).toBeNull();
+    expect(scope.byTestId("bone-share-notice")?.textContent).toContain("読み込み中です");
+
+    // 背景クリック・Escape・モーダル X・ドロワー X は拒否し role="alert" を表示
+    act(() => {
+      if (modalBackdrop) {
+        callReactHandler(modalBackdrop, "onMouseDown", { button: 0, target: modalBackdrop });
+      }
+    });
+    expect(onClose).toHaveBeenCalledTimes(0);
+    expect(scope.byTestId("bone-share-error")?.textContent).toContain("読み込み中");
+
     act(() => {
       invokeTopModalEscapeHandler();
       scope.byTestId("bone-studio-close-btn")?.click();
@@ -1011,11 +1242,11 @@ describe("Issue #1161: 口パク評価画面・ボーン変形評価画面 QA �
     expect(onClose).toHaveBeenCalledTimes(0);
     expect(scope.byTestId("bone-share-error")?.textContent).toContain("読み込み中");
 
-    // 連続ファイル選択（ファイル B 選択 → ファイル A は abort され遅延 onabort/onload は無視）
+    // 連続ファイル選択（valid.json + 空 MIME → ファイル A は abort され遅延 onabort/onload は無視）
     act(() => {
       if (fileInput) {
         callReactHandler(fileInput, "onChange", {
-          target: { files: [makeFakeFile("b.json", 100, "application/json")], value: "x" },
+          target: { files: [makeFakeFile("b.json", 100, "")], value: "x" },
         });
       }
     });
@@ -1050,6 +1281,51 @@ describe("Issue #1161: 口パク評価画面・ボーン変形評価画面 QA �
     expect(scope.byTestId("bone-share-error")?.getAttribute("role")).toBe("alert");
     expect(textarea?.value).toBe('{"from":"B"}');
 
+    // FileReader 非文字列結果 + 予期しない（非 stale）onabort + 読込後 2MB 超も role="alert" で下書き保持
+    act(() => {
+      if (fileInput) {
+        callReactHandler(fileInput, "onChange", {
+          target: { files: [makeFakeFile("bin.json", 100, "application/json")], value: "x" },
+        });
+      }
+    });
+    act(() => {
+      const r = createdReaders[3];
+      r.result = new ArrayBuffer(8);
+      r.onload?.({});
+    });
+    expect(scope.byTestId("bone-share-error")?.getAttribute("role")).toBe("alert");
+    expect(textarea?.value).toBe('{"from":"B"}');
+
+    act(() => {
+      if (fileInput) {
+        callReactHandler(fileInput, "onChange", {
+          target: { files: [makeFakeFile("abort.json", 100, "application/json")], value: "x" },
+        });
+      }
+    });
+    act(() => {
+      createdReaders[4].onabort?.({});
+    });
+    expect(scope.byTestId("bone-share-error")?.getAttribute("role")).toBe("alert");
+    expect(scope.byTestId("bone-share-error")?.textContent).toContain("中断");
+    expect(textarea?.value).toBe('{"from":"B"}');
+
+    act(() => {
+      if (fileInput) {
+        callReactHandler(fileInput, "onChange", {
+          target: { files: [makeFakeFile("huge-text.json", 100, "application/json")], value: "x" },
+        });
+      }
+    });
+    act(() => {
+      const r = createdReaders[5];
+      r.result = "う".repeat(700_000);
+      r.onload?.({});
+    });
+    expect(scope.byTestId("bone-share-error")?.textContent).toContain("2 MB");
+    expect(textarea?.value).toBe('{"from":"B"}');
+
     // 4) URL.createObjectURL: a.click() 例外時も URL.revokeObjectURL が必ず呼ばれ <a> が除去される
     const createObjectURL = vi.fn().mockReturnValue("blob:mock-1161");
     const revokeObjectURL = vi.fn();
@@ -1081,6 +1357,21 @@ describe("Issue #1161: 口パク評価画面・ボーン変形評価画面 QA �
       },
       true,
     );
+    // <select> フォーカス中は Escape 素通し（share drawer を開いたまま閉じない）
+    const policySelect = scope.byTestId("bone-import-policy");
+    act(() => {
+      policySelect?.focus();
+      h.win.dispatchEvent({
+        type: "keydown",
+        key: "Escape",
+        code: "Escape",
+        repeat: false,
+        target: policySelect,
+      });
+    });
+    expect(scope.byTestId("bone-share-drawer")).not.toBeNull();
+    expect(onClose).toHaveBeenCalledTimes(0);
+
     act(() => {
       h.doc.body.focus();
       h.win.dispatchEvent({ type: "keydown", key: "Escape", code: "Escape", repeat: false });

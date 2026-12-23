@@ -120,18 +120,41 @@ function getActiveWindowEscapeEvent(): {
   return ev ?? null;
 }
 
+function sanitizeDecodedJsonValue(value: unknown): { value: unknown; adjustedCount: number } {
+  if (typeof value === "string") {
+    const clean = stripUnsafeCharsForBone(value);
+    return { value: clean.value, adjustedCount: clean.adjusted ? 1 : 0 };
+  }
+  if (Array.isArray(value)) {
+    let adjustedCount = 0;
+    const next = value.map((item) => {
+      const res = sanitizeDecodedJsonValue(item);
+      adjustedCount += res.adjustedCount;
+      return res.value;
+    });
+    return { value: next, adjustedCount };
+  }
+  if (typeof value === "object" && value !== null) {
+    let adjustedCount = 0;
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      const cleanVal = sanitizeDecodedJsonValue(v);
+      adjustedCount += cleanVal.adjustedCount;
+      out[k] = cleanVal.value;
+    }
+    return { value: out, adjustedCount };
+  }
+  return { value, adjustedCount: 0 };
+}
+
 function validateBoneImportFileMeta(file: File): string | null {
-  const mime = (file.type || "").trim().toLowerCase();
+  const mimeBase = (file.type || "").split(";")[0]?.trim().toLowerCase() ?? "";
   const hasJsonExt = file.name.trim().toLowerCase().endsWith(".json");
-  if (mime.length > 0) {
-    if (!ALLOWED_BONE_IMPORT_MIMES.has(mime)) {
-      return "対応していないファイル形式です。JSON ファイル（.json）を選択してください。";
-    }
-    if (mime === "text/plain" && !hasJsonExt) {
-      return "対応していないファイル拡張子です。JSON ファイル（.json）を選択してください。";
-    }
-  } else if (!hasJsonExt) {
+  if (!hasJsonExt) {
     return "対応していないファイル拡張子です。JSON ファイル（.json）を選択してください。";
+  }
+  if (mimeBase.length > 0 && !ALLOWED_BONE_IMPORT_MIMES.has(mimeBase)) {
+    return "対応していないファイル形式です。JSON ファイル（.json）を選択してください。";
   }
   if (file.size > MAX_BONE_IMPORT_BYTES) {
     return "ファイルサイズが大きすぎます（上限 2 MB）。内容を分割して再度選択してください。";
@@ -772,9 +795,14 @@ export function BoneDeformEvalStudioModal({
     return countAbDifferences(currentComparisonSnap, otherSlot);
   }, [currentAbPair, currentComparisonSnap]);
 
+  const sanitizedPoseSearch = useMemo(
+    () => stripUnsafeCharsForBone(poseSearch).value,
+    [poseSearch],
+  );
   const filteredSortedPoses = useMemo(
-    () => filterAndSortSavedPoses(projectState.savedPoses, currentFavoriteNames, poseSearch),
-    [projectState.savedPoses, currentFavoriteNames, poseSearch],
+    () =>
+      filterAndSortSavedPoses(projectState.savedPoses, currentFavoriteNames, sanitizedPoseSearch),
+    [projectState.savedPoses, currentFavoriteNames, sanitizedPoseSearch],
   );
 
   const shareExportText = useMemo(
@@ -795,14 +823,7 @@ export function BoneDeformEvalStudioModal({
   const backdropMouseDownRef = useRef(false);
   const backdropGuardRef = useRef(
     createDualBackdropCloseGuard({
-      isBusy: () => {
-        if (importReadingRef.current) {
-          setShareNotice(null);
-          setShareError("ファイル読み込み中です。完了するまでお待ちください。");
-          return true;
-        }
-        return false;
-      },
+      isBusy: () => importReadingRef.current,
       onClose: () => {
         boneDeformEvalActions.setPlayingMotionLoop(false);
         onCloseRef.current();
@@ -1324,8 +1345,20 @@ export function BoneDeformEvalStudioModal({
       );
       return;
     }
-    const cleanRaw = stripUnsafeCharsForBone(importDraft);
-    const res = parseBoneEvalImportJson(projectState.savedPoses, cleanRaw.value, importPolicy);
+    let textForImport = importDraft;
+    let decodedAdjustedCount = 0;
+    const trimmed = importDraft.trim();
+    if (trimmed.length > 0) {
+      try {
+        const parsed = JSON.parse(trimmed) as unknown;
+        const sanitized = sanitizeDecodedJsonValue(parsed);
+        decodedAdjustedCount = sanitized.adjustedCount;
+        textForImport = JSON.stringify(sanitized.value);
+      } catch {
+        // Leave raw text untouched so parseBoneEvalImportJson reports malformed JSON cleanly.
+      }
+    }
+    const res = parseBoneEvalImportJson(projectState.savedPoses, textForImport, importPolicy);
     if (!res.ok) {
       setShareError(res.error ?? "共有 JSON を読み込めませんでした。");
       return;
@@ -1376,8 +1409,8 @@ export function BoneDeformEvalStudioModal({
     if (res.protectedLockedCount > 0) {
       parts.push(`不変保護 ${res.protectedLockedCount}`);
     }
-    if (res.sanitizedCount > 0 || cleanRaw.adjusted) {
-      parts.push(`補正 ${res.sanitizedCount + (cleanRaw.adjusted ? 1 : 0)}`);
+    if (res.sanitizedCount > 0 || decodedAdjustedCount > 0) {
+      parts.push(`補正 ${res.sanitizedCount + decodedAdjustedCount}`);
     }
     setShareNotice(`取り込み完了（${parts.join(" / ")}）`);
     setImportDraft("");
@@ -1512,6 +1545,10 @@ export function BoneDeformEvalStudioModal({
       onPointerDown={(e) => {
         const isBackdrop = e.button === 0 && e.target === e.currentTarget;
         backdropMouseDownRef.current = isBackdrop;
+        if (isBackdrop && importReadingRef.current) {
+          setShareNotice(null);
+          setShareError("ファイル読み込み中です。完了するまでお待ちください。");
+        }
         backdropGuardRef.current.pointerDown({
           pointerId: e.pointerId,
           button: e.button,
@@ -1531,6 +1568,10 @@ export function BoneDeformEvalStudioModal({
       onMouseDown={(e) => {
         const isBackdrop = e.button === 0 && e.target === e.currentTarget;
         backdropMouseDownRef.current = isBackdrop;
+        if (isBackdrop && importReadingRef.current) {
+          setShareNotice(null);
+          setShareError("ファイル読み込み中です。完了するまでお待ちください。");
+        }
         backdropGuardRef.current.mouseDown({
           button: e.button,
           isBackdropTarget: e.target === e.currentTarget,
@@ -1922,6 +1963,7 @@ export function BoneDeformEvalStudioModal({
             {shareNotice && (
               <p
                 role="status"
+                aria-live="polite"
                 data-testid="bone-share-notice"
                 className="m-0 rounded-[3px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-2 py-1 text-[10px] text-[var(--tone-emerald-fg)]"
               >
@@ -1931,6 +1973,7 @@ export function BoneDeformEvalStudioModal({
             {shareError && (
               <p
                 role="alert"
+                aria-live="assertive"
                 data-testid="bone-share-error"
                 className="m-0 rounded-[3px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-2 py-1 text-[10px] text-[var(--btn-danger-fg)]"
               >
