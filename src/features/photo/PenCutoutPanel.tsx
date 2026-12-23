@@ -1011,7 +1011,7 @@ export function PenCutoutPanel({
             data-testid="pen-cutout-workflow-notice"
             className={`rounded-[2px] border px-1.5 py-1 text-[10px] leading-snug ${
               notice?.kind === "error" || (!notice && presetStore.warning)
-                ? "border-[var(--tone-red-border)] bg-[var(--tone-red-bg)] text-[var(--tone-red-fg)]"
+                ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
                 : "border-[var(--tone-blue-border)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
             }`}
           >
@@ -1276,7 +1276,7 @@ export function PenCutoutPanel({
               data-testid="pen-cutout-share-notice"
               className={`rounded-[2px] border px-1.5 py-1 text-[10px] leading-snug ${
                 shareNotice.kind === "error"
-                  ? "border-[var(--tone-red-border)] bg-[var(--tone-red-bg)] text-[var(--tone-red-fg)]"
+                  ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
                   : "border-[var(--tone-blue-border)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
               }`}
             >
