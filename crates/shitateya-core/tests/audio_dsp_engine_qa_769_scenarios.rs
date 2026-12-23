@@ -406,8 +406,8 @@ fn s2_automation_evaluation_and_gain_helpers_survive_unsorted_duplicate_and_non_
     let g_hi = evaluate_volume_keyframes_gain(&extreme_vol, 0.0);
     let max_linear = 10_f64.powf(MAX_VOLUME_KEYFRAME_DB / 20.0);
     assert!(
-        g_hi.is_finite() && g_hi <= max_linear + 1e-9,
-        "extreme +gain_db must clamp to +24 dB, got {g_hi}"
+        g_hi.is_finite() && (g_hi - max_linear).abs() < 1e-6,
+        "extreme +gain_db must clamp to +24 dB ({max_linear:.6}), got {g_hi}"
     );
     assert!(
         (evaluate_volume_keyframes_db(&extreme_vol, 1.0) - MAX_VOLUME_KEYFRAME_DB).abs() < 1e-6
@@ -542,7 +542,7 @@ fn s3_realtime_dsp_and_pitch_shifter_resist_nan_inf_low_sr_and_preserve_real_mat
     let wild_spec = ClipAudioDspSpec {
         noise_reduction: AudioNoiseReductionSpec {
             enabled: true,
-            strength: f64::NAN,
+            strength: f64::INFINITY,
             floor_db: f64::INFINITY,
         },
         eq: AudioEqSpec {
@@ -564,7 +564,7 @@ fn s3_realtime_dsp_and_pitch_shifter_resist_nan_inf_low_sr_and_preserve_real_mat
             enabled: true,
             delay_ms: 1_000_000.0,
             feedback: f32::INFINITY,
-            wet_mix: f32::NAN,
+            wet_mix: f32::INFINITY,
             ping_pong: true,
         },
         reverb: AudioReverbSpec {
@@ -579,6 +579,10 @@ fn s3_realtime_dsp_and_pitch_shifter_resist_nan_inf_low_sr_and_preserve_real_mat
     };
     for sr in [0_u32, 32, 1_000, 48_000] {
         let mut proc = ClipAudioDspProcessor::new(&wild_spec, sr);
+        assert!(
+            proc.has_spatial_dsp(),
+            "wild_spec @ sr={sr} must actually construct echo/reverb DSP states"
+        );
         for _ in 0..64 {
             let (ol, or) = proc.process_stereo_frame(0.5, -0.5);
             assert!(
@@ -994,6 +998,39 @@ fn s4_ffmpeg_adapter_guardrails_filter_compatibility_atempo_precision_and_preset
     extreme_192k.pitch_time.enabled = true;
     extreme_192k.pitch_time.pitch_semitones = 12.0;
     extreme_192k.pitch_time.time_stretch = 0.5;
+    extreme_192k.spatial.reverb.enabled = true;
+    extreme_192k.spatial.reverb.room_size = 1.0;
+    extreme_192k.spatial.reverb.decay_sec = 4.0;
+    extreme_192k.spatial.reverb.damping = 0.0;
+    extreme_192k.spatial.reverb.wet_mix = 0.6;
+    extreme_192k.spatial.delay.enabled = true;
+    extreme_192k.spatial.delay.delay_ms = 2_000.0;
+    extreme_192k.spatial.delay.feedback = 0.9;
+    extreme_192k.spatial.delay.wet_mix = 0.5;
+    extreme_192k.volume_automation = AutomationCurve::new(vec![
+        AutomationPoint {
+            time_ms: 0,
+            value: -12.0,
+        },
+        AutomationPoint {
+            time_ms: 200,
+            value: 0.0,
+        },
+        AutomationPoint {
+            time_ms: 400,
+            value: -6.0,
+        },
+    ]);
+    extreme_192k.pan_automation = AutomationCurve::new(vec![
+        AutomationPoint {
+            time_ms: 0,
+            value: -1.0,
+        },
+        AutomationPoint {
+            time_ms: 400,
+            value: 1.0,
+        },
+    ]);
     let plan_192k = build_ffmpeg_audio_filter_chain(&extreme_192k).expect("192k extreme plan");
     assert_filter_plan_syntax_safe(plan_192k.filter_chain.as_deref().unwrap(), "extreme_192k");
     let out_192k = tmp.path("extreme_192k.wav");

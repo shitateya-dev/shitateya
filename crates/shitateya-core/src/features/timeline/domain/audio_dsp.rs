@@ -973,8 +973,8 @@ fn evaluate_sorted_pan_keyframes(keyframes: &[AudioPanKeyframe], local_time_sec:
                 "ease_out" => 1.0 - (1.0 - raw_u) * (1.0 - raw_u),
                 _ => raw_u,
             };
-            let p0 = f64::from(a.pan);
-            let p1 = f64::from(b.pan);
+            let p0 = clamp_pan_value(f64::from(a.pan));
+            let p1 = clamp_pan_value(f64::from(b.pan));
             return clamp_pan_value(p0 + (p1 - p0) * u);
         }
     }
@@ -1816,10 +1816,13 @@ pub fn pitch_shift_stereo_pcm(samples: &[f32], sample_rate: u32, semitones: f32)
     let mut output = Vec::with_capacity(total_frames * 2);
     let denom = (total_frames - 1).max(1) as f64;
     let max_src = (stretched_frames - 1) as f64;
+    let max_f32 = f64::from(f32::MAX);
     for i in 0..total_frames {
         let src_pos = ((i as f64) * max_src / denom).clamp(0.0, max_src);
-        let sl = sanitize_sample(sample_catmull_rom(&stretched_l, src_pos));
-        let sr = sanitize_sample(sample_catmull_rom(&stretched_r, src_pos));
+        let sl =
+            sanitize_sample(sample_catmull_rom(&stretched_l, src_pos)).clamp(-max_f32, max_f32);
+        let sr =
+            sanitize_sample(sample_catmull_rom(&stretched_r, src_pos)).clamp(-max_f32, max_f32);
         output.push(sl as f32);
         output.push(sr as f32);
     }
