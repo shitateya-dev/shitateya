@@ -52,6 +52,7 @@ import {
 } from "./motionGraphicsTemplateEngine";
 import {
   clearMogrtActionError,
+  generateUniqueMogrtTemplateId,
   mogrtStoreActions,
   selectMogrtTemplate,
   useMogrtStore,
@@ -96,8 +97,9 @@ export function MotionGraphicsTemplatePanel({
   const [importText, setImportText] = useState("");
   const [localErrorJa, setLocalErrorJa] = useState<string | null>(null);
   const [localNoticeJa, setLocalNoticeJa] = useState<string | null>(null);
+  const [nameDraft, setNameDraft] = useState("");
+  const [primaryTextDraft, setPrimaryTextDraft] = useState("");
 
-  const seqRef = useRef(100);
   const isMountedRef = useRef(true);
   const activeReaderRef = useRef<FileReader | null>(null);
   const readGenRef = useRef(0);
@@ -195,6 +197,20 @@ export function MotionGraphicsTemplatePanel({
       setLocalNoticeJa(null);
     }
   }, [projectId, abortActiveFileRead, stopPlayback]);
+
+  // Sync local text drafts when selected template or its persisted text changes
+  const selectedId = selectedTemplate?.id ?? null;
+  const selectedName = selectedTemplate?.name ?? "";
+  const selectedPrimaryText = selectedTemplate?.primaryText ?? "";
+  useEffect(() => {
+    if (selectedId === null) {
+      setNameDraft("");
+      setPrimaryTextDraft("");
+      return;
+    }
+    setNameDraft(selectedName);
+    setPrimaryTextDraft(selectedPrimaryText);
+  }, [selectedId, selectedName, selectedPrimaryText]);
 
   // Auto-clear delete confirm modal if target disappears (Undo / Redo / import / project switch)
   useEffect(() => {
@@ -351,8 +367,14 @@ export function MotionGraphicsTemplatePanel({
   const handleCreateCategory = (category: MotionGraphicsCategory) => {
     setLocalErrorJa(null);
     setLocalNoticeJa(null);
-    seqRef.current += 1;
-    const nextTpl = createTemplateFromCategory(category, seqRef.current);
+    const existingIds = snap.templates.map((t) => t.id);
+    const uniqueId = generateUniqueMogrtTemplateId(
+      existingIds,
+      `mogrt_${category.replace(/-/g, "_")}`,
+    );
+    const suffixNum = Number(uniqueId.split("_").pop() ?? "1") || 1;
+    const base = createTemplateFromCategory(category, suffixNum);
+    const nextTpl: MotionGraphicsTemplate = { ...base, id: uniqueId };
     const res = mogrtStoreActions.addTemplate(projectId, nextTpl);
     if (res.ok) {
       setCurrentTimeSec(Math.min(nextTpl.timing.introSec * 0.5, nextTpl.timing.totalDurationSec));
@@ -363,8 +385,11 @@ export function MotionGraphicsTemplatePanel({
   const handleDuplicate = (id: string) => {
     setLocalErrorJa(null);
     setLocalNoticeJa(null);
-    seqRef.current += 1;
-    const res = mogrtStoreActions.duplicateTemplate(projectId, id, `mogrt_copy_${seqRef.current}`);
+    const uniqueId = generateUniqueMogrtTemplateId(
+      snap.templates.map((t) => t.id),
+      "mogrt_copy",
+    );
+    const res = mogrtStoreActions.duplicateTemplate(projectId, id, uniqueId);
     if (res.ok) {
       setLocalNoticeJa("テンプレートを複製しました。");
     }
@@ -954,11 +979,21 @@ export function MotionGraphicsTemplatePanel({
                 <span>テンプレート名</span>
                 <input
                   type="text"
+                  data-testid="mogrt-name-input"
                   disabled={editDisabled}
-                  value={selectedTemplate.name}
-                  onChange={(e) =>
-                    handleUpdateSelected((t) => ({ ...t, name: e.target.value.slice(0, 60) }))
-                  }
+                  value={nameDraft}
+                  onChange={(e) => {
+                    const nextVal = e.target.value.slice(0, 60);
+                    setNameDraft(nextVal);
+                    if (nextVal.trim().length > 0) {
+                      handleUpdateSelected((t) => ({ ...t, name: nextVal }));
+                    }
+                  }}
+                  onBlur={() => {
+                    if (nameDraft.trim().length === 0 && selectedTemplate) {
+                      setNameDraft(selectedTemplate.name);
+                    }
+                  }}
                   className="h-[26px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[11px] text-[var(--text-primary)]"
                 />
               </label>
@@ -988,13 +1023,19 @@ export function MotionGraphicsTemplatePanel({
                   type="text"
                   data-testid="mogrt-primary-text-input"
                   disabled={editDisabled}
-                  value={selectedTemplate.primaryText}
-                  onChange={(e) =>
-                    handleUpdateSelected((t) => ({
-                      ...t,
-                      primaryText: e.target.value.slice(0, 120),
-                    }))
-                  }
+                  value={primaryTextDraft}
+                  onChange={(e) => {
+                    const nextVal = e.target.value.slice(0, 120);
+                    setPrimaryTextDraft(nextVal);
+                    if (nextVal.trim().length > 0) {
+                      handleUpdateSelected((t) => ({ ...t, primaryText: nextVal }));
+                    }
+                  }}
+                  onBlur={() => {
+                    if (primaryTextDraft.trim().length === 0 && selectedTemplate) {
+                      setPrimaryTextDraft(selectedTemplate.primaryText);
+                    }
+                  }}
                   className="h-[26px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[11px] text-[var(--text-primary)]"
                 />
               </label>

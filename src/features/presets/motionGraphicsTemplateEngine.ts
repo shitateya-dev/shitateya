@@ -938,9 +938,10 @@ export function exportCssKeyframes(template: MotionGraphicsTemplate): string {
  */
 export function redactLocalPaths(input: string): string {
   let out = input;
-  // file://localhost/... or file:///... (allow spaces up to first file extension, else single non-ws token)
+  // file://localhost/... or file:///...
+  // Allow spaces ONLY when terminating at a known file extension; otherwise stop at whitespace.
   out = out.replace(
-    /file:\/\/(?:localhost)?\/(?:[^\r\n"'<>|]*?\.[A-Za-z0-9]{1,8}(?=$|[\s"'<>|)\]])|[^\s"'<>|)]+)/gi,
+    /file:\/\/(?:localhost)?\/(?:[^\r\n"'<>|]*?\.(?:mp4|mov|m4v|mkv|webm|avi|png|jpe?g|webp|avif|gif|svg|psd|wav|mp3|aac|flac|ogg|json|csv|md|txt|pdf|zip|srt|vtt|ass|xml|edl|fcpxml|sht)(?=$|[\s"'<>|)\]、。）」])|[^\s"'<>|)]+)/gi,
     "[パス除去]",
   );
   // UNC paths \\server\share\...
@@ -1178,7 +1179,7 @@ export function inspectStrictJsonObject(
         i += 1;
         return out;
       }
-      if (code <= 0x1f) {
+      if (code <= 0x1f || code === 0x7f) {
         throw new Error("文字列内に不正な制御文字が含まれています。");
       }
       if (ch === "\\") {
@@ -1295,7 +1296,7 @@ export function inspectStrictJsonObject(
         if (raw[i] !== '"') throw new Error("オブジェクトキーが文字列ではありません。");
         const key = parseString();
         if (FORBIDDEN_KEYS.has(key)) {
-          throw new Error(`禁止されたキー（${key}）が含まれています。`);
+          throw new Error("禁止されたキーが含まれています。");
         }
         if (seenKeys.has(key)) {
           throw new Error(`重複したキー（${key}）が含まれています。`);

@@ -803,9 +803,21 @@ describe("MOGRT Security: strict JSON limits, SVG/CSS/CSV/Markdown defenses", ()
     expect(redactLocalPaths("file:///Users/alice/my video.mp4 比率 1/2 の解説")).toBe(
       "[パス除去] 比率 1/2 の解説",
     );
+    expect(redactLocalPaths("file:///Users/alice/dir/noext 説明文 v1.0 です")).toBe(
+      "[パス除去] 説明文 v1.0 です",
+    );
     expect(redactLocalPaths("file://localhost/tmp/secret.mov 通常文")).toBe("[パス除去] 通常文");
     expect(redactLocalPaths("\\\\server\\share\\dir\\a.txt 残り")).toBe("[パス除去] 残り");
     expect(redactLocalPaths("比率 1/2 そのまま")).toBe("比率 1/2 そのまま");
+
+    // NB-2: DEL (0x7F) rejected inside strict JSON strings
+    expect(
+      inspectStrictJsonObject(`{"a":"x\u007fy"}`, {
+        maxBytes: MAX_MOGRT_PACK_BYTES,
+        maxNodes: MAX_MOGRT_PACK_NODES,
+        maxDepth: MAX_MOGRT_JSON_DEPTH,
+      }).ok,
+    ).toBe(false);
 
     const md = exportMotionGraphicsMarkdown([evil], "16:9");
     expect(md).not.toContain("NaN");
@@ -933,6 +945,89 @@ describe("MOGRT Store: hydration safety, 50-step Undo/Redo, 3-point rollback, pe
       ).ok,
     ).toBe(true);
     expect(getMogrtSnapshot("bad").readOnlyCacheCorrupted).toBe(true);
+
+    // B-3: Re-hydrating from storage AFTER editing "good" MUST keep "bad" quarantined
+    // and MUST NOT re-emit polluted __proto__ keys into localStorage.
+    const persistedRaw = storage.getItem(MOGRT_STORAGE_KEY) ?? "";
+    expect(persistedRaw).not.toContain("__proto__");
+    resetMogrtStoreForTesting(storage);
+    expect(getMogrtSnapshot("good").readOnlyCacheCorrupted).toBe(false);
+    expect(getMogrtSnapshot("good").templates[0].primaryText).toBe("更新OK");
+    expect(getMogrtSnapshot("bad").readOnlyCacheCorrupted).toBe(true);
+    expect(getMogrtSnapshot("bad").activeAlertJa).toBeTruthy();
+
+    // B-4: Envelope tampering (wrong version + trailing garbage, top-level __proto__)
+    // and duplicate project keys MUST NOT silently drop or pass through.
+    storage.setItem(
+      MOGRT_STORAGE_KEY,
+      `{"schema":"${MOGRT_STORAGE_SCHEMA}","version":999,"projects":{"good":{"templates":${JSON.stringify([goodTpl])}}}} trailing`,
+    );
+    resetMogrtStoreForTesting(storage);
+    expect(getMogrtSnapshot("good").readOnlyCacheCorrupted).toBe(true);
+
+    storage.setItem(
+      MOGRT_STORAGE_KEY,
+      `{"schema":"${MOGRT_STORAGE_SCHEMA}","version":${MOGRT_STORAGE_VERSION},"__proto__":{"x":1},"projects":{"good":{"templates":${JSON.stringify([goodTpl])}}}}`,
+    );
+    resetMogrtStoreForTesting(storage);
+    expect(getMogrtSnapshot("good").readOnlyCacheCorrupted).toBe(true);
+
+    storage.setItem(
+      MOGRT_STORAGE_KEY,
+      `{"schema":"${MOGRT_STORAGE_SCHEMA}","version":${MOGRT_STORAGE_VERSION},"projects":{"good":{"templates":${JSON.stringify([goodTpl])}},"dup":{"templates":[]},"dup":{"templates":[]}}}`,
+    );
+    resetMogrtStoreForTesting(storage);
+    expect(getMogrtSnapshot("good").readOnlyCacheCorrupted).toBe(false);
+    expect(getMogrtSnapshot("dup").readOnlyCacheCorrupted).toBe(true);
+  });
+
+  it("未ハイドレート状態（resetMogrtStoreForTesting(null)後）からの更新・Undo・Redo が既存保存を上書き消失させない", () => {
+    const saved = createTemplateFromCategory("title-card", 42);
+    storage.setItem(
+      MOGRT_STORAGE_KEY,
+      `{"schema":"${MOGRT_STORAGE_SCHEMA}","version":${MOGRT_STORAGE_VERSION},"projects":{"p1":{"templates":${JSON.stringify([saved])}}}}`,
+    );
+    // Leave store unhydrated
+    resetMogrtStoreForTesting(null);
+    expect(
+      mogrtStoreActions.addTemplate("p1", createTemplateFromCategory("promo-badge", 43), storage)
+        .ok,
+    ).toBe(true);
+    expect(getMogrtSnapshot("p1").templates.some((t) => t.id === saved.id)).toBe(true);
+    expect(mogrtStoreActions.undo("p1", storage).ok).toBe(true);
+    expect(getMogrtSnapshot("p1").templates).toHaveLength(1);
+    expect(getMogrtSnapshot("p1").templates[0].id).toBe(saved.id);
+    expect(mogrtStoreActions.redo("p1", storage).ok).toBe(true);
+    expect(getMogrtSnapshot("p1").templates).toHaveLength(2);
+  });
+
+  it("重複テンプレート ID と空のテンプレート名／主文言をストア境界で拒否する", () => {
+    const pid = "inv-p";
+    const existing = getMogrtSnapshot(pid).templates[0];
+    expect(
+      mogrtStoreActions.addTemplate(
+        pid,
+        { ...createTemplateFromCategory("promo-badge", 99), id: existing.id },
+        storage,
+      ).ok,
+    ).toBe(false);
+    expect(mogrtStoreActions.duplicateTemplate(pid, existing.id, existing.id, storage).ok).toBe(
+      false,
+    );
+    expect(
+      mogrtStoreActions.updateTemplate(pid, existing.id, (t) => ({ ...t, name: "   " }), storage)
+        .ok,
+    ).toBe(false);
+    expect(
+      mogrtStoreActions.updateTemplate(
+        pid,
+        existing.id,
+        (t) => ({ ...t, primaryText: "" }),
+        storage,
+      ).ok,
+    ).toBe(false);
+    resetMogrtStoreForTesting(storage);
+    expect(getMogrtSnapshot(pid).readOnlyCacheCorrupted).toBe(false);
   });
 
   it("合算ストレージ上限（4 MiB）超過を単一パック上限（1 MiB）と分離して保護モード停止する", () => {
@@ -1227,12 +1322,37 @@ describe("MOGRT UI (MiniDoc + React 19 createRoot + StrictMode, ZERO skips)", ()
     });
     expect(getMogrtSnapshot("io-p").templates).toHaveLength(3);
 
-    // Live edit via input + project switch isolation resets modal/drawer/errors
+    // Live edit via input (including temporary empty draft) + project switch isolation
     expect(container.queryByTestId("mogrt-import-drawer")).not.toBeNull();
+    await act(async () => {
+      setReactInputValue(container.mustByTestId("mogrt-name-input"), "");
+      setReactInputValue(container.mustByTestId("mogrt-primary-text-input"), "");
+    });
+    // Temporarily clearing inputs MUST NOT persist empty values or corrupt storage on reload
+    expect(getMogrtSnapshot("io-p").templates[0].name.trim().length).toBeGreaterThan(0);
+    expect(getMogrtSnapshot("io-p").templates[0].primaryText.trim().length).toBeGreaterThan(0);
+
     await act(async () => {
       setReactInputValue(container.mustByTestId("mogrt-primary-text-input"), "差し替えテスト");
     });
     expect(getMogrtSnapshot("io-p").templates[0].primaryText).toBe("差し替えテスト");
+
+    // B-1: Create & duplicate, unmount/remount, create & duplicate again -> reload MUST stay healthy
+    await act(async () => {
+      triggerReactClick(container.mustByTestId("mogrt-create-lower-third"));
+    });
+    await act(async () => {
+      root?.unmount();
+      root = null;
+    });
+    await mountStrict(createElement(MotionGraphicsTemplatePanel, { projectId: "io-p" }));
+    await act(async () => {
+      triggerReactClick(container.mustByTestId("mogrt-create-lower-third"));
+    });
+    resetMogrtStoreForTesting(storage);
+    expect(getMogrtSnapshot("io-p").readOnlyCacheCorrupted).toBe(false);
+    const reloadedIds = getMogrtSnapshot("io-p").templates.map((t) => t.id);
+    expect(new Set(reloadedIds).size).toBe(reloadedIds.length);
 
     await act(async () => {
       root?.render(
