@@ -13,6 +13,7 @@ import {
   Wand2,
 } from "lucide-react";
 import { useMemo, useState } from "react";
+import { isImeComposingStudioKey } from "../../app/studioCanvasPointerGuards";
 import type { StudioStateController } from "../../app/useStudioState";
 import type { LayerDto_Serialize, ProjectSnapshotDto_Serialize } from "../../generated/bindings";
 import {
@@ -251,6 +252,20 @@ function captureLiveViewportRgba(studio: StudioStateController): ExtractedRgbaSa
   return buildFallbackProjectRgba(studio.project);
 }
 
+function normalizeSwatchColorInputHex(raw: string | null | undefined, fallback: string): string {
+  const safeFallback = /^#[0-9a-fA-F]{6}$/.test(fallback) ? fallback.toLowerCase() : "#000000";
+  if (!raw) return safeFallback;
+  const trimmed = raw.trim();
+  const candidate = trimmed.startsWith("#") ? trimmed : `#${trimmed}`;
+  if (/^#[0-9a-fA-F]{6}$/.test(candidate)) return candidate.toLowerCase();
+  const shortMatch = /^#([0-9a-fA-F])([0-9a-fA-F])([0-9a-fA-F])$/.exec(candidate);
+  if (shortMatch) {
+    const [, r, g, b] = shortMatch;
+    return `#${r}${r}${g}${g}${b}${b}`.toLowerCase();
+  }
+  return safeFallback;
+}
+
 function contrastBadgeClass(tone: ContrastReadabilityTone): string {
   switch (tone) {
     case "excellent":
@@ -288,7 +303,10 @@ export function ColorSwatchesPanel({
     readonly tone: "ok" | "warn";
     readonly text: string;
   } | null>(null);
-  const [statusNotice, setStatusNotice] = useState<string | null>(null);
+  const [statusNotice, setStatusNotice] = useState<{
+    readonly tone: "ok" | "warn";
+    readonly text: string;
+  } | null>(null);
 
   const layerId = layer?.id ?? null;
   const targetOptions = useMemo(
@@ -382,15 +400,22 @@ export function ColorSwatchesPanel({
     const target = explicitTarget ?? selectedTarget;
     if (target === "contrast_bg") {
       colorSwatchesActions.setContrastBg(normalized);
-      setStatusNotice(`背景比較色を ${normalized} に設定`);
+      setStatusNotice({ tone: "ok", text: `背景比較色を ${normalized} に設定` });
+      return;
+    }
+    if (target !== "foreground" && (disabled || !onApplyColorToTarget)) {
+      setStatusNotice({
+        tone: "warn",
+        text: disabled
+          ? "レイヤーがロック中のため色を適用できません"
+          : "この対象には色を適用できません",
+      });
       return;
     }
     colorSwatchesActions.recordRecentColor(normalized);
-    if (!disabled) {
-      onApplyColorToTarget?.(target, normalized);
-    }
+    onApplyColorToTarget?.(target, normalized);
     const targetLabel = targetOptions.find((opt) => opt.id === target)?.label ?? "前景色";
-    setStatusNotice(`${targetLabel}へ ${normalized} を適用`);
+    setStatusNotice({ tone: "ok", text: `${targetLabel}へ ${normalized} を適用` });
   };
 
   const handleSaveCurrentBrandColor = () => {
@@ -399,25 +424,25 @@ export function ColorSwatchesPanel({
       : store.activeColorHex;
     const saved = colorSwatchesActions.addCustomSwatch(colorToSave, brandNameDraft);
     setBrandNameDraft("");
-    setStatusNotice(`「${saved.name}」(${saved.hex}) を保存しました`);
+    setStatusNotice({ tone: "ok", text: `「${saved.name}」(${saved.hex}) を保存しました` });
   };
 
   const handleExtractFromPhoto = () => {
     const sample = onExtractSampleRgba ? onExtractSampleRgba() : captureLiveViewportRgba(studio);
     if (!sample) {
-      setStatusNotice("抽出できる画像がキャンバスにありません");
+      setStatusNotice({ tone: "warn", text: "抽出できる画像がキャンバスにありません" });
       return;
     }
     const extracted = extractDominantPaletteFromRgba(sample.data, sample.width, sample.height, 6);
     if (extracted.length === 0) {
-      setStatusNotice("有効な不透明ピクセルが見つかりませんでした");
+      setStatusNotice({ tone: "warn", text: "有効な不透明ピクセルが見つかりませんでした" });
       return;
     }
     colorSwatchesActions.setExtractedPalette(
       extracted,
       sample.sourceLabel ?? `${sample.width}×${sample.height}`,
     );
-    setStatusNotice(`写真から代表色 ${extracted.length} 色を抽出しました`);
+    setStatusNotice({ tone: "ok", text: `写真から代表色 ${extracted.length} 色を抽出しました` });
   };
 
   const handleApplyRecommendedForeground = () => {
@@ -463,11 +488,21 @@ export function ColorSwatchesPanel({
       setIoFeedback({ tone: "warn", text: "コピーするテキストがありません" });
       return;
     }
+    if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
+      setIoFeedback({
+        tone: "warn",
+        text: "自動コピーを利用できません。出力欄を選択して手動でコピーしてください",
+      });
+      return;
+    }
     try {
       await navigator.clipboard.writeText(ioText);
       setIoFeedback({ tone: "ok", text: "クリップボードへコピーしました" });
     } catch {
-      setIoFeedback({ tone: "ok", text: "出力欄のテキストを選択してコピーしてください" });
+      setIoFeedback({
+        tone: "warn",
+        text: "コピーに失敗しました。出力欄を選択して手動でコピーしてください",
+      });
     }
   };
 
@@ -497,7 +532,13 @@ export function ColorSwatchesPanel({
       tone: addedCount > 0 ? "ok" : "warn",
       text: `${formatLabel}: 追加 ${addedCount} 件 / 重複スキップ ${totalDup} 件 / 無効 ${parsed.invalidCount} 件`,
     });
-    setStatusNotice(`外部パレットから ${addedCount} 色を取り込みました`);
+    setStatusNotice({
+      tone: addedCount > 0 ? "ok" : "warn",
+      text:
+        addedCount > 0
+          ? `外部パレットから ${addedCount} 色を取り込みました`
+          : "新規追加できる色はありませんでした（重複または無効のみ）",
+    });
   };
 
   const tabItems: readonly { id: ColorSwatchesTabId; label: string }[] = [
@@ -599,7 +640,7 @@ export function ColorSwatchesPanel({
                 aria-selected={selected}
                 data-testid={`color-swatches-tab-${tab.id}`}
                 onClick={() => colorSwatchesActions.setActiveTab(tab.id)}
-                className={`h-[22px] min-w-0 whitespace-nowrap rounded-[2px] px-1 text-[10px] font-medium transition-colors ${
+                className={`h-[22px] min-w-0 truncate rounded-[2px] px-1 text-[10px] font-medium transition-colors ${
                   selected
                     ? "bg-[var(--accent-tint)] text-[var(--text-primary)]"
                     : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -726,7 +767,7 @@ export function ColorSwatchesPanel({
                           className="block h-5 w-full rounded-[1px] border border-[var(--border-default)]"
                           style={{ backgroundColor: swatch.hex }}
                         />
-                        <span className="mt-0.5 truncate pr-3 text-[10px] leading-tight text-[var(--text-secondary)]">
+                        <span className="mt-0.5 truncate pr-4 text-[10px] leading-tight text-[var(--text-secondary)]">
                           {swatch.name}
                         </span>
                       </button>
@@ -737,7 +778,7 @@ export function ColorSwatchesPanel({
                         aria-label={`${swatch.name}をお気に入り${isFav ? "解除" : "登録"}`}
                         title={isFav ? "お気に入り解除" : "お気に入り登録"}
                         onClick={() => colorSwatchesActions.toggleFavoriteHex(hexUpper)}
-                        className={`absolute right-0.5 bottom-0.5 flex h-3.5 w-3.5 items-center justify-center rounded-[2px] ${
+                        className={`absolute right-0.5 bottom-0.5 flex h-4 w-4 items-center justify-center rounded-[2px] ${
                           isFav
                             ? "text-[var(--tone-amber-fg)]"
                             : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
@@ -763,6 +804,20 @@ export function ColorSwatchesPanel({
                 data-testid="color-swatches-brand-name-input"
                 value={brandNameDraft}
                 onChange={(event) => setBrandNameDraft(event.target.value)}
+                onKeyDown={(event) => {
+                  if (isImeComposingStudioKey(event)) return;
+                  if (event.key === "Enter") {
+                    if (event.repeat) return;
+                    event.preventDefault();
+                    handleSaveCurrentBrandColor();
+                    return;
+                  }
+                  if (event.key === "Escape" && brandNameDraft.length > 0) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    setBrandNameDraft("");
+                  }
+                }}
                 placeholder="色名（省略可）"
                 maxLength={32}
                 className="h-[22px] min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
@@ -771,7 +826,7 @@ export function ColorSwatchesPanel({
                 type="button"
                 data-testid="color-swatches-save-btn"
                 onClick={handleSaveCurrentBrandColor}
-                className="flex h-[22px] shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:brightness-110"
+                className="flex h-[22px] shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--tone-blue-bg-hover)]"
               >
                 <Plus className="h-2.5 w-2.5 shrink-0" />
                 <span>今の色を保存</span>
@@ -863,7 +918,7 @@ export function ColorSwatchesPanel({
                 type="button"
                 data-testid="color-swatches-extract-btn"
                 onClick={handleExtractFromPhoto}
-                className="flex h-[24px] flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:brightness-110"
+                className="flex h-[24px] flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--tone-blue-bg-hover)]"
               >
                 <Sparkles className="h-3 w-3 shrink-0" />
                 <span>写真から代表色を抽出</span>
@@ -1025,7 +1080,7 @@ export function ColorSwatchesPanel({
                   type="button"
                   data-testid="color-swatches-io-import-btn"
                   onClick={handleImportPalette}
-                  className="flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:brightness-110"
+                  className="flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--tone-blue-bg-hover)]"
                 >
                   <Upload className="h-2.5 w-2.5" />
                   <span>一括取り込み</span>
@@ -1034,6 +1089,7 @@ export function ColorSwatchesPanel({
 
               {ioFeedback && (
                 <div
+                  role={ioFeedback.tone === "warn" ? "alert" : "status"}
                   data-testid="color-swatches-io-feedback"
                   className={`rounded-[2px] border px-1.5 py-1 text-[10px] leading-snug ${
                     ioFeedback.tone === "ok"
@@ -1204,7 +1260,7 @@ export function ColorSwatchesPanel({
                 type="color"
                 aria-label="比較用の文字色"
                 data-testid="color-swatches-contrast-fg-input"
-                value={store.activeColorHex.toLowerCase()}
+                value={normalizeSwatchColorInputHex(store.activeColorHex, "#ffd600")}
                 onChange={(event) => colorSwatchesActions.setActiveColor(event.target.value)}
                 className="h-4 w-5 cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-transparent p-0"
               />
@@ -1216,7 +1272,7 @@ export function ColorSwatchesPanel({
                 type="color"
                 aria-label="比較用の背景色"
                 data-testid="color-swatches-contrast-bg-input"
-                value={store.contrastBgHex.toLowerCase()}
+                value={normalizeSwatchColorInputHex(store.contrastBgHex, "#141518")}
                 onChange={(event) => colorSwatchesActions.setContrastBg(event.target.value)}
                 className="h-4 w-5 cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-transparent p-0"
               />
@@ -1250,10 +1306,15 @@ export function ColorSwatchesPanel({
 
         {statusNotice && (
           <div
+            role={statusNotice.tone === "warn" ? "alert" : "status"}
             data-testid="color-swatches-status"
-            className="truncate text-[10px] text-[var(--text-muted)]"
+            className={`truncate text-[10px] ${
+              statusNotice.tone === "warn"
+                ? "font-medium text-[var(--tone-amber-fg)]"
+                : "text-[var(--text-muted)]"
+            }`}
           >
-            {statusNotice}
+            {statusNotice.text}
           </div>
         )}
       </div>
