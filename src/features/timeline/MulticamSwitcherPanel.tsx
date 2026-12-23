@@ -9,6 +9,7 @@ import {
   Volume2,
 } from "lucide-react";
 import { type KeyboardEvent as ReactKeyboardEvent, useMemo, useState } from "react";
+import { isImeComposingStudioKey } from "../../app/studioCanvasPointerGuards";
 import {
   type AudioSyncEstimate,
   autoSyncMulticamAngles,
@@ -162,10 +163,25 @@ export function createMulticamSwitcherActions(params: {
 
   const defaultAngleId = resolveDefaultAngle(group.angles)?.id;
 
+  const isOutOfBoundsPlayhead = (ms: number): boolean => {
+    const safeTime = Math.max(0, Math.round(Number.isFinite(ms) ? ms : 0));
+    const safeTotal = Math.max(
+      0,
+      Math.round(Number.isFinite(totalDurationMs) ? totalDurationMs : 0),
+    );
+    return safeTotal <= 0 || safeTime >= safeTotal;
+  };
+
+  const resolveActiveAngleId = (): string | null =>
+    getActiveAngleAtTime(group.angles, group.cuts, playheadMs)?.id ?? null;
+
   return {
     switchAngleById(angleId) {
       const target = group.angles.find((angle) => angle.id === angleId);
       if (!target) {
+        return group;
+      }
+      if (isOutOfBoundsPlayhead(playheadMs) || resolveActiveAngleId() === angleId) {
         return group;
       }
       const nextCuts = switchAngleAtTime(group.cuts, playheadMs, angleId, {
@@ -180,6 +196,9 @@ export function createMulticamSwitcherActions(params: {
     switchAngleByIndex(index) {
       const target = group.angles.find((angle) => angle.index === index);
       if (!target) {
+        return group;
+      }
+      if (isOutOfBoundsPlayhead(playheadMs) || resolveActiveAngleId() === target.id) {
         return group;
       }
       const nextCuts = switchAngleAtTime(group.cuts, playheadMs, target.id, {
@@ -207,7 +226,18 @@ export function createMulticamSwitcherActions(params: {
     },
 
     nudgeAngleOffset(angleId, deltaMs) {
-      const nextAngles = nudgeAngleSyncOffset(group.angles, angleId, deltaMs);
+      if (!Number.isFinite(deltaMs) || Math.round(deltaMs) === 0) {
+        return group;
+      }
+      const currentAngle = group.angles.find((angle) => angle.id === angleId);
+      if (!currentAngle) {
+        return group;
+      }
+      const nextAngles = nudgeAngleSyncOffset(group.angles, angleId, Math.round(deltaMs));
+      const updatedAngle = nextAngles.find((angle) => angle.id === angleId);
+      if (updatedAngle && updatedAngle.syncOffsetMs === currentAngle.syncOffsetMs) {
+        return group;
+      }
       const nextGroup: MulticamGroup = {
         ...group,
         angles: nextAngles,
@@ -219,6 +249,10 @@ export function createMulticamSwitcherActions(params: {
     swapSegmentAngle(segmentStartMs, newAngleId) {
       const exists = group.angles.some((angle) => angle.id === newAngleId);
       if (!exists) {
+        return group;
+      }
+      const activeAtSegment = getActiveAngleAtTime(group.angles, group.cuts, segmentStartMs);
+      if (activeAtSegment?.id === newAngleId) {
         return group;
       }
       const nextCuts = replaceSegmentAngle(group.cuts, segmentStartMs, newAngleId, {
@@ -234,6 +268,9 @@ export function createMulticamSwitcherActions(params: {
     },
 
     deleteCutPoint(cutId) {
+      if (!group.cuts.some((cut) => cut.id === cutId)) {
+        return group;
+      }
       const nextCuts = removeCutPoint(group.cuts, cutId, {
         totalDurationMs,
         defaultAngleId,
@@ -248,6 +285,12 @@ export function createMulticamSwitcherActions(params: {
 
     setAudioMode(mode) {
       const audioFollowsVideo = mode === "follow_video";
+      if (
+        group.audioMode === mode &&
+        group.angles.every((angle) => angle.audioFollowsVideo === audioFollowsVideo)
+      ) {
+        return group;
+      }
       const nextGroup: MulticamGroup = {
         ...group,
         audioMode: mode,
@@ -390,7 +433,10 @@ export function MulticamSwitcherPanel({
     totalDurationMs > 0 ? Math.max(0, Math.min(100, (playheadMs / totalDurationMs) * 100)) : 0;
 
   const handlePanelKeyDown = (event: ReactKeyboardEvent<HTMLElement>) => {
-    if (disabled || event.metaKey || event.ctrlKey || event.altKey) {
+    if (disabled || event.repeat || event.metaKey || event.ctrlKey || event.altKey) {
+      return;
+    }
+    if (isImeComposingStudioKey(event)) {
       return;
     }
     if (isEditableTarget(event.target)) {
@@ -777,6 +823,7 @@ export function MulticamSwitcherPanel({
                   data-testid={`multicam-segment-${idx}`}
                   data-angle-id={segment.angleId}
                   data-selected={isSelected ? "true" : "false"}
+                  disabled={disabled}
                   style={{
                     width: `${widthPercent}%`,
                     backgroundColor: segment.colorHex,
@@ -786,10 +833,11 @@ export function MulticamSwitcherPanel({
                     segment.startMs,
                   )} – ${formatMulticamTimecode(segment.endMs)})`}
                   onClick={() => {
+                    if (disabled) return;
                     setSelectedSegmentStartMs(segment.startMs);
                     onSeekMs?.(segment.startMs);
                   }}
-                  className={`relative flex h-full min-w-[20px] items-center justify-center border-r border-[var(--meter-well-bg)] px-1 text-[10px] font-semibold ${
+                  className={`relative flex h-full min-w-[20px] items-center justify-center border-r border-[var(--meter-well-bg)] px-1 text-[10px] font-semibold disabled:cursor-not-allowed disabled:opacity-100 ${
                     isSelected ? "ring-2 ring-inset ring-[var(--text-primary)]" : ""
                   }`}
                 >

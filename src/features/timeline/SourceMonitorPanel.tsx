@@ -11,12 +11,19 @@ import {
   Scissors,
 } from "lucide-react";
 import {
+  type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
   useCallback,
   useEffect,
   useMemo,
   useRef,
 } from "react";
+import {
+  createStudioDragSessionController,
+  isImeComposingStudioKey,
+  isPrimaryPointerEvent,
+  type StudioDragSessionController,
+} from "../../app/studioCanvasPointerGuards";
 import { formatTrackDisplayName, type MediaPoolItem } from "../../app/studioTypes";
 import { buildDeterministicWaveform, formatTimecode } from "../../app/timecode";
 import type { ApplyThreePointEditResult, StudioStateController } from "../../app/useStudioState";
@@ -230,9 +237,62 @@ export function SourceMonitorPanel({ studio, compactDual = false }: SourceMonito
   const panelRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const scrubBarRef = useRef<HTMLDivElement>(null);
-  const isScrubbingRef = useRef(false);
   const sourceRef = useRef(source);
   sourceRef.current = source;
+
+  const scrubControllerRef = useRef<StudioDragSessionController<
+    { readonly originMs: number; readonly assetId: string | null },
+    { readonly nextMs: number; readonly rect: DOMRect }
+  > | null>(null);
+
+  if (!scrubControllerRef.current) {
+    scrubControllerRef.current = createStudioDragSessionController({
+      hasChanged: (origin, draft) => origin.originMs !== draft.nextMs,
+      onCommit: (draft, origin) => {
+        if (sourceRef.current.assetId !== origin.assetId) return;
+        sourceMonitorStoreActions.setPlayheadMs(draft.nextMs);
+      },
+      onCancel: (origin) => {
+        if (sourceRef.current.assetId !== origin.assetId) return;
+        sourceMonitorStoreActions.setPlayheadMs(origin.originMs);
+      },
+      onRestore: (origin) => {
+        if (sourceRef.current.assetId !== origin.assetId) return;
+        sourceMonitorStoreActions.setPlayheadMs(origin.originMs);
+      },
+      onWindowPointerMove: (event, session) => {
+        const latest = sourceRef.current;
+        if (
+          !latest.assetId ||
+          latest.durationMs <= 0 ||
+          latest.assetId !== session.origin.assetId
+        ) {
+          return;
+        }
+        const rect = session.draft.rect;
+        if (rect.width <= 0) return;
+        const ratio = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
+        const nextMs = Math.round(ratio * latest.durationMs);
+        scrubControllerRef.current?.update(event.pointerId, { nextMs, rect });
+        sourceMonitorStoreActions.setPlayheadMs(nextMs);
+      },
+    });
+  }
+
+  useEffect(() => {
+    const controller = scrubControllerRef.current;
+    return () => {
+      controller?.dispose();
+    };
+  }, []);
+
+  const prevAssetIdRef = useRef<string | null>(source.assetId);
+  useEffect(() => {
+    if (prevAssetIdRef.current !== source.assetId) {
+      prevAssetIdRef.current = source.assetId;
+      scrubControllerRef.current?.dispose();
+    }
+  }, [source.assetId]);
 
   const fps = studio.timeline?.fps ?? 30;
 
@@ -403,7 +463,8 @@ export function SourceMonitorPanel({ studio, compactDual = false }: SourceMonito
   useEffect(() => {
     const el = panelRef.current;
     if (!el) return;
-    const onPointerDown = () => {
+    const onPointerDown = (event: PointerEvent) => {
+      if (!isPrimaryPointerEvent(event)) return;
       sourceMonitorStoreActions.setSourceFocused(true);
     };
     el.addEventListener("pointerdown", onPointerDown, true);
@@ -420,45 +481,95 @@ export function SourceMonitorPanel({ studio, compactDual = false }: SourceMonito
     });
   }, []);
 
-  const scrubFromClientX = useCallback((clientX: number, rect: DOMRect) => {
+  const computeScrubMsFromClientX = useCallback((clientX: number, rect: DOMRect): number | null => {
     const latest = sourceRef.current;
-    if (!latest.assetId || latest.durationMs <= 0 || rect.width <= 0) return;
+    if (!latest.assetId || latest.durationMs <= 0 || rect.width <= 0) return null;
     const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
-    sourceMonitorStoreActions.setPlayheadMs(Math.round(ratio * latest.durationMs));
+    return Math.round(ratio * latest.durationMs);
   }, []);
 
   const handleScrubPointerDown = useCallback(
     (event: ReactPointerEvent<HTMLDivElement>) => {
-      if (!hasLoadedAsset) return;
+      if (!hasLoadedAsset || !isPrimaryPointerEvent(event)) return;
+      const controller = scrubControllerRef.current;
+      if (!controller) return;
+      const rect = event.currentTarget.getBoundingClientRect();
+      const nextMs = computeScrubMsFromClientX(event.clientX, rect);
+      if (nextMs === null) return;
+      const latest = sourceRef.current;
       sourceMonitorStoreActions.setSourceFocused(true);
-      isScrubbingRef.current = true;
-      try {
-        event.currentTarget.setPointerCapture?.(event.pointerId);
-      } catch {
-        // Ignore synthetic/non-active pointer capture errors
+      const started = controller.begin({
+        pointerId: event.pointerId,
+        button: event.button,
+        origin: { originMs: latest.playheadMs, assetId: latest.assetId },
+        initialDraft: { nextMs, rect },
+        target: event.currentTarget,
+      });
+      if (started) {
+        sourceMonitorStoreActions.setPlayheadMs(nextMs);
       }
-      scrubFromClientX(event.clientX, event.currentTarget.getBoundingClientRect());
     },
-    [hasLoadedAsset, scrubFromClientX],
+    [computeScrubMsFromClientX, hasLoadedAsset],
   );
 
   const handleScrubPointerMove = useCallback(
     (event: ReactPointerEvent<HTMLDivElement>) => {
-      if (!isScrubbingRef.current) return;
-      scrubFromClientX(event.clientX, event.currentTarget.getBoundingClientRect());
+      const controller = scrubControllerRef.current;
+      const active = controller?.getActive();
+      if (!controller || !active || active.pointerId !== event.pointerId) return;
+      const latest = sourceRef.current;
+      if (latest.assetId !== active.origin.assetId) {
+        controller.dispose();
+        return;
+      }
+      const rect = active.draft.rect;
+      const nextMs = computeScrubMsFromClientX(event.clientX, rect);
+      if (nextMs === null) return;
+      controller.update(event.pointerId, { nextMs, rect });
+      sourceMonitorStoreActions.setPlayheadMs(nextMs);
     },
-    [scrubFromClientX],
+    [computeScrubMsFromClientX],
   );
 
   const handleScrubPointerUp = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
-    if (!isScrubbingRef.current) return;
-    isScrubbingRef.current = false;
-    try {
-      event.currentTarget.releasePointerCapture?.(event.pointerId);
-    } catch {
-      // Ignore synthetic/non-active pointer capture errors
-    }
+    scrubControllerRef.current?.commit(event.pointerId);
   }, []);
+
+  const handleScrubPointerCancel = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
+    scrubControllerRef.current?.cancel(event.pointerId);
+  }, []);
+
+  const handleScrubLostPointerCapture = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
+    scrubControllerRef.current?.cancel(event.pointerId);
+  }, []);
+
+  const handleScrubKeyDown = useCallback(
+    (event: ReactKeyboardEvent<HTMLDivElement>) => {
+      if (!hasLoadedAsset || isImeComposingStudioKey(event)) return;
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      const latest = sourceRef.current;
+      if (!latest.assetId || latest.durationMs <= 0) return;
+      const frameStepMs = Math.max(1, Math.round(1000 / Math.max(1, fps)));
+      const stepMs = event.shiftKey ? 1000 : frameStepMs;
+      let nextMs: number | null = null;
+      if (event.key === "ArrowLeft") {
+        nextMs = Math.max(0, latest.playheadMs - stepMs);
+      } else if (event.key === "ArrowRight") {
+        nextMs = Math.min(latest.durationMs, latest.playheadMs + stepMs);
+      } else if (event.key === "Home") {
+        nextMs = 0;
+      } else if (event.key === "End") {
+        nextMs = latest.durationMs;
+      } else {
+        return;
+      }
+      event.preventDefault();
+      if (nextMs !== latest.playheadMs) {
+        sourceMonitorStoreActions.setPlayheadMs(nextMs);
+      }
+    },
+    [fps, hasLoadedAsset],
+  );
 
   const handleThreePointEdit = useCallback(
     (mode: ThreePointEditMode) => {
@@ -615,6 +726,8 @@ export function SourceMonitorPanel({ studio, compactDual = false }: SourceMonito
             onPointerDown={handleScrubPointerDown}
             onPointerMove={handleScrubPointerMove}
             onPointerUp={handleScrubPointerUp}
+            onPointerCancel={handleScrubPointerCancel}
+            onLostPointerCapture={handleScrubLostPointerCapture}
             className="relative flex h-full max-h-[220px] w-full cursor-ew-resize flex-col justify-between overflow-hidden rounded-[3px] border border-[var(--border-default)] bg-[#0d1414] p-2.5 select-none"
           >
             <div className="flex items-center justify-between gap-2 text-[10px]">
@@ -755,6 +868,9 @@ export function SourceMonitorPanel({ studio, compactDual = false }: SourceMonito
           onPointerDown={handleScrubPointerDown}
           onPointerMove={handleScrubPointerMove}
           onPointerUp={handleScrubPointerUp}
+          onPointerCancel={handleScrubPointerCancel}
+          onLostPointerCapture={handleScrubLostPointerCapture}
+          onKeyDown={handleScrubKeyDown}
           className="relative flex h-[16px] min-w-0 flex-1 cursor-ew-resize items-center select-none"
         >
           <div className="relative h-[6px] w-full overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[#0c0e12]">
@@ -801,7 +917,7 @@ export function SourceMonitorPanel({ studio, compactDual = false }: SourceMonito
       {/* Compact Source Transport & IN/OUT Marking Row */}
       <div
         data-testid="source-monitor-transport-row"
-        className="flex shrink-0 items-center justify-between gap-1 overflow-hidden border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-1"
+        className="flex shrink-0 items-center justify-between gap-1 overflow-x-auto border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-1"
       >
         <div className="flex shrink-0 items-center gap-0.5">
           <button
@@ -910,7 +1026,7 @@ export function SourceMonitorPanel({ studio, compactDual = false }: SourceMonito
       {/* Primary Three-Point Edit Action Bar (Ripple Insert F9 & Overwrite F10) */}
       <div
         data-testid="source-monitor-edit-row"
-        className="flex shrink-0 items-center justify-between gap-1.5 overflow-hidden border-t border-[var(--border-default)] bg-[var(--bg-subbar)] px-2 py-1"
+        className="flex shrink-0 items-center justify-between gap-1.5 overflow-x-auto border-t border-[var(--border-default)] bg-[var(--bg-subbar)] px-2 py-1"
       >
         {!compactDual && (
           <div className="flex min-w-0 items-center gap-1.5 truncate font-timecode text-[10px] text-[var(--text-muted)]">

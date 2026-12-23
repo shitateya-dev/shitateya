@@ -21,7 +21,8 @@ import {
   Table2,
   Undo2,
 } from "lucide-react";
-import { type ChangeEvent, useEffect, useRef, useState } from "react";
+import { type ChangeEvent, useCallback, useEffect, useRef, useState } from "react";
+import { isImeComposingStudioKey } from "../../app/studioCanvasPointerGuards";
 import { isTauriRuntime } from "../../app/studioClient";
 import { PROJECT_ASPECT_PRESETS, type ProjectAspectPreset } from "../../app/studioTypes";
 import type { StudioStateController } from "../../app/useStudioState";
@@ -166,9 +167,73 @@ export function TopBar({
   const [fileMenuOpen, setFileMenuOpen] = useState(false);
   const [syncMenuOpen, setSyncMenuOpen] = useState(false);
   const [timesheetOpen, setTimesheetOpen] = useState(false);
+  const [menuAnchor, setMenuAnchor] = useState<{ left: number; top: number } | null>(null);
   const headerRef = useRef<HTMLElement>(null);
+  const fileTriggerRef = useRef<HTMLButtonElement>(null);
+  const fileMenuRef = useRef<HTMLDivElement>(null);
+  const newTriggerRef = useRef<HTMLButtonElement>(null);
+  const newMenuRef = useRef<HTMLDivElement>(null);
+  const syncTriggerRef = useRef<HTMLButtonElement>(null);
+  const syncMenuRef = useRef<HTMLDivElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const psdInputRef = useRef<HTMLInputElement>(null);
+
+  const closeAllMenus = useCallback(() => {
+    setNewMenuOpen(false);
+    setFileMenuOpen(false);
+    setSyncMenuOpen(false);
+    setMenuAnchor(null);
+  }, []);
+
+  const computeFixedMenuAnchor = useCallback(
+    (trigger: HTMLElement | null, menuWidth: number, alignRight = false) => {
+      if (!trigger || typeof window === "undefined") {
+        return { left: 8, top: 42 };
+      }
+      const rect = trigger.getBoundingClientRect();
+      const rawLeft = alignRight ? rect.right - menuWidth : rect.left;
+      const maxLeft = Math.max(8, window.innerWidth - menuWidth - 8);
+      return {
+        left: Math.max(8, Math.min(maxLeft, Math.round(rawLeft))),
+        top: Math.round(rect.bottom + 4),
+      };
+    },
+    [],
+  );
+
+  const anyMenuOpen = fileMenuOpen || newMenuOpen || syncMenuOpen;
+
+  useEffect(() => {
+    if (!anyMenuOpen || typeof window === "undefined") return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      if (isImeComposingStudioKey(event)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      closeAllMenus();
+    };
+    const handlePointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (!target) return;
+      const insideAny = [
+        fileTriggerRef.current,
+        fileMenuRef.current,
+        newTriggerRef.current,
+        newMenuRef.current,
+        syncTriggerRef.current,
+        syncMenuRef.current,
+      ].some((el) => el?.contains(target));
+      if (!insideAny) {
+        closeAllMenus();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown, true);
+    window.addEventListener("pointerdown", handlePointerDown, true);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown, true);
+      window.removeEventListener("pointerdown", handlePointerDown, true);
+    };
+  }, [anyMenuOpen, closeAllMenus]);
 
   const isCompact = studio.density === "compact";
   const isLaptop = studio.density === "laptop";
@@ -303,9 +368,9 @@ export function TopBar({
       ref={headerRef}
       data-testid="app-top-header"
       data-tauri-drag-region="deep"
-      className={`relative z-30 flex h-[40px] w-full min-w-0 shrink-0 select-none items-center justify-between gap-1.5 border-b border-[var(--border-default)] bg-[var(--bg-surface)] pr-2 text-[12px] xl:gap-2 xl:pr-2.5 ${
-        useMacOverlayPadding ? "pl-[76px]" : "pl-2 xl:pl-2.5"
-      }`}
+      className={`relative z-30 flex w-full min-w-0 shrink-0 select-none items-center justify-between gap-1.5 border-b border-[var(--border-default)] bg-[var(--bg-surface)] pr-2 text-[12px] xl:gap-2 xl:pr-2.5 ${
+        isCompact ? "flex-wrap py-1" : "h-[40px]"
+      } ${useMacOverlayPadding ? "pl-[76px]" : "pl-2 xl:pl-2.5"}`}
     >
       <input
         ref={imageInputRef}
@@ -323,15 +388,21 @@ export function TopBar({
       />
 
       {/* Left: Brand, Project Name (.sht & dirty marker), File Actions, Undo/Redo */}
-      <div className="flex min-w-0 flex-1 items-center gap-1 xl:gap-1.5">
+      <div
+        className={`flex min-w-0 items-center gap-1 xl:gap-1.5 ${
+          isCompact ? "order-1 shrink flex-wrap" : "flex-1"
+        }`}
+      >
         <div
           data-testid="topbar-project-title"
           title={displayTitle.tooltip}
-          className="flex min-w-0 shrink items-center gap-1.5 pr-1"
+          className="flex min-w-0 shrink items-center gap-1.5 pr-0.5 sm:pr-1"
         >
           <ShitateyaMark className="h-5 w-5 shrink-0" />
           <span
-            className={`${projectNameMaxWidthClass} truncate font-medium text-[var(--text-primary)]`}
+            className={`${projectNameMaxWidthClass} ${
+              isCompact ? "hidden sm:inline" : ""
+            } truncate font-medium text-[var(--text-primary)]`}
           >
             {displayTitle.label}
           </span>
@@ -353,7 +424,7 @@ export function TopBar({
             data-tauri-drag-region="false"
             title={seriesSummary.tooltip}
             onClick={handleOpenProject}
-            className="flex h-[24px] max-w-[240px] shrink-0 items-center gap-1 rounded-[3px] border border-[var(--accent-focus)]/45 bg-[var(--accent-tint)] px-1.5 text-[10px] text-[var(--text-primary)] transition-colors hover:border-[var(--accent-focus)]"
+            className="flex h-[24px] max-w-[148px] shrink-0 items-center gap-1 rounded-[3px] border border-[var(--accent-focus)]/45 bg-[var(--accent-tint)] px-1.5 text-[10px] text-[var(--text-primary)] transition-colors hover:border-[var(--accent-focus)] sm:max-w-[240px]"
           >
             <Clapperboard className="h-3 w-3 shrink-0 text-[var(--accent-focus)]" />
             <span className="truncate font-medium">{seriesSummary.seriesTitle}</span>
@@ -375,12 +446,18 @@ export function TopBar({
         {isCompact ? (
           <div className="relative" data-tauri-drag-region="false">
             <button
+              ref={fileTriggerRef}
               type="button"
               data-tauri-drag-region="false"
               onClick={() => {
-                setFileMenuOpen((o) => !o);
-                setNewMenuOpen(false);
-                setSyncMenuOpen(false);
+                if (fileMenuOpen) {
+                  closeAllMenus();
+                } else {
+                  setNewMenuOpen(false);
+                  setSyncMenuOpen(false);
+                  setMenuAnchor(computeFixedMenuAnchor(fileTriggerRef.current, 224, false));
+                  setFileMenuOpen(true);
+                }
               }}
               className="flex h-[26px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[11px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
             >
@@ -388,7 +465,12 @@ export function TopBar({
               <ChevronDown className="h-3 w-3 text-[var(--text-secondary)]" />
             </button>
             {fileMenuOpen && (
-              <div className="absolute left-0 top-[30px] z-50 w-56 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] py-1 shadow-lg">
+              <div
+                ref={fileMenuRef}
+                data-testid="topbar-file-menu"
+                style={{ left: menuAnchor?.left ?? 8, top: menuAnchor?.top ?? 42 }}
+                className="fixed z-[80] w-56 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] py-1 shadow-lg"
+              >
                 <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
                   新規プロジェクト
                 </div>
@@ -459,11 +541,18 @@ export function TopBar({
           >
             <div className="relative">
               <button
+                ref={newTriggerRef}
                 type="button"
                 data-tauri-drag-region="false"
                 onClick={() => {
-                  setNewMenuOpen((o) => !o);
-                  setSyncMenuOpen(false);
+                  if (newMenuOpen) {
+                    closeAllMenus();
+                  } else {
+                    setFileMenuOpen(false);
+                    setSyncMenuOpen(false);
+                    setMenuAnchor(computeFixedMenuAnchor(newTriggerRef.current, 208, false));
+                    setNewMenuOpen(true);
+                  }
                 }}
                 aria-label="新規プロジェクト"
                 title="新規プロジェクト (16:9 / 9:16 / 1:1)"
@@ -477,7 +566,12 @@ export function TopBar({
                 <ChevronDown className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
               </button>
               {newMenuOpen && (
-                <div className="absolute left-0 top-[30px] z-50 w-52 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] py-1 shadow-lg">
+                <div
+                  ref={newMenuRef}
+                  data-testid="topbar-new-menu"
+                  style={{ left: menuAnchor?.left ?? 8, top: menuAnchor?.top ?? 42 }}
+                  className="fixed z-[80] w-52 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] py-1 shadow-lg"
+                >
                   {PROJECT_ASPECT_PRESETS.map((preset) => (
                     <button
                       key={preset.id}
@@ -594,9 +688,12 @@ export function TopBar({
         </div>
       </div>
 
-      {/* Center: DaVinci Resolve-style 4-Workspace Tabs + Presets & History Drawers */}
+      {/* Center: DaVinci Resolve-style Workspace Tabs + Presets & History Drawers */}
       <div
-        className="flex min-w-0 shrink items-center gap-1 xl:gap-1.5"
+        data-testid="topbar-center-strip"
+        className={`flex min-w-0 items-center gap-1 overflow-x-auto xl:gap-1.5 ${
+          isCompact ? "order-3 w-full pt-0.5" : "shrink"
+        }`}
         data-tauri-drag-region="false"
       >
         <div
@@ -802,7 +899,11 @@ export function TopBar({
       </div>
 
       {/* Right: Project Settings Badge, AI Live Sync Indicator, Shortcuts & Custom Window Controls */}
-      <div className="flex shrink-0 items-center gap-1 xl:gap-1.5">
+      <div
+        className={`flex shrink-0 items-center gap-1 xl:gap-1.5 ${
+          isCompact ? "order-2 ml-auto" : ""
+        }`}
+      >
         <button
           type="button"
           data-testid="topbar-project-settings-btn"
@@ -822,12 +923,18 @@ export function TopBar({
         </button>
         <div className="relative flex shrink-0 items-center" data-tauri-drag-region="false">
           <button
+            ref={syncTriggerRef}
             type="button"
             data-tauri-drag-region="false"
             onClick={() => {
-              setSyncMenuOpen((o) => !o);
-              setNewMenuOpen(false);
-              setFileMenuOpen(false);
+              if (syncMenuOpen) {
+                closeAllMenus();
+              } else {
+                setNewMenuOpen(false);
+                setFileMenuOpen(false);
+                setMenuAnchor(computeFixedMenuAnchor(syncTriggerRef.current, 288, true));
+                setSyncMenuOpen(true);
+              }
             }}
             aria-label="外部 AI ライブ同期状態"
             title="外部アシスタント連携のライブ同期状態"
@@ -849,8 +956,11 @@ export function TopBar({
 
           {syncMenuOpen && (
             <div
+              ref={syncMenuRef}
+              data-testid="topbar-sync-menu"
               data-tauri-drag-region="false"
-              className="absolute right-0 top-[30px] z-50 w-72 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2.5 shadow-lg"
+              style={{ left: menuAnchor?.left ?? 8, top: menuAnchor?.top ?? 42 }}
+              className="fixed z-[80] w-72 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2.5 shadow-lg"
             >
               <div className="mb-2 flex items-center justify-between border-b border-[var(--border-subtle)] pb-1.5">
                 <span className="text-[11px] font-semibold text-[var(--text-primary)]">
