@@ -90,9 +90,7 @@ impl AudioMixPlan {
         let mut overlapping = Vec::new();
         for track in &self.tracks {
             for clip in &track.clips {
-                let clip_start = clip
-                    .start_sample_override
-                    .unwrap_or_else(|| ms_to_frames(clip.start_ms));
+                let clip_start = clip_start_frame(clip);
                 let clip_body_end = clip_start.saturating_add(ms_to_frames(clip.duration_ms));
                 let tail_frames = ms_to_frames(clip.audio_dsp.spatial_tail_extension_ms());
                 let clip_active_end = if tail_frames > 0 {
@@ -188,6 +186,12 @@ pub fn ms_to_frames(ms: u32) -> u64 {
 }
 
 #[inline]
+fn clip_start_frame(clip: &AudioClipPlan) -> u64 {
+    clip.start_sample_override
+        .unwrap_or_else(|| ms_to_frames(clip.start_ms))
+}
+
+#[inline]
 pub fn db_to_linear_gain(db: f64) -> f64 {
     10_f64.powf(db / 20.0)
 }
@@ -247,11 +251,11 @@ fn resolve_track_crossfade_frames(clips: &[AudioClipPlan]) -> Vec<(u64, u64)> {
         .collect();
 
     for (i, clip_a) in clips.iter().enumerate() {
-        let a_start = ms_to_frames(clip_a.start_ms);
+        let a_start = clip_start_frame(clip_a);
         let a_dur = ms_to_frames(clip_a.duration_ms);
         let a_end = a_start.saturating_add(a_dur);
         for (j, clip_b) in clips.iter().enumerate().skip(i + 1) {
-            let b_start = ms_to_frames(clip_b.start_ms);
+            let b_start = clip_start_frame(clip_b);
             let b_dur = ms_to_frames(clip_b.duration_ms);
             let b_end = b_start.saturating_add(b_dur);
             if b_start >= a_end || a_start >= b_end {
@@ -328,9 +332,7 @@ pub fn mix_audio_window(
         let track_crossfades = resolve_track_crossfade_frames(&track.clips);
 
         for (clip_idx, clip) in track.clips.iter().enumerate() {
-            let clip_start = clip
-                .start_sample_override
-                .unwrap_or_else(|| ms_to_frames(clip.start_ms));
+            let clip_start = clip_start_frame(clip);
             let clip_dur_frames = ms_to_frames(clip.duration_ms);
             let clip_end = clip_start.saturating_add(clip_dur_frames);
             let tail_frames = ms_to_frames(clip.audio_dsp.spatial_tail_extension_ms());
