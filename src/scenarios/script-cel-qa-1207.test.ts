@@ -1280,4 +1280,226 @@ describe("Issue #1207: 脚本コンテ変換パネル・セル・タイムシー
     expect(filterInput?.value).toBe("");
     expect(newKeyInput?.value).toBe("");
   });
+
+  it("監査回帰 (B1〜B6・M1〜M3): Escape 誤コミット防止・空白絵番号拒否・検索 alert/describedby・onabort・異層貼付同期・消失場面エラー掃除・例外保護", async () => {
+    harness = installDom();
+    const onEditSceneMeta = vi.fn();
+    const baseDoc = createDefaultScriptDocument();
+    const s0 = baseDoc.scenes[0];
+    const props = makeScriptProps({ scriptDocument: baseDoc, onEditSceneMeta });
+    await act(async () => {
+      harness?.root.render(createElement(ScriptStoryboardPanel, props));
+    });
+
+    // B1: 場所欄の有効下書き・不正下書きを Escape したとき onBlur による誤コミット／エラー再点灯が起きない
+    const locInput = harness.container.querySelector(`input[aria-label="${s0.sceneCode} の場所"]`);
+    expect(locInput).not.toBeNull();
+    if (locInput) {
+      await act(async () => {
+        locInput.focus();
+        setInputValue(locInput, "一時変更場所");
+      });
+      await act(async () => {
+        keyDownOn(locInput, "Escape");
+      });
+      expect(onEditSceneMeta).not.toHaveBeenCalled();
+      expect(locInput.value).toBe(s0.locationName);
+
+      // repeat Delete は stopPropagation される (M1)
+      const repDel = keyDownOn(locInput, "Delete", { repeat: true });
+      expect(repDel.stopped).toBe(true);
+
+      // 制御文字入力 → Escape 復帰後に aria-invalid が再点灯しない
+      await act(async () => {
+        locInput.focus();
+        setInputValue(locInput, "壊れ\u0007");
+      });
+      await act(async () => {
+        locInput.blur();
+      });
+      expect(locInput.getAttribute("aria-invalid")).toBe("true");
+      await act(async () => {
+        locInput.focus();
+      });
+      await act(async () => {
+        invokeTopModalEscapeHandler();
+      });
+      expect(locInput.getAttribute("aria-invalid")).toBeNull();
+      expect(locInput.value).toBe(s0.locationName);
+    }
+
+    // B6: 同一 scriptId 外部更新で消失した場面のエラーが掃除される
+    const locInput2 = harness.container.querySelector(`input[aria-label="${s0.sceneCode} の場所"]`);
+    if (locInput2) {
+      await act(async () => {
+        locInput2.focus();
+        setInputValue(locInput2, "消える\u0007");
+      });
+      await act(async () => {
+        locInput2.blur();
+      });
+      expect(locInput2.getAttribute("aria-invalid")).toBe("true");
+    }
+    const shrunkDoc: ScriptDocument = {
+      ...baseDoc,
+      scenes: baseDoc.scenes.slice(1),
+    };
+    await act(async () => {
+      harness?.root.render(
+        createElement(
+          ScriptStoryboardPanel,
+          makeScriptProps({ scriptDocument: shrunkDoc, onEditSceneMeta }),
+        ),
+      );
+    });
+    expect(harness.container.querySelector('[role="alert"]')).toBeNull();
+
+    // B4: FileReader.onabort 時に role="alert" を通知
+    const fileInput = harness.container.querySelector('input[type="file"]');
+    if (fileInput) {
+      const beforeCount = MockFileReader.instances.length;
+      fileInput.files = [{ name: "abort.txt", size: 50 }];
+      await act(async () => {
+        fireReactProp(fileInput, "onChange", { target: fileInput, currentTarget: fileInput });
+      });
+      const abortReader = MockFileReader.instances[beforeCount];
+      await act(async () => {
+        abortReader?.abort();
+      });
+      expect(
+        harness.container.querySelector('[data-testid="script-global-alert"]')?.textContent,
+      ).toContain("中断");
+    }
+
+    // CelTimesheetStudioModal: B2 / B3 / B5 / saveXdtsSession & triggerDownload 例外 / mouth 消失再アンカー
+    await harness.cleanup();
+    harness = installDom();
+    await act(async () => {
+      harness?.root.render(
+        createElement(CelTimesheetStudioModal, { open: true, onClose: () => {} }),
+      );
+    });
+
+    // B2: 空白のみ cel-edit-new-key（ラベル空時）を拒否
+    const newKey = harness.container.querySelector('[data-testid="cel-edit-new-key"]');
+    const newLabel = harness.container.querySelector('[data-testid="cel-edit-new-label"]');
+    const applyBtn = harness.container.querySelector('[data-testid="cel-edit-apply-btn"]');
+    if (newKey && newLabel && applyBtn) {
+      await act(async () => {
+        setInputValue(newKey, "   ");
+        setInputValue(newLabel, "");
+      });
+      await act(async () => {
+        applyBtn.click();
+      });
+      expect(newKey.getAttribute("aria-invalid")).toBe("true");
+    }
+
+    // B3: cel-filter-search-input / cel-recipe-search-input の aria-describedby + role="alert"
+    const filterInput = harness.container.querySelector('[data-testid="cel-filter-search-input"]');
+    if (filterInput) {
+      await act(async () => {
+        setInputValue(filterInput, "a\u0007b");
+      });
+      const descId = filterInput.getAttribute("aria-describedby");
+      expect(descId).toBeTruthy();
+      expect(harness.container.querySelector(`#${descId}`)?.getAttribute("role")).toBe("alert");
+    }
+    await act(async () => {
+      harness?.container.querySelector('[data-testid="cel-recipes-toggle"]')?.click();
+    });
+    const recSearch = harness.container.querySelector('[data-testid="cel-recipe-search-input"]');
+    if (recSearch) {
+      await act(async () => {
+        setInputValue(recSearch, "r\u0001s");
+      });
+      const recDescId = recSearch.getAttribute("aria-describedby");
+      expect(recDescId).toBeTruthy();
+      expect(harness.container.querySelector(`#${recDescId}`)?.getAttribute("role")).toBe("alert");
+    }
+
+    // B5: 異層コピー → mouth 貼付時に editCellChoice が空セルへズレない
+    await act(async () => {
+      harness?.container.querySelector('[data-testid="cel-run-e_1"]')?.click();
+    });
+    await act(async () => {
+      harness?.container.querySelector('[data-testid="cel-copy-btn"]')?.click();
+    });
+    const pasteLayer = harness.container.querySelector('[data-testid="cel-paste-layer"]');
+    const pasteStart = harness.container.querySelector('[data-testid="cel-paste-start"]');
+    if (pasteLayer && pasteStart) {
+      await act(async () => {
+        setInputValue(pasteLayer, "mouth");
+        setInputValue(pasteStart, "80");
+      });
+    }
+    await act(async () => {
+      harness?.container.querySelector('[data-testid="cel-paste-btn"]')?.click();
+    });
+    const cellSelect = harness.container.querySelector('[data-testid="cel-edit-cell-select"]');
+    expect(cellSelect?.value).not.toBe("__BLANK__");
+
+    // saveXdtsSession 例外時に成功表示しない
+    harness.storage.throwOnSet = true;
+    await act(async () => {
+      harness?.container.querySelector('[data-testid="cel-xdts-open-studio-btn"]')?.click();
+    });
+    harness.storage.throwOnSet = false;
+    expect(
+      harness.container.querySelector('[data-testid="cel-xdts-status"]')?.getAttribute("role"),
+    ).toBe("alert");
+
+    // triggerDownloadSafe: createObjectURL 例外時に role="alert" を出す
+    const origUrl = globalThis.URL;
+    const fakeRevoke = vi.fn();
+    Object.defineProperty(globalThis, "URL", {
+      configurable: true,
+      value: {
+        createObjectURL: () => "blob:test-1207",
+        revokeObjectURL: fakeRevoke,
+      },
+    });
+    const origCreate = harness.doc.createElement.bind(harness.doc);
+    vi.spyOn(harness.doc, "createElement").mockImplementation((tag: string) => {
+      const el = origCreate(tag);
+      if (tag.toLowerCase() === "a") {
+        el.click = () => {
+          throw new Error("download click boom");
+        };
+      }
+      return el;
+    });
+    await act(async () => {
+      harness?.container.querySelector('[data-testid="cel-xdts-download-btn"]')?.click();
+    });
+    expect(fakeRevoke).toHaveBeenCalledWith("blob:test-1207");
+    expect(
+      harness.container.querySelector('[data-testid="cel-xdts-status"]')?.getAttribute("role"),
+    ).toBe("alert");
+    Object.defineProperty(globalThis, "URL", { configurable: true, value: origUrl });
+
+    // 外部 XDTS 取込で mouth 層消失時に pasteLayerId が実在層へ再アンカーされる
+    const noMouthXdts = celTimesheetToXdts({
+      fps: 24,
+      totalFrames: 24,
+      layers: [
+        {
+          id: "bg_only",
+          name: "背景のみ",
+          zOrder: 0,
+          cellLabels: { BG: "空" },
+          exposures: [{ id: "bg0", startFrame: 0, durationFrames: 24, cellKey: "BG", hold: true }],
+        },
+      ],
+    });
+    await act(async () => {
+      const imp = celTimesheetActions.importFromXdtsText(noMouthXdts);
+      expect(imp.ok).toBe(true);
+    });
+    const updatedPasteLayer = harness.container.querySelector('[data-testid="cel-paste-layer"]');
+    expect(updatedPasteLayer).not.toBeNull();
+    const pasteProps = updatedPasteLayer ? getReactProps(updatedPasteLayer) : null;
+    expect(pasteProps?.value).toBe("bg_only");
+    expect(updatedPasteLayer?.querySelectorAll("option").map((o) => o.value)).toEqual(["bg_only"]);
+  });
 });

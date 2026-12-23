@@ -43,7 +43,7 @@ import {
   useStudioBackdropCloseGuard,
 } from "../../app/studioCanvasPointerGuards";
 import { registerModalEscapeHandler } from "../../app/useStudioShortcuts";
-import { saveXdtsSession } from "../timesheet/xdtsSession";
+import { saveXdtsSession, XDTS_SESSION_STORAGE_KEY } from "../timesheet/xdtsSession";
 import {
   CEL_RECIPE_STORAGE_KEY,
   type CelExportFormat,
@@ -69,6 +69,7 @@ import {
 import {
   celTimesheetActions,
   countCellUsages,
+  getCelTimesheetState,
   resolveSourceFrameAtOutput,
   resolveVisibleCellAtFrame,
   useCelTimesheetState,
@@ -376,6 +377,7 @@ export function CelTimesheetStudioModal({ open, onClose }: CelTimesheetStudioMod
   const editNewKeyId = `${uid}-new-key`;
   const editNewKeyErrId = `${uid}-new-key-err`;
   const editNewLabelId = `${uid}-new-label`;
+  const editNewLabelErrId = `${uid}-new-label-err`;
   const pasteStartId = `${uid}-paste-start`;
   const pasteStartErrId = `${uid}-paste-start-err`;
   const mouthInputId = `${uid}-mouth`;
@@ -385,7 +387,9 @@ export function CelTimesheetStudioModal({ open, onClose }: CelTimesheetStudioMod
   const recipeNoteId = `${uid}-recipe-note`;
   const recipeNoteErrId = `${uid}-recipe-note-err`;
   const recipeSearchId = `${uid}-recipe-search`;
+  const recipeSearchErrId = `${uid}-recipe-search-err`;
   const filterSearchId = `${uid}-filter-search`;
+  const filterSearchErrId = `${uid}-filter-search-err`;
   const shareTextId = `${uid}-share-text`;
   const xdtsTextId = `${uid}-xdts-text`;
   const toolsFbId = `${uid}-tools-fb`;
@@ -647,6 +651,16 @@ export function CelTimesheetStudioModal({ open, onClose }: CelTimesheetStudioMod
     ) {
       setEditDuration(String(exactRun.durationFrames));
     }
+    if (
+      !dirtyFieldsRef.current.has("edit-new-key") &&
+      !dirtyFieldsRef.current.has("edit-new-label")
+    ) {
+      const entries = Object.entries(exactLayer.cellLabels);
+      const cellIdx =
+        exactRun.cellKey === null ? -1 : entries.findIndex(([k]) => k === exactRun.cellKey);
+      setEditCellChoice(cellIdx >= 0 ? String(cellIdx) : BLANK_OPTION);
+    }
+    setEditHold(exactRun.hold);
   }, [
     clearEditorDrafts,
     pasteLayerId,
@@ -938,8 +952,13 @@ export function CelTimesheetStudioModal({ open, onClose }: CelTimesheetStudioMod
       return;
     }
     if (getEventRepeat(event)) {
-      if (event.key === "Enter" || event.key === "Escape") {
-        event.preventDefault();
+      if (
+        event.key === "Enter" ||
+        event.key === "Escape" ||
+        event.key === "Delete" ||
+        event.key === "Backspace"
+      ) {
+        if (event.key === "Enter" || event.key === "Escape") event.preventDefault();
         event.stopPropagation();
       }
       return;
@@ -1006,6 +1025,16 @@ export function CelTimesheetStudioModal({ open, onClose }: CelTimesheetStudioMod
     }
     const trimmedKey = rawKey.trim();
     const trimmedLabel = rawLabel.trim();
+    if (rawKey.length > 0 && !trimmedKey) {
+      const msg = "新しい絵の番号は空白のみでは指定できません。";
+      setFieldError("edit-new-key", msg);
+      return { ok: false, error: msg };
+    }
+    if (rawLabel.length > 0 && !trimmedLabel) {
+      const msg = "絵名は空白のみでは指定できません。";
+      setFieldError("edit-new-label", msg);
+      return { ok: false, error: msg };
+    }
     if (!trimmedKey && trimmedLabel) {
       const msg = "絵名を指定する場合は新しい絵の番号も入力してください。";
       setFieldError("edit-new-key", msg);
@@ -1052,6 +1081,8 @@ export function CelTimesheetStudioModal({ open, onClose }: CelTimesheetStudioMod
       setFeedback({ tone: "error", message: msg });
       return;
     }
+    setFieldError("edit-start", null);
+    setFieldError("edit-duration", null);
     const keyLabelRes = validateNewCellKeyLabel();
     if (!keyLabelRes.ok) {
       setFeedback({ tone: "error", message: keyLabelRes.error });
@@ -1076,6 +1107,12 @@ export function CelTimesheetStudioModal({ open, onClose }: CelTimesheetStudioMod
       });
       if (res.ok) {
         clearEditorDrafts();
+        const latestLayer = getCelTimesheetState().layers.find((l) => l.id === selectedLayer.id);
+        if (latestLayer) {
+          const entries = Object.entries(latestLayer.cellLabels);
+          const idx = cellKey === null ? -1 : entries.findIndex(([k]) => k === cellKey);
+          setEditCellChoice(idx >= 0 ? String(idx) : BLANK_OPTION);
+        }
         setEditStart(String(startRes.value));
         setEditDuration(String(durRes.value));
         setEditNewKey("");
@@ -1225,7 +1262,7 @@ export function CelTimesheetStudioModal({ open, onClose }: CelTimesheetStudioMod
         if (clip) {
           setEditDuration(String(clip.durationFrames));
           setEditHold(clip.hold);
-          const targetLayer = sheet.layers.find((l) => l.id === pasteLayerId);
+          const targetLayer = getCelTimesheetState().layers.find((l) => l.id === pasteLayerId);
           if (clip.cellKey === null) {
             setEditCellChoice(BLANK_OPTION);
           } else if (targetLayer) {
@@ -1622,7 +1659,19 @@ export function CelTimesheetStudioModal({ open, onClose }: CelTimesheetStudioMod
       const text = celTimesheetToXdts(sheet);
       setXdtsText(text);
       try {
-        saveXdtsSession({ rawText: text, edits: [], availableByLabel: {} });
+        const payload = { rawText: text, edits: [], availableByLabel: {} };
+        const expected = JSON.stringify(payload);
+        saveXdtsSession(payload);
+        if (typeof window !== "undefined") {
+          const readback = window.localStorage.getItem(XDTS_SESSION_STORAGE_KEY);
+          if (readback !== expected) {
+            setXdtsStatus({
+              tone: "error",
+              message: "XDTS スタジオへの引き渡し保存を確認できませんでした。",
+            });
+            return;
+          }
+        }
         setXdtsStatus({
           tone: "ok",
           message: "XDTS スタジオへ引き渡しました（上部バーの「タイムシート」で開けます）",
@@ -1686,6 +1735,8 @@ export function CelTimesheetStudioModal({ open, onClose }: CelTimesheetStudioMod
       });
       return;
     }
+    const token = fileLoadTokenRef.current + 1;
+    fileLoadTokenRef.current = token;
     if (activeReaderRef.current) {
       try {
         activeReaderRef.current.abort();
@@ -1694,8 +1745,6 @@ export function CelTimesheetStudioModal({ open, onClose }: CelTimesheetStudioMod
       }
       activeReaderRef.current = null;
     }
-    const token = fileLoadTokenRef.current + 1;
-    fileLoadTokenRef.current = token;
     const reader = new FileReader();
     activeReaderRef.current = reader;
 
@@ -1723,6 +1772,9 @@ export function CelTimesheetStudioModal({ open, onClose }: CelTimesheetStudioMod
     reader.onabort = () => {
       if (activeReaderRef.current === reader) {
         activeReaderRef.current = null;
+      }
+      if (mountedRef.current && fileLoadTokenRef.current === token) {
+        setXdtsStatus({ tone: "error", message: "ファイルの読み込みが中断されました。" });
       }
     };
     try {
@@ -1940,6 +1992,7 @@ export function CelTimesheetStudioModal({ open, onClose }: CelTimesheetStudioMod
                     data-testid="cel-filter-search-input"
                     aria-label="列名・絵名・コマ番号で検索"
                     aria-invalid={Boolean(fieldErrors["filter-search"]) || undefined}
+                    aria-describedby={fieldErrors["filter-search"] ? filterSearchErrId : undefined}
                     placeholder="列名・絵名・コマ番号で検索"
                     value={filterQuery}
                     onFocus={() => handleFieldFocus("filter-search", filterQuery)}
@@ -2020,6 +2073,7 @@ export function CelTimesheetStudioModal({ open, onClose }: CelTimesheetStudioMod
               </div>
               {fieldErrors["filter-search"] && (
                 <div
+                  id={filterSearchErrId}
                   role="alert"
                   className="min-w-0 break-words rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-2 py-0.5 text-[10px] text-[var(--btn-danger-fg)]"
                 >
@@ -2165,6 +2219,9 @@ export function CelTimesheetStudioModal({ open, onClose }: CelTimesheetStudioMod
                         data-testid="cel-recipe-search-input"
                         aria-label="レシピ名・メモで検索"
                         aria-invalid={Boolean(fieldErrors["recipe-search"]) || undefined}
+                        aria-describedby={
+                          fieldErrors["recipe-search"] ? recipeSearchErrId : undefined
+                        }
                         placeholder="レシピ名・メモで検索"
                         value={recipeSearchQuery}
                         onFocus={() => handleFieldFocus("recipe-search", recipeSearchQuery)}
@@ -2196,6 +2253,15 @@ export function CelTimesheetStudioModal({ open, onClose }: CelTimesheetStudioMod
                       {filteredRecipes.length}/{allRecipes.length}件
                     </span>
                   </div>
+                  {fieldErrors["recipe-search"] && (
+                    <div
+                      id={recipeSearchErrId}
+                      role="alert"
+                      className="min-w-0 break-words rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-2 py-0.5 text-[10px] text-[var(--btn-danger-fg)]"
+                    >
+                      {fieldErrors["recipe-search"]}
+                    </div>
+                  )}
                   <div className="grid max-h-[140px] grid-cols-1 gap-1 overflow-y-auto sm:grid-cols-2">
                     {filteredRecipes.length === 0 ? (
                       <p className="col-span-full m-0 py-1.5 text-center text-[10px] text-[var(--text-secondary)]">
@@ -2729,6 +2795,9 @@ export function CelTimesheetStudioModal({ open, onClose }: CelTimesheetStudioMod
                       data-testid="cel-edit-new-label"
                       aria-label="新しい絵名"
                       aria-invalid={Boolean(fieldErrors["edit-new-label"]) || undefined}
+                      aria-describedby={
+                        fieldErrors["edit-new-label"] ? editNewLabelErrId : undefined
+                      }
                       placeholder="絵名（例: 口C（う））"
                       value={editNewLabel}
                       onFocus={() => handleFieldFocus("edit-new-label", editNewLabel)}
@@ -2753,6 +2822,15 @@ export function CelTimesheetStudioModal({ open, onClose }: CelTimesheetStudioMod
                       className="min-w-0 break-words text-[10px] text-[var(--btn-danger-fg)]"
                     >
                       {fieldErrors["edit-new-key"]}
+                    </div>
+                  )}
+                  {fieldErrors["edit-new-label"] && (
+                    <div
+                      id={editNewLabelErrId}
+                      role="alert"
+                      className="min-w-0 break-words text-[10px] text-[var(--btn-danger-fg)]"
+                    >
+                      {fieldErrors["edit-new-label"]}
                     </div>
                   )}
 

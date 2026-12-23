@@ -353,6 +353,7 @@ export function ScriptStoryboardPanel({
   const mountedRef = useRef(true);
   const opLocksRef = useRef(new Set<string>());
   const focusedFieldRef = useRef<string | null>(null);
+  const revertingFieldRef = useRef<string | null>(null);
   const dirtyFieldsRef = useRef(new Set<string>());
   const lastValidRef = useRef<Record<string, string>>({});
   const prevScriptIdRef = useRef<string | null>(scriptDocument?.scriptId ?? null);
@@ -488,8 +489,46 @@ export function ScriptStoryboardPanel({
       }
       return changed ? next : prev;
     });
-    setEditingBeatKey((prev) => (prev && !validBeatIds.has(prev) ? null : prev));
-  }, [scriptDocument]);
+    setEditingBeatKey((prev) => {
+      if (prev && !validBeatIds.has(prev)) {
+        dirtyFieldsRef.current.delete("beat-inline");
+        delete lastValidRef.current["beat-inline"];
+        setEditingBeatText("");
+        return null;
+      }
+      return prev;
+    });
+    for (const key of [...dirtyFieldsRef.current]) {
+      if (key.endsWith(":loc") || key.endsWith(":time")) {
+        const sId = key.slice(0, key.lastIndexOf(":"));
+        if (!validSceneIds.has(sId)) {
+          dirtyFieldsRef.current.delete(key);
+          delete lastValidRef.current[key];
+        }
+      }
+    }
+    setFieldErrors((prev) => {
+      let changed = false;
+      const next: Record<string, string> = {};
+      for (const [key, val] of Object.entries(prev)) {
+        if (key.endsWith(":loc") || key.endsWith(":time")) {
+          const sId = key.slice(0, key.lastIndexOf(":"));
+          if (!validSceneIds.has(sId)) {
+            changed = true;
+            continue;
+          }
+        } else if (key === "beat-inline") {
+          const curBeatId = editingBeatKey;
+          if (!curBeatId || !validBeatIds.has(curBeatId)) {
+            changed = true;
+            continue;
+          }
+        }
+        next[key] = val;
+      }
+      return changed ? next : prev;
+    });
+  }, [editingBeatKey, scriptDocument]);
 
   useEffect(() => {
     if (highlightedTarget && subMode === "raw") {
@@ -613,7 +652,14 @@ export function ScriptStoryboardPanel({
     delete lastValidRef.current[fieldKey];
     focusedFieldRef.current = null;
     setFocusedFieldKey(null);
-    blurActiveDocumentElement();
+    revertingFieldRef.current = fieldKey;
+    try {
+      blurActiveDocumentElement();
+    } finally {
+      if (revertingFieldRef.current === fieldKey) {
+        revertingFieldRef.current = null;
+      }
+    }
     return true;
   };
 
@@ -698,6 +744,8 @@ export function ScriptStoryboardPanel({
       setGlobalAlert("ファイルサイズが上限（UTF-8 1 MiB）を超えているため読み込みを中止しました。");
       return;
     }
+    const token = fileLoadTokenRef.current + 1;
+    fileLoadTokenRef.current = token;
     if (activeReaderRef.current) {
       try {
         activeReaderRef.current.abort();
@@ -706,8 +754,6 @@ export function ScriptStoryboardPanel({
       }
       activeReaderRef.current = null;
     }
-    const token = fileLoadTokenRef.current + 1;
-    fileLoadTokenRef.current = token;
     const reader = new FileReader();
     activeReaderRef.current = reader;
 
@@ -762,6 +808,9 @@ export function ScriptStoryboardPanel({
     reader.onabort = () => {
       if (activeReaderRef.current === reader) {
         activeReaderRef.current = null;
+      }
+      if (mountedRef.current && fileLoadTokenRef.current === token) {
+        setGlobalAlert("ファイルの読み込みが中断されました。");
       }
     };
     try {
@@ -1122,7 +1171,7 @@ export function ScriptStoryboardPanel({
           const msg = formatErrorMessage(err, "共有データの反映中にエラーが発生しました。");
           setFieldError("exchange-text", msg);
           setExchangeFeedback({ kind: "error", text: msg });
-          return;
+          throw err;
         }
       }
       dirtyFieldsRef.current.delete("exchange-text");
@@ -1144,8 +1193,13 @@ export function ScriptStoryboardPanel({
       return;
     }
     if (getEventRepeat(event)) {
-      if (event.key === "Enter" || event.key === "Escape") {
-        event.preventDefault();
+      if (
+        event.key === "Enter" ||
+        event.key === "Escape" ||
+        event.key === "Delete" ||
+        event.key === "Backspace"
+      ) {
+        if (event.key === "Enter" || event.key === "Escape") event.preventDefault();
         event.stopPropagation();
       }
       return;
@@ -1502,7 +1556,9 @@ export function ScriptStoryboardPanel({
                   value={draftTitle}
                   onFocus={() => handleFieldFocus("draft-title", draftTitle)}
                   onBlur={() => {
-                    validateAndCommitTitle(draftTitle);
+                    if (revertingFieldRef.current !== "draft-title") {
+                      validateAndCommitTitle(draftTitle);
+                    }
                     handleFieldBlur("draft-title");
                   }}
                   onChange={(e) => {
@@ -1835,7 +1891,9 @@ export function ScriptStoryboardPanel({
                             value={locVal}
                             onFocus={() => handleFieldFocus(locKey, scene.locationName)}
                             onBlur={() => {
-                              commitSceneMetaField(scene.sceneId, "loc", scene.locationName);
+                              if (revertingFieldRef.current !== locKey) {
+                                commitSceneMetaField(scene.sceneId, "loc", scene.locationName);
+                              }
                               handleFieldBlur(locKey);
                             }}
                             onChange={(e) => {
@@ -1863,7 +1921,9 @@ export function ScriptStoryboardPanel({
                             value={timeVal}
                             onFocus={() => handleFieldFocus(timeKey, scene.timeOfDay)}
                             onBlur={() => {
-                              commitSceneMetaField(scene.sceneId, "time", scene.timeOfDay);
+                              if (revertingFieldRef.current !== timeKey) {
+                                commitSceneMetaField(scene.sceneId, "time", scene.timeOfDay);
+                              }
                               handleFieldBlur(timeKey);
                             }}
                             onChange={(e) => {
