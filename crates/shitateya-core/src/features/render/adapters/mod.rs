@@ -20,7 +20,7 @@ use crate::features::render::domain::{
 };
 use crate::shared::image_io::{
     decode_image_bytes as decode_shared_image_bytes, decode_image_file as decode_shared_image_file,
-    encode_avif_rgba8, DEFAULT_AVIF_QUALITY, DEFAULT_AVIF_SPEED,
+    encode_avif_rgba8, read_svg_file_bounded, DEFAULT_AVIF_QUALITY, DEFAULT_AVIF_SPEED,
 };
 pub use composite_cache::InMemoryCompositeFrameCache;
 pub use system_fonts::{resolve_photo_text_font, SystemFontTextRasterizer};
@@ -236,11 +236,7 @@ impl ImageRendererPort for LinearF32ImageRenderer {
         if !path.is_file() {
             return Ok(None);
         }
-        let svg_bytes = fs::read(path).map_err(|err| {
-            RenderError::Backend(format!(
-                "SVG ファイル（{source_path}）を読み込めませんでした: {err}"
-            ))
-        })?;
+        let svg_bytes = read_svg_file_bounded(path).map_err(RenderError::InvalidRequest)?;
         let key = build_svg_cache_key(&svg_bytes, canvas_width, canvas_height, transform);
 
         if let Ok(mut store) = shared_svg_cache().lock() {

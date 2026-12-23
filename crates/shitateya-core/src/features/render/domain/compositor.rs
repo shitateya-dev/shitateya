@@ -834,6 +834,12 @@ pub(crate) fn render_retouch_layer(
                 intrinsic_height,
             },
         ) => {
+            if image.width != canvas_width || image.height != canvas_height {
+                return Err(RenderError::InvalidRequest(format!(
+                    "Pretransformed SVG layer size {}x{} does not match canvas {}x{}",
+                    image.width, image.height, canvas_width, canvas_height
+                )));
+            }
             let mut placed = LinearCanvas::from_decoded(image)?;
             apply_grade_and_curve(
                 &mut placed,

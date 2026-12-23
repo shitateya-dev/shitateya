@@ -60,8 +60,9 @@ pub use selection::{
 };
 pub use svg_vector::{
     compute_svg_content_hash, is_svg_path, is_svgz_bytes, looks_like_svg_bytes, probe_svg_bytes,
-    rasterize_svg_fit_rgba, rasterize_svg_placement_rgba, rasterize_svg_rgba,
-    validate_and_sanitize_svg, MAX_SVG_BYTES, MAX_SVG_DIMENSION_PX, MAX_SVG_PIXELS,
+    rasterize_svg_fit_rgba, rasterize_svg_intrinsic_rgba, rasterize_svg_placement_rgba,
+    rasterize_svg_rgba, strict_svg_resolvers, validate_and_sanitize_svg, MAX_SVG_BYTES,
+    MAX_SVG_DIMENSION_PX, MAX_SVG_PIXELS,
 };
 pub use transform::{transform_layer_to_canvas, LayerTransformSpec};
 pub use vector_layer::{

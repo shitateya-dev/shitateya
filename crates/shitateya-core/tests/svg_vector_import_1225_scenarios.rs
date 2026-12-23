@@ -11,15 +11,18 @@ use shitateya_core::features::asset_library::domain::{
 };
 use shitateya_core::features::project::application::flows::LayerPatch;
 use shitateya_core::features::project::domain::{
-    CanvasSpec, LayerEffectKind, LayerKind, LayerTransform, MediaAssetKind,
+    BlendMode, CanvasSpec, ColorAdjustment, CropRect, LayerEffectEntry, LayerEffectKind, LayerKind,
+    LayerTransform, MediaAssetKind,
 };
 use shitateya_core::features::render::domain::{
-    compute_svg_content_hash, is_svg_path, probe_svg_bytes, rasterize_svg_fit_rgba,
-    rasterize_svg_placement_rgba, rasterize_svg_rgba, validate_and_sanitize_svg, ImageExportFormat,
+    compute_svg_content_hash, is_svg_path, probe_svg_bytes, rasterize_svg_placement_rgba,
+    rasterize_svg_rgba, strict_svg_resolvers, validate_and_sanitize_svg, ImageExportFormat,
     ImageExportOptions, LayerTransformSpec, MAX_SVG_BYTES,
 };
 use shitateya_core::features::timeline::domain::is_still_image_path;
-use shitateya_core::shared::image_io::{decode_image_file, inspect_image_file_metadata};
+use shitateya_core::shared::image_io::{
+    decode_image_file, inspect_image_file_metadata, read_svg_file_bounded,
+};
 
 static TEST_DIR_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -206,14 +209,29 @@ fn svg_import_upscale_sharpness_parity_formats_and_library() {
         .expect("decode thumb png")
         .to_rgba8();
     assert_eq!(lib_thumb.dimensions(), (256, 256));
-    let thumb_fit = rasterize_svg_fit_rgba(logo_bytes, 256, 256).expect("fit 256");
-    let thumb_fit_img = RgbaImage::from_raw(256, 256, thumb_fit.rgba8).unwrap();
-    let thumb_edge = edge_transition_width_10_90(&thumb_fit_img, 90..165, 80);
-    let thumb_ras_edge =
-        edge_transition_width_10_90(&make_raster_upscaled_from_64(logo_bytes, 256), 90..165, 80);
+    // Measure actual color/sharpness directly on the generated library thumbnail (no synthetic proxy).
+    let thumb_center = lib_thumb.get_pixel(128, 128).0;
     assert!(
-        thumb_edge * 1.8 < thumb_ras_edge,
-        "256x256 SVG thumbnail must be sharper than 64x64 raster upscale (vec={thumb_edge:.2}, ras={thumb_ras_edge:.2})"
+        thumb_center[0] > 200 && thumb_center[1] > 200 && thumb_center[2] > 200,
+        "library thumbnail center must show white diagonal stroke, got {thumb_center:?}"
+    );
+    let lib_thumb_edge = {
+        let mut widths = Vec::new();
+        for y in 95..160u32 {
+            let mut count = 0u32;
+            for x in 16..72u32 {
+                let px = lib_thumb.get_pixel(x, y).0;
+                if px[2] > px[0] + 20 && px[2] < 170 {
+                    count += 1;
+                }
+            }
+            widths.push(f64::from(count));
+        }
+        widths.iter().sum::<f64>() / widths.len().max(1) as f64
+    };
+    assert!(
+        lib_thumb_edge < 3.0,
+        "library thumbnail circle edge must stay crisp (got avg transition {lib_thumb_edge:.2}px)"
     );
 
     // 5. Project import + 8x scale + preview/PNG/JPEG/WebP/AVIF/PSD parity
@@ -238,13 +256,20 @@ fn svg_import_upscale_sharpness_parity_formats_and_library() {
     assert_eq!(added[0].kind, MediaAssetKind::Image);
     assert_eq!((added[0].width, added[0].height), (Some(64), Some(64)));
 
-    // Project thumbnail PNG via media probe
+    // Project thumbnail PNG via media probe (verify actual pixels & sharp edge)
     let media_thumb = app
         .render_media_thumbnail(&pid, &added[0].id, 256, 256)
         .expect("render_media_thumbnail svg");
     let media_thumb_img = image::load_from_memory(&media_thumb).unwrap().to_rgba8();
     assert_eq!(media_thumb_img.dimensions(), (256, 256));
     assert_ne!(media_thumb_img.get_pixel(128, 128).0[3], 0);
+    let media_thumb_edge = edge_transition_width_10_90(&media_thumb_img, 90..165, 80);
+    let thumb_ras_edge =
+        edge_transition_width_10_90(&make_raster_upscaled_from_64(logo_bytes, 256), 90..165, 80);
+    assert!(
+        media_thumb_edge < 2.2 && media_thumb_edge * 2.0 < thumb_ras_edge,
+        "256x256 media thumbnail must be sharper than 64x64 raster upscale (vec={media_thumb_edge:.2}, ras={thumb_ras_edge:.2})"
+    );
 
     let with_layer = app
         .add_layer(
@@ -314,7 +339,7 @@ fn svg_import_upscale_sharpness_parity_formats_and_library() {
         "corner must stay transparent"
     );
 
-    // PSD composite & layer pixels match preview/PNG
+    // PSD composite & individual layer pixels match preview/PNG
     let psd_bytes = fs::read(&psd_path).unwrap();
     let psd = Psd::from_bytes(&psd_bytes).expect("parse exported PSD");
     assert_eq!((psd.width(), psd.height()), (512, 512));
@@ -322,6 +347,12 @@ fn svg_import_upscale_sharpness_parity_formats_and_library() {
         max_abs_pixel_diff(&preview_8x_first.rgba8, &psd.rgba()),
         0,
         "PSD flattened composite must match preview/PNG"
+    );
+    assert_eq!(psd.layers().len(), 1);
+    assert_eq!(
+        max_abs_pixel_diff(&preview_8x_first.rgba8, &psd.layers()[0].rgba()),
+        0,
+        "PSD individual SVG layer pixels must match preview/PNG"
     );
 
     // JPEG/WebP/AVIF are valid and match dimensions
@@ -400,6 +431,116 @@ fn svg_import_upscale_sharpness_parity_formats_and_library() {
     assert_eq!((rotated.width, rotated.height), (512, 512));
     assert!(rotated.rgba8.as_chunks::<4>().0.iter().any(|p| p[3] > 200));
 
+    // Verify RoundedMask clips an opaque square SVG's corners while keeping the center opaque
+    let sq_path = dir.join("square.svg");
+    fs::write(
+        &sq_path,
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><rect width="64" height="64" fill="#33aa55"/></svg>"##,
+    )
+    .unwrap();
+    let mask_proj = app
+        .create_project(
+            "svg-mask-grade".to_string(),
+            CanvasSpec {
+                width: 256,
+                height: 256,
+                fps: 30,
+                background_hex: "#00000000".to_string(),
+            },
+            "test",
+        )
+        .unwrap();
+    let mpid = mask_proj.document.id.clone();
+    let mask_added = app
+        .add_layer(
+            &mpid,
+            "SquareSvg".to_string(),
+            LayerKind::Image,
+            Some(sq_path.to_str().unwrap().to_string()),
+            "test",
+        )
+        .unwrap();
+    let mlid = mask_added.document.layers[0].id.clone();
+    app.set_layer_transform(
+        &mpid,
+        &mlid,
+        LayerTransform {
+            scale_x: 4.0,
+            scale_y: 4.0,
+            ..LayerTransform::default()
+        },
+        "test",
+    )
+    .unwrap();
+    app.add_layer_effect(
+        &mpid,
+        &mlid,
+        LayerEffectEntry {
+            id: "rm".to_string(),
+            enabled: true,
+            effect: LayerEffectKind::RoundedMask {
+                corner_radius: 16.0,
+            },
+        },
+        "test",
+    )
+    .unwrap();
+    let masked = app.render_project_rgba(&mpid).unwrap();
+    let masked_img = RgbaImage::from_raw(256, 256, masked.rgba8).unwrap();
+    assert_eq!(
+        masked_img.get_pixel(2, 2).0[3],
+        0,
+        "RoundedMask must clip square SVG corner"
+    );
+    assert_eq!(
+        masked_img.get_pixel(128, 128).0[3],
+        255,
+        "RoundedMask must keep center opaque"
+    );
+
+    // Color adjustment, opacity, blend mode, and DropShadow all apply cleanly to SVG layer
+    app.update_layer(
+        &mpid,
+        &mlid,
+        shitateya_core::features::project::application::flows::LayerPatch {
+            name: None,
+            visible: None,
+            opacity: Some(0.5),
+            blend_mode: Some(BlendMode::Multiply),
+            adjustment: Some(ColorAdjustment {
+                exposure: 1.0,
+                ..ColorAdjustment::default()
+            }),
+            locked: None,
+        },
+        "test",
+    )
+    .unwrap();
+    app.add_layer_effect(
+        &mpid,
+        &mlid,
+        LayerEffectEntry {
+            id: "ds".to_string(),
+            enabled: true,
+            effect: LayerEffectKind::DropShadow {
+                offset_x: 6.0,
+                offset_y: 6.0,
+                blur_radius: 4.0,
+                color_hex: "#000000".to_string(),
+                opacity: 0.7,
+            },
+        },
+        "test",
+    )
+    .unwrap();
+    let graded = app.render_project_rgba(&mpid).unwrap();
+    let graded_img = RgbaImage::from_raw(256, 256, graded.rgba8).unwrap();
+    let g_center = graded_img.get_pixel(128, 128).0;
+    assert!(
+        g_center[3] > 100 && g_center[3] < 200,
+        "opacity=0.5 expected semi-alpha, got {g_center:?}"
+    );
+
     // Bounded preview (`max_edge = 128`) keeps placement aligned with full-res preview
     let bounded = app
         .render_project_preview_bounded(&pid, 128)
@@ -473,6 +614,152 @@ fn svg_import_upscale_sharpness_parity_formats_and_library() {
         opt_edge < 2.2 && opt_edge * 2.5 < ras_edge,
         "export_with_options must re-rasterize SVG at output resolution (opt={opt_edge:.2}, ras={ras_edge:.2})"
     );
+
+    // 8. Regression checks for audit findings #1 & #2:
+    //    (a) Crop export WITHOUT SVG must preserve exact cropped dimensions (no stretch)
+    let raster_png_path = dir.join("base_raster.png");
+    let mut base_raster = RgbaImage::new(200, 100);
+    for px in base_raster.pixels_mut() {
+        *px = image::Rgba([20, 140, 220, 255]);
+    }
+    base_raster
+        .save_with_format(&raster_png_path, ImageFormat::Png)
+        .unwrap();
+    let crop_proj = app
+        .create_project(
+            "raster-crop-check".to_string(),
+            CanvasSpec {
+                width: 200,
+                height: 100,
+                fps: 30,
+                background_hex: "#000000".to_string(),
+            },
+            "test",
+        )
+        .unwrap();
+    let cpid = crop_proj.document.id.clone();
+    app.add_layer(
+        &cpid,
+        "Raster".to_string(),
+        LayerKind::Image,
+        Some(raster_png_path.to_str().unwrap().to_string()),
+        "test",
+    )
+    .unwrap();
+    app.apply_crop(
+        &cpid,
+        Some(CropRect {
+            x: 10,
+            y: 10,
+            width: 80,
+            height: 40,
+            rotation_deg: 0.0,
+        }),
+        "test",
+    )
+    .unwrap();
+    let cropped_out = dir.join("cropped_raster.png");
+    let cropped_res = app
+        .export_project_image(&cpid, cropped_out.to_str().unwrap(), ImageExportFormat::Png)
+        .expect("export cropped raster");
+    assert_eq!((cropped_res.width, cropped_res.height), (80, 40));
+    assert_eq!(load_rgba_png(&cropped_out).dimensions(), (80, 40));
+
+    //    (b) Mixed SVG + file raster + solid fill export: both upscale (2x) and downscale (0.5x)
+    let mix_proj = app
+        .create_project(
+            "svg-mixed-export".to_string(),
+            CanvasSpec {
+                width: 200,
+                height: 100,
+                fps: 30,
+                background_hex: "#101010".to_string(),
+            },
+            "test",
+        )
+        .unwrap();
+    let xpid = mix_proj.document.id.clone();
+    app.add_solid_fill_layer(&xpid, "BG".to_string(), "#222222".to_string(), "test")
+        .unwrap();
+    app.add_layer(
+        &xpid,
+        "Photo".to_string(),
+        LayerKind::Image,
+        Some(raster_png_path.to_str().unwrap().to_string()),
+        "test",
+    )
+    .unwrap();
+    app.add_layer(
+        &xpid,
+        "Logo".to_string(),
+        LayerKind::Image,
+        Some(svg_path.to_str().unwrap().to_string()),
+        "test",
+    )
+    .unwrap();
+    let mix_up = dir.join("mix_2x.png");
+    let mix_up_res = app
+        .export_project_image_with_options(
+            &xpid,
+            mix_up.to_str().unwrap(),
+            ImageExportFormat::Png,
+            &ImageExportOptions {
+                scale: Some(2.0),
+                ..ImageExportOptions::default()
+            },
+        )
+        .expect("mixed 2x upscale export");
+    assert_eq!((mix_up_res.width, mix_up_res.height), (400, 200));
+    let mix_up_img = load_rgba_png(&mix_up);
+    assert_eq!(mix_up_img.dimensions(), (400, 200));
+    assert!(
+        mix_up_img.get_pixel(5, 5).0[2] > 180,
+        "upscaled raster must cover corner, got {:?}",
+        mix_up_img.get_pixel(5, 5).0
+    );
+
+    let mix_down = dir.join("mix_05x.png");
+    let mix_down_res = app
+        .export_project_image_with_options(
+            &xpid,
+            mix_down.to_str().unwrap(),
+            ImageExportFormat::Png,
+            &ImageExportOptions {
+                scale: Some(0.5),
+                ..ImageExportOptions::default()
+            },
+        )
+        .expect("mixed 0.5x downscale export");
+    assert_eq!((mix_down_res.width, mix_down_res.height), (100, 50));
+    assert_eq!(load_rgba_png(&mix_down).dimensions(), (100, 50));
+
+    //    (c) Cropped SVG upscale export respects crop dimensions & output_width
+    app.apply_crop(
+        &xpid,
+        Some(CropRect {
+            x: 50,
+            y: 20,
+            width: 100,
+            height: 60,
+            rotation_deg: 0.0,
+        }),
+        "test",
+    )
+    .unwrap();
+    let mix_crop_up = dir.join("mix_crop_up.png");
+    let mix_crop_res = app
+        .export_project_image_with_options(
+            &xpid,
+            mix_crop_up.to_str().unwrap(),
+            ImageExportFormat::Png,
+            &ImageExportOptions {
+                output_width: Some(300),
+                ..ImageExportOptions::default()
+            },
+        )
+        .expect("cropped SVG upscale export");
+    assert_eq!((mix_crop_res.width, mix_crop_res.height), (300, 180));
+    assert_eq!(load_rgba_png(&mix_crop_up).dimensions(), (300, 180));
 
     // Original file bytes remained strictly untouched
     assert_eq!(fs::read(&svg_path).unwrap(), orig_bytes_before);
@@ -648,6 +935,13 @@ fn svg_security_guards_reject_malicious_malformed_spoofed_and_oversized_inputs()
         ("css_escaped_import", r##"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><style>@\69mport "https://evil.example/a.css";</style></svg>"##),
         ("css_comment_url", r##"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><style>rect{fill:u/*x*/rl(https://evil.example/a.svg#x);}</style></svg>"##),
         ("css_entity_url", r##"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="10" height="10" style="fill:&#x75;rl(file:///etc/passwd)"/></svg>"##),
+        ("style_entity_import", r##"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><style>&#x40;import "https://evil.example/a.css";</style></svg>"##),
+        ("style_entity_url", r##"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><style>rect{fill:&#x75;rl(https://evil.example/a.svg#x);}</style></svg>"##),
+        ("style_comment_split", r##"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><style>@im<!--x-->port "https://evil.example/a.css";</style></svg>"##),
+        ("style_cdata_split", r##"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><style>rect{fill:ur<![CDATA[l(https://evil.example/a.svg#x);]]>}</style></svg>"##),
+        ("style_crlf_hex_escape", "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"64\" height=\"64\"><style>rect{fill:\\75\r\nrl(https://evil.example/a.svg#x);}</style></svg>"),
+        ("attr_comment_url", r##"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="10" height="10" fill="u/*x*/rl(https://evil.example/a.svg#x)"/></svg>"##),
+        ("attr_lt_char", r##"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="10" height="10" aria-label="a<b"/></svg>"##),
         ("animate_href_target", r##"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><set attributeName="href" to="javascript:alert(1)"/></svg>"##),
         ("xml_base_attr", r##"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" xml:base="https://evil.example/"/>"##),
         ("broken_xml", r##"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="10" height="10"></svg>"##),
@@ -661,6 +955,11 @@ fn svg_security_guards_reject_malicious_malformed_spoofed_and_oversized_inputs()
         ("missing_all_dims", r##"<svg xmlns="http://www.w3.org/2000/svg"><circle cx="10" cy="10" r="5"/></svg>"##),
         ("pixel_budget_exceeded", r##"<svg xmlns="http://www.w3.org/2000/svg" width="10000" height="10000"/>"##),
         ("use_cycle", r##"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><defs><g id="a"><use href="#b"/></g><g id="b"><use href="#a"/></g></defs><use href="#a"/></svg>"##),
+        ("use_self_cycle", r##"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><use id="self" href="#self"/></svg>"##),
+        ("use_dual_href_bypass", r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="64" height="64"><defs><g id="h"/></defs><use href="#h" xlink:href="#h"/></svg>"##),
+        ("use_nested_id_cycle", r##"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><defs><g id="a"><g id="wrap"><use href="#a"/></g></g></defs><use href="#a"/></svg>"##),
+        ("use_nested_id_bomb", r##"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><defs><g id="u0"><rect width="1" height="1"/></g><g id="u1"><g id="w1"><use href="#u0"/><use href="#u0"/><use href="#u0"/><use href="#u0"/></g></g><g id="u2"><g id="w2"><use href="#u1"/><use href="#u1"/><use href="#u1"/><use href="#u1"/></g></g><g id="u3"><g id="w3"><use href="#u2"/><use href="#u2"/><use href="#u2"/><use href="#u2"/></g></g><g id="u4"><g id="w4"><use href="#u3"/><use href="#u3"/><use href="#u3"/><use href="#u3"/></g></g><g id="u5"><g id="w5"><use href="#u4"/><use href="#u4"/><use href="#u4"/><use href="#u4"/></g></g><g id="u6"><g id="w6"><use href="#u5"/><use href="#u5"/><use href="#u5"/><use href="#u5"/></g></g></defs><use href="#u6"/></svg>"##),
+        ("use_memo_depth_bypass", r##"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><defs><g id="leaf"><rect width="1" height="1"/></g><g id="d1"><use href="#leaf"/></g><g id="d2"><use href="#d1"/></g><g id="d3"><use href="#d2"/></g><g id="d4"><use href="#d3"/></g><g id="d5"><use href="#d4"/></g><g id="d6"><use href="#d5"/></g><g id="p1"><use href="#d6"/></g><g id="p2"><use href="#p1"/></g><g id="p3"><use href="#p2"/></g></defs><use href="#d6"/><use href="#p3"/></svg>"##),
     ];
 
     for &(label, payload) in rejected_svgs {
@@ -724,12 +1023,57 @@ fn svg_security_guards_reject_malicious_malformed_spoofed_and_oversized_inputs()
     assert!(rasterize_svg_rgba(good, 10_000, 10_000).is_err());
     assert!(probe_svg_bytes(good).is_ok());
 
-    // Valid attributes starting with `o` (`opacity`, `offset`, `stroke-linejoin`) are NOT false positives
-    let valid_attrs = r##"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
-      <defs><linearGradient id="g"><stop offset="0%" stop-color="#112233"/></linearGradient></defs>
-      <path d="M4 4 L60 4 L32 60 Z" fill="url(#g)" opacity="0.8" stroke="#000" stroke-linejoin="round"/>
+    // Valid attributes starting with `o`, prose containing `data:`, and scientific-notation dims
+    let valid_attrs = r##"<svg xmlns="http://www.w3.org/2000/svg" width="6.4e1px" height="6.4e1" viewBox="0 0 64 64" aria-label="Export data: 2026">
+      <defs><linearGradient id="grad1"><stop offset="0%" stop-color="#112233"/></linearGradient></defs>
+      <path id="metadata:1" d="M4 4 L60 4 L32 60 Z" fill="url(#grad1)" opacity="0.8" stroke="#000" stroke-linejoin="round"/>
     </svg>"##;
     assert!(rasterize_svg_rgba(valid_attrs.as_bytes(), 64, 64).is_ok());
+
+    // Defense-in-depth: strict_svg_resolvers() unconditionally returns None for string & data URLs
+    let resolvers = strict_svg_resolvers();
+    let opts = resvg::usvg::Options::default();
+    assert!(
+        (resolvers.image_href.resolve_string)("file:///etc/passwd", &opts, &resolvers).is_none()
+    );
+    assert!(
+        (resolvers.image_href.resolve_string)("https://evil.example/a.png", &opts, &resolvers)
+            .is_none()
+    );
+    assert!((resolvers.image_href.resolve_data)(
+        "image/png",
+        std::sync::Arc::new(vec![1, 2, 3]),
+        &opts,
+        &resolvers
+    )
+    .is_none());
+    assert!((resolvers.image_href.resolve_data)(
+        "image/svg+xml",
+        std::sync::Arc::new(good.to_vec()),
+        &opts,
+        &resolvers
+    )
+    .is_none());
+
+    // Long (> 1 KiB) leading comment: valid `.svg` succeeds, spoofed `.png` is rejected
+    let long_comment = format!("<!-- {} -->\n{}", "c".repeat(2048), sample_logo_svg());
+    let long_svg_path = dir.join("long_comment.svg");
+    fs::write(&long_svg_path, &long_comment).unwrap();
+    assert_eq!(
+        inspect_image_file_metadata(&long_svg_path).unwrap(),
+        (64, 64, true)
+    );
+    assert_eq!(decode_image_file(&long_svg_path).unwrap().width(), 64);
+
+    let long_spoof_png = dir.join("long_comment_spoof.png");
+    fs::write(&long_spoof_png, &long_comment).unwrap();
+    assert!(decode_image_file(&long_spoof_png).is_err());
+    assert!(inspect_image_file_metadata(&long_spoof_png).is_err());
+
+    // Bounded reader rejects oversized `.svg` files without reading the entire payload
+    let oversized_path = dir.join("oversized.svg");
+    fs::write(&oversized_path, &oversized).unwrap();
+    assert!(read_svg_file_bounded(&oversized_path).is_err());
 
     // Extension spoofing: `.svg` with PNG bytes, and `.png` with SVG markup
     let fake_svg_path = dir.join("fake.svg");
@@ -765,6 +1109,23 @@ fn svg_security_guards_reject_malicious_malformed_spoofed_and_oversized_inputs()
             source_project: None,
         })
         .is_err());
+    // Both `.svg` and `.png`-spoofed evil SVGs are rejected by asset library and never persisted
+    let fake_png_evil_path = dir.join("evil_spoof.png");
+    fs::write(
+        &fake_png_evil_path,
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><script>alert(1)</script></svg>"##,
+    )
+    .unwrap();
+    assert!(app
+        .save_asset_to_library(SaveAssetToLibraryRequest {
+            source_path: fake_png_evil_path.to_str().unwrap().to_string(),
+            title: "EvilSpoof".to_string(),
+            kind: None,
+            recipe: AssetCreationRecipe::default(),
+            source_project: None,
+        })
+        .is_err());
+
     let stored = app
         .search_asset_library(&AssetLibraryQuery::default())
         .unwrap();

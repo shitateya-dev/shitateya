@@ -360,29 +360,49 @@ impl<'a> RenderFlows<'a> {
             ));
         }
 
-        let (preview_w, preview_h) = (request.width, request.height);
-        let (out_width, out_height) = options.resolve_output_dimensions(preview_w, preview_h)?;
+        let (eff_w, eff_h) = request.effective_dimensions();
+        let (out_width, out_height) = options.resolve_output_dimensions(eff_w, eff_h)?;
         let has_visible_svg = request
             .layers
             .iter()
             .any(|layer| layer.base.visible && layer.base.opacity > 0.0 && is_svg_layer(layer));
-        let scaled_export_req =
-            if has_visible_svg && (out_width, out_height) != (preview_w, preview_h) {
-                scale_retouch_request_to_dimensions(request, out_width, out_height)
+        let scaled_export_req = if has_visible_svg && (out_width, out_height) != (eff_w, eff_h) {
+            let (target_canvas_w, target_canvas_h) = if request.crop.is_some() {
+                let cw =
+                    (f64::from(request.width) * (f64::from(out_width) / f64::from(eff_w))).round();
+                let ch = (f64::from(request.height) * (f64::from(out_height) / f64::from(eff_h)))
+                    .round();
+                if cw.is_finite()
+                    && ch.is_finite()
+                    && (1.0..=16_384.0).contains(&cw)
+                    && (1.0..=16_384.0).contains(&ch)
+                {
+                    (cw as u32, ch as u32)
+                } else {
+                    (0, 0)
+                }
+            } else {
+                (out_width, out_height)
+            };
+            if target_canvas_w > 0 && target_canvas_h > 0 {
+                scale_retouch_request_to_dimensions(request, target_canvas_w, target_canvas_h, true)
+                    .filter(|(scaled, _, _)| scaled.validate().is_ok())
             } else {
                 None
-            };
-
-        let (canvas, target_dims) = if let Some((ref scaled_req, _, _)) = scaled_export_req {
-            (self.evaluate_retouch_scene_for_export(scaled_req)?, None)
+            }
         } else {
-            let base_canvas = self.evaluate_retouch_scene_for_export(request)?;
-            let dims = if (out_width, out_height) != (base_canvas.width(), base_canvas.height()) {
-                Some((out_width, out_height))
-            } else {
-                None
-            };
-            (base_canvas, dims)
+            None
+        };
+
+        let canvas = if let Some((ref scaled_req, _, _)) = scaled_export_req {
+            self.evaluate_retouch_scene_for_export(scaled_req)?
+        } else {
+            self.evaluate_retouch_scene_for_export(request)?
+        };
+        let target_dims = if (out_width, out_height) != (canvas.width(), canvas.height()) {
+            Some((out_width, out_height))
+        } else {
+            None
         };
         let histogram = compute_rgb_histogram(&canvas);
         let width = canvas.width();
@@ -1180,13 +1200,14 @@ fn scale_retouch_request_to_max_edge(
     let ratio = f64::from(limit) / f64::from(longest);
     let scaled_w = ((f64::from(request.width) * ratio).round() as u32).max(1);
     let scaled_h = ((f64::from(request.height) * ratio).round() as u32).max(1);
-    scale_retouch_request_to_dimensions(request, scaled_w, scaled_h)
+    scale_retouch_request_to_dimensions(request, scaled_w, scaled_h, false)
 }
 
 fn scale_retouch_request_to_dimensions(
     request: &RetouchRenderRequest,
     target_w: u32,
     target_h: u32,
+    scale_file_raster_transforms: bool,
 ) -> Option<(RetouchRenderRequest, f64, f64)> {
     if target_w == 0 || target_h == 0 || (target_w == request.width && target_h == request.height) {
         return None;
@@ -1203,20 +1224,31 @@ fn scale_retouch_request_to_dimensions(
     for layer in &mut cloned.layers {
         layer.base.transform.offset_x *= scale_x;
         layer.base.transform.offset_y *= scale_y;
-        if layer.vector.is_some() || is_svg_layer(layer) {
-            // Text, shapes, and SVG vector layers stay anchored in their intrinsic/layout space;
-            // scaling their transform keeps placement, glyphs, outlines, and rounded masks exact.
-            layer.base.transform.scale_x =
-                (layer.base.transform.scale_x * scale_x).clamp(1e-4, 100.0);
-            layer.base.transform.scale_y =
-                (layer.base.transform.scale_y * scale_y).clamp(1e-4, 100.0);
-        } else if layer.model3d.is_none() && !layer.is_adjustment && target_w > request.width {
-            // Keep raster layers proportional when upscaling an export canvas containing SVG layers.
-            layer.base.transform.scale_x =
-                (layer.base.transform.scale_x * scale_x).clamp(1e-4, 100.0);
-            layer.base.transform.scale_y =
-                (layer.base.transform.scale_y * scale_y).clamp(1e-4, 100.0);
+        let has_file_source = layer
+            .base
+            .source_path
+            .as_deref()
+            .is_some_and(|p| !p.trim().is_empty());
+        let is_file_raster = scale_file_raster_transforms
+            && layer.model3d.is_none()
+            && !layer.is_adjustment
+            && layer.vector.is_none()
+            && !is_svg_layer(layer)
+            && has_file_source;
+        if layer.vector.is_some() || is_svg_layer(layer) || is_file_raster {
+            let next_sx = layer.base.transform.scale_x * scale_x;
+            let next_sy = layer.base.transform.scale_y * scale_y;
+            if scale_file_raster_transforms
+                && (!(1e-4..=100.0).contains(&next_sx) || !(1e-4..=100.0).contains(&next_sy))
+            {
+                // Avoid silently clamping/distorting extreme export scales; fall back to resize path.
+                return None;
+            }
+            layer.base.transform.scale_x = next_sx.clamp(1e-4, 100.0);
+            layer.base.transform.scale_y = next_sy.clamp(1e-4, 100.0);
         }
+        let is_canvas_sized_layer =
+            layer.is_adjustment || (!has_file_source && layer.vector.is_none());
         for stroke in &mut layer.brush_strokes {
             scale_brush_stroke(stroke, scale_x, scale_y, scale_avg);
         }
@@ -1237,6 +1269,11 @@ fn scale_retouch_request_to_dimensions(
                 }
                 LayerEffectSpec::StrokeBorder { width_px, .. } => {
                     *width_px *= scale_avg;
+                }
+                LayerEffectSpec::RoundedMask { radius_px }
+                    if is_canvas_sized_layer && scale_file_raster_transforms =>
+                {
+                    *radius_px *= scale_avg;
                 }
                 LayerEffectSpec::RoundedMask { radius_px } if layer.is_adjustment => {
                     // Adjustment masks evaluate directly on the scaled preview canvas;

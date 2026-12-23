@@ -211,6 +211,18 @@ pub fn parse_svg_tree(svg_bytes: &[u8]) -> Result<usvg::Tree, RenderError> {
     Ok(tree)
 }
 
+/// Returns the hardened `usvg::Resolvers` that unconditionally reject all external strings
+/// and all `data:` URLs (preventing filesystem access, recursive sub-SVGs, and silent drops).
+pub fn strict_svg_resolvers<'a>() -> usvg::Resolvers<'a> {
+    usvg::Resolvers {
+        image_href: usvg::ImageHrefResolver {
+            resolve_data: Box::new(|_, _, _, _| None),
+            resolve_string: Box::new(|_, _, _| None),
+        },
+        ..usvg::Resolvers::default()
+    }
+}
+
 /// Probes `(intrinsic_width, intrinsic_height, has_alpha)` for an SVG byte payload.
 ///
 /// Alpha presence is detected by rasterizing the intrinsic image (capped to a modest probe
@@ -232,6 +244,15 @@ pub fn probe_svg_bytes(svg_bytes: &[u8]) -> Result<(u32, u32, bool), RenderError
         .iter()
         .any(|px| px[3] < 255);
     Ok((intrinsic_w, intrinsic_h, has_alpha))
+}
+
+/// Rasterizes validated SVG bytes once at their intrinsic dimensions (no redundant probe render).
+pub fn rasterize_svg_intrinsic_rgba(svg_bytes: &[u8]) -> Result<DecodedLayerImage, RenderError> {
+    let tree = parse_svg_tree(svg_bytes)?;
+    let intrinsic_w = rounded_svg_dim(tree.size().width())?;
+    let intrinsic_h = rounded_svg_dim(tree.size().height())?;
+    validate_target_dimensions(intrinsic_w, intrinsic_h)?;
+    render_tree_scaled(&tree, intrinsic_w, intrinsic_h)
 }
 
 /// Rasterizes validated SVG bytes into a straight-alpha sRGB RGBA8 buffer of exact size
@@ -323,16 +344,6 @@ pub fn rasterize_svg_tree_placement(
 
     let image = render_tree_with_transform(tree, canvas_width, canvas_height, affine)?;
     Ok((image, intrinsic_w, intrinsic_h))
-}
-
-fn strict_svg_resolvers<'a>() -> usvg::Resolvers<'a> {
-    usvg::Resolvers {
-        image_href: usvg::ImageHrefResolver {
-            resolve_data: Box::new(|_, _, _, _| None),
-            resolve_string: Box::new(|_, _, _| None),
-        },
-        ..usvg::Resolvers::default()
-    }
 }
 
 fn render_tree_scaled(
@@ -434,15 +445,13 @@ fn rounded_svg_dim(value: f32) -> Result<u32, RenderError> {
     if !value.is_finite() || value <= 0.0 {
         return Err(svg_err(format!("SVG の固有寸法が不正です（{value}）")));
     }
-    let rounded = value
-        .round()
-        .clamp(1.0, f32::from(MAX_SVG_DIMENSION_PX as u16)) as u32;
-    if rounded == 0 || rounded > MAX_SVG_DIMENSION_PX {
+    let rounded_f = value.round().max(1.0);
+    if !rounded_f.is_finite() || rounded_f > f32::from(MAX_SVG_DIMENSION_PX as u16) {
         return Err(svg_err(format!(
-            "SVG の固有寸法（{rounded}）は 1..={MAX_SVG_DIMENSION_PX} の範囲である必要があります"
+            "SVG の固有寸法（{value:.1}）は 1..={MAX_SVG_DIMENSION_PX} の範囲である必要があります"
         )));
     }
-    Ok(rounded)
+    Ok(rounded_f as u32)
 }
 
 fn fit_dimensions_preserve_aspect(src_w: u32, src_h: u32, max_w: u32, max_h: u32) -> (u32, u32) {
@@ -487,28 +496,55 @@ fn starts_with_ignore_ascii_case(haystack: &[u8], prefix: &[u8]) -> bool {
     haystack.len() >= prefix.len() && haystack[..prefix.len()].eq_ignore_ascii_case(prefix)
 }
 
+#[derive(Clone)]
+enum RefEdge {
+    Use(String),
+    Contains(String),
+}
+
 #[derive(Default)]
 struct UseGraph {
     id_stack: Vec<String>,
-    /// Map from enclosing element `id` -> referenced target `id`s inside it.
-    children_refs: HashMap<String, Vec<String>>,
+    /// Map from element `id` -> outgoing `<use>` edges (depth +1) and containment edges (depth +0).
+    edges: HashMap<String, Vec<RefEdge>>,
     root_refs: Vec<String>,
     use_count: usize,
 }
 
 impl UseGraph {
-    fn record_use(&mut self, target_id: String) -> Result<(), RenderError> {
+    fn record_element_id(&mut self, child_id: &str) {
+        if let Some(parent_id) = self.id_stack.last() {
+            self.edges
+                .entry(parent_id.clone())
+                .or_default()
+                .push(RefEdge::Contains(child_id.to_string()));
+        }
+    }
+
+    fn record_use(&mut self, self_id: Option<&str>, target_id: String) -> Result<(), RenderError> {
         self.use_count += 1;
         if self.use_count > MAX_SVG_USE_ELEMENTS {
             return Err(svg_err(format!(
                 "SVG の <use> 要素数が上限（{MAX_SVG_USE_ELEMENTS}）を超えています"
             )));
         }
+        if let Some(sid) = self_id {
+            if sid == target_id {
+                return Err(svg_err(format!(
+                    "SVG の <use> 参照に自己循環が検出されました（#{sid}）"
+                )));
+            }
+            self.edges
+                .entry(sid.to_string())
+                .or_default()
+                .push(RefEdge::Use(target_id));
+            return Ok(());
+        }
         if let Some(parent_id) = self.id_stack.last() {
-            self.children_refs
+            self.edges
                 .entry(parent_id.clone())
                 .or_default()
-                .push(target_id);
+                .push(RefEdge::Use(target_id));
         } else {
             self.root_refs.push(target_id);
         }
@@ -519,12 +555,19 @@ impl UseGraph {
         if self.use_count == 0 {
             return Ok(());
         }
-        let mut memo: HashMap<&str, usize> = HashMap::new();
+        // Memo maps node `id` -> `(expanded_cost, max_use_depth_in_subtree)`.
+        let mut memo: HashMap<&str, (usize, usize)> = HashMap::new();
         let mut visiting: HashSet<&str> = HashSet::new();
         let mut total = 0usize;
 
         for target in &self.root_refs {
-            let cost = self.compute_cost(target, 1, &mut visiting, &mut memo)?;
+            let (cost, sub_depth) =
+                self.compute_cost_and_depth(target, 1, &mut visiting, &mut memo)?;
+            if 1 + sub_depth > MAX_SVG_USE_DEPTH {
+                return Err(svg_err(format!(
+                    "SVG の <use> ネスト深さが上限（{MAX_SVG_USE_DEPTH}）を超えています"
+                )));
+            }
             total = total.saturating_add(cost);
             if total > MAX_SVG_USE_EXPANSIONS {
                 return Err(svg_err(format!(
@@ -532,20 +575,31 @@ impl UseGraph {
                 )));
             }
         }
-        // Also validate detached `<defs>` chains that might exceed depth or cycle internally.
-        for key in self.children_refs.keys() {
-            self.compute_cost(key, 0, &mut visiting, &mut memo)?;
+        // Also validate detached `<defs>` subgraphs that might cycle or exceed depth/expansion.
+        for key in self.edges.keys() {
+            let (cost, sub_depth) =
+                self.compute_cost_and_depth(key, 0, &mut visiting, &mut memo)?;
+            if sub_depth > MAX_SVG_USE_DEPTH {
+                return Err(svg_err(format!(
+                    "SVG の <use> ネスト深さが上限（{MAX_SVG_USE_DEPTH}）を超えています"
+                )));
+            }
+            if cost > MAX_SVG_USE_EXPANSIONS {
+                return Err(svg_err(format!(
+                    "SVG の <use> 展開回数が上限（{MAX_SVG_USE_EXPANSIONS}）を超えています"
+                )));
+            }
         }
         Ok(())
     }
 
-    fn compute_cost<'a>(
+    fn compute_cost_and_depth<'a>(
         &'a self,
         id: &'a str,
         depth: usize,
         visiting: &mut HashSet<&'a str>,
-        memo: &mut HashMap<&'a str, usize>,
-    ) -> Result<usize, RenderError> {
+        memo: &mut HashMap<&'a str, (usize, usize)>,
+    ) -> Result<(usize, usize), RenderError> {
         if depth > MAX_SVG_USE_DEPTH {
             return Err(svg_err(format!(
                 "SVG の <use> ネスト深さが上限（{MAX_SVG_USE_DEPTH}）を超えています"
@@ -556,15 +610,27 @@ impl UseGraph {
                 "SVG の <use> 参照に循環が検出されました（#{id}）"
             )));
         }
-        if let Some(&cached) = memo.get(id) {
-            return Ok(cached);
+        if let Some(&(cached_cost, cached_depth)) = memo.get(id) {
+            if depth.saturating_add(cached_depth) > MAX_SVG_USE_DEPTH {
+                return Err(svg_err(format!(
+                    "SVG の <use> ネスト深さが上限（{MAX_SVG_USE_DEPTH}）を超えています"
+                )));
+            }
+            return Ok((cached_cost, cached_depth));
         }
         let mut total = 1usize;
-        if let Some(refs) = self.children_refs.get(id) {
+        let mut max_sub_depth = 0usize;
+        if let Some(edges) = self.edges.get(id) {
             visiting.insert(id);
-            for next in refs {
-                let child_cost = self.compute_cost(next, depth + 1, visiting, memo)?;
+            for edge in edges {
+                let (next_id, hop) = match edge {
+                    RefEdge::Use(t) => (t.as_str(), 1usize),
+                    RefEdge::Contains(t) => (t.as_str(), 0usize),
+                };
+                let (child_cost, child_sub_depth) =
+                    self.compute_cost_and_depth(next_id, depth + hop, visiting, memo)?;
                 total = total.saturating_add(child_cost);
+                max_sub_depth = max_sub_depth.max(hop.saturating_add(child_sub_depth));
                 if total > MAX_SVG_USE_EXPANSIONS {
                     return Err(svg_err(format!(
                         "SVG の <use> 展開回数が上限（{MAX_SVG_USE_EXPANSIONS}）を超えています"
@@ -573,8 +639,8 @@ impl UseGraph {
             }
             visiting.remove(id);
         }
-        memo.insert(id, total);
-        Ok(total)
+        memo.insert(id, (total, max_sub_depth));
+        Ok((total, max_sub_depth))
     }
 }
 
@@ -590,6 +656,7 @@ fn scan_and_validate_xml(text: &str) -> Result<(), RenderError> {
     let mut element_count = 0usize;
     let mut root_seen = false;
     let mut style_depth = 0usize;
+    let mut style_buf = String::new();
     let mut use_graph = UseGraph::default();
     let mut root_width: Option<String> = None;
     let mut root_height: Option<String> = None;
@@ -599,25 +666,25 @@ fn scan_and_validate_xml(text: &str) -> Result<(), RenderError> {
     while pos < bytes.len() {
         let Some(rel_lt) = bytes[pos..].iter().position(|&b| b == b'<') else {
             let tail = &text[pos..];
+            let decoded_tail = decode_and_verify_xml_value(tail, "テキスト")?;
             if style_depth > 0 {
-                validate_css_payload(tail, "<style>")?;
+                style_buf.push_str(&decoded_tail);
             } else if root_seen && stack.is_empty() && !tail.trim().is_empty() {
                 return Err(svg_err("SVG ルート要素の後ろに不正なテキストがあります"));
             } else if !root_seen && !tail.trim().is_empty() {
                 return Err(svg_err("SVG ルート要素の前に不正なテキストがあります"));
             }
-            check_no_custom_entities(tail, "テキスト")?;
             break;
         };
 
         let chunk = &text[pos..pos + rel_lt];
         if !chunk.is_empty() {
+            let decoded_chunk = decode_and_verify_xml_value(chunk, "テキスト")?;
             if style_depth > 0 {
-                validate_css_payload(chunk, "<style>")?;
+                style_buf.push_str(&decoded_chunk);
             } else if stack.is_empty() && !chunk.trim().is_empty() {
                 return Err(svg_err("SVG ルート要素の外側に不正なテキストがあります"));
             }
-            check_no_custom_entities(chunk, "テキスト")?;
         }
         pos += rel_lt;
 
@@ -638,7 +705,7 @@ fn scan_and_validate_xml(text: &str) -> Result<(), RenderError> {
             };
             let cdata = &text[pos + 9..pos + 9 + end];
             if style_depth > 0 {
-                validate_css_payload(cdata, "<style> CDATA")?;
+                style_buf.push_str(cdata);
             }
             pos += 9 + end + 3;
             continue;
@@ -674,6 +741,10 @@ fn scan_and_validate_xml(text: &str) -> Result<(), RenderError> {
             }
             if local_name_lower(&open.name) == "style" {
                 style_depth = style_depth.saturating_sub(1);
+                if style_depth == 0 {
+                    validate_css_payload(&style_buf, "<style>")?;
+                    style_buf.clear();
+                }
             }
             if open.id.is_some() {
                 use_graph.id_stack.pop();
@@ -719,7 +790,7 @@ fn scan_and_validate_xml(text: &str) -> Result<(), RenderError> {
         }
 
         let mut elem_id: Option<String> = None;
-        let mut use_target: Option<String> = None;
+        let mut use_targets: Vec<String> = Vec::new();
         let is_anim = ANIMATION_ELEMENTS.contains(&local.as_str());
         let is_root_svg = stack.is_empty();
 
@@ -752,12 +823,12 @@ fn scan_and_validate_xml(text: &str) -> Result<(), RenderError> {
             if URI_ATTRS.contains(&attr_local.as_str()) {
                 let fragment = validate_uri_attr(attr_name, &decoded_value)?;
                 if local == "use" {
-                    use_target = Some(fragment);
+                    use_targets.push(fragment);
                 }
             } else if attr_local == "style" {
                 validate_css_payload(&decoded_value, "style 属性")?;
             } else {
-                // Guard against CSS `url(...)`, `javascript:`, `vbscript:`, or `data:` in presentation attrs.
+                // Guard against CSS `url(...)`, comments, escapes, `javascript:`, `vbscript:`, or `data:`.
                 validate_non_uri_attr_value(&decoded_value, attr_name)?;
             }
 
@@ -784,8 +855,16 @@ fn scan_and_validate_xml(text: &str) -> Result<(), RenderError> {
                 root_view_box.as_deref(),
             )?;
         }
-        if let Some(target_id) = use_target {
-            use_graph.record_use(target_id)?;
+        if let Some(ref id) = elem_id {
+            use_graph.record_element_id(id);
+        }
+        if local == "use" && use_targets.len() > 1 {
+            return Err(svg_err(
+                "セキュリティ上の理由により、<use> 要素に複数の href 系属性（href と xlink:href の併記等）は指定できません",
+            ));
+        }
+        for target_id in use_targets {
+            use_graph.record_use(elem_id.as_deref(), target_id)?;
         }
 
         if !self_closing {
@@ -979,6 +1058,11 @@ fn parse_opening_tag(
         pos += 1;
         let val_start = pos;
         while pos < bytes.len() && bytes[pos] != quote {
+            if bytes[pos] == b'<' {
+                return Err(svg_err(format!(
+                    "SVG タグ <{tag_name}> の属性 {attr_name} の値に不正な '<' が含まれています"
+                )));
+            }
             pos += 1;
         }
         if pos >= bytes.len() {
@@ -1004,11 +1088,6 @@ fn is_event_handler_attr(local_lower: &str) -> bool {
     local_lower
         .strip_prefix("on")
         .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_alphabetic()))
-}
-
-fn check_no_custom_entities(raw: &str, context: &str) -> Result<(), RenderError> {
-    let _ = decode_and_verify_xml_value(raw, context)?;
-    Ok(())
 }
 
 /// Decodes XML predefined 5 entities and numeric character references while rejecting
@@ -1091,17 +1170,41 @@ fn validate_non_uri_attr_value(decoded_value: &str, attr_name: &str) -> Result<(
         .collect();
     if compact_lower.contains("javascript:")
         || compact_lower.contains("vbscript:")
-        || compact_lower.contains("data:")
         || compact_lower.contains("expression(")
     {
         return Err(svg_err(format!(
             "セキュリティ上の理由により、属性 {attr_name} に危険な式または URI が含まれています"
         )));
     }
-    if decoded_value.to_ascii_lowercase().contains("url(") || decoded_value.contains('\\') {
+    if contains_data_uri_scheme(&compact_lower) {
+        return Err(svg_err(format!(
+            "セキュリティ上の理由により、属性 {attr_name} に data: URI が含まれています"
+        )));
+    }
+    if decoded_value.to_ascii_lowercase().contains("url(")
+        || decoded_value.contains('\\')
+        || decoded_value.contains("/*")
+    {
         validate_css_payload(decoded_value, attr_name)?;
     }
     Ok(())
+}
+
+/// Detects `data:` URI schemes without false positives on prose such as `aria-label="Export data: 2026"`
+/// or identifiers like `id="metadata:1"`.
+fn contains_data_uri_scheme(compact_lower: &str) -> bool {
+    let mut rest = compact_lower;
+    while let Some(idx) = rest.find("data:") {
+        let preceded_by_ident = rest[..idx]
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+        if !preceded_by_ident {
+            return true;
+        }
+        rest = &rest[idx + 5..];
+    }
+    false
 }
 
 fn validate_css_payload(decoded: &str, context: &str) -> Result<(), RenderError> {
@@ -1192,6 +1295,18 @@ fn strip_css_comments_and_unescape(input: &str) -> Result<String, RenderError> {
         }
         if chars[i] == '\\' && i + 1 < chars.len() {
             i += 1;
+            // CSS line continuation: backslash followed by CRLF / LF / CR / FF drops both.
+            if chars[i] == '\r' {
+                i += 1;
+                if i < chars.len() && chars[i] == '\n' {
+                    i += 1;
+                }
+                continue;
+            }
+            if matches!(chars[i], '\n' | '\u{000c}') {
+                i += 1;
+                continue;
+            }
             if chars[i].is_ascii_hexdigit() {
                 let start = i;
                 while i < chars.len() && i - start < 6 && chars[i].is_ascii_hexdigit() {
@@ -1206,7 +1321,13 @@ fn strip_css_comments_and_unescape(input: &str) -> Result<String, RenderError> {
                 let ch = char::from_u32(code)
                     .ok_or_else(|| svg_err("SVG の CSS エスケープ文字が不正です"))?;
                 out.push(ch);
-                if i < chars.len() && chars[i].is_ascii_whitespace() {
+                // Per CSS Syntax Level 3, CRLF counts as a single whitespace terminator after hex escape.
+                if i < chars.len() && chars[i] == '\r' {
+                    i += 1;
+                    if i < chars.len() && chars[i] == '\n' {
+                        i += 1;
+                    }
+                } else if i < chars.len() && chars[i].is_ascii_whitespace() {
                     i += 1;
                 }
             } else {
@@ -1286,6 +1407,42 @@ fn parse_view_box(raw: &str) -> Result<(f64, f64), RenderError> {
     Ok((vb_w, vb_h))
 }
 
+fn split_svg_number_and_unit(s: &str) -> (&str, &str) {
+    let bytes = s.as_bytes();
+    let mut i = 0usize;
+    if i < bytes.len() && matches!(bytes[i], b'+' | b'-') {
+        i += 1;
+    }
+    let mut has_digits = false;
+    while i < bytes.len() && bytes[i].is_ascii_digit() {
+        has_digits = true;
+        i += 1;
+    }
+    if i < bytes.len() && bytes[i] == b'.' {
+        i += 1;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            has_digits = true;
+            i += 1;
+        }
+    }
+    if has_digits && i < bytes.len() && matches!(bytes[i], b'e' | b'E') {
+        let exp_start = i;
+        i += 1;
+        if i < bytes.len() && matches!(bytes[i], b'+' | b'-') {
+            i += 1;
+        }
+        let mut has_exp_digits = false;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            has_exp_digits = true;
+            i += 1;
+        }
+        if !has_exp_digits {
+            i = exp_start;
+        }
+    }
+    (&s[..i], &s[i..])
+}
+
 fn parse_svg_length_px(
     raw: &str,
     label: &str,
@@ -1295,11 +1452,8 @@ fn parse_svg_length_px(
     if s.is_empty() {
         return Err(svg_err(format!("SVG の {label} が空です")));
     }
-    let unit_start = s
-        .find(|c: char| c.is_ascii_alphabetic() || c == '%')
-        .unwrap_or(s.len());
-    let num_str = s[..unit_start].trim();
-    let unit = s[unit_start..].trim().to_ascii_lowercase();
+    let (num_str, unit_raw) = split_svg_number_and_unit(s);
+    let unit = unit_raw.trim().to_ascii_lowercase();
     let num = num_str
         .parse::<f64>()
         .map_err(|_| svg_err(format!("SVG の {label} 数値が不正です（{raw}）")))?;
