@@ -1424,6 +1424,49 @@ describe("Issue #1239: 1・2・3点透視定規・対称定規・構図／漫画
       });
       expect(repPrevented).toBe(true);
 
+      // Text input preserves IME composing Enter (neither preventDefault nor save) and Backspace repeat
+      const nameInput = host.findTestId("persp-ruler-preset-name-input")!;
+      const presetCountBefore = getPerspectiveRulerSnapshot(pidPanel, storage).data.customPresets
+        .length;
+      let imeEnterPrevented = false;
+      (getProps(nameInput).onKeyDown as (e: unknown) => void)({
+        key: "Enter",
+        repeat: false,
+        nativeEvent: { isComposing: true, keyCode: 229 },
+        preventDefault() {
+          imeEnterPrevented = true;
+        },
+      });
+      expect(imeEnterPrevented).toBe(false);
+      expect(getPerspectiveRulerSnapshot(pidPanel, storage).data.customPresets.length).toBe(
+        presetCountBefore,
+      );
+
+      let backspacePrevented = false;
+      (getProps(nameInput).onKeyDown as (e: unknown) => void)({
+        key: "Backspace",
+        repeat: true,
+        nativeEvent: { isComposing: false },
+        preventDefault() {
+          backspacePrevented = true;
+        },
+      });
+      expect(backspacePrevented).toBe(false);
+
+      let enterRepeatPrevented = false;
+      (getProps(nameInput).onKeyDown as (e: unknown) => void)({
+        key: "Enter",
+        repeat: true,
+        nativeEvent: { isComposing: false },
+        preventDefault() {
+          enterRepeatPrevented = true;
+        },
+      });
+      expect(enterRepeatPrevented).toBe(true);
+      expect(getPerspectiveRulerSnapshot(pidPanel, storage).data.customPresets.length).toBe(
+        presetCountBefore,
+      );
+
       // Share drawer Escape LIFO & Blob URL 3-point cleanup (click toggle to open real drawer)
       act(() => {
         host.findTestId("persp-ruler-share-toggle")?.click();

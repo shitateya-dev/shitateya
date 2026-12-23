@@ -240,25 +240,29 @@ export function PerspectiveRulerPanel({
     });
   }, [isLocked, presetNameDraft, presetNoteDraft, projectId, storage]);
 
-  const guardActionKeyDown = useCallback(
-    (ev: KeyboardEvent<HTMLButtonElement | HTMLInputElement>) => {
-      if (isImeComposingKeyEvent(ev) || ev.repeat) {
-        ev.preventDefault();
-      }
-    },
-    [],
-  );
+  const guardActionKeyDown = useCallback((ev: KeyboardEvent<HTMLButtonElement>) => {
+    if (isImeComposingKeyEvent(ev) || ev.repeat) {
+      ev.preventDefault();
+    }
+  }, []);
+
+  const guardNumericInputKeyDown = useCallback((ev: KeyboardEvent<HTMLInputElement>) => {
+    if (isImeComposingKeyEvent(ev)) return;
+    if (ev.key === "Enter" && ev.repeat) {
+      ev.preventDefault();
+    }
+  }, []);
 
   const handlePresetNameKeyDown = useCallback(
     (ev: KeyboardEvent<HTMLInputElement>) => {
-      if (isImeComposingKeyEvent(ev) || ev.repeat) {
+      if (ev.key !== "Enter") return;
+      if (isImeComposingKeyEvent(ev)) return;
+      if (ev.repeat) {
         ev.preventDefault();
         return;
       }
-      if (ev.key === "Enter") {
-        ev.preventDefault();
-        handleSavePreset();
-      }
+      ev.preventDefault();
+      handleSavePreset();
     },
     [handleSavePreset],
   );
@@ -604,9 +608,7 @@ export function PerspectiveRulerPanel({
                     max={VP_MAX}
                     step={0.05}
                     value={vp.x}
-                    onKeyDown={(ev) => {
-                      if (isImeComposingKeyEvent(ev) || ev.repeat) ev.preventDefault();
-                    }}
+                    onKeyDown={guardNumericInputKeyDown}
                     onChange={(ev) => {
                       const val = Number(ev.target.value);
                       if (!Number.isFinite(val)) return;
@@ -632,9 +634,7 @@ export function PerspectiveRulerPanel({
                     max={VP_MAX}
                     step={0.05}
                     value={vp.y}
-                    onKeyDown={(ev) => {
-                      if (isImeComposingKeyEvent(ev) || ev.repeat) ev.preventDefault();
-                    }}
+                    onKeyDown={guardNumericInputKeyDown}
                     onChange={(ev) => {
                       const val = Number(ev.target.value);
                       if (!Number.isFinite(val)) return;
@@ -801,7 +801,7 @@ export function PerspectiveRulerPanel({
             max={SYM_CENTER_MAX}
             step={0.05}
             value={s.symmetry.center.x}
-            onKeyDown={guardActionKeyDown}
+            onKeyDown={guardNumericInputKeyDown}
             onChange={(ev) => {
               const v = Number(ev.target.value);
               if (!Number.isFinite(v)) return;
@@ -827,7 +827,7 @@ export function PerspectiveRulerPanel({
             max={SYM_CENTER_MAX}
             step={0.05}
             value={s.symmetry.center.y}
-            onKeyDown={guardActionKeyDown}
+            onKeyDown={guardNumericInputKeyDown}
             onChange={(ev) => {
               const v = Number(ev.target.value);
               if (!Number.isFinite(v)) return;
