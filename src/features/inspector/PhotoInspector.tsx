@@ -116,6 +116,7 @@ import {
   useOnionSkinState,
 } from "../photo/onionSkinStore";
 import { PenCutoutPanel } from "../photo/PenCutoutPanel";
+import { PerspectiveRulerPanel } from "../photo/PerspectiveRulerPanel";
 import { PerspectiveWarpPanel } from "../photo/PerspectiveWarpPanel";
 import { PhotoDetailDehazePanel } from "../photo/PhotoDetailDehazePanel";
 import {
@@ -125,6 +126,7 @@ import {
   type PenCutoutConfig,
   resetPenCutoutConfig,
 } from "../photo/penCutoutEngine";
+import { usePerspectiveRulerProjectState } from "../photo/perspectiveRulerStore";
 import {
   createDefaultPerspectiveWarpConfig,
   hasActivePerspectiveWarp,
@@ -366,6 +368,7 @@ export interface PhotoInspectorProps {
   initialPerspectiveWarpOpen?: boolean;
   initialPenCutoutOpen?: boolean;
   initialSavedSelectionsOpen?: boolean;
+  initialPerspectiveRulerOpen?: boolean;
   initialGroundReflectionOpen?: boolean;
   initialCropStraightenOpen?: boolean;
   initialLensPerspectiveOpen?: boolean;
@@ -463,6 +466,7 @@ export function PhotoInspector({
   initialPerspectiveWarpOpen,
   initialPenCutoutOpen,
   initialSavedSelectionsOpen,
+  initialPerspectiveRulerOpen,
   initialGroundReflectionOpen,
   initialCropStraightenOpen,
   initialLensPerspectiveOpen,
@@ -564,6 +568,9 @@ export function PhotoInspector({
   const [penCutoutOpen, setPenCutoutOpen] = useState(initialPenCutoutOpen ?? false);
   const [savedSelectionsOpen, setSavedSelectionsOpen] = useState(
     initialSavedSelectionsOpen ?? false,
+  );
+  const [perspectiveRulerOpen, setPerspectiveRulerOpen] = useState(
+    initialPerspectiveRulerOpen ?? false,
   );
   const [groundReflectionOpen, setGroundReflectionOpen] = useState(
     initialGroundReflectionOpen ?? false,
@@ -1483,6 +1490,10 @@ export function PhotoInspector({
     activeCategory === "effects" || allSectionsMode || savedSelectionsOpen;
   const savedSelectionsBucket = useSavedSelectionProjectState(project?.id ?? null);
   const savedSelectionsCount = savedSelectionsBucket.channels.length;
+  const perspectiveRulerVisible =
+    activeCategory === "frameScopes" || allSectionsMode || perspectiveRulerOpen;
+  const perspectiveRulerSnapshot = usePerspectiveRulerProjectState(project?.id ?? null);
+  const perspectiveRulerActive = perspectiveRulerSnapshot.data.settings.enabled;
 
   const handlePenCutoutChange = (next: PenCutoutConfig) => {
     const targetLayerId = activePenCutoutLayerId;
@@ -3266,6 +3277,43 @@ export function PhotoInspector({
             </div>
           )}
         </div>
+
+        {/* 透視・対称定規＆構図／漫画原稿枠ガイド（切り抜き・計器カテゴリ内、初期折りたたみ <details>） */}
+        <details
+          data-testid="photo-inspector-perspective-ruler-section"
+          hidden={!perspectiveRulerVisible}
+          open={perspectiveRulerOpen}
+          onToggle={(e) => setPerspectiveRulerOpen(e.currentTarget.open)}
+          className={perspectiveRulerVisible ? "border-b border-[var(--border-subtle)]" : "hidden"}
+        >
+          <summary
+            data-testid="photo-perspective-ruler-summary"
+            className="flex h-[28px] cursor-pointer list-none items-center justify-between gap-1 bg-[var(--bg-surface)] px-2.5 text-[11px] font-semibold tracking-[0.03em] text-[var(--text-secondary)] select-none hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] [&::-webkit-details-marker]:hidden"
+          >
+            <span className="flex min-w-0 items-center gap-1">
+              {perspectiveRulerOpen ? (
+                <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+              ) : (
+                <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+              )}
+              <span className="truncate">透視・対称定規＆構図ガイド</span>
+              {perspectiveRulerActive && (
+                <span
+                  aria-hidden="true"
+                  className="ml-0.5 inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent-focus)]"
+                />
+              )}
+            </span>
+          </summary>
+          {perspectiveRulerVisible && (
+            <PerspectiveRulerPanel
+              projectId={project?.id ?? null}
+              canvasWidth={project?.canvas.width ?? 1920}
+              canvasHeight={project?.canvas.height ?? 1080}
+              disabled={!project || !perspectiveRulerOpen}
+            />
+          )}
+        </details>
 
         {/* Unified Non-Destructive Crop / Straighten / 90° Rotate / Flip Studio Section */}
         <div

@@ -90,7 +90,9 @@ import {
   resolveProjectOnionSkin,
   useOnionSkinState,
 } from "./onionSkinStore";
+import { PerspectiveRulerOverlay } from "./PerspectiveRulerOverlay";
 import { buildPenCutoutSvgPath, PEN_CUTOUT_MIN_CLOSED_POINTS } from "./penCutoutEngine";
+import { perspectiveRulerActions, usePerspectiveRulerProjectState } from "./perspectiveRulerStore";
 import {
   computePerspectiveGridLines,
   PERSPECTIVE_CORNER_META,
@@ -586,6 +588,7 @@ export function PhotoViewport({
   const project = useEffectivePhotoProject(studio.project, proState);
   const projectId = project?.id ?? null;
   const photoGuidesState = usePhotoGuidesState(projectId);
+  const perspectiveRulerSnapshot = usePerspectiveRulerProjectState(projectId);
   const projectRevision = project?.revision ?? 0;
   const projectPreviewUri = project?.previewUri ?? null;
   const effectivePreviewUri = useMemo(() => {
@@ -5701,6 +5704,27 @@ export function PhotoViewport({
             visible={isSafeZoneVisible}
             showLabels={safeZoneState.showLabels}
             className="z-[15]"
+          />
+
+          {/* Non-Destructive 1/2/3-Point Perspective, Symmetry & Manga Frame Ruler Overlay */}
+          <PerspectiveRulerOverlay
+            key={projectId ?? "none"}
+            projectId={projectId}
+            settings={perspectiveRulerSnapshot.data.settings}
+            canvasWidth={project.canvas.width}
+            canvasHeight={project.canvas.height}
+            activeStrokePoints={
+              activeStroke && activeStroke.points.length > 0
+                ? activeStroke.points.map((pt) => ({
+                    x: pt.x / Math.max(1, project.canvas.width),
+                    y: pt.y / Math.max(1, project.canvas.height),
+                  }))
+                : null
+            }
+            disabled={!project}
+            onCommitSettings={(next) => {
+              perspectiveRulerActions.updateSettings(projectId, () => next);
+            }}
           />
 
           {/* Interactive / Passive Crop Frame Overlay */}
