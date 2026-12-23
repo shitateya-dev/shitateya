@@ -164,7 +164,13 @@ pub(crate) struct ExportTrackMatteEvaluator {
     spec: ClipTrackMatteSpec,
     matte_layer: Option<VideoLayerPlan>,
     still_img: Option<(RgbaImage, bool)>,
-    video_decoder: Option<(Child, u32, u32, Vec<u8>)>,
+    video_decoder: Option<(
+        Child,
+        u32,
+        u32,
+        Vec<u8>,
+        crate::shared::observability::FfmpegProcessGuard,
+    )>,
     decoded_video_frames: u32,
     has_video_frame: bool,
     last_still_tr: Option<ClipTransform>,
@@ -215,10 +221,10 @@ impl ExportTrackMatteEvaluator {
                     &ml.source_path,
                     ml.source_in_ms,
                 )?;
-                let child =
+                let (child, ffmpeg_guard) =
                     spawn_video_decoder_for_matte(ffmpeg_path, ml, rate, matte_frame_count)?;
                 let raw_buf = vec![0u8; (src_w as usize) * (src_h as usize) * 4];
-                video_decoder = Some((child, src_w, src_h, raw_buf));
+                video_decoder = Some((child, src_w, src_h, raw_buf, ffmpeg_guard));
             }
         }
 
@@ -475,7 +481,7 @@ impl ExportTrackMatteEvaluator {
                     }
                 }
             }
-        } else if let Some((ref mut child, src_w, src_h, ref mut raw_buf)) = self.video_decoder {
+        } else if let Some((ref mut child, src_w, src_h, ref mut raw_buf, _)) = self.video_decoder {
             let stdout = child.stdout.as_mut().ok_or_else(|| {
                 "マット源動画デコーダの標準出力を取得できませんでした".to_string()
             })?;

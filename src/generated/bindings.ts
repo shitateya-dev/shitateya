@@ -10,6 +10,7 @@ export const commands = {
 	getAgentBridgeStatus: (options?: InvokeOptions) => __TAURI_INVOKE<AgentBridgeStatusDto_Serialize>("get_agent_bridge_status", undefined, options),
 	listRecentSyncEvents: (options?: InvokeOptions) => __TAURI_INVOKE<AgentSyncEventDto[]>("list_recent_sync_events", undefined, options),
 	listMcpTools: (options?: InvokeOptions) => __TAURI_INVOKE<McpToolDescriptorDto[]>("list_mcp_tools", undefined, options),
+	recordClientTelemetryEvent: (input: ClientTelemetryEventInputDto_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<null>("record_client_telemetry_event", { input }, options),
 	createProject: (input: CreateProjectInput, options?: InvokeOptions) => __TAURI_INVOKE<ProjectSnapshotDto_Serialize>("create_project", { input }, options),
 	getProject: (projectId: string, options?: InvokeOptions) => __TAURI_INVOKE<ProjectSnapshotDto_Serialize>("get_project", { projectId }, options),
 	openProject: (input: OpenProjectInput, options?: InvokeOptions) => __TAURI_INVOKE<ProjectSnapshotDto_Serialize>("open_project", { input }, options),
@@ -1098,6 +1099,26 @@ export type ClearLayerBrushStrokesInput = {
 
 export type ClearSelectionInput = {
 	projectId: string,
+};
+
+export type ClientTelemetryEventInputDto = ClientTelemetryEventInputDto_Serialize | ClientTelemetryEventInputDto_Deserialize;
+
+export type ClientTelemetryEventInputDto_Deserialize = {
+	kind: string,
+	level: string,
+	component: string,
+	event: string,
+	message: string,
+	durationMs?: number | null,
+};
+
+export type ClientTelemetryEventInputDto_Serialize = {
+	kind: string,
+	level: string,
+	component: string,
+	event: string,
+	message: string,
+	durationMs: number | null,
 };
 
 export type ClipAdvancedColorSpecDto = ClipAdvancedColorSpecDto_Serialize | ClipAdvancedColorSpecDto_Deserialize;

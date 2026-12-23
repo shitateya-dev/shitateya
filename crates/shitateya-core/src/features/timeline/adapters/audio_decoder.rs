@@ -224,6 +224,7 @@ impl FfmpegAudioClipDecoder {
             "pipe:1".to_string(),
         ]);
 
+        let _ffmpeg_guard = crate::shared::observability::enter_ffmpeg_process();
         let output = Command::new(&ffmpeg.path)
             .args(&args)
             .output()

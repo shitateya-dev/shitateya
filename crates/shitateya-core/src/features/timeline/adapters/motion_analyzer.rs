@@ -27,6 +27,7 @@ impl FfmpegMotionAnalyzer {
         source_in_ms: u32,
     ) -> Result<(u32, u32), TimelineError> {
         let probe_once = |with_seek: bool| -> Option<(u32, u32)> {
+            let _ffmpeg_guard = crate::shared::observability::enter_ffmpeg_process();
             let mut cmd = Command::new(ffmpeg_path);
             cmd.args(["-hide_banner", "-v", "error"]);
             if with_seek && source_in_ms > 0 {
@@ -118,6 +119,7 @@ impl FfmpegMotionAnalyzer {
         let vf = format!(
             "fps={analysis_fps_f:.6}:start_time=0:round=up,scale={an_w}:{an_h}:flags=bilinear"
         );
+        let _ffmpeg_guard = crate::shared::observability::enter_ffmpeg_process();
         let mut cmd = Command::new(&ffmpeg.path);
         cmd.args(["-hide_banner", "-v", "error"]);
         if source_in_ms > 0 {

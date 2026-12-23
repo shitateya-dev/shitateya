@@ -1208,26 +1208,29 @@ fn load_layer_frame(layer: &ActiveFrameLayer) -> Option<RgbaImage> {
         if layer.local_time_ms > 0 {
             let pre_sec = (target_sec - 0.15).max(0.0);
             let rel_end_sec = (target_sec - pre_sec) + 0.000_005;
-            let active_frame = Command::new(&ffmpeg.path)
-                .args([
-                    "-v",
-                    "error",
-                    "-ss",
-                    &format!("{pre_sec:.6}"),
-                    "-i",
-                    &layer.source_path,
-                    "-vf",
-                    &format!("settb=1/1000000,trim=end={rel_end_sec:.6},reverse"),
-                    "-frames:v",
-                    "1",
-                    "-f",
-                    "image2pipe",
-                    "-vcodec",
-                    "png",
-                    "pipe:1",
-                ])
-                .output()
-                .ok()?;
+            let active_frame = {
+                let _ffmpeg_guard = crate::shared::observability::enter_ffmpeg_process();
+                Command::new(&ffmpeg.path)
+                    .args([
+                        "-v",
+                        "error",
+                        "-ss",
+                        &format!("{pre_sec:.6}"),
+                        "-i",
+                        &layer.source_path,
+                        "-vf",
+                        &format!("settb=1/1000000,trim=end={rel_end_sec:.6},reverse"),
+                        "-frames:v",
+                        "1",
+                        "-f",
+                        "image2pipe",
+                        "-vcodec",
+                        "png",
+                        "pipe:1",
+                    ])
+                    .output()
+                    .ok()?
+            };
             if active_frame.status.success() && !active_frame.stdout.is_empty() {
                 return image::load_from_memory_with_format(&active_frame.stdout, ImageFormat::Png)
                     .ok()
@@ -1237,24 +1240,27 @@ fn load_layer_frame(layer: &ActiveFrameLayer) -> Option<RgbaImage> {
 
         // Direct seek for `local_time_ms == 0` (matches export `-ss source_in`) and fallback
         // for very low-FPS sources where no frame fell inside `[pre_sec, target_sec]`.
-        let direct_seek = Command::new(&ffmpeg.path)
-            .args([
-                "-v",
-                "error",
-                "-ss",
-                &format!("{target_sec:.6}"),
-                "-i",
-                &layer.source_path,
-                "-frames:v",
-                "1",
-                "-f",
-                "image2pipe",
-                "-vcodec",
-                "png",
-                "pipe:1",
-            ])
-            .output()
-            .ok()?;
+        let direct_seek = {
+            let _ffmpeg_guard = crate::shared::observability::enter_ffmpeg_process();
+            Command::new(&ffmpeg.path)
+                .args([
+                    "-v",
+                    "error",
+                    "-ss",
+                    &format!("{target_sec:.6}"),
+                    "-i",
+                    &layer.source_path,
+                    "-frames:v",
+                    "1",
+                    "-f",
+                    "image2pipe",
+                    "-vcodec",
+                    "png",
+                    "pipe:1",
+                ])
+                .output()
+                .ok()?
+        };
         if direct_seek.status.success() && !direct_seek.stdout.is_empty() {
             return image::load_from_memory_with_format(&direct_seek.stdout, ImageFormat::Png)
                 .ok()
@@ -1262,26 +1268,29 @@ fn load_layer_frame(layer: &ActiveFrameLayer) -> Option<RgbaImage> {
         }
 
         // Hold the last valid source frame when seek passes EOF (matches export's `tpad=stop_mode=clone`).
-        let tail_hold = Command::new(&ffmpeg.path)
-            .args([
-                "-v",
-                "error",
-                "-sseof",
-                "-0.25",
-                "-i",
-                &layer.source_path,
-                "-vf",
-                "reverse",
-                "-frames:v",
-                "1",
-                "-f",
-                "image2pipe",
-                "-vcodec",
-                "png",
-                "pipe:1",
-            ])
-            .output()
-            .ok()?;
+        let tail_hold = {
+            let _ffmpeg_guard = crate::shared::observability::enter_ffmpeg_process();
+            Command::new(&ffmpeg.path)
+                .args([
+                    "-v",
+                    "error",
+                    "-sseof",
+                    "-0.25",
+                    "-i",
+                    &layer.source_path,
+                    "-vf",
+                    "reverse",
+                    "-frames:v",
+                    "1",
+                    "-f",
+                    "image2pipe",
+                    "-vcodec",
+                    "png",
+                    "pipe:1",
+                ])
+                .output()
+                .ok()?
+        };
         if tail_hold.status.success() && !tail_hold.stdout.is_empty() {
             return image::load_from_memory_with_format(&tail_hold.stdout, ImageFormat::Png)
                 .ok()
@@ -1290,6 +1299,7 @@ fn load_layer_frame(layer: &ActiveFrameLayer) -> Option<RgbaImage> {
     }
 
     // t=0 or final fallback for ultra-short / single-frame clips
+    let _ffmpeg_guard = crate::shared::observability::enter_ffmpeg_process();
     let fallback = Command::new(&ffmpeg.path)
         .args([
             "-v",

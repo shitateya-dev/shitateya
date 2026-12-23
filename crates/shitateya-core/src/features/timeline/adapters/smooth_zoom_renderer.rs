@@ -1451,7 +1451,13 @@ fn feed_layer_to_fifo(
     // 素材の準備（静止画は 1 回だけ読み込み不透明判定も 1 回で済ませる）
     let mut still_img: Option<(RgbaImage, bool)> = None;
     let mut cached_seq_img: Option<(String, RgbaImage, bool)> = None;
-    let mut video_decoder: Option<(Child, u32, u32, Vec<u8>)> = None;
+    let mut video_decoder: Option<(
+        Child,
+        u32,
+        u32,
+        Vec<u8>,
+        crate::shared::observability::FfmpegProcessGuard,
+    )> = None;
 
     if is_model3d || is_image_sequence {
         // Rendered frame-by-frame via `model3d_renderer` or `ImageSequenceClipSpec`
@@ -1469,9 +1475,10 @@ fn feed_layer_to_fifo(
     } else {
         let (src_w, src_h) =
             probe_decoded_video_dimensions(ffmpeg_path, &layer.source_path, layer.source_in_ms)?;
-        let child = spawn_video_frame_decoder(ffmpeg_path, layer, rate, frame_count)?;
+        let (child, ffmpeg_guard) =
+            spawn_video_frame_decoder(ffmpeg_path, layer, rate, frame_count)?;
         let raw_buf = vec![0u8; (src_w as usize) * (src_h as usize) * 4];
-        video_decoder = Some((child, src_w, src_h, raw_buf));
+        video_decoder = Some((child, src_w, src_h, raw_buf, ffmpeg_guard));
     }
 
     // FIFO を書き込み用に開く（FFmpeg が読み取り側を開くまでここで待機）
@@ -1758,7 +1765,7 @@ fn feed_layer_to_fifo(
                         }
                     }
                 }
-            } else if let Some((ref mut child, src_w, src_h, ref mut raw_buf)) = video_decoder {
+            } else if let Some((ref mut child, src_w, src_h, ref mut raw_buf, _)) = video_decoder {
                 let stdout = child
                     .stdout
                     .as_mut()
@@ -2358,7 +2365,15 @@ fn write_model3d_rendered_run(
 }
 
 #[cfg(unix)]
-pub(crate) fn cleanup_video_decoder(decoder: Option<(Child, u32, u32, Vec<u8>)>) {
+pub(crate) fn cleanup_video_decoder(
+    decoder: Option<(
+        Child,
+        u32,
+        u32,
+        Vec<u8>,
+        crate::shared::observability::FfmpegProcessGuard,
+    )>,
+) {
     cleanup_decoder(decoder);
 }
 
@@ -2377,13 +2392,21 @@ pub(crate) fn spawn_video_decoder_for_matte(
     layer: &VideoLayerPlan,
     rate: RationalFps,
     frame_count: u32,
-) -> Result<Child, String> {
+) -> Result<(Child, crate::shared::observability::FfmpegProcessGuard), String> {
     spawn_video_frame_decoder(ffmpeg_path, layer, rate, frame_count)
 }
 
 #[cfg(unix)]
-fn cleanup_decoder(decoder: Option<(Child, u32, u32, Vec<u8>)>) {
-    if let Some((mut child, _, _, _)) = decoder {
+fn cleanup_decoder(
+    decoder: Option<(
+        Child,
+        u32,
+        u32,
+        Vec<u8>,
+        crate::shared::observability::FfmpegProcessGuard,
+    )>,
+) {
+    if let Some((mut child, _, _, _, _ffmpeg_guard)) = decoder {
         let _ = child.kill();
         let _ = child.wait();
     }
@@ -2397,6 +2420,7 @@ fn probe_decoded_video_dimensions(
     source_in_ms: u32,
 ) -> Result<(u32, u32), String> {
     let probe_once = |with_seek: bool| -> Option<(u32, u32)> {
+        let _ffmpeg_guard = crate::shared::observability::enter_ffmpeg_process();
         let mut cmd = Command::new(ffmpeg_path);
         cmd.args(["-v", "error"]);
         if with_seek && source_in_ms > 0 {
@@ -2469,7 +2493,7 @@ fn spawn_video_frame_decoder(
     layer: &VideoLayerPlan,
     rate: RationalFps,
     frame_count: u32,
-) -> Result<Child, String> {
+) -> Result<(Child, crate::shared::observability::FfmpegProcessGuard), String> {
     let dur_sec = if layer.duration_frames.is_some() {
         (f64::from(frame_count) / rate.as_f64()) + 0.05
     } else {
@@ -2478,6 +2502,7 @@ fn spawn_video_frame_decoder(
     let source_dur_sec = (dur_sec * layer.speed).max(0.1) + 0.5;
     let vf = build_video_decoder_retime_filter(layer, rate, frame_count);
 
+    let ffmpeg_guard = crate::shared::observability::enter_ffmpeg_process();
     let mut cmd = Command::new(ffmpeg_path);
     cmd.args(["-v", "error"]);
     if layer.source_in_ms > 0 {
@@ -2506,5 +2531,6 @@ fn spawn_video_frame_decoder(
     .stderr(Stdio::null());
 
     cmd.spawn()
+        .map(|child| (child, ffmpeg_guard))
         .map_err(|err| format!("動画デコーダ ffmpeg の起動に失敗しました: {err}"))
 }

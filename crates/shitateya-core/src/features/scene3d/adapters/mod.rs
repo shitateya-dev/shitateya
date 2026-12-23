@@ -258,6 +258,7 @@ impl Scene3DVideoExportPort for FfmpegScene3DVideoAdapter {
 
         cmd.arg(&tmp_guard.path);
 
+        let _ffmpeg_guard = crate::shared::observability::enter_ffmpeg_process();
         let result = cmd
             .output()
             .map_err(|err| Scene3DError::ExportError(format!("failed to invoke ffmpeg: {err}")))?;

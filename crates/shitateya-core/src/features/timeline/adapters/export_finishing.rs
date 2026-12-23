@@ -228,6 +228,7 @@ fn measure_pcm_loudness(
         encoder_true_peak(target),
         target.loudness_range_lu,
     );
+    let _ffmpeg_guard = crate::shared::observability::enter_ffmpeg_process();
     let output = Command::new(ffmpeg)
         .args([
             "-hide_banner",
@@ -326,6 +327,7 @@ pub fn parse_ebur128_summary(stderr: &str) -> Option<OutputLoudness> {
 
 /// 書き出したファイルの音を ebur128（真のピーク付き）で測る。測れなければ理由を返す。
 fn measure_output_loudness(ffmpeg: &Path, media: &Path) -> Result<OutputLoudness, String> {
+    let _ffmpeg_guard = crate::shared::observability::enter_ffmpeg_process();
     let output = Command::new(ffmpeg)
         .args(["-hide_banner", "-nostats", "-i"])
         .arg(media)

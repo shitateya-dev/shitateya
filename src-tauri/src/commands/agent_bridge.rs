@@ -3,7 +3,8 @@ use tauri::State;
 use crate::commands::photo::MEDIA_PROTOCOL_SCHEME;
 use crate::commands::AppState;
 use crate::contracts::{
-    AgentBridgeStatusDto, AgentSyncEventDto, AppError, AppInfoDto, McpToolDescriptorDto,
+    AgentBridgeStatusDto, AgentSyncEventDto, AppError, AppInfoDto, ClientTelemetryEventInputDto,
+    McpToolDescriptorDto,
 };
 
 #[tauri::command]
@@ -74,4 +75,10 @@ pub fn list_mcp_tools(state: State<'_, AppState>) -> Vec<McpToolDescriptorDto> {
             description: tool.description,
         })
         .collect()
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn record_client_telemetry_event(input: ClientTelemetryEventInputDto) -> Result<(), AppError> {
+    crate::observability::record_client_telemetry_event(input)
 }

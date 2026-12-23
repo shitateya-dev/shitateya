@@ -1134,6 +1134,7 @@ fn run_export_ffmpeg(
                 finish,
             );
             let spawn_args = with_ffmpeg_progress_args(&args);
+            let _ffmpeg_guard = crate::shared::observability::enter_ffmpeg_process();
             let child = Command::new(ffmpeg_path)
                 .args(&spawn_args)
                 .stdin(Stdio::null())
@@ -1213,6 +1214,7 @@ fn run_export_ffmpeg(
         finish,
     );
     let spawn_args = with_ffmpeg_progress_args(&args);
+    let _ffmpeg_guard = crate::shared::observability::enter_ffmpeg_process();
     let child = Command::new(ffmpeg_path)
         .args(&spawn_args)
         .stdin(Stdio::null())

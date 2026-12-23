@@ -174,6 +174,7 @@ pub fn export_cel_timesheet_mp4_with_speed(
     let mut tmp_guard = reserve_temp_cel_video_path(output_path)?;
     let size_arg = format!("{width}x{height}");
     let fps_arg = sheet.fps.to_string();
+    let _ffmpeg_guard = crate::shared::observability::enter_ffmpeg_process();
     let mut child = Command::new(&ffmpeg.path)
         .args([
             "-y",

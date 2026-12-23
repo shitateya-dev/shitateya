@@ -165,7 +165,9 @@ pub fn run_cli(args: &[String]) -> i32 {
     let app = ShitateyaApp::new();
     let executor = ShitateyaMcpExecutor::new(&app, "headless:cli");
 
-    match subcommand {
+    let obs_start =
+        shitateya_core::shared::observability::is_otel_enabled().then(std::time::Instant::now);
+    let code = match subcommand {
         "info" => {
             let ffmpeg_available = is_media_binary_available(MediaBinary::Ffmpeg);
             let ffprobe_available = is_media_binary_available(MediaBinary::Ffprobe);
@@ -205,7 +207,17 @@ pub fn run_cli(args: &[String]) -> i32 {
         "bundle-projects" => run_cli_bundle_projects(&executor, sub_args, spec.usage),
         "extract-bundle-project" => run_cli_extract_bundle_project(&executor, sub_args, spec.usage),
         _ => unreachable!("subcommand validated against CLI_SUBCOMMANDS"),
+    };
+    if let Some(started) = obs_start {
+        let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+        let ok = code == 0;
+        shitateya_core::shared::observability::record_ipc(
+            &format!("cli.{subcommand}"),
+            elapsed_ms,
+            ok,
+        );
     }
+    code
 }
 
 fn run_cli_create(executor: &ShitateyaMcpExecutor<'_>, args: &[String]) -> i32 {

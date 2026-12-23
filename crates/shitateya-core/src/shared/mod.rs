@@ -2,3 +2,4 @@
 
 pub mod font_catalog;
 pub mod image_io;
+pub mod observability;

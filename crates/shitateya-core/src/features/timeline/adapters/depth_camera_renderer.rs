@@ -771,6 +771,7 @@ fn extract_video_frame_rgba_for_depth(
 ) -> Option<RgbaImage> {
     let ffmpeg = resolve_media_binary(MediaBinary::Ffmpeg).ok()?;
     let seek_sec = source_time_sec.max(0.0);
+    let _ffmpeg_guard = crate::shared::observability::enter_ffmpeg_process();
     let output = Command::new(&ffmpeg.path)
         .args([
             "-hide_banner",
