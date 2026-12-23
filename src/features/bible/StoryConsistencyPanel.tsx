@@ -408,6 +408,8 @@ export function StoryConsistencyPanel({
   const [isCopyingExport, setIsCopyingExport] = useState(false);
   const [isReadingImportFile, setIsReadingImportFile] = useState(false);
 
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const searchQueryRef = useRef("");
   const lastSnapshotRef = useRef<SourceIntegritySnapshot | null>(null);
   const isMountedRef = useRef(true);
   const asyncEpochRef = useRef(0);
@@ -416,6 +418,12 @@ export function StoryConsistencyPanel({
   const importReadingRef = useRef(false);
   const pendingRevokeRef = useRef<Map<ReturnType<typeof setTimeout>, string>>(new Map());
   const escapeRepeatSuppressedRef = useRef(false);
+  const escapeKeyHeldRef = useRef(false);
+
+  const updateSearchQuery = useCallback((value: string) => {
+    searchQueryRef.current = value;
+    setSearchQuery(value);
+  }, []);
 
   const contextKey = useMemo(() => resolveContextKey(context), [context]);
   const prevScopeIdentityRef = useRef(`${scopeKey}::${contextKey}`);
@@ -440,19 +448,16 @@ export function StoryConsistencyPanel({
   }, []);
 
   const showActionFeedback = useCallback((tone: "ok" | "error", text: string) => {
-    if (tone === "error") {
-      setExchangeFeedback(null);
-      setEvalFormError(null);
-    } else {
-      setExchangeFeedback((prev) => (prev?.tone === "error" ? null : prev));
-      setEvalFormError(null);
-    }
+    setExchangeFeedback(null);
+    setEvalFormError(null);
+    setEvalInvalidField(null);
     setActionFeedback({ tone, text });
   }, []);
 
   const showExchangeFeedback = useCallback((tone: "ok" | "error", text: string) => {
     setActionFeedback(null);
     setEvalFormError(null);
+    setEvalInvalidField(null);
     setExchangeFeedback({ tone, text });
   }, []);
 
@@ -508,7 +513,7 @@ export function StoryConsistencyPanel({
     setExceptionReasonDraft("");
     setDecisionNoteDraft("");
     setActionFeedback(null);
-    setSearchQuery("");
+    updateSearchQuery("");
     setDispositionFilter("all");
     setShowExchangeDrawer(false);
     setExportFormat("markdown");
@@ -521,7 +526,7 @@ export function StoryConsistencyPanel({
     setShowAddDraftForm(false);
     clearAddDraftFormFields();
     resetEvalFormState();
-  }, [scopeKey, contextKey, clearAddDraftFormFields, resetEvalFormState]);
+  }, [scopeKey, contextKey, clearAddDraftFormFields, resetEvalFormState, updateSearchQuery]);
 
   const timelineCuts = useMemo(
     () => extractTimelineCuts(timeline, castingDocument.manualCuts, context.projectId),
@@ -614,43 +619,72 @@ export function StoryConsistencyPanel({
   useEffect(() => {
     if (!hasAnyModalOverlay) {
       escapeRepeatSuppressedRef.current = false;
+      escapeKeyHeldRef.current = false;
       return;
     }
     const handleCaptureKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
-      escapeRepeatSuppressedRef.current = Boolean(event.repeat || isImeComposingKeyEvent(event));
+      if (isImeComposingKeyEvent(event)) return;
+      escapeRepeatSuppressedRef.current = Boolean(event.repeat);
     };
-    window.addEventListener("keydown", handleCaptureKeyDown, true);
-    return () => {
-      window.removeEventListener("keydown", handleCaptureKeyDown, true);
+    const handleKeyUp = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      escapeKeyHeldRef.current = false;
       escapeRepeatSuppressedRef.current = false;
     };
+    const handleWindowBlur = () => {
+      escapeKeyHeldRef.current = false;
+      escapeRepeatSuppressedRef.current = false;
+    };
+    window.addEventListener("keydown", handleCaptureKeyDown, true);
+    window.addEventListener("keyup", handleKeyUp, true);
+    window.addEventListener("blur", handleWindowBlur);
+    return () => {
+      window.removeEventListener("keydown", handleCaptureKeyDown, true);
+      window.removeEventListener("keyup", handleKeyUp, true);
+      window.removeEventListener("blur", handleWindowBlur);
+      escapeRepeatSuppressedRef.current = false;
+      escapeKeyHeldRef.current = false;
+    };
   }, [hasAnyModalOverlay]);
+
+  const handleModalEscape = useCallback(
+    (closeOverlay: () => void) => {
+      if (escapeKeyHeldRef.current || escapeRepeatSuppressedRef.current) {
+        escapeRepeatSuppressedRef.current = false;
+        return;
+      }
+      escapeKeyHeldRef.current = true;
+      if (
+        typeof document !== "undefined" &&
+        searchInputRef.current &&
+        document.activeElement === searchInputRef.current &&
+        searchQueryRef.current.length > 0
+      ) {
+        updateSearchQuery("");
+        return;
+      }
+      closeOverlay();
+    },
+    [updateSearchQuery],
+  );
 
   useEffect(() => {
     if (!isExchangeDrawerVisible) return;
     return registerModalEscapeHandler(() => {
-      if (escapeRepeatSuppressedRef.current) {
-        escapeRepeatSuppressedRef.current = false;
-        return;
-      }
-      setShowExchangeDrawer(false);
+      handleModalEscape(() => setShowExchangeDrawer(false));
     });
-  }, [isExchangeDrawerVisible]);
+  }, [isExchangeDrawerVisible, handleModalEscape]);
 
   useEffect(() => {
     if (!isAddDraftFormVisible) return;
     return registerModalEscapeHandler(() => {
-      if (escapeRepeatSuppressedRef.current) {
-        escapeRepeatSuppressedRef.current = false;
-        return;
-      }
-      setShowAddDraftForm(false);
+      handleModalEscape(() => setShowAddDraftForm(false));
     });
-  }, [isAddDraftFormVisible]);
+  }, [isAddDraftFormVisible, handleModalEscape]);
 
   const handleClearFilters = () => {
-    setSearchQuery("");
+    updateSearchQuery("");
     setDispositionFilter("all");
     storyConsistencyActions.setKindFilter("all");
     storyConsistencyActions.setCategoryFilter("all");
@@ -658,11 +692,11 @@ export function StoryConsistencyPanel({
 
   const handleSearchKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
     if (isImeComposingKeyEvent(event) || event.repeat) return;
-    if (event.key === "Escape" && searchQuery.length > 0) {
+    if (event.key === "Escape" && searchQueryRef.current.length > 0) {
       event.preventDefault();
       event.stopPropagation();
       event.nativeEvent.stopImmediatePropagation?.();
-      setSearchQuery("");
+      updateSearchQuery("");
     }
   };
 
@@ -1444,11 +1478,12 @@ export function StoryConsistencyPanel({
               <div className="relative flex min-w-0 w-full flex-1 items-center sm:min-w-[200px] sm:max-w-[300px]">
                 <Search className="pointer-events-none absolute left-2 h-3 w-3 text-[var(--text-muted)]" />
                 <input
+                  ref={searchInputRef}
                   type="text"
                   data-testid="consistency-search-input"
                   aria-label="指摘をキーワード検索"
                   value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
+                  onChange={(e) => updateSearchQuery(e.target.value)}
                   onKeyDown={handleSearchKeyDown}
                   placeholder="見出し・説明・カット名・設定名で検索…"
                   className="h-[24px] w-full rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-canvas)] pl-6 pr-2 text-[11px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"

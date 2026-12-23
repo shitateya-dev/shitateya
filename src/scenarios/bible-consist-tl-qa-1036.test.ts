@@ -4,18 +4,17 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  handleStudioPriorityShortcutKeyDown,
   hasActiveModalEscapeHandler,
   invokeTopModalEscapeHandler,
   registerModalEscapeHandler,
 } from "../app/useStudioShortcuts";
+import type { StudioStateController } from "../app/useStudioState";
 import {
   applyFlashbackStoryTimelineDemo,
   applyStoryConsistencyBenchmarkDemo,
   bibleVersionActions,
-  createEmptyBibleVersionDocument,
-  createEmptyShotCastingDocument,
   getBibleVersionState,
-  getScopedStoryEvents,
   getShotCastingState,
   getStoryConsistencyState,
   getStoryTimelineState,
@@ -31,7 +30,6 @@ import {
 } from "../features/bible";
 import { CONSISTENCY_PACK_FORMAT } from "../features/bible/storyConsistencyExport";
 import { LICENSED_CONSISTENCY_SAMPLE_TITLE } from "../features/bible/storyConsistencyPresets";
-import { createEmptyStoryTimelineDocument } from "../features/bible/storyTimelineEngine";
 import { STORY_TIMELINE_PACK_FORMAT } from "../features/bible/storyTimelineExport";
 
 const REPO_ROOT = process.cwd();
@@ -226,6 +224,9 @@ class TestElement extends TestNode {
     if (v && this.ownerDocument) {
       this.appendChild(new TestText(String(v), this.ownerDocument));
     }
+  }
+  get children(): TestElement[] {
+    return this.childNodes.filter((c): c is TestElement => c instanceof TestElement);
   }
   get options(): TestElement[] {
     return this.querySelectorAll("option");
@@ -460,17 +461,56 @@ class MockWindow {
       list.filter((item) => !(item.fn === fn && item.capture === capture)),
     );
   }
-  dispatchKeyDown(ev: { key: string; repeat?: boolean; isComposing?: boolean; keyCode?: number }) {
+  dispatchKeyDown(ev: {
+    key: string;
+    code?: string;
+    repeat?: boolean;
+    isComposing?: boolean;
+    keyCode?: number;
+    target?: EventTarget | null;
+  }) {
+    let stoppedImmediate = false;
     const eventObj = {
       key: ev.key,
+      code: ev.code ?? ev.key,
+      metaKey: false,
+      ctrlKey: false,
+      shiftKey: false,
+      altKey: false,
       repeat: Boolean(ev.repeat),
       isComposing: Boolean(ev.isComposing),
       keyCode: ev.keyCode ?? 0,
+      target: ev.target ?? this.document.activeElement ?? null,
+      preventDefault() {},
+      stopPropagation() {},
+      stopImmediatePropagation() {
+        stoppedImmediate = true;
+      },
+    };
+    const list = [...(this.listeners.get("keydown") ?? [])];
+    for (const item of list) {
+      if (item.capture) {
+        item.fn(eventObj);
+        if (stoppedImmediate) return;
+      }
+    }
+    for (const item of list) {
+      if (!item.capture) {
+        item.fn(eventObj);
+        if (stoppedImmediate) return;
+      }
+    }
+  }
+  dispatchKeyUp(ev: { key: string; code?: string; target?: EventTarget | null }) {
+    const eventObj = {
+      key: ev.key,
+      code: ev.code ?? ev.key,
+      target: ev.target ?? this.document.activeElement ?? null,
       preventDefault() {},
       stopPropagation() {},
       stopImmediatePropagation() {},
     };
-    const list = [...(this.listeners.get("keydown") ?? [])];
+    const list = [...(this.listeners.get("keyup") ?? [])];
     for (const item of list) {
       if (item.capture) item.fn(eventObj);
     }
@@ -611,17 +651,48 @@ function seedTimelineDemo(context: WorldBibleContext = CONTEXT_A) {
   });
 }
 
-function dispatchEscapeWithCapture(
+const FAKE_STUDIO_CONTROLLER = {
+  exportModalOpen: false,
+  workspace: "photo",
+  activeStudioMode: "bible",
+} as unknown as StudioStateController;
+
+function installPriorityShortcutCaptureListener(env: HarnessEnv): () => void {
+  const listener = (ev: unknown) => {
+    handleStudioPriorityShortcutKeyDown(
+      ev as Parameters<typeof handleStudioPriorityShortcutKeyDown>[0],
+      FAKE_STUDIO_CONTROLLER,
+      { activeStudioMode: "bible" },
+    );
+  };
+  env.win.addEventListener("keydown", listener, true);
+  return () => env.win.removeEventListener("keydown", listener, true);
+}
+
+function dispatchEscapeWithRealShortcuts(
   env: HarnessEnv,
-  opts?: { repeat?: boolean; isComposing?: boolean; keyCode?: number },
+  opts?: {
+    repeat?: boolean;
+    isComposing?: boolean;
+    keyCode?: number;
+    target?: TestElement | null;
+  },
 ) {
   act(() => {
-    env.win.dispatchKeyDown({ key: "Escape", ...opts });
-    if (!opts?.repeat && !opts?.isComposing && opts?.keyCode !== 229) {
-      invokeTopModalEscapeHandler();
-    } else {
-      invokeTopModalEscapeHandler();
-    }
+    env.win.dispatchKeyDown({
+      key: "Escape",
+      code: "Escape",
+      repeat: opts?.repeat,
+      isComposing: opts?.isComposing,
+      keyCode: opts?.keyCode,
+      target: (opts?.target ?? env.doc.activeElement) as unknown as EventTarget | null,
+    });
+  });
+}
+
+function releaseEscapeKey(env: HarnessEnv) {
+  act(() => {
+    env.win.dispatchKeyUp({ key: "Escape", code: "Escape" });
   });
 }
 
@@ -815,133 +886,216 @@ describe("Issue #1036: StoryConsistencyPanel & StoryTimelinePanel 実DOM QA 検�
       mustQuery(env.container, '[data-testid="consistency-feedback-banner"]').getAttribute("role"),
     ).toBe("status");
     expect(env.container.querySelector('[role="alert"]')).toBeNull();
+
+    // Switching from eval numeric error to action feedback clears evalInvalidField (no orphaned aria-invalid)
+    act(() => {
+      typeValue(manualMissed, "bad");
+      manualMissed.blur();
+    });
+    expect(manualMissed.getAttribute("aria-invalid")).toBe("true");
+    act(() => {
+      mustQuery(env.container, '[data-testid="consistency-recheck-btn"]').click();
+    });
+    expect(env.container.querySelector('[data-testid="consistency-eval-error"]')).toBeNull();
+    expect(manualMissed.getAttribute("aria-invalid")).toBeNull();
+    expect(manualMissed.getAttribute("aria-describedby")).toBeNull();
   });
 
-  it("シナリオ 2: 両パネル LIFO Escape・event.repeat/IME 保護・非表示/空状態残留ゼロ・検索優先・window blur 非消去", () => {
-    seedConsistencyDemo(CONTEXT_A);
-    renderConsistency(env, CONTEXT_A);
+  it("シナリオ 2: useStudioShortcuts 先行 capture 下での検索欄 Escape 優先・repeat ラッチ・select repeat 後回復・空状態 LIFO・window blur 非消去", () => {
+    const removePriority = installPriorityShortcutCaptureListener(env);
+    try {
+      seedConsistencyDemo(CONTEXT_A);
+      renderConsistency(env, CONTEXT_A);
 
-    // Open exchange drawer, type search text, verify window blur keeps drafts
-    act(() => {
-      mustQuery(env.container, '[data-testid="consistency-exchange-toggle-btn"]').click();
-    });
-    expect(hasActiveModalEscapeHandler()).toBe(true);
-    const searchInput = mustQuery(env.container, '[data-testid="consistency-search-input"]');
-    const importInput = mustQuery(env.container, '[data-testid="consistency-import-input"]');
-    act(() => {
-      typeValue(searchInput, "アオイ");
-      typeValue(importInput, '{"draft":true}');
-      env.win.dispatchBlur();
-    });
-    expect(searchInput.value).toBe("アオイ");
-    expect(importInput.value).toBe('{"draft":true}');
+      // Open exchange drawer, type search text, verify window blur keeps drafts
+      act(() => {
+        mustQuery(env.container, '[data-testid="consistency-exchange-toggle-btn"]').click();
+      });
+      expect(hasActiveModalEscapeHandler()).toBe(true);
+      const searchInput = mustQuery(env.container, '[data-testid="consistency-search-input"]');
+      const importInput = mustQuery(env.container, '[data-testid="consistency-import-input"]');
+      act(() => {
+        typeValue(searchInput, "アオイ");
+        typeValue(importInput, '{"draft":true}');
+        env.win.dispatchBlur();
+      });
+      expect(searchInput.value).toBe("アオイ");
+      expect(importInput.value).toBe('{"draft":true}');
 
-    // Non-empty search Escape clears search and stops propagation to global Escape
-    let searchEscResult = { stoppedImmediate: false, stoppedProp: false, prevented: false };
-    act(() => {
-      searchEscResult = pressKey(searchInput, "Escape");
-    });
-    expect(searchInput.value).toBe("");
-    expect(searchEscResult.stoppedImmediate).toBe(true);
-    expect(searchEscResult.stoppedProp).toBe(true);
-    expect(
-      env.container.querySelector('[data-testid="consistency-exchange-drawer"]'),
-    ).not.toBeNull();
+      // Focus search input while drawer is open: 1st Escape clears search (drawer stays open), repeat does NOT close drawer
+      act(() => {
+        searchInput.focus();
+      });
+      dispatchEscapeWithRealShortcuts(env, { repeat: false, target: searchInput });
+      expect(searchInput.value).toBe("");
+      expect(
+        env.container.querySelector('[data-testid="consistency-exchange-drawer"]'),
+      ).not.toBeNull();
+      dispatchEscapeWithRealShortcuts(env, { repeat: true, target: searchInput });
+      expect(
+        env.container.querySelector('[data-testid="consistency-exchange-drawer"]'),
+      ).not.toBeNull();
+      releaseEscapeKey(env);
 
-    // Repeated / IME Escape does NOT close drawer
-    dispatchEscapeWithCapture(env, { repeat: true });
-    expect(
-      env.container.querySelector('[data-testid="consistency-exchange-drawer"]'),
-    ).not.toBeNull();
-    dispatchEscapeWithCapture(env, { isComposing: true });
-    expect(
-      env.container.querySelector('[data-testid="consistency-exchange-drawer"]'),
-    ).not.toBeNull();
+      // Select target repeat Escape + keyup must NOT swallow next single Escape
+      const dispSelect = mustQuery(env.container, '[data-testid="consistency-disposition-filter"]');
+      dispatchEscapeWithRealShortcuts(env, { repeat: true, target: dispSelect });
+      releaseEscapeKey(env);
 
-    // Real Escape closes drawer & leaves zero handlers
-    dispatchEscapeWithCapture(env);
-    expect(env.container.querySelector('[data-testid="consistency-exchange-drawer"]')).toBeNull();
-    expect(hasActiveModalEscapeHandler()).toBe(false);
+      // IME Escape does NOT close drawer
+      dispatchEscapeWithRealShortcuts(env, { isComposing: true });
+      dispatchEscapeWithRealShortcuts(env, { keyCode: 229 });
+      expect(
+        env.container.querySelector('[data-testid="consistency-exchange-drawer"]'),
+      ).not.toBeNull();
 
-    // Hidden add-draft form on subtab switch unregisters Escape handler
-    act(() => {
-      storyConsistencyActions.setActiveSubView("cuts");
-    });
-    renderConsistency(env, CONTEXT_A);
-    act(() => {
-      mustQuery(env.container, '[data-testid="consistency-add-draft-toggle-btn"]').click();
-    });
-    expect(hasActiveModalEscapeHandler()).toBe(true);
-    act(() => {
-      storyConsistencyActions.setActiveSubView("findings");
-    });
-    renderConsistency(env, CONTEXT_A);
-    expect(hasActiveModalEscapeHandler()).toBe(false);
+      // Next single Escape closes drawer -> zero active handlers
+      dispatchEscapeWithRealShortcuts(env, { target: env.doc.body });
+      releaseEscapeKey(env);
+      expect(env.container.querySelector('[data-testid="consistency-exchange-drawer"]')).toBeNull();
+      expect(hasActiveModalEscapeHandler()).toBe(false);
 
-    // StoryTimelinePanel LIFO: addEventForm + exchangeDrawer + reorderPreview
-    seedTimelineDemo(CONTEXT_A);
-    renderTimeline(env, CONTEXT_A);
-    act(() => {
-      mustQuery(env.container, '[data-testid="story-timeline-add-event-toggle-btn"]').click();
-    });
-    act(() => {
-      mustQuery(env.container, '[data-testid="story-timeline-exchange-toggle-btn"]').click();
-    });
-    expect(hasActiveModalEscapeHandler()).toBe(true);
-    // Reorder preview (move down event #0) pushes topmost Escape handler
-    act(() => {
-      mustQuery(env.container, '[data-testid="story-timeline-move-down-0"]').click();
-    });
-    expect(
-      env.container.querySelector('[data-testid="story-timeline-reorder-preview"]'),
-    ).not.toBeNull();
+      // Hidden add-draft form on subtab switch unregisters Escape handler
+      act(() => {
+        storyConsistencyActions.setActiveSubView("cuts");
+      });
+      renderConsistency(env, CONTEXT_A);
+      act(() => {
+        mustQuery(env.container, '[data-testid="consistency-add-draft-toggle-btn"]').click();
+      });
+      expect(hasActiveModalEscapeHandler()).toBe(true);
+      act(() => {
+        storyConsistencyActions.setActiveSubView("findings");
+      });
+      renderConsistency(env, CONTEXT_A);
+      expect(hasActiveModalEscapeHandler()).toBe(false);
 
-    // LIFO 1: closes reorder preview only
-    dispatchEscapeWithCapture(env);
-    expect(
-      env.container.querySelector('[data-testid="story-timeline-reorder-preview"]'),
-    ).toBeNull();
-    expect(
-      env.container.querySelector('[data-testid="story-timeline-exchange-drawer"]'),
-    ).not.toBeNull();
-    expect(
-      env.container.querySelector('[data-testid="story-timeline-add-event-form"]'),
-    ).not.toBeNull();
+      // StoryTimelinePanel empty state -> open addEventForm -> open exchangeDrawer -> LIFO closes drawer first!
+      storyTimelineActions.resetAllForTests();
+      renderTimeline(env, CONTEXT_B);
+      act(() => {
+        mustQuery(env.container, '[data-testid="story-timeline-start-add-event-btn"]').click();
+      });
+      act(() => {
+        mustQuery(env.container, '[data-testid="story-timeline-exchange-toggle-btn"]').click();
+      });
+      expect(
+        env.container.querySelector('[data-testid="story-timeline-add-event-form"]'),
+      ).not.toBeNull();
+      expect(
+        env.container.querySelector('[data-testid="story-timeline-exchange-drawer"]'),
+      ).not.toBeNull();
+      dispatchEscapeWithRealShortcuts(env, { target: env.doc.body });
+      releaseEscapeKey(env);
+      expect(
+        env.container.querySelector('[data-testid="story-timeline-exchange-drawer"]'),
+      ).toBeNull();
+      expect(
+        env.container.querySelector('[data-testid="story-timeline-add-event-form"]'),
+      ).not.toBeNull();
+      dispatchEscapeWithRealShortcuts(env, { target: env.doc.body });
+      releaseEscapeKey(env);
+      expect(
+        env.container.querySelector('[data-testid="story-timeline-add-event-form"]'),
+      ).toBeNull();
+      expect(hasActiveModalEscapeHandler()).toBe(false);
 
-    // LIFO 2: closes exchange drawer
-    dispatchEscapeWithCapture(env);
-    expect(
-      env.container.querySelector('[data-testid="story-timeline-exchange-drawer"]'),
-    ).toBeNull();
-    expect(
-      env.container.querySelector('[data-testid="story-timeline-add-event-form"]'),
-    ).not.toBeNull();
+      // StoryTimelinePanel LIFO with populated data: addEventForm + exchangeDrawer + reorderPreview + key hold latch
+      seedTimelineDemo(CONTEXT_A);
+      renderTimeline(env, CONTEXT_A);
+      act(() => {
+        mustQuery(env.container, '[data-testid="story-timeline-add-event-toggle-btn"]').click();
+      });
+      act(() => {
+        mustQuery(env.container, '[data-testid="story-timeline-exchange-toggle-btn"]').click();
+      });
+      const tlSearch = mustQuery(env.container, '[data-testid="story-timeline-search-input"]');
+      const tlNewTitle = mustQuery(env.container, '[data-testid="story-timeline-new-event-title"]');
+      const tlImport = mustQuery(env.container, '[data-testid="story-timeline-import-input"]');
+      act(() => {
+        typeValue(tlSearch, "アオイ");
+        typeValue(tlNewTitle, "保持下書き出来事");
+        typeValue(tlImport, '{"keep":1}');
+        env.win.dispatchBlur();
+      });
+      expect(tlSearch.value).toBe("アオイ");
+      expect(tlNewTitle.value).toBe("保持下書き出来事");
+      expect(tlImport.value).toBe('{"keep":1}');
 
-    // LIFO 3: closes add event form -> zero active handlers
-    dispatchEscapeWithCapture(env);
-    expect(env.container.querySelector('[data-testid="story-timeline-add-event-form"]')).toBeNull();
-    expect(hasActiveModalEscapeHandler()).toBe(false);
+      // Search input Escape clears query first (keeps overlays open)
+      act(() => {
+        tlSearch.focus();
+      });
+      dispatchEscapeWithRealShortcuts(env, { target: tlSearch });
+      expect(tlSearch.value).toBe("");
+      expect(
+        env.container.querySelector('[data-testid="story-timeline-exchange-drawer"]'),
+      ).not.toBeNull();
+      releaseEscapeKey(env);
 
-    // Switching inspectorTab away unregisters addFactForm Escape handler
-    act(() => {
-      mustQuery(env.container, '[data-testid="story-timeline-add-fact-toggle-btn"]').click();
-    });
-    expect(hasActiveModalEscapeHandler()).toBe(true);
-    act(() => {
-      mustQuery(env.container, '[data-testid="story-timeline-inspector-tab-binding"]').click();
-    });
-    expect(hasActiveModalEscapeHandler()).toBe(false);
+      // Reorder preview (move down event #0) pushes topmost Escape handler
+      act(() => {
+        mustQuery(env.container, '[data-testid="story-timeline-move-down-0"]').click();
+      });
+      expect(
+        env.container.querySelector('[data-testid="story-timeline-reorder-preview"]'),
+      ).not.toBeNull();
 
-    // External handler registered below still fires after panel unmounts
-    const outerEsc = vi.fn();
-    const unregOuter = registerModalEscapeHandler(outerEsc);
-    act(() => {
-      env.root.render(null);
-    });
-    expect(invokeTopModalEscapeHandler()).toBe(true);
-    expect(outerEsc).toHaveBeenCalledTimes(1);
-    unregOuter();
-    expect(hasActiveModalEscapeHandler()).toBe(false);
+      // Holding Escape (repeat:false followed by repeat:true) closes ONLY reorder preview
+      dispatchEscapeWithRealShortcuts(env, { repeat: false, target: env.doc.body });
+      dispatchEscapeWithRealShortcuts(env, { repeat: true, target: env.doc.body });
+      expect(
+        env.container.querySelector('[data-testid="story-timeline-reorder-preview"]'),
+      ).toBeNull();
+      expect(
+        env.container.querySelector('[data-testid="story-timeline-exchange-drawer"]'),
+      ).not.toBeNull();
+      expect(
+        env.container.querySelector('[data-testid="story-timeline-add-event-form"]'),
+      ).not.toBeNull();
+      releaseEscapeKey(env);
+
+      // LIFO 2: closes exchange drawer
+      dispatchEscapeWithRealShortcuts(env, { target: env.doc.body });
+      releaseEscapeKey(env);
+      expect(
+        env.container.querySelector('[data-testid="story-timeline-exchange-drawer"]'),
+      ).toBeNull();
+      expect(
+        env.container.querySelector('[data-testid="story-timeline-add-event-form"]'),
+      ).not.toBeNull();
+
+      // LIFO 3: closes add event form -> zero active handlers
+      dispatchEscapeWithRealShortcuts(env, { target: env.doc.body });
+      releaseEscapeKey(env);
+      expect(
+        env.container.querySelector('[data-testid="story-timeline-add-event-form"]'),
+      ).toBeNull();
+      expect(hasActiveModalEscapeHandler()).toBe(false);
+
+      // Switching inspectorTab away unregisters addFactForm Escape handler
+      act(() => {
+        mustQuery(env.container, '[data-testid="story-timeline-add-fact-toggle-btn"]').click();
+      });
+      expect(hasActiveModalEscapeHandler()).toBe(true);
+      act(() => {
+        mustQuery(env.container, '[data-testid="story-timeline-inspector-tab-binding"]').click();
+      });
+      expect(hasActiveModalEscapeHandler()).toBe(false);
+
+      // External handler registered below still fires after panel unmounts
+      const outerEsc = vi.fn();
+      const unregOuter = registerModalEscapeHandler(outerEsc);
+      act(() => {
+        env.root.render(null);
+      });
+      expect(invokeTopModalEscapeHandler()).toBe(true);
+      expect(outerEsc).toHaveBeenCalledTimes(1);
+      unregOuter();
+      expect(hasActiveModalEscapeHandler()).toBe(false);
+    } finally {
+      removePriority();
+    }
   });
 
   it("シナリオ 3: 非同期排他・clipboard 未定義/reject・FileReader フォールバック・5MB 超過クリア・遅延 revoke 清掃・部分失敗 alert・無効ボタン", async () => {
@@ -1216,7 +1370,7 @@ describe("Issue #1036: StoryConsistencyPanel & StoryTimelinePanel 実DOM QA 検�
     expect(env.container.querySelector('[role="alert"]')).toBeNull();
     expect(env.container.querySelector('[data-testid="consistency-exchange-feedback"]')).toBeNull();
 
-    // StoryTimelinePanel cut switch & context switch cleanup
+    // StoryTimelinePanel cut switch clears bindingNoteDraft & delayed async resolve is ignored after context switch
     seedTimelineDemo(CONTEXT_A);
     renderTimeline(env, CONTEXT_A);
     act(() => {
@@ -1224,6 +1378,41 @@ describe("Issue #1036: StoryConsistencyPanel & StoryTimelinePanel 実DOM QA 検�
       mustQuery(env.container, '[data-testid="story-timeline-add-event-toggle-btn"]').click();
       mustQuery(env.container, '[data-testid="story-timeline-exchange-toggle-btn"]').click();
     });
+    const bindingNoteInput = mustQuery(
+      env.container,
+      'input[placeholder="迷っている理由メモ（任意）"]',
+    );
+    act(() => {
+      typeValue(bindingNoteInput, "旧カットの迷いメモ");
+    });
+    expect(bindingNoteInput.value).toBe("旧カットの迷いメモ");
+    const cutRows = env.container.querySelectorAll('[data-testid="story-timeline-cut-row"]');
+    const secondCutBtn = cutRows[1]?.querySelector("button");
+    if (!secondCutBtn) throw new Error("expected second cut row button");
+    act(() => {
+      secondCutBtn.click();
+    });
+    expect(mustQuery(env.container, 'input[placeholder="迷っている理由メモ（任意）"]').value).toBe(
+      "",
+    );
+
+    // Start slow file read that RESOLVES after context switch
+    const tlFileInput = mustQuery(env.container, 'input[type="file"]');
+    let resolveOldTlRead: ((text: string) => void) | undefined;
+    tlFileInput.files = [
+      {
+        name: "old-tl.json",
+        size: 100,
+        text: () =>
+          new Promise<string>((res) => {
+            resolveOldTlRead = res;
+          }),
+      },
+    ];
+    act(() => {
+      fireReactProp(tlFileInput, "onChange", { currentTarget: tlFileInput, target: tlFileInput });
+    });
+
     const newEventTitle = mustQuery(
       env.container,
       '[data-testid="story-timeline-new-event-title"]',
@@ -1236,16 +1425,17 @@ describe("Issue #1036: StoryConsistencyPanel & StoryTimelinePanel 実DOM QA 検�
       storyTimelineActions.syncContext(CONTEXT_B);
     });
     renderTimeline(env, CONTEXT_B);
+    await act(async () => {
+      resolveOldTlRead?.('{"stale":"resolved"}');
+      await Promise.resolve();
+      await Promise.resolve();
+    });
     expect(env.container.querySelector('[data-testid="story-timeline-add-event-form"]')).toBeNull();
     expect(
       env.container.querySelector('[data-testid="story-timeline-exchange-drawer"]'),
     ).toBeNull();
-    expect(
-      getScopedStoryEvents(createEmptyStoryTimelineDocument(), CONTEXT_B.projectId ?? ""),
-    ).toHaveLength(0);
-    // Verify clean empty state works with empty documents
-    expect(createEmptyShotCastingDocument().manualCuts).toHaveLength(0);
-    expect(createEmptyBibleVersionDocument().adoptions).toHaveLength(0);
+    expect(env.container.querySelector('[role="status"]')).toBeNull();
+    expect(env.container.querySelector('[role="alert"]')).toBeNull();
   });
 
   it("シナリオ 5: 両パネルの静的品質・明暗トークン統一・スマホ幅縦積み・既存互換", () => {

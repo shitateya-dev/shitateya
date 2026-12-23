@@ -233,6 +233,8 @@ export function StoryTimelinePanel({
   const [isCopyingExport, setIsCopyingExport] = useState(false);
   const [isReadingImportFile, setIsReadingImportFile] = useState(false);
 
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const searchQueryRef = useRef("");
   const importFileInputRef = useRef<HTMLInputElement | null>(null);
   const isMountedRef = useRef(true);
   const asyncEpochRef = useRef(0);
@@ -241,6 +243,12 @@ export function StoryTimelinePanel({
   const importReadingRef = useRef(false);
   const pendingRevokeRef = useRef<Map<ReturnType<typeof setTimeout>, string>>(new Map());
   const escapeRepeatSuppressedRef = useRef(false);
+  const escapeKeyHeldRef = useRef(false);
+
+  const updateSearchQuery = useCallback((value: string) => {
+    searchQueryRef.current = value;
+    setSearchQuery(value);
+  }, []);
 
   const contextKey = useMemo(() => resolveContextKey(context), [context]);
   const prevScopeIdentityRef = useRef(`${scopeKey}::${contextKey}`);
@@ -312,7 +320,7 @@ export function StoryTimelinePanel({
     setConfirmPhaseDraft("at");
     setAmbiguousCandidatesDraft([]);
     setBindingNoteDraft("");
-    setSearchQuery("");
+    updateSearchQuery("");
     setEventCategoryFilter("all");
     setFactKindFilter("all");
     setShowExchangeDrawer(false);
@@ -324,7 +332,7 @@ export function StoryTimelinePanel({
     }
     setExchangeFeedback(null);
     setActionFeedback(null);
-  }, [scopeKey, contextKey, clearNewEventForm, clearNewFactForm]);
+  }, [scopeKey, contextKey, clearNewEventForm, clearNewFactForm, updateSearchQuery]);
 
   const scopedEvents = useMemo(() => getScopedStoryEvents(doc, scopeKey), [doc, scopeKey]);
   const scopedFacts = useMemo(() => getScopedTemporalFacts(doc, scopeKey), [doc, scopeKey]);
@@ -490,12 +498,13 @@ export function StoryTimelinePanel({
     setBindingNoteDraft("");
   }, [activeCutId]);
 
-  const isExchangeDrawerVisible = scopedEvents.length > 0 && showExchangeDrawer;
+  const isMainViewVisible = scopedEvents.length > 0 || showAddEventForm;
+  const isExchangeDrawerVisible = isMainViewVisible && showExchangeDrawer;
   const isAddEventFormVisible = showAddEventForm;
   const isAddFactFormVisible =
-    scopedEvents.length > 0 && inspectorTab === "event_facts" && showAddFactForm;
+    isMainViewVisible && inspectorTab === "event_facts" && showAddFactForm;
   const isReorderPreviewVisible =
-    scopedEvents.length > 0 && Boolean(reorderPreview && !reorderPreview.isNoOp);
+    isMainViewVisible && Boolean(reorderPreview && !reorderPreview.isNoOp);
   const hasAnyModalOverlay =
     isExchangeDrawerVisible ||
     isAddEventFormVisible ||
@@ -505,62 +514,83 @@ export function StoryTimelinePanel({
   useEffect(() => {
     if (!hasAnyModalOverlay) {
       escapeRepeatSuppressedRef.current = false;
+      escapeKeyHeldRef.current = false;
       return;
     }
     const handleCaptureKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
-      escapeRepeatSuppressedRef.current = Boolean(event.repeat || isImeComposingKeyEvent(event));
+      if (isImeComposingKeyEvent(event)) return;
+      escapeRepeatSuppressedRef.current = Boolean(event.repeat);
     };
-    window.addEventListener("keydown", handleCaptureKeyDown, true);
-    return () => {
-      window.removeEventListener("keydown", handleCaptureKeyDown, true);
+    const handleKeyUp = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      escapeKeyHeldRef.current = false;
       escapeRepeatSuppressedRef.current = false;
     };
+    const handleWindowBlur = () => {
+      escapeKeyHeldRef.current = false;
+      escapeRepeatSuppressedRef.current = false;
+    };
+    window.addEventListener("keydown", handleCaptureKeyDown, true);
+    window.addEventListener("keyup", handleKeyUp, true);
+    window.addEventListener("blur", handleWindowBlur);
+    return () => {
+      window.removeEventListener("keydown", handleCaptureKeyDown, true);
+      window.removeEventListener("keyup", handleKeyUp, true);
+      window.removeEventListener("blur", handleWindowBlur);
+      escapeRepeatSuppressedRef.current = false;
+      escapeKeyHeldRef.current = false;
+    };
   }, [hasAnyModalOverlay]);
+
+  const handleModalEscape = useCallback(
+    (closeOverlay: () => void) => {
+      if (escapeKeyHeldRef.current || escapeRepeatSuppressedRef.current) {
+        escapeRepeatSuppressedRef.current = false;
+        return;
+      }
+      escapeKeyHeldRef.current = true;
+      if (
+        typeof document !== "undefined" &&
+        searchInputRef.current &&
+        document.activeElement === searchInputRef.current &&
+        searchQueryRef.current.length > 0
+      ) {
+        updateSearchQuery("");
+        return;
+      }
+      closeOverlay();
+    },
+    [updateSearchQuery],
+  );
 
   useEffect(() => {
     if (!isExchangeDrawerVisible) return;
     return registerModalEscapeHandler(() => {
-      if (escapeRepeatSuppressedRef.current) {
-        escapeRepeatSuppressedRef.current = false;
-        return;
-      }
-      setShowExchangeDrawer(false);
+      handleModalEscape(() => setShowExchangeDrawer(false));
     });
-  }, [isExchangeDrawerVisible]);
+  }, [isExchangeDrawerVisible, handleModalEscape]);
 
   useEffect(() => {
     if (!isAddEventFormVisible) return;
     return registerModalEscapeHandler(() => {
-      if (escapeRepeatSuppressedRef.current) {
-        escapeRepeatSuppressedRef.current = false;
-        return;
-      }
-      setShowAddEventForm(false);
+      handleModalEscape(() => setShowAddEventForm(false));
     });
-  }, [isAddEventFormVisible]);
+  }, [isAddEventFormVisible, handleModalEscape]);
 
   useEffect(() => {
     if (!isAddFactFormVisible) return;
     return registerModalEscapeHandler(() => {
-      if (escapeRepeatSuppressedRef.current) {
-        escapeRepeatSuppressedRef.current = false;
-        return;
-      }
-      setShowAddFactForm(false);
+      handleModalEscape(() => setShowAddFactForm(false));
     });
-  }, [isAddFactFormVisible]);
+  }, [isAddFactFormVisible, handleModalEscape]);
 
   useEffect(() => {
     if (!isReorderPreviewVisible) return;
     return registerModalEscapeHandler(() => {
-      if (escapeRepeatSuppressedRef.current) {
-        escapeRepeatSuppressedRef.current = false;
-        return;
-      }
-      setPendingReorder(null);
+      handleModalEscape(() => setPendingReorder(null));
     });
-  }, [isReorderPreviewVisible]);
+  }, [isReorderPreviewVisible, handleModalEscape]);
 
   const handleAddEvent = () => {
     const titleVal = validateTextDraft(newEventTitle, {
@@ -756,18 +786,18 @@ export function StoryTimelinePanel({
   };
 
   const handleClearFilters = () => {
-    setSearchQuery("");
+    updateSearchQuery("");
     setEventCategoryFilter("all");
     setFactKindFilter("all");
   };
 
   const handleSearchKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
     if (isImeComposingKeyEvent(event) || event.repeat) return;
-    if (event.key === "Escape" && searchQuery.length > 0) {
+    if (event.key === "Escape" && searchQueryRef.current.length > 0) {
       event.preventDefault();
       event.stopPropagation();
       event.nativeEvent.stopImmediatePropagation?.();
-      setSearchQuery("");
+      updateSearchQuery("");
     }
   };
 
@@ -1154,11 +1184,12 @@ export function StoryTimelinePanel({
         <div className="relative flex min-w-0 w-full flex-1 items-center sm:min-w-[190px] sm:max-w-[280px]">
           <Search className="pointer-events-none absolute left-2 h-3 w-3 text-[var(--text-muted)]" />
           <input
+            ref={searchInputRef}
             type="text"
             data-testid="story-timeline-search-input"
             aria-label="出来事・状態をキーワード検索"
             value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
+            onChange={(e) => updateSearchQuery(e.target.value)}
             onKeyDown={handleSearchKeyDown}
             placeholder="出来事・時期・人物・状態内容で検索…"
             className="h-[24px] w-full rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-canvas)] pl-6 pr-2 text-[11px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
@@ -1466,7 +1497,7 @@ export function StoryTimelinePanel({
                   data-testid="story-timeline-submit-event-btn"
                   disabled={!newEventTitle.trim()}
                   onClick={handleAddEvent}
-                  className="h-[24px] rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2.5 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                  className={`h-[24px] rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2.5 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
                 >
                   年表へ追加
                 </button>
@@ -1556,7 +1587,7 @@ export function StoryTimelinePanel({
                           onClick={() =>
                             setPendingReorder({ eventId: ev.eventId, targetOrder: idx - 1 })
                           }
-                          className="flex h-[20px] w-[20px] items-center justify-center rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                          className={`flex h-[20px] w-[20px] items-center justify-center rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
                         >
                           <ArrowUp className="h-3 w-3" />
                         </button>
@@ -1569,7 +1600,7 @@ export function StoryTimelinePanel({
                           onClick={() =>
                             setPendingReorder({ eventId: ev.eventId, targetOrder: idx + 1 })
                           }
-                          className="flex h-[20px] w-[20px] items-center justify-center rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                          className={`flex h-[20px] w-[20px] items-center justify-center rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
                         >
                           <ArrowDown className="h-3 w-3" />
                         </button>
@@ -1942,7 +1973,7 @@ export function StoryTimelinePanel({
                         ? `上映 #${selectedCutResolved.playbackOrder}「${selectedCutResolved.cut.clipName}」の当時スナップショット`
                         : "選択した年表時点のスナップショット"}
                     </div>
-                    <h3 className="text-[12.5px] font-semibold text-[var(--text-primary)]">
+                    <h3 className="text-[12px] font-semibold text-[var(--text-primary)]">
                       {activeSnapshot.pointLabelJa}
                     </h3>
                   </div>
@@ -2394,7 +2425,7 @@ export function StoryTimelinePanel({
                         data-testid="story-timeline-submit-fact-btn"
                         disabled={!newFactLabel.trim()}
                         onClick={handleAddFact}
-                        className="h-[26px] w-full rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[11px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                        className={`h-[26px] w-full rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[11px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
                       >
                         有効期間付き状態を保存
                       </button>
