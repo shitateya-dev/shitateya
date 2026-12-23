@@ -26,6 +26,10 @@ import {
   releasePointerCaptureSafely,
   trySetPointerCapture,
 } from "../../app/pointerImeGuards";
+import {
+  type StudioRangeSliderBinding,
+  useStudioRangeSliderDrafts,
+} from "../../app/studioCanvasPointerGuards";
 import { clampFinite } from "./audioDspTypes";
 import {
   clampMixerPan,
@@ -266,6 +270,7 @@ interface PanRotaryDialProps {
 }
 
 function PanRotaryDial({ stripId, label, pan, onChange }: PanRotaryDialProps) {
+  const [draftPan, setDraftPan] = useState<number | null>(null);
   const dragOriginRef = useRef<{
     pointerId: number;
     x: number;
@@ -277,7 +282,8 @@ function PanRotaryDial({ stripId, label, pan, onChange }: PanRotaryDialProps) {
   const abortCleanupRef = useRef<(() => void) | null>(null);
   const latestOnChangeRef = useRef(onChange);
   latestOnChangeRef.current = onChange;
-  const clamped = clampMixerPan(pan);
+  const committedPan = clampMixerPan(pan);
+  const clamped = draftPan !== null ? clampMixerPan(draftPan) : committedPan;
   const angleDeg = (clamped / 100) * 135;
 
   const cx = 18;
@@ -299,9 +305,7 @@ function PanRotaryDial({ stripId, label, pan, onChange }: PanRotaryDialProps) {
     dragOriginRef.current = null;
     clearAbortListeners();
     releasePointerCaptureSafely(origin.target, origin.pointerId);
-    if (origin.lastPan !== origin.startPan) {
-      latestOnChangeRef.current(origin.startPan);
-    }
+    setDraftPan(null);
   };
   const cancelDragRef = useRef(cancelDrag);
   cancelDragRef.current = cancelDrag;
@@ -315,8 +319,8 @@ function PanRotaryDial({ stripId, label, pan, onChange }: PanRotaryDialProps) {
       pointerId: event.pointerId,
       x: event.clientX,
       y: event.clientY,
-      startPan: clamped,
-      lastPan: clamped,
+      startPan: committedPan,
+      lastPan: committedPan,
       target: event.currentTarget,
     };
     trySetPointerCapture(event.currentTarget, event.pointerId);
@@ -333,8 +337,9 @@ function PanRotaryDial({ stripId, label, pan, onChange }: PanRotaryDialProps) {
       event.clientX - origin.x,
       event.clientY - origin.y,
     );
+    if (nextPan === origin.lastPan) return;
     origin.lastPan = nextPan;
-    onChange(nextPan);
+    setDraftPan(nextPan);
   };
 
   const handlePointerUp = (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -343,6 +348,10 @@ function PanRotaryDial({ stripId, label, pan, onChange }: PanRotaryDialProps) {
     dragOriginRef.current = null;
     clearAbortListeners();
     releasePointerCaptureSafely(origin.target, origin.pointerId);
+    setDraftPan(null);
+    if (origin.lastPan !== origin.startPan) {
+      latestOnChangeRef.current(origin.lastPan);
+    }
   };
 
   const handlePointerCancel = (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -354,20 +363,25 @@ function PanRotaryDial({ stripId, label, pan, onChange }: PanRotaryDialProps) {
   const handleWheel = (event: ReactWheelEvent<HTMLDivElement>) => {
     event.preventDefault();
     const step = event.deltaY < 0 ? 5 : -5;
-    onChange(clampMixerPan(clamped + step));
+    const nextPan = clampMixerPan(committedPan + step);
+    if (nextPan !== committedPan) {
+      onChange(nextPan);
+    }
   };
 
   const handleKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (isImeComposingKeyEvent(event)) return;
     if (event.key === "ArrowRight" || event.key === "ArrowUp") {
       event.preventDefault();
-      onChange(clampMixerPan(clamped + (event.shiftKey ? 10 : 5)));
+      const nextPan = clampMixerPan(committedPan + (event.shiftKey ? 10 : 5));
+      if (nextPan !== committedPan) onChange(nextPan);
     } else if (event.key === "ArrowLeft" || event.key === "ArrowDown") {
       event.preventDefault();
-      onChange(clampMixerPan(clamped - (event.shiftKey ? 10 : 5)));
+      const nextPan = clampMixerPan(committedPan - (event.shiftKey ? 10 : 5));
+      if (nextPan !== committedPan) onChange(nextPan);
     } else if (event.key === "0" || event.key === "Home") {
       event.preventDefault();
-      onChange(0);
+      if (committedPan !== 0) onChange(0);
     }
   };
 
@@ -399,7 +413,9 @@ function PanRotaryDial({ stripId, label, pan, onChange }: PanRotaryDialProps) {
         onLostPointerCapture={handlePointerCancel}
         onWheel={handleWheel}
         onKeyDown={handleKeyDown}
-        onDoubleClick={() => onChange(0)}
+        onDoubleClick={() => {
+          if (committedPan !== 0) onChange(0);
+        }}
         className="flex cursor-ew-resize items-center justify-center rounded-full focus:outline-none focus:ring-1 focus:ring-[var(--accent-focus)]"
       >
         <svg width={36} height={36} viewBox="0 0 36 36" aria-hidden="true">
@@ -452,6 +468,7 @@ function VerticalDbFader({
   onResetUnity,
 }: VerticalDbFaderProps) {
   const trackRef = useRef<HTMLDivElement | null>(null);
+  const [draftGainDb, setDraftGainDb] = useState<number | null>(null);
   const dragRef = useRef<{
     pointerId: number;
     startGainDb: number;
@@ -462,7 +479,8 @@ function VerticalDbFader({
   const latestOnChangeRef = useRef(onChange);
   latestOnChangeRef.current = onChange;
 
-  const ratio = dbToFaderRatio(gainDb);
+  const displayGainDb = draftGainDb !== null ? draftGainDb : gainDb;
+  const ratio = dbToFaderRatio(displayGainDb);
   const thumbTopPct = (1 - ratio) * 100;
   const zeroTopPct = (1 - dbToFaderRatio(0)) * 100;
 
@@ -478,23 +496,24 @@ function VerticalDbFader({
     dragRef.current = null;
     clearAbortListeners();
     releasePointerCaptureSafely(active.target, active.pointerId);
-    if (Math.abs(active.lastGainDb - active.startGainDb) > 1e-4) {
-      latestOnChangeRef.current(active.startGainDb);
-    }
+    setDraftGainDb(null);
   };
   const cancelDragRef = useRef(cancelDrag);
   cancelDragRef.current = cancelDrag;
 
   useEffect(() => () => cancelDragRef.current(), []);
 
-  const updateFromClientY = (clientY: number) => {
+  const updateDraftFromClientY = (clientY: number) => {
     const el = trackRef.current;
-    if (!el) return;
-    const nextDb = computeFaderGainFromPointerY(clientY, el.getBoundingClientRect(), true);
+    if (!el || !Number.isFinite(clientY)) return;
+    const rect = el.getBoundingClientRect();
+    if (rect.height <= 0) return;
+    const nextDb = computeFaderGainFromPointerY(clientY, rect, true);
     if (dragRef.current) {
+      if (Math.abs(nextDb - dragRef.current.lastGainDb) <= 1e-4) return;
       dragRef.current.lastGainDb = nextDb;
     }
-    onChange(nextDb);
+    setDraftGainDb(nextDb);
   };
 
   const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -510,13 +529,13 @@ function VerticalDbFader({
     abortCleanupRef.current = attachActiveDragAbortListeners({
       onCancel: () => cancelDragRef.current(),
     });
-    updateFromClientY(event.clientY);
+    updateDraftFromClientY(event.clientY);
   };
 
   const handlePointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
     const active = dragRef.current;
     if (!active || !matchesActivePointerId(active.pointerId, event.pointerId)) return;
-    updateFromClientY(event.clientY);
+    updateDraftFromClientY(event.clientY);
   };
 
   const handlePointerUp = (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -525,6 +544,10 @@ function VerticalDbFader({
     dragRef.current = null;
     clearAbortListeners();
     releasePointerCaptureSafely(active.target, active.pointerId);
+    setDraftGainDb(null);
+    if (Math.abs(active.lastGainDb - active.startGainDb) > 1e-4) {
+      latestOnChangeRef.current(active.lastGainDb);
+    }
   };
 
   const handlePointerCancel = (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -536,26 +559,31 @@ function VerticalDbFader({
   const handleWheel = (event: ReactWheelEvent<HTMLDivElement>) => {
     event.preventDefault();
     const step = event.deltaY < 0 ? 1 : -1;
-    onChange(snapMixerGainDb(gainDb + step));
+    const nextDb = snapMixerGainDb(gainDb + step);
+    if (Math.abs(nextDb - gainDb) > 1e-4) {
+      onChange(nextDb);
+    }
   };
 
   const handleKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (isImeComposingKeyEvent(event)) return;
     if (event.key === "ArrowUp" || event.key === "ArrowRight") {
       event.preventDefault();
-      onChange(snapMixerGainDb(gainDb + (event.shiftKey ? 3 : 0.5)));
+      const nextDb = snapMixerGainDb(gainDb + (event.shiftKey ? 3 : 0.5));
+      if (Math.abs(nextDb - gainDb) > 1e-4) onChange(nextDb);
     } else if (event.key === "ArrowDown" || event.key === "ArrowLeft") {
       event.preventDefault();
-      onChange(snapMixerGainDb(gainDb - (event.shiftKey ? 3 : 0.5)));
+      const nextDb = snapMixerGainDb(gainDb - (event.shiftKey ? 3 : 0.5));
+      if (Math.abs(nextDb - gainDb) > 1e-4) onChange(nextDb);
     } else if (event.key === "0") {
       event.preventDefault();
-      onResetUnity();
+      if (Math.abs(gainDb) > 1e-4) onResetUnity();
     } else if (event.key === "Home") {
       event.preventDefault();
-      onChange(MAX_MIXER_GAIN_DB);
+      if (Math.abs(MAX_MIXER_GAIN_DB - gainDb) > 1e-4) onChange(MAX_MIXER_GAIN_DB);
     } else if (event.key === "End") {
       event.preventDefault();
-      onChange(MIN_MIXER_GAIN_DB);
+      if (Math.abs(MIN_MIXER_GAIN_DB - gainDb) > 1e-4) onChange(MIN_MIXER_GAIN_DB);
     }
   };
 
@@ -587,12 +615,12 @@ function VerticalDbFader({
         ref={trackRef}
         role="slider"
         tabIndex={0}
-        aria-label={`${label} フェーダー (${formatMixerGainDb(gainDb)} dB)`}
+        aria-label={`${label} フェーダー (${formatMixerGainDb(displayGainDb)} dB)`}
         aria-valuemin={MIN_MIXER_GAIN_DB}
         aria-valuemax={MAX_MIXER_GAIN_DB}
-        aria-valuenow={gainDb}
+        aria-valuenow={displayGainDb}
         data-testid={`mixer-fader-${stripId}`}
-        data-gain-db={gainDb}
+        data-gain-db={displayGainDb}
         title="ドラッグで音量調整 (0 dB スナップ) / ダブルクリックで 0.0 dB リセット"
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
@@ -601,7 +629,9 @@ function VerticalDbFader({
         onLostPointerCapture={handlePointerCancel}
         onWheel={handleWheel}
         onKeyDown={handleKeyDown}
-        onDoubleClick={onResetUnity}
+        onDoubleClick={() => {
+          if (Math.abs(gainDb) > 1e-4) onResetUnity();
+        }}
         className="relative flex w-[28px] cursor-ns-resize justify-center rounded-[2px] bg-[var(--bg-subbar)] px-1 focus:outline-none focus:ring-1 focus:ring-[var(--accent-focus)]"
       >
         {/* 0 dB unity detent guideline */}
@@ -633,7 +663,9 @@ function VerticalDbFader({
         >
           <span
             className={`block h-[2px] w-[14px] rounded-full ${
-              Math.abs(gainDb) < 0.05 ? "bg-[var(--accent-focus)]" : "bg-[var(--text-primary)]"
+              Math.abs(displayGainDb) < 0.05
+                ? "bg-[var(--accent-focus)]"
+                : "bg-[var(--text-primary)]"
             }`}
           />
         </div>
@@ -657,6 +689,13 @@ interface TrackStripCardProps {
   onToggleDspBypass: () => void;
   onReverbSendChange: (value: number) => void;
   onDelaySendChange: (value: number) => void;
+  getSliderValue: (key: string, committed: number) => number;
+  bindSlider: (
+    key: string,
+    originValue: number,
+    extra: string,
+    onCommit: (nextValue: number) => void,
+  ) => StudioRangeSliderBinding;
   peakClearRevision?: number;
 }
 
@@ -681,10 +720,16 @@ function TrackStripCard({
   onToggleDspBypass,
   onReverbSendChange,
   onDelaySendChange,
+  getSliderValue,
+  bindSlider,
   peakClearRevision = 0,
 }: TrackStripCardProps) {
   const isSoloMuted = evaluated.muteReason === "solo_other";
   const faderHeightClass = compact ? "h-[124px]" : "h-[164px]";
+  const reverbKey = `track-rev-${track.id}`;
+  const delayKey = `track-dly-${track.id}`;
+  const reverbPct = Math.round(getSliderValue(reverbKey, Math.round(track.fxSends.reverb * 100)));
+  const delayPct = Math.round(getSliderValue(delayKey, Math.round(track.fxSends.delay * 100)));
 
   return (
     <div
@@ -758,9 +803,7 @@ function TrackStripCard({
       <div className="flex flex-col gap-1 border-b border-[var(--border-subtle)] px-1.5 py-1.5">
         <div className="flex items-center justify-between text-[10px] text-[var(--text-muted)]">
           <span>REV</span>
-          <span className="font-timecode text-[var(--text-secondary)]">
-            {Math.round(track.fxSends.reverb * 100)}%
-          </span>
+          <span className="font-timecode text-[var(--text-secondary)]">{reverbPct}%</span>
         </div>
         <input
           type="range"
@@ -769,15 +812,15 @@ function TrackStripCard({
           step={1}
           aria-label={`${track.name} Reverb Send`}
           data-testid={`mixer-send-reverb-${track.id}`}
-          value={Math.round(track.fxSends.reverb * 100)}
-          onChange={(e) => onReverbSendChange(Number(e.target.value) / 100)}
+          value={reverbPct}
+          {...bindSlider(reverbKey, Math.round(track.fxSends.reverb * 100), reverbKey, (nextPct) =>
+            onReverbSendChange(nextPct / 100),
+          )}
           className="st-range h-[10px] w-full"
         />
         <div className="flex items-center justify-between text-[10px] text-[var(--text-muted)]">
           <span>DLY</span>
-          <span className="font-timecode text-[var(--text-secondary)]">
-            {Math.round(track.fxSends.delay * 100)}%
-          </span>
+          <span className="font-timecode text-[var(--text-secondary)]">{delayPct}%</span>
         </div>
         <input
           type="range"
@@ -786,8 +829,10 @@ function TrackStripCard({
           step={1}
           aria-label={`${track.name} Delay Send`}
           data-testid={`mixer-send-delay-${track.id}`}
-          value={Math.round(track.fxSends.delay * 100)}
-          onChange={(e) => onDelaySendChange(Number(e.target.value) / 100)}
+          value={delayPct}
+          {...bindSlider(delayKey, Math.round(track.fxSends.delay * 100), delayKey, (nextPct) =>
+            onDelaySendChange(nextPct / 100),
+          )}
           className="st-range h-[10px] w-full"
         />
       </div>
@@ -857,7 +902,9 @@ function TrackStripCard({
       <div className="mt-auto border-t border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-1.5 py-1 text-center">
         <button
           type="button"
-          onDoubleClick={onResetUnity}
+          onDoubleClick={() => {
+            if (Math.abs(track.gainDb) > 1e-4) onResetUnity();
+          }}
           title="ダブルクリックで 0.0 dB リセット"
           className="w-full font-timecode text-[10px] font-semibold text-[var(--text-primary)] hover:text-[var(--accent-focus)]"
         >
@@ -1074,7 +1121,9 @@ function BusStripCard({
       <div className="mt-auto border-t border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-1.5 py-1 text-center">
         <button
           type="button"
-          onDoubleClick={onResetUnity}
+          onDoubleClick={() => {
+            if (Math.abs(bus.gainDb) > 1e-4) onResetUnity();
+          }}
           title="ダブルクリックで 0.0 dB リセット"
           className="w-full font-timecode text-[10px] font-semibold text-[var(--text-primary)] hover:text-[var(--accent-focus)]"
         >
@@ -1109,6 +1158,13 @@ interface SidechainDuckingStripProps {
   onChangeThresholdDb: (thresholdDb: number) => void;
   onChangeAttackMs: (attackMs: number) => void;
   onChangeReleaseMs: (releaseMs: number) => void;
+  getSliderValue: (key: string, committed: number) => number;
+  bindSlider: (
+    key: string,
+    originValue: number,
+    extra: string,
+    onCommit: (nextValue: number) => void,
+  ) => StudioRangeSliderBinding;
 }
 
 function SidechainDuckingStrip({
@@ -1120,10 +1176,16 @@ function SidechainDuckingStrip({
   onChangeThresholdDb,
   onChangeAttackMs,
   onChangeReleaseMs,
+  getSliderValue,
+  bindSlider,
 }: SidechainDuckingStripProps) {
   const { ducking } = mixerState;
   const triggerOpt = MIXER_BUS_OPTIONS.find((b) => b.id === ducking.triggerBus);
   const targetOpt = MIXER_BUS_OPTIONS.find((b) => b.id === ducking.targetBus);
+  const depthDisplay = getSliderValue("duck-depth", ducking.maxReductionDb);
+  const thresholdDisplay = getSliderValue("duck-threshold", ducking.thresholdDb);
+  const attackDisplay = getSliderValue("duck-attack", ducking.attackMs);
+  const releaseDisplay = getSliderValue("duck-release", ducking.releaseMs);
   const grFillPct = Math.min(
     100,
     Math.round((gainReductionDb / Math.max(1, ducking.maxReductionDb)) * 100),
@@ -1193,11 +1255,7 @@ function SidechainDuckingStrip({
       </div>
 
       {/* Inline Depth, Threshold, Attack & Release Tuning Sliders */}
-      <div
-        className={`flex flex-1 flex-col justify-between gap-2 px-2 py-2 ${
-          ducking.enabled ? "" : "opacity-80"
-        }`}
-      >
+      <div className="flex flex-1 flex-col justify-between gap-2 px-2 py-2">
         <label className="flex flex-col gap-0.5">
           <div className="flex items-center justify-between text-[10px]">
             <span className="text-[var(--text-secondary)]">下げ幅 (減衰)</span>
@@ -1205,7 +1263,7 @@ function SidechainDuckingStrip({
               data-testid="fairlight-mixer-ducking-depth-value"
               className="font-timecode font-semibold text-[var(--text-primary)]"
             >
-              -{ducking.maxReductionDb} dB
+              -{depthDisplay} dB
             </span>
           </div>
           <input
@@ -1215,8 +1273,8 @@ function SidechainDuckingStrip({
             step={1}
             aria-label="ダッキング最大減衰 (dB)"
             data-testid="fairlight-mixer-ducking-depth"
-            value={ducking.maxReductionDb}
-            onChange={(e) => onChangeDepthDb(Number(e.target.value))}
+            value={depthDisplay}
+            {...bindSlider("duck-depth", ducking.maxReductionDb, "duck-depth", onChangeDepthDb)}
             className="st-range h-[12px] w-full"
           />
         </label>
@@ -1228,7 +1286,7 @@ function SidechainDuckingStrip({
               data-testid="fairlight-mixer-ducking-threshold-value"
               className="font-timecode font-semibold text-[var(--text-primary)]"
             >
-              {ducking.thresholdDb} dB
+              {thresholdDisplay} dB
             </span>
           </div>
           <input
@@ -1238,8 +1296,13 @@ function SidechainDuckingStrip({
             step={1}
             aria-label="ダッキング閾値 (dB)"
             data-testid="fairlight-mixer-ducking-threshold"
-            value={ducking.thresholdDb}
-            onChange={(e) => onChangeThresholdDb(Number(e.target.value))}
+            value={thresholdDisplay}
+            {...bindSlider(
+              "duck-threshold",
+              ducking.thresholdDb,
+              "duck-threshold",
+              onChangeThresholdDb,
+            )}
             className="st-range h-[12px] w-full"
           />
         </label>
@@ -1251,7 +1314,7 @@ function SidechainDuckingStrip({
               data-testid="fairlight-mixer-ducking-attack-value"
               className="font-timecode font-semibold text-[var(--text-primary)]"
             >
-              {ducking.attackMs} ms
+              {attackDisplay} ms
             </span>
           </div>
           <input
@@ -1261,8 +1324,8 @@ function SidechainDuckingStrip({
             step={5}
             aria-label="ダッキング アタック時間 (ms)"
             data-testid="fairlight-mixer-ducking-attack"
-            value={ducking.attackMs}
-            onChange={(e) => onChangeAttackMs(Number(e.target.value))}
+            value={attackDisplay}
+            {...bindSlider("duck-attack", ducking.attackMs, "duck-attack", onChangeAttackMs)}
             className="st-range h-[12px] w-full"
           />
         </label>
@@ -1274,7 +1337,7 @@ function SidechainDuckingStrip({
               data-testid="fairlight-mixer-ducking-release-value"
               className="font-timecode font-semibold text-[var(--text-primary)]"
             >
-              {ducking.releaseMs} ms
+              {releaseDisplay} ms
             </span>
           </div>
           <input
@@ -1284,8 +1347,8 @@ function SidechainDuckingStrip({
             step={25}
             aria-label="ダッキング リリース時間 (ms)"
             data-testid="fairlight-mixer-ducking-release"
-            value={ducking.releaseMs}
-            onChange={(e) => onChangeReleaseMs(Number(e.target.value))}
+            value={releaseDisplay}
+            {...bindSlider("duck-release", ducking.releaseMs, "duck-release", onChangeReleaseMs)}
             className="st-range h-[12px] w-full"
           />
         </label>
@@ -1339,6 +1402,7 @@ export function FairlightMixerConsole({
   );
   const [internalSelectedId, setInternalSelectedId] = useState<string | null>(null);
   const [internalPeakClearRevision, setInternalPeakClearRevision] = useState(0);
+  const rangeDrafts = useStudioRangeSliderDrafts<string>();
 
   const effectivePeakClearRevision = externalPeakClearRevision ?? internalPeakClearRevision;
   const handleClearPeaks = () => {
@@ -1448,8 +1512,8 @@ export function FairlightMixerConsole({
             className={`h-[22px] rounded-[2px] border px-2 text-[10px] font-semibold transition-colors ${
               anySoloActive
                 ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
-                : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)] opacity-50"
-            }`}
+                : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)]"
+            } disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100`}
           >
             Solo解除
           </button>
@@ -1510,8 +1574,8 @@ export function FairlightMixerConsole({
             className={`h-[22px] rounded-[2px] border px-2 text-[10px] font-semibold transition-colors ${
               anyMuteActive
                 ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
-                : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)] opacity-50"
-            }`}
+                : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)]"
+            } disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100`}
           >
             Mute解除
           </button>
@@ -1619,6 +1683,8 @@ export function FairlightMixerConsole({
                   onDelaySendChange={(delay) =>
                     commitState(updateTrackStrip(mixerState, track.id, { fxSends: { delay } }))
                   }
+                  getSliderValue={rangeDrafts.getValue}
+                  bindSlider={rangeDrafts.bindRange}
                 />
               ))
             )}
@@ -1694,6 +1760,8 @@ export function FairlightMixerConsole({
               onChangeReleaseMs={(releaseMs) =>
                 commitState(updateSidechainDucking(mixerState, { releaseMs }))
               }
+              getSliderValue={rangeDrafts.getValue}
+              bindSlider={rangeDrafts.bindRange}
             />
           </div>
         </div>

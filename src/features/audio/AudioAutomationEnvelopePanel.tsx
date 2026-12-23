@@ -1,6 +1,21 @@
 import { Plus, Power, Sparkles, Trash2, Wand2, Waves } from "lucide-react";
-import { type PointerEvent as ReactPointerEvent, useMemo, useRef, useState } from "react";
+import {
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { PrecisionSlider } from "../../app/PrecisionSlider";
+import {
+  attachActiveDragAbortListeners,
+  isImeComposingKeyEvent,
+  matchesActivePointerId,
+  releasePointerCaptureSafely,
+  trySetPointerCapture,
+} from "../../app/pointerImeGuards";
 import {
   AUDIO_AUTOMATION_CURVE_PRESETS,
   AUTOMATION_DB_GRID_TICKS,
@@ -47,11 +62,41 @@ export interface AudioAutomationEnvelopePanelProps {
 }
 
 export const ENVELOPE_SVG_WIDTH = 560;
-export const ENVELOPE_SVG_HEIGHT = 152;
-export const ENVELOPE_PAD_LEFT = 34;
+export const ENVELOPE_SVG_HEIGHT = 156;
+export const ENVELOPE_PAD_LEFT = 36;
 export const ENVELOPE_PAD_RIGHT = 14;
 export const ENVELOPE_PAD_TOP = 12;
-export const ENVELOPE_PAD_BOTTOM = 22;
+export const ENVELOPE_PAD_BOTTOM = 24;
+
+function areAutomationPointsEqual(
+  a: readonly AudioAutomationPoint[],
+  b: readonly AudioAutomationPoint[],
+): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (
+      a[i].id !== b[i].id ||
+      a[i].timeMs !== b[i].timeMs ||
+      Math.abs(a[i].gainDb - b[i].gainDb) > 1e-6
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function arePanLanesEqual(a: AutomationLane, b: AutomationLane): boolean {
+  if (a.enabled !== b.enabled || a.points.length !== b.points.length) return false;
+  for (let i = 0; i < a.points.length; i += 1) {
+    if (
+      a.points[i].timeMs !== b.points[i].timeMs ||
+      Math.abs(a.points[i].value - b.points[i].value) > 1e-6
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
 
 const PAN_SVG_MIN = -1;
 const PAN_SVG_MAX = 1;
@@ -173,9 +218,42 @@ export function AudioAutomationEnvelopePanel({
     Required<AutoDuckingCurveOptions>
   >(() => normalizeAutoDuckingOptions(controlledDuckingOptions ?? DEFAULT_AUTO_DUCKING_OPTIONS));
   const [lastDuckingNotice, setLastDuckingNotice] = useState<string | null>(null);
+  const [draftVolumePoints, setDraftVolumePoints] = useState<AudioAutomationPoint[] | null>(null);
 
   const svgRef = useRef<SVGSVGElement>(null);
-  const draggingPointIdRef = useRef<string | null>(null);
+  const dragSessionRef = useRef<{
+    pointId: string;
+    pointerId: number;
+    originPoints: AudioAutomationPoint[];
+    draftPoints: AudioAutomationPoint[];
+    target: SVGSVGElement;
+  } | null>(null);
+  const abortCleanupRef = useRef<(() => void) | null>(null);
+  const latestOnVolumeChangeRef = useRef(onVolumeChange);
+  latestOnVolumeChangeRef.current = onVolumeChange;
+
+  const clearAbortListeners = useCallback(() => {
+    const cleanup = abortCleanupRef.current;
+    abortCleanupRef.current = null;
+    cleanup?.();
+  }, []);
+
+  const cancelActivePointDrag = useCallback(() => {
+    const active = dragSessionRef.current;
+    if (!active) return;
+    dragSessionRef.current = null;
+    clearAbortListeners();
+    releasePointerCaptureSafely(active.target, active.pointerId);
+    setDraftVolumePoints(null);
+  }, [clearAbortListeners]);
+
+  useEffect(() => {
+    if (disabled || laneMode !== "volume") {
+      cancelActivePointDrag();
+    }
+  }, [cancelActivePointDrag, disabled, laneMode]);
+
+  useEffect(() => () => cancelActivePointDrag(), [cancelActivePointDrag]);
 
   const resolvedDuckingOptions = useMemo(
     () =>
@@ -185,13 +263,14 @@ export function AudioAutomationEnvelopePanel({
     [controlledDuckingOptions, internalDuckingOptions],
   );
 
-  const normalizedVolumePoints = useMemo(
+  const committedVolumePoints = useMemo(
     () =>
       volumePoints.length > 0
         ? normalizeAutomationPoints(volumePoints, safeDurationMs)
         : buildAudioAutomationPreset("flat_reset", safeDurationMs),
     [safeDurationMs, volumePoints],
   );
+  const normalizedVolumePoints = draftVolumePoints ?? committedVolumePoints;
 
   const selectedPoint = useMemo(() => {
     if (normalizedVolumePoints.length === 0) return null;
@@ -259,6 +338,14 @@ export function AudioAutomationEnvelopePanel({
       ...resolvedDuckingOptions,
       ...patch,
     });
+    if (
+      next.duckDepthDb === resolvedDuckingOptions.duckDepthDb &&
+      next.attackMs === resolvedDuckingOptions.attackMs &&
+      next.releaseMs === resolvedDuckingOptions.releaseMs &&
+      next.holdMs === resolvedDuckingOptions.holdMs
+    ) {
+      return;
+    }
     if (!controlledDuckingOptions) {
       setInternalDuckingOptions(next);
     }
@@ -267,12 +354,18 @@ export function AudioAutomationEnvelopePanel({
 
   const handleSvgPointerDown = (e: ReactPointerEvent<SVGSVGElement>) => {
     if (disabled || laneMode !== "volume" || e.button !== 0 || !svgRef.current) return;
+    if (dragSessionRef.current) return;
     if ((e.target as Element | null)?.getAttribute("data-automation-handle") === "true") {
       return;
     }
+    if (!Number.isFinite(e.clientX) || !Number.isFinite(e.clientY)) return;
     const rect = svgRef.current.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
     const coords = computeAutomationPointFromPointer(e.clientX, e.clientY, rect, safeDurationMs);
-    const nextPoints = upsertAutomationPoint(normalizedVolumePoints, coords, safeDurationMs);
+    const nextPoints = upsertAutomationPoint(committedVolumePoints, coords, safeDurationMs);
+    if (areAutomationPointsEqual(committedVolumePoints, nextPoints) && volumeEnabled) {
+      return;
+    }
     const created = nextPoints.find((pt) => pt.timeMs === coords.timeMs) ?? nextPoints[0];
     if (created) {
       setSelectedPointId(created.id);
@@ -281,29 +374,69 @@ export function AudioAutomationEnvelopePanel({
   };
 
   const handlePointPointerDown = (e: ReactPointerEvent<SVGGElement>, pointId: string) => {
-    if (disabled || laneMode !== "volume" || e.button !== 0) return;
+    if (disabled || laneMode !== "volume" || e.button !== 0 || !svgRef.current) return;
+    if (dragSessionRef.current) return;
     e.stopPropagation();
     setSelectedPointId(pointId);
-    draggingPointIdRef.current = pointId;
-    svgRef.current?.setPointerCapture(e.pointerId);
+    const originPoints = committedVolumePoints.map((pt) => ({ ...pt }));
+    dragSessionRef.current = {
+      pointId,
+      pointerId: e.pointerId,
+      originPoints,
+      draftPoints: originPoints,
+      target: svgRef.current,
+    };
+    trySetPointerCapture(svgRef.current, e.pointerId);
+    abortCleanupRef.current = attachActiveDragAbortListeners({
+      onCancel: () => cancelActivePointDrag(),
+    });
   };
 
   const handleSvgPointerMove = (e: ReactPointerEvent<SVGSVGElement>) => {
-    const pointId = draggingPointIdRef.current;
-    if (!pointId || disabled || laneMode !== "volume" || !svgRef.current) return;
+    const active = dragSessionRef.current;
+    if (!active || !matchesActivePointerId(active.pointerId, e.pointerId)) return;
+    if (disabled || laneMode !== "volume" || !svgRef.current) {
+      cancelActivePointDrag();
+      return;
+    }
+    if (!Number.isFinite(e.clientX) || !Number.isFinite(e.clientY)) return;
     const rect = svgRef.current.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
     const coords = computeAutomationPointFromPointer(e.clientX, e.clientY, rect, safeDurationMs);
-    const nextPoints = moveAutomationPoint(normalizedVolumePoints, pointId, coords, safeDurationMs);
-    onVolumeChange(nextPoints, true, { immediate: false });
+    const nextPoints = moveAutomationPoint(
+      active.originPoints,
+      active.pointId,
+      coords,
+      safeDurationMs,
+    );
+    active.draftPoints = nextPoints;
+    setDraftVolumePoints(nextPoints);
   };
 
   const handleSvgPointerUp = (e: ReactPointerEvent<SVGSVGElement>) => {
-    if (draggingPointIdRef.current !== null) {
-      draggingPointIdRef.current = null;
-      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-        e.currentTarget.releasePointerCapture(e.pointerId);
-      }
-      onVolumeChange(normalizedVolumePoints, true, { immediate: true });
+    const active = dragSessionRef.current;
+    if (!active || !matchesActivePointerId(active.pointerId, e.pointerId)) return;
+    dragSessionRef.current = null;
+    clearAbortListeners();
+    releasePointerCaptureSafely(active.target, active.pointerId);
+    setDraftVolumePoints(null);
+    if (!areAutomationPointsEqual(active.originPoints, active.draftPoints)) {
+      latestOnVolumeChangeRef.current(active.draftPoints, true, { immediate: true });
+    }
+  };
+
+  const handleSvgPointerCancel = (e: ReactPointerEvent<SVGSVGElement>) => {
+    const active = dragSessionRef.current;
+    if (!active || !matchesActivePointerId(active.pointerId, e.pointerId)) return;
+    cancelActivePointDrag();
+  };
+
+  const handleNumericInputKeyDown = (e: ReactKeyboardEvent<HTMLInputElement>) => {
+    if (isImeComposingKeyEvent(e)) return;
+    if (e.key === "Escape" || e.key === "Enter") {
+      e.preventDefault();
+      e.stopPropagation();
+      e.currentTarget.blur();
     }
   };
 
@@ -330,17 +463,18 @@ export function AudioAutomationEnvelopePanel({
   const handleUpdateSelectedPoint = (patch: { timeMs?: number; gainDb?: number }) => {
     if (disabled || !selectedPoint) return;
     const nextPoints = moveAutomationPoint(
-      normalizedVolumePoints,
+      committedVolumePoints,
       selectedPoint.id,
       patch,
       safeDurationMs,
     );
+    if (areAutomationPointsEqual(committedVolumePoints, nextPoints) && volumeEnabled) return;
     onVolumeChange(nextPoints, true, { immediate: true });
   };
 
   const handleDeleteSelectedPoint = () => {
-    if (disabled || !selectedPoint || normalizedVolumePoints.length <= 1) return;
-    const nextPoints = removeAutomationPoint(normalizedVolumePoints, selectedPoint.id);
+    if (disabled || !selectedPoint || committedVolumePoints.length <= 1) return;
+    const nextPoints = removeAutomationPoint(committedVolumePoints, selectedPoint.id);
     setSelectedPointId(nextPoints[0]?.id ?? null);
     onVolumeChange(nextPoints, volumeEnabled, { immediate: true });
   };
@@ -348,6 +482,13 @@ export function AudioAutomationEnvelopePanel({
   const handleApplyPreset = (presetId: AudioAutomationCurvePresetId) => {
     if (disabled) return;
     const nextPoints = buildAudioAutomationPreset(presetId, safeDurationMs, speechRanges);
+    const nextEnabled = presetId !== "flat_reset";
+    if (
+      nextEnabled === volumeEnabled &&
+      areAutomationPointsEqual(committedVolumePoints, nextPoints)
+    ) {
+      return;
+    }
     setSelectedPointId(nextPoints[0]?.id ?? null);
     setLastDuckingNotice(
       presetId === "talk_ducking"
@@ -356,7 +497,7 @@ export function AudioAutomationEnvelopePanel({
           : "声クリップ未配置のためサンプル声区間から生成しました"
         : null,
     );
-    onVolumeChange(nextPoints, presetId !== "flat_reset", { immediate: true });
+    onVolumeChange(nextPoints, nextEnabled, { immediate: true });
   };
 
   const handleGenerateAutoDucking = () => {
@@ -497,11 +638,22 @@ export function AudioAutomationEnvelopePanel({
             onPointerDown={handleSvgPointerDown}
             onPointerMove={handleSvgPointerMove}
             onPointerUp={handleSvgPointerUp}
-            onPointerCancel={handleSvgPointerUp}
-            className={`block h-[138px] w-full select-none ${
+            onPointerCancel={handleSvgPointerCancel}
+            onLostPointerCapture={handleSvgPointerCancel}
+            style={{ aspectRatio: `${ENVELOPE_SVG_WIDTH} / ${ENVELOPE_SVG_HEIGHT}` }}
+            className={`block h-auto max-h-[170px] w-full rounded-[2px] select-none ${
               laneMode === "volume" && !disabled ? "cursor-crosshair" : "cursor-default"
             }`}
           >
+            {/* Always-dark instrument face for crisp outer ticks in Dark & Light themes */}
+            <rect
+              x={0}
+              y={0}
+              width={ENVELOPE_SVG_WIDTH}
+              height={ENVELOPE_SVG_HEIGHT}
+              fill="var(--meter-well-bg)"
+            />
+
             {/* Plot background */}
             <rect
               x={ENVELOPE_PAD_LEFT}
@@ -509,7 +661,7 @@ export function AudioAutomationEnvelopePanel({
               width={ENVELOPE_SVG_WIDTH - ENVELOPE_PAD_LEFT - ENVELOPE_PAD_RIGHT}
               height={ENVELOPE_SVG_HEIGHT - ENVELOPE_PAD_TOP - ENVELOPE_PAD_BOTTOM}
               fill="#13161b"
-              stroke="#262a32"
+              stroke="#2d3340"
               strokeWidth="1"
             />
 
@@ -554,10 +706,10 @@ export function AudioAutomationEnvelopePanel({
                       />
                       <text
                         x={ENVELOPE_PAD_LEFT - 4}
-                        y={y + 3}
+                        y={y + 3.5}
                         textAnchor="end"
-                        fontSize="8"
-                        fill={isZero ? "#a7b1c2" : "#6c7382"}
+                        fontSize="10"
+                        fill={isZero ? "#e2e8f0" : "#b0bacb"}
                         fontFamily="ui-monospace, SFMono-Regular, monospace"
                       >
                         {dbTick > 0 ? `+${dbTick}` : `${dbTick}`}
@@ -581,8 +733,8 @@ export function AudioAutomationEnvelopePanel({
                       x={tick.x}
                       y={ENVELOPE_SVG_HEIGHT - 7}
                       textAnchor="middle"
-                      fontSize="8"
-                      fill="#7d8596"
+                      fontSize="10"
+                      fill="#cbd5e1"
                       fontFamily="ui-monospace, SFMono-Regular, monospace"
                     >
                       {tick.label}
@@ -689,6 +841,7 @@ export function AudioAutomationEnvelopePanel({
                     step={0.1}
                     disabled={disabled || !selectedPoint}
                     value={selectedPoint ? Number((selectedPoint.timeMs / 1_000).toFixed(2)) : 0}
+                    onKeyDown={handleNumericInputKeyDown}
                     onChange={(e) => {
                       const sec = Number.parseFloat(e.target.value);
                       if (!Number.isFinite(sec)) return;
@@ -709,6 +862,7 @@ export function AudioAutomationEnvelopePanel({
                     step={0.5}
                     disabled={disabled || !selectedPoint}
                     value={selectedPoint ? Number(selectedPoint.gainDb.toFixed(1)) : 0}
+                    onKeyDown={handleNumericInputKeyDown}
                     onChange={(e) => {
                       const db = Number.parseFloat(e.target.value);
                       if (!Number.isFinite(db)) return;
@@ -863,12 +1017,15 @@ export function AudioAutomationEnvelopePanel({
             <button
               type="button"
               disabled={disabled}
-              onClick={() =>
-                onPanLaneChange?.({
+              onClick={() => {
+                const nextLane: AutomationLane = {
                   enabled: false,
                   points: buildPanPresetPoints("flat", safeDurationMs),
-                })
-              }
+                };
+                if (!arePanLanesEqual(effectivePanLane, nextLane)) {
+                  onPanLaneChange?.(nextLane);
+                }
+              }}
               className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               中央固定
@@ -876,12 +1033,15 @@ export function AudioAutomationEnvelopePanel({
             <button
               type="button"
               disabled={disabled}
-              onClick={() =>
-                onPanLaneChange?.({
+              onClick={() => {
+                const nextLane: AutomationLane = {
                   enabled: true,
                   points: buildPanPresetPoints("sweep", safeDurationMs),
-                })
-              }
+                };
+                if (!arePanLanesEqual(effectivePanLane, nextLane)) {
+                  onPanLaneChange?.(nextLane);
+                }
+              }}
               className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               L → R パン移動

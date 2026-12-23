@@ -20,12 +20,18 @@ import {
   Upload,
 } from "lucide-react";
 import {
+  type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
   useEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
+import { isImeComposingKeyEvent } from "../../app/pointerImeGuards";
+import {
+  type StudioRangeSliderBinding,
+  useStudioRangeSliderDrafts,
+} from "../../app/studioCanvasPointerGuards";
 import {
   AUDIO_PAN_EASING_OPTIONS,
   type AudioPanEasing,
@@ -76,11 +82,11 @@ const DISABLED_CONTROL_CLS =
   "disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100";
 
 const PAN_SVG_WIDTH = 640;
-const PAN_SVG_HEIGHT = 96;
-const PAN_PAD_LEFT = 46;
-const PAN_PAD_RIGHT = 14;
-const PAN_PAD_TOP = 10;
-const PAN_PAD_BOTTOM = 16;
+const PAN_SVG_HEIGHT = 104;
+const PAN_PAD_LEFT = 58;
+const PAN_PAD_RIGHT = 16;
+const PAN_PAD_TOP = 12;
+const PAN_PAD_BOTTOM = 22;
 
 const PITCH_QUICK_CHIPS: readonly { id: string; label: string; semitones: number }[] = [
   { id: "minus12", label: "-1オクターブ", semitones: -12 },
@@ -163,8 +169,7 @@ interface CompactRangeRowProps {
   step: number;
   testId: string;
   disabled: boolean;
-  onChange: (next: number) => void;
-  onCommit: (next: number) => void;
+  binding: StudioRangeSliderBinding;
 }
 
 function CompactRangeRow({
@@ -176,8 +181,7 @@ function CompactRangeRow({
   step,
   testId,
   disabled,
-  onChange,
-  onCommit,
+  binding,
 }: CompactRangeRowProps) {
   return (
     <label className="block space-y-0.5">
@@ -196,9 +200,7 @@ function CompactRangeRow({
         step={step}
         value={value}
         disabled={disabled}
-        onChange={(e) => onChange(Number(e.currentTarget.value))}
-        onPointerUp={(e) => onCommit(Number(e.currentTarget.value))}
-        onKeyUp={(e) => onCommit(Number(e.currentTarget.value))}
+        {...binding}
         className="h-1.5 w-full cursor-pointer accent-[var(--accent-focus)] disabled:cursor-not-allowed disabled:opacity-100"
       />
     </label>
@@ -255,6 +257,23 @@ export function AudioSpatialPitchPanel({
   const gestureBaseRef = useRef<AudioSpatialPresetParams | null>(null);
   const lastEmittedRef = useRef<AudioSpatialPresetParams | null>(null);
   const prevTrackScopeRef = useRef<string | undefined>(trackScopeKey);
+  const mountedRef = useRef(true);
+  const copyInFlightRef = useRef(false);
+  const copyScopeGenRef = useRef(0);
+  const rangeDrafts = useStudioRangeSliderDrafts<string>();
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (disabled) {
+      rangeDrafts.cancelActive();
+    }
+  }, [disabled, rangeDrafts]);
 
   const currentSpatialParams = useMemo(
     () => extractAudioSpatialParams(chain, safeDurationMs),
@@ -266,6 +285,8 @@ export function AudioSpatialPitchPanel({
     const scopeChanged = prevTrackScopeRef.current !== trackScopeKey;
     prevTrackScopeRef.current = trackScopeKey;
     if (scopeChanged) {
+      copyScopeGenRef.current += 1;
+      rangeDrafts.cancelActive();
       setUndoPast([]);
       setUndoFuture([]);
       setSlotA(null);
@@ -287,7 +308,7 @@ export function AudioSpatialPitchPanel({
       gestureBaseRef.current = null;
     }
     lastEmittedRef.current = currentSpatialParams;
-  }, [currentSpatialParams, trackScopeKey]);
+  }, [currentSpatialParams, rangeDrafts, trackScopeKey]);
 
   const emitSpatialChange = (nextChain: FairlightAudioChain, immediate: boolean) => {
     const nextParams = extractAudioSpatialParams(nextChain, safeDurationMs);
@@ -343,6 +364,11 @@ export function AudioSpatialPitchPanel({
     const pasted = audioSpatialPresetActions.pasteOntoChain(chain, safeDurationMs);
     if (!pasted) {
       setPresetFeedback({ kind: "error", text: "コピー済みの空間演出設定がありません。" });
+      return;
+    }
+    const pastedParams = extractAudioSpatialParams(pasted, safeDurationMs);
+    if (areAudioSpatialParamsEqual(currentSpatialParams, pastedParams)) {
+      setPresetFeedback({ kind: "ok", text: "すでに同じ空間演出設定が適用されています。" });
       return;
     }
     emitSpatialChange(pasted, true);
@@ -424,15 +450,44 @@ export function AudioSpatialPitchPanel({
   };
 
   const handleCopyExportJson = async () => {
-    if (disabled || !exportJsonText) return;
+    if (disabled || !exportJsonText || copyInFlightRef.current) return;
+    const gen = copyScopeGenRef.current;
+    copyInFlightRef.current = true;
     try {
-      await navigator.clipboard?.writeText(exportJsonText);
-      setExchangeFeedback({ kind: "ok", text: "共有データをクリップボードへ複製しました。" });
+      if (!navigator.clipboard?.writeText) {
+        throw new Error("clipboard unavailable");
+      }
+      await navigator.clipboard.writeText(exportJsonText);
+      if (mountedRef.current && copyScopeGenRef.current === gen) {
+        setExchangeFeedback({ kind: "ok", text: "共有データをクリップボードへ複製しました。" });
+      }
     } catch {
-      setExchangeFeedback({
-        kind: "error",
-        text: "クリップボードへ複製できませんでした。下の欄から選択してコピーしてください。",
-      });
+      if (mountedRef.current && copyScopeGenRef.current === gen) {
+        setExchangeFeedback({
+          kind: "error",
+          text: "クリップボードへ複製できませんでした。下の欄から選択してコピーしてください。",
+        });
+      }
+    } finally {
+      copyInFlightRef.current = false;
+    }
+  };
+
+  const handleInputKeyDown = (
+    e: ReactKeyboardEvent<HTMLInputElement | HTMLTextAreaElement>,
+    onEnter?: () => void,
+  ) => {
+    if (isImeComposingKeyEvent(e)) return;
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      e.currentTarget.blur();
+      return;
+    }
+    if (e.key === "Enter" && onEnter) {
+      e.preventDefault();
+      e.stopPropagation();
+      onEnter();
     }
   };
 
@@ -537,14 +592,20 @@ export function AudioSpatialPitchPanel({
 
   const handleApplyPanPreset = (presetId: PanSweepPresetId) => {
     const nextLane = buildPanSweepAutomationLane(presetId, safeDurationMs);
-    emitSpatialChange(
-      {
-        ...chain,
-        activePresetId: null,
-        panAutomation: nextLane,
-      },
-      true,
-    );
+    const nextChain: FairlightAudioChain = {
+      ...chain,
+      activePresetId: null,
+      panAutomation: nextLane,
+    };
+    if (
+      areAudioSpatialParamsEqual(
+        currentSpatialParams,
+        extractAudioSpatialParams(nextChain, safeDurationMs),
+      )
+    ) {
+      return;
+    }
+    emitSpatialChange(nextChain, true);
   };
 
   const handleAddPanPoint = () => {
@@ -575,7 +636,8 @@ export function AudioSpatialPitchPanel({
   };
 
   const handlePanSvgPointerDown = (e: ReactPointerEvent<SVGSVGElement>) => {
-    if (disabled || !panSvgRef.current) return;
+    if (disabled || e.button !== 0 || !panSvgRef.current) return;
+    if (!Number.isFinite(e.clientX) || !Number.isFinite(e.clientY)) return;
     const rect = panSvgRef.current.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;
     const svgX = ((e.clientX - rect.left) / rect.width) * PAN_SVG_WIDTH;
@@ -586,6 +648,13 @@ export function AudioSpatialPitchPanel({
     const panRatio = clampFinite((svgY - PAN_PAD_TOP) / plotHeight, 0, 1, 0.5);
     const nextTimeMs = Math.round(timeRatio * safeDurationMs);
     const nextPan = Number((panRatio * 2 - 1).toFixed(2));
+
+    if (
+      panEnabled &&
+      panPoints.some((pt) => pt.timeMs === nextTimeMs && Math.abs(pt.value - nextPan) <= 0.005)
+    ) {
+      return;
+    }
 
     const seedPoints = panEnabled
       ? panPoints
@@ -643,21 +712,21 @@ export function AudioSpatialPitchPanel({
     >
       <summary
         data-testid="audio-spatial-pitch-summary"
-        className="flex cursor-pointer list-none items-center justify-between gap-2 bg-[var(--bg-surface)] px-2.5 py-1.5 select-none hover:bg-[var(--bg-hover)] [&::-webkit-details-marker]:hidden"
+        className="flex cursor-pointer list-none flex-wrap items-center justify-between gap-x-2 gap-y-1 bg-[var(--bg-surface)] px-2.5 py-1.5 select-none hover:bg-[var(--bg-hover)] [&::-webkit-details-marker]:hidden"
       >
-        <div className="flex min-w-0 items-center gap-1.5">
+        <div className="flex min-w-0 flex-1 items-center gap-1.5">
           {isOpen ? (
             <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]" />
           ) : (
             <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]" />
           )}
           <Sparkles className="h-3 w-3 shrink-0 text-[var(--tone-purple-fg)]" />
-          <span className="whitespace-nowrap text-[10px] font-semibold tracking-[0.04em] text-[var(--text-primary)]">
+          <span className="truncate text-[10px] font-semibold tracking-[0.04em] text-[var(--text-primary)]">
             空間リバーブ・エコー・音程・左右定位
           </span>
         </div>
 
-        <div className="flex shrink-0 items-center gap-1 overflow-hidden">
+        <div className="flex flex-wrap items-center gap-1">
           {reverb.enabled && (
             <span
               data-testid="spatial-summary-reverb-badge"
@@ -867,14 +936,23 @@ export function AudioSpatialPitchPanel({
                     data-testid={`spatial-reverb-preset-${preset.id}`}
                     aria-pressed={active}
                     disabled={disabled}
-                    onClick={() =>
-                      emitSpatialChange(applyBackendReverbPresetToChain(chain, preset.id), true)
-                    }
+                    onClick={() => {
+                      const nextChain = applyBackendReverbPresetToChain(chain, preset.id);
+                      if (
+                        areAudioSpatialParamsEqual(
+                          currentSpatialParams,
+                          extractAudioSpatialParams(nextChain, safeDurationMs),
+                        )
+                      ) {
+                        return;
+                      }
+                      emitSpatialChange(nextChain, true);
+                    }}
                     className={`h-[22px] shrink-0 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors ${DISABLED_CONTROL_CLS} ${
                       active && reverb.enabled
-                        ? "border-[var(--tone-purple-border)] bg-[var(--tone-purple-bg)] text-[var(--tone-purple-fg)]"
+                        ? "border-[var(--tone-purple-border)] bg-[var(--tone-purple-bg)] font-semibold text-[var(--tone-purple-fg)]"
                         : active
-                          ? "border-[var(--tone-purple-border)] bg-[var(--tone-purple-bg)] text-[var(--tone-purple-fg)]"
+                          ? "border-dashed border-[var(--tone-purple-border)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
                           : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                     }`}
                   >
@@ -885,79 +963,102 @@ export function AudioSpatialPitchPanel({
             </fieldset>
 
             <div className="grid grid-cols-2 gap-x-3 gap-y-1.5">
-              <CompactRangeRow
-                label="残響ミックス"
-                valueText={`${Math.round(reverb.wetMix * 100)}%`}
-                value={Math.round(reverb.wetMix * 100)}
-                min={0}
-                max={100}
-                step={1}
-                testId="spatial-reverb-wet-slider"
-                disabled={disabled}
-                onChange={(next) =>
-                  emitSpatialChange(
-                    applyInteractiveReverbEdit(chain, { wetMix: next / 100 }),
-                    false,
-                  )
-                }
-                onCommit={(next) =>
-                  emitSpatialChange(applyInteractiveReverbEdit(chain, { wetMix: next / 100 }), true)
-                }
-              />
-              <CompactRangeRow
-                label="残響時間 (秒)"
-                valueText={`${reverb.decaySec.toFixed(1)} 秒`}
-                value={Number(clampFinite(reverb.decaySec, 0.1, 6.0, 1.2).toFixed(1))}
-                min={0.1}
-                max={6.0}
-                step={0.1}
-                testId="spatial-reverb-decay-slider"
-                disabled={disabled}
-                onChange={(next) =>
-                  emitSpatialChange(applyInteractiveReverbEdit(chain, { decaySec: next }), false)
-                }
-                onCommit={(next) =>
-                  emitSpatialChange(applyInteractiveReverbEdit(chain, { decaySec: next }), true)
-                }
-              />
-              <CompactRangeRow
-                label="高域減衰"
-                valueText={`${Math.round(reverb.damping * 100)}%`}
-                value={Math.round(reverb.damping * 100)}
-                min={0}
-                max={100}
-                step={1}
-                testId="spatial-reverb-damping-slider"
-                disabled={disabled}
-                onChange={(next) =>
-                  emitSpatialChange(
-                    applyInteractiveReverbEdit(chain, { damping: next / 100 }),
-                    false,
-                  )
-                }
-                onCommit={(next) =>
-                  emitSpatialChange(
-                    applyInteractiveReverbEdit(chain, { damping: next / 100 }),
-                    true,
-                  )
-                }
-              />
-              <CompactRangeRow
-                label="プリディレイ (ms)"
-                valueText={`${Math.round(clampFinite(reverb.preDelayMs, 0, 120, 12))} ms`}
-                value={Math.round(clampFinite(reverb.preDelayMs, 0, 120, 12))}
-                min={0}
-                max={120}
-                step={1}
-                testId="spatial-reverb-predelay-slider"
-                disabled={disabled}
-                onChange={(next) =>
-                  emitSpatialChange(applyInteractiveReverbEdit(chain, { preDelayMs: next }), false)
-                }
-                onCommit={(next) =>
-                  emitSpatialChange(applyInteractiveReverbEdit(chain, { preDelayMs: next }), true)
-                }
-              />
+              {(() => {
+                const wetCommitted = Math.round(reverb.wetMix * 100);
+                const wetDisplay = rangeDrafts.getValue("reverb-wet", wetCommitted);
+                const decayCommitted = Number(
+                  clampFinite(reverb.decaySec, 0.1, 6.0, 1.2).toFixed(1),
+                );
+                const decayDisplay = rangeDrafts.getValue("reverb-decay", decayCommitted);
+                const dampCommitted = Math.round(reverb.damping * 100);
+                const dampDisplay = rangeDrafts.getValue("reverb-damping", dampCommitted);
+                const preDelayCommitted = Math.round(clampFinite(reverb.preDelayMs, 0, 120, 12));
+                const preDelayDisplay = rangeDrafts.getValue("reverb-predelay", preDelayCommitted);
+                return (
+                  <>
+                    <CompactRangeRow
+                      label="残響ミックス"
+                      valueText={`${wetDisplay}%`}
+                      value={wetDisplay}
+                      min={0}
+                      max={100}
+                      step={1}
+                      testId="spatial-reverb-wet-slider"
+                      disabled={disabled}
+                      binding={rangeDrafts.bindRange(
+                        "reverb-wet",
+                        wetCommitted,
+                        "reverb-wet",
+                        (next) =>
+                          emitSpatialChange(
+                            applyInteractiveReverbEdit(chain, { wetMix: next / 100 }),
+                            true,
+                          ),
+                      )}
+                    />
+                    <CompactRangeRow
+                      label="残響時間 (秒)"
+                      valueText={`${decayDisplay.toFixed(1)} 秒`}
+                      value={decayDisplay}
+                      min={0.1}
+                      max={6.0}
+                      step={0.1}
+                      testId="spatial-reverb-decay-slider"
+                      disabled={disabled}
+                      binding={rangeDrafts.bindRange(
+                        "reverb-decay",
+                        decayCommitted,
+                        "reverb-decay",
+                        (next) =>
+                          emitSpatialChange(
+                            applyInteractiveReverbEdit(chain, { decaySec: next }),
+                            true,
+                          ),
+                      )}
+                    />
+                    <CompactRangeRow
+                      label="高域減衰"
+                      valueText={`${dampDisplay}%`}
+                      value={dampDisplay}
+                      min={0}
+                      max={100}
+                      step={1}
+                      testId="spatial-reverb-damping-slider"
+                      disabled={disabled}
+                      binding={rangeDrafts.bindRange(
+                        "reverb-damping",
+                        dampCommitted,
+                        "reverb-damping",
+                        (next) =>
+                          emitSpatialChange(
+                            applyInteractiveReverbEdit(chain, { damping: next / 100 }),
+                            true,
+                          ),
+                      )}
+                    />
+                    <CompactRangeRow
+                      label="プリディレイ (ms)"
+                      valueText={`${Math.round(preDelayDisplay)} ms`}
+                      value={preDelayDisplay}
+                      min={0}
+                      max={120}
+                      step={1}
+                      testId="spatial-reverb-predelay-slider"
+                      disabled={disabled}
+                      binding={rangeDrafts.bindRange(
+                        "reverb-predelay",
+                        preDelayCommitted,
+                        "reverb-predelay",
+                        (next) =>
+                          emitSpatialChange(
+                            applyInteractiveReverbEdit(chain, { preDelayMs: next }),
+                            true,
+                          ),
+                      )}
+                    />
+                  </>
+                );
+              })()}
             </div>
           </section>
 
@@ -1023,57 +1124,78 @@ export function AudioSpatialPitchPanel({
             </div>
 
             <div className="space-y-1.5">
-              <CompactRangeRow
-                label="遅延時間 (ms)"
-                valueText={`${Math.round(clampFinite(echo.delayMs, 40, 1_500, 250))} ms`}
-                value={Math.round(clampFinite(echo.delayMs, 40, 1_500, 250))}
-                min={40}
-                max={1_500}
-                step={5}
-                testId="spatial-echo-delay-slider"
-                disabled={disabled}
-                onChange={(next) =>
-                  emitSpatialChange(applyInteractiveEchoEdit(chain, { delayMs: next }), false)
-                }
-                onCommit={(next) =>
-                  emitSpatialChange(applyInteractiveEchoEdit(chain, { delayMs: next }), true)
-                }
-              />
-              <CompactRangeRow
-                label="繰り返し量"
-                valueText={`${Math.round(clampFinite(echo.feedback, 0, 0.85, 0.35) * 100)}%`}
-                value={Math.round(clampFinite(echo.feedback, 0, 0.85, 0.35) * 100)}
-                min={0}
-                max={85}
-                step={1}
-                testId="spatial-echo-feedback-slider"
-                disabled={disabled}
-                onChange={(next) =>
-                  emitSpatialChange(
-                    applyInteractiveEchoEdit(chain, { feedback: next / 100 }),
-                    false,
-                  )
-                }
-                onCommit={(next) =>
-                  emitSpatialChange(applyInteractiveEchoEdit(chain, { feedback: next / 100 }), true)
-                }
-              />
-              <CompactRangeRow
-                label="エコー音量"
-                valueText={`${Math.round(clampFinite(echo.wetMix, 0, 1, 0.3) * 100)}%`}
-                value={Math.round(clampFinite(echo.wetMix, 0, 1, 0.3) * 100)}
-                min={0}
-                max={100}
-                step={1}
-                testId="spatial-echo-wet-slider"
-                disabled={disabled}
-                onChange={(next) =>
-                  emitSpatialChange(applyInteractiveEchoEdit(chain, { wetMix: next / 100 }), false)
-                }
-                onCommit={(next) =>
-                  emitSpatialChange(applyInteractiveEchoEdit(chain, { wetMix: next / 100 }), true)
-                }
-              />
+              {(() => {
+                const delayCommitted = Math.round(clampFinite(echo.delayMs, 40, 1_500, 250));
+                const delayDisplay = rangeDrafts.getValue("echo-delay", delayCommitted);
+                const fbCommitted = Math.round(clampFinite(echo.feedback, 0, 0.85, 0.35) * 100);
+                const fbDisplay = rangeDrafts.getValue("echo-feedback", fbCommitted);
+                const echoWetCommitted = Math.round(clampFinite(echo.wetMix, 0, 1, 0.3) * 100);
+                const echoWetDisplay = rangeDrafts.getValue("echo-wet", echoWetCommitted);
+                return (
+                  <>
+                    <CompactRangeRow
+                      label="遅延時間 (ms)"
+                      valueText={`${Math.round(delayDisplay)} ms`}
+                      value={delayDisplay}
+                      min={40}
+                      max={1_500}
+                      step={5}
+                      testId="spatial-echo-delay-slider"
+                      disabled={disabled}
+                      binding={rangeDrafts.bindRange(
+                        "echo-delay",
+                        delayCommitted,
+                        "echo-delay",
+                        (next) =>
+                          emitSpatialChange(
+                            applyInteractiveEchoEdit(chain, { delayMs: next }),
+                            true,
+                          ),
+                      )}
+                    />
+                    <CompactRangeRow
+                      label="繰り返し量"
+                      valueText={`${Math.round(fbDisplay)}%`}
+                      value={fbDisplay}
+                      min={0}
+                      max={85}
+                      step={1}
+                      testId="spatial-echo-feedback-slider"
+                      disabled={disabled}
+                      binding={rangeDrafts.bindRange(
+                        "echo-feedback",
+                        fbCommitted,
+                        "echo-feedback",
+                        (next) =>
+                          emitSpatialChange(
+                            applyInteractiveEchoEdit(chain, { feedback: next / 100 }),
+                            true,
+                          ),
+                      )}
+                    />
+                    <CompactRangeRow
+                      label="エコー音量"
+                      valueText={`${Math.round(echoWetDisplay)}%`}
+                      value={echoWetDisplay}
+                      min={0}
+                      max={100}
+                      step={1}
+                      testId="spatial-echo-wet-slider"
+                      disabled={disabled}
+                      binding={rangeDrafts.bindRange(
+                        "echo-wet",
+                        echoWetCommitted,
+                        "echo-wet",
+                        (next) =>
+                          emitSpatialChange(
+                            applyInteractiveEchoEdit(chain, { wetMix: next / 100 }),
+                            true,
+                          ),
+                      )}
+                    />
+                  </>
+                );
+              })()}
             </div>
           </section>
 
@@ -1102,18 +1224,27 @@ export function AudioSpatialPitchPanel({
               </span>
             </div>
 
-            <CompactRangeRow
-              label="音程 (半音)"
-              valueText={`${effectivePitchSemitones > 0 ? "+" : ""}${effectivePitchSemitones.toFixed(1)} 半音`}
-              value={effectivePitchSemitones}
-              min={-12}
-              max={12}
-              step={0.5}
-              testId="spatial-pitch-slider"
-              disabled={disabled}
-              onChange={(next) => emitSpatialChange(applyInteractivePitchEdit(chain, next), false)}
-              onCommit={(next) => emitSpatialChange(applyInteractivePitchEdit(chain, next), true)}
-            />
+            {(() => {
+              const pitchDisplay = rangeDrafts.getValue("pitch-semitones", effectivePitchSemitones);
+              return (
+                <CompactRangeRow
+                  label="音程 (半音)"
+                  valueText={`${pitchDisplay > 0 ? "+" : ""}${pitchDisplay.toFixed(1)} 半音`}
+                  value={pitchDisplay}
+                  min={-12}
+                  max={12}
+                  step={0.5}
+                  testId="spatial-pitch-slider"
+                  disabled={disabled}
+                  binding={rangeDrafts.bindRange(
+                    "pitch-semitones",
+                    effectivePitchSemitones,
+                    "pitch-semitones",
+                    (next) => emitSpatialChange(applyInteractivePitchEdit(chain, next), true),
+                  )}
+                />
+              );
+            })()}
 
             <fieldset
               aria-label="音程クイック切替"
@@ -1131,9 +1262,18 @@ export function AudioSpatialPitchPanel({
                     data-testid={`spatial-pitch-chip-${chip.id}`}
                     aria-pressed={isSelected}
                     disabled={disabled}
-                    onClick={() =>
-                      emitSpatialChange(applyInteractivePitchEdit(chain, chip.semitones), true)
-                    }
+                    onClick={() => {
+                      const nextChain = applyInteractivePitchEdit(chain, chip.semitones);
+                      if (
+                        areAudioSpatialParamsEqual(
+                          currentSpatialParams,
+                          extractAudioSpatialParams(nextChain, safeDurationMs),
+                        )
+                      ) {
+                        return;
+                      }
+                      emitSpatialChange(nextChain, true);
+                    }}
                     className={`h-[22px] shrink-0 whitespace-nowrap rounded-[2px] border px-2 text-[10px] font-medium transition-colors ${DISABLED_CONTROL_CLS} ${
                       isSelected
                         ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
@@ -1174,10 +1314,10 @@ export function AudioSpatialPitchPanel({
                   aria-pressed={panEnabled}
                   disabled={disabled}
                   onClick={() => commitPanPoints(panPoints, !panEnabled, true)}
-                  className={`flex h-[18px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] px-1.5 text-[10px] font-semibold ${
+                  className={`flex h-[20px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-semibold ${DISABLED_CONTROL_CLS} ${
                     panEnabled
-                      ? "bg-[var(--accent-focus)]/20 text-[var(--accent-focus)] ring-1 ring-inset ring-[var(--accent-focus)]/60"
-                      : "border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-muted)]"
+                      ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--accent-focus)]"
+                      : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-muted)]"
                   }`}
                 >
                   <Power className="h-2.5 w-2.5 shrink-0" />
@@ -1187,7 +1327,7 @@ export function AudioSpatialPitchPanel({
             </div>
 
             {/* Interactive Mini L-C-R Pan Curve SVG */}
-            <div className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] p-1">
+            <div className="overflow-hidden rounded-[2px] border border-[var(--border-subtle)] bg-[var(--meter-well-bg)] p-1">
               <svg
                 ref={panSvgRef}
                 data-testid="spatial-pan-svg"
@@ -1197,15 +1337,25 @@ export function AudioSpatialPitchPanel({
                 role="img"
                 aria-label="左右定位パンカーブプレビュー（クリックで変化点追加）"
                 onPointerDown={handlePanSvgPointerDown}
-                className="block h-[92px] w-full cursor-crosshair select-none"
+                style={{ aspectRatio: `${PAN_SVG_WIDTH} / ${PAN_SVG_HEIGHT}` }}
+                className={`block h-auto max-h-[120px] w-full select-none ${
+                  disabled ? "cursor-default" : "cursor-crosshair"
+                }`}
               >
+                <rect
+                  x={0}
+                  y={0}
+                  width={PAN_SVG_WIDTH}
+                  height={PAN_SVG_HEIGHT}
+                  fill="var(--meter-well-bg)"
+                />
                 <rect
                   x={PAN_PAD_LEFT}
                   y={PAN_PAD_TOP}
                   width={PAN_SVG_WIDTH - PAN_PAD_LEFT - PAN_PAD_RIGHT}
                   height={PAN_SVG_HEIGHT - PAN_PAD_TOP - PAN_PAD_BOTTOM}
                   fill="#13161b"
-                  stroke="#262b34"
+                  stroke="#2d3340"
                   strokeWidth="1"
                 />
                 {/* L / C / R horizontal reference lines */}
@@ -1222,16 +1372,16 @@ export function AudioSpatialPitchPanel({
                         y1={y}
                         x2={PAN_SVG_WIDTH - PAN_PAD_RIGHT}
                         y2={y}
-                        stroke={tick.pan === 0 ? "#475569" : "#222730"}
+                        stroke={tick.pan === 0 ? "#64748b" : "#252b36"}
                         strokeWidth={tick.pan === 0 ? "1" : "0.75"}
                         strokeDasharray={tick.pan === 0 ? "3 3" : undefined}
                       />
                       <text
-                        x={PAN_PAD_LEFT - 4}
-                        y={y + 3}
+                        x={PAN_PAD_LEFT - 5}
+                        y={y + 3.5}
                         textAnchor="end"
-                        fill={tick.pan === 0 ? "#94a3b8" : "#64748b"}
-                        fontSize="7.5"
+                        fill={tick.pan === 0 ? "#e2e8f0" : "#cbd5e1"}
+                        fontSize="10"
                         fontFamily="JetBrains Mono, ui-monospace, monospace"
                       >
                         {tick.label}
@@ -1272,20 +1422,20 @@ export function AudioSpatialPitchPanel({
 
                 <text
                   x={PAN_PAD_LEFT}
-                  y={PAN_SVG_HEIGHT - 4}
+                  y={PAN_SVG_HEIGHT - 6}
                   textAnchor="start"
-                  fill="#64748b"
-                  fontSize="7.5"
+                  fill="#cbd5e1"
+                  fontSize="10"
                   fontFamily="JetBrains Mono, ui-monospace, monospace"
                 >
                   0.0s
                 </text>
                 <text
                   x={PAN_SVG_WIDTH - PAN_PAD_RIGHT}
-                  y={PAN_SVG_HEIGHT - 4}
+                  y={PAN_SVG_HEIGHT - 6}
                   textAnchor="end"
-                  fill="#64748b"
-                  fontSize="7.5"
+                  fill="#cbd5e1"
+                  fontSize="10"
                   fontFamily="JetBrains Mono, ui-monospace, monospace"
                 >
                   {(safeDurationMs / 1000).toFixed(1)}s
@@ -1305,7 +1455,7 @@ export function AudioSpatialPitchPanel({
                   data-testid={`spatial-pan-preset-${preset.testKey}`}
                   disabled={disabled}
                   onClick={() => handleApplyPanPreset(preset.id)}
-                  className="h-[20px] shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  className={`h-[20px] shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${DISABLED_CONTROL_CLS}`}
                 >
                   {preset.label}
                 </button>
@@ -1315,7 +1465,7 @@ export function AudioSpatialPitchPanel({
                 data-testid="spatial-pan-add-point"
                 disabled={disabled}
                 onClick={handleAddPanPoint}
-                className="ml-auto flex h-[20px] shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-1.5 text-[10px] font-semibold text-[var(--tone-emerald-fg)] hover:bg-[var(--tone-emerald-bg-strong)]"
+                className={`ml-auto flex h-[20px] shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-1.5 text-[10px] font-semibold text-[var(--tone-emerald-fg)] hover:bg-[var(--tone-emerald-bg-strong)] ${DISABLED_CONTROL_CLS}`}
               >
                 <Plus className="h-2.5 w-2.5 shrink-0" />
                 <span>変化点を追加</span>
@@ -1328,79 +1478,73 @@ export function AudioSpatialPitchPanel({
                 data-testid="spatial-pan-keyframe-list"
                 className="max-h-[104px] space-y-1 overflow-y-auto border-t border-[var(--border-subtle)] pt-1.5"
               >
-                {panPoints.map((pt, idx) => (
-                  <div
-                    key={`pan-kf-row-${pt.timeMs}`}
-                    data-testid={`spatial-pan-kf-row-${idx}`}
-                    className="flex items-center gap-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-1.5 py-1 text-[10px]"
-                  >
-                    <span className="w-[38px] shrink-0 whitespace-nowrap font-timecode text-[var(--text-muted)]">
-                      {formatTimeSec(pt.timeMs)}
-                    </span>
-                    <input
-                      type="range"
-                      data-testid={`spatial-pan-kf-slider-${idx}`}
-                      aria-label={`変化点 ${idx + 1} の左右定位`}
-                      min={-100}
-                      max={100}
-                      step={5}
-                      value={Math.round(pt.value * 100)}
-                      disabled={disabled}
-                      onChange={(e) =>
-                        handleUpdatePanPoint(
-                          idx,
-                          { value: Number(e.currentTarget.value) / 100 },
-                          false,
-                        )
-                      }
-                      onPointerUp={(e) =>
-                        handleUpdatePanPoint(
-                          idx,
-                          { value: Number(e.currentTarget.value) / 100 },
-                          true,
-                        )
-                      }
-                      className="h-1 flex-1 cursor-pointer accent-[var(--status-ok)]"
-                    />
-                    <span className="w-[46px] shrink-0 whitespace-nowrap text-right font-timecode text-[10px] text-[var(--text-primary)]">
-                      {formatPanLabel(pt.value)}
-                    </span>
-                    <select
-                      data-testid={`spatial-pan-kf-easing-${idx}`}
-                      aria-label={`変化点 ${idx + 1} の補間カーブ`}
-                      value={normalizeAudioPanEasing(pt.easing)}
-                      disabled={disabled}
-                      onChange={(e) =>
-                        handleUpdatePanPoint(
-                          idx,
-                          {
-                            easing: normalizeAudioPanEasing(
-                              e.currentTarget.value,
-                            ) as AudioPanEasing,
-                          },
-                          true,
-                        )
-                      }
-                      className={`h-[20px] shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 text-[10px] text-[var(--text-secondary)] ${DISABLED_CONTROL_CLS}`}
+                {panPoints.map((pt, idx) => {
+                  const kfKey = `pan-kf-${pt.timeMs}`;
+                  const committedPct = Math.round(pt.value * 100);
+                  const displayPct = rangeDrafts.getValue(kfKey, committedPct);
+                  return (
+                    <div
+                      key={`pan-kf-row-${pt.timeMs}`}
+                      data-testid={`spatial-pan-kf-row-${idx}`}
+                      className="flex items-center gap-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-1.5 py-1 text-[10px]"
                     >
-                      {AUDIO_PAN_EASING_OPTIONS.map((opt) => (
-                        <option key={opt.id} value={opt.id}>
-                          {opt.labelJa}
-                        </option>
-                      ))}
-                    </select>
-                    <button
-                      type="button"
-                      data-testid={`spatial-pan-kf-remove-${idx}`}
-                      aria-label={`変化点 ${idx + 1} を削除`}
-                      disabled={disabled}
-                      onClick={() => handleRemovePanPoint(idx)}
-                      className={`flex h-[20px] w-[20px] shrink-0 items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-muted)] hover:border-[var(--btn-danger-border)] hover:bg-[var(--btn-danger-bg)] hover:text-[var(--btn-danger-fg)] ${DISABLED_CONTROL_CLS}`}
-                    >
-                      <Trash2 className="h-2.5 w-2.5" />
-                    </button>
-                  </div>
-                ))}
+                      <span className="w-[38px] shrink-0 whitespace-nowrap font-timecode text-[var(--text-muted)]">
+                        {formatTimeSec(pt.timeMs)}
+                      </span>
+                      <input
+                        type="range"
+                        data-testid={`spatial-pan-kf-slider-${idx}`}
+                        aria-label={`変化点 ${idx + 1} の左右定位`}
+                        min={-100}
+                        max={100}
+                        step={5}
+                        value={displayPct}
+                        disabled={disabled}
+                        {...rangeDrafts.bindRange(kfKey, committedPct, kfKey, (nextPct) =>
+                          handleUpdatePanPoint(idx, { value: nextPct / 100 }, true),
+                        )}
+                        className="h-1 flex-1 cursor-pointer accent-[var(--status-ok)] disabled:cursor-not-allowed disabled:opacity-100"
+                      />
+                      <span className="w-[46px] shrink-0 whitespace-nowrap text-right font-timecode text-[10px] text-[var(--text-primary)]">
+                        {formatPanLabel(displayPct / 100)}
+                      </span>
+                      <select
+                        data-testid={`spatial-pan-kf-easing-${idx}`}
+                        aria-label={`変化点 ${idx + 1} の補間カーブ`}
+                        value={normalizeAudioPanEasing(pt.easing)}
+                        disabled={disabled}
+                        onChange={(e) =>
+                          handleUpdatePanPoint(
+                            idx,
+                            {
+                              easing: normalizeAudioPanEasing(
+                                e.currentTarget.value,
+                              ) as AudioPanEasing,
+                            },
+                            true,
+                          )
+                        }
+                        className={`h-[20px] shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 text-[10px] text-[var(--text-secondary)] ${DISABLED_CONTROL_CLS}`}
+                      >
+                        {AUDIO_PAN_EASING_OPTIONS.map((opt) => (
+                          <option key={opt.id} value={opt.id}>
+                            {opt.labelJa}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        data-testid={`spatial-pan-kf-remove-${idx}`}
+                        aria-label={`変化点 ${idx + 1} を削除`}
+                        disabled={disabled}
+                        onClick={() => handleRemovePanPoint(idx)}
+                        className={`flex h-[20px] w-[20px] shrink-0 items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-muted)] hover:border-[var(--btn-danger-border)] hover:bg-[var(--btn-danger-bg)] hover:text-[var(--btn-danger-fg)] ${DISABLED_CONTROL_CLS}`}
+                      >
+                        <Trash2 className="h-2.5 w-2.5" />
+                      </button>
+                    </div>
+                  );
+                })}
               </div>
             )}
           </section>
@@ -1443,9 +1587,7 @@ export function AudioSpatialPitchPanel({
               placeholder="設定名（例: 回想シーン・柔らか残響）"
               aria-label="自作空間設定の名前"
               onChange={(e) => setPresetNameDraft(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.nativeEvent.isComposing) handleSaveCustomPreset();
-              }}
+              onKeyDown={(e) => handleInputKeyDown(e, handleSaveCustomPreset)}
               className={`min-w-[140px] flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-1 text-[10px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] ${DISABLED_CONTROL_CLS}`}
             />
             <input
@@ -1457,6 +1599,7 @@ export function AudioSpatialPitchPanel({
               placeholder="演出メモ（場面・用途）"
               aria-label="演出メモ"
               onChange={(e) => setPresetNoteDraft(e.target.value)}
+              onKeyDown={(e) => handleInputKeyDown(e, handleSaveCustomPreset)}
               className={`min-w-[130px] flex-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-1 text-[10px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] ${DISABLED_CONTROL_CLS}`}
             />
             <button
@@ -1514,6 +1657,7 @@ export function AudioSpatialPitchPanel({
                 placeholder="設定名・メモ・効果で検索"
                 aria-label="自作空間設定を検索"
                 onChange={(e) => setPresetSearchQuery(e.target.value)}
+                onKeyDown={(e) => handleInputKeyDown(e)}
                 className={`w-full rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] py-1 pr-1.5 pl-6 text-[10px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] ${DISABLED_CONTROL_CLS}`}
               />
             </div>
@@ -1669,6 +1813,7 @@ export function AudioSpatialPitchPanel({
                   value={exportJsonText}
                   data-testid="spatial-export-json-textarea"
                   aria-label="書き出した空間演出設定データ"
+                  onKeyDown={(e) => handleInputKeyDown(e)}
                   className={`font-timecode w-full resize-y rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-1.5 text-[10px] leading-snug text-[var(--text-primary)] outline-none ${DISABLED_CONTROL_CLS}`}
                 />
               )}
@@ -1702,6 +1847,7 @@ export function AudioSpatialPitchPanel({
                   placeholder="受け取った JSON 設定データを貼り付け"
                   aria-label="取り込む空間演出設定データ"
                   onChange={(e) => setImportJsonText(e.target.value)}
+                  onKeyDown={(e) => handleInputKeyDown(e)}
                   className={`font-timecode w-full resize-y rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-1.5 text-[10px] leading-snug text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] ${DISABLED_CONTROL_CLS}`}
                 />
                 <button

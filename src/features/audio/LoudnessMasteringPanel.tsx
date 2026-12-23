@@ -15,7 +15,15 @@ import {
   Upload,
   Wand2,
 } from "lucide-react";
-import { type ChangeEvent, useMemo, useRef, useState } from "react";
+import {
+  type ChangeEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { isImeComposingKeyEvent } from "../../app/pointerImeGuards";
 import { DEFAULT_AUDIO_SAMPLE_RATE_HZ, type FairlightAudioChain } from "./audioDspTypes";
 import { dbToMeterRatio, formatSignedDb } from "./audioEqMath";
 import {
@@ -205,6 +213,34 @@ export function LoudnessMasteringPanel({
   const [dupMode, setDupMode] = useState<LoudnessImportDupMode>("rename");
   const [qcNotice, setQcNotice] = useState<{ tone: "ok" | "error"; message: string } | null>(null);
   const jsonFileInputRef = useRef<HTMLInputElement | null>(null);
+  const mountedRef = useRef(true);
+  const copyReportInFlightRef = useRef(false);
+  const copyJsonInFlightRef = useRef(false);
+  const downloadTimersRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
+  const downloadUrlsRef = useRef<Set<string>>(new Set());
+  const activeReaderRef = useRef<FileReader | null>(null);
+  const readerGenRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      for (const timer of downloadTimersRef.current) {
+        clearTimeout(timer);
+      }
+      downloadTimersRef.current.clear();
+      for (const url of downloadUrlsRef.current) {
+        URL.revokeObjectURL(url);
+      }
+      downloadUrlsRef.current.clear();
+      if (activeReaderRef.current) {
+        try {
+          activeReaderRef.current.abort();
+        } catch {}
+        activeReaderRef.current = null;
+      }
+    };
+  }, []);
 
   const standard = useMemo(() => getLoudnessStandard(standardId), [standardId]);
   const activeCustomSpec = useMemo(
@@ -374,13 +410,38 @@ export function LoudnessMasteringPanel({
     if (typeof document === "undefined" || typeof Blob === "undefined") return;
     const blob = new Blob([content], { type: mime });
     const url = URL.createObjectURL(blob);
+    downloadUrlsRef.current.add(url);
     const anchor = document.createElement("a");
     anchor.href = url;
     anchor.download = filename;
     document.body.appendChild(anchor);
     anchor.click();
     anchor.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    const timer = setTimeout(() => {
+      downloadTimersRef.current.delete(timer);
+      if (downloadUrlsRef.current.delete(url)) {
+        URL.revokeObjectURL(url);
+      }
+    }, 1000);
+    downloadTimersRef.current.add(timer);
+  };
+
+  const handleInputKeyDown = (
+    e: ReactKeyboardEvent<HTMLInputElement | HTMLTextAreaElement>,
+    onEnter?: () => void,
+  ) => {
+    if (isImeComposingKeyEvent(e)) return;
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      e.currentTarget.blur();
+      return;
+    }
+    if (e.key === "Enter" && onEnter) {
+      e.preventDefault();
+      e.stopPropagation();
+      onEnter();
+    }
   };
 
   const handleSaveCustomSpec = () => {
@@ -445,14 +506,29 @@ export function LoudnessMasteringPanel({
   };
 
   const handleCopyReport = async () => {
+    if (copyReportInFlightRef.current) return;
+    copyReportInFlightRef.current = true;
     try {
+      if (!navigator.clipboard?.writeText) {
+        throw new Error("clipboard unavailable");
+      }
       await navigator.clipboard.writeText(reportPreview);
-      setQcNotice({
-        tone: "ok",
-        message: `${reportFormat === "markdown" ? "Markdown" : "CSV"} 報告書をコピーしました。`,
-      });
+      if (mountedRef.current) {
+        setQcNotice({
+          tone: "ok",
+          message: `${reportFormat === "markdown" ? "Markdown" : "CSV"} 報告書をコピーしました。`,
+        });
+      }
     } catch {
-      setQcNotice({ tone: "ok", message: "下のプレビュー欄から手動でコピーしてください。" });
+      if (mountedRef.current) {
+        setQcNotice({
+          tone: "error",
+          message:
+            "クリップボードへコピーできませんでした。下のプレビュー欄から手動でコピーしてください。",
+        });
+      }
+    } finally {
+      copyReportInFlightRef.current = false;
     }
   };
 
@@ -480,17 +556,32 @@ export function LoudnessMasteringPanel({
   };
 
   const handleCopyJson = async () => {
+    if (copyJsonInFlightRef.current) return;
     const src = jsonText.trim() || exportCustomLoudnessSpecsJson(customSpecs).json || "";
     if (!src) {
       setQcNotice({ tone: "error", message: "コピーする独自納品規格がありません。" });
       return;
     }
     setJsonText(src);
+    copyJsonInFlightRef.current = true;
     try {
+      if (!navigator.clipboard?.writeText) {
+        throw new Error("clipboard unavailable");
+      }
       await navigator.clipboard.writeText(src);
-      setQcNotice({ tone: "ok", message: "規格パック JSON をコピーしました。" });
+      if (mountedRef.current) {
+        setQcNotice({ tone: "ok", message: "規格パック JSON をコピーしました。" });
+      }
     } catch {
-      setQcNotice({ tone: "ok", message: "下の入力欄から手動でコピーしてください。" });
+      if (mountedRef.current) {
+        setQcNotice({
+          tone: "error",
+          message:
+            "クリップボードへコピーできませんでした。下の入力欄から手動でコピーしてください。",
+        });
+      }
+    } finally {
+      copyJsonInFlightRef.current = false;
     }
   };
 
@@ -513,15 +604,33 @@ export function LoudnessMasteringPanel({
 
   const handleJsonFileChange = (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
+    event.target.value = "";
     if (!file) return;
+    if (activeReaderRef.current) {
+      try {
+        activeReaderRef.current.abort();
+      } catch {}
+      activeReaderRef.current = null;
+    }
+    const gen = ++readerGenRef.current;
     const reader = new FileReader();
+    activeReaderRef.current = reader;
     reader.onload = () => {
+      if (activeReaderRef.current === reader) activeReaderRef.current = null;
+      if (!mountedRef.current || readerGenRef.current !== gen) return;
       const content = typeof reader.result === "string" ? reader.result : "";
       setJsonText(content);
       applyImportJson(content);
     };
+    reader.onerror = () => {
+      if (activeReaderRef.current === reader) activeReaderRef.current = null;
+      if (!mountedRef.current || readerGenRef.current !== gen) return;
+      setQcNotice({ tone: "error", message: "選択したファイルを読み込めませんでした。" });
+    };
+    reader.onabort = () => {
+      if (activeReaderRef.current === reader) activeReaderRef.current = null;
+    };
     reader.readAsText(file);
-    event.target.value = "";
   };
 
   return (
@@ -542,14 +651,14 @@ export function LoudnessMasteringPanel({
           <span className="text-[10px] font-semibold tracking-[0.04em] text-[var(--text-primary)]">
             ラウドネス計器・マスタリング
           </span>
-          <span className="hidden rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-1.5 py-[1px] font-timecode text-[9px] text-[var(--text-muted)] sm:inline">
+          <span className="hidden rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-1.5 py-[1px] font-timecode text-[10px] text-[var(--text-muted)] sm:inline">
             放送規格 BS.1770-4 · {displayTargetLabel}
           </span>
           {effectiveAnalysis.isClipping && (
             <span
               role="alert"
               data-testid="loudness-clip-warning"
-              className="flex items-center gap-1 rounded-[2px] bg-[var(--status-danger)] px-1.5 py-[1px] text-[9px] font-bold text-[var(--status-danger-on-solid)]"
+              className="flex items-center gap-1 rounded-[2px] bg-[var(--status-danger)] px-1.5 py-[1px] text-[10px] font-bold text-[var(--status-danger-on-solid)]"
             >
               <AlertTriangle className="h-2.5 w-2.5" />
               <span>
@@ -560,7 +669,7 @@ export function LoudnessMasteringPanel({
           {!effectiveAnalysis.isClipping && isWithinTarget && (
             <span
               data-testid="loudness-target-ok"
-              className="rounded-[2px] bg-[#3fb97a]/20 px-1.5 py-[1px] text-[9px] font-semibold text-[var(--status-ok)]"
+              className="rounded-[2px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-1.5 py-[1px] text-[10px] font-semibold text-[var(--tone-emerald-fg)]"
             >
               基準内
             </span>
@@ -586,7 +695,7 @@ export function LoudnessMasteringPanel({
                     setActiveCustomSpecId(null);
                     onSelectStandard(std.id);
                   }}
-                  className={`h-[18px] whitespace-nowrap rounded-[2px] px-1.5 text-[9px] font-semibold transition-colors ${
+                  className={`h-[20px] whitespace-nowrap rounded-[2px] px-1.5 text-[10px] font-semibold transition-colors ${
                     active
                       ? "bg-[var(--accent-focus)] text-[var(--accent-on-solid)]"
                       : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -605,7 +714,7 @@ export function LoudnessMasteringPanel({
               aria-label="ラウドネス計器をリセット"
               title="総合 LUFS・LRA・ピークホールドをリセット"
               onClick={onResetMeter}
-              className="flex h-[20px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[9px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              className="flex h-[20px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             >
               <RotateCcw className="h-2.5 w-2.5" />
               <span>計器リセット</span>
@@ -622,7 +731,7 @@ export function LoudnessMasteringPanel({
         <div className="flex flex-col gap-1.5 lg:col-span-6">
           {/* Segmented Horizontal Loudness Bar with Target Reference Line */}
           <div className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-2 py-1.5">
-            <div className="mb-1 flex items-center justify-between text-[9px]">
+            <div className="mb-1 flex flex-wrap items-center justify-between gap-1 text-[10px]">
               <span className="font-semibold text-[var(--text-secondary)]">
                 出力ラウドネス計 (LUFS)
               </span>
@@ -696,7 +805,7 @@ export function LoudnessMasteringPanel({
             <div
               aria-hidden="true"
               data-testid="loudness-scale-ticks"
-              className="relative mt-1 h-[10px] select-none font-timecode text-[8px] text-[var(--text-muted)]"
+              className="relative mt-1 h-[14px] select-none font-timecode text-[10px] text-[var(--text-muted)]"
             >
               {METER_SCALE_TICK_POSITIONS.map(({ tick, leftPct, align }) => {
                 const isTargetTick = Math.abs(tick - activeTargetSpec.targetLufs) < 0.6;
@@ -720,9 +829,9 @@ export function LoudnessMasteringPanel({
           </div>
 
           {/* Numeric Readout Strip: M / S / I / LRA / True Peak */}
-          <div className="grid grid-cols-5 gap-1">
+          <div className="grid grid-cols-2 gap-1 sm:grid-cols-3 md:grid-cols-5">
             <div className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-1.5 py-1 text-center">
-              <div className="text-[8px] font-semibold text-[var(--text-muted)]">瞬間 (M)</div>
+              <div className="text-[10px] font-semibold text-[var(--text-muted)]">瞬間 (M)</div>
               <div
                 data-testid="loudness-readout-momentary"
                 className={`font-timecode text-[11px] font-bold ${
@@ -731,11 +840,11 @@ export function LoudnessMasteringPanel({
               >
                 {formatLoudnessReadout(effectiveAnalysis.momentaryLufs)}
               </div>
-              <div className="text-[7.5px] text-[var(--text-muted)]">LUFS</div>
+              <div className="text-[10px] text-[var(--text-muted)]">LUFS</div>
             </div>
 
             <div className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-1.5 py-1 text-center">
-              <div className="text-[8px] font-semibold text-[var(--text-muted)]">短期 (S)</div>
+              <div className="text-[10px] font-semibold text-[var(--text-muted)]">短期 (S)</div>
               <div
                 data-testid="loudness-readout-short-term"
                 className={`font-timecode text-[11px] font-bold ${
@@ -744,11 +853,11 @@ export function LoudnessMasteringPanel({
               >
                 {formatLoudnessReadout(effectiveAnalysis.shortTermLufs)}
               </div>
-              <div className="text-[7.5px] text-[var(--text-muted)]">LUFS</div>
+              <div className="text-[10px] text-[var(--text-muted)]">LUFS</div>
             </div>
 
             <div className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-1.5 py-1 text-center">
-              <div className="text-[8px] font-semibold text-[var(--text-muted)]">総合 (I)</div>
+              <div className="text-[10px] font-semibold text-[var(--text-muted)]">総合 (I)</div>
               <div
                 data-testid="loudness-readout-integrated"
                 className={`font-timecode text-[11px] font-bold ${
@@ -761,7 +870,7 @@ export function LoudnessMasteringPanel({
               >
                 {formatLoudnessReadout(effectiveAnalysis.integratedLufs)}
               </div>
-              <div className="text-[7.5px] text-[var(--text-muted)]">
+              <div className="text-[10px] text-[var(--text-muted)]">
                 {loudnessDeltaFromTarget !== null
                   ? `差 ${loudnessDeltaFromTarget > 0 ? "+" : ""}${loudnessDeltaFromTarget.toFixed(1)}`
                   : "LUFS"}
@@ -769,7 +878,7 @@ export function LoudnessMasteringPanel({
             </div>
 
             <div className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-1.5 py-1 text-center">
-              <div className="text-[8px] font-semibold text-[var(--text-muted)]">音量幅 (LRA)</div>
+              <div className="text-[10px] font-semibold text-[var(--text-muted)]">音量幅 (LRA)</div>
               <div
                 data-testid="loudness-readout-lra"
                 className={`font-timecode text-[11px] font-bold ${
@@ -778,17 +887,17 @@ export function LoudnessMasteringPanel({
               >
                 {isMeterActive ? effectiveAnalysis.lraLu.toFixed(1) : "--.-"}
               </div>
-              <div className="text-[7.5px] text-[var(--text-muted)]">LU</div>
+              <div className="text-[10px] text-[var(--text-muted)]">LU</div>
             </div>
 
             <div
-              className={`rounded-[2px] border px-1.5 py-1 text-center ${
+              className={`col-span-2 rounded-[2px] border px-1.5 py-1 text-center sm:col-span-1 ${
                 effectiveAnalysis.isClipping
                   ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)]"
                   : "border-[var(--border-subtle)] bg-[var(--bg-subbar)]"
               }`}
             >
-              <div className="text-[8px] font-semibold text-[var(--text-muted)]">
+              <div className="text-[10px] font-semibold text-[var(--text-muted)]">
                 トゥルーピーク
               </div>
               <div
@@ -803,7 +912,7 @@ export function LoudnessMasteringPanel({
               >
                 {formatLoudnessReadout(effectiveAnalysis.truePeakDbtp)}
               </div>
-              <div className="text-[7.5px] text-[var(--text-muted)]">dBTP</div>
+              <div className="text-[10px] text-[var(--text-muted)]">dBTP</div>
             </div>
           </div>
         </div>
@@ -811,7 +920,7 @@ export function LoudnessMasteringPanel({
         {/* Right: 6 Studio Mastering Presets + A/B Compare + Auto Loudness Normalize */}
         <div className="flex flex-col justify-between gap-1.5 lg:col-span-6">
           <div>
-            <div className="mb-1 flex items-center justify-between text-[9px]">
+            <div className="mb-1 flex items-center justify-between text-[10px]">
               <span className="flex items-center gap-1 font-semibold text-[var(--text-secondary)]">
                 <Sparkles className="h-2.5 w-2.5 text-[var(--accent-focus)]" />
                 <span>用途別マスタリングプリセット (6種)</span>
@@ -836,7 +945,7 @@ export function LoudnessMasteringPanel({
                     aria-pressed={active}
                     title={`${preset.labelJa}: ${preset.description}`}
                     onClick={() => onApplyMasteringPreset(preset.id)}
-                    className={`flex h-[24px] items-center justify-between gap-1 rounded-[2px] border px-2 text-left text-[9.5px] font-medium transition-colors ${
+                    className={`flex h-[24px] items-center justify-between gap-1 rounded-[2px] border px-2 text-left text-[10px] font-medium transition-colors ${
                       active
                         ? "border-[var(--accent-focus)] bg-[var(--accent-focus)]/20 font-semibold text-[var(--accent-focus)]"
                         : "border-[var(--border-default)] bg-[var(--bg-subbar)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -874,7 +983,7 @@ export function LoudnessMasteringPanel({
                 {lastNormalizeDeltaDb !== null && (
                   <span
                     data-testid="loudness-normalize-delta"
-                    className="flex items-center gap-1 rounded-[2px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-1.5 py-0.5 font-timecode text-[9.5px] font-semibold text-[var(--tone-emerald-fg)]"
+                    className="flex items-center gap-1 rounded-[2px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-1.5 py-0.5 font-timecode text-[10px] font-semibold text-[var(--tone-emerald-fg)]"
                   >
                     <Sliders className="h-2.5 w-2.5" />
                     <span>
@@ -906,7 +1015,7 @@ export function LoudnessMasteringPanel({
             {!isMeterActive && (
               <p
                 data-testid="loudness-normalize-hint"
-                className="m-0 text-[9px] leading-snug text-[var(--text-muted)]"
+                className="m-0 text-[10px] leading-snug text-[var(--text-muted)]"
               >
                 {usedProbeFallbackNotice
                   ? "停止中のため基準テスト音 (-18 dBFS) で仮正規化を適用しました。実素材の精密計測は「試聴再生」またはタイムライン再生中に実行してください。"
@@ -920,7 +1029,7 @@ export function LoudnessMasteringPanel({
       {/* Custom Specs / Measurement History / QC Report / JSON Pack */}
       <div
         data-testid="loudness-qc-section"
-        className="mt-2 space-y-2 border-t border-[var(--border-subtle)] pt-2 text-[10px]"
+        className="mt-2 space-y-2 border-t border-[var(--border-subtle)] px-2.5 pb-2.5 pt-2 text-[10px]"
       >
         <div className="flex flex-wrap items-center justify-between gap-1.5">
           <div className="flex flex-wrap items-center gap-1.5">
@@ -1008,64 +1117,72 @@ export function LoudnessMasteringPanel({
                 <span>お気に入り {activeFavCount}</span>
               </button>
             </div>
-            <div className="grid grid-cols-2 gap-1 sm:grid-cols-5">
+            <div className="space-y-1">
               <input
                 type="text"
                 data-testid="loudness-spec-name"
                 aria-label="独自規格名"
                 value={specName}
                 onChange={(e) => setSpecName(e.target.value)}
+                onKeyDown={(e) => handleInputKeyDown(e, handleSaveCustomSpec)}
                 placeholder="規格名（例: CM納品）"
-                className="col-span-2 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 py-1 text-[var(--text-primary)] sm:col-span-2"
+                className="w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 py-1 text-[var(--text-primary)]"
               />
-              <input
-                type="number"
-                data-testid="loudness-spec-target"
-                aria-label="目標LUFS"
-                step={0.5}
-                value={specTargetLufs}
-                onChange={(e) => setSpecTargetLufs(e.target.value)}
-                title="目標 LUFS (-48〜-5)"
-                className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 py-1 text-center font-mono tabular-nums text-[var(--text-primary)]"
-              />
-              <input
-                type="number"
-                data-testid="loudness-spec-tp"
-                aria-label="最大天井dBTP"
-                step={0.1}
-                value={specMaxTp}
-                onChange={(e) => setSpecMaxTp(e.target.value)}
-                title="True Peak 天井 dBTP (-12〜0)"
-                className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 py-1 text-center font-mono tabular-nums text-[var(--text-primary)]"
-              />
-              <input
-                type="number"
-                data-testid="loudness-spec-tol"
-                aria-label="許容誤差LU"
-                step={0.1}
-                value={specTolerance}
-                onChange={(e) => setSpecTolerance(e.target.value)}
-                title="許容誤差 LU (0.1〜6)"
-                className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 py-1 text-center font-mono tabular-nums text-[var(--text-primary)]"
-              />
+              <div className="grid grid-cols-2 gap-1 sm:grid-cols-4">
+                <input
+                  type="number"
+                  data-testid="loudness-spec-target"
+                  aria-label="目標LUFS"
+                  step={0.5}
+                  value={specTargetLufs}
+                  onChange={(e) => setSpecTargetLufs(e.target.value)}
+                  onKeyDown={(e) => handleInputKeyDown(e, handleSaveCustomSpec)}
+                  title="目標 LUFS (-48〜-5)"
+                  className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 py-1 text-center font-mono tabular-nums text-[var(--text-primary)]"
+                />
+                <input
+                  type="number"
+                  data-testid="loudness-spec-tp"
+                  aria-label="最大天井dBTP"
+                  step={0.1}
+                  value={specMaxTp}
+                  onChange={(e) => setSpecMaxTp(e.target.value)}
+                  onKeyDown={(e) => handleInputKeyDown(e, handleSaveCustomSpec)}
+                  title="True Peak 天井 dBTP (-12〜0)"
+                  className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 py-1 text-center font-mono tabular-nums text-[var(--text-primary)]"
+                />
+                <input
+                  type="number"
+                  data-testid="loudness-spec-tol"
+                  aria-label="許容誤差LU"
+                  step={0.1}
+                  value={specTolerance}
+                  onChange={(e) => setSpecTolerance(e.target.value)}
+                  onKeyDown={(e) => handleInputKeyDown(e, handleSaveCustomSpec)}
+                  title="許容誤差 LU (0.1〜6)"
+                  className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 py-1 text-center font-mono tabular-nums text-[var(--text-primary)]"
+                />
+                <input
+                  type="number"
+                  data-testid="loudness-spec-lra"
+                  aria-label="音量幅上限LRA"
+                  step={0.5}
+                  value={specMaxLra}
+                  onChange={(e) => setSpecMaxLra(e.target.value)}
+                  onKeyDown={(e) => handleInputKeyDown(e, handleSaveCustomSpec)}
+                  title="LRA 上限 LU (1〜30)"
+                  className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 py-1 text-center font-mono tabular-nums text-[var(--text-primary)]"
+                />
+              </div>
             </div>
             <div className="flex items-center gap-1">
-              <input
-                type="number"
-                data-testid="loudness-spec-lra"
-                aria-label="音量幅上限LRA"
-                step={0.5}
-                value={specMaxLra}
-                onChange={(e) => setSpecMaxLra(e.target.value)}
-                title="LRA 上限 LU (1〜30)"
-                className="w-[56px] shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 py-1 text-center font-mono tabular-nums text-[var(--text-primary)]"
-              />
               <input
                 type="text"
                 data-testid="loudness-spec-note"
                 aria-label="規格メモ"
                 value={specNote}
                 onChange={(e) => setSpecNote(e.target.value)}
+                onKeyDown={(e) => handleInputKeyDown(e, handleSaveCustomSpec)}
                 placeholder="納品先・注意点メモ（任意）"
                 className="min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 py-1 text-[var(--text-primary)]"
               />
@@ -1156,7 +1273,7 @@ export function LoudnessMasteringPanel({
                 data-testid="loudness-history-clear-btn"
                 disabled={history.length === 0}
                 onClick={handleClearHistory}
-                className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[var(--text-secondary)] hover:text-[var(--btn-danger-fg)] disabled:opacity-45"
+                className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[var(--text-secondary)] hover:text-[var(--btn-danger-fg)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 履歴クリア
               </button>
@@ -1318,6 +1435,7 @@ export function LoudnessMasteringPanel({
               rows={3}
               value={jsonText}
               onChange={(e) => setJsonText(e.target.value)}
+              onKeyDown={(e) => handleInputKeyDown(e)}
               placeholder="共有用 JSON を貼り付け、または「書き出し」を押してください"
               className="w-full resize-y rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-1.5 font-mono text-[10px] text-[var(--text-primary)]"
             />
