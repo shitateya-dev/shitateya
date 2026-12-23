@@ -1,5 +1,22 @@
-import { Eye, EyeOff, Grid, Move, RotateCcw, Scan, SplitSquareHorizontal } from "lucide-react";
-import { useEffect } from "react";
+import {
+  BookmarkPlus,
+  ClipboardPaste,
+  Copy,
+  Download,
+  Eye,
+  EyeOff,
+  Grid,
+  Move,
+  Redo2,
+  RotateCcw,
+  Scan,
+  SplitSquareHorizontal,
+  Star,
+  Trash2,
+  Undo2,
+  Upload,
+} from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { isImeComposingKeyEvent } from "../../app/pointerImeGuards";
 import { useStudioRangeSliderDrafts } from "../../app/studioCanvasPointerGuards";
 import {
@@ -22,15 +39,59 @@ import {
   updatePerspectiveWarpCorner,
   updatePerspectiveWarpKeystone,
 } from "./perspectiveWarpEngine";
+import {
+  applyPerspectiveWarpValues,
+  clonePerspectiveWarpValues,
+  computePerspectiveWarpValuesSignature,
+  countPerspectiveWarpDiffs,
+  detectActivePerspectiveWarpPresetId,
+  extractPerspectiveWarpValues,
+  listFilteredPerspectiveWarpPresets,
+  MAX_PERSPECTIVE_WARP_UNDO_HISTORY,
+  type PerspectiveWarpConflictPolicy,
+  type PerspectiveWarpCustomPreset,
+  type PerspectiveWarpValues,
+  perspectiveWarpPresetActions,
+  perspectiveWarpValuesEqual,
+  usePerspectiveWarpClipboard,
+  usePerspectiveWarpPresetState,
+} from "./perspectiveWarpPresetStore";
 
 export interface PerspectiveWarpPanelProps {
   config: PerspectiveWarpConfig;
   layerName?: string;
+  scopeKey?: string;
   editActive: boolean;
   disabled?: boolean;
   onChange: (next: PerspectiveWarpConfig) => void;
   onToggleEditActive: () => void;
   onReset?: () => void;
+}
+
+const ACTION_BTN_CLASS =
+  "inline-flex h-[24px] min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100";
+
+const ACCENT_BTN_CLASS =
+  "inline-flex h-[24px] min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100";
+
+const INPUT_CLASS =
+  "h-[24px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100";
+
+type FeedbackTone = "info" | "success" | "error";
+
+interface PanelFeedback {
+  tone: FeedbackTone;
+  text: string;
+}
+
+function feedbackToneClass(tone: FeedbackTone): string {
+  if (tone === "error") {
+    return "border-[var(--btn-danger-border)] bg-[var(--toast-error-bg)] text-[var(--btn-danger-fg)]";
+  }
+  if (tone === "success") {
+    return "border-[var(--tone-emerald-border)] bg-[var(--toast-success-bg)] text-[var(--tone-emerald-fg)]";
+  }
+  return "border-[var(--tone-blue-border)] bg-[var(--toast-info-bg)] text-[var(--tone-blue-fg)]";
 }
 
 function formatSignedKeystone(value: number): string {
@@ -151,22 +212,106 @@ function PerspectiveKeystoneSlider({
 export function PerspectiveWarpPanel({
   config,
   layerName,
+  scopeKey,
   editActive,
   disabled = false,
   onChange,
   onToggleEditActive,
   onReset,
 }: PerspectiveWarpPanelProps) {
+  const sliderDrafts = useStudioRangeSliderDrafts();
+  const presetState = usePerspectiveWarpPresetState();
+  const clipboard = usePerspectiveWarpClipboard();
+
+  const [recipeName, setRecipeName] = useState("");
+  const [recipeNote, setRecipeNote] = useState("");
+  const [recipeSearch, setRecipeSearch] = useState("");
+  const [favOnly, setFavOnly] = useState(false);
+  const [exchangeOpen, setExchangeOpen] = useState(false);
+  const [exchangePolicy, setExchangePolicy] = useState<PerspectiveWarpConflictPolicy>("skip");
+  const [exchangeText, setExchangeText] = useState("");
+  const [feedback, setFeedback] = useState<PanelFeedback | null>(null);
+
+  // 2-slot A/B compare (independent of config.bypassed "元画像と比較")
+  const [slotA, setSlotA] = useState<PerspectiveWarpValues | null>(null);
+  const [slotB, setSlotB] = useState<PerspectiveWarpValues | null>(null);
+  const [activeSlot, setActiveSlot] = useState<"A" | "B" | null>(null);
+
+  // Dedicated Undo/Redo (max 50 steps, separated from external layer/project switches)
+  const [undoStack, setUndoStack] = useState<PerspectiveWarpValues[]>([]);
+  const [redoStack, setRedoStack] = useState<PerspectiveWarpValues[]>([]);
+
+  const effectiveScope = scopeKey ?? layerName ?? "__default__";
+  const currentValues = useMemo(() => extractPerspectiveWarpValues(config), [config]);
+  const currentSig = useMemo(
+    () => computePerspectiveWarpValuesSignature(currentValues),
+    [currentValues],
+  );
+
+  const prevScopeRef = useRef(effectiveScope);
+  const lastEmittedSigRef = useRef<string | null>(currentSig);
+
+  useEffect(() => {
+    if (prevScopeRef.current !== effectiveScope) {
+      prevScopeRef.current = effectiveScope;
+      lastEmittedSigRef.current = currentSig;
+      setUndoStack([]);
+      setRedoStack([]);
+      setSlotA(null);
+      setSlotB(null);
+      setActiveSlot(null);
+      return;
+    }
+    if (lastEmittedSigRef.current !== null && currentSig !== lastEmittedSigRef.current) {
+      lastEmittedSigRef.current = currentSig;
+      setUndoStack([]);
+      setRedoStack([]);
+      setSlotA(null);
+      setSlotB(null);
+      setActiveSlot(null);
+    }
+  }, [effectiveScope, currentSig]);
+
   const isActive = hasActivePerspectiveWarp(config);
   const isIdentity = isIdentityPerspectiveWarpConfig(config);
   const controlsDisabled = disabled || !config.enabled;
-  const sliderDrafts = useStudioRangeSliderDrafts();
 
   useEffect(() => {
     if (controlsDisabled) {
       sliderDrafts.cancelActive();
     }
   }, [controlsDisabled, sliderDrafts]);
+
+  const emitTrackedChange = (next: PerspectiveWarpConfig, recordHistory = true) => {
+    const nextValues = extractPerspectiveWarpValues(next);
+    const nextSig = computePerspectiveWarpValuesSignature(nextValues);
+    if (recordHistory && !perspectiveWarpValuesEqual(currentValues, nextValues)) {
+      setUndoStack((prev) =>
+        [...prev, clonePerspectiveWarpValues(currentValues)].slice(
+          -MAX_PERSPECTIVE_WARP_UNDO_HISTORY,
+        ),
+      );
+      setRedoStack([]);
+    }
+    lastEmittedSigRef.current = nextSig;
+    onChange(next);
+  };
+
+  const detectedPresetId = useMemo(() => detectActivePerspectiveWarpPresetId(config), [config]);
+  const activePresetMeta = detectedPresetId
+    ? (PERSPECTIVE_WARP_PRESETS.find((preset) => preset.id === detectedPresetId) ?? null)
+    : null;
+
+  const filteredRecipes = useMemo(
+    () => listFilteredPerspectiveWarpPresets(presetState, recipeSearch, favOnly),
+    [presetState, recipeSearch, favOnly],
+  );
+  const favSet = useMemo(() => new Set(presetState.favoriteIds), [presetState.favoriteIds]);
+
+  const abDiffCount = useMemo(
+    () => (slotA && slotB ? countPerspectiveWarpDiffs(slotA, slotB) : 0),
+    [slotA, slotB],
+  );
 
   const statusText = config.bypassed
     ? "比較中"
@@ -181,21 +326,45 @@ export function PerspectiveWarpPanel({
   const handleApplyPreset = (presetId: PerspectiveWarpPresetId) => {
     if (disabled) return;
     if (presetId === "reset" && onReset) {
+      const defValues = extractPerspectiveWarpValues(
+        resetPerspectiveWarpConfig(config.showGridOverlay),
+      );
+      if (!perspectiveWarpValuesEqual(currentValues, defValues)) {
+        setUndoStack((prev) =>
+          [...prev, clonePerspectiveWarpValues(currentValues)].slice(
+            -MAX_PERSPECTIVE_WARP_UNDO_HISTORY,
+          ),
+        );
+        setRedoStack([]);
+      }
+      lastEmittedSigRef.current = computePerspectiveWarpValuesSignature(defValues);
       onReset();
       return;
     }
     const next = applyPerspectiveWarpPreset(presetId, config);
     if (areWarpConfigsCoreEqual(config, next)) return;
-    onChange(next);
+    emitTrackedChange(next);
   };
 
   const handleReset = () => {
     if (disabled) return;
     if (onReset) {
+      const defValues = extractPerspectiveWarpValues(
+        resetPerspectiveWarpConfig(config.showGridOverlay),
+      );
+      if (!perspectiveWarpValuesEqual(currentValues, defValues)) {
+        setUndoStack((prev) =>
+          [...prev, clonePerspectiveWarpValues(currentValues)].slice(
+            -MAX_PERSPECTIVE_WARP_UNDO_HISTORY,
+          ),
+        );
+        setRedoStack([]);
+      }
+      lastEmittedSigRef.current = computePerspectiveWarpValuesSignature(defValues);
       onReset();
       return;
     }
-    onChange(resetPerspectiveWarpConfig(config.showGridOverlay));
+    emitTrackedChange(resetPerspectiveWarpConfig(config.showGridOverlay));
   };
 
   const handleCornerInput = (cornerIndex: PerspectiveCornerIndex, axis: "x" | "y", raw: string) => {
@@ -206,7 +375,150 @@ export function PerspectiveWarpPanel({
     if (Math.abs(next.corners[cornerIndex][axis] - config.corners[cornerIndex][axis]) < 1e-9) {
       return;
     }
-    onChange(next);
+    emitTrackedChange(next);
+  };
+
+  const handleCopyValues = () => {
+    const res = perspectiveWarpPresetActions.copyToClipboard(config);
+    setFeedback({ tone: "info", text: res.message });
+  };
+
+  const handlePasteValues = () => {
+    if (disabled || !clipboard) return;
+    sliderDrafts.cancelActive();
+    const next = applyPerspectiveWarpValues(config, clipboard.values, {
+      forceEnable: true,
+      preserveBypassed: false,
+    });
+    emitTrackedChange(next);
+    setFeedback({ tone: "success", text: "コピー済みの透視変形・台形補正設定を貼り付けました。" });
+  };
+
+  const handleUndo = () => {
+    if (disabled || undoStack.length === 0) return;
+    sliderDrafts.cancelActive();
+    const prevValues = undoStack[undoStack.length - 1];
+    setUndoStack((prev) => prev.slice(0, -1));
+    setRedoStack((prev) =>
+      [...prev, clonePerspectiveWarpValues(currentValues)].slice(
+        -MAX_PERSPECTIVE_WARP_UNDO_HISTORY,
+      ),
+    );
+    const next = applyPerspectiveWarpValues(config, prevValues, {
+      preserveBypassed: true,
+    });
+    emitTrackedChange(next, false);
+    setFeedback({ tone: "info", text: "直前の透視変形操作を取り消しました。" });
+  };
+
+  const handleRedo = () => {
+    if (disabled || redoStack.length === 0) return;
+    sliderDrafts.cancelActive();
+    const nextValues = redoStack[redoStack.length - 1];
+    setRedoStack((prev) => prev.slice(0, -1));
+    setUndoStack((prev) =>
+      [...prev, clonePerspectiveWarpValues(currentValues)].slice(
+        -MAX_PERSPECTIVE_WARP_UNDO_HISTORY,
+      ),
+    );
+    const next = applyPerspectiveWarpValues(config, nextValues, {
+      preserveBypassed: true,
+    });
+    emitTrackedChange(next, false);
+    setFeedback({ tone: "info", text: "取り消した透視変形操作をやり直しました。" });
+  };
+
+  const handleSaveSlotA = () => {
+    setSlotA(clonePerspectiveWarpValues(currentValues));
+    setActiveSlot("A");
+    setFeedback({ tone: "info", text: "現在の透視変形設定を案Aに記録しました。" });
+  };
+
+  const handleSaveSlotB = () => {
+    setSlotB(clonePerspectiveWarpValues(currentValues));
+    setActiveSlot("B");
+    setFeedback({ tone: "info", text: "現在の透視変形設定を案Bに記録しました。" });
+  };
+
+  const handleSwitchSlot = (target: "A" | "B") => {
+    if (disabled) return;
+    const saved = target === "A" ? slotA : slotB;
+    if (!saved) return;
+    sliderDrafts.cancelActive();
+    setActiveSlot(target);
+    const next = applyPerspectiveWarpValues(config, saved, {
+      preserveBypassed: true,
+    });
+    emitTrackedChange(next, true);
+    setFeedback({ tone: "info", text: `案${target}へ切り替えました。` });
+  };
+
+  const handleSaveRecipe = () => {
+    const res = perspectiveWarpPresetActions.savePreset(recipeName, recipeNote, config);
+    if (res.ok) {
+      setRecipeName("");
+      setRecipeNote("");
+      setFeedback({ tone: "success", text: res.message });
+    } else {
+      setFeedback({ tone: "error", text: res.message });
+    }
+  };
+
+  const handleApplyRecipe = (recipe: PerspectiveWarpCustomPreset) => {
+    if (disabled) return;
+    sliderDrafts.cancelActive();
+    const next = applyPerspectiveWarpValues(config, recipe.values, {
+      forceEnable: true,
+      preserveBypassed: false,
+    });
+    emitTrackedChange(next);
+    setFeedback({ tone: "success", text: `透視レシピ「${recipe.name}」を適用しました。` });
+  };
+
+  const handleToggleFavoriteRecipe = (recipe: PerspectiveWarpCustomPreset) => {
+    const isNowFav = perspectiveWarpPresetActions.toggleFavorite(recipe.id);
+    setFeedback({
+      tone: "info",
+      text: isNowFav
+        ? `「${recipe.name}」をお気に入りに固定しました。`
+        : `「${recipe.name}」のお気に入りを解除しました。`,
+    });
+  };
+
+  const handleDeleteRecipe = (recipe: PerspectiveWarpCustomPreset) => {
+    const res = perspectiveWarpPresetActions.deletePreset(recipe.id);
+    setFeedback({ tone: res.ok ? "info" : "error", text: res.message });
+  };
+
+  const handleExportPack = () => {
+    const res = perspectiveWarpPresetActions.exportJson();
+    if (!res.ok) {
+      setFeedback({ tone: "error", text: res.message });
+      return;
+    }
+    setExchangeText(res.json);
+    setFeedback({ tone: "success", text: res.message });
+  };
+
+  const handleCopyExchangeText = async () => {
+    if (exchangeText.trim().length === 0) {
+      setFeedback({ tone: "error", text: "コピーする共有データがありません。" });
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(exchangeText);
+      setFeedback({ tone: "success", text: "共有データをクリップボードへコピーしました。" });
+    } catch {
+      setFeedback({
+        tone: "info",
+        text: "共有データを表示しました。入力欄から選択してコピーできます。",
+      });
+    }
+  };
+
+  const handleImportPack = () => {
+    const res = perspectiveWarpPresetActions.importJson(exchangeText, exchangePolicy);
+    setFeedback({ tone: res.ok ? "success" : "error", text: res.message });
   };
 
   return (
@@ -273,7 +585,7 @@ export function PerspectiveWarpPanel({
         onClick={onToggleEditActive}
         className={`flex h-[26px] w-full items-center justify-center gap-1.5 whitespace-nowrap rounded-[2px] border px-2 text-[10px] font-semibold transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
           editActive
-            ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]/50"
+            ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
             : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)]"
         }`}
       >
@@ -292,7 +604,119 @@ export function PerspectiveWarpPanel({
         </div>
       )}
 
-      {/* Built-in Japanese Presets */}
+      {/* Quick Operations Bar: Copy/Paste, Dedicated Undo/Redo & 2-Slot A/B Compare */}
+      <div
+        data-testid="perspective-warp-ops-bar"
+        className="space-y-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5"
+      >
+        <div className="flex items-center justify-between gap-1 text-[10px]">
+          <span className="font-medium text-[var(--text-secondary)]">操作・2案比較</span>
+          {slotA && slotB && (
+            <span
+              data-testid="perspective-warp-ab-diff-badge"
+              className="shrink-0 rounded-[2px] border border-[var(--tone-purple-border)] bg-[var(--tone-purple-bg)] px-1.5 py-0 text-[10px] font-medium text-[var(--tone-purple-fg)] tabular-nums"
+            >
+              差分 {abDiffCount}項目
+            </span>
+          )}
+        </div>
+
+        <div className="grid grid-cols-2 gap-1">
+          <button
+            type="button"
+            disabled={disabled}
+            data-testid="perspective-warp-copy-btn"
+            onClick={handleCopyValues}
+            className={ACTION_BTN_CLASS}
+          >
+            <Copy className="h-3 w-3 shrink-0" />
+            <span>コピー</span>
+          </button>
+          <button
+            type="button"
+            disabled={disabled || !clipboard}
+            data-testid="perspective-warp-paste-btn"
+            onClick={handlePasteValues}
+            className={ACTION_BTN_CLASS}
+          >
+            <ClipboardPaste className="h-3 w-3 shrink-0" />
+            <span>貼付</span>
+          </button>
+          <button
+            type="button"
+            disabled={disabled || undoStack.length === 0}
+            data-testid="perspective-warp-undo-btn"
+            onClick={handleUndo}
+            className={ACTION_BTN_CLASS}
+          >
+            <Undo2 className="h-3 w-3 shrink-0" />
+            <span>戻す</span>
+          </button>
+          <button
+            type="button"
+            disabled={disabled || redoStack.length === 0}
+            data-testid="perspective-warp-redo-btn"
+            onClick={handleRedo}
+            className={ACTION_BTN_CLASS}
+          >
+            <Redo2 className="h-3 w-3 shrink-0" />
+            <span>やり直す</span>
+          </button>
+        </div>
+
+        <div className="grid grid-cols-2 gap-1">
+          <button
+            type="button"
+            disabled={disabled}
+            data-testid="perspective-warp-save-a-btn"
+            onClick={handleSaveSlotA}
+            className={ACTION_BTN_CLASS}
+          >
+            <span>案Aに記録</span>
+          </button>
+          <button
+            type="button"
+            disabled={disabled}
+            data-testid="perspective-warp-save-b-btn"
+            onClick={handleSaveSlotB}
+            className={ACTION_BTN_CLASS}
+          >
+            <span>案Bに記録</span>
+          </button>
+          <button
+            type="button"
+            disabled={disabled || !slotA}
+            aria-pressed={activeSlot === "A"}
+            data-testid="perspective-warp-switch-a-btn"
+            onClick={() => handleSwitchSlot("A")}
+            className={activeSlot === "A" ? ACCENT_BTN_CLASS : ACTION_BTN_CLASS}
+          >
+            <span>{activeSlot === "A" ? "案A表示中" : "案Aを表示"}</span>
+          </button>
+          <button
+            type="button"
+            disabled={disabled || !slotB}
+            aria-pressed={activeSlot === "B"}
+            data-testid="perspective-warp-switch-b-btn"
+            onClick={() => handleSwitchSlot("B")}
+            className={activeSlot === "B" ? ACCENT_BTN_CLASS : ACTION_BTN_CLASS}
+          >
+            <span>{activeSlot === "B" ? "案B表示中" : "案Bを表示"}</span>
+          </button>
+        </div>
+
+        {feedback && (
+          <div
+            role="status"
+            data-testid="perspective-warp-feedback"
+            className={`rounded-[2px] border px-2 py-1 text-[10px] leading-snug ${feedbackToneClass(feedback.tone)}`}
+          >
+            {feedback.text}
+          </div>
+        )}
+      </div>
+
+      {/* Built-in Japanese Presets (Protected Built-in 5) */}
       <div className="space-y-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5">
         <div className="flex items-center justify-between gap-2 text-[10px]">
           <span className="font-medium text-[var(--text-secondary)]">プリセット</span>
@@ -300,12 +724,12 @@ export function PerspectiveWarpPanel({
             data-testid="perspective-warp-active-preset"
             className="truncate text-[10px] text-[var(--text-muted)]"
           >
-            {config.presetId ? "プリセット適用中" : isActive ? "カスタム" : "標準"}
+            {activePresetMeta ? activePresetMeta.label : isActive ? "カスタム" : "標準"}
           </span>
         </div>
         <div className="grid grid-cols-1 gap-1">
           {PERSPECTIVE_WARP_PRESETS.map((preset) => {
-            const selected = config.presetId === preset.id && config.enabled && !config.bypassed;
+            const selected = detectedPresetId === preset.id && config.enabled && !config.bypassed;
             return (
               <button
                 key={preset.id}
@@ -334,6 +758,230 @@ export function PerspectiveWarpPanel({
         </div>
       </div>
 
+      {/* Custom Mockup / Perspective Recipes & Collapsible JSON Share Drawer */}
+      <div
+        data-testid="perspective-warp-custom-section"
+        className="space-y-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5"
+      >
+        <div className="flex items-center justify-between gap-1.5">
+          <div className="flex items-center gap-1.5 text-[10px]">
+            <span className="font-medium text-[var(--text-secondary)]">自作透視レシピ</span>
+            <span className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-0 text-[10px] text-[var(--text-muted)] tabular-nums">
+              {presetState.presets.length} 件
+            </span>
+          </div>
+          <button
+            type="button"
+            disabled={disabled}
+            aria-expanded={exchangeOpen}
+            data-testid="perspective-warp-exchange-toggle"
+            onClick={() => setExchangeOpen((v) => !v)}
+            className={exchangeOpen ? ACCENT_BTN_CLASS : ACTION_BTN_CLASS}
+          >
+            共有・入出力
+          </button>
+        </div>
+
+        <div className="space-y-1">
+          <input
+            type="text"
+            disabled={disabled}
+            aria-label="レシピ名"
+            data-testid="perspective-warp-recipe-name-input"
+            value={recipeName}
+            maxLength={48}
+            placeholder="名前（例：店頭看板モックアップ）"
+            onChange={(e) => setRecipeName(e.target.value)}
+            className={INPUT_CLASS}
+          />
+          <div className="flex gap-1">
+            <input
+              type="text"
+              disabled={disabled}
+              aria-label="レシピのメモ"
+              data-testid="perspective-warp-recipe-note-input"
+              value={recipeNote}
+              maxLength={120}
+              placeholder="メモ（任意）"
+              onChange={(e) => setRecipeNote(e.target.value)}
+              className={INPUT_CLASS}
+            />
+            <button
+              type="button"
+              disabled={disabled}
+              data-testid="perspective-warp-recipe-save-btn"
+              onClick={handleSaveRecipe}
+              className={`${ACCENT_BTN_CLASS} shrink-0 px-2`}
+            >
+              <BookmarkPlus className="h-3 w-3 shrink-0" />
+              <span>保存</span>
+            </button>
+          </div>
+        </div>
+
+        {exchangeOpen && (
+          <div
+            data-testid="perspective-warp-exchange-drawer"
+            className="space-y-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2"
+          >
+            <label className="flex items-center justify-between gap-2 text-[10px] text-[var(--text-secondary)]">
+              <span className="shrink-0">重複時の扱い</span>
+              <select
+                disabled={disabled}
+                data-testid="perspective-warp-policy-select"
+                value={exchangePolicy}
+                onChange={(e) => setExchangePolicy(e.target.value as PerspectiveWarpConflictPolicy)}
+                className="h-[24px] min-w-[104px] rounded-[2px] border border-[var(--select-border)] bg-[var(--select-bg)] px-1.5 text-[10px] text-[var(--select-fg)] outline-none focus:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+              >
+                <option value="skip">スキップ</option>
+                <option value="overwrite">上書き</option>
+                <option value="rename">別名追加</option>
+              </select>
+            </label>
+
+            <textarea
+              disabled={disabled}
+              aria-label="透視レシピ共有データ"
+              data-testid="perspective-warp-exchange-textarea"
+              rows={4}
+              value={exchangeText}
+              onChange={(e) => setExchangeText(e.target.value)}
+              placeholder="ここに共有データを貼り付けて取り込めます"
+              className="w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-1.5 font-mono text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+            />
+
+            <div className="grid grid-cols-3 gap-1">
+              <button
+                type="button"
+                disabled={disabled}
+                data-testid="perspective-warp-export-btn"
+                onClick={handleExportPack}
+                className={ACTION_BTN_CLASS}
+              >
+                <Download className="h-3 w-3 shrink-0" />
+                <span>書き出し</span>
+              </button>
+              <button
+                type="button"
+                disabled={disabled || exchangeText.trim().length === 0}
+                data-testid="perspective-warp-export-copy-btn"
+                onClick={() => void handleCopyExchangeText()}
+                className={ACTION_BTN_CLASS}
+              >
+                <Copy className="h-3 w-3 shrink-0" />
+                <span>コピー</span>
+              </button>
+              <button
+                type="button"
+                disabled={disabled}
+                data-testid="perspective-warp-import-btn"
+                onClick={handleImportPack}
+                className={ACCENT_BTN_CLASS}
+              >
+                <Upload className="h-3 w-3 shrink-0" />
+                <span>取り込み</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        <div className="flex gap-1">
+          <input
+            type="text"
+            disabled={disabled}
+            aria-label="自作透視レシピ検索"
+            data-testid="perspective-warp-recipe-search-input"
+            value={recipeSearch}
+            placeholder="名前・メモで検索"
+            onChange={(e) => setRecipeSearch(e.target.value)}
+            className={INPUT_CLASS}
+          />
+          <button
+            type="button"
+            disabled={disabled}
+            aria-pressed={favOnly}
+            data-testid="perspective-warp-fav-filter-btn"
+            onClick={() => setFavOnly((v) => !v)}
+            className={`inline-flex h-[24px] shrink-0 items-center gap-1 rounded-[2px] border px-1.5 text-[10px] font-medium disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
+              favOnly
+                ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+            }`}
+          >
+            <Star className="h-3 w-3 shrink-0" />
+            <span>★のみ</span>
+          </button>
+        </div>
+
+        {filteredRecipes.length === 0 ? (
+          <p className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-2 text-center text-[10px] text-[var(--text-muted)]">
+            {presetState.presets.length === 0
+              ? "まだ自作レシピがありません。調整した四隅・台形補正を保存して再利用できます。"
+              : "条件に一致する自作レシピがありません。"}
+          </p>
+        ) : (
+          <div className="space-y-1">
+            {filteredRecipes.map((recipe) => {
+              const isFav = favSet.has(recipe.id);
+              return (
+                <div
+                  key={recipe.id}
+                  data-testid="perspective-warp-recipe-card"
+                  className="space-y-0.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1"
+                >
+                  <div className="flex items-center justify-between gap-1">
+                    <div className="flex min-w-0 items-center gap-1">
+                      <button
+                        type="button"
+                        disabled={disabled}
+                        aria-pressed={isFav}
+                        aria-label={`「${recipe.name}」をお気に入り切替`}
+                        onClick={() => handleToggleFavoriteRecipe(recipe)}
+                        className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-[2px] border disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
+                          isFav
+                            ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                            : "border-transparent text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                        }`}
+                      >
+                        <Star className="h-3 w-3" fill={isFav ? "currentColor" : "none"} />
+                      </button>
+                      <span className="truncate text-[10px] font-medium text-[var(--text-primary)]">
+                        {recipe.name}
+                      </span>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1">
+                      <button
+                        type="button"
+                        disabled={disabled}
+                        aria-label={`「${recipe.name}」を適用`}
+                        onClick={() => handleApplyRecipe(recipe)}
+                        className={ACCENT_BTN_CLASS}
+                      >
+                        適用
+                      </button>
+                      <button
+                        type="button"
+                        disabled={disabled}
+                        aria-label={`「${recipe.name}」を削除`}
+                        onClick={() => handleDeleteRecipe(recipe)}
+                        className="flex h-5 w-5 items-center justify-center rounded-[2px] border border-transparent text-[var(--text-muted)] hover:bg-[var(--btn-danger-bg)] hover:text-[var(--btn-danger-fg)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    </div>
+                  </div>
+                  {recipe.note && (
+                    <p className="truncate pl-6 text-[10px] text-[var(--text-secondary)]">
+                      {recipe.note}
+                    </p>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
       {/* Vertical & Horizontal Keystone Sliders */}
       <div className="space-y-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5">
         <div className="text-[10px] font-semibold text-[var(--text-muted)]">台形補正スライダー</div>
@@ -345,7 +993,7 @@ export function PerspectiveWarpPanel({
           disabled={controlsDisabled}
           sliderDrafts={sliderDrafts}
           onChange={(verticalKeystone) =>
-            onChange(updatePerspectiveWarpKeystone(config, { verticalKeystone }))
+            emitTrackedChange(updatePerspectiveWarpKeystone(config, { verticalKeystone }))
           }
         />
         <PerspectiveKeystoneSlider
@@ -356,7 +1004,7 @@ export function PerspectiveWarpPanel({
           disabled={controlsDisabled}
           sliderDrafts={sliderDrafts}
           onChange={(horizontalKeystone) =>
-            onChange(updatePerspectiveWarpKeystone(config, { horizontalKeystone }))
+            emitTrackedChange(updatePerspectiveWarpKeystone(config, { horizontalKeystone }))
           }
         />
       </div>
@@ -373,7 +1021,7 @@ export function PerspectiveWarpPanel({
             onChange={(e) => {
               const nextMode = e.target.value as PerspectiveInterpolationMode;
               if (nextMode === config.interpolation) return;
-              onChange({
+              emitTrackedChange({
                 ...config,
                 interpolation: nextMode,
               });
@@ -398,7 +1046,7 @@ export function PerspectiveWarpPanel({
             checked={config.showGridOverlay}
             onChange={(e) => {
               if (e.target.checked === config.showGridOverlay) return;
-              onChange({
+              emitTrackedChange({
                 ...config,
                 showGridOverlay: e.target.checked,
               });
