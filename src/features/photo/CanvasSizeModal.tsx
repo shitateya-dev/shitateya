@@ -234,17 +234,20 @@ export function CanvasSizeModal({
     };
   }, []);
 
+  const scopeKey = `${open ? "open" : "closed"}:${project?.id ?? ""}`;
   useEffect(() => {
+    if (!scopeKey) return;
     scopeEpochRef.current += 1;
     busyRef.current = false;
     setBusy(false);
     setApplyError(null);
+    setCustomPresetName("");
+    setCustomPresetError(null);
     backdropGuardRef.current.reset();
-    if (!open) {
-      setCustomPresetName("");
-      setCustomPresetError(null);
-      return;
-    }
+  }, [scopeKey]);
+
+  useEffect(() => {
+    if (!open || busyRef.current) return;
     const saved = resolveProjectCanvasExtensionFill(getPhotoProState(), project?.id);
     setRelativeMode(initialRelativeMode);
     setTargetWidth(currentWidth);
@@ -366,6 +369,7 @@ export function CanvasSizeModal({
   const unlockedLayerCount = (project?.layers ?? []).filter((layer) => !layer.locked).length;
 
   const handleSelectPreset = (preset: Pick<CanvasSizePreset, "width" | "height">) => {
+    if (busyRef.current) return;
     setRelativeMode(false);
     setTargetWidth(preset.width);
     setTargetHeight(preset.height);
@@ -375,6 +379,7 @@ export function CanvasSizeModal({
   };
 
   const handleApplyScaleShortcut = (scalePct: number) => {
+    if (busyRef.current) return;
     const scaled = computeScaledCanvasDimensions(currentWidth, currentHeight, scalePct);
     setRelativeMode(false);
     setTargetWidth(scaled.width);
@@ -385,6 +390,7 @@ export function CanvasSizeModal({
   };
 
   const handleSaveCustomPreset = () => {
+    if (busyRef.current) return;
     const result = validateAndCreateCustomCanvasPreset(
       customPresetName,
       plan.targetWidth,
@@ -402,6 +408,7 @@ export function CanvasSizeModal({
   };
 
   const handleDeleteCustomPreset = (presetId: string) => {
+    if (busyRef.current) return;
     const next = removeCustomCanvasPreset(customPresets, presetId);
     setCustomPresets(next);
     saveCustomCanvasPresets(next);
@@ -725,8 +732,9 @@ export function CanvasSizeModal({
                     >
                       <button
                         type="button"
+                        disabled={busy}
                         onClick={() => handleSelectPreset(preset)}
-                        className="flex items-center gap-1 px-1.5 py-0.5 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                        className="flex items-center gap-1 border border-transparent px-1.5 py-0.5 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                       >
                         <span className="max-w-[140px] truncate font-medium">{preset.label}</span>
                         <span className="text-[10px] text-[var(--text-muted)] tabular-nums">
@@ -735,10 +743,11 @@ export function CanvasSizeModal({
                       </button>
                       <button
                         type="button"
+                        disabled={busy}
                         data-testid={`canvas-size-custom-delete-${preset.id}`}
                         aria-label={`${preset.label} を削除`}
                         onClick={() => handleDeleteCustomPreset(preset.id)}
-                        className="flex h-full items-center border-l border-[var(--border-subtle)] px-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--btn-danger-fg)]"
+                        className="flex h-full items-center border border-transparent border-l-[var(--border-subtle)] px-1 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--btn-danger-fg)] disabled:cursor-not-allowed disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                       >
                         <Trash2 className="h-2.5 w-2.5" />
                       </button>
@@ -1118,11 +1127,15 @@ export function CanvasSizeModal({
                 <div className="flex items-center gap-1.5">
                   <input
                     type="color"
+                    disabled={busy}
                     aria-label="余白の塗りつぶし色"
                     data-testid="canvas-fill-color-picker"
                     value={plan.fillHex}
-                    onChange={(e) => setFillHex(normalizeCanvasFillHex(e.target.value))}
-                    className="h-4 w-5 cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-transparent p-0"
+                    onChange={(e) => {
+                      if (busyRef.current) return;
+                      setFillHex(normalizeCanvasFillHex(e.target.value));
+                    }}
+                    className="h-4 w-5 cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-transparent p-0 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:opacity-100"
                   />
                   <span className="font-mono text-[10px] text-[var(--text-primary)] tabular-nums">
                     {plan.fillHex}
@@ -1132,9 +1145,13 @@ export function CanvasSizeModal({
                       <button
                         key={hex}
                         type="button"
+                        disabled={busy}
                         aria-label={`背景色 ${hex}`}
-                        onClick={() => setFillHex(hex)}
-                        className={`h-3.5 w-3.5 rounded-[2px] border ${
+                        onClick={() => {
+                          if (busyRef.current) return;
+                          setFillHex(hex);
+                        }}
+                        className={`h-3.5 w-3.5 rounded-[2px] border disabled:cursor-not-allowed disabled:opacity-100 ${
                           plan.fillHex === hex
                             ? "border-[var(--accent-focus)] ring-1 ring-[var(--accent-focus)]"
                             : "border-[var(--border-default)]"

@@ -9,6 +9,7 @@ import {
   Trash2,
   Undo2,
 } from "lucide-react";
+import { useEffect } from "react";
 import { isImeComposingKeyEvent } from "../../app/pointerImeGuards";
 import { useStudioRangeSliderDrafts } from "../../app/studioCanvasPointerGuards";
 import {
@@ -180,6 +181,12 @@ export function PenCutoutPanel({
   const pointCount = config.points.length;
   const canClose = !config.closed && pointCount >= PEN_CUTOUT_MIN_CLOSED_POINTS;
   const sliderDrafts = useStudioRangeSliderDrafts();
+
+  useEffect(() => {
+    if (controlsDisabled) {
+      sliderDrafts.cancelActive();
+    }
+  }, [controlsDisabled, sliderDrafts]);
 
   const statusText = config.bypassed
     ? "比較中"

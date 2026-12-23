@@ -1,4 +1,5 @@
 import { Eye, EyeOff, Grid, Move, RotateCcw, Scan, SplitSquareHorizontal } from "lucide-react";
+import { useEffect } from "react";
 import { isImeComposingKeyEvent } from "../../app/pointerImeGuards";
 import { useStudioRangeSliderDrafts } from "../../app/studioCanvasPointerGuards";
 import {
@@ -160,6 +161,12 @@ export function PerspectiveWarpPanel({
   const isIdentity = isIdentityPerspectiveWarpConfig(config);
   const controlsDisabled = disabled || !config.enabled;
   const sliderDrafts = useStudioRangeSliderDrafts();
+
+  useEffect(() => {
+    if (controlsDisabled) {
+      sliderDrafts.cancelActive();
+    }
+  }, [controlsDisabled, sliderDrafts]);
 
   const statusText = config.bypassed
     ? "比較中"

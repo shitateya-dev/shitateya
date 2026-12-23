@@ -554,6 +554,12 @@ export function SnsBatchExportModal({
   }, [activeScopeKey, initialFormat, initialQuality, open, studio.project?.name, sliderDrafts]);
 
   useEffect(() => {
+    if (exporting) {
+      sliderDrafts.cancelActive();
+    }
+  }, [exporting, sliderDrafts]);
+
+  useEffect(() => {
     if (!open) return;
     if (sourceBufferOverride) {
       setPreviewSource(sourceBufferOverride);
@@ -631,6 +637,7 @@ export function SnsBatchExportModal({
   );
 
   const handleAddCustomVariant = () => {
+    if (exportingRef.current) return;
     const result = validateAndCreateCustomSnsVariant(
       customLabel,
       customWidth,
@@ -1237,19 +1244,22 @@ export function SnsBatchExportModal({
                     <div className="flex justify-end gap-1 pt-0.5">
                       <button
                         type="button"
+                        disabled={exporting}
                         onClick={() => {
+                          if (exportingRef.current) return;
                           setCustomError(null);
                           setCustomFormOpen(false);
                         }}
-                        className="rounded-[2px] border border-[var(--border-default)] px-2 py-0.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                        className="rounded-[2px] border border-[var(--border-default)] px-2 py-0.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                       >
                         キャンセル
                       </button>
                       <button
                         type="button"
+                        disabled={exporting}
                         data-testid="sns-add-custom-submit"
                         onClick={handleAddCustomVariant}
-                        className="rounded-[2px] border border-transparent bg-[var(--accent-focus)] px-2.5 py-0.5 text-[10px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110"
+                        className="rounded-[2px] border border-transparent bg-[var(--accent-focus)] px-2.5 py-0.5 text-[10px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                       >
                         追加
                       </button>

@@ -10,8 +10,9 @@ import {
 import type { StudioStateController } from "../app/useStudioState";
 import { BlendIfPanel } from "../features/photo/BlendIfPanel";
 import { applyBlendIfPreset, createDefaultBlendIfConfig } from "../features/photo/blendIfEngine";
-import { CanvasSizeModal } from "../features/photo/CanvasSizeModal";
+import { CanvasSizeModal, isCanvasSizeChangeNoop } from "../features/photo/CanvasSizeModal";
 import { CropStraightenPanel } from "../features/photo/CropStraightenPanel";
+import { computeCanvasResizePlan } from "../features/photo/canvasSizeEngine";
 import { createDefaultCropStraightenConfig } from "../features/photo/cropStraightenEngine";
 import {
   InbetweenEvalStudioModal,
@@ -1607,6 +1608,223 @@ describe("Issue #766: 写真仕上げ・SNS展開・中割り比較・素材回�
       expect(Number.parseFloat(badgeRects[0].getAttribute("width") ?? "0")).toBeGreaterThanOrEqual(
         70,
       );
+    } finally {
+      if (root) await act(async () => root?.unmount());
+      env.cleanup();
+    }
+  });
+
+  it("回帰検証（Neon監査反映）: CanvasSize実適用途中の再描画でonCloseが消えないこと・busy/exporting中全ボタン無効化・unmount再生停止・無変更同値判定", async () => {
+    // (a) isCanvasSizeChangeNoop: hex case diff, relativeMode 0/0, non-solid fillHex diff
+    const basePlan = computeCanvasResizePlan({
+      currentWidth: 1280,
+      currentHeight: 720,
+      targetWidth: 1280,
+      targetHeight: 720,
+      anchor: "center",
+      fillMode: "solid",
+      fillHex: "#1e293b",
+    });
+    expect(
+      isCanvasSizeChangeNoop({ plan: basePlan, savedFillMode: "solid", savedFillHex: "#1E293B" }),
+    ).toBe(true);
+    const relZeroPlan = computeCanvasResizePlan({
+      currentWidth: 1280,
+      currentHeight: 720,
+      targetWidth: 100,
+      targetHeight: 100,
+      anchor: "center",
+      relativeMode: true,
+      deltaW: 0,
+      deltaH: 0,
+      fillMode: "transparent",
+      fillHex: "#ff0000",
+    });
+    expect(
+      isCanvasSizeChangeNoop({
+        plan: relZeroPlan,
+        savedFillMode: "transparent",
+        savedFillHex: "#000000",
+      }),
+    ).toBe(true);
+
+    const env = createHarnessEnv();
+    let root: Root | null = null;
+    try {
+      const client = createBrowserStudioClient();
+      const proj = await client.createProject({
+        name: "MidApply_Rerender_766",
+        canvas: { width: 1280, height: 720, fps: 30, backgroundHex: "#141518" },
+      });
+      const projWithLayer = await client.addLayer({
+        projectId: proj.id,
+        name: "背景",
+        kind: "solid_fill",
+        fillHex: "#222222",
+      });
+
+      // (b) Stateful parent re-renders with updated canvas dimensions BEFORE layer transform resolves
+      const transformDeferred = createDeferred<void>();
+      const onCloseReal = vi.fn();
+      let currentProj = projWithLayer;
+      const updateSettings = async (settings: {
+        width: number;
+        height: number;
+        fps: number;
+        backgroundHex?: string | null;
+      }) => {
+        currentProj = {
+          ...currentProj,
+          canvas: {
+            ...currentProj.canvas,
+            width: settings.width,
+            height: settings.height,
+            backgroundHex: settings.backgroundHex ?? currentProj.canvas.backgroundHex,
+          },
+        };
+        await act(async () => {
+          root?.render(
+            createElement(CanvasSizeModal, {
+              open: true,
+              studio: makeStudio(currentProj, { updateProjectSettings: updateSettings }),
+              project: currentProj,
+              onClose: onCloseReal,
+              onSetLayerTransform: async () => {
+                await transformDeferred.promise;
+              },
+            }),
+          );
+        });
+      };
+
+      root = createRoot(env.container as unknown as Element);
+      await act(async () => {
+        root?.render(
+          createElement(CanvasSizeModal, {
+            open: true,
+            studio: makeStudio(currentProj, { updateProjectSettings: updateSettings }),
+            project: currentProj,
+            onClose: onCloseReal,
+            onSetLayerTransform: async () => {
+              await transformDeferred.promise;
+            },
+          }),
+        );
+      });
+
+      // Save a custom preset first, then trigger apply
+      const presetInput = mustGetTestId(env.container, "canvas-size-custom-name-input");
+      await act(async () => {
+        env.setNativeValue(presetInput, "テストプリセット");
+      });
+      await act(async () => {
+        mustGetTestId(env.container, "canvas-size-custom-save-btn").click();
+      });
+      const widthInput = mustGetTestId(env.container, "canvas-size-width-input");
+      await act(async () => {
+        env.setNativeValue(widthInput, 1600);
+      });
+      await act(async () => {
+        mustGetTestId(env.container, "canvas-size-apply-button").click();
+      });
+      // Mid-apply: project canvas already re-rendered to 1600, transform still pending -> MUST stay busy & NOT closed!
+      expect(mustGetTestId(env.container, "canvas-size-apply-button").disabled).toBe(true);
+      expect(mustGetTestId(env.container, "canvas-fill-color-picker").disabled).toBe(true);
+      const deleteBtns = env.container.findAll((el) =>
+        (el.getAttribute("data-testid") ?? "").startsWith("canvas-size-custom-delete-"),
+      );
+      expect(deleteBtns.length).toBeGreaterThan(0);
+      for (const btn of deleteBtns) expect(btn.disabled).toBe(true);
+      expect(onCloseReal).not.toHaveBeenCalled();
+
+      // Finish layer transform -> modal MUST close exactly once
+      await act(async () => {
+        transformDeferred.resolve();
+        await new Promise((r) => setTimeout(r, 10));
+      });
+      expect(onCloseReal).toHaveBeenCalledTimes(1);
+
+      // (c) SnsBatchExportModal: custom sub-form submit & cancel buttons disabled during exporting
+      const origToBlob = HarnessElement.prototype.toBlob;
+      const blobDeferred = createDeferred<Blob | null>();
+      HarnessElement.prototype.toBlob = (cb: (b: Blob | null) => void) => {
+        void blobDeferred.promise.then(cb);
+      };
+      try {
+        await act(async () => {
+          root?.render(
+            createElement(SnsBatchExportModal, {
+              open: true,
+              studio: makeStudio(proj),
+              onClose: () => {},
+              sourceBufferOverride: makeTestSourceBuffer(),
+              initialVariants: [createDefaultSnsVariants()[0]],
+            }),
+          );
+        });
+        await act(async () => {
+          mustGetTestId(env.container, "sns-add-custom-toggle").click();
+        });
+        await act(async () => {
+          mustGetTestId(env.container, "sns-batch-export-btn").click();
+        });
+        expect(mustGetTestId(env.container, "sns-add-custom-submit").disabled).toBe(true);
+        const customForm = mustGetTestId(env.container, "sns-custom-size-form");
+        const cancelBtn = customForm.findAll(
+          (el) => el.tagName === "BUTTON" && el.textContent.trim() === "キャンセル",
+        )[0];
+        expect(cancelBtn?.disabled).toBe(true);
+        await act(async () => {
+          blobDeferred.resolve(new Blob([new Uint8Array([1])], { type: "image/png" }));
+          await new Promise((r) => setTimeout(r, 10));
+        });
+      } finally {
+        HarnessElement.prototype.toBlob = origToBlob;
+      }
+
+      // (d) InbetweenEvalStudioModal: unmount while open stops playback & warning badge uses AA #b45309
+      await act(async () => {
+        root?.render(
+          createElement(InbetweenEvalStudioModal, {
+            open: true,
+            projectId: proj.id,
+            onClose: () => {},
+          }),
+        );
+      });
+      await act(async () => {
+        inbetweenEvalActions.setPlaying(true);
+      });
+      expect(getInbetweenEvalState().playing).toBe(true);
+      await act(async () => {
+        root?.unmount();
+        root = null;
+      });
+      expect(getInbetweenEvalState().playing).toBe(false);
+
+      root = createRoot(env.container as unknown as Element);
+      await act(async () => {
+        root?.render(
+          createElement(InbetweenFrameCanvasSvg, {
+            strokes: [],
+            labelJa: "警告コントラスト",
+            anomalies: [
+              {
+                kind: "contour_break",
+                severity: "warning",
+                metricValue: 0.5,
+                region: { x: 0.2, y: 0.3, w: 0.3, h: 0.25 },
+                messageJa: "輪郭警告",
+                resolved: false,
+              },
+            ],
+          }),
+        );
+      });
+      const warnBadge = env.container.findAll(
+        (el) => el.tagName === "rect" && el.getAttribute("fill") === "#b45309",
+      );
+      expect(warnBadge.length).toBe(1);
     } finally {
       if (root) await act(async () => root?.unmount());
       env.cleanup();

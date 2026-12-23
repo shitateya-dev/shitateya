@@ -175,7 +175,7 @@ export function InbetweenFrameCanvasSvg({
           anomalies
             .filter((a) => !a.resolved)
             .map((anomaly) => {
-              const strokeColor = anomaly.severity === "error" ? "#dc2626" : "#d97706";
+              const strokeColor = anomaly.severity === "error" ? "#dc2626" : "#b45309";
               const fillColor =
                 anomaly.severity === "error"
                   ? "rgba(220, 38, 38, 0.14)"
@@ -639,7 +639,7 @@ export function InbetweenEvalStudioModal({
             <button
               type="button"
               onClick={() => inbetweenEvalActions.clearNotice()}
-              className="shrink-0 rounded-[2px] px-1.5 py-0.5 text-[10px] underline hover:opacity-80"
+              className="shrink-0 rounded-[2px] px-1.5 py-0.5 text-[10px] underline hover:bg-[var(--bg-hover)]"
             >
               閉じる
             </button>
@@ -1197,8 +1197,8 @@ export function InbetweenEvalStudioModal({
               <div data-testid="inbetween-studio-report-tab" className="flex flex-col gap-2">
                 {/* 現在の動きの時間入力（確認・修正・手描き時間） */}
                 <div className="grid grid-cols-3 gap-1.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-2 text-[10px]">
-                  <label className="flex flex-col gap-0.5 text-[var(--text-secondary)]">
-                    <span>確認時間(分)</span>
+                  <label className="flex min-w-0 flex-col gap-0.5 text-[var(--text-secondary)]">
+                    <span className="truncate">確認時間(分)</span>
                     <input
                       type="number"
                       min={0}
@@ -1216,11 +1216,11 @@ export function InbetweenEvalStudioModal({
                         if (!Number.isFinite(v) || v === activeScene.timing.reviewMinutes) return;
                         inbetweenEvalActions.updateTimingRecord({ reviewMinutes: v }, projectId);
                       }}
-                      className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--text-primary)]"
+                      className="w-full min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--text-primary)]"
                     />
                   </label>
-                  <label className="flex flex-col gap-0.5 text-[var(--text-secondary)]">
-                    <span>修正時間(分)</span>
+                  <label className="flex min-w-0 flex-col gap-0.5 text-[var(--text-secondary)]">
+                    <span className="truncate">修正時間(分)</span>
                     <input
                       type="number"
                       min={0}
@@ -1238,11 +1238,11 @@ export function InbetweenEvalStudioModal({
                         if (!Number.isFinite(v) || v === activeScene.timing.repairMinutes) return;
                         inbetweenEvalActions.updateTimingRecord({ repairMinutes: v }, projectId);
                       }}
-                      className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--text-primary)]"
+                      className="w-full min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--text-primary)]"
                     />
                   </label>
-                  <label className="flex flex-col gap-0.5 text-[var(--text-secondary)]">
-                    <span>手描き時間(分)</span>
+                  <label className="flex min-w-0 flex-col gap-0.5 text-[var(--text-secondary)]">
+                    <span className="truncate">手描き時間(分)</span>
                     <input
                       type="number"
                       min={1}
@@ -1262,7 +1262,7 @@ export function InbetweenEvalStudioModal({
                         }
                         inbetweenEvalActions.updateTimingRecord({ handDrawnMinutes: v }, projectId);
                       }}
-                      className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--text-primary)]"
+                      className="w-full min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--text-primary)]"
                     />
                   </label>
                 </div>

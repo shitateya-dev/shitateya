@@ -1,4 +1,5 @@
 import { Eye, EyeOff, RotateCcw } from "lucide-react";
+import { useEffect } from "react";
 import { useStudioRangeSliderDrafts } from "../../app/studioCanvasPointerGuards";
 import {
   applyBlendIfPreset,
@@ -236,6 +237,12 @@ export function BlendIfPanel({
   const isDefault = isDefaultBlendIfConfig(config);
   const activePresetId = detectActiveBlendIfPreset(config);
   const sliderDrafts = useStudioRangeSliderDrafts();
+
+  useEffect(() => {
+    if (disabled) {
+      sliderDrafts.cancelActive();
+    }
+  }, [disabled, sliderDrafts]);
 
   const handleToggleEnabled = () => {
     if (disabled) return;

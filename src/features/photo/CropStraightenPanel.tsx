@@ -213,10 +213,13 @@ export function CropStraightenPanel({
   const controlsDisabled = disabled || !config.enabled;
 
   useEffect(() => {
-    if (controlsDisabled && cropDragControllerRef.current.isActive()) {
-      cropDragControllerRef.current.cancel();
+    if (controlsDisabled) {
+      if (cropDragControllerRef.current.isActive()) {
+        cropDragControllerRef.current.cancel();
+      }
+      sliderDrafts.cancelActive();
     }
-  }, [controlsDisabled]);
+  }, [controlsDisabled, sliderDrafts]);
 
   const draftStraightenDeg = sliderDrafts.getValue("straightenDeg", config.straightenDeg);
   const displayConfig = dragPreviewConfig
