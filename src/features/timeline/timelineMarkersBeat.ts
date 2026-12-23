@@ -1010,3 +1010,446 @@ export function estimateBeatGridFromEnvelope(
     barNumbers,
   };
 }
+
+// ---------------------------------------------------------------------------
+// Batch Import / RFC4180 CSV Export / Shift / Beat-Snap / Delete (#662)
+// ---------------------------------------------------------------------------
+
+export interface MarkerBatchImportResult {
+  readonly ok: boolean;
+  readonly format: "csv" | "youtube" | "empty";
+  readonly markers: TimelineMarker[];
+  readonly addedCount: number;
+  readonly duplicateCount: number;
+  readonly invalidCount: number;
+  readonly messageJa: string;
+}
+
+export type MarkerBatchShiftResult =
+  | {
+      readonly ok: true;
+      readonly markers: TimelineMarker[];
+      readonly movedCount: number;
+      readonly messageJa: string;
+    }
+  | {
+      readonly ok: false;
+      readonly reason: "invalid_delta" | "empty_target";
+      readonly messageJa: string;
+    };
+
+export type MarkerBatchSnapResult =
+  | {
+      readonly ok: true;
+      readonly markers: TimelineMarker[];
+      readonly snappedCount: number;
+      readonly messageJa: string;
+    }
+  | {
+      readonly ok: false;
+      readonly reason: "invalid_bpm" | "empty_target";
+      readonly messageJa: string;
+    };
+
+export function parseMarkerTimestampToMs(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const match = trimmed.match(/^(\d{1,3}):(\d{2})(?::(\d{2}))?(?:\.(\d{1,3}))?$/);
+  if (!match) return null;
+
+  let hours = 0;
+  let minutes = 0;
+  let seconds = 0;
+  if (match[3] !== undefined) {
+    hours = Number.parseInt(match[1], 10);
+    minutes = Number.parseInt(match[2], 10);
+    seconds = Number.parseInt(match[3], 10);
+    if (minutes >= 60 || seconds >= 60) return null;
+  } else {
+    minutes = Number.parseInt(match[1], 10);
+    seconds = Number.parseInt(match[2], 10);
+    if (seconds >= 60) return null;
+  }
+  const msPart = match[4] ? Number.parseInt(match[4].padEnd(3, "0"), 10) : 0;
+  const total = (hours * 3600 + minutes * 60 + seconds) * 1000 + msPart;
+  return Number.isFinite(total) && total >= 0 ? total : null;
+}
+
+export function escapeCsvField(raw: string): string {
+  if (/[",\r\n]/.test(raw)) {
+    return `"${raw.replace(/"/g, '""')}"`;
+  }
+  return raw;
+}
+
+/**
+ * RFC4180-compliant CSV parser supporting quoted commas, doubled quotes (""),
+ * and embedded newlines inside quoted fields.
+ */
+export function parseCsvRecords(text: string): string[][] {
+  const normalized = text.replace(/^\uFEFF/, "");
+  const records: string[][] = [];
+  let row: string[] = [];
+  let field = "";
+  let inQuotes = false;
+
+  for (let i = 0; i < normalized.length; i += 1) {
+    const ch = normalized[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (normalized[i + 1] === '"') {
+          field += '"';
+          i += 1;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        field += ch;
+      }
+      continue;
+    }
+
+    if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ",") {
+      row.push(field);
+      field = "";
+    } else if (ch === "\r" || ch === "\n") {
+      if (ch === "\r" && normalized[i + 1] === "\n") {
+        i += 1;
+      }
+      row.push(field);
+      field = "";
+      if (row.some((cell) => cell.length > 0)) {
+        records.push(row);
+      }
+      row = [];
+    } else {
+      field += ch;
+    }
+  }
+
+  row.push(field);
+  if (row.some((cell) => cell.length > 0)) {
+    records.push(row);
+  }
+  return records;
+}
+
+export const MARKER_CSV_HEADER = "timecode,timeMs,durationMs,name,color,isChapter,note";
+
+export function exportMarkersToCsv(markers: readonly TimelineMarker[]): string {
+  const sorted = sortMarkers(markers);
+  const lines = [MARKER_CSV_HEADER];
+  for (const marker of sorted) {
+    lines.push(
+      [
+        escapeCsvField(formatMarkerTimecode(marker.timeMs)),
+        String(marker.timeMs),
+        marker.durationMs !== undefined ? String(marker.durationMs) : "",
+        escapeCsvField(marker.name),
+        escapeCsvField(marker.color),
+        marker.isChapter ? "true" : "false",
+        escapeCsvField(marker.note),
+      ].join(","),
+    );
+  }
+  return lines.join("\n");
+}
+
+function markerDedupKey(timeMs: number, name: string): string {
+  return `${Math.round(timeMs)}|${name.trim().toLowerCase()}`;
+}
+
+function parseBoolFlag(raw: string | undefined): boolean {
+  if (!raw) return false;
+  const v = raw.trim().toLowerCase();
+  return v === "true" || v === "1" || v === "yes" || v === "はい" || v === "on";
+}
+
+function parseColorField(raw: string | undefined, fallback: MarkerColor): MarkerColor {
+  if (!raw) return fallback;
+  const v = raw.trim().toLowerCase();
+  if (isMarkerColor(v)) return v;
+  const byLabel = MARKER_COLORS.find((c) => c.label === raw.trim());
+  return byLabel ? byLabel.id : fallback;
+}
+
+function looksLikeCsvHeader(row: readonly string[]): boolean {
+  if (row.length < 2) return false;
+  const first = row[0].trim().toLowerCase();
+  return first === "timecode" || first === "timems" || first === "time" || first === "時刻";
+}
+
+export function parseMarkersFromText(
+  text: string,
+  options?: {
+    readonly existingMarkers?: readonly TimelineMarker[];
+    readonly totalDurationMs?: number;
+    readonly defaultColor?: MarkerColor;
+    readonly treatYoutubeAsChapters?: boolean;
+  },
+): MarkerBatchImportResult {
+  const existing = options?.existingMarkers ?? [];
+  const totalDurationMs = options?.totalDurationMs;
+  const defaultColor = options?.defaultColor ?? DEFAULT_MARKER_COLOR;
+  const treatYoutubeAsChapters = options?.treatYoutubeAsChapters ?? true;
+
+  if (text.trim().length === 0) {
+    return {
+      ok: false,
+      format: "empty",
+      markers: sortMarkers(existing),
+      addedCount: 0,
+      duplicateCount: 0,
+      invalidCount: 0,
+      messageJa: "取り込むテキスト（YouTube チャプターまたは CSV）を入力してください。",
+    };
+  }
+
+  const seenKeys = new Set(existing.map((m) => markerDedupKey(m.timeMs, m.name)));
+  let working = sortMarkers(existing);
+  let addedCount = 0;
+  let duplicateCount = 0;
+  let invalidCount = 0;
+
+  const tryAdd = (draft: TimelineMarkerDraft): void => {
+    const clampedMs = clampTimeMs(draft.timeMs, totalDurationMs);
+    const name = (draft.name ?? "").trim();
+    const key = markerDedupKey(clampedMs, name);
+    if (seenKeys.has(key)) {
+      duplicateCount += 1;
+      return;
+    }
+    seenKeys.add(key);
+    const { markers: next } = addMarker(
+      working,
+      { ...draft, timeMs: clampedMs, name },
+      totalDurationMs,
+    );
+    working = next;
+    addedCount += 1;
+  };
+
+  const firstNonEmptyLine =
+    text
+      .replace(/^\uFEFF/, "")
+      .split(/\r?\n/)
+      .find((l) => l.trim().length > 0) ?? "";
+  const isCsv =
+    firstNonEmptyLine.includes(",") &&
+    (looksLikeCsvHeader(firstNonEmptyLine.split(",")) ||
+      !firstNonEmptyLine.trim().match(/^\d{1,3}:\d{2}(?::\d{2})?\s+/));
+
+  if (isCsv) {
+    const records = parseCsvRecords(text);
+    const startIdx = records.length > 0 && looksLikeCsvHeader(records[0]) ? 1 : 0;
+    for (let i = startIdx; i < records.length; i += 1) {
+      const row = records[i];
+      if (row.length < 2) {
+        invalidCount += 1;
+        continue;
+      }
+      // Support full 7-col format (timecode,timeMs,durationMs,name,color,isChapter,note)
+      // as well as compact formats (time/timeMs,name[,color[,note[,isChapter]]])
+      if (row.length >= 6) {
+        const msFromCol1 = Number.parseFloat(row[1].trim());
+        const timeMs =
+          Number.isFinite(msFromCol1) && msFromCol1 >= 0
+            ? Math.round(msFromCol1)
+            : parseMarkerTimestampToMs(row[0]);
+        if (timeMs === null) {
+          invalidCount += 1;
+          continue;
+        }
+        const durParsed = row[2].trim() ? Number.parseFloat(row[2].trim()) : undefined;
+        const durationMs =
+          durParsed !== undefined && Number.isFinite(durParsed) && durParsed > 0
+            ? Math.round(durParsed)
+            : undefined;
+        tryAdd({
+          timeMs,
+          durationMs,
+          name: row[3] ?? "",
+          color: parseColorField(row[4], defaultColor),
+          isChapter: parseBoolFlag(row[5]),
+          note: row[6] ?? "",
+        });
+      } else {
+        const rawTime = row[0].trim();
+        const parsedMs = parseMarkerTimestampToMs(rawTime);
+        const numericMs = /^\d+(?:\.\d+)?$/.test(rawTime) ? Math.round(Number(rawTime)) : null;
+        const timeMs = parsedMs ?? numericMs;
+        if (timeMs === null) {
+          invalidCount += 1;
+          continue;
+        }
+        tryAdd({
+          timeMs,
+          name: row[1] ?? "",
+          color: parseColorField(row[2], defaultColor),
+          note: row[3] ?? "",
+          isChapter: parseBoolFlag(row[4]),
+        });
+      }
+    }
+    const parts = [`CSV取込: 追加 ${addedCount} 件`];
+    if (duplicateCount > 0) parts.push(`重複スキップ ${duplicateCount} 件`);
+    if (invalidCount > 0) parts.push(`不正行スキップ ${invalidCount} 件`);
+    return {
+      ok: addedCount > 0,
+      format: "csv",
+      markers: working,
+      addedCount,
+      duplicateCount,
+      invalidCount,
+      messageJa: parts.join(" / "),
+    };
+  }
+
+  // YouTube chapter format: "00:00 Opening" / "01:02:03 - Ending"
+  const lines = text.replace(/^\uFEFF/, "").split(/\r?\n/);
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const match = line.match(/^(\d{1,3}:\d{2}(?::\d{2})?(?:\.\d{1,3})?)\s*(?:[-–—|]\s*|\s+)(.+)$/);
+    if (!match) {
+      invalidCount += 1;
+      continue;
+    }
+    const timeMs = parseMarkerTimestampToMs(match[1]);
+    if (timeMs === null) {
+      invalidCount += 1;
+      continue;
+    }
+    tryAdd({
+      timeMs,
+      name: match[2].trim(),
+      color: defaultColor,
+      isChapter: treatYoutubeAsChapters,
+      note: "",
+    });
+  }
+
+  const parts = [`チャプター取込: 追加 ${addedCount} 件`];
+  if (duplicateCount > 0) parts.push(`重複スキップ ${duplicateCount} 件`);
+  if (invalidCount > 0) parts.push(`不正行スキップ ${invalidCount} 件`);
+  return {
+    ok: addedCount > 0,
+    format: "youtube",
+    markers: working,
+    addedCount,
+    duplicateCount,
+    invalidCount,
+    messageJa: parts.join(" / "),
+  };
+}
+
+export function shiftMarkersTime(
+  markers: readonly TimelineMarker[],
+  targetIds: ReadonlySet<string> | null,
+  deltaMs: number,
+  totalDurationMs?: number,
+): MarkerBatchShiftResult {
+  if (!Number.isFinite(deltaMs)) {
+    return {
+      ok: false,
+      reason: "invalid_delta",
+      messageJa: "シフト量は有効なミリ秒数値で指定してください。",
+    };
+  }
+  const targets =
+    targetIds === null ? markers : markers.filter((marker) => targetIds.has(marker.id));
+  if (targets.length === 0) {
+    return {
+      ok: false,
+      reason: "empty_target",
+      messageJa: "シフト対象のマーカーがありません。",
+    };
+  }
+  const roundedDelta = Math.round(deltaMs);
+  let movedCount = 0;
+  const next = sortMarkers(
+    markers.map((marker) => {
+      if (targetIds !== null && !targetIds.has(marker.id)) {
+        return marker;
+      }
+      const nextTimeMs = clampTimeMs(marker.timeMs + roundedDelta, totalDurationMs);
+      if (nextTimeMs !== marker.timeMs) {
+        movedCount += 1;
+      }
+      return { ...marker, timeMs: nextTimeMs };
+    }),
+  );
+  const sign = roundedDelta >= 0 ? "+" : "";
+  return {
+    ok: true,
+    markers: next,
+    movedCount,
+    messageJa: `対象 ${targets.length} 件を ${sign}${roundedDelta}ms シフトしました（移動 ${movedCount} 件）。`,
+  };
+}
+
+export function snapMarkersToBeatGrid(
+  markers: readonly TimelineMarker[],
+  targetIds: ReadonlySet<string> | null,
+  beatConfig: BeatGridConfig,
+  totalDurationMs?: number,
+): MarkerBatchSnapResult {
+  if (!Number.isFinite(beatConfig.bpm) || beatConfig.bpm <= 0) {
+    return {
+      ok: false,
+      reason: "invalid_bpm",
+      messageJa: "有効な BPM（0 より大きい値）を設定してから拍揃えしてください。",
+    };
+  }
+  const targets =
+    targetIds === null ? markers : markers.filter((marker) => targetIds.has(marker.id));
+  if (targets.length === 0) {
+    return {
+      ok: false,
+      reason: "empty_target",
+      messageJa: "拍揃え対象のマーカーがありません。",
+    };
+  }
+
+  const normalizedBeat = normalizeBeatGridConfig(beatConfig);
+  const beatIntervalMs = getBeatIntervalMs(normalizedBeat.bpm);
+  const stepMs = normalizedBeat.snapToDownbeatsOnly
+    ? beatIntervalMs * normalizedBeat.timeSignatureNumerator
+    : beatIntervalMs;
+
+  let snappedCount = 0;
+  const next = sortMarkers(
+    markers.map((marker) => {
+      if (targetIds !== null && !targetIds.has(marker.id)) {
+        return marker;
+      }
+      const gridIndex = Math.round((marker.timeMs - normalizedBeat.offsetMs) / stepMs);
+      const rawSnapped = normalizedBeat.offsetMs + gridIndex * stepMs;
+      const nextTimeMs = clampTimeMs(rawSnapped, totalDurationMs);
+      if (nextTimeMs !== marker.timeMs) {
+        snappedCount += 1;
+      }
+      return { ...marker, timeMs: nextTimeMs };
+    }),
+  );
+  const gridLabel = normalizedBeat.snapToDownbeatsOnly ? "小節の頭" : "最寄り拍";
+  return {
+    ok: true,
+    markers: next,
+    snappedCount,
+    messageJa: `対象 ${targets.length} 件を${gridLabel}へ揃えました（移動 ${snappedCount} 件）。`,
+  };
+}
+
+export function removeMarkersByIds(
+  markers: readonly TimelineMarker[],
+  targetIds: ReadonlySet<string>,
+): { readonly markers: TimelineMarker[]; readonly removedCount: number } {
+  const next = sortMarkers(markers.filter((marker) => !targetIds.has(marker.id)));
+  return {
+    markers: next,
+    removedCount: markers.length - next.length,
+  };
+}

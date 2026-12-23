@@ -6,10 +6,17 @@ import {
   createDefaultBeatGridConfig,
   DEFAULT_MARKER_COLOR,
   isMarkerColor,
+  type MarkerBatchImportResult,
+  type MarkerBatchShiftResult,
+  type MarkerBatchSnapResult,
   moveMarker as moveMarkerPure,
   normalizeBeatGridConfig,
+  parseMarkersFromText,
   removeMarker as removeMarkerPure,
+  removeMarkersByIds,
   type SnapTargetKind,
+  shiftMarkersTime,
+  snapMarkersToBeatGrid,
   snapTimeToMarkersAndBeats,
   sortMarkers,
   type TimelineMarker,
@@ -20,6 +27,50 @@ import {
 
 export const TIMELINE_MARKERS_STORAGE_KEY_PREFIX = "shitateya:timeline-markers-beat:v1";
 export const DEFAULT_MARKERS_PROJECT_ID = "default";
+export const MAX_TIMELINE_MARKER_HISTORY = 50;
+
+export interface TimelineMarkerHistoryStatus {
+  readonly canUndo: boolean;
+  readonly canRedo: boolean;
+  readonly undoCount: number;
+  readonly redoCount: number;
+}
+
+interface MarkerHistoryEntry {
+  readonly past: readonly (readonly TimelineMarker[])[];
+  readonly future: readonly (readonly TimelineMarker[])[];
+}
+
+const EMPTY_MARKER_HISTORY_STATUS: TimelineMarkerHistoryStatus = Object.freeze({
+  canUndo: false,
+  canRedo: false,
+  undoCount: 0,
+  redoCount: 0,
+});
+
+function cloneMarkerList(markers: readonly TimelineMarker[]): TimelineMarker[] {
+  return markers.map((marker) => (marker.durationMs !== undefined ? { ...marker } : { ...marker }));
+}
+
+function areMarkerListsEqual(a: readonly TimelineMarker[], b: readonly TimelineMarker[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    const ma = a[i];
+    const mb = b[i];
+    if (
+      ma.id !== mb.id ||
+      ma.timeMs !== mb.timeMs ||
+      ma.durationMs !== mb.durationMs ||
+      ma.name !== mb.name ||
+      ma.note !== mb.note ||
+      ma.color !== mb.color ||
+      ma.isChapter !== mb.isChapter
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
 
 export interface TimelineMarkersBeatSnapshot {
   readonly markers: readonly TimelineMarker[];
@@ -423,6 +474,7 @@ export function resolveTimelineClipDragSnap(params: {
 }
 
 let currentState: TimelineMarkersBeatState = createDefaultState();
+const historyByProject = new Map<string, MarkerHistoryEntry>();
 const listeners = new Set<() => void>();
 
 function emitChange(): void {
@@ -431,10 +483,31 @@ function emitChange(): void {
   }
 }
 
+function recordMarkerHistory(
+  projectId: string,
+  prevMarkers: readonly TimelineMarker[],
+  nextMarkers: readonly TimelineMarker[],
+): void {
+  if (areMarkerListsEqual(prevMarkers, nextMarkers)) return;
+  const entry = historyByProject.get(projectId) ?? { past: [], future: [] };
+  const nextPast = [...entry.past, cloneMarkerList(prevMarkers)];
+  if (nextPast.length > MAX_TIMELINE_MARKER_HISTORY) {
+    nextPast.splice(0, nextPast.length - MAX_TIMELINE_MARKER_HISTORY);
+  }
+  historyByProject.set(projectId, {
+    past: nextPast,
+    future: [],
+  });
+}
+
 function commitState(
   next: TimelineMarkersBeatState,
   shouldPersist: boolean,
+  options?: { recordHistory?: boolean },
 ): TimelineMarkersBeatState {
+  if (options?.recordHistory && next.projectId === currentState.projectId) {
+    recordMarkerHistory(currentState.projectId, currentState.markers, next.markers);
+  }
   currentState = next;
   if (shouldPersist) {
     persistSnapshot(next.projectId, {
@@ -444,6 +517,24 @@ function commitState(
   }
   emitChange();
   return next;
+}
+
+export function getTimelineMarkersHistoryStatus(
+  projectId: string = currentState.projectId,
+): TimelineMarkerHistoryStatus {
+  const entry = historyByProject.get(projectId.trim() || DEFAULT_MARKERS_PROJECT_ID);
+  if (!entry) return EMPTY_MARKER_HISTORY_STATUS;
+  return {
+    canUndo: entry.past.length > 0,
+    canRedo: entry.future.length > 0,
+    undoCount: entry.past.length,
+    redoCount: entry.future.length,
+  };
+}
+
+export function useTimelineMarkersHistoryStatus(): TimelineMarkerHistoryStatus {
+  const state = useTimelineMarkersState();
+  return getTimelineMarkersHistoryStatus(state.projectId);
 }
 
 export function getTimelineMarkersState(): TimelineMarkersBeatState {
@@ -491,6 +582,7 @@ export const timelineMarkersStoreActions = {
         markers: sorted,
       },
       true,
+      { recordHistory: true },
     );
   },
 
@@ -505,6 +597,7 @@ export const timelineMarkersStoreActions = {
         markers,
       },
       true,
+      { recordHistory: true },
     );
     return { state, added };
   },
@@ -521,6 +614,7 @@ export const timelineMarkersStoreActions = {
         markers,
       },
       true,
+      { recordHistory: true },
     );
   },
 
@@ -536,6 +630,7 @@ export const timelineMarkersStoreActions = {
         markers,
       },
       true,
+      { recordHistory: true },
     );
   },
 
@@ -547,7 +642,121 @@ export const timelineMarkersStoreActions = {
         markers,
       },
       true,
+      { recordHistory: true },
     );
+  },
+
+  batchRemoveMarkers(markerIds: ReadonlySet<string>): {
+    readonly state: TimelineMarkersBeatState;
+    readonly removedCount: number;
+  } {
+    const { markers, removedCount } = removeMarkersByIds(currentState.markers, markerIds);
+    if (removedCount === 0) {
+      return { state: currentState, removedCount: 0 };
+    }
+    const state = commitState(
+      {
+        ...currentState,
+        markers,
+      },
+      true,
+      { recordHistory: true },
+    );
+    return { state, removedCount };
+  },
+
+  shiftMarkers(
+    targetIds: ReadonlySet<string> | null,
+    deltaMs: number,
+    totalDurationMs?: number,
+  ): MarkerBatchShiftResult {
+    const res = shiftMarkersTime(currentState.markers, targetIds, deltaMs, totalDurationMs);
+    if (res.ok) {
+      commitState({ ...currentState, markers: res.markers }, true, { recordHistory: true });
+    }
+    return res;
+  },
+
+  snapMarkers(
+    targetIds: ReadonlySet<string> | null,
+    totalDurationMs?: number,
+  ): MarkerBatchSnapResult {
+    const res = snapMarkersToBeatGrid(
+      currentState.markers,
+      targetIds,
+      currentState.beatConfig,
+      totalDurationMs,
+    );
+    if (res.ok) {
+      commitState({ ...currentState, markers: res.markers }, true, { recordHistory: true });
+    }
+    return res;
+  },
+
+  importMarkersFromText(
+    text: string,
+    totalDurationMs?: number,
+    options?: {
+      readonly defaultColor?: TimelineMarker["color"];
+      readonly treatYoutubeAsChapters?: boolean;
+    },
+  ): MarkerBatchImportResult {
+    const res = parseMarkersFromText(text, {
+      existingMarkers: currentState.markers,
+      totalDurationMs,
+      defaultColor: options?.defaultColor,
+      treatYoutubeAsChapters: options?.treatYoutubeAsChapters,
+    });
+    if (res.addedCount > 0) {
+      commitState({ ...currentState, markers: res.markers }, true, { recordHistory: true });
+    }
+    return res;
+  },
+
+  undo(): boolean {
+    const entry = historyByProject.get(currentState.projectId);
+    if (!entry || entry.past.length === 0) return false;
+    const previous = entry.past[entry.past.length - 1];
+    const nextPast = entry.past.slice(0, -1);
+    const nextFuture = [cloneMarkerList(currentState.markers), ...entry.future].slice(
+      0,
+      MAX_TIMELINE_MARKER_HISTORY,
+    );
+    historyByProject.set(currentState.projectId, { past: nextPast, future: nextFuture });
+    commitState(
+      {
+        ...currentState,
+        markers: cloneMarkerList(previous),
+      },
+      true,
+      { recordHistory: false },
+    );
+    return true;
+  },
+
+  redo(): boolean {
+    const entry = historyByProject.get(currentState.projectId);
+    if (!entry || entry.future.length === 0) return false;
+    const next = entry.future[0];
+    const nextFuture = entry.future.slice(1);
+    const nextPast = [...entry.past, cloneMarkerList(currentState.markers)];
+    if (nextPast.length > MAX_TIMELINE_MARKER_HISTORY) {
+      nextPast.splice(0, nextPast.length - MAX_TIMELINE_MARKER_HISTORY);
+    }
+    historyByProject.set(currentState.projectId, { past: nextPast, future: nextFuture });
+    commitState(
+      {
+        ...currentState,
+        markers: cloneMarkerList(next),
+      },
+      true,
+      { recordHistory: false },
+    );
+    return true;
+  },
+
+  getHistoryStatus(projectId?: string): TimelineMarkerHistoryStatus {
+    return getTimelineMarkersHistoryStatus(projectId ?? currentState.projectId);
   },
 
   setBeatConfig(beatConfig: BeatGridConfig): TimelineMarkersBeatState {
@@ -653,6 +862,7 @@ export const timelineMarkersStoreActions = {
         // ignore storage errors
       }
     }
+    historyByProject.clear();
     return commitState(
       {
         projectId: options?.projectId?.trim() || DEFAULT_MARKERS_PROJECT_ID,

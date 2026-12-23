@@ -5,15 +5,20 @@ import {
   ChevronLeft,
   ChevronRight,
   Copy,
+  Download,
   ListVideo,
   Magnet,
   Music,
   Plus,
+  Redo2,
   Search,
   Trash2,
+  Undo2,
+  Upload,
 } from "lucide-react";
 import {
   type KeyboardEvent as ReactKeyboardEvent,
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -27,6 +32,7 @@ import {
   computeBeatGridTicks,
   computeTapTempoBpm,
   DEFAULT_MARKER_COLOR,
+  exportMarkersToCsv,
   filterMarkers,
   findNextMarker,
   findPrevMarker,
@@ -41,8 +47,12 @@ import {
   MIN_BPM,
   MIN_SNAP_THRESHOLD_MS,
   normalizeBeatGridConfig,
+  parseMarkersFromText,
   removeMarker,
+  removeMarkersByIds,
   type SnapResult,
+  shiftMarkersTime,
+  snapMarkersToBeatGrid,
   snapTimeToMarkersAndBeats,
   TIME_SIGNATURE_OPTIONS,
   type TimelineMarker,
@@ -60,6 +70,10 @@ export interface MarkersBeatPanelProps {
   readonly onChangeMarkers: (next: TimelineMarker[]) => void;
   readonly onChangeBeatConfig: (next: BeatGridConfig) => void;
   readonly onSeekMs: (timeMs: number) => void;
+  readonly canUndo?: boolean;
+  readonly canRedo?: boolean;
+  readonly onUndo?: () => void;
+  readonly onRedo?: () => void;
   readonly disabled?: boolean;
 }
 
@@ -253,6 +267,10 @@ export function MarkersBeatPanel({
   onChangeMarkers,
   onChangeBeatConfig,
   onSeekMs,
+  canUndo: externalCanUndo,
+  canRedo: externalCanRedo,
+  onUndo: externalOnUndo,
+  onRedo: externalOnRedo,
   disabled = false,
 }: MarkersBeatPanelProps) {
   const [activeAddColor, setActiveAddColor] = useState<MarkerColor>(DEFAULT_MARKER_COLOR);
@@ -262,6 +280,58 @@ export function MarkersBeatPanel({
   const [chaptersOnly, setChaptersOnly] = useState(false);
   const [tapTimestamps, setTapTimestamps] = useState<number[]>([]);
   const [copiedChapters, setCopiedChapters] = useState(false);
+  const [batchScope, setBatchScope] = useState<"filtered" | "all">("filtered");
+  const [shiftDeltaDraft, setShiftDeltaDraft] = useState<number>(500);
+  const [ioDrawerOpen, setIoDrawerOpen] = useState(false);
+  const [importText, setImportText] = useState("");
+  const [opsStatus, setOpsStatus] = useState<{ ok: boolean; message: string } | null>(null);
+  const [localPast, setLocalPast] = useState<(readonly TimelineMarker[])[]>([]);
+  const [localFuture, setLocalFuture] = useState<(readonly TimelineMarker[])[]>([]);
+
+  const usesExternalHistory = Boolean(externalOnUndo && externalOnRedo);
+  const canUndo = usesExternalHistory ? Boolean(externalCanUndo) : localPast.length > 0;
+  const canRedo = usesExternalHistory ? Boolean(externalCanRedo) : localFuture.length > 0;
+
+  const commitMarkersWithHistory = useCallback(
+    (next: TimelineMarker[]) => {
+      if (!usesExternalHistory) {
+        setLocalPast((prev) => [...prev.slice(-49), markers.map((m) => ({ ...m }))]);
+        setLocalFuture([]);
+      }
+      onChangeMarkers(next);
+    },
+    [usesExternalHistory, markers, onChangeMarkers],
+  );
+
+  const handleUndo = () => {
+    if (disabled) return;
+    if (usesExternalHistory) {
+      externalOnUndo?.();
+      setOpsStatus({ ok: true, message: "直前のマーカー操作を元に戻しました。" });
+      return;
+    }
+    if (localPast.length === 0) return;
+    const previous = localPast[localPast.length - 1];
+    setLocalPast((prev) => prev.slice(0, -1));
+    setLocalFuture((prev) => [markers.map((m) => ({ ...m })), ...prev].slice(0, 50));
+    onChangeMarkers(previous.map((m) => ({ ...m })));
+    setOpsStatus({ ok: true, message: "直前のマーカー操作を元に戻しました。" });
+  };
+
+  const handleRedo = () => {
+    if (disabled) return;
+    if (usesExternalHistory) {
+      externalOnRedo?.();
+      setOpsStatus({ ok: true, message: "取り消したマーカー操作をやり直しました。" });
+      return;
+    }
+    if (localFuture.length === 0) return;
+    const next = localFuture[0];
+    setLocalFuture((prev) => prev.slice(1));
+    setLocalPast((prev) => [...prev.slice(-49), markers.map((m) => ({ ...m }))]);
+    onChangeMarkers(next.map((m) => ({ ...m })));
+    setOpsStatus({ ok: true, message: "取り消したマーカー操作をやり直しました。" });
+  };
 
   const copyResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -282,7 +352,7 @@ export function MarkersBeatPanel({
         beatConfig: liveBeatConfig,
         playheadMs,
         totalDurationMs,
-        onChangeMarkers,
+        onChangeMarkers: commitMarkersWithHistory,
         onChangeBeatConfig,
         onSeekMs,
       }),
@@ -291,7 +361,7 @@ export function MarkersBeatPanel({
       liveBeatConfig,
       playheadMs,
       totalDurationMs,
-      onChangeMarkers,
+      commitMarkersWithHistory,
       onChangeBeatConfig,
       onSeekMs,
     ],
@@ -382,6 +452,80 @@ export function MarkersBeatPanel({
     }, 1800);
   };
 
+  const resolveBatchTargetIds = (): ReadonlySet<string> | null =>
+    batchScope === "all" ? null : new Set(filteredMarkers.map((m) => m.id));
+
+  const handleBatchShift = (deltaMs: number) => {
+    if (disabled) return;
+    const res = shiftMarkersTime(markers, resolveBatchTargetIds(), deltaMs, totalDurationMs);
+    setOpsStatus({ ok: res.ok, message: res.messageJa });
+    if (res.ok) {
+      commitMarkersWithHistory(res.markers);
+    }
+  };
+
+  const handleBatchSnap = () => {
+    if (disabled) return;
+    const res = snapMarkersToBeatGrid(
+      markers,
+      resolveBatchTargetIds(),
+      liveBeatConfig,
+      totalDurationMs,
+    );
+    setOpsStatus({ ok: res.ok, message: res.messageJa });
+    if (res.ok) {
+      commitMarkersWithHistory(res.markers);
+    }
+  };
+
+  const handleBatchDeleteFiltered = () => {
+    if (disabled || filteredMarkers.length === 0) return;
+    const targetIds = new Set(filteredMarkers.map((m) => m.id));
+    const { markers: next, removedCount } = removeMarkersByIds(markers, targetIds);
+    if (removedCount === 0) return;
+    if (selectedMarkerId && targetIds.has(selectedMarkerId)) {
+      setSelectedMarkerId(null);
+    }
+    commitMarkersWithHistory(next);
+    setOpsStatus({
+      ok: true,
+      message: `表示中のマーカー ${removedCount} 件を削除しました（「戻す」で復元できます）。`,
+    });
+  };
+
+  const handleBatchImport = () => {
+    if (disabled) return;
+    const res = parseMarkersFromText(importText, {
+      existingMarkers: markers,
+      totalDurationMs,
+      defaultColor: activeAddColor,
+      treatYoutubeAsChapters: true,
+    });
+    setOpsStatus({ ok: res.ok, message: res.messageJa });
+    if (res.addedCount > 0) {
+      commitMarkersWithHistory(res.markers);
+    }
+  };
+
+  const handleShowCsvExport = () => {
+    const csv = exportMarkersToCsv(markers);
+    setImportText(csv);
+    setIoDrawerOpen(true);
+    setOpsStatus({ ok: true, message: `CSV データ（${markers.length} 件）を生成しました。` });
+  };
+
+  const handleCopyCsv = () => {
+    const csv = exportMarkersToCsv(markers);
+    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(csv).catch(() => {});
+    }
+    setImportText(csv);
+    setOpsStatus({
+      ok: true,
+      message: `CSV（${markers.length} 件）をクリップボードへコピーしました。`,
+    });
+  };
+
   return (
     <section
       data-testid="markers-beat-panel"
@@ -408,6 +552,28 @@ export function MarkersBeatPanel({
         </div>
 
         <div className="flex items-center gap-1">
+          <button
+            type="button"
+            disabled={disabled || !canUndo}
+            data-testid="marker-undo-btn"
+            title="直前のマーカー操作を元に戻す"
+            aria-label="マーカー操作を元に戻す"
+            onClick={handleUndo}
+            className="flex h-[22px] w-[22px] items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] transition-colors hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+          >
+            <Undo2 className="h-3 w-3" />
+          </button>
+          <button
+            type="button"
+            disabled={disabled || !canRedo}
+            data-testid="marker-redo-btn"
+            title="取り消したマーカー操作をやり直す"
+            aria-label="マーカー操作をやり直す"
+            onClick={handleRedo}
+            className="flex h-[22px] w-[22px] items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] transition-colors hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+          >
+            <Redo2 className="h-3 w-3" />
+          </button>
           <span
             data-testid="markers-playhead-readout"
             className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-[var(--text-secondary)]"
@@ -715,6 +881,163 @@ export function MarkersBeatPanel({
         )}
       </div>
 
+      {/* Batch Operations: Shift / Snap / Bulk Delete / Import & CSV Export */}
+      <div
+        data-testid="markers-batch-ops-section"
+        className="space-y-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-2"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-1">
+          <div className="flex items-center gap-1">
+            <span className="text-[9px] font-medium text-[var(--text-secondary)]">一括操作</span>
+            <button
+              type="button"
+              data-testid="marker-batch-scope-toggle"
+              aria-pressed={batchScope === "all"}
+              onClick={() => setBatchScope((prev) => (prev === "filtered" ? "all" : "filtered"))}
+              className="h-[18px] whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[9px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            >
+              対象:{" "}
+              {batchScope === "filtered"
+                ? `表示中(${filteredMarkers.length})`
+                : `全件(${markers.length})`}
+            </button>
+          </div>
+          <button
+            type="button"
+            data-testid="marker-batch-io-toggle"
+            aria-expanded={ioDrawerOpen}
+            onClick={() => setIoDrawerOpen((prev) => !prev)}
+            className="flex h-[20px] items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[9px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)]"
+          >
+            <Upload className="h-2.5 w-2.5" />
+            <span>取込 / CSV</span>
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1">
+          <button
+            type="button"
+            disabled={disabled || markers.length === 0}
+            data-testid="marker-shift-minus-btn"
+            onClick={() => handleBatchShift(-500)}
+            className="h-[20px] whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 font-mono text-[9px] tabular-nums text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+          >
+            -500ms
+          </button>
+          <button
+            type="button"
+            disabled={disabled || markers.length === 0}
+            data-testid="marker-shift-plus-btn"
+            onClick={() => handleBatchShift(500)}
+            className="h-[20px] whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 font-mono text-[9px] tabular-nums text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+          >
+            +500ms
+          </button>
+          <input
+            type="number"
+            data-testid="marker-shift-input"
+            aria-label="一括シフト時間 (ms)"
+            step={100}
+            value={shiftDeltaDraft}
+            onChange={(e) => {
+              const parsed = Number.parseInt(e.target.value, 10);
+              if (Number.isFinite(parsed)) setShiftDeltaDraft(parsed);
+            }}
+            className="h-[20px] w-16 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 text-right font-mono text-[9px] tabular-nums text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
+          />
+          <button
+            type="button"
+            disabled={disabled || markers.length === 0}
+            data-testid="marker-shift-apply-btn"
+            onClick={() => handleBatchShift(shiftDeltaDraft)}
+            className="h-[20px] whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-1.5 text-[9px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+          >
+            シフト
+          </button>
+          <button
+            type="button"
+            disabled={disabled || markers.length === 0}
+            data-testid="marker-batch-snap-btn"
+            onClick={handleBatchSnap}
+            className="flex h-[20px] items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[9px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+          >
+            <Magnet className="h-2.5 w-2.5" />
+            拍揃え
+          </button>
+          <button
+            type="button"
+            disabled={disabled || filteredMarkers.length === 0}
+            data-testid="marker-batch-delete-btn"
+            onClick={handleBatchDeleteFiltered}
+            className="ml-auto flex h-[20px] items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-1.5 text-[9px] font-medium text-[var(--btn-danger-fg)] hover:bg-[var(--btn-danger-bg-hover)] disabled:opacity-40"
+          >
+            <Trash2 className="h-2.5 w-2.5" />
+            表示中削除
+          </button>
+        </div>
+
+        {ioDrawerOpen && (
+          <div
+            data-testid="markers-import-export-drawer"
+            className="space-y-1.5 border-t border-[var(--border-subtle)] pt-1.5"
+          >
+            <textarea
+              data-testid="marker-import-textarea"
+              aria-label="YouTube チャプターまたは CSV テキスト"
+              rows={3}
+              value={importText}
+              onChange={(e) => setImportText(e.target.value)}
+              placeholder={"00:00 オープニング\n00:25 本編\nまたは CSV 行を貼り付け"}
+              className="w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-1.5 font-mono text-[9.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
+            />
+            <div className="flex flex-wrap items-center gap-1">
+              <button
+                type="button"
+                disabled={disabled}
+                data-testid="marker-import-submit-btn"
+                onClick={handleBatchImport}
+                className="flex h-[22px] items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+              >
+                <Upload className="h-2.5 w-2.5" />
+                一括取込
+              </button>
+              <button
+                type="button"
+                disabled={disabled || markers.length === 0}
+                data-testid="marker-export-csv-btn"
+                onClick={handleShowCsvExport}
+                className="flex h-[22px] items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+              >
+                <Download className="h-2.5 w-2.5" />
+                CSV生成
+              </button>
+              <button
+                type="button"
+                disabled={disabled || markers.length === 0}
+                data-testid="marker-copy-csv-btn"
+                onClick={handleCopyCsv}
+                className="flex h-[22px] items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+              >
+                <Copy className="h-2.5 w-2.5" />
+                CSVコピー
+              </button>
+            </div>
+          </div>
+        )}
+
+        {opsStatus && (
+          <p
+            data-testid="markers-ops-status"
+            aria-live="polite"
+            className={`text-[9px] leading-snug ${
+              opsStatus.ok ? "text-[var(--status-ok)]" : "text-[var(--status-danger)]"
+            }`}
+          >
+            {opsStatus.message}
+          </p>
+        )}
+      </div>
+
       {/* BPM Beat-Sync Grid Section */}
       <div
         data-testid="beat-grid-section"
@@ -832,7 +1155,7 @@ export function MarkersBeatPanel({
               onClick={() => actions.toggleSnapToDownbeatsOnly()}
               className={`h-[20px] rounded-[2px] border px-1.5 text-[9px] font-medium transition-colors ${
                 liveBeatConfig.snapToDownbeatsOnly
-                  ? "border-[#f59e0b] bg-[#f59e0b]/15 text-[#f59e0b]"
+                  ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
                   : "border-[var(--border-default)] bg-[var(--bg-canvas)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
               }`}
             >
