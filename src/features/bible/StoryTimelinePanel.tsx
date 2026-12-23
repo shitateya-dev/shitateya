@@ -25,7 +25,8 @@ import {
   Upload,
   X,
 } from "lucide-react";
-import { useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { isImeComposingKeyEvent, registerModalEscapeHandler } from "../../app/useStudioShortcuts";
 import type { TimelineSnapshotDto_Serialize } from "../../generated/bindings";
 import type { BibleVersionDocument } from "./bibleVersionEngine";
 import {
@@ -77,6 +78,79 @@ type InspectorTab = "event_facts" | "cut_binding";
 
 const DISABLED_BTN_CLASS =
   "disabled:cursor-not-allowed disabled:opacity-100 disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]";
+
+const MAX_IMPORT_FILE_BYTES = 5 * 1024 * 1024;
+const OBJECT_URL_REVOKE_DELAY_MS = 1000;
+function hasControlChar(raw: string, allowMultiline = false): boolean {
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (allowMultiline && (code === 0x09 || code === 0x0a || code === 0x0d)) continue;
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+function validateTextDraft(
+  raw: string,
+  options: {
+    readonly labelJa: string;
+    readonly required?: boolean;
+    readonly maxLength: number;
+    readonly allowMultiline?: boolean;
+  },
+):
+  | { readonly ok: true; readonly value: string }
+  | { readonly ok: false; readonly errorJa: string } {
+  if (hasControlChar(raw, options.allowMultiline)) {
+    return { ok: false, errorJa: `${options.labelJa}に制御文字は入力できません` };
+  }
+  const trimmed = raw.trim();
+  if (options.required && !trimmed) {
+    return { ok: false, errorJa: `${options.labelJa}を入力してください` };
+  }
+  if (trimmed.length > options.maxLength) {
+    return {
+      ok: false,
+      errorJa: `${options.labelJa}は ${options.maxLength} 文字以内で入力してください`,
+    };
+  }
+  return { ok: true, value: trimmed };
+}
+
+function readImportFileText(file: File): Promise<string> {
+  if (file.size > MAX_IMPORT_FILE_BYTES) {
+    return Promise.reject(new Error("ファイルサイズが上限（5 MB）を超えています。"));
+  }
+  if (typeof file.text === "function") {
+    return file.text();
+  }
+  return new Promise<string>((resolve, reject) => {
+    if (typeof FileReader === "undefined") {
+      reject(new Error("この環境ではファイル読み込みに対応していません。"));
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === "string") {
+        resolve(reader.result);
+      } else {
+        reject(new Error("ファイル内容をテキストとして読み込めませんでした。"));
+      }
+    };
+    reader.onerror = () => reject(new Error("ファイルの読み込みに失敗しました。"));
+    reader.onabort = () => reject(new Error("ファイルの読み込みが中断されました。"));
+    reader.readAsText(file, "utf-8");
+  });
+}
+
+function resolveContextKey(context: WorldBibleContext): string {
+  return [
+    context.projectId ?? "",
+    context.seriesId ?? "",
+    context.sharedScopeId ?? "",
+    context.episodeId ?? "",
+  ].join("::");
+}
 
 const EXPORT_FORMAT_META: Record<
   StoryTimelineExportFormat,
@@ -152,7 +226,105 @@ export function StoryTimelinePanel({
     readonly tone: "ok" | "error";
     readonly text: string;
   } | null>(null);
+  const [actionFeedback, setActionFeedback] = useState<{
+    readonly tone: "ok" | "error";
+    readonly text: string;
+  } | null>(null);
+  const [isCopyingExport, setIsCopyingExport] = useState(false);
+  const [isReadingImportFile, setIsReadingImportFile] = useState(false);
+
   const importFileInputRef = useRef<HTMLInputElement | null>(null);
+  const isMountedRef = useRef(true);
+  const asyncEpochRef = useRef(0);
+  const copyInFlightRef = useRef(false);
+  const downloadInFlightRef = useRef(false);
+  const importReadingRef = useRef(false);
+  const pendingRevokeRef = useRef<Map<ReturnType<typeof setTimeout>, string>>(new Map());
+  const escapeRepeatSuppressedRef = useRef(false);
+
+  const contextKey = useMemo(() => resolveContextKey(context), [context]);
+  const prevScopeIdentityRef = useRef(`${scopeKey}::${contextKey}`);
+  const prevSelectedCutIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    const revokeMap = pendingRevokeRef.current;
+    return () => {
+      isMountedRef.current = false;
+      asyncEpochRef.current += 1;
+      for (const [timer, url] of revokeMap.entries()) {
+        clearTimeout(timer);
+        try {
+          URL.revokeObjectURL(url);
+        } catch {
+          // Ignore revoke failures on teardown.
+        }
+      }
+      revokeMap.clear();
+    };
+  }, []);
+
+  const showActionFeedback = useCallback((tone: "ok" | "error", text: string) => {
+    setExchangeFeedback(null);
+    setActionFeedback({ tone, text });
+  }, []);
+
+  const showExchangeFeedback = useCallback((tone: "ok" | "error", text: string) => {
+    setActionFeedback(null);
+    setExchangeFeedback({ tone, text });
+  }, []);
+
+  const clearNewEventForm = useCallback(() => {
+    setNewEventTitle("");
+    setNewEventDate("");
+    setNewEventEra("");
+    setNewEventCategory("encounter");
+    setNewEventSummary("");
+    setNewEventPrereqId("");
+  }, []);
+
+  const clearNewFactForm = useCallback(() => {
+    setNewFactSubjectId("");
+    setNewFactRelatedId("");
+    setNewFactKind("knowledge");
+    setNewFactLabel("");
+    setNewFactDetail("");
+    setNewFactStartEventId("");
+    setNewFactEndEventId("");
+  }, []);
+
+  // Scope / context switch cleanup
+  useEffect(() => {
+    const identity = `${scopeKey}::${contextKey}`;
+    if (prevScopeIdentityRef.current === identity) return;
+    prevScopeIdentityRef.current = identity;
+    asyncEpochRef.current += 1;
+    copyInFlightRef.current = false;
+    downloadInFlightRef.current = false;
+    importReadingRef.current = false;
+    setIsCopyingExport(false);
+    setIsReadingImportFile(false);
+    setShowAddEventForm(false);
+    setShowAddFactForm(false);
+    clearNewEventForm();
+    clearNewFactForm();
+    setPendingReorder(null);
+    setConfirmPhaseDraft("at");
+    setAmbiguousCandidatesDraft([]);
+    setBindingNoteDraft("");
+    setSearchQuery("");
+    setEventCategoryFilter("all");
+    setFactKindFilter("all");
+    setShowExchangeDrawer(false);
+    setExportFormat("markdown");
+    setImportPolicy("skip");
+    setImportJsonText("");
+    if (importFileInputRef.current) {
+      importFileInputRef.current.value = "";
+    }
+    setExchangeFeedback(null);
+    setActionFeedback(null);
+  }, [scopeKey, contextKey, clearNewEventForm, clearNewFactForm]);
 
   const scopedEvents = useMemo(() => getScopedStoryEvents(doc, scopeKey), [doc, scopeKey]);
   const scopedFacts = useMemo(() => getScopedTemporalFacts(doc, scopeKey), [doc, scopeKey]);
@@ -310,23 +482,136 @@ export function StoryTimelinePanel({
     [resolvedCuts],
   );
 
+  const activeCutId = selectedCutResolved?.cut.clipId ?? null;
+  useEffect(() => {
+    if (prevSelectedCutIdRef.current === activeCutId) return;
+    prevSelectedCutIdRef.current = activeCutId;
+    setAmbiguousCandidatesDraft([]);
+    setBindingNoteDraft("");
+  }, [activeCutId]);
+
+  const isExchangeDrawerVisible = scopedEvents.length > 0 && showExchangeDrawer;
+  const isAddEventFormVisible = showAddEventForm;
+  const isAddFactFormVisible =
+    scopedEvents.length > 0 && inspectorTab === "event_facts" && showAddFactForm;
+  const isReorderPreviewVisible =
+    scopedEvents.length > 0 && Boolean(reorderPreview && !reorderPreview.isNoOp);
+  const hasAnyModalOverlay =
+    isExchangeDrawerVisible ||
+    isAddEventFormVisible ||
+    isAddFactFormVisible ||
+    isReorderPreviewVisible;
+
+  useEffect(() => {
+    if (!hasAnyModalOverlay) {
+      escapeRepeatSuppressedRef.current = false;
+      return;
+    }
+    const handleCaptureKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      escapeRepeatSuppressedRef.current = Boolean(event.repeat || isImeComposingKeyEvent(event));
+    };
+    window.addEventListener("keydown", handleCaptureKeyDown, true);
+    return () => {
+      window.removeEventListener("keydown", handleCaptureKeyDown, true);
+      escapeRepeatSuppressedRef.current = false;
+    };
+  }, [hasAnyModalOverlay]);
+
+  useEffect(() => {
+    if (!isExchangeDrawerVisible) return;
+    return registerModalEscapeHandler(() => {
+      if (escapeRepeatSuppressedRef.current) {
+        escapeRepeatSuppressedRef.current = false;
+        return;
+      }
+      setShowExchangeDrawer(false);
+    });
+  }, [isExchangeDrawerVisible]);
+
+  useEffect(() => {
+    if (!isAddEventFormVisible) return;
+    return registerModalEscapeHandler(() => {
+      if (escapeRepeatSuppressedRef.current) {
+        escapeRepeatSuppressedRef.current = false;
+        return;
+      }
+      setShowAddEventForm(false);
+    });
+  }, [isAddEventFormVisible]);
+
+  useEffect(() => {
+    if (!isAddFactFormVisible) return;
+    return registerModalEscapeHandler(() => {
+      if (escapeRepeatSuppressedRef.current) {
+        escapeRepeatSuppressedRef.current = false;
+        return;
+      }
+      setShowAddFactForm(false);
+    });
+  }, [isAddFactFormVisible]);
+
+  useEffect(() => {
+    if (!isReorderPreviewVisible) return;
+    return registerModalEscapeHandler(() => {
+      if (escapeRepeatSuppressedRef.current) {
+        escapeRepeatSuppressedRef.current = false;
+        return;
+      }
+      setPendingReorder(null);
+    });
+  }, [isReorderPreviewVisible]);
+
   const handleAddEvent = () => {
-    const title = newEventTitle.trim();
-    if (!title) return;
-    storyTimelineActions.upsertEvent({
-      title,
-      dateLabel: newEventDate.trim() || `出来事 ${scopedEvents.length + 1}`,
-      eraLabel: newEventEra.trim(),
+    const titleVal = validateTextDraft(newEventTitle, {
+      labelJa: "出来事の名称",
+      required: true,
+      maxLength: 160,
+    });
+    if (!titleVal.ok) {
+      showActionFeedback("error", titleVal.errorJa);
+      return;
+    }
+    const dateVal = validateTextDraft(newEventDate, {
+      labelJa: "作中の時期",
+      maxLength: 80,
+    });
+    if (!dateVal.ok) {
+      showActionFeedback("error", dateVal.errorJa);
+      return;
+    }
+    const eraVal = validateTextDraft(newEventEra, {
+      labelJa: "時代・章",
+      maxLength: 80,
+    });
+    if (!eraVal.ok) {
+      showActionFeedback("error", eraVal.errorJa);
+      return;
+    }
+    const summaryVal = validateTextDraft(newEventSummary, {
+      labelJa: "出来事の概要",
+      maxLength: 1000,
+      allowMultiline: true,
+    });
+    if (!summaryVal.ok) {
+      showActionFeedback("error", summaryVal.errorJa);
+      return;
+    }
+    const saved = storyTimelineActions.upsertEvent({
+      title: titleVal.value,
+      dateLabel: dateVal.value || `出来事 ${scopedEvents.length + 1}`,
+      eraLabel: eraVal.value,
       category: newEventCategory,
-      summary: newEventSummary.trim(),
+      summary: summaryVal.value,
       prerequisiteEventIds: newEventPrereqId ? [newEventPrereqId] : [],
     });
-    setNewEventTitle("");
-    setNewEventDate("");
-    setNewEventEra("");
-    setNewEventSummary("");
-    setNewEventPrereqId("");
+    if (!saved) {
+      showActionFeedback("error", "出来事を年表へ保存できませんでした");
+      return;
+    }
+    clearNewEventForm();
     setShowAddEventForm(false);
+    showActionFeedback("ok", `出来事「${saved.title}」を年表へ追加しました`);
   };
 
   const handleAddFact = () => {
@@ -335,61 +620,131 @@ export function StoryTimelinePanel({
       characterAndSubjectEntries[0]?.entryId ||
       visibleEntries[0]?.entryId ||
       "";
-    const label = newFactLabel.trim();
-    if (!subjectId || !label) return;
-    storyTimelineActions.upsertFact({
+    if (!subjectId) {
+      showActionFeedback("error", "対象となる設定資料が登録されていません");
+      return;
+    }
+    const labelVal = validateTextDraft(newFactLabel, {
+      labelJa: "状態・知識の名称",
+      required: true,
+      maxLength: 160,
+    });
+    if (!labelVal.ok) {
+      showActionFeedback("error", labelVal.errorJa);
+      return;
+    }
+    const detailVal = validateTextDraft(newFactDetail, {
+      labelJa: "補足・根拠メモ",
+      maxLength: 500,
+    });
+    if (!detailVal.ok) {
+      showActionFeedback("error", detailVal.errorJa);
+      return;
+    }
+    const saved = storyTimelineActions.upsertFact({
       subjectEntryId: subjectId,
       relatedEntryId: newFactRelatedId || null,
       factKind: newFactKind,
-      label,
-      detail: newFactDetail.trim(),
+      label: labelVal.value,
+      detail: detailVal.value,
       startEventId: newFactStartEventId || null,
       endEventId: newFactEndEventId || null,
     });
+    if (!saved) {
+      showActionFeedback("error", "有効期間付き状態を保存できませんでした");
+      return;
+    }
     setNewFactLabel("");
     setNewFactDetail("");
     setShowAddFactForm(false);
+    showActionFeedback("ok", `有効期間付き状態「${saved.label}」を保存しました`);
   };
 
   const handleConfirmCutAtEvent = (clipId: string, eventId: string, phase: StoryPointPhase) => {
-    storyTimelineActions.setBinding({
+    const noteVal = validateTextDraft(bindingNoteDraft, {
+      labelJa: "迷っている理由メモ",
+      maxLength: 300,
+    });
+    if (!noteVal.ok) {
+      showActionFeedback("error", noteVal.errorJa);
+      return;
+    }
+    const saved = storyTimelineActions.setBinding({
       targetKind: "cut",
       targetId: clipId,
       status: "confirmed",
       eventId,
       phase,
-      note: bindingNoteDraft.trim(),
+      note: noteVal.value,
     });
+    if (!saved) {
+      showActionFeedback("error", "物語上の時点を確定できませんでした");
+      return;
+    }
     setViewMode("cut");
+    showActionFeedback("ok", "物語上の時点を確定しました");
   };
 
   const handleMarkCutAmbiguous = (clipId: string) => {
+    const noteVal = validateTextDraft(bindingNoteDraft, {
+      labelJa: "迷っている理由メモ",
+      maxLength: 300,
+    });
+    if (!noteVal.ok) {
+      showActionFeedback("error", noteVal.errorJa);
+      return;
+    }
     const candidates =
       ambiguousCandidatesDraft.length > 0
         ? ambiguousCandidatesDraft
         : scopedEvents.slice(0, 2).map((e) => e.eventId);
-    storyTimelineActions.setBinding({
+    const saved = storyTimelineActions.setBinding({
       targetKind: "cut",
       targetId: clipId,
       status: "ambiguous",
       candidateEventIds: candidates,
-      note: bindingNoteDraft.trim() || "複数候補から検討中",
+      note: noteVal.value || "複数候補から検討中",
     });
+    if (!saved) {
+      showActionFeedback("error", "曖昧状態として記録できませんでした");
+      return;
+    }
+    showActionFeedback("ok", "物語上の時点を曖昧（要確定）として記録しました");
   };
 
   const handleMarkCutUnset = (clipId: string) => {
-    storyTimelineActions.setBinding({
+    const noteVal = validateTextDraft(bindingNoteDraft, {
+      labelJa: "迷っている理由メモ",
+      maxLength: 300,
+    });
+    if (!noteVal.ok) {
+      showActionFeedback("error", noteVal.errorJa);
+      return;
+    }
+    const saved = storyTimelineActions.setBinding({
       targetKind: "cut",
       targetId: clipId,
       status: "unset",
-      note: bindingNoteDraft.trim(),
+      note: noteVal.value,
     });
+    if (!saved) {
+      showActionFeedback("error", "未定状態へ戻せませんでした");
+      return;
+    }
+    showActionFeedback("ok", "物語上の時点を未定へ戻しました");
   };
 
   const handleCommitReorder = () => {
     if (!pendingReorder) return;
+    const exists = scopedEvents.some((ev) => ev.eventId === pendingReorder.eventId);
+    if (!exists) {
+      setPendingReorder(null);
+      showActionFeedback("error", "対象の出来事が見つからないため順序変更を中止しました");
+      return;
+    }
     storyTimelineActions.reorderEvent(pendingReorder.eventId, pendingReorder.targetOrder);
     setPendingReorder(null);
+    showActionFeedback("ok", "出来事の順序を更新しました");
   };
 
   const handleLoadDemo = () => {
@@ -397,6 +752,7 @@ export function StoryTimelinePanel({
     setViewMode("cut");
     setShowAddEventForm(false);
     setShowAddFactForm(false);
+    showActionFeedback("ok", "回想構成サンプルを読み込みました");
   };
 
   const handleClearFilters = () => {
@@ -405,58 +761,119 @@ export function StoryTimelinePanel({
     setFactKindFilter("all");
   };
 
+  const handleSearchKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    if (isImeComposingKeyEvent(event) || event.repeat) return;
+    if (event.key === "Escape" && searchQuery.length > 0) {
+      event.preventDefault();
+      event.stopPropagation();
+      event.nativeEvent.stopImmediatePropagation?.();
+      setSearchQuery("");
+    }
+  };
+
   const handleCopyExport = async () => {
+    if (!exportPreview || copyInFlightRef.current) return;
+    const epoch = asyncEpochRef.current;
+    copyInFlightRef.current = true;
+    setIsCopyingExport(true);
     try {
+      if (
+        typeof navigator === "undefined" ||
+        typeof navigator.clipboard?.writeText !== "function"
+      ) {
+        throw new Error("clipboard unavailable");
+      }
       await navigator.clipboard.writeText(exportPreview);
-      setExchangeFeedback({
-        tone: "ok",
-        text: `${EXPORT_FORMAT_META[exportFormat].label} 年表をクリップボードへコピーしました。`,
-      });
+      if (!isMountedRef.current || asyncEpochRef.current !== epoch) return;
+      showExchangeFeedback(
+        "ok",
+        `${EXPORT_FORMAT_META[exportFormat].label} 年表をクリップボードへコピーしました。`,
+      );
     } catch {
-      setExchangeFeedback({
-        tone: "error",
-        text: "コピーに失敗しました。プレビューから選択してください。",
-      });
+      if (!isMountedRef.current || asyncEpochRef.current !== epoch) return;
+      showExchangeFeedback("error", "コピーに失敗しました。プレビューから選択してください。");
+    } finally {
+      if (isMountedRef.current && asyncEpochRef.current === epoch) {
+        copyInFlightRef.current = false;
+        setIsCopyingExport(false);
+      }
     }
   };
 
   const handleDownloadExport = () => {
-    const meta = EXPORT_FORMAT_META[exportFormat];
-    const blob = new Blob([exportPreview], { type: meta.mime });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `story-timeline.${meta.ext}`;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    URL.revokeObjectURL(url);
-    setExchangeFeedback({
-      tone: "ok",
-      text: `${meta.label} ファイル（story-timeline.${meta.ext}）を保存しました。`,
-    });
+    if (!exportPreview || downloadInFlightRef.current) return;
+    downloadInFlightRef.current = true;
+    let url: string | null = null;
+    try {
+      const meta = EXPORT_FORMAT_META[exportFormat];
+      const blob = new Blob([exportPreview], { type: meta.mime });
+      url = URL.createObjectURL(blob);
+      const createdUrl = url;
+      const link = document.createElement("a");
+      link.href = createdUrl;
+      link.download = `story-timeline.${meta.ext}`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      const timer = setTimeout(() => {
+        pendingRevokeRef.current.delete(timer);
+        try {
+          URL.revokeObjectURL(createdUrl);
+        } catch {
+          // Ignore revoke failures.
+        }
+      }, OBJECT_URL_REVOKE_DELAY_MS);
+      pendingRevokeRef.current.set(timer, createdUrl);
+      showExchangeFeedback(
+        "ok",
+        `${meta.label} ファイル（story-timeline.${meta.ext}）を保存しました。`,
+      );
+    } catch {
+      if (url) {
+        try {
+          URL.revokeObjectURL(url);
+        } catch {
+          // Ignore revoke failures.
+        }
+      }
+      showExchangeFeedback("error", "ファイルの保存に失敗しました。");
+    } finally {
+      downloadInFlightRef.current = false;
+    }
   };
 
   const handleImportFileChange = async (event: React.ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    event.target.value = "";
-    if (!file) return;
+    const inputEl = event.currentTarget;
+    const file = inputEl.files?.[0];
+    inputEl.value = "";
+    if (!file || importReadingRef.current) return;
+    const epoch = asyncEpochRef.current;
+    importReadingRef.current = true;
+    setIsReadingImportFile(true);
     try {
-      const text = await file.text();
+      const text = await readImportFileText(file);
+      if (!isMountedRef.current || asyncEpochRef.current !== epoch) return;
       setImportJsonText(text);
-      setExchangeFeedback({
-        tone: "ok",
-        text: `ファイル「${file.name}」を読み込みました。「取り込み実行」を押してください。`,
-      });
-    } catch {
-      setExchangeFeedback({
-        tone: "error",
-        text: "ファイルの読み込みに失敗しました。",
-      });
+      showExchangeFeedback(
+        "ok",
+        `ファイル「${file.name}」を読み込みました。「取り込み実行」を押してください。`,
+      );
+    } catch (err) {
+      if (!isMountedRef.current || asyncEpochRef.current !== epoch) return;
+      setImportJsonText("");
+      const message =
+        err instanceof Error && err.message ? err.message : "ファイルの読み込みに失敗しました。";
+      showExchangeFeedback("error", message);
+    } finally {
+      if (isMountedRef.current && asyncEpochRef.current === epoch) {
+        importReadingRef.current = false;
+        setIsReadingImportFile(false);
+      }
     }
   };
 
   const handleRunImport = () => {
+    if (importReadingRef.current) return;
     const plan = planStoryTimelineImport({
       rawJson: importJsonText,
       visibleEntries,
@@ -465,7 +882,7 @@ export function StoryTimelinePanel({
       policy: importPolicy,
     });
     if (!plan.ok) {
-      setExchangeFeedback({ tone: "error", text: plan.errorMessage });
+      showExchangeFeedback("error", plan.errorMessage);
       return;
     }
 
@@ -474,6 +891,7 @@ export function StoryTimelinePanel({
       eventIdByTitle.set(ev.title.trim().toLowerCase(), ev.eventId);
     }
 
+    let failedCount = 0;
     for (const ev of plan.eventsToUpsert) {
       const saved = storyTimelineActions.upsertEvent({
         eventId: ev.existingEventId,
@@ -487,6 +905,8 @@ export function StoryTimelinePanel({
       });
       if (saved) {
         eventIdByTitle.set(saved.title.trim().toLowerCase(), saved.eventId);
+      } else {
+        failedCount += 1;
       }
     }
 
@@ -497,7 +917,7 @@ export function StoryTimelinePanel({
       const endEventId = fact.endEventTitle
         ? (eventIdByTitle.get(fact.endEventTitle.trim().toLowerCase()) ?? null)
         : null;
-      storyTimelineActions.upsertFact({
+      const savedFact = storyTimelineActions.upsertFact({
         factId: fact.existingFactId,
         subjectEntryId: fact.subjectEntryId,
         relatedEntryId: fact.relatedEntryId,
@@ -507,12 +927,20 @@ export function StoryTimelinePanel({
         startEventId,
         endEventId,
       });
+      if (!savedFact) {
+        failedCount += 1;
+      }
     }
 
-    setExchangeFeedback({
-      tone: "ok",
-      text: formatStoryTimelineImportSummary(plan.stats),
-    });
+    if (failedCount > 0) {
+      showExchangeFeedback(
+        "error",
+        `取り込み中に ${failedCount} 件保存できませんでした。${formatStoryTimelineImportSummary(plan.stats)}`,
+      );
+      return;
+    }
+
+    showExchangeFeedback("ok", formatStoryTimelineImportSummary(plan.stats));
   };
 
   // 年表未使用作品向けの穏やかな空状態（後方互換・入力強制なし）
@@ -521,40 +949,62 @@ export function StoryTimelinePanel({
       <section
         data-testid="story-timeline-empty-state"
         aria-label="作中時系列の年表（未使用）"
-        className="flex min-h-0 flex-1 flex-col items-center justify-center gap-4 overflow-y-auto bg-[var(--bg-canvas)] p-6 text-center"
+        className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--bg-canvas)]"
       >
-        <div className="flex h-12 w-12 items-center justify-center rounded-[8px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--accent-focus)]">
-          <CalendarClock className="h-6 w-6" strokeWidth={1.6} />
-        </div>
-        <div className="max-w-lg space-y-1.5">
-          <h2 className="text-[14px] font-semibold text-[var(--text-primary)]">
-            作中時系列の年表は必要な作品だけ使えます
-          </h2>
-          <p className="text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
-            出会い・所属変更・衣装変更を年表へ置き、人物の「知っている事実」「所属」「衣装」「持ち物」に有効期間を持たせると、
-            回想カットを冒頭や後半へ移しても当時の状態だけを正確に確かめられます。
-            年表を使わない通常作品では、このまま一覧・場面割り当て・版管理をそのまま利用できます。
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center justify-center gap-2">
-          <button
-            type="button"
-            data-testid="story-timeline-start-add-event-btn"
-            onClick={() => setShowAddEventForm(true)}
-            className="inline-flex h-[30px] items-center gap-1.5 rounded-[4px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-3 text-[11px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+        {actionFeedback && (
+          <div
+            data-testid="story-timeline-feedback-banner"
+            role={actionFeedback.tone === "error" ? "alert" : "status"}
+            className={`flex shrink-0 items-center justify-between gap-2 border-b px-3 py-1.5 text-[11px] font-medium ${
+              actionFeedback.tone === "ok"
+                ? "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
+                : "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
+            }`}
           >
-            <Plus className="h-3.5 w-3.5 text-[var(--accent-focus)]" />
-            <span>最初の出来事を年表に追加</span>
-          </button>
-          <button
-            type="button"
-            data-testid="story-timeline-load-demo-btn"
-            onClick={handleLoadDemo}
-            className="inline-flex h-[30px] items-center gap-1.5 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-3 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-          >
-            <Sparkles className="h-3.5 w-3.5 text-[var(--tone-amber-fg)]" />
-            <span>回想構成サンプルを読み込む</span>
-          </button>
+            <span className="min-w-0">{actionFeedback.text}</span>
+            <button
+              type="button"
+              onClick={() => setActionFeedback(null)}
+              className="shrink-0 whitespace-nowrap rounded-[2px] px-1.5 py-0.5 text-[10px] underline"
+            >
+              閉じる
+            </button>
+          </div>
+        )}
+        <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-4 overflow-y-auto p-6 text-center">
+          <div className="flex h-12 w-12 items-center justify-center rounded-[8px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--accent-focus)]">
+            <CalendarClock className="h-6 w-6" strokeWidth={1.6} />
+          </div>
+          <div className="max-w-lg space-y-1.5">
+            <h2 className="text-[14px] font-semibold text-[var(--text-primary)]">
+              作中時系列の年表は必要な作品だけ使えます
+            </h2>
+            <p className="text-[12px] leading-relaxed text-[var(--text-secondary)]">
+              出会い・所属変更・衣装変更を年表へ置き、人物の「知っている事実」「所属」「衣装」「持ち物」に有効期間を持たせると、
+              回想カットを冒頭や後半へ移しても当時の状態だけを正確に確かめられます。
+              年表を使わない通常作品では、このまま一覧・場面割り当て・版管理をそのまま利用できます。
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            <button
+              type="button"
+              data-testid="story-timeline-start-add-event-btn"
+              onClick={() => setShowAddEventForm(true)}
+              className="inline-flex h-[30px] items-center gap-1.5 rounded-[4px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-3 text-[11px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            >
+              <Plus className="h-3.5 w-3.5 text-[var(--accent-focus)]" />
+              <span>最初の出来事を年表に追加</span>
+            </button>
+            <button
+              type="button"
+              data-testid="story-timeline-load-demo-btn"
+              onClick={handleLoadDemo}
+              className="inline-flex h-[30px] items-center gap-1.5 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-3 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            >
+              <Sparkles className="h-3.5 w-3.5 text-[var(--tone-amber-fg)]" />
+              <span>回想構成サンプルを読み込む</span>
+            </button>
+          </div>
         </div>
       </section>
     );
@@ -569,7 +1019,7 @@ export function StoryTimelinePanel({
       {/* 3つの時間軸 独立管理サマリーバー */}
       <div
         data-testid="story-timeline-three-axes-bar"
-        className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-subbar)] px-3 py-1.5 text-[10.5px]"
+        className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-subbar)] px-3 py-1.5 text-[11px]"
       >
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <span className="inline-flex items-center gap-1 rounded-[3px] border border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] px-2 py-0.5 font-semibold text-[var(--tone-blue-fg)]">
@@ -600,7 +1050,7 @@ export function StoryTimelinePanel({
           )}
         </div>
 
-        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
           <button
             type="button"
             data-testid="story-timeline-undo-btn"
@@ -675,12 +1125,33 @@ export function StoryTimelinePanel({
         </div>
       </div>
 
+      {actionFeedback && (
+        <div
+          data-testid="story-timeline-feedback-banner"
+          role={actionFeedback.tone === "error" ? "alert" : "status"}
+          className={`flex shrink-0 items-center justify-between gap-2 border-b px-3 py-1.5 text-[11px] font-medium ${
+            actionFeedback.tone === "ok"
+              ? "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
+              : "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
+          }`}
+        >
+          <span className="min-w-0">{actionFeedback.text}</span>
+          <button
+            type="button"
+            onClick={() => setActionFeedback(null)}
+            className="shrink-0 whitespace-nowrap rounded-[2px] px-1.5 py-0.5 text-[10px] underline"
+          >
+            閉じる
+          </button>
+        </div>
+      )}
+
       {/* 検索・種別絞り込みバー */}
       <div
         data-testid="story-timeline-filter-bar"
         className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-[var(--border-default)] bg-[var(--bg-panel)] px-3 py-1.5"
       >
-        <div className="relative flex min-w-[190px] max-w-[280px] flex-1 items-center">
+        <div className="relative flex min-w-0 w-full flex-1 items-center sm:min-w-[190px] sm:max-w-[280px]">
           <Search className="pointer-events-none absolute left-2 h-3 w-3 text-[var(--text-muted)]" />
           <input
             type="text"
@@ -688,8 +1159,9 @@ export function StoryTimelinePanel({
             aria-label="出来事・状態をキーワード検索"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
+            onKeyDown={handleSearchKeyDown}
             placeholder="出来事・時期・人物・状態内容で検索…"
-            className="h-[24px] w-full rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-canvas)] pl-6 pr-2 text-[10.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
+            className="h-[24px] w-full rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-canvas)] pl-6 pr-2 text-[11px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
           />
         </div>
 
@@ -698,7 +1170,7 @@ export function StoryTimelinePanel({
           aria-label="出来事種別で絞り込む"
           value={eventCategoryFilter}
           onChange={(e) => setEventCategoryFilter(e.target.value as "all" | StoryEventCategory)}
-          className="h-[24px] rounded-[3px] border border-[var(--select-border)] bg-[var(--select-bg)] px-2 text-[10.5px] text-[var(--select-fg)] focus:border-[var(--accent-focus)] focus:outline-none"
+          className="h-[24px] rounded-[3px] border border-[var(--select-border)] bg-[var(--select-bg)] px-2 text-[11px] text-[var(--select-fg)] focus:border-[var(--accent-focus)] focus:outline-none"
         >
           <option value="all">全出来事種別</option>
           {STORY_EVENT_CATEGORY_ORDER.map((cat) => (
@@ -713,7 +1185,7 @@ export function StoryTimelinePanel({
           aria-label="状態種別で絞り込む"
           value={factKindFilter}
           onChange={(e) => setFactKindFilter(e.target.value as "all" | TemporalFactKind)}
-          className="h-[24px] rounded-[3px] border border-[var(--select-border)] bg-[var(--select-bg)] px-2 text-[10.5px] text-[var(--select-fg)] focus:border-[var(--accent-focus)] focus:outline-none"
+          className="h-[24px] rounded-[3px] border border-[var(--select-border)] bg-[var(--select-bg)] px-2 text-[11px] text-[var(--select-fg)] focus:border-[var(--accent-focus)] focus:outline-none"
         >
           <option value="all">全状態種別</option>
           {TEMPORAL_FACT_KIND_ORDER.map((kind) => (
@@ -784,17 +1256,19 @@ export function StoryTimelinePanel({
                 <button
                   type="button"
                   data-testid="story-timeline-export-copy-btn"
+                  disabled={!exportPreview || isCopyingExport}
                   onClick={() => void handleCopyExport()}
-                  className="inline-flex h-[22px] items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                  className={`inline-flex h-[22px] items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
                 >
                   <Copy className="h-3 w-3" />
-                  <span>コピー</span>
+                  <span>{isCopyingExport ? "コピー中…" : "コピー"}</span>
                 </button>
                 <button
                   type="button"
                   data-testid="story-timeline-export-download-btn"
+                  disabled={!exportPreview}
                   onClick={handleDownloadExport}
-                  className="inline-flex h-[22px] items-center gap-1 rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                  className={`inline-flex h-[22px] items-center gap-1 rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
                 >
                   <Download className="h-3 w-3" />
                   <span>保存</span>
@@ -837,17 +1311,23 @@ export function StoryTimelinePanel({
                 <button
                   type="button"
                   data-testid="story-timeline-import-file-btn"
-                  onClick={() => importFileInputRef.current?.click()}
-                  className="inline-flex h-[22px] items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                  disabled={isReadingImportFile}
+                  onClick={() => {
+                    if (!importReadingRef.current) {
+                      importFileInputRef.current?.click();
+                    }
+                  }}
+                  className={`inline-flex h-[22px] items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
                 >
                   <Upload className="h-3 w-3" />
-                  <span>ファイル</span>
+                  <span>{isReadingImportFile ? "読込中…" : "ファイル"}</span>
                 </button>
                 <button
                   type="button"
                   data-testid="story-timeline-import-submit-btn"
+                  disabled={isReadingImportFile}
                   onClick={handleRunImport}
-                  className="inline-flex h-[22px] items-center gap-1 rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                  className={`inline-flex h-[22px] items-center gap-1 rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
                 >
                   <span>取り込み実行</span>
                 </button>
@@ -881,16 +1361,16 @@ export function StoryTimelinePanel({
       )}
 
       {/* メイン 3 カラム（左: 物語年表 / 中央: カット一覧＆当時スナップショット / 右: 詳細編集） */}
-      <div className="grid min-h-0 flex-1 grid-cols-12 overflow-hidden">
+      <div className="grid min-h-0 flex-1 grid-cols-1 overflow-y-auto lg:grid-cols-12 lg:overflow-hidden">
         {/* 左カラム: 物語上の出来事年表 */}
         <aside
           data-testid="story-timeline-events-pane"
           aria-label="物語上の年表"
-          className="col-span-4 flex min-h-0 min-w-0 flex-col overflow-hidden border-r border-[var(--border-default)] bg-[var(--bg-panel)] xl:col-span-3"
+          className="col-span-1 flex min-h-0 min-w-0 flex-col border-b border-[var(--border-default)] bg-[var(--bg-panel)] lg:col-span-4 lg:overflow-hidden lg:border-r lg:border-b-0 xl:col-span-3"
         >
           <div className="flex shrink-0 items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2">
             <div className="min-w-0">
-              <h3 className="text-[11.5px] font-semibold text-[var(--text-primary)]">
+              <h3 className="text-[12px] font-semibold text-[var(--text-primary)]">
                 物語上の年表（作中時系列）
               </h3>
               <p className="truncate text-[10px] text-[var(--text-secondary)]">
@@ -903,7 +1383,7 @@ export function StoryTimelinePanel({
           {showAddEventForm && (
             <div
               data-testid="story-timeline-add-event-form"
-              className="shrink-0 space-y-2 border-b border-[var(--border-default)] bg-[var(--bg-subbar)] p-2.5 text-[10.5px]"
+              className="shrink-0 space-y-2 border-b border-[var(--border-default)] bg-[var(--bg-subbar)] p-2.5 text-[11px]"
             >
               <div className="font-semibold text-[var(--text-primary)]">
                 新しい出来事を年表へ追加
@@ -913,6 +1393,13 @@ export function StoryTimelinePanel({
                 data-testid="story-timeline-new-event-title"
                 value={newEventTitle}
                 onChange={(e) => setNewEventTitle(e.target.value)}
+                onKeyDown={(e) => {
+                  if (isImeComposingKeyEvent(e) || e.repeat) return;
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    handleAddEvent();
+                  }
+                }}
                 placeholder="出来事の名称（例: 旧港路地での初めての出会い）"
                 className="h-[28px] w-full rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-[11px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
               />
@@ -923,13 +1410,13 @@ export function StoryTimelinePanel({
                   value={newEventDate}
                   onChange={(e) => setNewEventDate(e.target.value)}
                   placeholder="作中の時期（例: 第1年 秋）"
-                  className="h-[26px] w-full rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-[10.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
+                  className="h-[26px] w-full rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-[11px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
                 />
                 <select
                   data-testid="story-timeline-new-event-category"
                   value={newEventCategory}
                   onChange={(e) => setNewEventCategory(e.target.value as StoryEventCategory)}
-                  className="h-[26px] w-full rounded-[4px] border border-[var(--select-border)] bg-[var(--select-bg)] px-1.5 text-[10.5px] text-[var(--select-fg)]"
+                  className="h-[26px] w-full rounded-[4px] border border-[var(--select-border)] bg-[var(--select-bg)] px-1.5 text-[11px] text-[var(--select-fg)]"
                 >
                   {STORY_EVENT_CATEGORY_ORDER.map((cat) => (
                     <option key={cat} value={cat}>
@@ -943,13 +1430,13 @@ export function StoryTimelinePanel({
                 value={newEventEra}
                 onChange={(e) => setNewEventEra(e.target.value)}
                 placeholder="時代・章（任意 例: 過去編・出会い）"
-                className="h-[26px] w-full rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-[10.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
+                className="h-[26px] w-full rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-[11px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
               />
               {scopedEvents.length > 0 && (
                 <select
                   value={newEventPrereqId}
                   onChange={(e) => setNewEventPrereqId(e.target.value)}
-                  className="h-[26px] w-full rounded-[4px] border border-[var(--select-border)] bg-[var(--select-bg)] px-1.5 text-[10.5px] text-[var(--select-fg)]"
+                  className="h-[26px] w-full rounded-[4px] border border-[var(--select-border)] bg-[var(--select-bg)] px-1.5 text-[11px] text-[var(--select-fg)]"
                 >
                   <option value="">前提となる先行出来事（任意）</option>
                   {scopedEvents.map((ev, idx) => (
@@ -964,7 +1451,7 @@ export function StoryTimelinePanel({
                 value={newEventSummary}
                 onChange={(e) => setNewEventSummary(e.target.value)}
                 placeholder="出来事の概要・影響する事実（任意）"
-                className="w-full rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-1.5 text-[10.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
+                className="w-full rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-1.5 text-[11px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
               />
               <div className="flex justify-end gap-1.5">
                 <button
@@ -990,7 +1477,7 @@ export function StoryTimelinePanel({
           {/* 出来事カード一覧 */}
           <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-2.5">
             {filterResult.filteredEvents.length === 0 ? (
-              <div className="space-y-2 rounded-[5px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-3 text-center text-[10.5px] text-[var(--text-secondary)]">
+              <div className="space-y-2 rounded-[5px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-3 text-center text-[11px] text-[var(--text-secondary)]">
                 <div>一致する出来事はありません。</div>
                 {filterResult.isFiltering && (
                   <button
@@ -1048,7 +1535,7 @@ export function StoryTimelinePanel({
                             </span>
                           )}
                         </div>
-                        <div className="text-[11.5px] font-semibold leading-snug text-[var(--text-primary)]">
+                        <div className="text-[12px] font-semibold leading-snug text-[var(--text-primary)]">
                           {ev.title}
                         </div>
                         {ev.eraLabel && (
@@ -1119,7 +1606,7 @@ export function StoryTimelinePanel({
         <main
           data-testid="story-timeline-center-pane"
           aria-label="上映順カットと当時の状態スナップショット"
-          className="col-span-5 flex min-h-0 min-w-0 flex-col overflow-hidden border-r border-[var(--border-default)] bg-[var(--bg-canvas)] xl:col-span-6"
+          className="col-span-1 flex min-h-0 min-w-0 flex-col border-b border-[var(--border-default)] bg-[var(--bg-canvas)] lg:col-span-5 lg:overflow-hidden lg:border-r lg:border-b-0 xl:col-span-6"
         >
           <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3">
             {/* 順序変更の影響・矛盾事前確認カード */}
@@ -1159,13 +1646,13 @@ export function StoryTimelinePanel({
                 {/* 矛盾の可能性一覧 */}
                 {reorderPreview.contradictions.length > 0 ? (
                   <div className="space-y-1.5">
-                    <div className="text-[10.5px] font-semibold text-[var(--btn-danger-fg)]">
+                    <div className="text-[11px] font-semibold text-[var(--btn-danger-fg)]">
                       検出された矛盾・注意（{reorderPreview.contradictions.length} 件）
                     </div>
                     {reorderPreview.contradictions.map((item) => (
                       <div
                         key={item.id}
-                        className={`rounded-[4px] border p-2 text-[10.5px] ${
+                        className={`rounded-[4px] border p-2 text-[11px] ${
                           item.severity === "error"
                             ? "border-[var(--btn-danger-border)] bg-[var(--toast-error-bg)] text-[var(--text-primary)]"
                             : "border-[var(--tone-amber-border)] bg-[var(--bg-panel)] text-[var(--text-primary)]"
@@ -1179,7 +1666,7 @@ export function StoryTimelinePanel({
                     ))}
                   </div>
                 ) : (
-                  <div className="flex items-center gap-1.5 rounded-[4px] border border-[var(--tone-emerald-border)] bg-[var(--toast-success-bg)] px-2.5 py-1.5 text-[10.5px] text-[var(--text-primary)]">
+                  <div className="flex items-center gap-1.5 rounded-[4px] border border-[var(--tone-emerald-border)] bg-[var(--toast-success-bg)] px-2.5 py-1.5 text-[11px] text-[var(--text-primary)]">
                     <CheckCircle2 className="h-3.5 w-3.5 text-[var(--tone-emerald-fg)]" />
                     <span>有効期間の逆転や前提矛盾は検出されませんでした。</span>
                   </div>
@@ -1188,7 +1675,7 @@ export function StoryTimelinePanel({
                 {/* 影響する場面・カット */}
                 {reorderPreview.affectedTargets.length > 0 && (
                   <div className="space-y-1">
-                    <div className="text-[10.5px] font-semibold text-[var(--text-primary)]">
+                    <div className="text-[11px] font-semibold text-[var(--text-primary)]">
                       影響を受ける場面・カット（{reorderPreview.affectedTargets.length} 件）
                     </div>
                     <div className="space-y-1">
@@ -1238,7 +1725,7 @@ export function StoryTimelinePanel({
             <div className="rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-3">
               <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <h3 className="text-[11.5px] font-semibold text-[var(--text-primary)]">
+                  <h3 className="text-[12px] font-semibold text-[var(--text-primary)]">
                     上映順カット一覧（再生順と物語上の時点の対応）
                   </h3>
                   <p className="text-[10px] text-[var(--text-secondary)]">
@@ -1274,7 +1761,7 @@ export function StoryTimelinePanel({
               </div>
 
               {resolvedCuts.length === 0 ? (
-                <div className="rounded-[4px] border border-dashed border-[var(--border-default)] bg-[var(--bg-canvas)] px-3 py-3 text-[10.5px] text-[var(--text-secondary)]">
+                <div className="rounded-[4px] border border-dashed border-[var(--border-default)] bg-[var(--bg-canvas)] px-3 py-3 text-[11px] text-[var(--text-secondary)]">
                   まだタイムラインまたは絵コンテ前カットがありません。「場面割り当て」またはタイムラインへカットを追加すると、ここで上映順と物語時点の対応を確認できます。
                 </div>
               ) : (
@@ -1287,7 +1774,7 @@ export function StoryTimelinePanel({
                       <div
                         key={item.cut.clipId}
                         data-testid="story-timeline-cut-row"
-                        className={`flex flex-wrap items-center justify-between gap-2 rounded-[4px] border px-2.5 py-2 text-[10.5px] transition-colors ${
+                        className={`flex flex-wrap items-center justify-between gap-2 rounded-[4px] border px-2.5 py-2 text-[11px] transition-colors ${
                           isSelected
                             ? "border-[var(--accent-focus)] bg-[var(--bg-surface)] ring-1 ring-inset ring-[var(--accent-focus)]"
                             : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-hover)]"
@@ -1392,7 +1879,7 @@ export function StoryTimelinePanel({
                     <div className="font-semibold text-[var(--text-primary)]">
                       「{selectedCutResolved.cut.clipName}」の物語上の時点を確定してください
                     </div>
-                    <p className="text-[10.5px] leading-relaxed text-[var(--text-secondary)]">
+                    <p className="text-[11px] leading-relaxed text-[var(--text-secondary)]">
                       {selectedCutResolved.confirmationPromptJa}
                     </p>
                   </div>
@@ -1429,7 +1916,7 @@ export function StoryTimelinePanel({
                           confirmPhaseDraft,
                         )
                       }
-                      className="inline-flex h-[26px] items-center gap-1 rounded-[4px] border border-[var(--accent-focus)] bg-[var(--bg-panel)] px-2.5 text-[10.5px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                      className="inline-flex h-[26px] items-center gap-1 rounded-[4px] border border-[var(--accent-focus)] bg-[var(--bg-panel)] px-2.5 text-[11px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                     >
                       <CheckCircle2 className="h-3.5 w-3.5 text-[var(--tone-emerald-fg)]" />
                       <span>
@@ -1520,7 +2007,7 @@ export function StoryTimelinePanel({
 
                 {/* 人物ごとの当時の知識・所属・関係・衣装・年齢・持ち物 */}
                 {activeSnapshot.subjectSnapshots.length === 0 ? (
-                  <div className="rounded-[4px] border border-dashed border-[var(--border-default)] bg-[var(--bg-canvas)] px-3 py-3 text-[10.5px] text-[var(--text-secondary)]">
+                  <div className="rounded-[4px] border border-dashed border-[var(--border-default)] bg-[var(--bg-canvas)] px-3 py-3 text-[11px] text-[var(--text-secondary)]">
                     まだ有効期間付き状態が登録されていません。右側の「状態・知識を追加」から人物の知識・所属・衣装・持ち物を登録してください。
                   </div>
                 ) : (
@@ -1533,7 +2020,7 @@ export function StoryTimelinePanel({
                       >
                         <div className="flex items-center justify-between gap-2">
                           <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="text-[11.5px] font-semibold text-[var(--text-primary)]">
+                            <span className="text-[12px] font-semibold text-[var(--text-primary)]">
                               {subject.subjectTitle}
                             </span>
                             {subject.subjectDisambiguationTag && (
@@ -1560,7 +2047,7 @@ export function StoryTimelinePanel({
                               <div
                                 key={item.fact.factId}
                                 data-testid="story-timeline-active-fact"
-                                className="flex flex-wrap items-start justify-between gap-2 rounded-[4px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1.5 text-[10.5px]"
+                                className="flex flex-wrap items-start justify-between gap-2 rounded-[4px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1.5 text-[11px]"
                               >
                                 <div className="min-w-0 flex-1 space-y-0.5">
                                   <div className="flex flex-wrap items-center gap-1.5">
@@ -1645,7 +2132,7 @@ export function StoryTimelinePanel({
             {cutComparison && (
               <div
                 data-testid="story-timeline-cut-compare"
-                className="space-y-2 rounded-[6px] border border-[var(--tone-cyan-border)] bg-[var(--bg-panel)] p-3 text-[10.5px]"
+                className="space-y-2 rounded-[6px] border border-[var(--tone-cyan-border)] bg-[var(--bg-panel)] p-3 text-[11px]"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5 font-semibold text-[var(--text-primary)]">
@@ -1725,7 +2212,7 @@ export function StoryTimelinePanel({
         <aside
           data-testid="story-timeline-inspector-pane"
           aria-label="出来事と状態履歴の詳細編集"
-          className="col-span-3 flex min-h-0 min-w-0 flex-col overflow-hidden bg-[var(--bg-panel)]"
+          className="col-span-1 flex min-h-0 min-w-0 flex-col bg-[var(--bg-panel)] lg:col-span-3 lg:overflow-hidden"
         >
           <div className="flex shrink-0 items-center gap-1 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5 text-[10px]">
             <button
@@ -1754,7 +2241,7 @@ export function StoryTimelinePanel({
             </button>
           </div>
 
-          <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-2.5 text-[10.5px]">
+          <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-2.5 text-[11px]">
             {inspectorTab === "event_facts" ? (
               <>
                 {/* 選択中出来事の詳細 */}
@@ -1821,7 +2308,7 @@ export function StoryTimelinePanel({
                           ""
                         }
                         onChange={(e) => setNewFactSubjectId(e.target.value)}
-                        className="h-[26px] w-full rounded-[4px] border border-[var(--select-border)] bg-[var(--select-bg)] px-1.5 text-[10.5px] text-[var(--select-fg)]"
+                        className="h-[26px] w-full rounded-[4px] border border-[var(--select-border)] bg-[var(--select-bg)] px-1.5 text-[11px] text-[var(--select-fg)]"
                       >
                         {(characterAndSubjectEntries.length > 0
                           ? characterAndSubjectEntries
@@ -1836,7 +2323,7 @@ export function StoryTimelinePanel({
                         data-testid="story-timeline-new-fact-kind"
                         value={newFactKind}
                         onChange={(e) => setNewFactKind(e.target.value as TemporalFactKind)}
-                        className="h-[26px] w-full rounded-[4px] border border-[var(--select-border)] bg-[var(--select-bg)] px-1.5 text-[10.5px] text-[var(--select-fg)]"
+                        className="h-[26px] w-full rounded-[4px] border border-[var(--select-border)] bg-[var(--select-bg)] px-1.5 text-[11px] text-[var(--select-fg)]"
                       >
                         {TEMPORAL_FACT_KIND_ORDER.map((k) => (
                           <option key={k} value={k}>
@@ -1849,13 +2336,20 @@ export function StoryTimelinePanel({
                         data-testid="story-timeline-new-fact-label"
                         value={newFactLabel}
                         onChange={(e) => setNewFactLabel(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (isImeComposingKeyEvent(e) || e.repeat) return;
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            handleAddFact();
+                          }
+                        }}
                         placeholder={TEMPORAL_FACT_KIND_META[newFactKind].placeholderJa}
-                        className="h-[26px] w-full rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
+                        className="h-[26px] w-full rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[11px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
                       />
                       <select
                         value={newFactRelatedId}
                         onChange={(e) => setNewFactRelatedId(e.target.value)}
-                        className="h-[26px] w-full rounded-[4px] border border-[var(--select-border)] bg-[var(--select-bg)] px-1.5 text-[10.5px] text-[var(--select-fg)]"
+                        className="h-[26px] w-full rounded-[4px] border border-[var(--select-border)] bg-[var(--select-bg)] px-1.5 text-[11px] text-[var(--select-fg)]"
                       >
                         <option value="">関連する相手・組織（任意）</option>
                         {visibleEntries.map((entry) => (
@@ -1867,7 +2361,7 @@ export function StoryTimelinePanel({
                       <select
                         value={newFactStartEventId}
                         onChange={(e) => setNewFactStartEventId(e.target.value)}
-                        className="h-[26px] w-full rounded-[4px] border border-[var(--select-border)] bg-[var(--select-bg)] px-1.5 text-[10.5px] text-[var(--select-fg)]"
+                        className="h-[26px] w-full rounded-[4px] border border-[var(--select-border)] bg-[var(--select-bg)] px-1.5 text-[11px] text-[var(--select-fg)]"
                       >
                         <option value="">開始: 物語開始前から有効</option>
                         {scopedEvents.map((ev, idx) => (
@@ -1879,7 +2373,7 @@ export function StoryTimelinePanel({
                       <select
                         value={newFactEndEventId}
                         onChange={(e) => setNewFactEndEventId(e.target.value)}
-                        className="h-[26px] w-full rounded-[4px] border border-[var(--select-border)] bg-[var(--select-bg)] px-1.5 text-[10.5px] text-[var(--select-fg)]"
+                        className="h-[26px] w-full rounded-[4px] border border-[var(--select-border)] bg-[var(--select-bg)] px-1.5 text-[11px] text-[var(--select-fg)]"
                       >
                         <option value="">終了: 以降ずっと継続</option>
                         {scopedEvents.map((ev, idx) => (
@@ -1893,14 +2387,14 @@ export function StoryTimelinePanel({
                         value={newFactDetail}
                         onChange={(e) => setNewFactDetail(e.target.value)}
                         placeholder="補足・根拠メモ（任意）"
-                        className="h-[26px] w-full rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
+                        className="h-[26px] w-full rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[11px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
                       />
                       <button
                         type="button"
                         data-testid="story-timeline-submit-fact-btn"
                         disabled={!newFactLabel.trim()}
                         onClick={handleAddFact}
-                        className="h-[26px] w-full rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[10.5px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                        className="h-[26px] w-full rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[11px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                       >
                         有効期間付き状態を保存
                       </button>
@@ -1968,7 +2462,7 @@ export function StoryTimelinePanel({
               /* カット時点設定インスペクタ */
               <div className="space-y-2.5">
                 {!selectedCutResolved ? (
-                  <div className="rounded-[4px] border border-dashed border-[var(--border-default)] bg-[var(--bg-canvas)] p-3 text-[10.5px] text-[var(--text-secondary)]">
+                  <div className="rounded-[4px] border border-dashed border-[var(--border-default)] bg-[var(--bg-canvas)] p-3 text-[11px] text-[var(--text-secondary)]">
                     左中央のカット一覧から対象カットを選択してください。
                   </div>
                 ) : (
@@ -1978,7 +2472,7 @@ export function StoryTimelinePanel({
                         上映 #{selectedCutResolved.playbackOrder} ·{" "}
                         {formatTimecodeShort(selectedCutResolved.cut.startMs)}
                       </div>
-                      <div className="text-[11.5px] font-semibold text-[var(--text-primary)]">
+                      <div className="text-[12px] font-semibold text-[var(--text-primary)]">
                         {selectedCutResolved.cut.clipName}
                       </div>
                     </div>
