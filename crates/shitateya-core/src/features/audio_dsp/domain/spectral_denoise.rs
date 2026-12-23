@@ -122,6 +122,7 @@ impl Default for DePlosiveConfig {
 
 impl DePlosiveConfig {
     pub fn validate(&self, sample_rate_hz: u32) -> Result<(), AudioDspError> {
+        validate_restore_sample_rate(sample_rate_hz)?;
         validate_range("de_plosive.cutoff_hz", self.cutoff_hz, 60.0, 200.0)?;
         let nyquist = f64::from(sample_rate_hz) * 0.5;
         if self.enabled && self.cutoff_hz >= nyquist * 0.45 {
@@ -175,6 +176,7 @@ impl Default for DeEsserConfig {
 
 impl DeEsserConfig {
     pub fn validate(&self, sample_rate_hz: u32) -> Result<(), AudioDspError> {
+        validate_restore_sample_rate(sample_rate_hz)?;
         validate_range("de_esser.low_hz", self.low_hz, 2_000.0, 10_000.0)?;
         validate_range("de_esser.high_hz", self.high_hz, 3_000.0, 16_000.0)?;
         if self.low_hz >= self.high_hz {

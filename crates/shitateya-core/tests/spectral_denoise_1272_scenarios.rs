@@ -396,6 +396,23 @@ fn scenario_2_spectral_denoise_explicit_auto_floor_and_active_segment() {
     let cont_rms = rms_f64(&out_cont.samples);
     assert!(cont_rms > 0.01, "continuous voice collapsed to {cont_rms}");
 
+    // Mono-learned NoiseProfile applied to stereo voice must work cleanly and improve SNR
+    let mut stereo_noisy = Vec::with_capacity(total_frames * 2);
+    let mut stereo_clean = Vec::with_capacity(total_frames * 2);
+    for &c in &clean {
+        stereo_clean.push(c);
+        stereo_clean.push(c * 0.6);
+        stereo_noisy.push((f64::from(c) + noise_std * rng.next_normal()) as f32);
+        stereo_noisy.push((f64::from(c) * 0.6 + noise_std * rng.next_normal()) as f32);
+    }
+    let out_m2s = restore_voice_pcm(&stereo_noisy, SR_48K, 2, &cfg_explicit, Some(&profile))
+        .expect("mono profile on stereo");
+    let m2s_gain = snr_db(&stereo_clean, &out_m2s.samples) - snr_db(&stereo_clean, &stereo_noisy);
+    assert!(
+        m2s_gain >= 10.0,
+        "mono->stereo profile gain={m2s_gain:.2} dB"
+    );
+
     println!(
         "[S2 DENOISE] in_SNR={input_snr:.2} dB -> explicit_SNR={exp_snr:.2} dB (+{exp_gain:.2} dB) | auto=+{auto_gain:.2} dB | pause_att={pause_att_db:.2} dB | active_gain=+{act_snr_gain:.2} dB | floor_clamp={floor_att_db:.2} dB"
     );
@@ -560,7 +577,8 @@ fn scenario_4_de_plosive_and_de_esser_dynamic_control() {
             let pop = if i >= burst_start && i < burst_end {
                 0.70 * tone_sample(60.0, SR_48K, i)
             } else {
-                0.0
+                // Below-threshold 60 Hz tone detects stuck release after burst ends
+                0.02 * tone_sample(60.0, SR_48K, i)
             };
             (voice + pop) as f32
         })
@@ -584,7 +602,7 @@ fn scenario_4_de_plosive_and_de_esser_dynamic_control() {
         );
         assert!(loss < 1.0, "de-plosive hurt {vf}Hz by {loss:.2} dB");
     }
-    // Recovery after burst ends
+    // Recovery after burst ends (both overall and specifically the 60 Hz band!)
     let post_loss = -mag_diff_db(
         rms_f64(&pop_sig[post_start..post_end]),
         rms_f64(&pop_out.samples[post_start..post_end]),
@@ -592,6 +610,14 @@ fn scenario_4_de_plosive_and_de_esser_dynamic_control() {
     assert!(
         post_loss < 1.0,
         "de-plosive post-burst loss={post_loss:.2} dB"
+    );
+    let pop_post_60_loss = -mag_diff_db(
+        goertzel_mag(&pop_sig[post_start..post_end], SR_48K, 60.0),
+        goertzel_mag(&pop_out.samples[post_start..post_end], SR_48K, 60.0),
+    );
+    assert!(
+        pop_post_60_loss < 1.0,
+        "de-plosive post-burst 60Hz did not recover: loss={pop_post_60_loss:.2} dB"
     );
 
     // Below-threshold 60 Hz must NOT trigger
@@ -629,7 +655,8 @@ fn scenario_4_de_plosive_and_de_esser_dynamic_control() {
             let sib = if i >= burst_start && i < burst_end {
                 0.50 * tone_sample(7_000.0, SR_48K, i)
             } else {
-                0.0
+                // Below-threshold 7 kHz tone detects stuck release after burst ends
+                0.02 * tone_sample(7_000.0, SR_48K, i)
             };
             (vowel + sib) as f32
         })
@@ -662,6 +689,14 @@ fn scenario_4_de_plosive_and_de_esser_dynamic_control() {
     assert!(
         sib_post_loss < 1.0,
         "de-esser post-burst loss={sib_post_loss:.2} dB"
+    );
+    let sib_post_7k_loss = -mag_diff_db(
+        goertzel_mag(&sib_sig[post_start..post_end], SR_48K, 7_000.0),
+        goertzel_mag(&sib_out.samples[post_start..post_end], SR_48K, 7_000.0),
+    );
+    assert!(
+        sib_post_7k_loss < 1.0,
+        "de-esser post-burst 7kHz did not recover: loss={sib_post_7k_loss:.2} dB"
     );
 
     // Below-threshold 7 kHz must NOT trigger + crossover flatness check at 2.5 kHz & 12 kHz
@@ -791,6 +826,39 @@ fn scenario_5_stereo_image_antiphase_determinism_silence_and_short() {
     assert!(
         (anti_rms - inph_rms).abs() < 1e-5,
         "anti-phase rms {anti_rms} diverged from in-phase {inph_rms}"
+    );
+
+    // One-side silence (L = voice + noise, R = 0) preserves L and keeps R exact zero
+    let mut one_side = Vec::with_capacity(frames * 2);
+    for i in 0..frames {
+        let is_pause = i < frames / 4;
+        let s = if is_pause {
+            0.0
+        } else {
+            0.3 * tone_sample(1_000.0, SR_48K, i)
+        };
+        one_side.push((s + 0.03 * rng.next_normal()) as f32);
+        one_side.push(0.0);
+    }
+    let one_out = restore_voice_pcm(&one_side, SR_48K, 2, &cfg, None).unwrap();
+    let one_l_out: Vec<f32> = one_out
+        .samples
+        .iter()
+        .skip(frames / 2)
+        .step_by(2)
+        .copied()
+        .collect();
+    let one_r_out: Vec<f32> = one_out
+        .samples
+        .iter()
+        .skip(frames / 2 + 1)
+        .step_by(2)
+        .copied()
+        .collect();
+    assert!(rms_f64(&one_l_out) > 0.15, "one-side L collapsed");
+    assert!(
+        one_r_out.iter().all(|&s| s == 0.0 && !s.is_sign_negative()),
+        "one-side R leaked"
     );
 
     // Unlinked stereo + 4ch / 8ch smoke
@@ -1199,9 +1267,24 @@ fn scenario_7_full_combined_multi_stage_restoration() {
         (ratio_out - ratio_in).abs()
     );
 
-    // Burst 7 kHz should be attenuated cleanly
+    // Direct validate(0) check on DePlosiveConfig / DeEsserConfig
+    assert!(matches!(
+        DePlosiveConfig::default().validate(0),
+        Err(AudioDspError::InvalidConfig(_))
+    ));
+    assert!(matches!(
+        DeEsserConfig::default().validate(0),
+        Err(AudioDspError::InvalidConfig(_))
+    ));
+
+    // Burst 60 Hz pop & 7 kHz sibilance should both be attenuated cleanly
     let b_in_l: Vec<f32> = input.iter().step_by(2).copied().collect();
     let bm_s = burst_start + 4_800;
+    let pop_att = -mag_diff_db(
+        goertzel_mag(&b_in_l[bm_s..burst_end], SR_48K, 60.0),
+        goertzel_mag(&out_l[bm_s..burst_end], SR_48K, 60.0),
+    );
+    assert!(pop_att >= 8.0, "combined 60Hz pop att={pop_att:.2} dB");
     let sib_att = -mag_diff_db(
         goertzel_mag(&b_in_l[bm_s..burst_end], SR_48K, 7_000.0),
         goertzel_mag(&out_l[bm_s..burst_end], SR_48K, 7_000.0),
@@ -1209,7 +1292,7 @@ fn scenario_7_full_combined_multi_stage_restoration() {
     assert!(sib_att >= 6.0, "combined 7kHz att={sib_att:.2} dB");
 
     println!(
-        "[S7 COMBINED] pause_att={pause_att:.2} dB | sib_att={sib_att:.2} dB | pop_rep={:.2} dB | ess_rep={:.2} dB | L/R drift={:.3} dB",
+        "[S7 COMBINED] pause_att={pause_att:.2} dB | pop_att={pop_att:.2} dB | sib_att={sib_att:.2} dB | pop_rep={:.2} dB | ess_rep={:.2} dB | L/R drift={:.3} dB",
         res.report.max_de_plosive_reduction_db,
         res.report.max_de_esser_reduction_db,
         (ratio_out - ratio_in).abs()
