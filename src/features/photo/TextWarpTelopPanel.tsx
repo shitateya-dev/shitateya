@@ -124,17 +124,8 @@ function validateTextInput(
 }
 
 function hasForbiddenKeyInRawJson(raw: string): boolean {
-  let inString = false;
-  let escaped = false;
   for (let i = 0; i < raw.length; i += 1) {
-    const ch = raw[i];
-    if (inString) {
-      if (escaped) escaped = false;
-      else if (ch === "\\") escaped = true;
-      else if (ch === '"') inString = false;
-      continue;
-    }
-    if (ch !== '"') continue;
+    if (raw[i] !== '"') continue;
     let j = i + 1;
     let esc = false;
     while (j < raw.length) {
@@ -225,6 +216,7 @@ function inspectTelopPackJsonStrict(raw: string): string | null {
   }
   const seenNames = new Set<string>();
   const seenIds = new Set<string>();
+  let validEntryCount = 0;
   for (const item of pack.styles) {
     if (!item || typeof item !== "object" || Array.isArray(item)) continue;
     const entry = item as Record<string, unknown>;
@@ -236,17 +228,25 @@ function inspectTelopPackJsonStrict(raw: string): string | null {
       seenIds.add(id);
     }
     if (typeof entry.name === "string") {
-      const key = entry.name
-        .replace(/[\t\n\r]+/g, " ")
-        .trim()
-        .toLowerCase();
+      // ストアの stripTelopControlChars と同じ規則（0x20未満/0x7f除去 + trim + MAX_NAME_LEN）
+      let cleaned = "";
+      for (let i = 0; i < entry.name.length; i += 1) {
+        const code = entry.name.charCodeAt(i);
+        if (code >= 0x20 && code !== 0x7f) cleaned += entry.name[i];
+      }
+      cleaned = cleaned.trim().slice(0, MAX_NAME_LEN);
+      const key = cleaned.toLowerCase();
       if (key.length > 0) {
+        validEntryCount += 1;
         if (seenNames.has(key)) {
-          return `取り込みデータ内に同じ名前（${entry.name.trim()}）が重複しています。`;
+          return `取り込みデータ内に同じ名前（${cleaned}）が重複しています。`;
         }
         seenNames.add(key);
       }
     }
+  }
+  if (validEntryCount === 0) {
+    return "共有パックに有効なスタイル項目がないため取り込めませんでした。";
   }
   return null;
 }
@@ -374,6 +374,7 @@ export function TextWarpTelopPanel({
   const outerOutline = config.outlines[2];
 
   const latestRef = useRef({
+    disabled,
     styleNameInput,
     styleNoteInput,
     searchQuery,
@@ -381,12 +382,20 @@ export function TextWarpTelopPanel({
     shareOpen,
   });
   latestRef.current = {
+    disabled,
     styleNameInput,
     styleNoteInput,
     searchQuery,
     lastValidSearchQuery,
     shareOpen,
   };
+
+  // disabled 遷移時にフォーカス追跡を解除（下書きは保持し、Escape で即ドロワー閉鎖可能にする）
+  useEffect(() => {
+    if (disabled) {
+      focusedFieldRef.current = null;
+    }
+  }, [disabled]);
 
   // アンマウント時に Object URL とタイマーを回収
   useEffect(() => {
@@ -560,6 +569,7 @@ export function TextWarpTelopPanel({
   }, [scopeKey, layerName, config, sliderDrafts]);
 
   const revertFocusedField = useCallback((): boolean => {
+    if (latestRef.current.disabled) return false;
     const field = focusedFieldRef.current;
     const latest = latestRef.current;
     if (field === "name" && latest.styleNameInput.length > 0) {
@@ -1093,7 +1103,10 @@ export function TextWarpTelopPanel({
     try {
       const baseState = readLatestStore();
       const nextState = toggleTelopFavorite(baseState, styleId);
-      if (nextState === baseState) return;
+      if (nextState === baseState) {
+        setPresetStore(baseState);
+        return;
+      }
       applyPersistedTelopTransition(baseState, nextState, "お気に入り変更");
     } finally {
       release();
@@ -1107,7 +1120,10 @@ export function TextWarpTelopPanel({
     try {
       const baseState = readLatestStore();
       const nextState = deleteTelopPreset(baseState, style.id);
-      if (nextState === baseState) return;
+      if (nextState === baseState) {
+        setPresetStore(baseState);
+        return;
+      }
       if (!applyPersistedTelopTransition(baseState, nextState, "スタイル削除")) {
         return;
       }
@@ -1126,6 +1142,8 @@ export function TextWarpTelopPanel({
       setPresetStore(baseState);
       const res = exportTelopPackJson(baseState);
       if (res.error || !res.json) {
+        if (shareJson === lastExportedJson) setShareJson("");
+        setLastExportedJson("");
         setFeedback({ kind: "error", text: res.error ?? "書き出しに失敗しました。" });
         return;
       }
@@ -1232,14 +1250,15 @@ export function TextWarpTelopPanel({
     const release = acquireOpLock("importPack");
     if (!release) return;
     try {
-      const trimmed = shareJson.trim();
+      const rawInput = shareJson;
+      const trimmed = rawInput.trim();
       if (!trimmed) {
         const msg = "取り込む共有 JSON を入力してください。";
         setShareError(msg);
         setFeedback(null);
         return;
       }
-      const structuralError = inspectTelopPackJsonStrict(trimmed);
+      const structuralError = inspectTelopPackJsonStrict(rawInput);
       if (structuralError) {
         setShareError(structuralError);
         setFeedback(null);
@@ -1253,14 +1272,19 @@ export function TextWarpTelopPanel({
         setFeedback(null);
         return;
       }
-      if (res.addedCount > 0 || res.overwrittenCount > 0) {
-        if (!applyPersistedTelopTransition(baseState, res.nextState, "スタイルの取り込み")) {
-          setShareError("保存領域への反映を確認できませんでした。");
+      if (res.addedCount > 0 || res.overwrittenCount > 0 || res.renamedCount > 0) {
+        const verified = verifyTelopSnapshotPersisted(res.nextState);
+        if (!verified.ok) {
+          persistTelopPresets(baseState);
+          setPresetStore(baseState);
+          setShareError(
+            `スタイルの取り込みの保存を確認できなかったため直前の状態へ戻しました（${verified.reason}）。`,
+          );
+          setFeedback(null);
           return;
         }
-      } else {
-        setPresetStore(res.nextState);
       }
+      setPresetStore(res.nextState);
       setShareError(null);
       const warnings: string[] = [];
       if (res.adjustedCount > 0) warnings.push(`補正 ${res.adjustedCount}件`);
@@ -1674,7 +1698,9 @@ export function TextWarpTelopPanel({
                 if (focusedFieldRef.current === "share") focusedFieldRef.current = null;
               }}
               onChange={(e) => {
-                setShareJson(e.currentTarget.value);
+                const next = e.currentTarget.value;
+                setShareJson(next);
+                if (!next.trim() && lastExportedJson) setLastExportedJson("");
                 if (shareError) setShareError(null);
               }}
               onKeyDown={(e) => handleEditingInputKeyDown(e)}

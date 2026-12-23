@@ -650,9 +650,10 @@ describe("Issue #1216: 背景透過切り抜き＆文字ワープ・袋文字パ
     );
     expect(onCommit.mock.calls.length).toBe(commitCountBefore);
 
-    // 不正値 blur → 直前有効色へ復帰（下書きクリア）＋ alert は残す
+    // 不正値 blur → 直前有効色へ復帰（下書きクリア）＋ aria-invalid 解除 ＋ alert は残す
     await fireBlur(hexInput);
     expect(hexInput.value).toBe("#ff00aa");
+    expect(hexInput.getAttribute("aria-invalid")).toBeNull();
     expect(harness.container.findByTestId("keyer-color-hex-error")).not.toBeNull();
 
     // UTF-16 長上限超過と制御文字拒否（名前・検索）
@@ -912,5 +913,81 @@ describe("Issue #1216: 背景透過切り抜き＆文字ワープ・袋文字パ
     });
     expect(onCommit).toHaveBeenCalledTimes(1);
     await flushMicrotasks();
+  });
+
+  it("監査回帰: rename 永続化失敗ロールバック・全件無効拒否・書出失敗時クリア・disabled 遷移保護・useId 一意性", async () => {
+    // 1. テロップ: 全件無効要素（null/空名）を拒否
+    await harness.render(
+      createElement(TextWarpTelopPanel, {
+        config: createDefaultTextWarpTelopConfig(),
+        onChange: () => {},
+      }),
+    );
+    await fireClick(harness.container.findByTestId("telop-share-toggle-btn")!);
+    const shareArea = harness.container.findByTestId("telop-share-textarea")!;
+    await fireChange(shareArea, makeTelopPack([null, { id: "x", name: "   " }]));
+    await fireClick(harness.container.findByTestId("telop-import-btn")!);
+    expect(shareArea.getAttribute("aria-invalid")).toBe("true");
+    expect(harness.container.findByTestId("telop-share-error")?.getAttribute("role")).toBe("alert");
+
+    // 2. テロップ: まず 1 件保存 → rename 取込の永続化サイレント失敗を検知してロールバック＆alert 1 件
+    await fireChange(harness.container.findByTestId("telop-style-name-input")!, "重複対象");
+    await fireClick(harness.container.findByTestId("telop-style-save-btn")!);
+    // 書出成功 → 削除 → 書出失敗時に複製/ファイル保存ボタンが無効化される
+    await fireClick(harness.container.findByTestId("telop-export-btn")!);
+    expect(harness.container.findByTestId("telop-copy-json-btn")?.disabled).toBe(false);
+    const delBtn = harness.container.findAll(
+      (el) => el.getAttribute("aria-label") === "重複対象を削除",
+    )[0]!;
+    await fireClick(delBtn);
+    await fireClick(harness.container.findByTestId("telop-export-btn")!);
+    expect(harness.container.findByTestId("telop-copy-json-btn")?.disabled).toBe(true);
+    expect(harness.container.findByTestId("telop-download-json-btn")?.disabled).toBe(true);
+
+    // 再度 1 件保存して rename ポリシー + 永続化サイレント失敗
+    await fireChange(harness.container.findByTestId("telop-style-name-input")!, "重複対象");
+    await fireClick(harness.container.findByTestId("telop-style-save-btn")!);
+    await fireClick(harness.container.findByTestId("telop-dup-policy-rename")!);
+    await fireChange(shareArea, makeTelopPack([makeValidTelopStyle("重複対象", "imp-1")]));
+    harness.mem.setSilentDropSet(true);
+    await fireClick(harness.container.findByTestId("telop-import-btn")!);
+    harness.mem.setSilentDropSet(false);
+    expect(harness.container.findByTestId("telop-share-error")?.getAttribute("role")).toBe("alert");
+    expect(harness.container.findByTestId("telop-feedback")).toBeNull();
+    expect(harness.container.findAllByTestId("telop-style-card")).toHaveLength(1);
+
+    // 3. クロマ: disabled 化時の blur で下書き保持 & Escape で即ドロワー閉鎖
+    await harness.unmount();
+    await harness.render(
+      createElement(ChromaKeyPanel, { defaultExchangeOpen: true, disabled: false }),
+    );
+    const hexInput = harness.container.findByTestId("keyer-color-hex-input")!;
+    await fireFocus(hexInput);
+    await fireChange(hexInput, "#abc");
+    await harness.render(
+      createElement(ChromaKeyPanel, { defaultExchangeOpen: true, disabled: true }),
+    );
+    await fireBlur(hexInput);
+    expect(hexInput.value).toBe("#abc");
+    await act(async () => {
+      expect(invokeTopModalEscapeHandler()).toBe(true);
+    });
+    expect(harness.container.findByTestId("keyer-exchange-drawer")).toBeNull();
+    expect(hexInput.value).toBe("#abc");
+
+    // 4. 2 パネル同時マウントで id 属性衝突ゼロ
+    await harness.unmount();
+    await harness.render(
+      createElement(
+        "div",
+        null,
+        createElement(ChromaKeyPanel, { defaultExchangeOpen: true }),
+        createElement(ChromaKeyPanel, { defaultExchangeOpen: true }),
+      ),
+    );
+    const ids = harness.container
+      .findAll((el) => el.hasAttribute("id"))
+      .map((el) => el.getAttribute("id") ?? "");
+    expect(new Set(ids).size).toBe(ids.length);
   });
 });

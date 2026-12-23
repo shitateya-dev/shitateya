@@ -40,6 +40,7 @@ import {
   type CustomKeyerPreset,
   chromaKeyPresetActions,
   filterAndSortCustomPresets,
+  getChromaKeyPresetStoreSnapshot,
   useChromaKeyPresetStore,
 } from "./chromaKeyPresetStore";
 import {
@@ -237,21 +238,8 @@ function parseStrictHexColor(
 
 /** 生 JSON テキスト上のオブジェクトキー位置にある危険キー（プロトタイプ汚染）を検出 */
 function hasForbiddenKeyInRawJson(raw: string): boolean {
-  let inString = false;
-  let escaped = false;
   for (let i = 0; i < raw.length; i += 1) {
-    const ch = raw[i];
-    if (inString) {
-      if (escaped) {
-        escaped = false;
-      } else if (ch === "\\") {
-        escaped = true;
-      } else if (ch === '"') {
-        inString = false;
-      }
-      continue;
-    }
-    if (ch !== '"') continue;
+    if (raw[i] !== '"') continue;
     // 文字列リテラルの終了位置まで読み進める
     let j = i + 1;
     let esc = false;
@@ -363,13 +351,14 @@ function inspectJsonStructureStrict(raw: string): string | null {
       seenIds.add(id);
     }
     if (typeof entry.name === "string") {
-      const nameKey = entry.name
+      const cleaned = entry.name
         .replace(/[\t\n\r]+/g, " ")
         .trim()
-        .toLocaleLowerCase("ja-JP");
+        .slice(0, CHROMA_KEY_PRESET_NAME_MAX);
+      const nameKey = cleaned.toLocaleLowerCase("ja-JP");
       if (nameKey.length > 0) {
         if (seenNames.has(nameKey)) {
-          return `取り込みデータ内に同じ名前（${entry.name.trim()}）が重複しています。`;
+          return `取り込みデータ内に同じ名前（${cleaned}）が重複しています。`;
         }
         seenNames.add(nameKey);
       }
@@ -522,6 +511,7 @@ export function ChromaKeyPanel({
 
   // 毎レンダー最新値を指す参照（capture 経路 Escape の stale closure 回避）
   const latestRef = useRef({
+    disabled,
     hexDraft,
     hexError,
     presetNameDraft,
@@ -533,6 +523,7 @@ export function ChromaKeyPanel({
     eyedropperActive,
   });
   latestRef.current = {
+    disabled,
     hexDraft,
     hexError,
     presetNameDraft,
@@ -564,11 +555,12 @@ export function ChromaKeyPanel({
     };
   }, []);
 
-  // disabled 遷移時に進行中スポイト・ドラッグ基準を解除（下書きは保持）
+  // disabled 遷移時に進行中スポイト・ドラッグ基準・フォーカス追跡を解除（下書きは保持）
   useEffect(() => {
     if (disabled) {
       setEyedropperActive(false);
       gestureBaseRef.current = null;
+      focusedFieldRef.current = null;
     }
   }, [disabled]);
 
@@ -624,6 +616,7 @@ export function ChromaKeyPanel({
   }, [value, clipScopeKey]);
 
   const revertFocusedField = useCallback((): boolean => {
+    if (latestRef.current.disabled) return false;
     const field = focusedFieldRef.current;
     const latest = latestRef.current;
     if (field === "hex" && (latest.hexDraft !== null || latest.hexError !== null)) {
@@ -958,17 +951,30 @@ export function ChromaKeyPanel({
   };
 
   const verifyPersistOrRollback = (
-    expectedPresets: readonly CustomKeyerPreset[],
-    expectedFavoriteIds: readonly string[],
+    prevSnapshot: { readonly presets: readonly CustomKeyerPreset[] },
+    nextSnapshot: {
+      readonly presets: readonly CustomKeyerPreset[];
+      readonly favoriteIds: readonly string[];
+    },
     setFeedbackFn: (fb: { readonly kind: "ok" | "error"; readonly text: string }) => void,
     actionLabel: string,
   ): boolean => {
-    const verified = arePresetsSnapshotPersisted(expectedPresets, expectedFavoriteIds);
+    const verified = arePresetsSnapshotPersisted(nextSnapshot.presets, nextSnapshot.favoriteIds);
     if (verified.ok) return true;
+    const prevIds = new Set(prevSnapshot.presets.map((p) => p.id));
     chromaKeyPresetActions.reloadFromStorage();
+    const afterIds = new Set(getChromaKeyPresetStoreSnapshot().presets.map((p) => p.id));
+    let lostCount = 0;
+    for (const id of prevIds) {
+      if (!afterIds.has(id)) lostCount += 1;
+    }
+    const lostNotice =
+      lostCount > 0
+        ? `（記憶域に未保存だった過去項目 ${lostCount}件も再同期で除外されました）`
+        : "";
     setFeedbackFn({
       kind: "error",
-      text: `${actionLabel}の保存を確認できなかったため、保存領域の内容へ戻しました（${verified.reason}）。`,
+      text: `${actionLabel}の保存を確認できなかったため、保存領域の内容へ戻しました（${verified.reason}）${lostNotice}。`,
     });
     return false;
   };
@@ -993,6 +999,7 @@ export function ChromaKeyPanel({
       setPresetNameError(null);
       setPresetNoteError(null);
 
+      const prevSnap = getChromaKeyPresetStoreSnapshot();
       const result = chromaKeyPresetActions.savePreset({
         name: nameCheck.normalized,
         note: noteCheck.normalized,
@@ -1005,11 +1012,8 @@ export function ChromaKeyPanel({
         setPresetFeedback({ kind: "error", text: msg });
         return;
       }
-      const nextFavs = presetFavDraft
-        ? [...new Set([...presetStore.favoriteIds, result.preset.id])]
-        : presetStore.favoriteIds;
-      const expectedPresets = [...presetStore.presets, result.preset];
-      if (!verifyPersistOrRollback(expectedPresets, nextFavs, setPresetFeedback, "自作設定")) {
+      const nextSnap = getChromaKeyPresetStoreSnapshot();
+      if (!verifyPersistOrRollback(prevSnap, nextSnap, setPresetFeedback, "自作設定")) {
         return;
       }
       setPresetNameDraft("");
@@ -1038,17 +1042,10 @@ export function ChromaKeyPanel({
     const release = acquireOpLock("toggleFavorite", preset.id);
     if (!release) return;
     try {
-      const wasFav = presetStore.favoriteIds.includes(preset.id);
-      const expectedFavs = wasFav
-        ? presetStore.favoriteIds.filter((id) => id !== preset.id)
-        : [...presetStore.favoriteIds, preset.id];
+      const prevSnap = getChromaKeyPresetStoreSnapshot();
       chromaKeyPresetActions.toggleFavorite(preset.id);
-      verifyPersistOrRollback(
-        presetStore.presets,
-        expectedFavs,
-        setPresetFeedback,
-        "お気に入り変更",
-      );
+      const nextSnap = getChromaKeyPresetStoreSnapshot();
+      verifyPersistOrRollback(prevSnap, nextSnap, setPresetFeedback, "お気に入り変更");
     } finally {
       release();
     }
@@ -1059,12 +1056,10 @@ export function ChromaKeyPanel({
     const release = acquireOpLock("deletePreset", preset.id);
     if (!release) return;
     try {
-      const expectedPresets = presetStore.presets.filter((item) => item.id !== preset.id);
-      const expectedFavs = presetStore.favoriteIds.filter((id) => id !== preset.id);
+      const prevSnap = getChromaKeyPresetStoreSnapshot();
       chromaKeyPresetActions.deletePreset(preset.id);
-      if (
-        !verifyPersistOrRollback(expectedPresets, expectedFavs, setPresetFeedback, "設定の削除")
-      ) {
+      const nextSnap = getChromaKeyPresetStoreSnapshot();
+      if (!verifyPersistOrRollback(prevSnap, nextSnap, setPresetFeedback, "設定の削除")) {
         return;
       }
       setPresetFeedback({ kind: "ok", text: `「${preset.name}」を削除しました。` });
@@ -1191,20 +1186,22 @@ export function ChromaKeyPanel({
     const release = acquireOpLock("importJson");
     if (!release) return;
     try {
-      const trimmed = importJsonText.trim();
+      const rawInput = importJsonText;
+      const trimmed = rawInput.trim();
       if (!trimmed) {
         const msg = "取り込む設定データを入力してください。";
         setImportError(msg);
         setExchangeFeedback(null);
         return;
       }
-      const structuralError = inspectJsonStructureStrict(trimmed);
+      const structuralError = inspectJsonStructureStrict(rawInput);
       if (structuralError) {
         setImportError(structuralError);
         setExchangeFeedback(null);
         return;
       }
 
+      const prevSnap = getChromaKeyPresetStoreSnapshot();
       const res = chromaKeyPresetActions.importFromJson(importJsonText, importPolicy);
       if (!res.ok) {
         const msg = res.error ?? res.summary;
@@ -1213,16 +1210,11 @@ export function ChromaKeyPanel({
         return;
       }
 
-      if (res.addedCount > 0 || res.overwrittenCount > 0) {
+      if (res.addedCount > 0 || res.overwrittenCount > 0 || res.renamedCount > 0) {
+        const nextSnap = getChromaKeyPresetStoreSnapshot();
         if (
-          !verifyPersistOrRollback(
-            res.presets,
-            res.favoriteIds,
-            setExchangeFeedback,
-            "設定の取り込み",
-          )
+          !verifyPersistOrRollback(prevSnap, nextSnap, setImportErrorFeedback, "設定の取り込み")
         ) {
-          setImportError("保存領域への反映を確認できませんでした。");
           return;
         }
       }
@@ -1357,14 +1349,17 @@ export function ChromaKeyPanel({
       activeSource.data[idx + 2] / 255,
     );
     setEyedropperActive(false);
-    setHexDraft(null);
-    setHexError(null);
-    updateConfig({ keyColorHex: sampledHex }, true);
+    applyWithUndo({ ...config, keyColorHex: sampledHex });
+  };
+
+  const setImportErrorFeedback = (fb: { readonly kind: "ok" | "error"; readonly text: string }) => {
+    setImportError(fb.text);
+    setExchangeFeedback(null);
   };
 
   /** Enter: 不正値は下書き保持＋aria-invalid＋alert、有効値は確定＋履歴1手積載 */
   const commitHexOnEnter = () => {
-    if (hexDraft === null) return;
+    if (disabled || hexDraft === null) return;
     const parsed = parseStrictHexColor(hexDraft);
     if (!parsed.ok) {
       setHexError(parsed.error);
@@ -1377,7 +1372,7 @@ export function ChromaKeyPanel({
 
   /** blur: 不正値は直前有効色へ復帰（下書きクリア）しつつ理由を alert で残す */
   const commitHexOnBlur = () => {
-    if (revertingRef.current) return;
+    if (disabled || revertingRef.current) return;
     if (hexDraft === null) return;
     const parsed = parseStrictHexColor(hexDraft);
     if (!parsed.ok) {
@@ -1433,7 +1428,33 @@ export function ChromaKeyPanel({
   };
 
   const handleModeChange = (mode: KeyerMode) => {
-    updateConfig({ mode }, true);
+    const release = acquireOpLock("mode", mode);
+    if (!release) return;
+    try {
+      updateConfig({ mode }, true);
+    } finally {
+      release();
+    }
+  };
+
+  const handleToggleEnabled = () => {
+    const release = acquireOpLock("toggleEnabled");
+    if (!release) return;
+    try {
+      updateConfig({ enabled: !config.enabled }, true);
+    } finally {
+      release();
+    }
+  };
+
+  const handleToggleInvert = () => {
+    const release = acquireOpLock("toggleInvert");
+    if (!release) return;
+    try {
+      updateConfig({ invertMatte: !config.invertMatte }, true);
+    } finally {
+      release();
+    }
   };
 
   return (
@@ -1461,7 +1482,7 @@ export function ChromaKeyPanel({
             data-testid="keyer-enable-toggle"
             aria-pressed={config.enabled}
             onKeyDown={guardButtonRepeat}
-            onClick={() => updateConfig({ enabled: !config.enabled }, true)}
+            onClick={handleToggleEnabled}
             title={config.enabled ? "キーイング有効（クリックでバイパス）" : "バイパス中"}
             className={`flex shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium transition-colors ${DISABLED_CONTROL_CLS} ${
               config.enabled
@@ -1784,7 +1805,7 @@ export function ChromaKeyPanel({
               disabled={disabled}
               aria-label="ビフォー・アフター比較位置"
               onChange={(e) => setSplitPercent(Number(e.target.value))}
-              className="st-range h-3 w-full"
+              className="st-range h-3 w-full disabled:cursor-not-allowed disabled:opacity-100"
             />
             <span className="w-7 text-right tabular-nums text-[var(--text-primary)]">
               {splitPercent}%
@@ -1851,7 +1872,7 @@ export function ChromaKeyPanel({
                   value={hexDraft ?? config.keyColorHex}
                   data-testid="keyer-color-hex-input"
                   aria-label="キー色 HEX 入力"
-                  aria-invalid={hexError ? true : undefined}
+                  aria-invalid={hexDraft !== null && hexError !== null ? true : undefined}
                   aria-describedby={hexError ? hexErrorId : undefined}
                   onFocus={() => {
                     focusedFieldRef.current = "hex";
@@ -1875,7 +1896,9 @@ export function ChromaKeyPanel({
                     })
                   }
                   className={`font-timecode w-[72px] rounded-[2px] border bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[10px] uppercase text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)] ${DISABLED_CONTROL_CLS} ${
-                    hexError ? "border-[var(--status-danger)]" : "border-[var(--border-default)]"
+                    hexDraft !== null && hexError !== null
+                      ? "border-[var(--status-danger)]"
+                      : "border-[var(--border-default)]"
                   }`}
                 />
                 <button
@@ -2099,7 +2122,7 @@ export function ChromaKeyPanel({
             data-testid="keyer-invert-toggle"
             aria-pressed={config.invertMatte}
             onKeyDown={guardButtonRepeat}
-            onClick={() => updateConfig({ invertMatte: !config.invertMatte }, true)}
+            onClick={handleToggleInvert}
             className={`shrink-0 whitespace-nowrap rounded-[2px] border px-2 py-0.5 text-[10px] font-medium transition-colors ${DISABLED_CONTROL_CLS} ${
               config.invertMatte
                 ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--tone-blue-fg)]"
