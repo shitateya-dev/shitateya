@@ -1,5 +1,10 @@
 import { FolderOpen, HardDrive, Save, Settings2, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { blurFocusedTextEntryInModal } from "../../app/modalFocusGuards";
+import {
+  isImeComposingStudioKey,
+  useStudioBackdropCloseGuard,
+} from "../../app/studioCanvasPointerGuards";
 import { ensureShtExtension } from "../../app/studioTypes";
 import { registerModalEscapeHandler } from "../../app/useStudioShortcuts";
 import type { StudioStateController } from "../../app/useStudioState";
@@ -78,12 +83,22 @@ export function SaveProjectModal({
   const [busy, setBusy] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
 
+  const modalRef = useRef<HTMLDivElement>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
   const busyRef = useRef(busy);
   busyRef.current = busy;
   const editingDefaultDirRef = useRef(editingDefaultDir);
   editingDefaultDirRef.current = editingDefaultDir;
+  const backdropCloseRef = useRef(() => {
+    if (busyRef.current) return;
+    onCloseRef.current();
+  });
+  backdropCloseRef.current = () => {
+    if (busyRef.current) return;
+    onCloseRef.current();
+  };
+  const backdropGuard = useStudioBackdropCloseGuard(open, backdropCloseRef);
 
   useEffect(() => {
     if (!open) return;
@@ -93,6 +108,7 @@ export function SaveProjectModal({
         setEditingDefaultDir(false);
         return;
       }
+      if (blurFocusedTextEntryInModal(modalRef.current)) return;
       onCloseRef.current();
     });
   }, [open]);
@@ -272,16 +288,26 @@ export function SaveProjectModal({
 
   return (
     <div
+      ref={modalRef}
       data-testid="save-project-modal-backdrop"
       role="dialog"
       aria-modal="true"
       aria-label="プロジェクトを保存"
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-[2px]"
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !busy) {
-          onClose();
+        if (event.target === event.currentTarget && !busyRef.current) {
+          backdropGuard.onMouseDown(event);
         }
       }}
+      onPointerDown={(event) => {
+        if (busyRef.current) {
+          backdropGuard.reset();
+          return;
+        }
+        backdropGuard.onPointerDown(event);
+      }}
+      onPointerUp={backdropGuard.onPointerUp}
+      onPointerCancel={backdropGuard.onPointerCancel}
     >
       <div
         data-testid="save-project-modal"
@@ -324,6 +350,7 @@ export function SaveProjectModal({
               value={fileNameDraft}
               onChange={(e) => setFileNameDraft(e.target.value)}
               onKeyDown={(e) => {
+                if (isImeComposingStudioKey(e)) return;
                 if (e.key === "Enter") {
                   e.preventDefault();
                   void handleSaveDefault();

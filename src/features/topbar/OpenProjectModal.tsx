@@ -23,6 +23,11 @@ import {
   X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { blurFocusedTextEntryInModal, createLifoSubEditorStack } from "../../app/modalFocusGuards";
+import {
+  isImeComposingStudioKey,
+  useStudioBackdropCloseGuard,
+} from "../../app/studioCanvasPointerGuards";
 import { registerModalEscapeHandler } from "../../app/useStudioShortcuts";
 import type { StudioStateController } from "../../app/useStudioState";
 import type {
@@ -170,53 +175,71 @@ export function OpenProjectModal({
   const [actionError, setActionError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
+  const modalRef = useRef<HTMLDivElement>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
   const busyRef = useRef(busy);
   busyRef.current = busy;
-  const inlineStateRef = useRef({
-    editingDefaultDir,
-    addingFolder,
-    addingSeries,
-    editingCardPath,
-    tagEditorPath,
+  const backdropCloseRef = useRef(() => {
+    if (busyRef.current) return;
+    onCloseRef.current();
   });
-  inlineStateRef.current = {
-    editingDefaultDir,
-    addingFolder,
-    addingSeries,
-    editingCardPath,
-    tagEditorPath,
+  backdropCloseRef.current = () => {
+    if (busyRef.current) return;
+    onCloseRef.current();
   };
+  const backdropGuard = useStudioBackdropCloseGuard(open, backdropCloseRef);
+
+  type SubEditorId = "defaultDir" | "addFolder" | "addSeries" | "cardAssign" | "tagEditor";
+  const subEditorStackRef = useRef(createLifoSubEditorStack<SubEditorId>());
+
+  useEffect(() => {
+    const stack = subEditorStackRef.current;
+    stack.syncOpen("defaultDir", editingDefaultDir);
+    stack.syncOpen("addFolder", addingFolder);
+    stack.syncOpen("addSeries", addingSeries);
+    stack.syncOpen("cardAssign", Boolean(editingCardPath));
+    stack.syncOpen("tagEditor", Boolean(tagEditorPath));
+  }, [editingDefaultDir, addingFolder, addingSeries, editingCardPath, tagEditorPath]);
+
+  useEffect(() => {
+    if (!open) {
+      subEditorStackRef.current.clear();
+    }
+    return () => {
+      subEditorStackRef.current.clear();
+    };
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
     return registerModalEscapeHandler(() => {
       if (busyRef.current) return;
-      const inline = inlineStateRef.current;
-      if (inline.editingDefaultDir) {
+      const latestSub = subEditorStackRef.current.popLatest();
+      if (latestSub === "defaultDir") {
         setEditingDefaultDir(false);
         return;
       }
-      if (inline.addingFolder) {
+      if (latestSub === "addFolder") {
         setAddingFolder(false);
         return;
       }
-      if (inline.addingSeries) {
+      if (latestSub === "addSeries") {
         setAddingSeries(false);
         return;
       }
-      if (inline.editingCardPath) {
+      if (latestSub === "cardAssign") {
         setEditingCardPath(null);
         setCardAssignmentDraft(null);
         return;
       }
-      if (inline.tagEditorPath) {
+      if (latestSub === "tagEditor") {
         setTagEditorPath(null);
         setNewTagDraft("");
         setTagError(null);
         return;
       }
+      if (blurFocusedTextEntryInModal(modalRef.current)) return;
       onCloseRef.current();
     });
   }, [open]);
@@ -688,16 +711,26 @@ export function OpenProjectModal({
 
   return (
     <div
+      ref={modalRef}
       data-testid="open-project-modal-backdrop"
       role="dialog"
       aria-modal="true"
       aria-label="プロジェクトを開く"
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-[2px]"
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !busy) {
-          onClose();
+        if (event.target === event.currentTarget && !busyRef.current) {
+          backdropGuard.onMouseDown(event);
         }
       }}
+      onPointerDown={(event) => {
+        if (busyRef.current) {
+          backdropGuard.reset();
+          return;
+        }
+        backdropGuard.onPointerDown(event);
+      }}
+      onPointerUp={backdropGuard.onPointerUp}
+      onPointerCancel={backdropGuard.onPointerCancel}
     >
       <div
         data-testid="open-project-modal"
@@ -831,6 +864,7 @@ export function OpenProjectModal({
                 value={defaultDirDraft}
                 onChange={(e) => setDefaultDirDraft(e.target.value)}
                 onKeyDown={(e) => {
+                  if (isImeComposingStudioKey(e)) return;
                   if (e.key === "Enter") {
                     e.preventDefault();
                     void applyDefaultDir(defaultDirDraft);
@@ -877,6 +911,7 @@ export function OpenProjectModal({
                 value={newFolderLabel}
                 onChange={(e) => setNewFolderLabel(e.target.value)}
                 onKeyDown={(e) => {
+                  if (isImeComposingStudioKey(e)) return;
                   if (e.key === "Enter") {
                     e.preventDefault();
                     void applyAddFolder(newFolderPath, newFolderLabel);
@@ -1039,6 +1074,7 @@ export function OpenProjectModal({
                   value={newSeriesTitle}
                   onChange={(e) => setNewSeriesTitle(e.target.value)}
                   onKeyDown={(e) => {
+                    if (isImeComposingStudioKey(e)) return;
                     if (e.key === "Enter") {
                       e.preventDefault();
                       void handleCreateSeries(newSeriesTitle);
@@ -1584,6 +1620,7 @@ export function OpenProjectModal({
                               setNewTagDraft(e.target.value);
                             }}
                             onKeyDown={(e) => {
+                              if (isImeComposingStudioKey(e)) return;
                               if (e.key === "Enter") {
                                 e.preventDefault();
                                 handleAddTag(item, newTagDraft);

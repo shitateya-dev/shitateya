@@ -1,5 +1,11 @@
 import { ArrowLeftRight, Lock, Settings2, Unlock, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  blurFocusedTextEntryInModal,
+  createDualBackdropCloseGuard,
+  type DualBackdropCloseGuard,
+} from "../../app/modalFocusGuards";
+import { isImeComposingStudioKey } from "../../app/studioCanvasPointerGuards";
 import { inferAspectPresetFromCanvas } from "../../app/studioTypes";
 import { registerModalEscapeHandler } from "../../app/useStudioShortcuts";
 import type { StudioStateController } from "../../app/useStudioState";
@@ -239,16 +245,39 @@ export function ProjectSettingsModal({
   );
   const [busy, setBusy] = useState(false);
   const backdropMouseDownRef = useRef(false);
+  const modalRef = useRef<HTMLDivElement>(null);
 
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
   const busyRef = useRef(busy);
   busyRef.current = busy;
+  const dualBackdropGuardRef = useRef<DualBackdropCloseGuard | null>(null);
+  if (!dualBackdropGuardRef.current) {
+    dualBackdropGuardRef.current = createDualBackdropCloseGuard({
+      isBusy: () => busyRef.current,
+      onClose: () => onCloseRef.current(),
+      onInvalidateMouseRef: () => {
+        backdropMouseDownRef.current = false;
+      },
+    });
+  }
+
+  useEffect(() => {
+    if (!open) {
+      backdropMouseDownRef.current = false;
+      dualBackdropGuardRef.current?.reset();
+    }
+    return () => {
+      backdropMouseDownRef.current = false;
+      dualBackdropGuardRef.current?.reset();
+    };
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
     return registerModalEscapeHandler(() => {
       if (busyRef.current) return;
+      if (blurFocusedTextEntryInModal(modalRef.current)) return;
       onCloseRef.current();
     });
   }, [open]);
@@ -364,14 +393,36 @@ export function ProjectSettingsModal({
 
   return (
     <div
+      ref={modalRef}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4"
       role="dialog"
       aria-modal="true"
       aria-label="プロジェクト設定"
       data-testid="project-settings-modal"
+      onPointerDown={(event) => {
+        dualBackdropGuardRef.current?.pointerDown({
+          pointerId: event.pointerId,
+          button: event.button,
+          isBackdropTarget: event.target === event.currentTarget,
+        });
+      }}
+      onPointerUp={(event) => {
+        dualBackdropGuardRef.current?.pointerUp({
+          pointerId: event.pointerId,
+          button: event.button,
+          isBackdropTarget: event.target === event.currentTarget,
+        });
+      }}
+      onPointerCancel={(event) => {
+        dualBackdropGuardRef.current?.pointerCancel(event.pointerId);
+      }}
       onMouseDown={(event) => {
         backdropMouseDownRef.current =
           event.button === 0 && event.target === event.currentTarget && !busy;
+        dualBackdropGuardRef.current?.mouseDown({
+          button: event.button,
+          isBackdropTarget: event.target === event.currentTarget,
+        });
       }}
       onMouseUp={(event) => {
         const startedOnBackdrop = backdropMouseDownRef.current;
@@ -382,7 +433,12 @@ export function ProjectSettingsModal({
           event.target === event.currentTarget &&
           !busy
         ) {
-          onClose();
+          dualBackdropGuardRef.current?.mouseUp({
+            button: event.button,
+            isBackdropTarget: event.target === event.currentTarget,
+          });
+        } else {
+          dualBackdropGuardRef.current?.reset();
         }
       }}
     >
@@ -471,6 +527,9 @@ export function ProjectSettingsModal({
                     min={MIN_DIMENSION_PX}
                     max={MAX_DIMENSION_PX}
                     value={draft.width}
+                    onKeyDown={(e) => {
+                      if (isImeComposingStudioKey(e)) return;
+                    }}
                     onChange={(e) => handleDimensionChange("width", Number(e.target.value))}
                     className="w-full rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] text-[var(--text-primary)] tabular-nums outline-none focus:border-[var(--accent-focus)]"
                   />
@@ -495,6 +554,9 @@ export function ProjectSettingsModal({
                     min={MIN_DIMENSION_PX}
                     max={MAX_DIMENSION_PX}
                     value={draft.height}
+                    onKeyDown={(e) => {
+                      if (isImeComposingStudioKey(e)) return;
+                    }}
                     onChange={(e) => handleDimensionChange("height", Number(e.target.value))}
                     className="w-full rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] text-[var(--text-primary)] tabular-nums outline-none focus:border-[var(--accent-focus)]"
                   />

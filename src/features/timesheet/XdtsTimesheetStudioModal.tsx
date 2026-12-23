@@ -10,6 +10,8 @@ import {
   X,
 } from "lucide-react";
 import { type ChangeEvent, useEffect, useMemo, useRef, useState } from "react";
+import { blurFocusedTextEntryInModal } from "../../app/modalFocusGuards";
+import { useStudioBackdropCloseGuard } from "../../app/studioCanvasPointerGuards";
 import { registerModalEscapeHandler } from "../../app/useStudioShortcuts";
 import {
   applyXdtsEdit,
@@ -122,8 +124,10 @@ export function XdtsTimesheetStudioModal({
   const [moveInput, setMoveInput] = useState("");
   const [notice, setNotice] = useState<Notice | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const modalRef = useRef<HTMLDivElement>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+  const backdropGuard = useStudioBackdropCloseGuard(open, onCloseRef);
   const tableIndex = 0;
 
   const loadText = (text: string) => {
@@ -145,7 +149,10 @@ export function XdtsTimesheetStudioModal({
 
   useEffect(() => {
     if (!open) return;
-    return registerModalEscapeHandler(() => onCloseRef.current());
+    return registerModalEscapeHandler(() => {
+      if (blurFocusedTextEntryInModal(modalRef.current)) return;
+      onCloseRef.current();
+    });
   }, [open]);
 
   useEffect(() => {
@@ -352,14 +359,20 @@ export function XdtsTimesheetStudioModal({
 
   return (
     <div
+      ref={modalRef}
       data-testid="xdts-modal-backdrop"
       role="dialog"
       aria-modal="true"
       aria-label="タイムシートスタジオ"
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-3 backdrop-blur-[2px]"
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onClose();
+        if (event.target === event.currentTarget) {
+          backdropGuard.onMouseDown(event);
+        }
       }}
+      onPointerDown={backdropGuard.onPointerDown}
+      onPointerUp={backdropGuard.onPointerUp}
+      onPointerCancel={backdropGuard.onPointerCancel}
     >
       <div
         data-testid="xdts-modal"

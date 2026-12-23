@@ -20,8 +20,9 @@ import {
   Type,
   ZoomIn,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { PrecisionSlider } from "../../app/PrecisionSlider";
+import { isImeComposingStudioKey } from "../../app/studioCanvasPointerGuards";
 import {
   type BakedTrackingKeyframes,
   buildSampleCameraShakePath,
@@ -30,13 +31,19 @@ import {
   computeStabilizationPath,
   createDefaultFollowAttachment,
   createDefaultStabilizationConfig,
+  createStabilizationCommitTracker,
   FOLLOW_TARGET_DEFAULTS,
+  isSameFollowAttachment,
+  isSameManualOverrideList,
+  isSameStabilizationConfig,
+  isSameTrackingRegion,
   type MotionTrackManualOverride,
   type MotionTrackOverrideMode,
   normalizeFollowAttachment,
   normalizeManualOverride,
   normalizeStabilizationConfig,
   type RgbaFrame,
+  type StabilizationCommitTracker,
   type StabilizationConfig,
   type StabilizationMode,
   type StabilizationResult,
@@ -347,6 +354,10 @@ export function MotionTrackingPanel({
   const [internalStabilization, setInternalStabilization] = useState<StabilizationConfig>(() =>
     normalizeStabilizationConfig(defaultStabilization),
   );
+  const draftStartOriginRef = useRef<number>(draftOverrideStartMs);
+  const draftEndOriginRef = useRef<number>(draftOverrideEndMs);
+  const lastEmittedLiveStabRef = useRef<StabilizationConfig | null>(null);
+  const stabCommitTrackerRef = useRef<StabilizationCommitTracker | null>(null);
 
   const activeTab = tab ?? internalTab;
   const activeRegion = region ?? internalRegion;
@@ -355,6 +366,16 @@ export function MotionTrackingPanel({
   const activeStabConfig = stabilization
     ? normalizeStabilizationConfig(stabilization)
     : internalStabilization;
+
+  if (!stabCommitTrackerRef.current) {
+    stabCommitTrackerRef.current = createStabilizationCommitTracker(activeStabConfig);
+  }
+
+  useEffect(() => {
+    if (!stabilization) return;
+    const normalized = normalizeStabilizationConfig(stabilization);
+    stabCommitTrackerRef.current?.syncExternalConfig(normalized, lastEmittedLiveStabRef.current);
+  }, [stabilization]);
 
   const defaultTrackResult = useMemo(
     () =>
@@ -410,6 +431,9 @@ export function MotionTrackingPanel({
     const normalized = next
       .map((ov) => normalizeManualOverride(ov, trackDurationMs))
       .sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs || a.id.localeCompare(b.id));
+    if (isSameManualOverrideList(activeManualOverrides, normalized)) {
+      return;
+    }
     if (!manualOverrides) {
       setInternalManualOverrides(normalized);
     }
@@ -454,6 +478,7 @@ export function MotionTrackingPanel({
   };
 
   const handleClearManualOverrides = () => {
+    if (activeManualOverrides.length === 0) return;
     commitManualOverrides([]);
   };
 
@@ -485,6 +510,7 @@ export function MotionTrackingPanel({
       width: nextWidth,
       height: nextHeight,
     };
+    if (isSameTrackingRegion(activeRegion, next)) return;
     if (!region) {
       setInternalRegion(next);
     }
@@ -495,6 +521,7 @@ export function MotionTrackingPanel({
   const updateAttachment = (patch: Partial<TrackingFollowAttachment>) => {
     if (disabled) return;
     const next = normalizeFollowAttachment({ ...activeAttachment, ...patch });
+    if (isSameFollowAttachment(activeAttachment, next)) return;
     if (!attachment) {
       setInternalAttachment(next);
     }
@@ -511,6 +538,7 @@ export function MotionTrackingPanel({
       offsetY: preset.offsetY,
       scaleMultiplier: preset.scaleMultiplier,
     });
+    if (isSameFollowAttachment(activeAttachment, next)) return;
     if (!attachment) {
       setInternalAttachment(next);
     }
@@ -556,12 +584,22 @@ export function MotionTrackingPanel({
   const updateStabilization = (patch: Partial<StabilizationConfig>, commit = false) => {
     if (disabled) return;
     const nextConfig = normalizeStabilizationConfig({ ...activeStabConfig, ...patch });
+    const liveChanged = !isSameStabilizationConfig(activeStabConfig, nextConfig);
+    const tracker = stabCommitTrackerRef.current;
+    const shouldCommit = commit && (tracker ? tracker.shouldEmitCommit(nextConfig) : true);
+    if (!liveChanged && !shouldCommit) return;
+
     const nextResult = computeStabilizationPath(activeCameraSamples, nextConfig);
-    if (!stabilization) {
-      setInternalStabilization(nextConfig);
+    if (liveChanged) {
+      lastEmittedLiveStabRef.current = nextConfig;
+      if (!stabilization) {
+        setInternalStabilization(nextConfig);
+      }
+      onStabilizationChange?.(nextConfig, nextResult);
     }
-    onStabilizationChange?.(nextConfig, nextResult);
-    if (commit) {
+    if (shouldCommit) {
+      tracker?.markCommitted(nextConfig);
+      lastEmittedLiveStabRef.current = nextConfig;
       onStabilizationCommit?.(nextConfig, nextResult);
     }
   };
@@ -570,25 +608,38 @@ export function MotionTrackingPanel({
     if (disabled) return;
     if (activeTab === "tracking") {
       const nextRegion = defaultRegion ?? sampleSequence.initialRegion;
-      if (!region) setInternalRegion(nextRegion);
       const nextAttachment = createDefaultFollowAttachment("mosaic_blur");
-      if (!attachment) setInternalAttachment(nextAttachment);
+      const regionChanged = !isSameTrackingRegion(activeRegion, nextRegion);
+      const attachmentChanged = !isSameFollowAttachment(activeAttachment, nextAttachment);
+      const overridesChanged = activeManualOverrides.length > 0;
+      if (regionChanged && !region) setInternalRegion(nextRegion);
+      if (attachmentChanged && !attachment) setInternalAttachment(nextAttachment);
       setSearchRadius(18);
       setMatchMetric("hybrid");
       setSubpixelRefinement(true);
       setInternalTrackResult(null);
       setLastBakedCount(null);
-      if (!manualOverrides) setInternalManualOverrides([]);
-      onRegionChange?.(nextRegion);
-      onAttachmentChange?.(nextAttachment);
-      onManualOverridesChange?.([]);
+      if (overridesChanged && !manualOverrides) setInternalManualOverrides([]);
+      if (regionChanged) onRegionChange?.(nextRegion);
+      if (attachmentChanged) onAttachmentChange?.(nextAttachment);
+      if (overridesChanged) onManualOverridesChange?.([]);
       return;
     }
     const nextStab = createDefaultStabilizationConfig();
+    const liveChanged = !isSameStabilizationConfig(activeStabConfig, nextStab);
+    const shouldCommit = stabCommitTrackerRef.current?.shouldEmitCommit(nextStab) ?? true;
+    if (!liveChanged && !shouldCommit) return;
     const nextResult = computeStabilizationPath(activeCameraSamples, nextStab);
-    if (!stabilization) setInternalStabilization(nextStab);
-    onStabilizationChange?.(nextStab, nextResult);
-    onStabilizationCommit?.(nextStab, nextResult);
+    if (liveChanged) {
+      lastEmittedLiveStabRef.current = nextStab;
+      if (!stabilization) setInternalStabilization(nextStab);
+      onStabilizationChange?.(nextStab, nextResult);
+    }
+    if (shouldCommit) {
+      stabCommitTrackerRef.current?.markCommitted(nextStab);
+      lastEmittedLiveStabRef.current = nextStab;
+      onStabilizationCommit?.(nextStab, nextResult);
+    }
   };
 
   const frameMaxX = Math.max(0, (activeFrames[0]?.width ?? 1920) - activeRegion.width);
@@ -765,6 +816,7 @@ export function MotionTrackingPanel({
               unit="px"
               disabled={disabled}
               onChange={(val) => {
+                if (val === searchRadius) return;
                 setSearchRadius(val);
                 setInternalTrackResult(null);
               }}
@@ -780,6 +832,7 @@ export function MotionTrackingPanel({
                   aria-pressed={matchMetric === opt.id}
                   title={opt.description}
                   onClick={() => {
+                    if (matchMetric === opt.id) return;
                     setMatchMetric(opt.id);
                     setInternalTrackResult(null);
                   }}
@@ -1038,6 +1091,18 @@ export function MotionTrackingPanel({
                   disabled={disabled}
                   data-testid="tracking-override-start-input"
                   value={draftOverrideStartMs}
+                  onFocus={() => {
+                    draftStartOriginRef.current = draftOverrideStartMs;
+                  }}
+                  onKeyDown={(e) => {
+                    if (isImeComposingStudioKey(e)) return;
+                    if (e.key === "Escape") {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setDraftOverrideStartMs(draftStartOriginRef.current);
+                      e.currentTarget.blur();
+                    }
+                  }}
                   onChange={(e) => {
                     const val = Number(e.target.value);
                     if (Number.isFinite(val)) setDraftOverrideStartMs(Math.max(0, val));
@@ -1055,6 +1120,18 @@ export function MotionTrackingPanel({
                   disabled={disabled}
                   data-testid="tracking-override-end-input"
                   value={draftOverrideEndMs}
+                  onFocus={() => {
+                    draftEndOriginRef.current = draftOverrideEndMs;
+                  }}
+                  onKeyDown={(e) => {
+                    if (isImeComposingStudioKey(e)) return;
+                    if (e.key === "Escape") {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setDraftOverrideEndMs(draftEndOriginRef.current);
+                      e.currentTarget.blur();
+                    }
+                  }}
                   onChange={(e) => {
                     const val = Number(e.target.value);
                     if (Number.isFinite(val)) setDraftOverrideEndMs(Math.max(0, val));

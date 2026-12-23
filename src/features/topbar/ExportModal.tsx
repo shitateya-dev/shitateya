@@ -20,6 +20,11 @@ import {
   XCircle,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { blurFocusedTextEntryInModal } from "../../app/modalFocusGuards";
+import {
+  isImeComposingStudioKey,
+  useStudioBackdropCloseGuard,
+} from "../../app/studioCanvasPointerGuards";
 import {
   type PhotoExportFormatOption,
   PROJECT_ASPECT_PRESETS,
@@ -659,6 +664,7 @@ export function ExportModal({
   const displayedProgress = exportProgress ?? localProgress;
   const isExportRunning = busy || queueRunning || displayedProgress?.status === "running";
 
+  const modalRef = useRef<HTMLDivElement>(null);
   const isExportRunningRef = useRef(isExportRunning);
   isExportRunningRef.current = isExportRunning;
   const onCloseRef = useRef(() => {
@@ -667,12 +673,22 @@ export function ExportModal({
   onCloseRef.current = () => {
     studio.setExportModalOpen(false);
   };
+  const backdropCloseRef = useRef(() => {
+    if (isExportRunningRef.current) return;
+    onCloseRef.current();
+  });
+  backdropCloseRef.current = () => {
+    if (isExportRunningRef.current) return;
+    onCloseRef.current();
+  };
+  const backdropGuard = useStudioBackdropCloseGuard(isModalVisible, backdropCloseRef);
 
   // 開いている間は常に登録し、書き出し実行中は no-op にしてフォールバック閉鎖も防ぐ
   useEffect(() => {
     if (!isModalVisible) return;
     return registerModalEscapeHandler(() => {
       if (isExportRunningRef.current) return;
+      if (blurFocusedTextEntryInModal(modalRef.current)) return;
       onCloseRef.current();
     });
   }, [isModalVisible]);
@@ -1062,6 +1078,7 @@ export function ExportModal({
 
   return (
     <div
+      ref={modalRef}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4"
       role="dialog"
       aria-modal="true"
@@ -1069,9 +1086,18 @@ export function ExportModal({
       data-testid="export-modal"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget && !isExportRunningRef.current) {
-          onCloseRef.current();
+          backdropGuard.onMouseDown(e);
         }
       }}
+      onPointerDown={(e) => {
+        if (isExportRunningRef.current) {
+          backdropGuard.reset();
+          return;
+        }
+        backdropGuard.onPointerDown(e);
+      }}
+      onPointerUp={backdropGuard.onPointerUp}
+      onPointerCancel={backdropGuard.onPointerCancel}
     >
       <div
         data-testid="export-modal-dialog"
@@ -1096,9 +1122,12 @@ export function ExportModal({
             )}
             <button
               type="button"
-              onClick={() => studio.setExportModalOpen(false)}
+              disabled={isExportRunning}
+              onClick={() => {
+                if (!isExportRunningRef.current) studio.setExportModalOpen(false);
+              }}
               aria-label="閉じる"
-              className="flex h-6 w-6 items-center justify-center rounded-[3px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              className="flex h-6 w-6 items-center justify-center rounded-[3px] border border-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               <X className="h-4 w-4" />
             </button>
@@ -1163,6 +1192,9 @@ export function ExportModal({
               <input
                 type="text"
                 value={fileName}
+                onKeyDown={(e) => {
+                  if (isImeComposingStudioKey(e)) return;
+                }}
                 onChange={(e) => setFileName(e.target.value)}
                 className="w-full rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2.5 py-1.5 text-[12px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
               />
@@ -2124,8 +2156,11 @@ export function ExportModal({
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => studio.setExportModalOpen(false)}
-                  className="rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-3 py-1 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  disabled={isExportRunning}
+                  onClick={() => {
+                    if (!isExportRunningRef.current) studio.setExportModalOpen(false);
+                  }}
+                  className="rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-3 py-1 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                 >
                   閉じる
                 </button>
@@ -2168,8 +2203,11 @@ export function ExportModal({
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => studio.setExportModalOpen(false)}
-                  className="whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-3 py-1 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  disabled={isExportRunning}
+                  onClick={() => {
+                    if (!isExportRunningRef.current) studio.setExportModalOpen(false);
+                  }}
+                  className="whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-3 py-1 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                 >
                   キャンセル
                 </button>

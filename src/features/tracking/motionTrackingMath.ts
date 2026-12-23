@@ -1743,3 +1743,122 @@ export function buildSampleCameraShakePath(
   }
   return samples;
 }
+
+export function isSameTrackingRegion(a: TrackingRegion, b: TrackingRegion): boolean {
+  return a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
+}
+
+export function isSameFollowAttachment(
+  a: TrackingFollowAttachment,
+  b: TrackingFollowAttachment,
+): boolean {
+  return (
+    a.targetKind === b.targetKind &&
+    (a.targetClipId ?? null) === (b.targetClipId ?? null) &&
+    Math.abs(a.offsetX - b.offsetX) <= 1e-6 &&
+    Math.abs(a.offsetY - b.offsetY) <= 1e-6 &&
+    a.lockX === b.lockX &&
+    a.lockY === b.lockY &&
+    Math.abs(a.scaleMultiplier - b.scaleMultiplier) <= 1e-6 &&
+    a.mosaicBlockPx === b.mosaicBlockPx
+  );
+}
+
+export function isSameStabilizationConfig(a: StabilizationConfig, b: StabilizationConfig): boolean {
+  return (
+    a.enabled === b.enabled &&
+    a.mode === b.mode &&
+    a.smoothingKernel === b.smoothingKernel &&
+    Math.abs(a.strength - b.strength) <= 1e-6 &&
+    Math.abs(a.maxZoom - b.maxZoom) <= 1e-6 &&
+    a.cameraLock === b.cameraLock &&
+    a.autoCrop === b.autoCrop
+  );
+}
+
+export function isSameManualOverride(
+  a: MotionTrackManualOverride,
+  b: MotionTrackManualOverride,
+): boolean {
+  if (
+    a.id !== b.id ||
+    Math.abs(a.startMs - b.startMs) > 1e-6 ||
+    Math.abs(a.endMs - b.endMs) > 1e-6 ||
+    Math.abs(a.offsetX - b.offsetX) > 1e-6 ||
+    Math.abs(a.offsetY - b.offsetY) > 1e-6 ||
+    a.mode !== b.mode ||
+    Math.abs(a.featherMs - b.featherMs) > 1e-6 ||
+    a.enabled !== b.enabled ||
+    a.label !== b.label ||
+    a.keyframes.length !== b.keyframes.length
+  ) {
+    return false;
+  }
+  for (let i = 0; i < a.keyframes.length; i += 1) {
+    const ka = a.keyframes[i];
+    const kb = b.keyframes[i];
+    if (
+      Math.abs(ka.timeMs - kb.timeMs) > 1e-6 ||
+      Math.abs(ka.offsetX - kb.offsetX) > 1e-6 ||
+      Math.abs(ka.offsetY - kb.offsetY) > 1e-6
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function isSameManualOverrideList(
+  a: readonly MotionTrackManualOverride[],
+  b: readonly MotionTrackManualOverride[],
+): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (!isSameManualOverride(a[i], b[i])) return false;
+  }
+  return true;
+}
+
+export interface StabilizationCommitTracker {
+  shouldEmitCommit: (nextConfig: StabilizationConfig) => boolean;
+  markCommitted: (nextConfig: StabilizationConfig) => void;
+  syncExternalConfig: (
+    externalConfig: StabilizationConfig,
+    lastEmittedLiveConfig: StabilizationConfig | null,
+  ) => void;
+  getLastCommitted: () => StabilizationConfig;
+}
+
+/**
+ * `PrecisionSlider` のライブ `onChange` 後に同じ値で届く `onCommit` を握り潰さず、
+ * 直前コミット済み設定と同値の再解放・再クリックだけを抑止する追跡器。
+ */
+export function createStabilizationCommitTracker(
+  initialConfig: StabilizationConfig,
+): StabilizationCommitTracker {
+  let lastCommitted = initialConfig;
+
+  return {
+    shouldEmitCommit(nextConfig) {
+      return !isSameStabilizationConfig(lastCommitted, nextConfig);
+    },
+
+    markCommitted(nextConfig) {
+      lastCommitted = nextConfig;
+    },
+
+    syncExternalConfig(externalConfig, lastEmittedLiveConfig) {
+      if (
+        lastEmittedLiveConfig &&
+        isSameStabilizationConfig(externalConfig, lastEmittedLiveConfig)
+      ) {
+        return;
+      }
+      lastCommitted = externalConfig;
+    },
+
+    getLastCommitted() {
+      return lastCommitted;
+    },
+  };
+}
