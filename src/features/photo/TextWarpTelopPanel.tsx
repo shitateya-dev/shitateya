@@ -1,5 +1,21 @@
-import { Eye, EyeOff, RotateCcw } from "lucide-react";
-import { useEffect, useRef } from "react";
+import {
+  ArrowLeftRight,
+  BookmarkPlus,
+  ClipboardCopy,
+  ClipboardPaste,
+  Download,
+  Eye,
+  EyeOff,
+  Redo2,
+  RotateCcw,
+  Search,
+  Share2,
+  Star,
+  Trash2,
+  Undo2,
+  Upload,
+} from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useStudioRangeSliderDrafts } from "../../app/studioCanvasPointerGuards";
 import {
   applyTelopStylePreset,
@@ -15,6 +31,24 @@ import {
   type TextWarpKind,
   type TextWarpTelopConfig,
 } from "./textWarpTelopEngine";
+import {
+  areTelopConfigsEqual,
+  cloneTelopConfig,
+  copyTelopConfigToClipboard,
+  countTelopConfigDiff,
+  deleteTelopPreset,
+  detectActiveTelopPresetId,
+  exportTelopPackJson,
+  filterTelopPresets,
+  importTelopPackJson,
+  loadTelopPresets,
+  readTelopConfigFromClipboard,
+  saveTelopPreset,
+  TELOP_UNDO_LIMIT,
+  type TelopImportDuplicatePolicy,
+  type TelopStyleEntry,
+  toggleTelopFavorite,
+} from "./textWarpTelopPresetStore";
 
 export interface TextWarpTelopPanelProps {
   config: TextWarpTelopConfig;
@@ -23,7 +57,12 @@ export interface TextWarpTelopPanelProps {
   disabled?: boolean;
   onChange: (next: TextWarpTelopConfig) => void;
   onReset?: () => void;
+  /** Optional layer/project scope key to reset panel-local undo/AB slots on external switch */
+  scopeKey?: string;
 }
+
+const DISABLED_BTN_CLASS =
+  "disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100";
 
 /**
  * YouTubeサムネイル向けの非破壊ワープ文字変形・二重／三重袋文字縁取り・文字グラデーション塗りパネル。
@@ -36,10 +75,33 @@ export function TextWarpTelopPanel({
   disabled = false,
   onChange,
   onReset,
+  scopeKey,
 }: TextWarpTelopPanelProps) {
   const sliderDrafts = useStudioRangeSliderDrafts<undefined>();
   const isActive = hasActiveTextWarpTelop(config);
   const isDefault = isDefaultTextWarpTelopConfig(config);
+  const matchedPresetId = useMemo(() => detectActiveTelopPresetId(config), [config]);
+
+  // Custom styles, shared clipboard, A/B comparison, dedicated Undo/Redo & JSON share drawer
+  const [presetStore, setPresetStore] = useState(() => loadTelopPresets());
+  const [styleNameInput, setStyleNameInput] = useState("");
+  const [styleNoteInput, setStyleNoteInput] = useState("");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [favoritesOnly, setFavoritesOnly] = useState(false);
+  const [hasClipboard, setHasClipboard] = useState(() => readTelopConfigFromClipboard() !== null);
+  const [undoStack, setUndoStack] = useState<TextWarpTelopConfig[]>([]);
+  const [redoStack, setRedoStack] = useState<TextWarpTelopConfig[]>([]);
+  const [slotA, setSlotA] = useState<TextWarpTelopConfig | null>(null);
+  const [slotB, setSlotB] = useState<TextWarpTelopConfig | null>(null);
+  const [activeSlot, setActiveSlot] = useState<"A" | "B">("B");
+  const [shareOpen, setShareOpen] = useState(false);
+  const [shareJson, setShareJson] = useState("");
+  const [duplicatePolicy, setDuplicatePolicy] = useState<TelopImportDuplicatePolicy>("skip");
+  const [feedback, setFeedback] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
+
+  const lastEmittedRef = useRef<TextWarpTelopConfig>(cloneTelopConfig(config));
+  const prevScopeRef = useRef<string | undefined>(scopeKey);
+  const prevLayerRef = useRef<string | undefined>(layerName);
 
   const warpDisabled = disabled || config.warp.kind === "none";
   const shadowSliderDisabled = disabled || !config.shadow.enabled;
@@ -153,10 +215,40 @@ export function TextWarpTelopPanel({
   const midColor = stops[1]?.color ?? "#ffbe1a";
   const endColor = stops[2]?.color ?? stops[stops.length - 1]?.color ?? "#c96a00";
 
+  // Reset panel-local undo/redo and A/B slots only on external scope/layer/config change
+  useEffect(() => {
+    const scopeChanged = prevScopeRef.current !== scopeKey || prevLayerRef.current !== layerName;
+    const externalChanged = !areTelopConfigsEqual(config, lastEmittedRef.current);
+    if (scopeChanged || externalChanged) {
+      prevScopeRef.current = scopeKey;
+      prevLayerRef.current = layerName;
+      lastEmittedRef.current = cloneTelopConfig(config);
+      setUndoStack([]);
+      setRedoStack([]);
+      setSlotA(null);
+      setSlotB(null);
+      setActiveSlot("B");
+    }
+  }, [scopeKey, layerName, config]);
+
+  const emitCoreChange = (nextConfig: TextWarpTelopConfig, options?: { recordUndo?: boolean }) => {
+    const prevSnapshot = cloneTelopConfig(config);
+    const normalizedNext: TextWarpTelopConfig = {
+      ...nextConfig,
+      presetId: detectActiveTelopPresetId(nextConfig),
+    };
+    lastEmittedRef.current = cloneTelopConfig(normalizedNext);
+    if (options?.recordUndo !== false && !areTelopConfigsEqual(prevSnapshot, normalizedNext)) {
+      setUndoStack((prev) => [...prev.slice(-(TELOP_UNDO_LIMIT - 1)), prevSnapshot]);
+      setRedoStack([]);
+    }
+    onChange(normalizedNext);
+  };
+
   const handleToggleEnabled = () => {
     if (disabled) return;
     sliderDrafts.cancelActive(undefined, false);
-    onChange({
+    emitCoreChange({
       ...config,
       enabled: !config.enabled,
     });
@@ -165,17 +257,23 @@ export function TextWarpTelopPanel({
   const handleReset = () => {
     if (disabled) return;
     sliderDrafts.cancelActive(undefined, false);
+    const defaults = createDefaultTextWarpTelopConfig();
     if (onReset) {
+      lastEmittedRef.current = cloneTelopConfig(defaults);
+      if (!areTelopConfigsEqual(config, defaults)) {
+        setUndoStack((prev) => [...prev.slice(-(TELOP_UNDO_LIMIT - 1)), cloneTelopConfig(config)]);
+        setRedoStack([]);
+      }
       onReset();
       return;
     }
-    onChange(createDefaultTextWarpTelopConfig());
+    emitCoreChange(defaults);
   };
 
   const handleApplyPreset = (presetId: TelopPresetId) => {
-    if (disabled || (config.enabled && config.presetId === presetId)) return;
+    if (disabled || (config.enabled && matchedPresetId === presetId)) return;
     sliderDrafts.cancelActive(undefined, false);
-    onChange(applyTelopStylePreset(presetId));
+    emitCoreChange(applyTelopStylePreset(presetId));
   };
 
   const handleSelectWarpKind = (kind: TextWarpKind) => {
@@ -184,7 +282,7 @@ export function TextWarpTelopPanel({
     sliderDrafts.cancelActive(undefined, false);
     const nextBend =
       kind === "none" ? 0 : config.warp.bendPercent === 0 ? 25 : config.warp.bendPercent;
-    onChange({
+    emitCoreChange({
       ...config,
       enabled: kind === "none" ? config.enabled : true,
       presetId: null,
@@ -203,7 +301,7 @@ export function TextWarpTelopPanel({
     if (disabled || !Number.isFinite(value)) return;
     const rounded = Math.round(value);
     if (config.enabled && config.warp[field] === rounded) return;
-    onChange({
+    emitCoreChange({
       ...config,
       enabled: true,
       presetId: null,
@@ -237,7 +335,7 @@ export function TextWarpTelopPanel({
         ? { ...stroke, enabled: nextEnabled, color: nextColor, widthPx: nextWidth }
         : stroke,
     ) as unknown as readonly [TelopStrokeSpec, TelopStrokeSpec, TelopStrokeSpec];
-    onChange({
+    emitCoreChange({
       ...config,
       enabled: true,
       presetId: null,
@@ -256,7 +354,7 @@ export function TextWarpTelopPanel({
       return;
     }
     nextColors[stopIndex] = color;
-    onChange({
+    emitCoreChange({
       ...config,
       enabled: true,
       presetId: null,
@@ -271,6 +369,154 @@ export function TextWarpTelopPanel({
       },
     });
   };
+
+  const handleUndo = () => {
+    if (disabled || undoStack.length === 0) return;
+    sliderDrafts.cancelActive(undefined, false);
+    const target = undoStack[undoStack.length - 1];
+    const currentSnapshot = cloneTelopConfig(config);
+    setUndoStack((prev) => prev.slice(0, -1));
+    setRedoStack((prev) => [...prev.slice(-(TELOP_UNDO_LIMIT - 1)), currentSnapshot]);
+    emitCoreChange(target, { recordUndo: false });
+    setFeedback({ kind: "ok", text: "スタイル操作を元に戻しました。" });
+  };
+
+  const handleRedo = () => {
+    if (disabled || redoStack.length === 0) return;
+    sliderDrafts.cancelActive(undefined, false);
+    const target = redoStack[redoStack.length - 1];
+    const currentSnapshot = cloneTelopConfig(config);
+    setRedoStack((prev) => prev.slice(0, -1));
+    setUndoStack((prev) => [...prev.slice(-(TELOP_UNDO_LIMIT - 1)), currentSnapshot]);
+    emitCoreChange(target, { recordUndo: false });
+    setFeedback({ kind: "ok", text: "スタイル操作をやり直しました。" });
+  };
+
+  const handleCopy = () => {
+    if (disabled) return;
+    copyTelopConfigToClipboard(config);
+    setHasClipboard(true);
+    setFeedback({ kind: "ok", text: "現在のワープ・袋文字設定をコピーしました。" });
+  };
+
+  const handlePaste = () => {
+    if (disabled) return;
+    const copied = readTelopConfigFromClipboard();
+    if (!copied) {
+      setHasClipboard(false);
+      setFeedback({ kind: "error", text: "貼り付けできるコピー設定がありません。" });
+      return;
+    }
+    sliderDrafts.cancelActive(undefined, false);
+    emitCoreChange(copied);
+    setFeedback({ kind: "ok", text: "コピー済みのスタイル設定を貼り付けました。" });
+  };
+
+  const handleCaptureSlotA = () => {
+    if (disabled) return;
+    setSlotA(cloneTelopConfig(config));
+    setSlotB(null);
+    setActiveSlot("B");
+    setFeedback({ kind: "ok", text: "現在のデザインを案Aに記録しました。" });
+  };
+
+  const handleToggleAb = () => {
+    if (disabled || !slotA) return;
+    sliderDrafts.cancelActive(undefined, false);
+    if (activeSlot === "B") {
+      setSlotB(cloneTelopConfig(config));
+      setActiveSlot("A");
+      emitCoreChange(slotA, { recordUndo: false });
+    } else {
+      const targetB = slotB ?? config;
+      setActiveSlot("B");
+      emitCoreChange(targetB, { recordUndo: false });
+    }
+  };
+
+  const handleClearAb = () => {
+    setSlotA(null);
+    setSlotB(null);
+    setActiveSlot("B");
+    setFeedback({ kind: "ok", text: "比較用の案A控えを解除しました。" });
+  };
+
+  const handleSaveStyle = () => {
+    if (disabled) return;
+    const res = saveTelopPreset(presetStore, {
+      name: styleNameInput,
+      note: styleNoteInput,
+      config,
+    });
+    if (res.error || !res.savedStyle) {
+      setFeedback({ kind: "error", text: res.error ?? "保存に失敗しました。" });
+      return;
+    }
+    setPresetStore(res.nextState);
+    setStyleNameInput("");
+    setStyleNoteInput("");
+    setFeedback({
+      kind: "ok",
+      text: res.updatedExisting
+        ? `「${res.savedStyle.name}」を更新しました。`
+        : `「${res.savedStyle.name}」を保存しました。`,
+    });
+  };
+
+  const handleApplyStyle = (style: TelopStyleEntry) => {
+    if (disabled) return;
+    sliderDrafts.cancelActive(undefined, false);
+    emitCoreChange(style.config);
+    setFeedback({ kind: "ok", text: `「${style.name}」を適用しました。` });
+  };
+
+  const handleToggleFavorite = (styleId: string) => {
+    if (disabled) return;
+    setPresetStore((prev) => toggleTelopFavorite(prev, styleId));
+  };
+
+  const handleDeleteStyle = (style: TelopStyleEntry) => {
+    if (disabled) return;
+    setPresetStore((prev) => deleteTelopPreset(prev, style.id));
+    setFeedback({ kind: "ok", text: `「${style.name}」を削除しました。` });
+  };
+
+  const handleExportPack = () => {
+    if (disabled) return;
+    const res = exportTelopPackJson(presetStore);
+    if (res.error || !res.json) {
+      setFeedback({ kind: "error", text: res.error ?? "書き出しに失敗しました。" });
+      return;
+    }
+    setShareJson(res.json);
+    setFeedback({ kind: "ok", text: `自作スタイル ${res.count}件を共有用に書き出しました。` });
+  };
+
+  const handleImportPack = () => {
+    if (disabled) return;
+    const res = importTelopPackJson(presetStore, shareJson, duplicatePolicy);
+    if (res.error) {
+      setFeedback({ kind: "error", text: res.error });
+      return;
+    }
+    setPresetStore(res.nextState);
+    setFeedback({ kind: "ok", text: res.summary });
+  };
+
+  const abDiffCount = useMemo(() => {
+    if (!slotA) return 0;
+    return activeSlot === "A"
+      ? slotB
+        ? countTelopConfigDiff(slotA, slotB)
+        : 0
+      : countTelopConfigDiff(slotA, config);
+  }, [slotA, slotB, activeSlot, config]);
+
+  const filteredStyles = useMemo(
+    () => filterTelopPresets(presetStore, searchQuery, favoritesOnly),
+    [presetStore, searchQuery, favoritesOnly],
+  );
+  const favoriteSet = useMemo(() => new Set(presetStore.favoriteIds), [presetStore.favoriteIds]);
 
   const bendBinding = warpDisabled
     ? undefined
@@ -293,7 +539,7 @@ export function TextWarpTelopPanel({
         if (!Number.isFinite(nextVal)) return;
         const rounded = Math.round(nextVal);
         if (config.enabled && config.shadow.blurPx === rounded) return;
-        onChange({
+        emitCoreChange({
           ...config,
           enabled: true,
           presetId: null,
@@ -310,7 +556,7 @@ export function TextWarpTelopPanel({
           if (!Number.isFinite(nextVal)) return;
           const rounded = Math.round(nextVal);
           if (config.enabled && config.gradientFill.angleDeg === rounded) return;
-          onChange({
+          emitCoreChange({
             ...config,
             enabled: true,
             presetId: null,
@@ -393,6 +639,210 @@ export function TextWarpTelopPanel({
         </div>
       )}
 
+      {/* 操作バー：戻す・進む・コピー・貼付・2案比較・共有 */}
+      <div
+        data-testid="telop-ops-bar"
+        className="space-y-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5"
+      >
+        <div className="grid grid-cols-4 gap-1">
+          <button
+            type="button"
+            disabled={disabled || undoStack.length === 0}
+            data-testid="telop-undo-btn"
+            onClick={handleUndo}
+            title="直前のスタイル操作を元に戻す"
+            className={`flex h-[22px] items-center justify-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
+          >
+            <Undo2 className="h-2.5 w-2.5 shrink-0" />
+            戻す
+          </button>
+          <button
+            type="button"
+            disabled={disabled || redoStack.length === 0}
+            data-testid="telop-redo-btn"
+            onClick={handleRedo}
+            title="取り消したスタイル操作をやり直す"
+            className={`flex h-[22px] items-center justify-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
+          >
+            <Redo2 className="h-2.5 w-2.5 shrink-0" />
+            進む
+          </button>
+          <button
+            type="button"
+            disabled={disabled}
+            data-testid="telop-copy-btn"
+            onClick={handleCopy}
+            title="現在のワープ・袋文字設定をコピー"
+            className={`flex h-[22px] items-center justify-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
+          >
+            <ClipboardCopy className="h-2.5 w-2.5 shrink-0" />
+            コピー
+          </button>
+          <button
+            type="button"
+            disabled={disabled || !hasClipboard}
+            data-testid="telop-paste-btn"
+            onClick={handlePaste}
+            title="コピー済みのスタイル設定を貼り付け"
+            className={`flex h-[22px] items-center justify-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
+          >
+            <ClipboardPaste className="h-2.5 w-2.5 shrink-0" />
+            貼付
+          </button>
+        </div>
+
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            disabled={disabled}
+            data-testid="telop-ab-capture-a-btn"
+            onClick={handleCaptureSlotA}
+            className={`flex h-[22px] flex-1 items-center justify-center whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${DISABLED_BTN_CLASS}`}
+          >
+            案A控え
+          </button>
+          <button
+            type="button"
+            disabled={disabled || !slotA}
+            data-testid="telop-ab-toggle-btn"
+            aria-pressed={slotA !== null && activeSlot === "A"}
+            onClick={handleToggleAb}
+            className={`flex h-[22px] flex-1 items-center justify-center gap-0.5 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-medium ${
+              slotA
+                ? "border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)] hover:bg-[var(--tone-blue-bg-hover)]"
+                : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)]"
+            } ${DISABLED_BTN_CLASS}`}
+          >
+            <ArrowLeftRight className="h-2.5 w-2.5 shrink-0" />
+            {slotA ? (activeSlot === "A" ? "案A中" : "案B中") : "A/B"}
+          </button>
+          <button
+            type="button"
+            disabled={disabled}
+            data-testid="telop-share-toggle-btn"
+            aria-expanded={shareOpen}
+            onClick={() => setShareOpen((v) => !v)}
+            className={`flex h-[22px] shrink-0 items-center justify-center gap-0.5 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-medium ${
+              shareOpen
+                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            } ${DISABLED_BTN_CLASS}`}
+          >
+            <Share2 className="h-2.5 w-2.5 shrink-0" />
+            共有
+          </button>
+        </div>
+
+        {slotA && (
+          <div className="flex items-center justify-between gap-1.5">
+            <span
+              data-testid="telop-ab-diff-badge"
+              className="rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--tone-amber-fg)]"
+            >
+              差分 {abDiffCount}項目
+            </span>
+            <button
+              type="button"
+              disabled={disabled}
+              data-testid="telop-ab-clear-btn"
+              onClick={handleClearAb}
+              className={`rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${DISABLED_BTN_CLASS}`}
+            >
+              控え解除
+            </button>
+          </div>
+        )}
+
+        {feedback && (
+          <output
+            data-testid="telop-feedback"
+            className={`block rounded-[2px] border px-1.5 py-1 text-[10px] ${
+              feedback.kind === "error"
+                ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
+                : "border-[var(--status-ok)] bg-[var(--bg-canvas)] text-[var(--status-ok)]"
+            }`}
+          >
+            {feedback.text}
+          </output>
+        )}
+
+        {shareOpen && (
+          <div
+            data-testid="telop-share-drawer"
+            className="space-y-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-1.5"
+          >
+            <div className="flex items-center justify-between gap-1">
+              <span className="text-[10px] font-semibold text-[var(--text-primary)]">
+                スタイルパック共有
+              </span>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  disabled={disabled}
+                  data-testid="telop-export-btn"
+                  onClick={handleExportPack}
+                  className={`flex items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
+                >
+                  <Download className="h-2.5 w-2.5 shrink-0" />
+                  書出
+                </button>
+                <button
+                  type="button"
+                  disabled={disabled}
+                  data-testid="telop-import-btn"
+                  onClick={handleImportPack}
+                  className={`flex items-center gap-0.5 rounded-[2px] border border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--tone-blue-fg)] hover:bg-[var(--tone-blue-bg-hover)] ${DISABLED_BTN_CLASS}`}
+                >
+                  <Upload className="h-2.5 w-2.5 shrink-0" />
+                  取込
+                </button>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1">
+              <span className="text-[10px] text-[var(--text-secondary)]">重複時:</span>
+              {(
+                [
+                  { id: "skip", label: "スキップ" },
+                  { id: "overwrite", label: "上書き" },
+                  { id: "rename", label: "別名追加" },
+                ] as const
+              ).map((opt) => {
+                const selected = duplicatePolicy === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    disabled={disabled}
+                    data-testid={`telop-dup-policy-${opt.id}`}
+                    aria-pressed={selected}
+                    onClick={() => setDuplicatePolicy(opt.id)}
+                    className={`rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium ${
+                      selected
+                        ? "border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
+                        : "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    } ${DISABLED_BTN_CLASS}`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <textarea
+              data-testid="telop-share-textarea"
+              aria-label="共有スタイルパック JSON"
+              value={shareJson}
+              disabled={disabled}
+              onChange={(e) => setShareJson(e.currentTarget.value)}
+              placeholder="書き出し結果または取り込む JSON を貼り付け"
+              rows={4}
+              className="w-full resize-y rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-1.5 font-timecode text-[10px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+            />
+          </div>
+        )}
+      </div>
+
       {/* 定番サムネ文字スタイルプリセット（6種） */}
       <div className="space-y-1">
         <div className="text-[10px] font-semibold text-[var(--text-secondary)]">
@@ -400,7 +850,7 @@ export function TextWarpTelopPanel({
         </div>
         <div className="grid grid-cols-2 gap-1">
           {TELOP_STYLE_PRESETS.map((preset) => {
-            const selected = config.enabled && config.presetId === preset.id;
+            const selected = matchedPresetId === preset.id;
             return (
               <button
                 key={preset.id}
@@ -752,7 +1202,7 @@ export function TextWarpTelopPanel({
                   return;
                 }
                 if (!e.target.checked) sliderDrafts.cancelActive(undefined, false);
-                onChange({
+                emitCoreChange({
                   ...config,
                   enabled: true,
                   presetId: null,
@@ -779,7 +1229,7 @@ export function TextWarpTelopPanel({
                 ) {
                   return;
                 }
-                onChange({
+                emitCoreChange({
                   ...config,
                   enabled: true,
                   presetId: null,
@@ -856,7 +1306,7 @@ export function TextWarpTelopPanel({
                   return;
                 }
                 if (!e.target.checked) sliderDrafts.cancelActive(undefined, false);
-                onChange({
+                emitCoreChange({
                   ...config,
                   enabled: true,
                   presetId: null,
@@ -969,6 +1419,162 @@ export function TextWarpTelopPanel({
             </label>
           ))}
         </div>
+      </div>
+
+      {/* 自作テロップスタイル管理 */}
+      <div
+        data-testid="telop-custom-styles-section"
+        className="space-y-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[10px] font-semibold text-[var(--text-secondary)]">
+            自作テロップスタイル
+          </span>
+          <span
+            data-testid="telop-custom-count"
+            className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[10px] tabular-nums text-[var(--text-secondary)]"
+          >
+            {presetStore.styles.length} 件
+          </span>
+        </div>
+
+        <div className="space-y-1">
+          <input
+            type="text"
+            value={styleNameInput}
+            disabled={disabled}
+            data-testid="telop-style-name-input"
+            aria-label="自作スタイル名"
+            maxLength={48}
+            onChange={(e) => setStyleNameInput(e.currentTarget.value)}
+            placeholder="スタイル名（例: 衝撃見出し赤）"
+            className="w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1 text-[10px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+          />
+          <input
+            type="text"
+            value={styleNoteInput}
+            disabled={disabled}
+            data-testid="telop-style-note-input"
+            aria-label="用途メモ"
+            maxLength={120}
+            onChange={(e) => setStyleNoteInput(e.currentTarget.value)}
+            placeholder="用途メモ（例: 解説サムネメイン）"
+            className="w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1 text-[10px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+          />
+          <button
+            type="button"
+            disabled={disabled || !styleNameInput.trim()}
+            data-testid="telop-style-save-btn"
+            onClick={handleSaveStyle}
+            className={`flex w-full items-center justify-center gap-1 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-2 py-1 text-[10px] font-semibold text-[var(--status-ok-on-solid)] enabled:hover:brightness-110 ${DISABLED_BTN_CLASS}`}
+          >
+            <BookmarkPlus className="h-3 w-3 shrink-0" />
+            現在のスタイルを保存
+          </button>
+        </div>
+
+        <div className="flex items-center gap-1">
+          <div className="relative flex min-w-0 flex-1 items-center">
+            <Search className="pointer-events-none absolute left-1.5 h-3 w-3 text-[var(--text-muted)]" />
+            <input
+              type="text"
+              value={searchQuery}
+              disabled={disabled}
+              data-testid="telop-style-search-input"
+              aria-label="自作スタイルを検索"
+              onChange={(e) => setSearchQuery(e.currentTarget.value)}
+              placeholder="名前・メモ検索"
+              className="w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] py-1 pr-2 pl-6 text-[10px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+            />
+          </div>
+          <button
+            type="button"
+            disabled={disabled}
+            data-testid="telop-style-fav-filter-btn"
+            aria-pressed={favoritesOnly}
+            onClick={() => setFavoritesOnly((v) => !v)}
+            className={`flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[2px] border px-1.5 py-1 text-[10px] font-medium ${
+              favoritesOnly
+                ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            } ${DISABLED_BTN_CLASS}`}
+          >
+            <Star className="h-2.5 w-2.5 shrink-0" />
+            のみ
+          </button>
+        </div>
+
+        {filteredStyles.length > 0 ? (
+          <div className="space-y-1" data-testid="telop-style-list">
+            {filteredStyles.map((style) => {
+              const isFav = favoriteSet.has(style.id);
+              const isMatched = areTelopConfigsEqual(style.config, config);
+              return (
+                <div
+                  key={style.id}
+                  data-testid="telop-style-card"
+                  aria-current={isMatched ? "true" : undefined}
+                  className={`space-y-1 rounded-[2px] border px-2 py-1.5 ${
+                    isMatched
+                      ? "border-[var(--accent-focus)] bg-[var(--accent-tint)]"
+                      : "border-[var(--border-subtle)] bg-[var(--bg-panel)]"
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <div className="truncate text-[10px] font-semibold text-[var(--text-primary)]">
+                      {isFav ? "★ " : ""}
+                      {style.name}
+                    </div>
+                    {style.note && (
+                      <div className="truncate text-[10px] text-[var(--text-secondary)]">
+                        {style.note}
+                      </div>
+                    )}
+                  </div>
+                  <div className="flex items-center justify-end gap-1">
+                    <button
+                      type="button"
+                      disabled={disabled}
+                      onClick={() => handleApplyStyle(style)}
+                      className={`rounded-[2px] border border-[var(--status-ok)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--status-ok)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
+                    >
+                      適用
+                    </button>
+                    <button
+                      type="button"
+                      disabled={disabled}
+                      aria-label={`${style.name}のお気に入り切り替え`}
+                      aria-pressed={isFav}
+                      onClick={() => handleToggleFavorite(style.id)}
+                      className={`flex items-center justify-center rounded-[2px] border px-1 py-0.5 text-[10px] ${
+                        isFav
+                          ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                          : "border-[var(--border-default)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                      } ${DISABLED_BTN_CLASS}`}
+                    >
+                      <Star className="h-2.5 w-2.5 shrink-0" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={disabled}
+                      aria-label={`${style.name}を削除`}
+                      onClick={() => handleDeleteStyle(style)}
+                      className={`flex items-center justify-center rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-1 py-0.5 text-[10px] text-[var(--btn-danger-fg)] hover:bg-[var(--btn-danger-bg-hover)] ${DISABLED_BTN_CLASS}`}
+                    >
+                      <Trash2 className="h-2.5 w-2.5 shrink-0" />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <div className="rounded-[2px] border border-dashed border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1.5 text-[10px] text-[var(--text-muted)]">
+            {presetStore.styles.length === 0
+              ? "よく使う見出しデザインを保存して連作で再利用できます。"
+              : "条件に一致する自作スタイルがありません。"}
+          </div>
+        )}
       </div>
     </section>
   );
