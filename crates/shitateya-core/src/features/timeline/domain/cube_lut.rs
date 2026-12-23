@@ -75,15 +75,48 @@ fn apply_filmic_s_curve(value: f64, strength: f64) -> f64 {
     clamp01(lerp(x, s_curve, strength))
 }
 
-fn strip_title_quotes(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if trimmed.len() >= 2
-        && ((trimmed.starts_with('"') && trimmed.ends_with('"'))
-            || (trimmed.starts_with('\'') && trimmed.ends_with('\'')))
-    {
-        return trimmed[1..trimmed.len() - 1].trim().to_string();
+/// Parses a `.cube` `TITLE` line while preserving `#` inside leading quotes,
+/// handling escaped quotes/backslashes (`\"`, `\'`, `\\`), keeping Windows-style
+/// backslashes literal, and stripping trailing `#` comments only outside quotes.
+/// Unquoted titles split at the first `#` so apostrophes (e.g. `Director's Look`)
+/// never open a quote span.
+fn parse_cube_title_line(raw_line: &str) -> Option<String> {
+    let trimmed = raw_line.trim_start();
+    let mut split_iter = trimmed.splitn(2, char::is_whitespace);
+    let keyword = split_iter.next().unwrap_or("");
+    if !keyword.eq_ignore_ascii_case("TITLE") {
+        return None;
     }
-    trimmed.to_string()
+    let rest = split_iter.next().unwrap_or("").trim_start();
+    let Some(first_ch) = rest.chars().next() else {
+        return Some(String::new());
+    };
+    if first_ch != '"' && first_ch != '\'' {
+        let uncommented = rest.split('#').next().unwrap_or("").trim();
+        return Some(uncommented.to_string());
+    }
+
+    let mut chars = rest[first_ch.len_utf8()..].chars().peekable();
+    let mut out = String::new();
+    let mut escaped = false;
+    while let Some(ch) = chars.next() {
+        if escaped {
+            out.push(ch);
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' && matches!(chars.peek(), Some(&next) if next == first_ch || next == '\\') {
+            escaped = true;
+            continue;
+        }
+        if ch == first_ch {
+            return Some(out.trim().to_string());
+        }
+        out.push(ch);
+    }
+
+    // Unclosed quote: preserve the rest verbatim instead of dropping `#...`.
+    Some(rest.trim_end().to_string())
 }
 
 /// Parses an Adobe / Iridas `.cube` 3D or 1D LUT text into a validated [`ParsedCubeLut`].
@@ -102,6 +135,10 @@ pub fn parse_cube_lut(text: &str, id: &str, fallback_title: &str) -> Result<Pars
 
     for (index, raw_line) in normalized.lines().enumerate() {
         let line_no = index + 1;
+        if let Some(parsed_title) = parse_cube_title_line(raw_line) {
+            title = parsed_title;
+            continue;
+        }
         let uncommented = raw_line.split('#').next().unwrap_or("").trim();
         if uncommented.is_empty() {
             continue;
@@ -110,11 +147,6 @@ pub fn parse_cube_lut(text: &str, id: &str, fallback_title: &str) -> Result<Pars
         let mut split_iter = uncommented.splitn(2, char::is_whitespace);
         let keyword = split_iter.next().unwrap_or("").to_ascii_uppercase();
         let rest = split_iter.next().unwrap_or("").trim();
-
-        if keyword == "TITLE" {
-            title = strip_title_quotes(rest);
-            continue;
-        }
 
         if keyword == "LUT_3D_SIZE" || keyword == "LUT_1D_SIZE" {
             let parsed_kind = if keyword == "LUT_3D_SIZE" {
