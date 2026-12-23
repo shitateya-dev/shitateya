@@ -96,13 +96,31 @@ impl LayerTransformSpec {
         src_width: u32,
         src_height: u32,
     ) -> (f32, f32) {
+        if !(self.offset_x.is_finite()
+            && self.offset_y.is_finite()
+            && self.scale_x.is_finite()
+            && self.scale_y.is_finite()
+            && self.rotation_deg.is_finite()
+            && dst_x.is_finite()
+            && dst_y.is_finite())
+        {
+            return (f32::INFINITY, f32::INFINITY);
+        }
+        let sx = self.scale_x as f32;
+        let sy = self.scale_y as f32;
+        let min_s = MIN_TRANSFORM_SCALE as f32;
+        if !sx.is_finite() || !sy.is_finite() || sx.abs() < min_s || sy.abs() < min_s {
+            return (f32::INFINITY, f32::INFINITY);
+        }
         let dst_cx = target_width as f32 * 0.5 + self.offset_x as f32;
         let dst_cy = target_height as f32 * 0.5 + self.offset_y as f32;
+        if !dst_cx.is_finite() || !dst_cy.is_finite() {
+            return (f32::INFINITY, f32::INFINITY);
+        }
         let dx = dst_x - dst_cx;
         let dy = dst_y - dst_cy;
 
-        let theta = (self.rotation_deg as f32).to_radians();
-        let (sin_t, cos_t) = theta.sin_cos();
+        let (sin_t, cos_t) = rotation_sin_cos(self.rotation_deg);
 
         // Inverse of clockwise screen-space rotation:
         // forward:  x' = x*cos - y*sin, y' = x*sin + y*cos
@@ -110,8 +128,8 @@ impl LayerTransformSpec {
         let rx = dx * cos_t + dy * sin_t;
         let ry = -dx * sin_t + dy * cos_t;
 
-        let mut sx_rel = rx / self.scale_x as f32;
-        let mut sy_rel = ry / self.scale_y as f32;
+        let mut sx_rel = rx / sx;
+        let mut sy_rel = ry / sy;
 
         if self.flip_x {
             sx_rel = -sx_rel;
@@ -122,7 +140,13 @@ impl LayerTransformSpec {
 
         let src_cx = src_width as f32 * 0.5;
         let src_cy = src_height as f32 * 0.5;
-        (sx_rel + src_cx, sy_rel + src_cy)
+        let out_x = sx_rel + src_cx;
+        let out_y = sy_rel + src_cy;
+        if out_x.is_finite() && out_y.is_finite() {
+            (out_x, out_y)
+        } else {
+            (f32::INFINITY, f32::INFINITY)
+        }
     }
 
     /// Converts a local-space signed distance measured along unit normal `(nx, ny)` into
@@ -134,9 +158,16 @@ impl LayerTransformSpec {
         nx: f32,
         ny: f32,
     ) -> f32 {
+        if !local_distance.is_finite()
+            || !nx.is_finite()
+            || !ny.is_finite()
+            || !self.rotation_deg.is_finite()
+        {
+            return local_distance;
+        }
         let sx = self.scale_x as f32 * if self.flip_x { -1.0 } else { 1.0 };
         let sy = self.scale_y as f32 * if self.flip_y { -1.0 } else { 1.0 };
-        let (sin_t, cos_t) = (self.rotation_deg as f32).to_radians().sin_cos();
+        let (sin_t, cos_t) = rotation_sin_cos(self.rotation_deg);
         let a = cos_t * sx;
         let b = -sin_t * sy;
         let c = sin_t * sx;
@@ -170,6 +201,11 @@ pub fn transform_layer_to_canvas(
             "Target canvas dimensions must be positive".to_string(),
         ));
     }
+    if source.width() == 0 || source.height() == 0 {
+        return Err(RenderError::InvalidRequest(
+            "Source canvas dimensions must be positive".to_string(),
+        ));
+    }
 
     if source.width() == target_width && source.height() == target_height && transform.is_identity()
     {
@@ -187,15 +223,17 @@ pub fn transform_layer_to_canvas(
     let src_pixels = source.pixels();
     let dst_cx = target_width as f32 * 0.5 + transform.offset_x as f32;
     let dst_cy = target_height as f32 * 0.5 + transform.offset_y as f32;
+    let mut out = vec![LinearRgba::TRANSPARENT; pixel_count];
+    if !dst_cx.is_finite() || !dst_cy.is_finite() {
+        return LinearCanvas::from_pixels(target_width, target_height, out);
+    }
+
     let src_cx = src_w as f32 * 0.5;
     let src_cy = src_h as f32 * 0.5;
 
-    let theta = (transform.rotation_deg as f32).to_radians();
-    let (sin_t, cos_t) = theta.sin_cos();
+    let (sin_t, cos_t) = rotation_sin_cos(transform.rotation_deg);
     let inv_scale_x = (if transform.flip_x { -1.0 } else { 1.0 }) / transform.scale_x as f32;
     let inv_scale_y = (if transform.flip_y { -1.0 } else { 1.0 }) / transform.scale_y as f32;
-
-    let mut out = vec![LinearRgba::TRANSPARENT; pixel_count];
 
     for y in 0..target_height {
         let dy = (y as f32 + 0.5) - dst_cy;
@@ -209,7 +247,7 @@ pub fn transform_layer_to_canvas(
             let sx = rx * inv_scale_x + src_cx - 0.5;
             let sy = ry * inv_scale_y + src_cy - 0.5;
 
-            if sx <= -1.0 || sx >= src_w as f32 || sy <= -1.0 || sy >= src_h as f32 {
+            if !(sx > -1.0 && sx < src_w as f32 && sy > -1.0 && sy < src_h as f32) {
                 continue;
             }
 
@@ -222,6 +260,32 @@ pub fn transform_layer_to_canvas(
 }
 
 #[inline]
+fn rotation_sin_cos(deg: f64) -> (f32, f32) {
+    let (s, c) = deg.rem_euclid(360.0).to_radians().sin_cos();
+    (s as f32, c as f32)
+}
+
+#[inline]
+fn clamp_unit(v: f32) -> f32 {
+    if v.is_nan() {
+        0.0
+    } else {
+        v.clamp(0.0, 1.0)
+    }
+}
+
+#[inline]
+fn sanitize_nonneg(v: f32) -> f32 {
+    if v.is_finite() {
+        v.max(0.0)
+    } else if v.is_infinite() && v.is_sign_positive() {
+        1.0
+    } else {
+        0.0
+    }
+}
+
+#[inline]
 pub(crate) fn sample_bilinear_premultiplied(
     pixels: &[LinearRgba],
     width: u32,
@@ -229,6 +293,9 @@ pub(crate) fn sample_bilinear_premultiplied(
     x: f32,
     y: f32,
 ) -> LinearRgba {
+    if !x.is_finite() || !y.is_finite() {
+        return LinearRgba::TRANSPARENT;
+    }
     let x0 = x.floor() as i32;
     let y0 = y.floor() as i32;
     let tx = x - x0 as f32;
@@ -247,21 +314,34 @@ pub(crate) fn sample_bilinear_premultiplied(
     let pr = p00[0] * w00 + p10[0] * w10 + p01[0] * w01 + p11[0] * w11;
     let pg = p00[1] * w00 + p10[1] * w10 + p01[1] * w01 + p11[1] * w11;
     let pb = p00[2] * w00 + p10[2] * w10 + p01[2] * w01 + p11[2] * w11;
-    let a = (p00[3] * w00 + p10[3] * w10 + p01[3] * w01 + p11[3] * w11).clamp(0.0, 1.0);
+    let a = clamp_unit(p00[3] * w00 + p10[3] * w10 + p01[3] * w01 + p11[3] * w11);
 
     if a <= 1e-6 {
         LinearRgba::TRANSPARENT
     } else {
-        LinearRgba::new((pr / a).max(0.0), (pg / a).max(0.0), (pb / a).max(0.0), a)
+        LinearRgba::new(
+            sanitize_nonneg(pr / a),
+            sanitize_nonneg(pg / a),
+            sanitize_nonneg(pb / a),
+            a,
+        )
     }
 }
 
 #[inline]
 fn fetch_premultiplied(pixels: &[LinearRgba], width: u32, height: u32, x: i32, y: i32) -> [f32; 4] {
-    if x < 0 || y < 0 || x >= width as i32 || y >= height as i32 {
+    if x < 0 || y < 0 || (x as u32) >= width || (y as u32) >= height {
         return [0.0, 0.0, 0.0, 0.0];
     }
     let px = pixels[(y as usize) * (width as usize) + (x as usize)];
-    let a = px.a.clamp(0.0, 1.0);
-    [px.r * a, px.g * a, px.b * a, a]
+    let a = clamp_unit(px.a);
+    if a <= 0.0 {
+        return [0.0, 0.0, 0.0, 0.0];
+    }
+    [
+        sanitize_nonneg(px.r) * a,
+        sanitize_nonneg(px.g) * a,
+        sanitize_nonneg(px.b) * a,
+        a,
+    ]
 }

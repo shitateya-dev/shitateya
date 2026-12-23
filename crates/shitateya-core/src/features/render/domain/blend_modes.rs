@@ -11,28 +11,52 @@ use crate::features::render::domain::RenderBlendMode;
 /// `Lum` / `Sat` / `SetLum` / `SetSat` in perceptual sRGB `[0.0, 1.0]` space so exported
 /// PNG/PSD pixels match Photoshop and HTML Canvas 2D 1:1.
 #[inline]
+fn clamp_unit(v: f32) -> f32 {
+    if v.is_nan() {
+        0.0
+    } else {
+        v.clamp(0.0, 1.0)
+    }
+}
+
+#[inline]
+fn sanitize_nonneg(v: f32) -> f32 {
+    if v.is_finite() {
+        v.max(0.0)
+    } else if v.is_infinite() && v.is_sign_positive() {
+        1.0
+    } else {
+        0.0
+    }
+}
+
+#[inline]
 pub fn blend_linear_rgb(mode: RenderBlendMode, dst: [f32; 3], src: [f32; 3]) -> [f32; 3] {
     match mode {
-        RenderBlendMode::Normal => src,
+        RenderBlendMode::Normal => [
+            sanitize_nonneg(src[0]),
+            sanitize_nonneg(src[1]),
+            sanitize_nonneg(src[2]),
+        ],
         RenderBlendMode::Hue
         | RenderBlendMode::Saturation
         | RenderBlendMode::Color
         | RenderBlendMode::Luminosity => {
             let d_srgb = [
-                linear_to_srgb(dst[0]),
-                linear_to_srgb(dst[1]),
-                linear_to_srgb(dst[2]),
+                linear_to_srgb(clamp_unit(dst[0])),
+                linear_to_srgb(clamp_unit(dst[1])),
+                linear_to_srgb(clamp_unit(dst[2])),
             ];
             let s_srgb = [
-                linear_to_srgb(src[0]),
-                linear_to_srgb(src[1]),
-                linear_to_srgb(src[2]),
+                linear_to_srgb(clamp_unit(src[0])),
+                linear_to_srgb(clamp_unit(src[1])),
+                linear_to_srgb(clamp_unit(src[2])),
             ];
             let b_srgb = blend_non_separable_srgb(mode, d_srgb, s_srgb);
             [
-                srgb_to_linear(b_srgb[0]),
-                srgb_to_linear(b_srgb[1]),
-                srgb_to_linear(b_srgb[2]),
+                srgb_to_linear(clamp_unit(b_srgb[0])),
+                srgb_to_linear(clamp_unit(b_srgb[1])),
+                srgb_to_linear(clamp_unit(b_srgb[2])),
             ]
         }
         _ => [
@@ -46,8 +70,8 @@ pub fn blend_linear_rgb(mode: RenderBlendMode, dst: [f32; 3], src: [f32; 3]) -> 
 /// Evaluates any separable W3C / Photoshop blend mode on a single channel pair.
 #[inline]
 pub fn blend_separable_channel(mode: RenderBlendMode, dst: f32, src: f32) -> f32 {
-    let d = dst.clamp(0.0, 1.0);
-    let s = src.clamp(0.0, 1.0);
+    let d = clamp_unit(dst);
+    let s = clamp_unit(src);
     match mode {
         RenderBlendMode::Normal => s,
         RenderBlendMode::Multiply => d * s,
@@ -141,11 +165,7 @@ fn w3c_clip_color(mut c: [f32; 3]) -> [f32; 3] {
         c[2] = l + (c[2] - l) * scale;
     }
 
-    [
-        c[0].clamp(0.0, 1.0),
-        c[1].clamp(0.0, 1.0),
-        c[2].clamp(0.0, 1.0),
-    ]
+    [clamp_unit(c[0]), clamp_unit(c[1]), clamp_unit(c[2])]
 }
 
 /// W3C `SetLum(C, l)` helper.
@@ -188,15 +208,11 @@ fn w3c_set_sat(c: [f32; 3], s: f32) -> [f32; 3] {
 #[inline]
 pub fn blend_non_separable_srgb(mode: RenderBlendMode, base: [f32; 3], top: [f32; 3]) -> [f32; 3] {
     let b = [
-        base[0].clamp(0.0, 1.0),
-        base[1].clamp(0.0, 1.0),
-        base[2].clamp(0.0, 1.0),
+        clamp_unit(base[0]),
+        clamp_unit(base[1]),
+        clamp_unit(base[2]),
     ];
-    let t = [
-        top[0].clamp(0.0, 1.0),
-        top[1].clamp(0.0, 1.0),
-        top[2].clamp(0.0, 1.0),
-    ];
+    let t = [clamp_unit(top[0]), clamp_unit(top[1]), clamp_unit(top[2])];
     match mode {
         RenderBlendMode::Hue => w3c_set_lum(w3c_set_sat(t, w3c_sat(b)), w3c_lum(b)),
         RenderBlendMode::Saturation => w3c_set_lum(w3c_set_sat(b, w3c_sat(t)), w3c_lum(b)),

@@ -131,7 +131,17 @@ pub fn build_retouch_psd_document_from_sources(
                     .iter_mut()
                     .zip(mask_canvas.pixels().iter())
                 {
-                    px.a = (px.a * mask_px.a).clamp(0.0, 1.0);
+                    let pa = if px.a.is_nan() {
+                        0.0
+                    } else {
+                        px.a.clamp(0.0, 1.0)
+                    };
+                    let ma = if mask_px.a.is_nan() {
+                        0.0
+                    } else {
+                        mask_px.a.clamp(0.0, 1.0)
+                    };
+                    px.a = (pa * ma).clamp(0.0, 1.0);
                 }
             }
             adjusted
@@ -343,7 +353,7 @@ fn write_layer_and_mask_section(
     }
 
     // Layer info length must be rounded up to a multiple of 2 bytes.
-    if layer_info.len() % 2 != 0 {
+    if !layer_info.len().is_multiple_of(2) {
         layer_info.push(0);
     }
 
@@ -410,12 +420,28 @@ fn write_layer_record(out: &mut Vec<u8>, layer: &PsdExportLayer) -> Result<(), R
     let pascal_pad = pascal_padded_len - (1 + pascal_bytes.len());
 
     let utf16_units: Vec<u16> = layer.name.encode_utf16().collect();
-    let luni_raw_len = 4 + utf16_units.len() * 2;
-    let luni_padded_len = (luni_raw_len + 3) & !3;
+    let luni_raw_len = utf16_units
+        .len()
+        .checked_mul(2)
+        .and_then(|n| n.checked_add(4))
+        .ok_or_else(|| {
+            RenderError::InvalidRequest(format!("PSD layer '{}' name length overflow", layer.name))
+        })?;
+    let luni_padded_len = luni_raw_len.checked_add(3).map(|n| n & !3).ok_or_else(|| {
+        RenderError::InvalidRequest(format!("PSD layer '{}' name padding overflow", layer.name))
+    })?;
     let luni_pad = luni_padded_len - luni_raw_len;
-    let luni_block_total = 4 + 4 + 4 + luni_padded_len;
+    let luni_block_total = luni_padded_len.checked_add(12).ok_or_else(|| {
+        RenderError::InvalidRequest(format!("PSD layer '{}' luni block overflow", layer.name))
+    })?;
 
-    let extra_len = u32::try_from(4 + 4 + pascal_padded_len + luni_block_total).map_err(|_| {
+    let extra_raw = 8usize
+        .checked_add(pascal_padded_len)
+        .and_then(|n| n.checked_add(luni_block_total))
+        .ok_or_else(|| {
+            RenderError::InvalidRequest(format!("PSD layer '{}' extra data overflow", layer.name))
+        })?;
+    let extra_len = u32::try_from(extra_raw).map_err(|_| {
         RenderError::InvalidRequest(format!("PSD layer '{}' extra data overflow", layer.name))
     })?;
     out.extend_from_slice(&extra_len.to_be_bytes());
