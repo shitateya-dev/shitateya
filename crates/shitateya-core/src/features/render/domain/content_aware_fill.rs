@@ -303,9 +303,10 @@ pub fn content_aware_fill_rgba8(
         is_hole,
         is_excluded,
         source_pool,
-        invalid_sat,
+        &invalid_sat,
         config,
     );
+    drop(invalid_sat);
     let iterations = state.run_synthesis(max_iters)?;
 
     let mut out_rgba = rgba8.to_vec();
@@ -458,7 +459,7 @@ impl FillState {
         is_hole: Vec<bool>,
         is_excluded: Vec<bool>,
         source_pool: ValidSourcePool,
-        invalid_sat: SummedInvalidTable,
+        invalid_sat: &SummedInvalidTable,
         config: &ContentAwareFillConfig,
     ) -> Self {
         let count = width * height;
@@ -526,7 +527,7 @@ impl FillState {
                 width,
                 height,
                 config.patch_radius as usize,
-                &invalid_sat,
+                invalid_sat,
             ),
             boundary_sources: source_pool.boundary,
             in_front,
@@ -973,8 +974,9 @@ impl FillState {
         norm_dist2: f64,
         candidates: &[(u32, u32)],
     ) -> (u32, u32) {
-        let global_norm =
-            ((self.width * self.width + self.height * self.height) as f64).max(norm_dist2);
+        let wf = self.width as f64;
+        let hf = self.height as f64;
+        let global_norm = (wf * wf + hf * hf).max(norm_dist2);
         let mut best: Option<(f64, CandidateScore)> = None;
         for &(qx_u, qy_u) in candidates {
             let best_cost = best.map_or(f64::INFINITY, |(c, _)| c);
@@ -1364,11 +1366,16 @@ impl FillState {
                     // Skip fully transparent pixels so hidden RGB never bleeds across alpha edges.
                     if na > 0.0 {
                         let nrgb = self.work_rgb[nidx];
-                        let dr = nrgb[0] - orig_rgb[0];
-                        let dg = nrgb[1] - orig_rgb[1];
-                        let db = nrgb[2] - orig_rgb[2];
-                        let diff2 = (dr * dr + dg * dg + db * db) / 3.0;
-                        let rw = (sw * na) / (1.0 + diff2 / sigma_r2);
+                        let rw = if orig_a > 0.0 {
+                            let dr = nrgb[0] - orig_rgb[0];
+                            let dg = nrgb[1] - orig_rgb[1];
+                            let db = nrgb[2] - orig_rgb[2];
+                            let diff2 = (dr * dr + dg * dg + db * db) / 3.0;
+                            (sw * na) / (1.0 + diff2 / sigma_r2)
+                        } else {
+                            // Do not penalize against dummy [0, 0, 0] RGB on transparent pixels.
+                            sw * na
+                        };
                         rgb_sum[0] += rw * nrgb[0];
                         rgb_sum[1] += rw * nrgb[1];
                         rgb_sum[2] += rw * nrgb[2];
@@ -1383,11 +1390,20 @@ impl FillState {
             } else {
                 orig_a
             };
-            let final_rgb = if rgb_wsum > 1e-12 && orig_a > 0.0 {
+            let final_rgb = if unit_to_u8(final_a) == 0 {
+                [0.0, 0.0, 0.0]
+            } else if orig_a > 0.0 && rgb_wsum > 1e-12 {
                 [
                     orig_rgb[0] * (1.0 - falloff) + (rgb_sum[0] / rgb_wsum) * falloff,
                     orig_rgb[1] * (1.0 - falloff) + (rgb_sum[1] / rgb_wsum) * falloff,
                     orig_rgb[2] * (1.0 - falloff) + (rgb_sum[2] / rgb_wsum) * falloff,
+                ]
+            } else if rgb_wsum > 1e-12 {
+                // Transparent pixel lifted to semi-transparent by alpha feathering inherits neighbor RGB.
+                [
+                    rgb_sum[0] / rgb_wsum,
+                    rgb_sum[1] / rgb_wsum,
+                    rgb_sum[2] / rgb_wsum,
                 ]
             } else {
                 orig_rgb

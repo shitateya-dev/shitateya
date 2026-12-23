@@ -199,6 +199,35 @@ fn count_magenta_pixels(rgba: &[u8], mask: &[u8]) -> usize {
         .count()
 }
 
+fn count_valid_source_patches_exact(
+    width: usize,
+    height: usize,
+    patch_radius: usize,
+    fill_mask: &[u8],
+    exclusion_mask: Option<&[u8]>,
+) -> usize {
+    let mut total = 0_usize;
+    for qy in patch_radius..(height - patch_radius) {
+        for qx in patch_radius..(width - patch_radius) {
+            let mut valid = true;
+            'patch: for dy in (qy - patch_radius)..=(qy + patch_radius) {
+                for dx in (qx - patch_radius)..=(qx + patch_radius) {
+                    let idx = dy * width + dx;
+                    let excluded = exclusion_mask.is_some_and(|ex| ex[idx] > 0);
+                    if fill_mask[idx] > 0 || excluded {
+                        valid = false;
+                        break 'patch;
+                    }
+                }
+            }
+            if valid {
+                total += 1;
+            }
+        }
+    }
+    total
+}
+
 fn assert_outside_bit_exact(input: &[u8], output: &[u8], mask: &[u8]) {
     for (i, &m) in mask.iter().enumerate() {
         if m == 0 {
@@ -615,9 +644,21 @@ fn scenario_2_bit_exact_outside_strict_exclusion_perturbation_and_global_fallbac
     assert_outside_bit_exact(&img_b, &res_b.rgba8, &fill_mask);
     assert_eq!(count_magenta_pixels(&res_a.rgba8, &fill_mask), 0);
     assert_eq!(count_red_object_pixels(&res_a.rgba8, &fill_mask), 0);
+    assert_eq!(res_a.width, w as u32);
+    assert_eq!(res_a.height, h as u32);
     assert_eq!(res_a.filled_pixels, (24 * 24) as u64);
     assert_eq!(res_a.excluded_pixels, (14 * 28) as u64);
-    assert!(res_a.candidate_patches > 0);
+    assert_eq!(
+        res_a.candidate_patches,
+        count_valid_source_patches_exact(
+            w,
+            h,
+            cfg.patch_radius as usize,
+            &fill_mask,
+            Some(&excl_mask)
+        )
+    );
+    assert!(res_a.iterations >= 1 && u64::from(res_a.iterations) <= res_a.filled_pixels);
     // Perturbation invariance: EVERY filled pixel (RGBA) must match bit-exact between A and B.
     for (i, &m) in fill_mask.iter().enumerate() {
         if m > 0 {
@@ -698,6 +739,22 @@ fn scenario_2_bit_exact_outside_strict_exclusion_perturbation_and_global_fallbac
     assert_outside_bit_exact(&ring_a, &res_ra.rgba8, &ring_fill);
     assert_eq!(count_magenta_pixels(&res_ra.rgba8, &ring_fill), 0);
     assert_eq!(count_red_object_pixels(&res_ra.rgba8, &ring_fill), 0);
+    assert_eq!(res_ra.width, w as u32);
+    assert_eq!(res_ra.height, h as u32);
+    assert_eq!(res_ra.filled_pixels, (16 * 16) as u64);
+    assert_eq!(res_ra.excluded_pixels, (48 * 48 - 16 * 16) as u64);
+    assert_eq!(res_ra.candidate_patches, 4608);
+    assert_eq!(
+        res_ra.candidate_patches,
+        count_valid_source_patches_exact(
+            w,
+            h,
+            ring_cfg.patch_radius as usize,
+            &ring_fill,
+            Some(&ring_excl)
+        )
+    );
+    assert!(res_ra.iterations >= 1 && u64::from(res_ra.iterations) <= res_ra.filled_pixels);
     for (i, &m) in ring_fill.iter().enumerate() {
         if m > 0 {
             let b = i * 4;
@@ -838,8 +895,21 @@ fn scenario_3_gradient_color_adaptation_and_straight_alpha_preservation() {
         [80, 180, 220, 128],
         0,
     );
-    // Place hidden-red transparent pixels right next to the hole!
+    // Place hidden-red vs hidden-green transparent pixels right next to the hole
+    // and assert perturbation invariance (0 indirect leakage from hidden RGB behind alpha=0).
+    let mut alpha_img_alt = alpha_img.clone();
     paint_rect(&mut alpha_img, None, w, 46, 36, 6, 24, [255, 0, 0, 0], 0);
+    paint_rect(
+        &mut alpha_img_alt,
+        None,
+        w,
+        46,
+        36,
+        6,
+        24,
+        [0, 255, 0, 0],
+        0,
+    );
     let mut alpha_mask = vec![0_u8; w * h];
     paint_rect(
         &mut alpha_img,
@@ -852,6 +922,7 @@ fn scenario_3_gradient_color_adaptation_and_straight_alpha_preservation() {
         RED_OBJECT,
         255,
     );
+    paint_rect(&mut alpha_img_alt, None, w, 52, 36, 24, 24, RED_OBJECT, 0);
     let alpha_res = content_aware_fill_rgba8(
         &alpha_img,
         w as u32,
@@ -861,8 +932,90 @@ fn scenario_3_gradient_color_adaptation_and_straight_alpha_preservation() {
         &cfg_adapt,
     )
     .expect("alpha preservation fill must succeed");
+    let alpha_res_alt = content_aware_fill_rgba8(
+        &alpha_img_alt,
+        w as u32,
+        h as u32,
+        &alpha_mask,
+        None,
+        &cfg_adapt,
+    )
+    .expect("perturbed hidden-RGB alpha preservation fill must succeed");
     assert_outside_bit_exact(&alpha_img, &alpha_res.rgba8, &alpha_mask);
     assert_eq!(count_red_object_pixels(&alpha_res.rgba8, &alpha_mask), 0);
+    for (i, &m) in alpha_mask.iter().enumerate() {
+        if m > 0 {
+            let b = i * 4;
+            assert_eq!(
+                &alpha_res.rgba8[b..b + 4],
+                &alpha_res_alt.rgba8[b..b + 4],
+                "hidden RGB behind alpha=0 leaked into filled pixel {i}"
+            );
+        }
+    }
+
+    // 3b-2: Hole straddling opaque white / fully transparent boundary with feather_px > 0
+    // must not produce a dark/black halo on feathered semi-transparent pixels.
+    let mut split_alpha = vec![0_u8; 64 * 64 * 4];
+    for y in 0..64 {
+        for x in 0..64 {
+            let c = if x < 32 {
+                [255_u8, 255, 255, 255]
+            } else {
+                [0, 0, 0, 0]
+            };
+            let b = (y * 64 + x) * 4;
+            split_alpha[b..b + 4].copy_from_slice(&c);
+        }
+    }
+    let mut split_mask = vec![0_u8; 64 * 64];
+    paint_rect(
+        &mut split_alpha,
+        Some(&mut split_mask),
+        64,
+        24,
+        24,
+        16,
+        16,
+        RED_OBJECT,
+        255,
+    );
+    let split_res = content_aware_fill_rgba8(
+        &split_alpha,
+        64,
+        64,
+        &split_mask,
+        None,
+        &ContentAwareFillConfig {
+            feather_px: 2,
+            ..cfg_adapt
+        },
+    )
+    .expect("opaque/transparent boundary hole fill must succeed");
+    assert_outside_bit_exact(&split_alpha, &split_res.rgba8, &split_mask);
+    for (i, &m) in split_mask.iter().enumerate() {
+        if m > 0 {
+            let b = i * 4;
+            let [r, g, bl, a] = [
+                split_res.rgba8[b],
+                split_res.rgba8[b + 1],
+                split_res.rgba8[b + 2],
+                split_res.rgba8[b + 3],
+            ];
+            if a == 0 {
+                assert_eq!(
+                    [r, g, bl],
+                    [0, 0, 0],
+                    "transparent output must not hide RGB"
+                );
+            } else {
+                assert!(
+                    r >= 240 && g >= 240 && bl >= 240,
+                    "dark halo detected at opaque/transparent seam pixel {i}: RGBA=({r},{g},{bl},{a})"
+                );
+            }
+        }
+    }
 
     // 3c: Hole inside semi-transparent (alpha = 128) background keeps every filled pixel in 128 ± 16.
     let mut semi = vec![[90_u8, 130, 180, 128]; 64 * 64]
@@ -1054,20 +1207,22 @@ fn scenario_4_determinism_seed_boundaries_and_invalid_input_guards() {
     )
     .expect("exact max_iterations must succeed");
     assert_eq!(exact_ok, run1);
-    if exact > 1 {
-        let too_few = content_aware_fill_rgba8(
-            &img,
-            w as u32,
-            h as u32,
-            &mask,
-            None,
-            &ContentAwareFillConfig {
-                max_iterations: Some(exact - 1),
-                ..cfg
-            },
-        );
-        assert!(matches!(too_few, Err(RenderError::InvalidRequest(_))));
-    }
+    assert!(
+        exact > 1,
+        "expected multi-iteration fill to test exact-1 boundary"
+    );
+    let too_few = content_aware_fill_rgba8(
+        &img,
+        w as u32,
+        h as u32,
+        &mask,
+        None,
+        &ContentAwareFillConfig {
+            max_iterations: Some(exact - 1),
+            ..cfg
+        },
+    );
+    assert!(matches!(too_few, Err(RenderError::InvalidRequest(_))));
 
     // All invalid / malformed / out-of-budget inputs must be rejected explicitly.
     let empty_mask = vec![0_u8; w * h];
@@ -1140,6 +1295,16 @@ fn scenario_4_determinism_seed_boundaries_and_invalid_input_guards() {
         );
     }
     assert_eq!(MAX_CONTENT_AWARE_FILL_PIXELS, 16 * 1024 * 1024);
+    // Exact budget boundary (4096x4096 = 16,777,216) must pass budget check and fail on buffer length.
+    let at_budget_err = content_aware_fill_rgba8(&[], 4096, 4096, &[], None, &cfg)
+        .expect_err("empty buffer for 4096x4096 must fail on length mismatch");
+    match at_budget_err {
+        RenderError::InvalidRequest(msg) => assert!(
+            msg.contains("RGBA8 buffer length"),
+            "expected length error at exact 16M budget, got: {msg}"
+        ),
+        other => panic!("unexpected error variant: {other:?}"),
+    }
 
     // Invalid config ranges and non-finite color_adaptation.
     let bad_configs = [
