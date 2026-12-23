@@ -90,20 +90,30 @@ impl ColorGradePreset {
     }
 
     /// Combines this preset with manual user adjustments, clamping all parameters into valid bounds.
+    /// Non-finite manual offsets (`NaN` / `±inf`) leave the preset's baseline value intact.
     pub fn with_manual_offset(self, offset: &RenderAdjustment) -> RenderAdjustment {
         let base = self.to_adjustment();
         RenderAdjustment {
-            exposure: (base.exposure + offset.exposure).clamp(-5.0, 5.0),
-            contrast: (base.contrast + offset.contrast).clamp(-1.0, 1.0),
-            highlights: (base.highlights + offset.highlights).clamp(-1.0, 1.0),
-            shadows: (base.shadows + offset.shadows).clamp(-1.0, 1.0),
-            saturation: (base.saturation + offset.saturation).clamp(-1.0, 1.0),
-            temperature: (base.temperature + offset.temperature).clamp(-1.0, 1.0),
-            tint: (base.tint + offset.tint).clamp(-1.0, 1.0),
-            sharpness: (base.sharpness + offset.sharpness).clamp(0.0, 1.0),
-            vignette: (base.vignette + offset.vignette).clamp(-1.0, 1.0),
+            exposure: add_clamped(base.exposure, offset.exposure, -5.0, 5.0),
+            contrast: add_clamped(base.contrast, offset.contrast, -1.0, 1.0),
+            highlights: add_clamped(base.highlights, offset.highlights, -1.0, 1.0),
+            shadows: add_clamped(base.shadows, offset.shadows, -1.0, 1.0),
+            saturation: add_clamped(base.saturation, offset.saturation, -1.0, 1.0),
+            temperature: add_clamped(base.temperature, offset.temperature, -1.0, 1.0),
+            tint: add_clamped(base.tint, offset.tint, -1.0, 1.0),
+            sharpness: add_clamped(base.sharpness, offset.sharpness, 0.0, 1.0),
+            vignette: add_clamped(base.vignette, offset.vignette, -1.0, 1.0),
             levels: offset.levels.or(base.levels),
             hsl: offset.hsl.or(base.hsl),
         }
+    }
+}
+
+#[inline]
+fn add_clamped(base: f64, offset: f64, min: f64, max: f64) -> f64 {
+    if !offset.is_finite() {
+        base.clamp(min, max)
+    } else {
+        (base + offset).clamp(min, max)
     }
 }
