@@ -120,3 +120,9 @@
 
 - 本作業は新規の監視基盤定義ディレクトリ（`ops/observability/`）、運用レシピ（`justfile`）、CI 向け設定検証スクリプト（`scripts/check-observability-stack.py`）、および開発者ドキュメント（`docs/observability-lgtmp.md`）の追加に閉じており、既存の Rust / TypeScript 層構造や公開契約・配布設定（`packaging/`・`.github/workflows/release.yml`）には変更を加えない。
 - したがって構造整理のための先行別 Issue 切り出しは不要と判断した。
+
+## 検証環境上の未確認範囲（Slice 1 実機確認記録）
+
+- 検証ホストの Docker Desktop で `docker pull` が全イメージ（`grafana/pyroscope:1.19.3` を含む）に対して無応答となる状態（他案件コンテナが稼働中のためデーモン再起動不可）であり、かつ既定ポート `3000` / `4040` / `4317` / `4318` が既存スタックに占有されていた。
+- このため、キャッシュ済みの 5 サービス（`alloy` / `mimir` / `loki` / `tempo` / `grafana`）は `SHITATEYA_OBS_*_PORT` 環境変数（`13000` / `14317` / `14318` / `12345`）で実機起動・疎通・永続化・実画面撮影まで確認した一方、**`grafana/pyroscope:1.19.3` の実コンテナ起動・`/ingest`〜クエリ E2E は未実施**とする（Docker Hub 上の `amd64` / `arm64` マルチアーチタグ存在・静的設定・データソースプロビジョニング・ダッシュボード定義まで検証済み）。
+- `grafana/pyroscope:1.19.3` の実起動・フレームグラフ疎通は、通常の Docker 環境（Ubuntu 開発機等）または Slice 2 結合検証時に実施する。
