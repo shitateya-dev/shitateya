@@ -70,6 +70,7 @@ interface ProjectBucket {
   redoStack: ProjectHistoryEntry[];
   loadCorrupted: boolean;
   corruptionNotice: string | null;
+  rawCorruptSlice: string | null;
   knownGoodRaw: string | null;
   idSeq: number;
 }
@@ -109,6 +110,7 @@ function cloneBucket(b: ProjectBucket): ProjectBucket {
     })),
     loadCorrupted: b.loadCorrupted,
     corruptionNotice: b.corruptionNotice,
+    rawCorruptSlice: b.rawCorruptSlice,
     knownGoodRaw: b.knownGoodRaw,
     idSeq: b.idSeq,
   };
@@ -121,6 +123,7 @@ function createEmptyBucket(): ProjectBucket {
     redoStack: [],
     loadCorrupted: false,
     corruptionNotice: null,
+    rawCorruptSlice: null,
     knownGoodRaw: null,
     idSeq: 1,
   };
@@ -213,6 +216,7 @@ function hydrateFromStorage(): void {
       b.knownGoodRaw = info.rawSlice;
     } else {
       b.loadCorrupted = true;
+      b.rawCorruptSlice = info.rawSlice || null;
       b.corruptionNotice =
         "この作品のライトテーブル保存データが破損しています。他作品保護のためこの作品のみ隔離しました。「初期状態に戻す」または有効な JSON 読込で復旧してください。";
       corruptedProjects.set(pKey, b.corruptionNotice);
@@ -233,75 +237,32 @@ function hydrateFromStorage(): void {
 }
 
 function serializeEnvelopeFromMap(map: Map<string, ProjectBucket>): string {
-  const projectsObj: Record<string, unknown> = Object.create(null);
+  const entries: string[] = [];
   for (const [pKey, bucket] of map.entries()) {
     if (bucket.loadCorrupted) {
-      // Keep clean siblings only; never silently overwrite corrupted slots during sibling writes.
+      // Preserve verbatim raw JSON slice of corrupted siblings without parsing/mutating/dropping!
+      if (bucket.rawCorruptSlice !== null) {
+        entries.push(`${JSON.stringify(pKey)}:${bucket.rawCorruptSlice}`);
+      }
       continue;
     }
-    if (bucket.knownGoodRaw !== null && bucket.data === undefined) continue;
-    projectsObj[pKey] = {
-      settings: bucket.data.settings,
-      pins: bucket.data.pins,
-      selectedPinId: bucket.data.selectedPinId,
-    };
+    entries.push(
+      `${JSON.stringify(pKey)}:${JSON.stringify({
+        settings: bucket.data.settings,
+        pins: bucket.data.pins,
+        selectedPinId: bucket.data.selectedPinId,
+      })}`,
+    );
   }
-  return JSON.stringify({
-    schema: CEL_LIGHTTABLE_STORE_SCHEMA,
-    version: CEL_LIGHTTABLE_STORE_VERSION,
-    projects: projectsObj,
-  });
+  return `{"schema":${JSON.stringify(CEL_LIGHTTABLE_STORE_SCHEMA)},"version":${CEL_LIGHTTABLE_STORE_VERSION},"projects":{${entries.join(",")}}}`;
 }
 
 function ensureCleanRawEnvelopeForSiblingWrite(
-  targetProjectId: string,
-  prevRaw: string | null,
+  _targetProjectId: string,
+  _prevRaw: string | null,
   map: Map<string, ProjectBucket>,
 ): string {
-  // If no sibling is corrupted, serialize cleanly from memory buckets.
-  let hasOtherCorrupted = false;
-  for (const [k, b] of map.entries()) {
-    if (k !== targetProjectId && b.loadCorrupted) {
-      hasOtherCorrupted = true;
-      break;
-    }
-  }
-  if (!hasOtherCorrupted || !prevRaw) {
-    return serializeEnvelopeFromMap(map);
-  }
-  // Preserve raw JSON slice of sibling corrupted entries verbatim when possible.
-  try {
-    const parsed = JSON.parse(prevRaw) as {
-      schema?: unknown;
-      version?: unknown;
-      projects?: Record<string, unknown>;
-    };
-    const nextProjects: Record<string, unknown> = Object.create(null);
-    if (parsed.projects && typeof parsed.projects === "object") {
-      for (const k of Object.keys(parsed.projects)) {
-        const b = map.get(k);
-        if (b?.loadCorrupted && k !== targetProjectId) {
-          nextProjects[k] = parsed.projects[k];
-        }
-      }
-    }
-    for (const [k, b] of map.entries()) {
-      if (!b.loadCorrupted) {
-        nextProjects[k] = {
-          settings: b.data.settings,
-          pins: b.data.pins,
-          selectedPinId: b.data.selectedPinId,
-        };
-      }
-    }
-    return JSON.stringify({
-      schema: CEL_LIGHTTABLE_STORE_SCHEMA,
-      version: CEL_LIGHTTABLE_STORE_VERSION,
-      projects: nextProjects,
-    });
-  } catch {
-    return serializeEnvelopeFromMap(map);
-  }
+  return serializeEnvelopeFromMap(map);
 }
 
 function restoreRawStorage(storage: Storage | null, prevRaw: string | null): void {
@@ -368,6 +329,10 @@ function commitWithRollback(
 
   const result = applyFn(workingBucket);
   if (!result.ok) return result;
+  // Never push an empty Undo entry, clear Redo, or touch storage when nothing actually changed.
+  if (result.changedCount === 0 && !options.allowWhenCorrupted) {
+    return result;
+  }
 
   if (options.recordUndo) {
     workingBucket.undoStack.push(prevSnapshot);
@@ -382,6 +347,7 @@ function commitWithRollback(
   if (options.allowWhenCorrupted) {
     workingBucket.loadCorrupted = false;
     workingBucket.corruptionNotice = null;
+    workingBucket.rawCorruptSlice = null;
   }
   workingBucket.knownGoodRaw = JSON.stringify({
     settings: workingBucket.data.settings,
@@ -1012,7 +978,12 @@ export const celLightTableActions = {
             ? "2/3"
             : "1/2";
       const label = (input.label ?? `中割り ${ratioTag} (コマ ${snap.sourceFrame + 1})`).trim();
-      if (label.length === 0 || label.length > MAX_LT_LABEL_LEN || hasControlChars(label)) {
+      if (
+        label.length === 0 ||
+        label.length > MAX_LT_LABEL_LEN ||
+        hasControlChars(label) ||
+        hasLoneSurrogate(label)
+      ) {
         return { ok: false, error: "中割りピンラベルが不正です。" };
       }
       const pinId = nextPinId(draft);
@@ -1220,10 +1191,16 @@ export const celLightTableActions = {
 
   resetProject(rawProjectId: string | null | undefined): LightTableActionResult {
     hydrateFromStorage();
+    const projectId = normalizeLightTableProjectId(rawProjectId);
+    const isCurrentCorrupted = Boolean(buckets.get(projectId)?.loadCorrupted);
     const clearAll = envelopeCorrupted;
     return commitWithRollback(
       rawProjectId,
-      { recordUndo: !clearAll, allowWhenCorrupted: true, clearAllEnvelope: clearAll },
+      {
+        recordUndo: !clearAll && !isCurrentCorrupted,
+        allowWhenCorrupted: true,
+        clearAllEnvelope: clearAll,
+      },
       (draft) => {
         draft.data = createDefaultLightTableProjectData();
         return {

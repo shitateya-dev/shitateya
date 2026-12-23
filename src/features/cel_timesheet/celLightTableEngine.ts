@@ -419,6 +419,9 @@ export function computeArcSnap(
   if (!Number.isFinite(ratio) || ratio <= 0 || ratio >= 1) {
     return { ok: false, error: "補間比率は 0 より大きく 1 未満の有限値で指定してください。" };
   }
+  if (!Number.isFinite(totalFrames) || totalFrames <= 0) {
+    return { ok: false, error: "総コマ数は正の有限値で指定してください。" };
+  }
   const fields = [
     pinA.sourceFrame,
     pinB.sourceFrame,
@@ -897,7 +900,8 @@ export interface StorageEnvelopeScanResult {
 }
 
 /**
- * 文字列トークンをデコードしつつ raw スライス境界を返す（汚染キー検知あり）。
+ * 文字列トークンをデコードしつつ raw スライス境界を返す。
+ * 正当なサロゲートペア（絵文字等）は許可し、孤立サロゲート・汚染キー・制御文字のみ polluted とする。
  */
 function scanRawKeyForIsolation(s: ScannerState): { key: string; polluted: boolean } {
   if (s.text.charCodeAt(s.pos) !== 0x22) throw new Error("キーの構文が不正です");
@@ -913,8 +917,27 @@ function scanRawKeyForIsolation(s: ScannerState): { key: string; polluted: boole
       }
       return { key: out, polluted };
     }
+    if (ch >= 0xd800 && ch <= 0xdbff) {
+      const next = s.text.charCodeAt(s.pos + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        out += s.text.slice(s.pos, s.pos + 2);
+        s.pos += 2;
+        continue;
+      }
+      polluted = true;
+      out += s.text[s.pos];
+      s.pos += 1;
+      continue;
+    }
+    if (ch >= 0xdc00 && ch <= 0xdfff) {
+      polluted = true;
+      out += s.text[s.pos];
+      s.pos += 1;
+      continue;
+    }
     if (ch === 0x5c) {
       s.pos += 1;
+      if (s.pos >= s.text.length) throw new Error("キーが途中で終了しています");
       const esc = s.text.charCodeAt(s.pos);
       s.pos += 1;
       if (esc === 0x75) {
@@ -924,10 +947,33 @@ function scanRawKeyForIsolation(s: ScannerState): { key: string; polluted: boole
         }
         const code = Number.parseInt(hex, 16);
         s.pos += 4;
-        if (code < 0x20 || code === 0x7f || (code >= 0xd800 && code <= 0xdfff)) {
+        if (code >= 0xd800 && code <= 0xdbff) {
+          if (
+            s.pos + 6 <= s.text.length &&
+            s.text.charCodeAt(s.pos) === 0x5c &&
+            s.text.charCodeAt(s.pos + 1) === 0x75
+          ) {
+            const lowHex = s.text.slice(s.pos + 2, s.pos + 6);
+            if (/^[0-9A-Fa-f]{4}$/.test(lowHex)) {
+              const lowCode = Number.parseInt(lowHex, 16);
+              if (lowCode >= 0xdc00 && lowCode <= 0xdfff) {
+                out += String.fromCharCode(code, lowCode);
+                s.pos += 6;
+                continue;
+              }
+            }
+          }
           polluted = true;
+          out += String.fromCharCode(code);
+        } else if (code >= 0xdc00 && code <= 0xdfff) {
+          polluted = true;
+          out += String.fromCharCode(code);
+        } else if (code < 0x20 || code === 0x7f) {
+          polluted = true;
+          out += String.fromCharCode(code);
+        } else {
+          out += String.fromCharCode(code);
         }
-        out += String.fromCharCode(code);
       } else if (esc === 0x22) out += '"';
       else if (esc === 0x5c) out += "\\";
       else if (esc === 0x2f) out += "/";
@@ -936,7 +982,7 @@ function scanRawKeyForIsolation(s: ScannerState): { key: string; polluted: boole
         out += String.fromCharCode(esc);
       }
     } else {
-      if (ch < 0x20 || ch === 0x7f || (ch >= 0xd800 && ch <= 0xdfff)) polluted = true;
+      if (ch < 0x20 || ch === 0x7f) polluted = true;
       out += s.text[s.pos];
       s.pos += 1;
     }
@@ -945,6 +991,10 @@ function scanRawKeyForIsolation(s: ScannerState): { key: string; polluted: boole
 }
 
 function skipRawJsonValue(s: ScannerState, depth: number): void {
+  s.nodes += 1;
+  if (s.nodes > s.maxNodes) {
+    throw new Error("保存データ合算ノード数が上限を超えています");
+  }
   skipWs(s);
   if (s.pos >= s.text.length) throw new Error("JSON が途中で終了しています");
   const ch = s.text.charCodeAt(s.pos);
@@ -995,6 +1045,8 @@ function skipRawJsonValue(s: ScannerState, depth: number): void {
     }
     throw new Error("文字列が閉じられていません");
   }
+  // Primitive token: must be non-empty!
+  const start = s.pos;
   while (s.pos < s.text.length) {
     const c = s.text.charCodeAt(s.pos);
     if (
@@ -1006,9 +1058,12 @@ function skipRawJsonValue(s: ScannerState, depth: number): void {
       c === 0x0a ||
       c === 0x0d
     ) {
-      return;
+      break;
     }
     s.pos += 1;
+  }
+  if (s.pos === start) {
+    throw new Error("空の JSON 値が含まれています");
   }
 }
 
@@ -1038,7 +1093,8 @@ export function scanStorageEnvelopeSafety(raw: string): StorageEnvelopeScanResul
       root.version !== CEL_LIGHTTABLE_STORE_VERSION ||
       typeof root.projects !== "object" ||
       root.projects === null ||
-      Array.isArray(root.projects)
+      Array.isArray(root.projects) ||
+      Object.keys(root).some((k) => k !== "schema" && k !== "version" && k !== "projects")
     ) {
       return {
         envelopeOk: false,
@@ -1084,10 +1140,7 @@ export function scanStorageEnvelopeSafety(raw: string): StorageEnvelopeScanResul
     let versionVal: unknown;
     let sawProjects = false;
     const topSeen = new Set<string>();
-    const rawProjectSlices = new Map<
-      string,
-      { slice: string; keyPolluted: boolean; dup: boolean }
-    >();
+    const rawProjectSlices = new Map<string, { slice: string; nodeCount: number }>();
 
     skipWs(s);
     if (s.text.charCodeAt(s.pos) === 0x7d) {
@@ -1118,6 +1171,14 @@ export function scanStorageEnvelopeSafety(raw: string): StorageEnvelopeScanResul
           while (true) {
             skipWs(s);
             const pKeyInfo = scanRawKeyForIsolation(s);
+            // Direct pollution or duplicate key under `projects` compromises the whole envelope!
+            if (pKeyInfo.polluted || rawProjectSlices.has(pKeyInfo.key)) {
+              return {
+                envelopeOk: false,
+                envelopeError: "保存データに汚染キーまたは重複した作品キーが含まれています。",
+                projects: new Map(),
+              };
+            }
             skipWs(s);
             if (s.text.charCodeAt(s.pos) !== 0x3a) {
               return { envelopeOk: false, envelopeError: full.error, projects };
@@ -1125,18 +1186,13 @@ export function scanStorageEnvelopeSafety(raw: string): StorageEnvelopeScanResul
             s.pos += 1;
             skipWs(s);
             const start = s.pos;
+            const beforeNodes = s.nodes;
             skipRawJsonValue(s, 2);
             const slice = s.text.slice(start, s.pos);
-            const dup = rawProjectSlices.has(pKeyInfo.key);
-            if (dup) {
-              rawProjectSlices.set(pKeyInfo.key, { slice: "", keyPolluted: true, dup: true });
-            } else {
-              rawProjectSlices.set(pKeyInfo.key, {
-                slice,
-                keyPolluted: pKeyInfo.polluted,
-                dup: false,
-              });
-            }
+            rawProjectSlices.set(pKeyInfo.key, {
+              slice,
+              nodeCount: s.nodes - beforeNodes,
+            });
             skipWs(s);
             const pSep = s.text.charCodeAt(s.pos);
             if (pSep === 0x2c) {
@@ -1152,12 +1208,19 @@ export function scanStorageEnvelopeSafety(raw: string): StorageEnvelopeScanResul
         } else {
           s.pos += 1;
         }
-      } else {
+      } else if (key === "schema" || key === "version") {
         const start = s.pos;
         skipRawJsonValue(s, 1);
         const slice = s.text.slice(start, s.pos);
         if (key === "schema") schemaVal = JSON.parse(slice);
         if (key === "version") versionVal = JSON.parse(slice);
+      } else {
+        // Reject unknown top-level keys inside the envelope fallback!
+        return {
+          envelopeOk: false,
+          envelopeError: "保存データに未知のルートキーが含まれています。",
+          projects: new Map(),
+        };
       }
 
       skipWs(s);
@@ -1184,13 +1247,13 @@ export function scanStorageEnvelopeSafety(raw: string): StorageEnvelopeScanResul
 
     let totalNodes = 2;
     for (const [pKey, info] of rawProjectSlices.entries()) {
-      if (info.keyPolluted || info.dup) {
-        projects.set(pKey, {
-          rawSlice: "",
-          valid: false,
-          error: "作品データに汚染キーまたは重複キーが含まれていたため隔離しました。",
-        });
-        continue;
+      totalNodes += info.nodeCount;
+      if (totalNodes > STORAGE_SCAN_LIMITS.maxNodes) {
+        return {
+          envelopeOk: false,
+          envelopeError: "保存データ合算ノード数が上限を超えています。",
+          projects: new Map(),
+        };
       }
       const subScan = scanSafeJsonRaw(info.slice, {
         maxBytes: STORAGE_SCAN_LIMITS.maxBytes,
@@ -1199,23 +1262,15 @@ export function scanStorageEnvelopeSafety(raw: string): StorageEnvelopeScanResul
       });
       if (!subScan.ok) {
         projects.set(pKey, {
-          rawSlice: "",
+          rawSlice: info.slice,
           valid: false,
           error: subScan.error,
         });
         continue;
       }
-      totalNodes += subScan.nodeCount;
-      if (totalNodes > STORAGE_SCAN_LIMITS.maxNodes) {
-        return {
-          envelopeOk: false,
-          envelopeError: "保存データ合算ノード数が上限を超えています。",
-          projects: new Map(),
-        };
-      }
       const val = validateLightTableProjectData(subScan.data);
       if (!val.ok) {
-        projects.set(pKey, { rawSlice: "", valid: false, error: val.error });
+        projects.set(pKey, { rawSlice: info.slice, valid: false, error: val.error });
       } else {
         projects.set(pKey, { rawSlice: info.slice, valid: true, data: val.data });
       }
@@ -1458,7 +1513,7 @@ export function importLightTablePackJson(
 // =========================================================================
 
 const FILE_URI_WITH_SPACES_RE =
-  /file:\/\/(?:localhost)?\/(?:[^\r\n"'<>]*?\.(?:json|csv|md|svg|png|jpg|jpeg|webp|avif|psd|xdts|sht|txt))(?=$|[\s"'<>),;])/gi;
+  /file:\/\/(?:localhost)?\/(?:[^\r\n"'<>]*?\.(?:json|csv|md|svg|png|jpg|jpeg|webp|avif|psd|xdts|sht|txt))(?=$|[\s"'<>),;。、）」』】！？：；])/gi;
 const FILE_URI_GENERIC_RE = /file:\/\/(?:localhost)?\/[^\s"'<>),;]+/gi;
 const UNC_PATH_RE = /\\\\[A-Za-z0-9._-]+\\[A-Za-z0-9._$-]+(?:\\[^\s"'<>),;]+)*/g;
 const WIN_DRIVE_PATH_RE = /[A-Za-z]:\\(?:[^\s"'<>),;\\]+\\)*[^\s"'<>),;\\]*/g;
@@ -1519,7 +1574,7 @@ function stripControlChars(input: string, replaceWith: string, allowTabNewline =
 
 function escapeMarkdownSinglePass(raw: string): string {
   const cleaned = stripControlChars(stripLocalPaths(raw), " ", false);
-  return cleaned.replace(/[\\`*_{}[\]()#+\-.!|>]/g, (m) => `\\${m}`);
+  return cleaned.replace(/[\\`*_{}[\]()#+\-.!|<>]/g, (m) => `\\${m}`);
 }
 
 function escapeXmlSinglePass(raw: string): string {

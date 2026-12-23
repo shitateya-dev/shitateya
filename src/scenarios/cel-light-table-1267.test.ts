@@ -426,6 +426,15 @@ function fireReactFocus(el: MiniElement) {
   });
 }
 
+function fireReactBlur(el: MiniElement) {
+  el.blur();
+  const props = getReactEventProps(el);
+  const onBlur = props.onBlur as ((e: unknown) => void) | undefined;
+  act(() => {
+    onBlur?.({ target: el, currentTarget: el });
+  });
+}
+
 function fireReactClick(el: MiniElement) {
   const props = getReactEventProps(el);
   const onClick = props.onClick as ((e: unknown) => void) | undefined;
@@ -1101,9 +1110,27 @@ describe("Issue #1267: 2Dアニメ・ライトテーブル＆多段オニオン�
     const tooBig = `${bigRaw}${" ".repeat(MAX_LT_STORAGE_BYTES - Buffer.byteLength(bigRaw, "utf8") + 10)}`;
     expect(scanStorageEnvelopeSafety(tooBig).envelopeOk).toBe(false);
 
-    // 5) Per-project corruption isolation: A polluted, B clean -> B editable, A locked & persists across A -> B -> A!
+    // 5) Direct pollution key / duplicate key under `projects` -> whole envelope quarantine
+    const directPollutedRaw = `{"schema":"${CEL_LIGHTTABLE_STORE_SCHEMA}","version":1,"projects":{"__proto__":{},"good":${validSlice}}}`;
+    expect(scanStorageEnvelopeSafety(directPollutedRaw).envelopeOk).toBe(false);
+    const dupProjKeyRaw = `{"schema":"${CEL_LIGHTTABLE_STORE_SCHEMA}","version":1,"projects":{"good":${validSlice},"good":${validSlice}}}`;
+    expect(scanStorageEnvelopeSafety(dupProjKeyRaw).envelopeOk).toBe(false);
+    const unknownRootRaw = `{"schema":"${CEL_LIGHTTABLE_STORE_SCHEMA}","version":1,"extra":1,"projects":{"good":${validSlice}}}`;
+    expect(scanStorageEnvelopeSafety(unknownRootRaw).envelopeOk).toBe(false);
+    const emptyValRaw = `{"schema":"${CEL_LIGHTTABLE_STORE_SCHEMA}","version":1,"projects":{"bad":,"good":${validSlice}}}`;
+    expect(scanStorageEnvelopeSafety(emptyValRaw).envelopeOk).toBe(false);
+
+    // Valid emoji surrogate-pair projectId key must NOT be falsely quarantined!
+    const emojiRaw = `{"schema":"${CEL_LIGHTTABLE_STORE_SCHEMA}","version":1,"projects":{"🎬案A":${validSlice}}}`;
+    const emojiScan = scanStorageEnvelopeSafety(emojiRaw);
+    expect(emojiScan.envelopeOk).toBe(true);
+    expect(emojiScan.projects.get("🎬案A")?.valid).toBe(true);
+
+    // Per-project corruption isolation: bad VALUE has duplicate inner key + raw control char;
+    // writing clean sibling `good` preserves bad's EXACT verbatim raw slice (no silent repair / no drop / no __proto__ re-insert)!
     celLightTableActions.resetForTest();
-    const isolatedRaw = `{"schema":"${CEL_LIGHTTABLE_STORE_SCHEMA}","version":1,"projects":{"bad":{"__proto__":{}},"good":${validSlice}}}`;
+    const badSliceVerbatim = `{"settings":{},"pins":[],"pins":[],"bad":"a\x07b","num":1e999}`;
+    const isolatedRaw = `{"schema":"${CEL_LIGHTTABLE_STORE_SCHEMA}","version":1,"projects":{"bad":${badSliceVerbatim},"good":${validSlice}}}`;
     storage.setItem(CEL_LIGHTTABLE_STORAGE_KEY, isolatedRaw);
 
     // Read twice consecutively (must stay loadCorrupted: true!)
@@ -1112,12 +1139,38 @@ describe("Issue #1267: 2Dアニメ・ライトテーブル＆多段オニオン�
     expect(getCelLightTableSnapshot("good").loadCorrupted).toBe(false);
     expect(getCelLightTableSnapshot("good").pins[0]?.label).toBe("既存A");
 
-    // Normal edit on bad rejected; normal edit on good succeeds without erasing bad!
+    // Normal edit on bad rejected; normal edit on good succeeds without erasing/repairing bad!
     expect(celLightTableActions.addPin("bad", { sourceFrame: 1, totalFrames: 120 }).ok).toBe(false);
     expect(
       celLightTableActions.addPin("good", { sourceFrame: 7, label: "追加B", totalFrames: 120 }).ok,
     ).toBe(true);
     expect(getCelLightTableSnapshot("bad").loadCorrupted).toBe(true);
+    const afterSiblingWrite = storage.getItem(CEL_LIGHTTABLE_STORAGE_KEY) ?? "";
+    expect(afterSiblingWrite).toContain(`"bad":${badSliceVerbatim}`);
+    expect(afterSiblingWrite).not.toContain('"__proto__"');
+
+    // Resetting ONLY corrupted project `bad` recovers without pushing an empty Undo entry & preserves `good`!
+    celLightTableActions.resetProject("bad");
+    expect(getCelLightTableSnapshot("bad").loadCorrupted).toBe(false);
+    expect(getCelLightTableSnapshot("bad").undoCount).toBe(0);
+    expect(getCelLightTableSnapshot("good").pins.length).toBe(2);
+
+    // No-op updateSettings / updatePin must NOT push empty Undo or clear Redo!
+    const preNoopUndo = getCelLightTableSnapshot("good").undoCount;
+    celLightTableActions.updateSettings("good", {
+      baseOpacityPct: getCelLightTableSnapshot("good").settings.baseOpacityPct,
+    });
+    expect(getCelLightTableSnapshot("good").undoCount).toBe(preNoopUndo);
+    expect(celLightTableActions.undo("good").ok).toBe(true);
+    expect(getCelLightTableSnapshot("good").redoCount).toBe(1);
+    celLightTableActions.updateSettings("good", {
+      baseOpacityPct: getCelLightTableSnapshot("good").settings.baseOpacityPct,
+    });
+    expect(getCelLightTableSnapshot("good").redoCount).toBe(1);
+
+    // Re-seed corrupted `bad` for StrictMode single role="alert" + A->B->A test
+    celLightTableActions.resetForTest();
+    storage.setItem(CEL_LIGHTTABLE_STORAGE_KEY, isolatedRaw);
 
     // Mount StrictMode on bad -> single role="alert" rendered
     const { root, container } = mountStrict(
@@ -1171,6 +1224,9 @@ describe("Issue #1267: 2Dアニメ・ライトテーブル＆多段オニオン�
     expect(stripLocalPaths("file:///Users/alice/my pack.json 正面/引き 1/3")).toBe(
       "[local-path] 正面/引き 1/3",
     );
+    expect(stripLocalPaths("参照: file:///Users/alice/my scene.json。確認済")).toBe(
+      "参照: [local-path]。確認済",
+    );
     expect(stripLocalPaths("\\\\server\\share\\dir\\file.json 確認済")).toBe("[local-path] 確認済");
 
     const data = {
@@ -1204,10 +1260,17 @@ describe("Issue #1267: 2Dアニメ・ライトテーブル＆多段オニオン�
     expect(csv).not.toContain("/Users/");
     expect(csv).toContain("1/2");
 
-    // Markdown: zero NaN leak, finite fallback "—"
-    const md = exportLightTableMarkdown(data, layers, 120, 0);
+    // Markdown: zero NaN leak, finite fallback "—", `<` escaped
+    const md = exportLightTableMarkdown(
+      { ...data, pins: [{ ...data.pins[0], label: "<script>alert(1)</script>" }] },
+      layers,
+      120,
+      0,
+    );
     expect(md).not.toContain("NaN");
     expect(md).not.toContain("/Users/");
+    expect(md).not.toContain("<script>");
+    expect(md).toContain("\\<script\\>");
     expect(md).toContain("—");
 
     // SVG: standalone HEX colors (no var(--...)), XML escaped, no NaN
@@ -1264,6 +1327,22 @@ describe("Issue #1267: 2Dアニメ・ライトテーブル＆多段オニオン�
     });
     expect(container.querySelector('[role="alert"]')?.textContent).toContain("空");
     expect(fileInput.value).toBe("");
+
+    // Toggle button closing share drawer MUST abort active FileReader!
+    fireReactFileChange(fileInput, { size: 120, name: "toggle-abort.json" });
+    const reader3 = activeFileReaders[2];
+    fireReactClick(
+      must(container.querySelector('[data-testid="cel-lt-share-toggle"]'), "share toggle close"),
+    );
+    expect(reader3.aborted).toBe(true);
+    act(() => {
+      reader3.triggerLoad(pack);
+    });
+    expect(getCelLightTableSnapshot("io-proj").pins.length).toBe(0);
+    // Re-open share drawer for download tests
+    fireReactClick(
+      must(container.querySelector('[data-testid="cel-lt-share-toggle"]'), "share toggle reopen"),
+    );
 
     // Blob download tracking + exception try/finally immediate revoke
     const dlBtn = must(container.querySelector('[data-testid="cel-lt-download-btn"]'), "dl btn");
@@ -1357,6 +1436,27 @@ describe("Issue #1267: 2Dアニメ・ライトテーブル＆多段オニオン�
     expect(container.querySelector('[data-testid="cel-lt-share-drawer"]')).toBeNull();
     expect(onClose).not.toHaveBeenCalled();
 
+    // Open delete confirm, lock pin externally, confirm -> modal closes & alert is visible
+    fireReactClick(
+      must(container.querySelector(`[data-testid="cel-lt-pin-del-${pinId}"]`), "del btn lock"),
+    );
+    expect(container.querySelector('[data-testid="cel-lt-delete-confirm"]')).not.toBeNull();
+    act(() => {
+      celLightTableActions.updatePin("tab-proj", pinId, { locked: true });
+    });
+    fireReactClick(
+      must(container.querySelector('[data-testid="cel-lt-delete-confirm-btn"]'), "del confirm btn"),
+    );
+    expect(container.querySelector('[data-testid="cel-lt-delete-confirm"]')).toBeNull();
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain("ロック");
+    act(() => {
+      celLightTableActions.updatePin("tab-proj", pinId, { locked: false });
+    });
+
+    // Focus then blur releases activeDraftField Escape layer immediately
+    fireReactFocus(labelInput);
+    fireReactBlur(labelInput);
+
     // Open delete confirm, then delete pin externally -> confirm modal auto-clears!
     fireReactClick(
       must(container.querySelector(`[data-testid="cel-lt-pin-del-${pinId}"]`), "del btn 2"),
@@ -1367,11 +1467,7 @@ describe("Issue #1267: 2Dアニメ・ライトテーブル＆多段オニオン�
     });
     expect(container.querySelector('[data-testid="cel-lt-delete-confirm"]')).toBeNull();
 
-    // Next Escape blurs the previously focused input first (modal remains open), then closes modal
-    act(() => {
-      invokeTopModalEscapeHandler();
-    });
-    expect(onClose).toHaveBeenCalledTimes(0);
+    // Since labelInput already blurred, the VERY NEXT Escape closes parent modal directly!
     act(() => {
       invokeTopModalEscapeHandler();
     });

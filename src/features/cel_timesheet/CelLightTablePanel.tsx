@@ -211,6 +211,9 @@ export function CelLightTablePanel({
   const lastRafTimeRef = useRef<number | null>(null);
   const accumMsRef = useRef<number>(0);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const addFrameInputRef = useRef<HTMLInputElement | null>(null);
+  const addLabelInputRef = useRef<HTMLInputElement | null>(null);
+  const editLabelInputRef = useRef<HTMLInputElement | null>(null);
   const activeReaderRef = useRef<FileReader | null>(null);
   const importReqTokenRef = useRef(0);
   const pendingDownloadsRef = useRef<PendingDownload[]>([]);
@@ -465,10 +468,13 @@ export function CelLightTablePanel({
     if (!activeDraftField) return false;
     if (activeDraftField === "add-frame") {
       setPinFrameDraft(String(Math.max(1, currentSourceFrame + 1)));
+      addFrameInputRef.current?.blur?.();
     } else if (activeDraftField === "add-label") {
       setPinLabelDraft("");
+      addLabelInputRef.current?.blur?.();
     } else if (activeDraftField === "edit-label") {
       setSelectedLabelDraft(selectedPin?.label ?? "");
+      editLabelInputRef.current?.blur?.();
     }
     setActiveDraftField(null);
     return true;
@@ -623,10 +629,10 @@ export function CelLightTablePanel({
     }
     stopFlipbook();
     setFlipbookStepIdx(null);
-    const ok = applyResult(celLightTableActions.deletePin(normProjectId, confirmTargetPin.pinId));
-    if (ok) {
-      setDeleteConfirmId(null);
-    }
+    const res = celLightTableActions.deletePin(normProjectId, confirmTargetPin.pinId);
+    applyResult(res);
+    // Close modal even when rejected (e.g. locked externally) so the alert behind it becomes visible.
+    setDeleteConfirmId(null);
   };
 
   const handleResetTransforms = () => {
@@ -1009,7 +1015,12 @@ export function CelLightTablePanel({
                 type="button"
                 data-testid="cel-lt-share-toggle"
                 onKeyDown={guardButtonKeyDown}
-                onClick={() => setShareOpen((prev) => !prev)}
+                onClick={() => {
+                  setShareOpen((prev) => {
+                    if (prev) abortActiveImport();
+                    return !prev;
+                  });
+                }}
                 className="inline-flex items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-0.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
               >
                 <Share2 className="h-3 w-3" />
@@ -1543,6 +1554,7 @@ export function CelLightTablePanel({
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
             <input
+              ref={addFrameInputRef}
               type="number"
               data-testid="cel-lt-pin-frame-input"
               aria-label="ピン留めするコマ番号"
@@ -1551,11 +1563,13 @@ export function CelLightTablePanel({
               value={pinFrameDraft}
               disabled={lt.loadCorrupted}
               onFocus={() => setActiveDraftField("add-frame")}
+              onBlur={() => setActiveDraftField((cur) => (cur === "add-frame" ? null : cur))}
               onChange={(e) => setPinFrameDraft(e.target.value)}
               onKeyDown={(e) => guardInputKeyDown(e, handleAddPin, revertActiveDraft)}
               className="w-[64px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1 text-[11px] tabular-nums text-[var(--text-primary)]"
             />
             <input
+              ref={addLabelInputRef}
               type="text"
               data-testid="cel-lt-pin-label-input"
               aria-label="ピン留めラベル"
@@ -1564,6 +1578,7 @@ export function CelLightTablePanel({
               value={pinLabelDraft}
               disabled={lt.loadCorrupted}
               onFocus={() => setActiveDraftField("add-label")}
+              onBlur={() => setActiveDraftField((cur) => (cur === "add-label" ? null : cur))}
               onChange={(e) => setPinLabelDraft(e.target.value)}
               onKeyDown={(e) => guardInputKeyDown(e, handleAddPin, revertActiveDraft)}
               className="min-w-[110px] flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1 text-[11px] text-[var(--text-primary)]"
@@ -1708,6 +1723,7 @@ export function CelLightTablePanel({
             </div>
             <div className="flex items-center gap-1.5">
               <input
+                ref={editLabelInputRef}
                 type="text"
                 data-testid="cel-lt-edit-label"
                 aria-label="選択ピンのラベル"
@@ -1715,6 +1731,7 @@ export function CelLightTablePanel({
                 value={selectedLabelDraft}
                 disabled={lt.loadCorrupted || selectedPin.locked}
                 onFocus={() => setActiveDraftField("edit-label")}
+                onBlur={() => setActiveDraftField((cur) => (cur === "edit-label" ? null : cur))}
                 onChange={(e) => setSelectedLabelDraft(e.target.value)}
                 onKeyDown={(e) =>
                   guardInputKeyDown(e, handleCommitSelectedLabel, revertActiveDraft)
@@ -1971,6 +1988,7 @@ export function CelLightTablePanel({
               <button
                 type="button"
                 data-testid="cel-lt-delete-confirm-btn"
+                onKeyDown={guardButtonKeyDown}
                 onClick={handleConfirmDeletePin}
                 className="rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-3 py-1 text-[11px] font-semibold text-[var(--btn-danger-fg)] hover:bg-[var(--btn-danger-bg-hover)]"
               >
