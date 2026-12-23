@@ -33,7 +33,7 @@ pub use beat_detector::BeatDetectionAdapter;
 pub use cel_timesheet_renderer::{
     composite_cel_timesheet_frame_rgba, export_cel_timesheet_mp4_with_speed,
 };
-pub use export_finishing::parse_ebur128_summary;
+pub use export_finishing::{parse_ebur128_summary, parse_loudnorm_json};
 pub use ffmpeg_exporter::FfmpegVideoExporter;
 pub use frame_rate_probe::FfprobeFrameRateProbe;
 pub use frame_renderer::{Model3dAwareTimelineFrameRenderer, RealTimelineFrameRenderer};

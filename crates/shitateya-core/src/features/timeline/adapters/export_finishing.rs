@@ -275,8 +275,9 @@ pub(super) fn prepare_loudness_without_audio(encoding: &ResolvedVideoEncoding) -
 }
 
 /// loudnorm の測定結果（JSON）を読む。測定値の項目が欠けていたり数でなかったりしたら `None`。
-/// 無音のときに loudnorm が出す `-inf` だけは、無音として読む。
-fn parse_loudnorm_json(stderr: &str) -> Option<LoudnessMeasurement> {
+/// 無音判定の対象（`input_i` が `-inf` または絶対ゲート未満）で loudnorm が出す `-inf` は無音として読むが、
+/// 可聴域にもかかわらず真のピーク・ラウドネスレンジ・しきい値が非有限値なら不完全な結果として `None` を返す。
+pub fn parse_loudnorm_json(stderr: &str) -> Option<LoudnessMeasurement> {
     let key_at = stderr.rfind("\"input_i\"")?;
     let start = stderr[..key_at].rfind('{')?;
     let end = key_at + stderr[key_at..].find('}')?;
@@ -285,15 +286,26 @@ fn parse_loudnorm_json(stderr: &str) -> Option<LoudnessMeasurement> {
         let value = json.get(key)?.as_str()?.trim().parse::<f64>().ok()?;
         (value.is_finite() || value == f64::NEG_INFINITY).then_some(value)
     };
-    Some(LoudnessMeasurement {
-        integrated_lufs: field("input_i")?,
-        true_peak_dbtp: field("input_tp")?,
-        loudness_range_lu: field("input_lra")?.max(0.0),
-        threshold_lufs: field("input_thresh")?,
-        target_offset_lu: field("target_offset")
-            .filter(|offset| offset.is_finite())
-            .unwrap_or(0.0),
-    })
+    let integrated_lufs = field("input_i")?;
+    let true_peak_dbtp = field("input_tp")?;
+    let raw_lra = field("input_lra")?;
+    let threshold_lufs = field("input_thresh")?;
+    let target_offset_lu = field("target_offset")
+        .filter(|offset| offset.is_finite())
+        .unwrap_or(0.0);
+    let measurement = LoudnessMeasurement {
+        integrated_lufs,
+        true_peak_dbtp,
+        loudness_range_lu: raw_lra.max(0.0),
+        threshold_lufs,
+        target_offset_lu,
+    };
+    if !measurement.is_effectively_silent()
+        && (!true_peak_dbtp.is_finite() || !raw_lra.is_finite() || !threshold_lufs.is_finite())
+    {
+        return None;
+    }
+    Some(measurement)
 }
 
 /// ebur128 の標準エラー出力にある `Summary:` 以降から統合ラウドネスと真のピークを読む。
