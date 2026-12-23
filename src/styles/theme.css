@@ -461,3 +461,26 @@ input[type="range"].st-range::-moz-range-thumb {
   border: 1px solid #141518;
   border-radius: 1px;
 }
+
+input[type="range"].st-range:disabled {
+  cursor: not-allowed;
+  opacity: 1;
+}
+
+input[type="range"].st-range:disabled::-webkit-slider-runnable-track {
+  background: var(--select-border-disabled);
+}
+
+input[type="range"].st-range:disabled::-webkit-slider-thumb {
+  background: var(--select-fg-disabled);
+  border-color: var(--select-border-disabled);
+}
+
+input[type="range"].st-range:disabled::-moz-range-track {
+  background: var(--select-border-disabled);
+}
+
+input[type="range"].st-range:disabled::-moz-range-thumb {
+  background: var(--select-fg-disabled);
+  border-color: var(--select-border-disabled);
+}

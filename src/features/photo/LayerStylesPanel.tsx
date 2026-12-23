@@ -58,7 +58,7 @@ function StyleColorRow({ label, value, testId, disabled = false, onChange }: Col
           disabled={disabled}
           value={value}
           onChange={(e) => onChange(e.target.value)}
-          className="h-5 w-7 cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-0.5 disabled:opacity-45"
+          className="h-5 w-7 cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-0.5 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
         />
         <span className="w-[54px] text-right font-mono text-[10px] uppercase text-[var(--text-primary)] tabular-nums">
           {value}
@@ -102,7 +102,7 @@ function SegmentedOptionRow<T extends string>({
               data-testid={`${dataAttrPrefix}-${option.id}`}
               aria-pressed={selected}
               onClick={() => onChange(option.id)}
-              className={`h-[22px] rounded-[2px] border px-1 text-[10px] font-medium transition-colors disabled:opacity-45 ${
+              className={`h-[22px] rounded-[2px] border px-1 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                 selected
                   ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                   : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -203,7 +203,7 @@ export function LayerStylesPanel({
             aria-hidden="true"
             className={`inline-flex h-4 min-w-[20px] shrink-0 items-center justify-center rounded-[2px] border px-1 font-serif text-[10px] font-bold italic ${
               fxActive
-                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--accent-focus)]"
+                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--tone-blue-fg)]"
                 : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-muted)]"
             }`}
           >
@@ -214,13 +214,13 @@ export function LayerStylesPanel({
               <span className="truncate">レイヤースタイル</span>
               <span
                 data-testid="layer-styles-count"
-                className="rounded-[2px] bg-[var(--bg-panel)] px-1 py-0 font-mono text-[9px] text-[var(--text-secondary)] tabular-nums"
+                className="rounded-[2px] bg-[var(--bg-panel)] px-1 py-0 font-mono text-[10px] text-[var(--text-secondary)] tabular-nums"
               >
                 {enabledCount}/{LAYER_STYLE_CATALOG.length}
               </span>
             </div>
             {layerName && (
-              <div className="truncate text-[9px] text-[var(--text-muted)]">{layerName}</div>
+              <div className="truncate text-[10px] text-[var(--text-muted)]">{layerName}</div>
             )}
           </div>
         </div>
@@ -233,10 +233,10 @@ export function LayerStylesPanel({
           aria-label="レイヤースタイル全体有効切替"
           title={config.enabled ? "全レイヤースタイルを一時無効化" : "レイヤースタイルを有効化"}
           onClick={handleToggleMaster}
-          className={`flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors disabled:opacity-45 ${
+          className={`flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
             config.enabled
               ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
-              : "border-[var(--status-warn)] bg-[rgba(217,164,65,0.14)] text-[var(--status-warn)]"
+              : "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
           }`}
         >
           {config.enabled ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
@@ -252,7 +252,7 @@ export function LayerStylesPanel({
           data-testid="layer-styles-copy-button"
           onClick={handleCopy}
           title="このレイヤーのスタイルをクリップボードへコピー"
-          className="flex h-[24px] items-center justify-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-45"
+          className="flex h-[24px] items-center justify-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
         >
           <ClipboardCopy className="h-3 w-3 shrink-0" />
           <span className="truncate">コピー</span>
@@ -267,7 +267,7 @@ export function LayerStylesPanel({
               ? "コピー済みのレイヤースタイルを適用"
               : "先に別レイヤーでスタイルをコピーしてください"
           }
-          className="flex h-[24px] items-center justify-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-45"
+          className="flex h-[24px] items-center justify-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
         >
           <ClipboardPaste className="h-3 w-3 shrink-0" />
           <span className="truncate">貼付</span>
@@ -278,7 +278,7 @@ export function LayerStylesPanel({
           data-testid="layer-styles-reset-button"
           onClick={handleReset}
           title="全レイヤースタイルを初期状態へリセット"
-          className="flex h-[24px] items-center justify-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--status-danger)] hover:text-[var(--status-danger)] disabled:opacity-45"
+          className="flex h-[24px] items-center justify-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--btn-danger-border)] hover:text-[var(--btn-danger-fg)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
         >
           <RotateCcw className="h-3 w-3 shrink-0" />
           <span className="truncate">リセット</span>
@@ -290,7 +290,7 @@ export function LayerStylesPanel({
         data-testid="layer-styles-preview-badge"
         className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-2"
       >
-        <div className="mb-1 flex items-center justify-between text-[9px] text-[var(--text-muted)]">
+        <div className="mb-1 flex items-center justify-between text-[10px] text-[var(--text-muted)]">
           <span>ライブ fx プレビュー</span>
           <span className="truncate font-mono">
             {!config.enabled
@@ -330,7 +330,7 @@ export function LayerStylesPanel({
       {!config.enabled && enabledCount > 0 && (
         <div
           data-testid="layer-styles-bypass-banner"
-          className="rounded-[2px] border border-[var(--status-warn)] bg-[rgba(217,164,65,0.1)] px-2 py-1 text-[10px] text-[var(--status-warn)]"
+          className="rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-2 py-1 text-[10px] text-[var(--tone-amber-fg)]"
         >
           レイヤースタイル全体を一時無効化しています（元画素を劣化なしで表示中）
         </div>
@@ -354,14 +354,14 @@ export function LayerStylesPanel({
                 aria-pressed={isMatched}
                 onClick={() => handlePresetClick(preset.id)}
                 title={preset.description}
-                className={`flex items-center justify-between gap-2 rounded-[2px] border px-2 py-1 text-left transition-colors disabled:opacity-45 ${
+                className={`flex items-center justify-between gap-2 rounded-[2px] border px-2 py-1 text-left transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                   isMatched
                     ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                     : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                 }`}
               >
                 <span className="truncate text-[10px] font-medium">{preset.label}</span>
-                <span className="shrink-0 font-mono text-[9px] text-[var(--text-muted)]">
+                <span className="shrink-0 font-mono text-[10px] text-[var(--text-muted)]">
                   {preset.englishLabel}
                 </span>
               </button>
@@ -373,11 +373,17 @@ export function LayerStylesPanel({
       {/* Classic 6-Style Checklist */}
       <div
         data-testid="layer-styles-checklist"
-        className={`rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-1 transition-opacity ${
-          config.enabled ? "" : "opacity-60"
+        className={`rounded-[2px] border p-1 transition-colors ${
+          config.enabled
+            ? "border-[var(--border-default)] bg-[var(--bg-panel)]"
+            : "border-[var(--select-border-disabled)] bg-[var(--select-bg-disabled)] text-[var(--select-fg-disabled)]"
         }`}
       >
-        <div className="px-1.5 pb-1 text-[9px] font-semibold uppercase tracking-wide text-[var(--text-muted)]">
+        <div
+          className={`px-1.5 pb-1 text-[10px] font-semibold uppercase tracking-wide ${
+            config.enabled ? "text-[var(--text-muted)]" : "text-[var(--select-fg-disabled)]"
+          }`}
+        >
           スタイル一覧 (fx)
         </div>
         <div className="space-y-0.5">
@@ -391,9 +397,13 @@ export function LayerStylesPanel({
                 data-layer-style-row={item.key}
                 data-layer-style-enabled={isChecked ? "true" : "false"}
                 className={`flex items-center gap-1.5 rounded-[2px] px-1.5 py-1 transition-colors ${
-                  isSelected
-                    ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
-                    : "hover:bg-[var(--bg-hover)] text-[var(--text-secondary)]"
+                  !config.enabled
+                    ? isSelected
+                      ? "bg-[var(--bg-active)] text-[var(--select-fg-disabled)]"
+                      : "text-[var(--select-fg-disabled)] hover:bg-[var(--bg-hover)]"
+                    : isSelected
+                      ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
+                      : "hover:bg-[var(--bg-hover)] text-[var(--text-secondary)]"
                 }`}
               >
                 <input
@@ -403,7 +413,7 @@ export function LayerStylesPanel({
                   data-layer-style-checkbox={item.key}
                   aria-label={`${item.label} を有効化`}
                   onChange={() => handleToggleSubStyle(item.key)}
-                  className="h-3.5 w-3.5 shrink-0 cursor-pointer accent-[var(--accent-focus)]"
+                  className="h-3.5 w-3.5 shrink-0 cursor-pointer accent-[var(--accent-focus)] disabled:cursor-not-allowed disabled:opacity-100"
                 />
                 <button
                   type="button"
@@ -411,16 +421,26 @@ export function LayerStylesPanel({
                   data-layer-style-select={item.key}
                   aria-current={isSelected ? "true" : undefined}
                   onClick={() => setActiveStyle(item.key)}
-                  className="flex min-w-0 flex-1 items-center justify-between gap-1 text-left"
+                  className="flex min-w-0 flex-1 items-center justify-between gap-1 text-left disabled:cursor-not-allowed disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                 >
                   <span
                     className={`truncate text-[11px] ${
-                      isChecked ? "font-medium text-[var(--text-primary)]" : ""
+                      !config.enabled
+                        ? "text-[var(--select-fg-disabled)]"
+                        : isChecked
+                          ? "font-medium text-[var(--text-primary)]"
+                          : ""
                     }`}
                   >
                     {item.label}
                   </span>
-                  <span className="shrink-0 font-mono text-[9px] text-[var(--text-muted)]">
+                  <span
+                    className={`shrink-0 font-mono text-[10px] ${
+                      config.enabled && !disabled
+                        ? "text-[var(--text-muted)]"
+                        : "text-[var(--select-fg-disabled)]"
+                    }`}
+                  >
                     {item.englishLabel}
                   </span>
                 </button>
@@ -441,12 +461,14 @@ export function LayerStylesPanel({
             <div className="truncate text-[11px] font-semibold text-[var(--text-primary)]">
               {activeMeta.label}
             </div>
-            <div className="truncate text-[9px] text-[var(--text-muted)]">{activeMeta.summary}</div>
+            <div className="truncate text-[10px] text-[var(--text-muted)]">
+              {activeMeta.summary}
+            </div>
           </div>
           <span
-            className={`shrink-0 rounded-[2px] px-1.5 py-0.5 text-[9px] font-semibold ${
+            className={`shrink-0 rounded-[2px] px-1.5 py-0.5 text-[10px] font-semibold ${
               config[activeStyle].enabled && config.enabled
-                ? "bg-[var(--accent-tint)] text-[var(--accent-focus)]"
+                ? "bg-[var(--accent-tint)] text-[var(--tone-blue-fg)]"
                 : "bg-[var(--bg-panel)] text-[var(--text-muted)]"
             }`}
           >

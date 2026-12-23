@@ -92,7 +92,7 @@ function StudioBipolarSlider({
           data-testid={`${testId}-value`}
           onDoubleClick={() => onChange(0)}
           title="ダブルクリックで 0 に戻す"
-          className="min-w-[44px] cursor-pointer rounded-[2px] border-0 bg-[var(--bg-panel)] px-1 py-0 text-right font-mono text-[10px] text-[var(--text-primary)] tabular-nums disabled:opacity-45"
+          className="min-w-[44px] cursor-pointer rounded-[2px] border border-transparent bg-[var(--bg-panel)] px-1 py-0 text-right font-mono text-[10px] text-[var(--text-primary)] tabular-nums disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
         >
           {formatSignedValue(value, suffix)}
         </button>
@@ -101,7 +101,9 @@ function StudioBipolarSlider({
         <div className="pointer-events-none relative h-[2px] w-full bg-[var(--border-default)]">
           <span className="absolute top-[-3px] left-1/2 h-[8px] w-[1px] bg-[var(--text-muted)]" />
           <span
-            className={`absolute top-0 h-[2px] ${trackAccentClass}`}
+            className={`absolute top-0 h-[2px] ${
+              disabled ? "bg-[var(--select-fg-disabled)]" : trackAccentClass
+            }`}
             style={{ left: `${fillLeftPct}%`, width: `${fillWidthPct}%` }}
           />
         </div>
@@ -116,7 +118,7 @@ function StudioBipolarSlider({
           disabled={disabled}
           onChange={(e) => onChange(Number.parseFloat(e.target.value))}
           onDoubleClick={() => onChange(0)}
-          className="st-range absolute inset-0 h-full w-full opacity-95"
+          className="st-range absolute inset-0 h-full w-full disabled:cursor-not-allowed disabled:opacity-100"
         />
       </div>
     </div>
@@ -254,7 +256,7 @@ export function LensPerspectivePanel({
             aria-hidden="true"
             className={`inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-[2px] border ${
               isActive
-                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--accent-focus)]"
+                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--tone-blue-fg)]"
                 : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-muted)]"
             }`}
           >
@@ -262,7 +264,7 @@ export function LensPerspectivePanel({
           </span>
           <span
             data-testid="lens-perspective-status-badge"
-            className="rounded-[2px] bg-[var(--bg-panel)] px-1 py-0 font-mono text-[9px] text-[var(--text-secondary)]"
+            className="rounded-[2px] bg-[var(--bg-panel)] px-1 py-0 font-mono text-[10px] text-[var(--text-secondary)]"
           >
             {!config.enabled ? "バイパス" : isActive ? "適用中" : "元のまま"}
           </span>
@@ -279,10 +281,10 @@ export function LensPerspectivePanel({
               config.enabled ? "補正を一時バイパスして元画像を表示" : "レンズ・遠近補正を有効化"
             }
             onClick={handleToggleBypass}
-            className={`flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors disabled:opacity-45 ${
+            className={`flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
               config.enabled
                 ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
-                : "border-[var(--status-warn)] bg-[rgba(217,164,65,0.14)] text-[var(--status-warn)]"
+                : "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
             }`}
           >
             {config.enabled ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
@@ -296,7 +298,7 @@ export function LensPerspectivePanel({
             onClick={handleReset}
             title="レンズ歪み・色収差・パース・四隅の位置合わせをすべて初期状態へ戻す"
             aria-label="レンズ・遠近補正をリセット"
-            className="flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--status-danger)] hover:text-[var(--status-danger)] disabled:cursor-not-allowed disabled:opacity-40"
+            className="flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--btn-danger-border)] hover:text-[var(--btn-danger-fg)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
             <RotateCcw className="h-2.5 w-2.5 shrink-0" />
             <span>リセット</span>
@@ -307,7 +309,7 @@ export function LensPerspectivePanel({
       {!config.enabled && (
         <div
           data-testid="lens-perspective-bypass-banner"
-          className="rounded-[2px] border border-[var(--status-warn)] bg-[rgba(217,164,65,0.1)] px-2 py-1 text-[10px] text-[var(--status-warn)]"
+          className="rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-2 py-1 text-[10px] text-[var(--tone-amber-fg)]"
         >
           非破壊バイパス中 — 元画像の画素をそのまま表示しています
         </div>
@@ -318,7 +320,7 @@ export function LensPerspectivePanel({
         <div className="flex items-center justify-between text-[10px] text-[var(--text-secondary)]">
           <span className="font-medium">プリセット</span>
           {activePresetId === null && isActive && (
-            <span className="font-mono text-[9px] text-[var(--text-muted)]">カスタム</span>
+            <span className="font-mono text-[10px] text-[var(--text-muted)]">カスタム</span>
           )}
         </div>
         <div className="flex flex-wrap gap-1">
@@ -333,7 +335,7 @@ export function LensPerspectivePanel({
                 aria-pressed={selected}
                 title={preset.description}
                 onClick={() => handlePreset(preset.id)}
-                className={`h-[22px] rounded-[2px] border px-2 text-[10px] font-medium whitespace-nowrap transition-colors disabled:opacity-45 ${
+                className={`h-[22px] rounded-[2px] border px-2 text-[10px] font-medium whitespace-nowrap transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                   selected
                     ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                     : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -350,7 +352,7 @@ export function LensPerspectivePanel({
       <div className="space-y-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5">
         <div className="flex items-center justify-between text-[10px] font-medium text-[var(--text-secondary)]">
           <span>レンズ歪み補正</span>
-          <span className="text-[9px] text-[var(--text-muted)]">歪曲・あおり</span>
+          <span className="text-[10px] text-[var(--text-muted)]">歪曲・あおり</span>
         </div>
 
         <StudioBipolarSlider
@@ -409,7 +411,7 @@ export function LensPerspectivePanel({
               autoScaleToFill: !config.autoScaleToFill,
             })
           }
-          className={`flex w-full items-center justify-between gap-1.5 rounded-[2px] border px-2 py-1 text-left text-[10px] transition-colors disabled:opacity-45 ${
+          className={`flex w-full items-center justify-between gap-1.5 rounded-[2px] border px-2 py-1 text-left text-[10px] transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
             config.autoScaleToFill && !config.cornerPinEnabled
               ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
               : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
@@ -419,7 +421,7 @@ export function LensPerspectivePanel({
             <Maximize2 className="h-3 w-3 shrink-0" />
             <span className="truncate">自動拡大で余白を埋める</span>
           </span>
-          <span className="shrink-0 font-mono text-[9px] tabular-nums">
+          <span className="shrink-0 font-mono text-[10px] tabular-nums">
             {config.cornerPinEnabled
               ? "四隅優先"
               : config.autoScaleToFill
@@ -437,7 +439,7 @@ export function LensPerspectivePanel({
       >
         <summary className="flex cursor-pointer list-none items-center justify-between px-2 py-1 text-[10px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]">
           <span>色収差補正（色フリンジ軽減）</span>
-          <span className="text-[9px] text-[var(--text-muted)]">開閉</span>
+          <span className="text-[10px] text-[var(--text-muted)]">開閉</span>
         </summary>
         <div className="space-y-1.5 border-t border-[var(--border-subtle)] p-1.5">
           <StudioBipolarSlider
@@ -485,7 +487,7 @@ export function LensPerspectivePanel({
             <Scan className="h-3 w-3 shrink-0" />
             <span>四隅の位置合わせ（左上〜右下）</span>
           </span>
-          <span className="text-[9px] text-[var(--text-muted)]">
+          <span className="text-[10px] text-[var(--text-muted)]">
             {config.cornerPinEnabled ? "有効" : "開閉"}
           </span>
         </summary>
@@ -502,7 +504,7 @@ export function LensPerspectivePanel({
                 cornerPinEnabled: !config.cornerPinEnabled,
               })
             }
-            className={`flex h-[22px] w-full items-center justify-center gap-1 rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors disabled:opacity-45 ${
+            className={`flex h-[22px] w-full items-center justify-center gap-1 rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
               config.cornerPinEnabled
                 ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                 : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
@@ -515,7 +517,7 @@ export function LensPerspectivePanel({
           </button>
 
           {/* Interactive Miniature SVG Quad Preview */}
-          <div className="flex items-center justify-center rounded-[2px] border border-[var(--border-subtle)] bg-[#141517] py-1">
+          <div className="flex items-center justify-center rounded-[2px] border border-[var(--border-subtle)] bg-[var(--meter-well-bg)] py-1">
             <svg
               ref={svgRef}
               data-testid="lens-corner-pin-svg-preview"
@@ -598,7 +600,7 @@ export function LensPerspectivePanel({
           {/* Numeric Corner Coordinates (左上 / 右上 / 左下 / 右下) */}
           <div
             data-testid="lens-corner-coordinates-grid"
-            className="grid grid-cols-2 gap-1 text-[9px] font-mono tabular-nums"
+            className="grid grid-cols-2 gap-1 text-[10px] font-mono tabular-nums"
           >
             {CORNER_META.map((item) => {
               const pt = config.corners[item.key];
@@ -608,7 +610,7 @@ export function LensPerspectivePanel({
                   title={item.title}
                   className="flex items-center gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5"
                 >
-                  <span className="shrink-0 font-sans text-[9px] font-semibold text-[var(--text-secondary)]">
+                  <span className="shrink-0 font-sans text-[10px] font-semibold text-[var(--text-secondary)]">
                     {item.label}
                   </span>
                   <label className="flex min-w-0 flex-1 items-center gap-0.5">
@@ -623,7 +625,7 @@ export function LensPerspectivePanel({
                       value={pt.x}
                       disabled={controlsDisabled || !config.cornerPinEnabled}
                       onChange={(e) => handleCornerInputChange(item.key, "x", e.target.value)}
-                      className="w-full min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 py-0 text-right text-[9px] text-[var(--text-primary)] disabled:opacity-45"
+                      className="w-full min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 py-0 text-right text-[10px] text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                     />
                   </label>
                   <label className="flex min-w-0 flex-1 items-center gap-0.5">
@@ -638,7 +640,7 @@ export function LensPerspectivePanel({
                       value={pt.y}
                       disabled={controlsDisabled || !config.cornerPinEnabled}
                       onChange={(e) => handleCornerInputChange(item.key, "y", e.target.value)}
-                      className="w-full min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 py-0 text-right text-[9px] text-[var(--text-primary)] disabled:opacity-45"
+                      className="w-full min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 py-0 text-right text-[10px] text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                     />
                   </label>
                 </div>
