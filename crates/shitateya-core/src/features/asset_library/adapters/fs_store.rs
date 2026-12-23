@@ -1,8 +1,8 @@
 use std::fs;
-use std::io::{Cursor, ErrorKind};
+use std::io::{Cursor, ErrorKind, Write};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use image::imageops::{overlay, FilterType};
@@ -16,6 +16,21 @@ use crate::features::asset_library::domain::{
 };
 
 static GLOBAL_ENTRY_SEQ: AtomicU64 = AtomicU64::new(1);
+static GLOBAL_WRITE_SEQ: AtomicU64 = AtomicU64::new(1);
+const MAX_ATOMIC_TMP_ATTEMPTS: usize = 32;
+
+struct TempWriteGuard {
+    path: PathBuf,
+    published: bool,
+}
+
+impl Drop for TempWriteGuard {
+    fn drop(&mut self) {
+        if !self.published {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
 
 const ENTRIES_DIR_NAME: &str = "entries";
 const ASSET_SUBDIR_NAME: &str = "asset";
@@ -35,7 +50,6 @@ const RECIPE_SCRIPT_FILE_NAME: &str = "recipe_script.txt";
 /// ```
 pub struct FsAssetLibraryStore {
     explicit_root: Option<PathBuf>,
-    write_seq: AtomicU32,
 }
 
 impl Default for FsAssetLibraryStore {
@@ -50,7 +64,6 @@ impl FsAssetLibraryStore {
     pub fn from_env_or_default() -> Self {
         Self {
             explicit_root: None,
-            write_seq: AtomicU32::new(1),
         }
     }
 
@@ -58,7 +71,6 @@ impl FsAssetLibraryStore {
     pub fn with_root_dir(root_dir: impl Into<PathBuf>) -> Self {
         Self {
             explicit_root: Some(root_dir.into()),
-            write_seq: AtomicU32::new(1),
         }
     }
 
@@ -148,28 +160,65 @@ impl FsAssetLibraryStore {
                 ))
             })?;
         }
-        let seq = self.write_seq.fetch_add(1, Ordering::Relaxed);
         let file_name = target
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("file");
-        let tmp_path = target.with_file_name(format!(
-            ".{file_name}.shitateya-tmp-{}-{seq}",
-            std::process::id()
-        ));
-        fs::write(&tmp_path, bytes).map_err(|err| {
+        let pid = std::process::id();
+        let mut opened = None;
+        for _ in 0..MAX_ATOMIC_TMP_ATTEMPTS {
+            let seq = GLOBAL_WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
+            let tmp_path = target.with_file_name(format!(".{file_name}.shitateya-tmp-{pid}-{seq}"));
+            match fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&tmp_path)
+            {
+                Ok(file) => {
+                    opened = Some((
+                        file,
+                        TempWriteGuard {
+                            path: tmp_path,
+                            published: false,
+                        },
+                    ));
+                    break;
+                }
+                Err(err) if err.kind() == ErrorKind::AlreadyExists => continue,
+                Err(err) => {
+                    return Err(AssetLibraryError::Storage(format!(
+                        "Failed to create temporary file '{}': {err}",
+                        tmp_path.display()
+                    )));
+                }
+            }
+        }
+        let (mut file, mut guard) = opened.ok_or_else(|| {
             AssetLibraryError::Storage(format!(
-                "Failed to write temporary file '{}': {err}",
-                tmp_path.display()
+                "Failed to allocate a unique temporary file for '{}'",
+                target.display()
             ))
         })?;
-        if let Err(err) = fs::rename(&tmp_path, target) {
-            let _ = fs::remove_file(&tmp_path);
-            return Err(AssetLibraryError::Storage(format!(
+        file.write_all(bytes).map_err(|err| {
+            AssetLibraryError::Storage(format!(
+                "Failed to write temporary file '{}': {err}",
+                guard.path.display()
+            ))
+        })?;
+        file.flush().map_err(|err| {
+            AssetLibraryError::Storage(format!(
+                "Failed to flush temporary file '{}': {err}",
+                guard.path.display()
+            ))
+        })?;
+        drop(file);
+        fs::rename(&guard.path, target).map_err(|err| {
+            AssetLibraryError::Storage(format!(
                 "Atomic rename failed for '{}': {err}",
                 target.display()
-            )));
-        }
+            ))
+        })?;
+        guard.published = true;
         Ok(())
     }
 
