@@ -1,5 +1,22 @@
-import { Aperture, Eye, EyeOff, Maximize2, RotateCcw, Scan } from "lucide-react";
-import { type PointerEvent, useEffect, useRef, useState } from "react";
+import {
+  Aperture,
+  BookmarkPlus,
+  ClipboardPaste,
+  Copy,
+  Download,
+  Eye,
+  EyeOff,
+  Maximize2,
+  Redo2,
+  RotateCcw,
+  Scan,
+  Search,
+  Star,
+  Trash2,
+  Undo2,
+  Upload,
+} from "lucide-react";
+import { type PointerEvent, useEffect, useMemo, useRef, useState } from "react";
 import {
   createStudioDragSessionController,
   type StudioDragSessionController,
@@ -33,12 +50,38 @@ import {
   toggleLensPerspectiveEnabled,
   updateLensPerspectiveCorner,
 } from "./lensPerspectiveEngine";
+import {
+  addLensProfile,
+  applyLensCoreParams,
+  cloneLensCoreParams,
+  copyLensCoreParamsToClipboard,
+  countLensPerspectiveDiffItems,
+  exportLensProfilePack,
+  extractLensCoreParams,
+  filterAndSortLensProfiles,
+  formatLensImportSummary,
+  importLensProfilePack,
+  type LensImportConflictPolicy,
+  type LensPerspectiveCoreParams,
+  type LensPerspectiveProfile,
+  lensCoreParamsSignature,
+  loadLensFavoriteIds,
+  loadLensProfiles,
+  MAX_LENS_HISTORY,
+  readLensCoreParamsFromClipboard,
+  saveLensFavoriteIds,
+  saveLensProfiles,
+} from "./lensPerspectivePresetStore";
 
 export interface LensPerspectivePanelProps {
   canvasWidth: number;
   canvasHeight: number;
   config: LensPerspectiveConfig;
   disabled?: boolean;
+  scopeKey?: string;
+  profileStorage?: Storage | null;
+  defaultProfilesOpen?: boolean;
+  defaultShareOpen?: boolean;
   onChange: (next: LensPerspectiveConfig) => void;
   onReset?: () => void;
 }
@@ -162,6 +205,10 @@ export function LensPerspectivePanel({
   canvasHeight,
   config,
   disabled = false,
+  scopeKey,
+  profileStorage,
+  defaultProfilesOpen = false,
+  defaultShareOpen = false,
   onChange,
   onReset,
 }: LensPerspectivePanelProps) {
@@ -172,6 +219,87 @@ export function LensPerspectivePanel({
   const skipCornerBlurRef = useRef<Record<string, boolean>>({});
   const sliderDrafts = useStudioRangeSliderDrafts();
   const { cancelActive: cancelSliderDrag } = sliderDrafts;
+
+  // Custom profiles, clipboard, A/B snapshot, dedicated Undo/Redo & JSON share state
+  const [profiles, setProfiles] = useState<LensPerspectiveProfile[]>(() =>
+    loadLensProfiles(profileStorage),
+  );
+  const [favoriteIds, setFavoriteIds] = useState<string[]>(() => {
+    const initial = loadLensProfiles(profileStorage);
+    return loadLensFavoriteIds(new Set(initial.map((p) => p.id)), profileStorage);
+  });
+  const [profileName, setProfileName] = useState("");
+  const [profileMemo, setProfileMemo] = useState("");
+  const [profileSearch, setProfileSearch] = useState("");
+  const [favoritesOnly, setFavoritesOnly] = useState(false);
+  const [profilesOpen, setProfilesOpen] = useState(defaultProfilesOpen);
+  const [shareOpen, setShareOpen] = useState(defaultShareOpen);
+  const [importPolicy, setImportPolicy] = useState<LensImportConflictPolicy>("skip");
+  const [jsonText, setJsonText] = useState("");
+  const [feedback, setFeedback] = useState<{
+    readonly tone: "ok" | "error";
+    readonly text: string;
+  } | null>(null);
+  const [hasClipboard, setHasClipboard] = useState(
+    () => readLensCoreParamsFromClipboard() !== null,
+  );
+  const [snapshotA, setSnapshotA] = useState<LensPerspectiveCoreParams | null>(null);
+  const [showingSlot, setShowingSlot] = useState<"A" | "B">("B");
+  const [slotBCache, setSlotBCache] = useState<LensPerspectiveCoreParams | null>(null);
+  const [historyPast, setHistoryPast] = useState<LensPerspectiveCoreParams[]>([]);
+  const [historyFuture, setHistoryFuture] = useState<LensPerspectiveCoreParams[]>([]);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const coreParams = useMemo(() => extractLensCoreParams(config), [config]);
+  const coreSig = useMemo(() => lensCoreParamsSignature(coreParams), [coreParams]);
+  const lastEmittedSigRef = useRef<string | null>(null);
+  const prevScopeKeyRef = useRef<string | undefined>(scopeKey);
+  const prevCoreSigRef = useRef<string>(coreSig);
+
+  // Isolate dedicated history and A/B snapshots on external layer/scope switches
+  useEffect(() => {
+    const scopeChanged = scopeKey !== prevScopeKeyRef.current;
+    const isEcho = lastEmittedSigRef.current !== null && lastEmittedSigRef.current === coreSig;
+    if (isEcho) {
+      lastEmittedSigRef.current = null;
+    }
+    const externalValueChanged = !isEcho && prevCoreSigRef.current !== coreSig;
+    if (scopeChanged || externalValueChanged) {
+      setHistoryPast([]);
+      setHistoryFuture([]);
+      setSnapshotA(null);
+      setSlotBCache(null);
+      setShowingSlot("B");
+    }
+    prevScopeKeyRef.current = scopeKey;
+    prevCoreSigRef.current = coreSig;
+  }, [coreSig, scopeKey]);
+
+  const emitCoreChange = (nextCore: LensPerspectiveCoreParams, recordHistory = true) => {
+    const currentCore = extractLensCoreParams(latestConfigRef.current);
+    const currentSig = lensCoreParamsSignature(currentCore);
+    const nextSig = lensCoreParamsSignature(nextCore);
+    if (currentSig === nextSig) return;
+    if (recordHistory) {
+      setHistoryPast((prev) =>
+        [...prev, cloneLensCoreParams(currentCore)].slice(-MAX_LENS_HISTORY),
+      );
+      setHistoryFuture([]);
+    }
+    lastEmittedSigRef.current = nextSig;
+    onChangeRef.current(applyLensCoreParams(latestConfigRef.current, nextCore));
+  };
+
+  const favoriteIdSet = useMemo(() => new Set(favoriteIds), [favoriteIds]);
+  const visibleProfiles = useMemo(() => {
+    const sorted = filterAndSortLensProfiles(profiles, favoriteIdSet, profileSearch);
+    return favoritesOnly ? sorted.filter((p) => favoriteIdSet.has(p.id)) : sorted;
+  }, [favoriteIdSet, favoritesOnly, profileSearch, profiles]);
+
+  const activeDiffCount = useMemo(() => {
+    if (!snapshotA) return 0;
+    return countLensPerspectiveDiffItems(snapshotA, coreParams);
+  }, [coreParams, snapshotA]);
 
   const isActive = hasActiveLensPerspective(config);
   const isIdentity = isIdentityLensPerspectiveConfig(config);
@@ -217,10 +345,11 @@ export function LensPerspectivePanel({
         draggingCornerKeyRef.current = null;
         setDraftCorners(null);
         if (controlsDisabledRef.current || !cornerPinEnabledRef.current) return;
-        onChangeRef.current({
+        const nextCore = extractLensCoreParams({
           ...latestConfigRef.current,
           corners: nextCorners,
         });
+        emitCoreChange(nextCore, true);
       },
       onCancel: () => {
         draggingCornerKeyRef.current = null;
@@ -344,16 +473,183 @@ export function LensPerspectivePanel({
     ) {
       return;
     }
+    const nextCore = extractLensCoreParams(nextConfig);
+    if (lensCoreParamsSignature(nextCore) !== coreSig) {
+      setHistoryPast((prev) => [...prev, cloneLensCoreParams(coreParams)].slice(-MAX_LENS_HISTORY));
+      setHistoryFuture([]);
+      lastEmittedSigRef.current = lensCoreParamsSignature(nextCore);
+    }
     onChange(nextConfig);
   };
 
   const handleReset = () => {
     if (disabled || (isIdentity && config.enabled)) return;
     if (onReset) {
+      setHistoryPast((prev) => [...prev, cloneLensCoreParams(coreParams)].slice(-MAX_LENS_HISTORY));
+      setHistoryFuture([]);
+      lastEmittedSigRef.current = lensCoreParamsSignature(
+        extractLensCoreParams(resetLensPerspectiveConfig()),
+      );
       onReset();
       return;
     }
-    onChange(resetLensPerspectiveConfig());
+    emitCoreChange(extractLensCoreParams(resetLensPerspectiveConfig()), true);
+  };
+
+  const handleCopy = () => {
+    copyLensCoreParamsToClipboard(coreParams);
+    setHasClipboard(true);
+    setFeedback({ tone: "ok", text: "現在の補正設定をコピーしました。" });
+  };
+
+  const handlePaste = () => {
+    if (disabled) return;
+    const copied = readLensCoreParamsFromClipboard();
+    if (!copied) return;
+    emitCoreChange(copied, true);
+    setFeedback({ tone: "ok", text: "コピー済みの補正設定を貼り付けました。" });
+  };
+
+  const handleRememberA = () => {
+    setSnapshotA(cloneLensCoreParams(coreParams));
+    setSlotBCache(null);
+    setShowingSlot("A");
+    setFeedback({ tone: "ok", text: "現在の設定を案Aとして記憶しました。" });
+  };
+
+  const handleToggleAB = () => {
+    if (!snapshotA || disabled) return;
+    if (showingSlot === "A") {
+      const targetB = slotBCache ?? coreParams;
+      if (lensCoreParamsSignature(targetB) !== lensCoreParamsSignature(coreParams)) {
+        emitCoreChange(targetB, false);
+      }
+      setShowingSlot("B");
+    } else {
+      setSlotBCache(cloneLensCoreParams(coreParams));
+      emitCoreChange(snapshotA, false);
+      setShowingSlot("A");
+    }
+  };
+
+  const handleUndo = () => {
+    if (disabled || historyPast.length === 0) return;
+    const prev = historyPast[historyPast.length - 1];
+    if (!prev) return;
+    setHistoryPast((p) => p.slice(0, -1));
+    setHistoryFuture((f) => [cloneLensCoreParams(coreParams), ...f].slice(0, MAX_LENS_HISTORY));
+    lastEmittedSigRef.current = lensCoreParamsSignature(prev);
+    onChangeRef.current(applyLensCoreParams(latestConfigRef.current, prev));
+    setFeedback({ tone: "ok", text: "直前の補正変更を取り消しました。" });
+  };
+
+  const handleRedo = () => {
+    if (disabled || historyFuture.length === 0) return;
+    const next = historyFuture[0];
+    if (!next) return;
+    setHistoryFuture((f) => f.slice(1));
+    setHistoryPast((p) => [...p, cloneLensCoreParams(coreParams)].slice(-MAX_LENS_HISTORY));
+    lastEmittedSigRef.current = lensCoreParamsSignature(next);
+    onChangeRef.current(applyLensCoreParams(latestConfigRef.current, next));
+    setFeedback({ tone: "ok", text: "取り消した補正変更をやり直しました。" });
+  };
+
+  const handleSaveProfile = () => {
+    const res = addLensProfile(profiles, profileName, profileMemo, coreParams);
+    if (!res.ok) {
+      setFeedback({ tone: "error", text: res.error });
+      return;
+    }
+    setProfiles(res.profiles);
+    saveLensProfiles(res.profiles, profileStorage);
+    setProfileName("");
+    setProfileMemo("");
+    setFeedback({ tone: "ok", text: `自作プロファイル「${res.added.name}」を保存しました。` });
+  };
+
+  const handleToggleFavorite = (id: string) => {
+    const nextFavs = favoriteIds.includes(id)
+      ? favoriteIds.filter((f) => f !== id)
+      : [...favoriteIds, id];
+    setFavoriteIds(nextFavs);
+    saveLensFavoriteIds(nextFavs, profileStorage);
+  };
+
+  const handleDeleteProfile = (id: string, name: string) => {
+    const nextProfiles = profiles.filter((p) => p.id !== id);
+    const nextFavs = favoriteIds.filter((f) => f !== id);
+    setProfiles(nextProfiles);
+    setFavoriteIds(nextFavs);
+    saveLensProfiles(nextProfiles, profileStorage);
+    saveLensFavoriteIds(nextFavs, profileStorage);
+    setFeedback({ tone: "ok", text: `「${name}」を削除しました。` });
+  };
+
+  const handleExportJson = () => {
+    const res = exportLensProfilePack(profiles);
+    if (!res.ok) {
+      setFeedback({ tone: "error", text: res.error });
+      return;
+    }
+    setJsonText(res.json);
+    setShareOpen(true);
+    setFeedback({
+      tone: "ok",
+      text: `自作プロファイル ${profiles.length}件の JSON を書き出しました。`,
+    });
+  };
+
+  const handleDownloadJson = () => {
+    const res = exportLensProfilePack(profiles);
+    if (!res.ok) {
+      setFeedback({ tone: "error", text: res.error });
+      return;
+    }
+    setJsonText(res.json);
+    const blob = new Blob([res.json], { type: "application/json;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "lens-perspective-profiles.json";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+    setFeedback({
+      tone: "ok",
+      text: `自作プロファイル ${profiles.length}件を保存しました。`,
+    });
+  };
+
+  const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    try {
+      const text = await file.text();
+      setJsonText(text);
+      const res = importLensProfilePack(text, profiles, importPolicy);
+      if (!res.ok) {
+        setFeedback({ tone: "error", text: res.error });
+        return;
+      }
+      setProfiles(res.profiles);
+      saveLensProfiles(res.profiles, profileStorage);
+      setFeedback({ tone: "ok", text: formatLensImportSummary(res.stats) });
+    } catch {
+      setFeedback({ tone: "error", text: "ファイルの読み込みに失敗しました。" });
+    }
+  };
+
+  const handleImportJson = () => {
+    const res = importLensProfilePack(jsonText, profiles, importPolicy);
+    if (!res.ok) {
+      setFeedback({ tone: "error", text: res.error });
+      return;
+    }
+    setProfiles(res.profiles);
+    saveLensProfiles(res.profiles, profileStorage);
+    setFeedback({ tone: "ok", text: formatLensImportSummary(res.stats) });
   };
 
   const handleCornerPointerDown = (corner: CornerPinKey, e: PointerEvent<SVGCircleElement>) => {
@@ -397,7 +693,10 @@ export function LensPerspectivePanel({
     if (trimmed.length === 0 || !Number.isFinite(parsed)) return;
     const clamped = clampNormalizedCoord(parsed);
     if (Math.abs(clamped - config.corners[corner][axis]) <= 1e-6) return;
-    onChange(updateLensPerspectiveCorner(config, corner, { [axis]: clamped }));
+    emitCoreChange(
+      extractLensCoreParams(updateLensPerspectiveCorner(config, corner, { [axis]: clamped })),
+      true,
+    );
   };
 
   const resetSliderToZero = (
@@ -413,10 +712,13 @@ export function LensPerspectivePanel({
     if (controlsDisabled) return;
     cancelSliderDrag();
     if (Math.abs(config[key]) < 1e-9) return;
-    onChange({
-      ...config,
-      [key]: 0,
-    });
+    emitCoreChange(
+      extractLensCoreParams({
+        ...config,
+        [key]: 0,
+      }),
+      true,
+    );
   };
 
   const hasChromaticAdjustment =
@@ -494,6 +796,105 @@ export function LensPerspectivePanel({
         </div>
       )}
 
+      {/* Compact Studio Ops Bar: Copy / Paste / A-B Compare / Dedicated Undo-Redo */}
+      <div
+        data-testid="lens-ops-bar"
+        className="space-y-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-1">
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              data-testid="lens-copy-btn"
+              onClick={handleCopy}
+              className="inline-flex h-[22px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            >
+              <Copy className="h-2.5 w-2.5" />
+              <span>コピー</span>
+            </button>
+            <button
+              type="button"
+              data-testid="lens-paste-btn"
+              disabled={disabled || !hasClipboard}
+              onClick={handlePaste}
+              className="inline-flex h-[22px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+            >
+              <ClipboardPaste className="h-2.5 w-2.5" />
+              <span>貼付</span>
+            </button>
+          </div>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              data-testid="lens-undo-btn"
+              aria-label="レンズ補正を元に戻す"
+              disabled={disabled || historyPast.length === 0}
+              onClick={handleUndo}
+              className="flex h-[22px] w-[22px] items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+            >
+              <Undo2 className="h-3 w-3" />
+            </button>
+            <button
+              type="button"
+              data-testid="lens-redo-btn"
+              aria-label="レンズ補正をやり直す"
+              disabled={disabled || historyFuture.length === 0}
+              onClick={handleRedo}
+              className="flex h-[22px] w-[22px] items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+            >
+              <Redo2 className="h-3 w-3" />
+            </button>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1">
+          <button
+            type="button"
+            data-testid="lens-remember-a-btn"
+            onClick={handleRememberA}
+            className="inline-flex h-[22px] items-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+          >
+            案A記憶
+          </button>
+          <button
+            type="button"
+            data-testid="lens-ab-toggle-btn"
+            disabled={disabled || !snapshotA}
+            aria-pressed={snapshotA !== null && showingSlot === "A"}
+            onClick={handleToggleAB}
+            className={`inline-flex h-[22px] items-center rounded-[2px] border px-1.5 text-[10px] font-medium disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
+              snapshotA && showingSlot === "A"
+                ? "border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
+                : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            }`}
+          >
+            {snapshotA ? (showingSlot === "A" ? "案A中" : "案B中") : "A↔B比較"}
+          </button>
+          {snapshotA && (
+            <span
+              data-testid="lens-ab-diff-badge"
+              className="inline-flex h-[20px] items-center rounded-[2px] border border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] px-1.5 text-[10px] font-medium tabular-nums text-[var(--tone-blue-fg)]"
+            >
+              差分 {activeDiffCount}項目
+            </span>
+          )}
+        </div>
+
+        {feedback && (
+          <div
+            data-testid="lens-feedback"
+            role={feedback.tone === "error" ? "alert" : "status"}
+            className={`rounded-[2px] border px-1.5 py-1 text-[10px] font-medium ${
+              feedback.tone === "error"
+                ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
+                : "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
+            }`}
+          >
+            {feedback.text}
+          </div>
+        )}
+      </div>
+
       {/* Presets Strip */}
       <div className="space-y-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5">
         <div className="flex items-center justify-between text-[10px] text-[var(--text-secondary)]">
@@ -547,10 +948,13 @@ export function LensPerspectivePanel({
             undefined,
             (v) => {
               if (controlsDisabledRef.current) return;
-              onChangeRef.current({
-                ...latestConfigRef.current,
-                barrelDistortion: clampBarrelDistortion(v),
-              });
+              emitCoreChange(
+                extractLensCoreParams({
+                  ...latestConfigRef.current,
+                  barrelDistortion: clampBarrelDistortion(v),
+                }),
+                true,
+              );
             },
           )}
           onResetZero={() => resetSliderToZero("barrelDistortion")}
@@ -569,10 +973,13 @@ export function LensPerspectivePanel({
             undefined,
             (v) => {
               if (controlsDisabledRef.current) return;
-              onChangeRef.current({
-                ...latestConfigRef.current,
-                verticalKeystone: clampKeystone(v),
-              });
+              emitCoreChange(
+                extractLensCoreParams({
+                  ...latestConfigRef.current,
+                  verticalKeystone: clampKeystone(v),
+                }),
+                true,
+              );
             },
           )}
           onResetZero={() => resetSliderToZero("verticalKeystone")}
@@ -591,10 +998,13 @@ export function LensPerspectivePanel({
             undefined,
             (v) => {
               if (controlsDisabledRef.current) return;
-              onChangeRef.current({
-                ...latestConfigRef.current,
-                horizontalKeystone: clampKeystone(v),
-              });
+              emitCoreChange(
+                extractLensCoreParams({
+                  ...latestConfigRef.current,
+                  horizontalKeystone: clampKeystone(v),
+                }),
+                true,
+              );
             },
           )}
           onResetZero={() => resetSliderToZero("horizontalKeystone")}
@@ -606,10 +1016,13 @@ export function LensPerspectivePanel({
           data-testid="lens-auto-scale-toggle"
           aria-pressed={config.autoScaleToFill && !config.cornerPinEnabled}
           onClick={() =>
-            onChange({
-              ...config,
-              autoScaleToFill: !config.autoScaleToFill,
-            })
+            emitCoreChange(
+              extractLensCoreParams({
+                ...config,
+                autoScaleToFill: !config.autoScaleToFill,
+              }),
+              true,
+            )
           }
           className={`flex w-full items-center justify-between gap-1.5 rounded-[2px] border px-2 py-1 text-left text-[10px] transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
             config.autoScaleToFill && !config.cornerPinEnabled
@@ -656,10 +1069,13 @@ export function LensPerspectivePanel({
               undefined,
               (v) => {
                 if (controlsDisabledRef.current) return;
-                onChangeRef.current({
-                  ...latestConfigRef.current,
-                  chromaticRedCyan: clampChromaticAberration(v),
-                });
+                emitCoreChange(
+                  extractLensCoreParams({
+                    ...latestConfigRef.current,
+                    chromaticRedCyan: clampChromaticAberration(v),
+                  }),
+                  true,
+                );
               },
             )}
             onResetZero={() => resetSliderToZero("chromaticRedCyan")}
@@ -679,10 +1095,13 @@ export function LensPerspectivePanel({
               undefined,
               (v) => {
                 if (controlsDisabledRef.current) return;
-                onChangeRef.current({
-                  ...latestConfigRef.current,
-                  chromaticBlueYellow: clampChromaticAberration(v),
-                });
+                emitCoreChange(
+                  extractLensCoreParams({
+                    ...latestConfigRef.current,
+                    chromaticBlueYellow: clampChromaticAberration(v),
+                  }),
+                  true,
+                );
               },
             )}
             onResetZero={() => resetSliderToZero("chromaticBlueYellow")}
@@ -713,10 +1132,13 @@ export function LensPerspectivePanel({
             data-testid="lens-corner-pin-toggle"
             aria-pressed={config.cornerPinEnabled}
             onClick={() =>
-              onChange({
-                ...config,
-                cornerPinEnabled: !config.cornerPinEnabled,
-              })
+              emitCoreChange(
+                extractLensCoreParams({
+                  ...config,
+                  cornerPinEnabled: !config.cornerPinEnabled,
+                }),
+                true,
+              )
             }
             className={`flex h-[22px] w-full items-center justify-center gap-1 rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
               config.cornerPinEnabled
@@ -921,6 +1343,228 @@ export function LensPerspectivePanel({
               );
             })}
           </div>
+        </div>
+      </details>
+
+      {/* Collapsible Custom Camera / Lens Profiles */}
+      <details
+        open={profilesOpen || undefined}
+        onToggle={(e) => setProfilesOpen((e.currentTarget as HTMLDetailsElement).open)}
+        data-testid="lens-profiles-section"
+        className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]"
+      >
+        <summary className="flex cursor-pointer list-none items-center justify-between px-2 py-1 text-[10px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]">
+          <span className="flex items-center gap-1">
+            <BookmarkPlus className="h-3 w-3 shrink-0" />
+            <span>自作カメラ／レンズ設定</span>
+            <span className="tabular-nums text-[var(--text-muted)]">{profiles.length}</span>
+          </span>
+          <span className="tabular-nums text-[var(--tone-amber-fg)]">★{favoriteIds.length}</span>
+        </summary>
+        <div className="space-y-1.5 border-t border-[var(--border-subtle)] p-1.5">
+          <div className="flex gap-1">
+            <input
+              type="text"
+              data-testid="lens-profile-name-input"
+              aria-label="プロファイル名"
+              value={profileName}
+              onChange={(e) => setProfileName(e.target.value)}
+              placeholder="名前（例: 24mm建築あおり）"
+              className="h-[22px] min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
+            />
+            <button
+              type="button"
+              data-testid="lens-profile-save-btn"
+              onClick={handleSaveProfile}
+              className="inline-flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            >
+              <span>保存</span>
+            </button>
+          </div>
+          <input
+            type="text"
+            data-testid="lens-profile-memo-input"
+            aria-label="プロファイルメモ"
+            value={profileMemo}
+            onChange={(e) => setProfileMemo(e.target.value)}
+            placeholder="メモ（任意：室内縦撮り・広角端など）"
+            className="h-[22px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
+          />
+          <div className="flex gap-1">
+            <div className="relative min-w-0 flex-1">
+              <Search className="pointer-events-none absolute left-1.5 top-1/2 h-2.5 w-2.5 -translate-y-1/2 text-[var(--text-muted)]" />
+              <input
+                type="text"
+                data-testid="lens-profile-search-input"
+                aria-label="プロファイル検索"
+                value={profileSearch}
+                onChange={(e) => setProfileSearch(e.target.value)}
+                placeholder="設定検索"
+                className="h-[22px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] pl-5 pr-1.5 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
+              />
+            </div>
+            <button
+              type="button"
+              data-testid="lens-profile-fav-filter-btn"
+              aria-pressed={favoritesOnly}
+              onClick={() => setFavoritesOnly((v) => !v)}
+              className={`inline-flex h-[22px] shrink-0 items-center gap-0.5 rounded-[2px] border px-1.5 text-[10px] font-medium ${
+                favoritesOnly
+                  ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                  : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <span>★{favoriteIds.length}</span>
+            </button>
+          </div>
+
+          <div className="space-y-1">
+            {visibleProfiles.length === 0 ? (
+              <div className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1.5 text-[10px] text-[var(--text-secondary)]">
+                該当する自作設定はありません。
+              </div>
+            ) : (
+              visibleProfiles.map((prof) => {
+                const isFav = favoriteIdSet.has(prof.id);
+                return (
+                  <div
+                    key={prof.id}
+                    data-testid="lens-profile-card"
+                    className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-1 text-[10px]"
+                  >
+                    <div className="flex items-center justify-between gap-1">
+                      <button
+                        type="button"
+                        aria-label={`${prof.name} をお気に入り切替`}
+                        aria-pressed={isFav}
+                        onClick={() => handleToggleFavorite(prof.id)}
+                        className="flex min-w-0 flex-1 items-center gap-1 text-left font-medium text-[var(--text-primary)]"
+                      >
+                        <Star
+                          className={`h-2.5 w-2.5 shrink-0 ${
+                            isFav
+                              ? "fill-current text-[var(--tone-amber-fg)]"
+                              : "text-[var(--text-muted)]"
+                          }`}
+                        />
+                        <span className="truncate">{prof.name}</span>
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="lens-profile-apply-btn"
+                        disabled={disabled}
+                        onClick={() => {
+                          emitCoreChange(prof.params, true);
+                          setFeedback({ tone: "ok", text: `「${prof.name}」を適用しました。` });
+                        }}
+                        className="h-[20px] shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                      >
+                        適用
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`${prof.name} を削除`}
+                        onClick={() => handleDeleteProfile(prof.id, prof.name)}
+                        className="flex h-[20px] w-[20px] shrink-0 items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--btn-danger-fg)]"
+                      >
+                        <Trash2 className="h-2.5 w-2.5" />
+                      </button>
+                    </div>
+                    {prof.memo && (
+                      <div className="mt-0.5 truncate pl-3.5 text-[10px] text-[var(--text-secondary)]">
+                        {prof.memo}
+                      </div>
+                    )}
+                  </div>
+                );
+              })
+            )}
+          </div>
+
+          {/* Collapsible JSON Pack Share Drawer */}
+          <details
+            open={shareOpen || undefined}
+            onToggle={(e) => setShareOpen((e.currentTarget as HTMLDetailsElement).open)}
+            data-testid="lens-json-drawer"
+            className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)]"
+          >
+            <summary className="flex cursor-pointer list-none items-center justify-between px-1.5 py-1 text-[10px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]">
+              <span>設定集共有（JSON）</span>
+              <span className="text-[10px] text-[var(--text-muted)]">開閉</span>
+            </summary>
+            <div className="space-y-1.5 border-t border-[var(--border-subtle)] p-1.5">
+              <div className="flex flex-wrap gap-1">
+                <button
+                  type="button"
+                  data-testid="lens-json-export-btn"
+                  onClick={handleExportJson}
+                  className="inline-flex h-[22px] flex-1 items-center justify-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                >
+                  <Copy className="h-2.5 w-2.5" />
+                  <span>JSON 書出</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="lens-json-download-btn"
+                  onClick={handleDownloadJson}
+                  className="inline-flex h-[22px] flex-1 items-center justify-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                >
+                  <Download className="h-2.5 w-2.5" />
+                  <span>保存</span>
+                </button>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-1">
+                <label className="inline-flex items-center gap-1 text-[10px] text-[var(--text-secondary)]">
+                  <span>重複時</span>
+                  <select
+                    data-testid="lens-import-policy"
+                    value={importPolicy}
+                    onChange={(e) => setImportPolicy(e.target.value as LensImportConflictPolicy)}
+                    className="h-[22px] rounded-[2px] border border-[var(--select-border)] bg-[var(--select-bg)] px-1 text-[10px] text-[var(--select-fg)]"
+                  >
+                    <option value="skip">スキップ</option>
+                    <option value="overwrite">上書き</option>
+                    <option value="rename">別名追加</option>
+                  </select>
+                </label>
+                <div className="flex items-center gap-1">
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept=".json,application/json"
+                    onChange={(e) => void handleImportFile(e)}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    data-testid="lens-json-file-btn"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="inline-flex h-[22px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                  >
+                    <Upload className="h-2.5 w-2.5" />
+                    <span>ファイル</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="lens-json-import-btn"
+                    onClick={handleImportJson}
+                    className="inline-flex h-[22px] items-center rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-1.5 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                  >
+                    <span>読込</span>
+                  </button>
+                </div>
+              </div>
+              <textarea
+                data-testid="lens-json-textarea"
+                aria-label="共有 JSON"
+                rows={3}
+                value={jsonText}
+                onChange={(e) => setJsonText(e.target.value)}
+                placeholder="shitateya-lens-perspective-profiles v1 の JSON…"
+                className="w-full resize-none rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-1.5 font-mono text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
+              />
+            </div>
+          </details>
         </div>
       </details>
     </section>

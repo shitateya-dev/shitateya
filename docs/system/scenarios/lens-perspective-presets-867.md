@@ -5,7 +5,7 @@
 写真インスペクタの「レンズ歪み・遠近補正」パネルにおいて、既存の既定 3 プリセット・元画像比較（`enabled` バイパス）・ドラッグ中取り消し・IME 入力契約を保ったまま、カメラ／レンズ単位の補正設定管理・比較・共有を一貫して行えるようにする。
 
 1. 全補正項目（歪曲収差・垂直/水平パース・自動拡大・色収差 2 種・四隅自由変形 ON/OFF・四隅 4 点座標）を名前・メモ付きで自作プロファイルとして保存・一覧表示・検索・★お気に入り先頭固定・1 クリック適用・削除（既定 3 種ラベル保護・永続化・破損復旧）。
-2. 別写真／別レイヤーへそのまま移せるディープコピー＆ペースト、既存の元画像比較（バイパス）と独立共存する 2 案 A/B 比較（差分項目数表示、最大 16 項目）、パネル専用 Undo / Redo（上限 50 段、`lastEmittedSigRef`＋任意 `scopeKey` による外部切替分離）。
+2. 別写真／別レイヤーへそのまま移せるディープコピー＆ペースト、既存の元画像比較（バイパス）と独立共存する 2 案 A/B 比較（差分項目数表示、最大 15 項目）、パネル専用 Undo / Redo（上限 50 段、`lastEmittedSigRef`＋任意 `scopeKey` による外部切替分離）。
 3. 自作プロファイル一式の JSON パック共有（0 件ガード・内部 ID 非露出・重複 3 方針 `skip`/`overwrite`/`rename` で上書き時は既存識別子と★維持・全数値範囲/有限値/精度/制御文字サニタイズ・破損 JSON 防御・単一 `重複時` ラベル）。
 4. `1920×1080`・`1366×768` × Dark / Light 全 4 面で横はみ出し 0px・WCAG AA 準拠・コンソールエラー 0 件・既存テスト（`lens-perspective-208`, `photo-anim-panels-qa-815`, `photo-magicwand-lens-ux-233`）全 PASS。
 
@@ -38,7 +38,7 @@
   4. 「戻す」「やり直す」を実行し、外部から別レイヤーへ切り替わったとき（`scopeKey` または非エコー値変化）は履歴が初期化されることを確認する。
 - **期待結果**:
   - コピーはディープコピーで、元データ変更の影響を受けない。
-  - 差分項目数（最大 16 項目：`barrelDistortion`, `verticalKeystone`, `horizontalKeystone`, `autoScaleToFill`, `chromaticRedCyan`, `chromaticBlueYellow`, `cornerPinEnabled`, 4×`corners.{x,y}`）が正確に算出される。
+  - 差分項目数（最大 15 項目：`enabled` 除外の `barrelDistortion`, `verticalKeystone`, `horizontalKeystone`, `autoScaleToFill`, `chromaticRedCyan`, `chromaticBlueYellow`, `cornerPinEnabled`, 4×`corners.{x,y}`）が正確に算出される。
   - 既存のバイパス・ドラッグ中 Esc キャンセル・IME 入力確定契約を損なわない。
 
 ### シナリオ 3: JSON パック共有（0 件ガード・内部 ID 非露出・重複 3 方針・境界値サニタイズ・破損防御）
