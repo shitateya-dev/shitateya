@@ -460,6 +460,7 @@ impl Scene3D {
                 || !kf.fov_y_deg.is_finite()
                 || !(1.0..=175.0).contains(&kf.fov_y_deg)
                 || !kf.roll_deg.is_finite()
+                || (kf.target - kf.position).length_sq() <= 1e-10
             {
                 return Err(Scene3DError::InvalidConfig(format!(
                     "camera keyframe #{i} contains invalid values"

@@ -1173,12 +1173,36 @@ where
     } else {
         for (idx, buf) in doc.buffers.iter().enumerate() {
             if idx == 0 && buf.uri.is_none() {
+                if let Some(declared) = buf.byte_length {
+                    if bin.len() < declared {
+                        return Err(Scene3DError::ParseError(format!(
+                            "GLB buffer #{idx} BIN chunk is shorter than declared byteLength ({} < {declared})",
+                            bin.len()
+                        )));
+                    }
+                }
                 buffer_slices.push(bin);
             } else if let Some(ref uri) = buf.uri {
                 let decoded = decode_data_uri(uri)?;
+                if let Some(declared) = buf.byte_length {
+                    if decoded.len() < declared {
+                        return Err(Scene3DError::ParseError(format!(
+                            "GLB buffer #{idx} data URI is shorter than declared byteLength ({} < {declared})",
+                            decoded.len()
+                        )));
+                    }
+                }
                 extra_buffers.push(decoded);
                 buffer_slices.push(&[]);
             } else {
+                if let Some(declared) = buf.byte_length {
+                    if bin.len() < declared {
+                        return Err(Scene3DError::ParseError(format!(
+                            "GLB buffer #{idx} BIN chunk is shorter than declared byteLength ({} < {declared})",
+                            bin.len()
+                        )));
+                    }
+                }
                 buffer_slices.push(bin);
             }
         }
@@ -1244,11 +1268,14 @@ where
             (0..doc.nodes.len()).filter(|&i| !is_child[i]).collect()
         };
         let mut visited = vec![false; doc.nodes.len()];
+        let mut visits = 0_usize;
         for root_idx in root_nodes {
             collect_gltf_node_placements(
                 &doc.nodes,
                 root_idx,
                 Mat4::IDENTITY,
+                0,
+                &mut visits,
                 &mut visited,
                 &mut placements,
             )?;
@@ -1546,7 +1573,10 @@ where
             "empty glTF resource URI".to_string(),
         ));
     }
-    if trimmed.len() >= 5 && trimmed[..5].eq_ignore_ascii_case("data:") {
+    if trimmed
+        .get(..5)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("data:"))
+    {
         return decode_data_uri(trimmed);
     }
     if trimmed.contains("://") {
@@ -1559,7 +1589,16 @@ where
 }
 
 fn decode_data_uri(uri: &str) -> Result<Vec<u8>, Scene3DError> {
-    let rest = uri
+    let trimmed = uri.trim();
+    if !trimmed
+        .get(..5)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("data:"))
+    {
+        return Err(Scene3DError::ParseError(
+            "glTF embedded buffer URI must begin with 'data:'".to_string(),
+        ));
+    }
+    let rest = trimmed
         .get(5..)
         .ok_or_else(|| Scene3DError::ParseError("malformed glTF data URI".to_string()))?;
     let (meta, payload) = rest.split_once(',').ok_or_else(|| {
@@ -1580,12 +1619,23 @@ fn decode_base64(input: &str) -> Result<Vec<u8>, Scene3DError> {
     let mut buf = [0_u8; 4];
     let mut count = 0_usize;
     let mut pad = 0_usize;
+    let mut saw_padded_quantum = false;
 
     for byte in input.bytes() {
         if byte.is_ascii_whitespace() {
             continue;
         }
+        if saw_padded_quantum {
+            return Err(Scene3DError::ParseError(
+                "unexpected trailing data after glTF base64 padding".to_string(),
+            ));
+        }
         if byte == b'=' {
+            if count < 2 || pad >= 2 {
+                return Err(Scene3DError::ParseError(
+                    "invalid glTF base64 data URI padding".to_string(),
+                ));
+            }
             buf[count] = 0;
             count += 1;
             pad += 1;
@@ -1617,6 +1667,9 @@ fn decode_base64(input: &str) -> Result<Vec<u8>, Scene3DError> {
             }
             if pad < 1 {
                 out.push((buf[2] << 6) | buf[3]);
+            }
+            if pad > 0 {
+                saw_padded_quantum = true;
             }
             count = 0;
             pad = 0;
@@ -1662,13 +1715,30 @@ fn hex_nibble(b: u8) -> Option<u8> {
     }
 }
 
+const MAX_GLTF_NODE_DEPTH: usize = 128;
+const MAX_GLTF_NODE_VISITS: usize = 65_536;
+const MAX_GLTF_NODE_PLACEMENTS: usize = 65_536;
+
 fn collect_gltf_node_placements<'a>(
     nodes: &'a [GltfNode],
     node_idx: usize,
     parent_mat: Mat4,
+    depth: usize,
+    visits: &mut usize,
     visited: &mut [bool],
     out: &mut Vec<(usize, Mat4, Option<&'a str>)>,
 ) -> Result<(), Scene3DError> {
+    if depth > MAX_GLTF_NODE_DEPTH {
+        return Err(Scene3DError::ParseError(format!(
+            "glTF node hierarchy depth exceeds maximum ({MAX_GLTF_NODE_DEPTH})"
+        )));
+    }
+    if *visits >= MAX_GLTF_NODE_VISITS {
+        return Err(Scene3DError::ParseError(format!(
+            "glTF node hierarchy traversal exceeds maximum visits ({MAX_GLTF_NODE_VISITS})"
+        )));
+    }
+    *visits += 1;
     if node_idx >= nodes.len() {
         return Err(Scene3DError::ParseError(format!(
             "glTF scene references invalid node index {node_idx}"
@@ -1685,10 +1755,15 @@ fn collect_gltf_node_placements<'a>(
     let local = gltf_node_matrix(node, node_idx)?;
     let world = parent_mat.mul_mat4(local);
     if let Some(mesh_idx) = node.mesh {
+        if out.len() >= MAX_GLTF_NODE_PLACEMENTS {
+            return Err(Scene3DError::ParseError(format!(
+                "glTF node hierarchy expands beyond maximum placements ({MAX_GLTF_NODE_PLACEMENTS})"
+            )));
+        }
         out.push((mesh_idx, world, node.name.as_deref()));
     }
     for &child_idx in &node.children {
-        collect_gltf_node_placements(nodes, child_idx, world, visited, out)?;
+        collect_gltf_node_placements(nodes, child_idx, world, depth + 1, visits, visited, out)?;
     }
 
     visited[node_idx] = false;
@@ -1873,10 +1948,12 @@ fn read_gltf_vec2_accessor(
         let base = i * stride;
         let u = read_f32_le(data, base)?;
         let v = read_f32_le(data, base + 4)?;
-        out.push(Vec2::new(
-            if u.is_finite() { u } else { 0.0 },
-            if v.is_finite() { v } else { 0.0 },
-        ));
+        if !u.is_finite() || !v.is_finite() {
+            return Err(Scene3DError::ParseError(format!(
+                "glTF {label} accessor {accessor_idx} element {i} is non-finite"
+            )));
+        }
+        out.push(Vec2::new(u, v));
     }
     Ok(out)
 }
@@ -1925,11 +2002,12 @@ fn read_gltf_color_accessor(
                 GLTF_COMPONENT_FLOAT => read_f32_le(data, off)?,
                 _ => unreachable!(),
             };
-            Ok(if raw.is_finite() {
-                raw.clamp(0.0, 1.0)
-            } else {
-                1.0
-            })
+            if !raw.is_finite() {
+                return Err(Scene3DError::ParseError(format!(
+                    "glTF COLOR_0 accessor {accessor_idx} element {i} channel {c} is non-finite"
+                )));
+            }
+            Ok(raw.clamp(0.0, 1.0))
         };
         let r_lin = read_ch(0)?;
         let g_lin = read_ch(1)?;

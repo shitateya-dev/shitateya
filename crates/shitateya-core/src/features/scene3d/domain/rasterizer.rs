@@ -498,6 +498,11 @@ fn render_objects_into_rgba(
     let view_proj = camera
         .projection_matrix(aspect)
         .mul_mat4(camera.view_matrix());
+    let w_min = if camera.near.is_finite() && camera.near > 0.0 {
+        (camera.near * 0.5).clamp(1e-7, 1e-5)
+    } else {
+        1e-5
+    };
     let eye_world = camera.position;
     let lighting = PreparedLighting::from_rig(lighting_rig);
 
@@ -548,8 +553,22 @@ fn render_objects_into_rgba(
         let mut fp_min = Vec3::new(f32::INFINITY, f32::INFINITY, f32::INFINITY);
         let mut fp_max = Vec3::new(f32::NEG_INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
         for v in &obj.mesh.vertices {
+            if !v.position.is_finite()
+                || !v.normal.is_finite()
+                || !v.uv.is_finite()
+                || !v.color.is_finite()
+            {
+                scratch.transformed_verts.push(ClipVertex {
+                    clip: Vec4::new(f32::NAN, f32::NAN, f32::NAN, f32::NAN),
+                    world_pos: Vec3::ZERO,
+                    world_normal: Vec3::UNIT_Z,
+                    uv: Vec2::ZERO,
+                    color: ColorRgba::WHITE,
+                });
+                continue;
+            }
             let world_pos = model_mat.transform_point(v.position);
-            if collect_footprints {
+            if collect_footprints && world_pos.is_finite() {
                 fp_min = fp_min.min(world_pos);
                 fp_max = fp_max.max(world_pos);
             }
@@ -639,10 +658,58 @@ fn render_objects_into_rgba(
                 )
             };
 
-            if (c0.clip.z < 0.0 || c0.clip.w <= 1e-5)
-                && (c1.clip.z < 0.0 || c1.clip.w <= 1e-5)
-                && (c2.clip.z < 0.0 || c2.clip.w <= 1e-5)
+            if !c0.clip.x.is_finite()
+                || !c0.clip.y.is_finite()
+                || !c0.clip.z.is_finite()
+                || !c0.clip.w.is_finite()
+                || !c1.clip.x.is_finite()
+                || !c1.clip.y.is_finite()
+                || !c1.clip.z.is_finite()
+                || !c1.clip.w.is_finite()
+                || !c2.clip.x.is_finite()
+                || !c2.clip.y.is_finite()
+                || !c2.clip.z.is_finite()
+                || !c2.clip.w.is_finite()
             {
+                continue;
+            }
+
+            if (c0.clip.z < 0.0 || c0.clip.w < w_min)
+                && (c1.clip.z < 0.0 || c1.clip.w < w_min)
+                && (c2.clip.z < 0.0 || c2.clip.w < w_min)
+            {
+                continue;
+            }
+            // Trivial 6-plane frustum outcode reject before invoking the clipper.
+            let outcode = |c: Vec4| -> u8 {
+                let mut code = 0_u8;
+                if c.z < 0.0 {
+                    code |= 1;
+                }
+                if c.w < w_min {
+                    code |= 2;
+                }
+                if c.z > c.w {
+                    code |= 4;
+                }
+                if c.x < -c.w {
+                    code |= 8;
+                }
+                if c.x > c.w {
+                    code |= 16;
+                }
+                if c.y < -c.w {
+                    code |= 32;
+                }
+                if c.y > c.w {
+                    code |= 64;
+                }
+                code
+            };
+            let oc0 = outcode(c0.clip);
+            let oc1 = outcode(c1.clip);
+            let oc2 = outcode(c2.clip);
+            if (oc0 & oc1 & oc2) != 0 {
                 continue;
             }
 
@@ -658,34 +725,36 @@ fn render_objects_into_rgba(
                 fallback_resolved
             };
 
-            let all_inside_near = c0.clip.z >= 0.0
-                && c0.clip.w > 1e-5
-                && c1.clip.z >= 0.0
-                && c1.clip.w > 1e-5
-                && c2.clip.z >= 0.0
-                && c2.clip.w > 1e-5;
+            let all_inside = (oc0 | oc1 | oc2) == 0;
 
-            let (clipped_tris, clipped_count) = if all_inside_near {
-                ([[c0, c1, c2], [c0, c1, c2]], 1usize)
+            let mut clipped_poly = [c0; 12];
+            let poly_len = if all_inside {
+                clipped_poly[0] = c0;
+                clipped_poly[1] = c1;
+                clipped_poly[2] = c2;
+                3
             } else {
-                clip_triangle_near_plane_stack([c0, c1, c2])
+                clip_triangle_frustum_stack([c0, c1, c2], w_min, &mut clipped_poly)
             };
 
-            for clipped_tri in &clipped_tris[..clipped_count] {
-                let s0 = project_to_screen(clipped_tri[0], rw_f, rh_f);
-                let s1 = project_to_screen(clipped_tri[1], rw_f, rh_f);
-                let s2 = project_to_screen(clipped_tri[2], rw_f, rh_f);
+            if poly_len >= 3 {
+                let s0 = project_to_screen(clipped_poly[0], rw_f, rh_f, w_min);
+                for k in 1..(poly_len - 1) {
+                    let s1 = project_to_screen(clipped_poly[k], rw_f, rh_f, w_min);
+                    let s2 = project_to_screen(clipped_poly[k + 1], rw_f, rh_f, w_min);
 
-                if let Some(prepared) = prepare_triangle([s0, s1, s2], resolved, &lighting, rw, rh)
-                {
-                    union_min_x = union_min_x.min(prepared.min_x);
-                    union_min_y = union_min_y.min(prepared.min_y);
-                    union_max_x = union_max_x.max(prepared.max_x);
-                    union_max_y = union_max_y.max(prepared.max_y);
-                    match resolved.alpha_mode {
-                        AlphaMode3D::Opaque => opaque_tris.push(prepared),
-                        AlphaMode3D::Mask(_) => masked_tris.push(prepared),
-                        AlphaMode3D::Blend => translucent_tris.push(prepared),
+                    if let Some(prepared) =
+                        prepare_triangle([s0, s1, s2], resolved, &lighting, rw, rh)
+                    {
+                        union_min_x = union_min_x.min(prepared.min_x);
+                        union_min_y = union_min_y.min(prepared.min_y);
+                        union_max_x = union_max_x.max(prepared.max_x);
+                        union_max_y = union_max_y.max(prepared.max_y);
+                        match resolved.alpha_mode {
+                            AlphaMode3D::Opaque => opaque_tris.push(prepared),
+                            AlphaMode3D::Mask(_) => masked_tris.push(prepared),
+                            AlphaMode3D::Blend => translucent_tris.push(prepared),
+                        }
                     }
                 }
             }
@@ -1956,49 +2025,96 @@ fn premul_color(color: ColorRgba) -> [f32; 4] {
     ]
 }
 
-/// Zero-allocation stack near-plane clipper against `z_clip >= 0.0` (with `w_clip > 0`).
+/// Zero-allocation stack Sutherland-Hodgman clipper against a single clip-space halfspace.
 #[inline]
-fn clip_triangle_near_plane_stack(tri: [ClipVertex; 3]) -> ([[ClipVertex; 3]; 2], usize) {
-    let mut poly = [tri[0]; 4];
+fn clip_polygon_halfspace(
+    input: &[ClipVertex],
+    dist_fn: impl Fn(&ClipVertex) -> f32,
+    out: &mut [ClipVertex; 12],
+) -> usize {
+    let n = input.len();
+    if n == 0 {
+        return 0;
+    }
     let mut len = 0usize;
-    let inside = |v: &ClipVertex| v.clip.z >= 0.0 && v.clip.w > 1e-5;
-
-    for i in 0..3 {
-        let cur = tri[i];
-        let next = tri[(i + 1) % 3];
-        let cur_in = inside(&cur);
-        let next_in = inside(&next);
-
-        if cur_in && len < 4 {
-            poly[len] = cur;
+    for i in 0..n {
+        let cur = input[i];
+        let next = input[(i + 1) % n];
+        let d_cur = dist_fn(&cur);
+        let d_next = dist_fn(&next);
+        if !d_cur.is_finite() || !d_next.is_finite() {
+            return 0;
+        }
+        let cur_in = d_cur >= 0.0;
+        let next_in = d_next >= 0.0;
+        if cur_in && len < out.len() {
+            out[len] = cur;
             len += 1;
         }
-        if cur_in != next_in && len < 4 {
-            let denom = cur.clip.z - next.clip.z;
-            if denom.abs() > 1e-7 {
-                let t = (cur.clip.z / denom).clamp(0.0, 1.0);
-                poly[len] = cur.lerp(next, t);
-                len += 1;
+        if cur_in != next_in && len < out.len() {
+            let denom = d_cur - d_next;
+            if denom.is_finite() && denom.abs() > 1e-12 {
+                let t = (d_cur / denom).clamp(0.0, 1.0);
+                if t.is_finite() {
+                    let interp = cur.lerp(next, t);
+                    if interp.clip.x.is_finite()
+                        && interp.clip.y.is_finite()
+                        && interp.clip.z.is_finite()
+                        && interp.clip.w.is_finite()
+                    {
+                        out[len] = interp;
+                        len += 1;
+                    }
+                }
             }
         }
     }
+    len
+}
 
-    match len {
-        3 => (
-            [[poly[0], poly[1], poly[2]], [poly[0], poly[1], poly[2]]],
-            1,
-        ),
-        4 => (
-            [[poly[0], poly[1], poly[2]], [poly[0], poly[2], poly[3]]],
-            2,
-        ),
-        _ => ([[tri[0], tri[1], tri[2]], [tri[0], tri[1], tri[2]]], 0),
+/// Clips a triangle against all 6 view frustum planes plus `w >= w_min` so near-straddling
+/// huge triangles (and tiny `near` planes like `1e-6`) never suffer `f32` screen-space
+/// precision collapse or `edge_fn` overflow.
+#[inline]
+fn clip_triangle_frustum_stack(
+    tri: [ClipVertex; 3],
+    w_min: f32,
+    out: &mut [ClipVertex; 12],
+) -> usize {
+    let mut buf_a = [tri[0]; 12];
+    let mut buf_b = [tri[0]; 12];
+    buf_a[0] = tri[0];
+    buf_a[1] = tri[1];
+    buf_a[2] = tri[2];
+    let mut len = 3usize;
+
+    let planes: [fn(&ClipVertex, f32) -> f32; 7] = [
+        |v, _| v.clip.z,
+        |v, wm| v.clip.w - wm,
+        |v, _| v.clip.w - v.clip.z,
+        |v, _| v.clip.w + v.clip.x,
+        |v, _| v.clip.w - v.clip.x,
+        |v, _| v.clip.w + v.clip.y,
+        |v, _| v.clip.w - v.clip.y,
+    ];
+    for (step, plane_fn) in planes.iter().enumerate() {
+        len = if step % 2 == 0 {
+            clip_polygon_halfspace(&buf_a[..len], |v| plane_fn(v, w_min), &mut buf_b)
+        } else {
+            clip_polygon_halfspace(&buf_b[..len], |v| plane_fn(v, w_min), &mut buf_a)
+        };
+        if len < 3 {
+            return 0;
+        }
     }
+    // 7 planes (odd count) => final result resides in `buf_b`.
+    out[..len].copy_from_slice(&buf_b[..len]);
+    len
 }
 
 #[inline]
-fn project_to_screen(v: ClipVertex, width: f32, height: f32) -> ScreenVertex {
-    let inv_w = 1.0 / v.clip.w.max(1e-5);
+fn project_to_screen(v: ClipVertex, width: f32, height: f32, w_min: f32) -> ScreenVertex {
+    let inv_w = 1.0 / v.clip.w.max(w_min);
     let ndc_x = v.clip.x * inv_w;
     let ndc_y = v.clip.y * inv_w;
     let ndc_z = v.clip.z * inv_w;
@@ -2028,8 +2144,21 @@ fn prepare_triangle<'a>(
     height: u32,
 ) -> Option<PreparedTriangle<'a>> {
     let [v0, v1, v2] = tri;
+    for v in &tri {
+        if !v.sx.is_finite()
+            || !v.sy.is_finite()
+            || !v.sz.is_finite()
+            || !v.inv_w.is_finite()
+            || !v.world_pos_over_w.is_finite()
+            || !v.world_normal_over_w.is_finite()
+            || !v.uv_over_w.is_finite()
+            || v.color_over_w.iter().any(|c| !c.is_finite())
+        {
+            return None;
+        }
+    }
     let area = edge_fn(v0.sx, v0.sy, v1.sx, v1.sy, v2.sx, v2.sy);
-    if area.abs() < 1e-5 {
+    if !area.is_finite() || area.abs() < 1e-5 {
         return None;
     }
 
@@ -2091,6 +2220,17 @@ fn prepare_triangle<'a>(
     let dw2_dy = a.sx - b.sx;
     let ddepth_dx = (dw0_dx * a.sz + dw1_dx * b.sz + dw2_dx * c.sz) * inv_area;
     let view_depth = ((1.0 / v0.inv_w) + (1.0 / v1.inv_w) + (1.0 / v2.inv_w)) * (1.0 / 3.0);
+    if !dw0_dx.is_finite()
+        || !dw0_dy.is_finite()
+        || !dw1_dx.is_finite()
+        || !dw1_dy.is_finite()
+        || !dw2_dx.is_finite()
+        || !dw2_dy.is_finite()
+        || !ddepth_dx.is_finite()
+        || !view_depth.is_finite()
+    {
+        return None;
+    }
 
     Some(PreparedTriangle {
         a,
@@ -2487,16 +2627,21 @@ fn shade_prepared_fragment(
     for light in &lighting.point {
         let to_light = light.position - world_pos;
         let dist_sq = to_light.length_sq();
-        if dist_sq <= 1e-12 {
+        if !dist_sq.is_finite() || dist_sq <= 1e-12 {
             continue;
         }
         let inv_dist = 1.0 / dist_sq.sqrt();
         let light_dir = to_light * inv_dist;
         let n_dot_l = normal.dot(light_dir);
-        if n_dot_l <= 0.0 {
+        if !n_dot_l.is_finite() || n_dot_l <= 0.0 {
             continue;
         }
-        let attenuation = 1.0 / (1.0 + dist_sq * light.inv_range_sq_4);
+        let falloff_term = dist_sq * light.inv_range_sq_4;
+        let attenuation = if falloff_term.is_finite() && falloff_term >= 0.0 {
+            1.0 / (1.0 + falloff_term)
+        } else {
+            0.0
+        };
         let radiance = light.radiance_base * attenuation;
         lit_rgb = lit_rgb
             + accumulate_prepared_light(
@@ -2504,14 +2649,32 @@ fn shade_prepared_fragment(
             );
     }
 
-    let mapped_x = lit_rgb.x / (1.0 + 0.35 * lit_rgb.x);
-    let mapped_y = lit_rgb.y / (1.0 + 0.35 * lit_rgb.y);
-    let mapped_z = lit_rgb.z / (1.0 + 0.35 * lit_rgb.z);
+    let tone_map = |c: f32| -> f32 {
+        if c.is_nan() || c <= 0.0 {
+            0.0
+        } else if !c.is_finite() {
+            1.0 / 0.35
+        } else {
+            c / (1.0 + 0.35 * c)
+        }
+    };
+    let sanitize_emissive = |e: f32| -> f32 {
+        if e.is_nan() || e <= 0.0 {
+            0.0
+        } else if !e.is_finite() {
+            1.0
+        } else {
+            e
+        }
+    };
+    let mapped_x = tone_map(lit_rgb.x);
+    let mapped_y = tone_map(lit_rgb.y);
+    let mapped_z = tone_map(lit_rgb.z);
 
     Vec3::new(
-        linear_to_srgb_fast(mapped_x + emissive_linear.x),
-        linear_to_srgb_fast(mapped_y + emissive_linear.y),
-        linear_to_srgb_fast(mapped_z + emissive_linear.z),
+        linear_to_srgb_fast(mapped_x + sanitize_emissive(emissive_linear.x)),
+        linear_to_srgb_fast(mapped_y + sanitize_emissive(emissive_linear.y)),
+        linear_to_srgb_fast(mapped_z + sanitize_emissive(emissive_linear.z)),
     )
 }
 
@@ -2567,7 +2730,7 @@ fn downsample_and_pack_strip(
                 let s11 = src[src_row1 + sx + 1];
                 let a = (s00[3] + s10[3] + s01[3] + s11[3]) * 0.25;
                 let dst = &mut band_out_pixels[dst_row + lx * 4..dst_row + lx * 4 + 4];
-                if a <= 1e-5 {
+                if !a.is_finite() || a <= 1e-5 {
                     if !out_is_zeroed {
                         dst.copy_from_slice(&[0, 0, 0, 0]);
                     }
@@ -2586,7 +2749,7 @@ fn downsample_and_pack_strip(
             for lx in 0..tile_out_w {
                 let [pr, pg, pb, a] = src[src_row + lx];
                 let dst = &mut band_out_pixels[dst_row + lx * 4..dst_row + lx * 4 + 4];
-                if a <= 1e-5 {
+                if !a.is_finite() || a <= 1e-5 {
                     if !out_is_zeroed {
                         dst.copy_from_slice(&[0, 0, 0, 0]);
                     }
@@ -2600,7 +2763,11 @@ fn downsample_and_pack_strip(
 
 #[inline]
 fn pack_pixel_rgba8(pr: f32, pg: f32, pb: f32, a: f32, alpha_mode: AlphaMode, dst: &mut [u8]) {
-    let clamped_a = a.clamp(0.0, 1.0);
+    let clamped_a = if a.is_finite() {
+        a.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
     match alpha_mode {
         AlphaMode::Premultiplied => {
             dst[0] = float_to_u8(pr);

@@ -19,6 +19,12 @@ pub enum EasingKind {
 
 /// Evaluates an easing curve for normalized progress `t` in `[0.0, 1.0]`.
 pub fn evaluate_easing(easing: EasingKind, t: f32) -> f32 {
+    if t.is_nan() {
+        return 0.0;
+    }
+    if !t.is_finite() {
+        return if t.is_sign_positive() { 1.0 } else { 0.0 };
+    }
     let clamped = t.clamp(0.0, 1.0);
     match easing {
         EasingKind::Linear => clamped,
@@ -30,7 +36,24 @@ pub fn evaluate_easing(easing: EasingKind, t: f32) -> f32 {
             }
         }
         EasingKind::CubicBezier { x1, y1, x2, y2 } => {
-            evaluate_cubic_bezier(x1.clamp(0.0, 1.0), y1, x2.clamp(0.0, 1.0), y2, clamped)
+            let sx1 = if x1.is_finite() {
+                x1.clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let sy1 = if y1.is_finite() { y1 } else { 0.0 };
+            let sx2 = if x2.is_finite() {
+                x2.clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            let sy2 = if y2.is_finite() { y2 } else { 1.0 };
+            let res = evaluate_cubic_bezier(sx1, sy1, sx2, sy2, clamped);
+            if res.is_finite() {
+                res
+            } else {
+                clamped
+            }
         }
     }
 }
@@ -192,17 +215,46 @@ pub struct CameraKeyframe {
     pub hold: bool,
 }
 
+#[inline]
+fn normalized_segment_progress(time_sec: f64, start_sec: f64, end_sec: f64) -> Option<f32> {
+    let span = end_sec - start_sec;
+    if span.is_finite() {
+        if span <= 1e-9 {
+            return None;
+        }
+        Some(((time_sec - start_sec) / span).clamp(0.0, 1.0) as f32)
+    } else {
+        // Scale both endpoints by 0.5 when `end - start` overflows `f64` (e.g. `-MAX..+MAX`).
+        let half_span = end_sec * 0.5 - start_sec * 0.5;
+        if !half_span.is_finite() || half_span <= 0.0 {
+            return None;
+        }
+        let half_num = time_sec * 0.5 - start_sec * 0.5;
+        if !half_num.is_finite() {
+            return None;
+        }
+        Some((half_num / half_span).clamp(0.0, 1.0) as f32)
+    }
+}
+
 /// Evaluates an object's transform at `time_sec` by interpolating sorted keyframes.
 pub fn evaluate_transform_at_time(
     base: &Transform3D,
     keyframes: &[TransformKeyframe],
     time_sec: f64,
 ) -> Transform3D {
-    if keyframes.is_empty() {
+    if keyframes.is_empty() || time_sec.is_nan() {
         return *base;
     }
 
-    let mut sorted = keyframes.to_vec();
+    let mut sorted: Vec<TransformKeyframe> = keyframes
+        .iter()
+        .copied()
+        .filter(|kf| kf.time_sec.is_finite())
+        .collect();
+    if sorted.is_empty() {
+        return *base;
+    }
     sorted.sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
 
     if time_sec <= sorted[0].time_sec {
@@ -218,11 +270,10 @@ pub fn evaluate_transform_at_time(
         let a = pair[0];
         let b = pair[1];
         if time_sec >= a.time_sec && time_sec <= b.time_sec {
-            let span = b.time_sec - a.time_sec;
-            if span <= 1e-9 {
+            let Some(linear_t) = normalized_segment_progress(time_sec, a.time_sec, b.time_sec)
+            else {
                 return b.transform;
-            }
-            let linear_t = ((time_sec - a.time_sec) / span) as f32;
+            };
             let eased_t = evaluate_easing(b.easing, linear_t);
             return a.transform.lerp(b.transform, eased_t);
         }
@@ -237,11 +288,18 @@ pub fn evaluate_camera_at_time(
     keyframes: &[CameraKeyframe],
     time_sec: f64,
 ) -> Camera3D {
-    if keyframes.is_empty() {
+    if keyframes.is_empty() || time_sec.is_nan() {
         return *base;
     }
 
-    let mut sorted = keyframes.to_vec();
+    let mut sorted: Vec<CameraKeyframe> = keyframes
+        .iter()
+        .copied()
+        .filter(|kf| kf.time_sec.is_finite())
+        .collect();
+    if sorted.is_empty() {
+        return *base;
+    }
     sorted.sort_by(|a, b| a.time_sec.total_cmp(&b.time_sec));
 
     if time_sec <= sorted[0].time_sec {
@@ -270,8 +328,8 @@ pub fn evaluate_camera_at_time(
         let a = pair[0];
         let b = pair[1];
         if time_sec >= a.time_sec && time_sec < b.time_sec {
-            let span = b.time_sec - a.time_sec;
-            if span <= 1e-9 {
+            let Some(linear_t) = normalized_segment_progress(time_sec, a.time_sec, b.time_sec)
+            else {
                 return Camera3D {
                     position: b.position,
                     target: b.target,
@@ -279,7 +337,7 @@ pub fn evaluate_camera_at_time(
                     roll_deg: b.roll_deg,
                     ..*base
                 };
-            }
+            };
             if a.hold {
                 return Camera3D {
                     position: a.position,
@@ -289,7 +347,6 @@ pub fn evaluate_camera_at_time(
                     ..*base
                 };
             }
-            let linear_t = ((time_sec - a.time_sec) / span) as f32;
             let eased_t = evaluate_easing(b.easing, linear_t);
             return Camera3D {
                 position: a.position.lerp(b.position, eased_t),

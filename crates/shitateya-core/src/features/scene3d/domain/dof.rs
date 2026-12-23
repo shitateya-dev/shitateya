@@ -105,9 +105,16 @@ impl DepthOfFieldConfig {
     #[inline]
     pub fn resolve_focus_distance(&self, camera: &Camera3D) -> f32 {
         if self.auto_focus_subject {
-            (camera.target - camera.position).length().clamp(0.1, 500.0)
-        } else {
+            let dist = (camera.target - camera.position).length();
+            if dist.is_finite() {
+                dist.clamp(0.1, 500.0)
+            } else {
+                default_focus_distance()
+            }
+        } else if self.focus_distance.is_finite() {
             self.focus_distance.clamp(0.1, 500.0)
+        } else {
+            default_focus_distance()
         }
     }
 }
@@ -116,15 +123,30 @@ impl DepthOfFieldConfig {
 /// linear camera-space distance along the view axis. Uncovered pixels (`!is_finite`) return `INFINITY`.
 #[inline]
 pub fn ndc_z_to_camera_distance(ndc_z: f32, near: f32, far: f32) -> f32 {
-    if !ndc_z.is_finite() || ndc_z >= 1.0 {
+    if !ndc_z.is_finite()
+        || ndc_z >= 1.0
+        || !near.is_finite()
+        || !far.is_finite()
+        || near <= 0.0
+        || far <= near
+    {
+        return f32::INFINITY;
+    }
+    let prod = far * near;
+    if !prod.is_finite() {
         return f32::INFINITY;
     }
     let z = ndc_z.clamp(0.0, 1.0);
     let denom = far - z * (far - near);
-    if denom <= 1e-6 {
+    if !denom.is_finite() || denom <= 1e-6 {
         far
     } else {
-        (far * near) / denom
+        let dist = prod / denom;
+        if dist.is_finite() {
+            dist
+        } else {
+            f32::INFINITY
+        }
     }
 }
 
@@ -140,18 +162,28 @@ pub fn compute_coc_px(
     focus_range: f32,
     blur_radius: f32,
 ) -> f32 {
-    if !linear_depth.is_finite() || blur_radius <= 0.01 {
+    if !linear_depth.is_finite()
+        || !focus_distance.is_finite()
+        || !focus_range.is_finite()
+        || !blur_radius.is_finite()
+        || blur_radius <= 0.01
+    {
         return 0.0;
     }
-    let half_range = (focus_range * 0.5).max(0.025);
-    let dist = (linear_depth - focus_distance).abs();
+    let half_range = (f64::from(focus_range) * 0.5).max(0.025);
+    let dist = (f64::from(linear_depth) - f64::from(focus_distance)).abs();
     if dist <= half_range {
         return 0.0;
     }
     let excess = dist - half_range;
-    let scale = focus_range.max(0.25);
-    let t = (excess / (scale + 0.35 * excess)).clamp(0.0, 1.0);
-    t * blur_radius
+    let scale = f64::from(focus_range).max(0.25);
+    let denom = scale + 0.35 * excess;
+    let t = if denom.is_finite() && denom > 0.0 {
+        (excess / denom).clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    (t * f64::from(blur_radius)).max(0.0) as f32
 }
 
 #[inline]
@@ -273,9 +305,21 @@ pub fn apply_depth_of_field_rgba(
     let roi_w = roi_x1 - roi_x0;
     let roi_h = roi_y1 - roi_y0;
     let focus_dist = dof.resolve_focus_distance(camera);
-    let focus_range = dof.focus_range.clamp(0.05, 200.0);
+    let focus_range = if dof.focus_range.is_finite() {
+        dof.focus_range.clamp(0.05, 200.0)
+    } else {
+        default_focus_range()
+    };
     let near = camera.near;
     let far = camera.far;
+    if !near.is_finite()
+        || !far.is_finite()
+        || near <= 0.0
+        || far <= near
+        || !(far * near).is_finite()
+    {
+        return;
+    }
 
     // 1. Convert ROI to premultiplied RGBA, linear camera depth, and per-pixel CoC.
     let roi_pixels = roi_w * roi_h;

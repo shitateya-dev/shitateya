@@ -41,7 +41,10 @@ impl MeshTexture3D {
     #[inline]
     pub fn sample_bilinear(&self, uv: Vec2) -> ColorRgba {
         const INV_255: f32 = 1.0 / 255.0;
-        if self.width == 0 || self.height == 0 || self.pixels.len() < 4 {
+        let w = self.width as usize;
+        let h = self.height as usize;
+        let expected = w.checked_mul(h).and_then(|n| n.checked_mul(4));
+        if w == 0 || h == 0 || expected.is_none_or(|n| self.pixels.len() < n) {
             return ColorRgba::WHITE;
         }
         let u = if uv.x.is_finite() {
@@ -54,8 +57,6 @@ impl MeshTexture3D {
         } else {
             0.0
         };
-        let w = self.width as usize;
-        let h = self.height as usize;
         let fx_pos = u * (w as f32) - 0.5;
         let fy_pos = v * (h as f32) - 0.5;
         let x0_i = fx_pos.floor() as isize;
@@ -377,24 +378,46 @@ impl Mesh3D {
         let Some((min_p, max_p)) = self.bounds() else {
             return self.clone();
         };
-        let center = (min_p + max_p) * 0.5;
-        let extent = max_p - min_p;
-        let max_dim = extent.x.max(extent.y).max(extent.z);
-        let scale = if max_dim > 1e-6 && target_extent > 0.0 {
-            target_extent / max_dim
+        let cx = (f64::from(min_p.x) + f64::from(max_p.x)) * 0.5;
+        let cy = (f64::from(min_p.y) + f64::from(max_p.y)) * 0.5;
+        let cz = (f64::from(min_p.z) + f64::from(max_p.z)) * 0.5;
+        let dx = f64::from(max_p.x) - f64::from(min_p.x);
+        let dy = f64::from(max_p.y) - f64::from(min_p.y);
+        let dz = f64::from(max_p.z) - f64::from(min_p.z);
+        let max_dim = dx.max(dy).max(dz);
+        let scale = if max_dim.is_finite()
+            && max_dim > 1e-6
+            && target_extent.is_finite()
+            && target_extent > 0.0
+        {
+            let s = f64::from(target_extent) / max_dim;
+            if s.is_finite() && s > 0.0 {
+                s
+            } else {
+                1.0
+            }
         } else {
             1.0
         };
-        let vertices = self
-            .vertices
-            .iter()
-            .map(|v| Vertex3D {
-                position: (v.position - center) * scale,
+        let mut vertices = Vec::with_capacity(self.vertices.len());
+        for v in &self.vertices {
+            let px = ((f64::from(v.position.x) - cx) * scale) as f32;
+            let py = ((f64::from(v.position.y) - cy) * scale) as f32;
+            let pz = ((f64::from(v.position.z) - cz) * scale) as f32;
+            let position = if px.is_finite() && py.is_finite() && pz.is_finite() {
+                Vec3::new(px, py, pz)
+            } else if v.position.is_finite() {
+                v.position
+            } else {
+                Vec3::ZERO
+            };
+            vertices.push(Vertex3D {
+                position,
                 normal: v.normal,
                 uv: v.uv,
                 color: v.color,
-            })
-            .collect();
+            });
+        }
         Self {
             name: self.name.clone(),
             vertices,
@@ -479,9 +502,17 @@ pub fn create_primitive_mesh(kind: PrimitiveKind) -> Mesh3D {
     }
 }
 
+fn sanitize_positive_dim(value: f32, min: f32, default: f32) -> f32 {
+    if value.is_finite() {
+        value.abs().clamp(min, 1e6)
+    } else {
+        default
+    }
+}
+
 /// Creates a centered axis-aligned cube of edge length `size` with crisp per-face outward normals.
 pub fn create_cube_mesh(size: f32) -> Mesh3D {
-    let h = size.abs().max(0.01) * 0.5;
+    let h = sanitize_positive_dim(size, 0.01, 1.4) * 0.5;
     let mut vertices = Vec::with_capacity(24);
     let mut indices = Vec::with_capacity(36);
 
@@ -557,7 +588,7 @@ pub fn create_cube_mesh(size: f32) -> Mesh3D {
 
 /// Creates a UV sphere centered at the origin with smooth outward normals.
 pub fn create_sphere_mesh(radius: f32, segments: u32, rings: u32) -> Mesh3D {
-    let r = radius.abs().max(0.01);
+    let r = sanitize_positive_dim(radius, 0.01, 0.85);
     let segs = segments.max(6);
     let rgs = rings.max(4);
     let mut vertices = Vec::with_capacity(((rgs + 1) * (segs + 1)) as usize);
@@ -601,8 +632,8 @@ pub fn create_sphere_mesh(radius: f32, segments: u32, rings: u32) -> Mesh3D {
 
 /// Creates a subdivided XZ plane facing `+Y` centered at the origin.
 pub fn create_plane_mesh(width: f32, depth: f32, subdivisions: u32) -> Mesh3D {
-    let w = width.abs().max(0.01);
-    let d = depth.abs().max(0.01);
+    let w = sanitize_positive_dim(width, 0.01, 2.4);
+    let d = sanitize_positive_dim(depth, 0.01, 2.4);
     let divs = subdivisions.max(1);
     let mut vertices = Vec::with_capacity(((divs + 1) * (divs + 1)) as usize);
     let mut indices = Vec::with_capacity((divs * divs * 6) as usize);
@@ -637,8 +668,8 @@ pub fn create_plane_mesh(width: f32, depth: f32, subdivisions: u32) -> Mesh3D {
 
 /// Creates a closed cylinder aligned along the Y axis with top and bottom caps.
 pub fn create_cylinder_mesh(radius: f32, height: f32, segments: u32) -> Mesh3D {
-    let r = radius.abs().max(0.01);
-    let half_h = height.abs().max(0.01) * 0.5;
+    let r = sanitize_positive_dim(radius, 0.01, 0.7);
+    let half_h = sanitize_positive_dim(height, 0.01, 1.5) * 0.5;
     let segs = segments.max(6);
     let mut vertices = Vec::new();
     let mut indices = Vec::new();
@@ -721,8 +752,8 @@ pub fn create_torus_mesh(
     major_segments: u32,
     minor_segments: u32,
 ) -> Mesh3D {
-    let big_r = major_radius.abs().max(0.05);
-    let small_r = minor_radius.abs().max(0.01);
+    let big_r = sanitize_positive_dim(major_radius, 0.05, 0.85);
+    let small_r = sanitize_positive_dim(minor_radius, 0.01, 0.28);
     let maj = major_segments.max(8);
     let min = minor_segments.max(6);
 
@@ -802,6 +833,18 @@ pub fn create_extruded_text_mesh(config: &Text3DConfig) -> Result<Mesh3D, Scene3
     let half_w = total_width * 0.5;
     let half_h = config.height * 0.5;
     let half_d = config.depth * 0.5;
+    if !cell.is_finite()
+        || !glyph_width.is_finite()
+        || !advance.is_finite()
+        || !total_width.is_finite()
+        || !half_w.is_finite()
+        || !half_h.is_finite()
+        || !half_d.is_finite()
+    {
+        return Err(Scene3DError::InvalidConfig(
+            "3D text dimensions overflow finite coordinates".to_string(),
+        ));
+    }
 
     let mut vertices = Vec::new();
     let mut indices = Vec::new();
@@ -921,7 +964,9 @@ pub fn create_extruded_text_mesh(config: &Text3DConfig) -> Result<Mesh3D, Scene3
         ));
     }
 
-    Ok(Mesh3D::new(format!("Text3D({trimmed})"), vertices, indices))
+    let mesh = Mesh3D::new(format!("Text3D({trimmed})"), vertices, indices);
+    mesh.validate()?;
+    Ok(mesh)
 }
 
 fn push_quad(vertices: &mut Vec<Vertex3D>, indices: &mut Vec<u32>, corners: [Vec3; 4], n: Vec3) {
