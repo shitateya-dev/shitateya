@@ -299,6 +299,7 @@ export function PhotoOptionBar({
     readonly text: string;
   } | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const copyRequestSeqRef = useRef(0);
   const isMountedRef = useRef(true);
   const [canvasSizeOpen, setCanvasSizeOpen] = useState(initialCanvasSizeModalOpen);
   const sliderDrafts = useStudioRangeSliderDrafts();
@@ -308,6 +309,7 @@ export function PhotoOptionBar({
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
+      copyRequestSeqRef.current += 1;
       if (copyTimerRef.current !== null) {
         clearTimeout(copyTimerRef.current);
         copyTimerRef.current = null;
@@ -334,13 +336,15 @@ export function PhotoOptionBar({
   const projectIdRef = useRef<string | null>(project?.id ?? null);
   projectIdRef.current = project?.id ?? null;
   const sampledHex = proState.sampledColor?.hex ?? null;
+  const sampledHexRef = useRef<string | null>(sampledHex);
+  sampledHexRef.current = sampledHex;
 
   const dragContextKey = `${project?.id ?? ""}|${activeTool}|${studio.selectedLayerId ?? ""}`;
   const prevDragContextKeyRef = useRef(dragContextKey);
   useEffect(() => {
     if (prevDragContextKeyRef.current !== dragContextKey) {
       prevDragContextKeyRef.current = dragContextKey;
-      cancelSliderDrag();
+      cancelSliderDrag(undefined, true);
     }
   }, [cancelSliderDrag, dragContextKey]);
 
@@ -348,6 +352,7 @@ export function PhotoOptionBar({
   useEffect(() => {
     if (prevSampledHexRef.current !== sampledHex) {
       prevSampledHexRef.current = sampledHex;
+      copyRequestSeqRef.current += 1;
       if (copyTimerRef.current !== null) {
         clearTimeout(copyTimerRef.current);
         copyTimerRef.current = null;
@@ -421,24 +426,33 @@ export function PhotoOptionBar({
   };
 
   const handleCopySampledHex = async () => {
-    const hex = proState.sampledColor?.hex;
+    const hex = sampledHexRef.current;
     if (!hex) return;
+    const reqId = ++copyRequestSeqRef.current;
     clearCopyTimer();
     if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
-      if (isMountedRef.current) {
+      if (isMountedRef.current && copyRequestSeqRef.current === reqId) {
         setCopyFeedback({ tone: "error", text: "コピー不可" });
+        scheduleCopyReset(2500);
       }
-      scheduleCopyReset(2500);
       return;
     }
     try {
       await navigator.clipboard.writeText(hex);
-      if (isMountedRef.current && proState.sampledColor?.hex === hex) {
+      if (
+        isMountedRef.current &&
+        copyRequestSeqRef.current === reqId &&
+        sampledHexRef.current === hex
+      ) {
         setCopyFeedback({ tone: "ok", text: "コピー済" });
         scheduleCopyReset(1200);
       }
     } catch {
-      if (isMountedRef.current && proState.sampledColor?.hex === hex) {
+      if (
+        isMountedRef.current &&
+        copyRequestSeqRef.current === reqId &&
+        sampledHexRef.current === hex
+      ) {
         setCopyFeedback({ tone: "error", text: "コピー失敗" });
         scheduleCopyReset(2500);
       }
@@ -483,7 +497,7 @@ export function PhotoOptionBar({
   return (
     <div
       data-testid="photo-option-bar"
-      className="flex min-h-[30px] shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1 text-[11px] text-[var(--text-secondary)] sm:h-[30px] sm:flex-nowrap sm:px-2.5 sm:py-0"
+      className="relative z-40 flex min-h-[30px] shrink-0 flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1 text-[11px] text-[var(--text-secondary)] sm:h-[30px] sm:flex-nowrap sm:px-2.5 sm:py-0"
     >
       <div className="flex w-full min-w-0 flex-wrap items-center gap-x-2 gap-y-1 sm:w-auto sm:flex-1 sm:flex-nowrap sm:overflow-x-auto sm:whitespace-nowrap">
         <span
@@ -497,7 +511,7 @@ export function PhotoOptionBar({
         <span className="hidden h-3.5 w-[1px] shrink-0 bg-[var(--border-default)] sm:inline-block" />
 
         {activeTool === "crop" ? (
-          <div className="flex items-center gap-1">
+          <div className="flex flex-wrap items-center gap-1 sm:flex-nowrap">
             {CROP_RATIOS.map((preset) => (
               <button
                 key={preset.label}
@@ -1645,7 +1659,7 @@ export function PhotoOptionBar({
         )}
       </div>
 
-      <div className="relative flex w-full shrink-0 items-center justify-end gap-1 overflow-x-auto sm:w-auto sm:justify-start sm:overflow-visible">
+      <div className="relative flex w-full shrink-0 flex-wrap items-center justify-end gap-1 overflow-visible sm:w-auto sm:flex-nowrap sm:justify-start">
         <button
           type="button"
           data-testid="photo-canvas-size-button"

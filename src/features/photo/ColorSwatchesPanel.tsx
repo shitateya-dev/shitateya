@@ -1308,7 +1308,7 @@ export function ColorSwatchesPanel({
           <div
             role={statusNotice.tone === "warn" ? "alert" : "status"}
             data-testid="color-swatches-status"
-            className={`truncate text-[10px] ${
+            className={`text-[10px] leading-snug ${
               statusNotice.tone === "warn"
                 ? "font-medium text-[var(--tone-amber-fg)]"
                 : "text-[var(--text-muted)]"

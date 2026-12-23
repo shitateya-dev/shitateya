@@ -208,9 +208,20 @@ describe("Issue #921: 写真編集スタジオ中核 4 ツール＆パネルの�
     expect(optSrc).toContain("useStudioRangeSliderDrafts");
     expect(optSrc).toContain("isImeComposingStudioKey");
     expect(optSrc).toContain("skipBlurCommitRef");
+    expect(optSrc).toContain("sampledHexRef");
+    expect(optSrc).toContain("copyRequestSeqRef");
+    expect(optSrc).toContain("cancelSliderDrag(undefined, true)");
     expect(optSrc).toContain('proState.textDraft.text.trim() || "新規タイトルテキスト"');
     expect(optSrc).toContain("navigator.clipboard?.writeText");
     expect(optSrc).toContain('role="alert"');
+    expect(optSrc).not.toContain("justify-end gap-1 overflow-x-auto");
+    expect(optSrc).toContain("overflow-visible");
+
+    // crop ツールでも 390px 折り返し flex-wrap が適用されている
+    const cropHtml = renderToStaticMarkup(
+      createElement(PhotoOptionBar, { studio: makeMockStudio({ activeTool: "crop" }) }),
+    );
+    expect(cropHtml).toContain("flex flex-wrap items-center gap-1 sm:flex-nowrap");
     // OptionBarIntegerInput が export されていることを確認せず未使用警告も防止
     expect(typeof OptionBarIntegerInput).toBe("function");
   });
@@ -246,6 +257,88 @@ describe("Issue #921: 写真編集スタジオ中核 4 ツール＆パネルの�
     ).toBe(false);
     expect(getPhotoProState().foregroundHex).toBe(fgBefore);
     expect(getPhotoProState().backgroundHex).toBe(bgBefore);
+
+    // IME 変換中（isComposing / keyCode: 229）・モーダル開放中は誤爆しない
+    expect(
+      handlePhotoToolBarKeyDown(
+        {
+          key: "b",
+          metaKey: false,
+          ctrlKey: false,
+          shiftKey: false,
+          altKey: false,
+          isComposing: true,
+          target: null,
+          preventDefault,
+        },
+        studioRef,
+        selectTool,
+      ),
+    ).toBe(false);
+    expect(
+      handlePhotoToolBarKeyDown(
+        {
+          key: "b",
+          metaKey: false,
+          ctrlKey: false,
+          shiftKey: false,
+          altKey: false,
+          keyCode: 229,
+          target: null,
+          preventDefault,
+        },
+        studioRef,
+        selectTool,
+      ),
+    ).toBe(false);
+    expect(
+      handlePhotoToolBarKeyDown(
+        {
+          key: "b",
+          metaKey: false,
+          ctrlKey: false,
+          shiftKey: false,
+          altKey: false,
+          target: null,
+          preventDefault,
+        },
+        { ...studioRef, exportModalOpen: true },
+        selectTool,
+      ),
+    ).toBe(false);
+    expect(selectTool).not.toHaveBeenCalled();
+
+    // 入力フォーカス中（INPUT）では単キーが誤爆しない
+    const origHTMLElement = globalThis.HTMLElement;
+    class FakeElement {
+      tagName = "INPUT";
+      isContentEditable = false;
+    }
+    vi.stubGlobal("HTMLElement", FakeElement);
+    try {
+      expect(
+        handlePhotoToolBarKeyDown(
+          {
+            key: "b",
+            metaKey: false,
+            ctrlKey: false,
+            shiftKey: false,
+            altKey: false,
+            target: new FakeElement() as unknown as EventTarget,
+            preventDefault,
+          },
+          studioRef,
+          selectTool,
+        ),
+      ).toBe(false);
+      expect(selectTool).not.toHaveBeenCalled();
+    } finally {
+      if (origHTMLElement === undefined) {
+        vi.unstubAllGlobals();
+      } else {
+        vi.stubGlobal("HTMLElement", origHTMLElement);
+      }
+    }
 
     // 通常の X は動作する
     expect(
@@ -348,6 +441,7 @@ describe("Issue #921: 写真編集スタジオ中核 4 ツール＆パネルの�
     expect(src).toContain('role={statusNotice.tone === "warn" ? "alert" : "status"}');
     expect(src).toContain("isImeComposingStudioKey");
     expect(src).toContain("自動コピーを利用できません");
+    expect(src).toContain("text-[10px] leading-snug");
     expect(src).not.toContain(
       'setIoFeedback({ tone: "ok", text: "出力欄のテキストを選択してコピーしてください" })',
     );
@@ -442,10 +536,23 @@ describe("Issue #921: 写真編集スタジオ中核 4 ツール＆パネルの�
 
     const src = readTarget("src/features/photo/GradientPatternPanel.tsx");
     expect(src).toContain("useStudioRangeSliderDrafts");
+    expect(src).toContain("cancelSliderDrag(undefined, true)");
     expect(src).toContain("key={`stop-" + "$" + "{idx}`}");
     expect(src).toContain('role={customFeedback.tone === "warn" ? "alert" : "status"}');
     expect(src).toContain("isImeComposingStudioKey");
     expect(src).toContain("readOnly={disabled}");
+    expect(src).toContain(
+      "if (disabled) return;\n                        onChange(applyCustomGradientPreset(preset, config));",
+    );
+    expect(src).toContain(
+      'if (disabled) return;\n                  onChange({\n                    ...config,\n                    activeTab: "gradient",\n                    gradient: addGradientStop(gradient),',
+    );
+    expect(src).toContain(
+      'if (disabled) return;\n                        onChange({\n                          ...config,\n                          activeTab: "gradient",\n                          gradient: updateGradientStop(gradient, idx,',
+    );
+    expect(src).toContain(
+      'if (disabled) return;\n                        onChange({\n                          ...config,\n                          activeTab: "gradient",\n                          gradient: removeGradientStop(gradient, idx),',
+    );
     expect(src).not.toContain(
       'setCustomFeedback({ tone: "ok", text: "入力欄の JSON を選択してコピーしてください" })',
     );

@@ -91,7 +91,7 @@ export function GradientPatternPanel({
   const { activeTab, gradient, pattern } = config;
   useEffect(() => {
     if (disabled) {
-      cancelSliderDrag();
+      cancelSliderDrag(undefined, true);
     }
   }, [cancelSliderDrag, disabled]);
 
@@ -115,7 +115,7 @@ export function GradientPatternPanel({
         stopsLength: gradient.stops.length,
         layerName,
       };
-      cancelSliderDrag();
+      cancelSliderDrag(undefined, true);
     }
   });
 
@@ -556,17 +556,18 @@ export function GradientPatternPanel({
                       type="button"
                       disabled={disabled}
                       data-testid="gradient-custom-apply-btn"
-                      onClick={() => onChange(applyCustomGradientPreset(preset, config))}
-                      className={`flex min-w-0 flex-1 items-center gap-1.5 rounded-[2px] border border-transparent text-left ${DISABLED_CONTROL_CLASS}`}
+                      onClick={() => {
+                        if (disabled) return;
+                        onChange(applyCustomGradientPreset(preset, config));
+                      }}
+                      className={`flex min-w-0 flex-1 items-center gap-1.5 rounded-[2px] border border-transparent text-left text-[var(--text-primary)] ${DISABLED_CONTROL_CLASS}`}
                     >
                       <span
                         aria-hidden="true"
                         className="h-3.5 w-6 shrink-0 rounded-[2px] border border-[var(--border-default)]"
                         style={{ backgroundImage: buildGradientPreviewCss(preset.spec) }}
                       />
-                      <span className="truncate text-[10px] font-medium text-[var(--text-primary)]">
-                        {preset.name}
-                      </span>
+                      <span className="truncate text-[10px] font-medium">{preset.name}</span>
                     </button>
                     <button
                       type="button"
@@ -841,13 +842,14 @@ export function GradientPatternPanel({
                 type="button"
                 disabled={disabled || gradient.stops.length >= 5}
                 data-testid="gradient-add-stop-btn"
-                onClick={() =>
+                onClick={() => {
+                  if (disabled) return;
                   onChange({
                     ...config,
                     activeTab: "gradient",
                     gradient: addGradientStop(gradient),
-                  })
-                }
+                  });
+                }}
                 className={`flex h-[20px] shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${DISABLED_CONTROL_CLASS}`}
               >
                 <Plus className="h-2.5 w-2.5 shrink-0" />
@@ -873,13 +875,14 @@ export function GradientPatternPanel({
                       value={normalizeGradientColorInputHex(stop.color, "#4b8df8")}
                       aria-label={`中継点${idx + 1}の色`}
                       data-testid={`gradient-stop-color-${idx}`}
-                      onChange={(e) =>
+                      onChange={(e) => {
+                        if (disabled) return;
                         onChange({
                           ...config,
                           activeTab: "gradient",
                           gradient: updateGradientStop(gradient, idx, { color: e.target.value }),
-                        })
-                      }
+                        });
+                      }}
                       className="h-5 w-5 cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-transparent p-0 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:opacity-100"
                     />
                     <input
@@ -918,13 +921,14 @@ export function GradientPatternPanel({
                       data-testid={`gradient-stop-remove-${idx}`}
                       aria-label={`中継点${idx + 1}を削除`}
                       title="この中継点を削除"
-                      onClick={() =>
+                      onClick={() => {
+                        if (disabled) return;
                         onChange({
                           ...config,
                           activeTab: "gradient",
                           gradient: removeGradientStop(gradient, idx),
-                        })
-                      }
+                        });
+                      }}
                       className={`flex h-5 w-5 items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-muted)] hover:border-[var(--btn-danger-border)] hover:bg-[var(--btn-danger-bg)] hover:text-[var(--btn-danger-fg)] ${DISABLED_CONTROL_CLASS}`}
                     >
                       <Trash2 className="h-2.5 w-2.5" />
