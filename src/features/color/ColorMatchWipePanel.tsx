@@ -1,12 +1,23 @@
 import {
+  ArrowLeftRight,
+  BookmarkPlus,
   Camera,
+  ClipboardCopy,
+  ClipboardPaste,
   Columns2,
+  Download,
   Eye,
   EyeOff,
   Pipette,
+  Redo2,
   RotateCcw,
   Rows2,
+  Search,
+  Share2,
   Sparkles,
+  Star,
+  Trash2,
+  Undo2,
   Upload,
   Wand2,
   X,
@@ -42,6 +53,25 @@ import {
   type WhiteBalanceSolution,
   type WipeOrientation,
 } from "./colorMatchEngine";
+import {
+  areCoreSettingsEqual,
+  COLOR_MATCH_UNDO_LIMIT,
+  type ColorMatchCoreSettings,
+  type ColorMatchImportDuplicatePolicy,
+  type ColorMatchPreset,
+  copyColorMatchSettingsToClipboard,
+  countCoreSettingsDiff,
+  deleteColorMatchPreset,
+  exportColorMatchPackJson,
+  extractCoreSettings,
+  filterColorMatchPresets,
+  importColorMatchPackJson,
+  loadColorMatchPresets,
+  mergeCoreSettingsWithWipe,
+  readColorMatchSettingsFromClipboard,
+  saveColorMatchPreset,
+  toggleColorMatchFavorite,
+} from "./colorMatchPresetStore";
 
 export type WhiteBalanceMode = "none" | "gray-world" | "white-point";
 
@@ -90,6 +120,8 @@ export interface ColorMatchWipePanelProps {
   readonly sourceImage?: RgbaFrameBuffer | null;
   readonly disabled?: boolean;
   readonly className?: string;
+  /** Optional clip/layer identifier used to reset panel-local undo/AB state on scope switch */
+  readonly scopeKey?: string;
 }
 
 export interface AutoWbTransitionResult {
@@ -315,6 +347,9 @@ function formatLabChip(mean: number, std: number, signed: boolean): string {
   return `${meanStr} ±${std.toFixed(1)}`;
 }
 
+const DISABLED_BTN_CLASS =
+  "disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]";
+
 export function ColorMatchWipePanel({
   config,
   onChange,
@@ -324,10 +359,30 @@ export function ColorMatchWipePanel({
   sourceImage = null,
   disabled = false,
   className = "",
+  scopeKey,
 }: ColorMatchWipePanelProps) {
   const [eyedropperArmed, setEyedropperArmed] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [draftWipePct, setDraftWipePct] = useState<number | null>(null);
+
+  // Preset store, shared clipboard, A/B compare, dedicated Undo/Redo & JSON share drawer
+  const [presetStore, setPresetStore] = useState(() => loadColorMatchPresets());
+  const [presetNameInput, setPresetNameInput] = useState("");
+  const [presetNoteInput, setPresetNoteInput] = useState("");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [favoritesOnly, setFavoritesOnly] = useState(false);
+  const [hasClipboard, setHasClipboard] = useState(
+    () => readColorMatchSettingsFromClipboard() !== null,
+  );
+  const [undoStack, setUndoStack] = useState<ColorMatchCoreSettings[]>([]);
+  const [redoStack, setRedoStack] = useState<ColorMatchCoreSettings[]>([]);
+  const [slotA, setSlotA] = useState<ColorMatchCoreSettings | null>(null);
+  const [slotB, setSlotB] = useState<ColorMatchCoreSettings | null>(null);
+  const [activeSlot, setActiveSlot] = useState<"A" | "B">("B");
+  const [shareDrawerOpen, setShareDrawerOpen] = useState(false);
+  const [shareJsonText, setShareJsonText] = useState("");
+  const [duplicatePolicy, setDuplicatePolicy] = useState<ColorMatchImportDuplicatePolicy>("skip");
+  const [feedback, setFeedback] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
 
   const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const previewStageRef = useRef<HTMLDivElement | null>(null);
@@ -335,6 +390,8 @@ export function ColorMatchWipePanel({
   const configRef = useRef(config);
   const onChangeRef = useRef(onChange);
   const lastMoveEventRef = useRef<Event | null>(null);
+  const lastEmittedCoreRef = useRef<ColorMatchCoreSettings>(extractCoreSettings(config));
+  const prevScopeKeyRef = useRef<string | undefined>(scopeKey);
   configRef.current = config;
   onChangeRef.current = onChange;
 
@@ -437,11 +494,39 @@ export function ColorMatchWipePanel({
     };
   }, []);
 
+  const currentCore = useMemo(() => extractCoreSettings(config), [config]);
+
+  // Reset panel-local undo/redo and A/B slots only on external scope change or non-echo config change
+  useEffect(() => {
+    const scopeChanged = prevScopeKeyRef.current !== scopeKey;
+    const externalCoreChanged = !areCoreSettingsEqual(currentCore, lastEmittedCoreRef.current);
+    if (scopeChanged || externalCoreChanged) {
+      prevScopeKeyRef.current = scopeKey;
+      lastEmittedCoreRef.current = currentCore;
+      setUndoStack([]);
+      setRedoStack([]);
+      setSlotA(null);
+      setSlotB(null);
+      setActiveSlot("B");
+    }
+  }, [scopeKey, currentCore]);
+
+  const emitCoreChange = (nextConfig: ColorMatchWipeConfig, options?: { recordUndo?: boolean }) => {
+    const prevCore = extractCoreSettings(configRef.current);
+    const nextCore = extractCoreSettings(nextConfig);
+    lastEmittedCoreRef.current = nextCore;
+    if (options?.recordUndo !== false && !areCoreSettingsEqual(prevCore, nextCore)) {
+      setUndoStack((prev) => [...prev.slice(-(COLOR_MATCH_UNDO_LIMIT - 1)), prevCore]);
+      setRedoStack([]);
+    }
+    onChangeRef.current(nextConfig);
+  };
+
   const handleRunGrayWorld = () => {
     if (disabled) return;
     setEyedropperArmed(false);
     const { nextConfig, solution } = applyAutoWbToConfig(config, activePlate.data, "gray-world");
-    onChange(nextConfig);
+    emitCoreChange(nextConfig);
     onRunAutoWb?.("gray-world", solution);
   };
 
@@ -453,7 +538,7 @@ export function ColorMatchWipePanel({
       "white-point",
       rgb,
     );
-    onChange(nextConfig);
+    emitCoreChange(nextConfig);
     onRunAutoWb?.("white-point", solution);
   };
 
@@ -467,7 +552,7 @@ export function ColorMatchWipePanel({
       config.whitePointRgb[2],
     ];
     nextRgb[channelIndex] = nextChannel;
-    onChange({ ...config, whitePointRgb: nextRgb });
+    emitCoreChange({ ...config, whitePointRgb: nextRgb });
   };
 
   const handleWhitePointColorInput = (event: ChangeEvent<HTMLInputElement>) => {
@@ -492,14 +577,14 @@ export function ColorMatchWipePanel({
         data: snapshot,
       },
     };
-    onChange(registerReferenceShotInConfig(config, captured));
+    emitCoreChange(registerReferenceShotInConfig(config, captured));
     onCaptureReference?.(captured);
   };
 
   const handleSelectBuiltinReference = (preset: ReferenceShotProfile) => {
     if (disabled) return;
     setUploadError(null);
-    onChange(registerReferenceShotInConfig(config, preset));
+    emitCoreChange(registerReferenceShotInConfig(config, preset));
     onCaptureReference?.(preset);
   };
 
@@ -541,7 +626,7 @@ export function ColorMatchWipePanel({
         },
       };
       setUploadError(null);
-      onChange(registerReferenceShotInConfig(config, uploadedRef));
+      emitCoreChange(registerReferenceShotInConfig(config, uploadedRef));
       onCaptureReference?.(uploadedRef);
     } catch {
       setUploadError("基準画像の読み込みに失敗しました。PNG / JPEG / WebP を選択してください。");
@@ -552,9 +637,163 @@ export function ColorMatchWipePanel({
     if (disabled) return;
     setEyedropperArmed(false);
     setUploadError(null);
-    onChange(createDefaultColorMatchWipeConfig());
+    emitCoreChange(createDefaultColorMatchWipeConfig());
     onReset?.();
   };
+
+  const handleUndo = () => {
+    if (disabled || undoStack.length === 0) return;
+    const targetCore = undoStack[undoStack.length - 1];
+    const currentSnapshot = extractCoreSettings(configRef.current);
+    setUndoStack((prev) => prev.slice(0, -1));
+    setRedoStack((prev) => [...prev.slice(-(COLOR_MATCH_UNDO_LIMIT - 1)), currentSnapshot]);
+    emitCoreChange(mergeCoreSettingsWithWipe(targetCore, configRef.current, builtinReferences), {
+      recordUndo: false,
+    });
+    setFeedback({ kind: "ok", text: "色合わせ操作を元に戻しました。" });
+  };
+
+  const handleRedo = () => {
+    if (disabled || redoStack.length === 0) return;
+    const targetCore = redoStack[redoStack.length - 1];
+    const currentSnapshot = extractCoreSettings(configRef.current);
+    setRedoStack((prev) => prev.slice(0, -1));
+    setUndoStack((prev) => [...prev.slice(-(COLOR_MATCH_UNDO_LIMIT - 1)), currentSnapshot]);
+    emitCoreChange(mergeCoreSettingsWithWipe(targetCore, configRef.current, builtinReferences), {
+      recordUndo: false,
+    });
+    setFeedback({ kind: "ok", text: "色合わせ操作をやり直しました。" });
+  };
+
+  const handleCopySettings = () => {
+    if (disabled) return;
+    copyColorMatchSettingsToClipboard(currentCore);
+    setHasClipboard(true);
+    setFeedback({ kind: "ok", text: "現在の色合わせ設定をコピーしました。" });
+  };
+
+  const handlePasteSettings = () => {
+    if (disabled) return;
+    const copied = readColorMatchSettingsFromClipboard();
+    if (!copied) {
+      setHasClipboard(false);
+      setFeedback({ kind: "error", text: "貼り付けできるコピー設定がありません。" });
+      return;
+    }
+    emitCoreChange(mergeCoreSettingsWithWipe(copied, configRef.current, builtinReferences));
+    setFeedback({ kind: "ok", text: "コピー済みの色合わせ設定を貼り付けました。" });
+  };
+
+  const handleCaptureSlotA = () => {
+    if (disabled) return;
+    setSlotA(currentCore);
+    setSlotB(null);
+    setActiveSlot("B");
+    setFeedback({ kind: "ok", text: "現在の状態を案Aに記録しました。" });
+  };
+
+  const handleToggleAb = () => {
+    if (disabled || !slotA) return;
+    if (activeSlot === "B") {
+      setSlotB(currentCore);
+      setActiveSlot("A");
+      emitCoreChange(mergeCoreSettingsWithWipe(slotA, configRef.current, builtinReferences), {
+        recordUndo: false,
+      });
+    } else {
+      const targetB = slotB ?? currentCore;
+      setActiveSlot("B");
+      emitCoreChange(mergeCoreSettingsWithWipe(targetB, configRef.current, builtinReferences), {
+        recordUndo: false,
+      });
+    }
+  };
+
+  const handleClearAb = () => {
+    setSlotA(null);
+    setSlotB(null);
+    setActiveSlot("B");
+    setFeedback({ kind: "ok", text: "比較用の案A控えを解除しました。" });
+  };
+
+  const handleSavePreset = () => {
+    if (disabled) return;
+    const result = saveColorMatchPreset(presetStore, {
+      name: presetNameInput,
+      note: presetNoteInput,
+      settings: currentCore,
+    });
+    if (result.error || !result.savedPreset) {
+      setFeedback({ kind: "error", text: result.error ?? "保存に失敗しました。" });
+      return;
+    }
+    setPresetStore(result.nextState);
+    setPresetNameInput("");
+    setPresetNoteInput("");
+    setFeedback({
+      kind: "ok",
+      text: result.updatedExisting
+        ? `「${result.savedPreset.name}」を更新しました。`
+        : `「${result.savedPreset.name}」を保存しました。`,
+    });
+  };
+
+  const handleApplyPreset = (preset: ColorMatchPreset) => {
+    if (disabled) return;
+    setUploadError(null);
+    emitCoreChange(
+      mergeCoreSettingsWithWipe(preset.settings, configRef.current, builtinReferences),
+    );
+    setFeedback({ kind: "ok", text: `「${preset.name}」を適用しました。` });
+  };
+
+  const handleToggleFavorite = (presetId: string) => {
+    if (disabled) return;
+    setPresetStore((prev) => toggleColorMatchFavorite(prev, presetId));
+  };
+
+  const handleDeletePreset = (preset: ColorMatchPreset) => {
+    if (disabled) return;
+    setPresetStore((prev) => deleteColorMatchPreset(prev, preset.id));
+    setFeedback({ kind: "ok", text: `「${preset.name}」を削除しました。` });
+  };
+
+  const handleExportPack = () => {
+    if (disabled) return;
+    const res = exportColorMatchPackJson(presetStore);
+    if (res.error || !res.json) {
+      setFeedback({ kind: "error", text: res.error ?? "書き出しに失敗しました。" });
+      return;
+    }
+    setShareJsonText(res.json);
+    setFeedback({ kind: "ok", text: `自作設定 ${res.count}件を共有用データに書き出しました。` });
+  };
+
+  const handleImportPack = () => {
+    if (disabled) return;
+    const res = importColorMatchPackJson(presetStore, shareJsonText, duplicatePolicy);
+    if (res.error) {
+      setFeedback({ kind: "error", text: res.error });
+      return;
+    }
+    setPresetStore(res.nextState);
+    setFeedback({ kind: "ok", text: res.summary });
+  };
+
+  const abDiffCount = useMemo(() => {
+    if (!slotA) return 0;
+    return activeSlot === "A"
+      ? slotB
+        ? countCoreSettingsDiff(slotA, slotB)
+        : 0
+      : countCoreSettingsDiff(slotA, currentCore);
+  }, [slotA, slotB, activeSlot, currentCore]);
+
+  const filteredPresets = useMemo(
+    () => filterColorMatchPresets(presetStore, searchQuery, favoritesOnly),
+    [presetStore, searchQuery, favoritesOnly],
+  );
+  const favoriteSet = useMemo(() => new Set(presetStore.favoriteIds), [presetStore.favoriteIds]);
 
   const computeWipePctFromPointer = (clientX: number, clientY: number): number | null => {
     const stage = previewStageRef.current;
@@ -665,8 +904,10 @@ export function ColorMatchWipePanel({
     <section
       data-testid="color-match-wipe-panel"
       aria-label="カラーマッチと分割比較ワイプパネル"
-      className={`flex flex-col gap-2.5 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-2.5 text-[var(--text-primary)] ${
-        disabled ? "opacity-60" : ""
+      className={`flex flex-col gap-2.5 rounded-[4px] border p-2.5 text-[var(--text-primary)] ${
+        disabled
+          ? "border-[var(--select-border-disabled)] bg-[var(--select-bg-disabled)]"
+          : "border-[var(--border-default)] bg-[var(--bg-panel)]"
       } ${className}`}
     >
       {/* Studio Panel Header */}
@@ -679,7 +920,7 @@ export function ColorMatchWipePanel({
           <h3 className="m-0 whitespace-nowrap text-[11px] font-semibold tracking-wide text-[var(--text-primary)]">
             色合わせ・比較
           </h3>
-          <span className="shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0.5 text-[9px] font-medium uppercase tracking-wider text-[var(--text-secondary)]">
+          <span className="shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0.5 text-[10px] font-medium uppercase tracking-wider text-[var(--text-secondary)]">
             WB / Lab
           </span>
         </div>
@@ -691,11 +932,215 @@ export function ColorMatchWipePanel({
           onClick={handleResetAll}
           title="自動ホワイトバランス・ショットマッチ・ワイプをすべてリセット"
           aria-label="カラーマッチをリセット"
-          className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+          className={`flex shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${DISABLED_BTN_CLASS}`}
         >
           <RotateCcw className="h-3 w-3 shrink-0" strokeWidth={1.75} />
           リセット
         </button>
+      </div>
+
+      {/* Quick Ops Toolbar: Undo / Redo / Copy / Paste / A/B Compare / JSON Share */}
+      <div
+        data-testid="color-match-ops-bar"
+        className="flex flex-col gap-1.5 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5"
+      >
+        <div className="grid grid-cols-4 gap-1">
+          <button
+            type="button"
+            disabled={disabled || undoStack.length === 0}
+            data-testid="color-match-undo-button"
+            onClick={handleUndo}
+            title="色合わせ操作を元に戻す"
+            className={`flex items-center justify-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 py-0.5 text-[10px] font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
+          >
+            <Undo2 className="h-2.5 w-2.5 shrink-0" strokeWidth={1.8} />
+            戻す
+          </button>
+          <button
+            type="button"
+            disabled={disabled || redoStack.length === 0}
+            data-testid="color-match-redo-button"
+            onClick={handleRedo}
+            title="色合わせ操作をやり直す"
+            className={`flex items-center justify-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 py-0.5 text-[10px] font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
+          >
+            <Redo2 className="h-2.5 w-2.5 shrink-0" strokeWidth={1.8} />
+            進む
+          </button>
+          <button
+            type="button"
+            disabled={disabled}
+            data-testid="color-match-copy-button"
+            onClick={handleCopySettings}
+            title="現在の色合わせ設定をコピー"
+            className={`flex items-center justify-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 py-0.5 text-[10px] font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
+          >
+            <ClipboardCopy className="h-2.5 w-2.5 shrink-0" strokeWidth={1.8} />
+            コピー
+          </button>
+          <button
+            type="button"
+            disabled={disabled || !hasClipboard}
+            data-testid="color-match-paste-button"
+            onClick={handlePasteSettings}
+            title="コピー済みの色合わせ設定を貼り付け"
+            className={`flex items-center justify-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 py-0.5 text-[10px] font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
+          >
+            <ClipboardPaste className="h-2.5 w-2.5 shrink-0" strokeWidth={1.8} />
+            貼付
+          </button>
+        </div>
+
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            disabled={disabled}
+            data-testid="color-match-capture-slot-a"
+            onClick={handleCaptureSlotA}
+            className={`flex flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${DISABLED_BTN_CLASS}`}
+          >
+            案A控え
+          </button>
+          <button
+            type="button"
+            disabled={disabled || !slotA}
+            data-testid="color-match-ab-toggle"
+            aria-pressed={slotA !== null && activeSlot === "A"}
+            onClick={handleToggleAb}
+            className={`flex flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
+              slotA
+                ? "border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)] hover:bg-[var(--tone-blue-bg-hover)]"
+                : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)]"
+            } ${DISABLED_BTN_CLASS}`}
+          >
+            <ArrowLeftRight className="h-2.5 w-2.5 shrink-0" strokeWidth={1.8} />
+            {slotA ? (activeSlot === "A" ? "案A中" : "案B中") : "A/B"}
+          </button>
+          <button
+            type="button"
+            disabled={disabled}
+            data-testid="color-match-share-toggle"
+            aria-expanded={shareDrawerOpen}
+            onClick={() => setShareDrawerOpen((prev) => !prev)}
+            className={`flex shrink-0 items-center justify-center gap-0.5 whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
+              shareDrawerOpen
+                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            } ${DISABLED_BTN_CLASS}`}
+          >
+            <Share2 className="h-2.5 w-2.5 shrink-0" strokeWidth={1.8} />
+            共有
+          </button>
+        </div>
+
+        {slotA && (
+          <div className="flex items-center justify-between gap-1.5">
+            <span
+              data-testid="color-match-ab-diff-badge"
+              className="rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--tone-amber-fg)]"
+            >
+              差分 {abDiffCount}項目
+            </span>
+            <button
+              type="button"
+              disabled={disabled}
+              data-testid="color-match-ab-clear"
+              onClick={handleClearAb}
+              className={`rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${DISABLED_BTN_CLASS}`}
+            >
+              控え解除
+            </button>
+          </div>
+        )}
+
+        {feedback && (
+          <output
+            data-testid="color-match-feedback"
+            className={`block rounded-[2px] border px-1.5 py-1 text-[10px] ${
+              feedback.kind === "error"
+                ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
+                : "border-[var(--status-ok)] bg-[var(--bg-canvas)] text-[var(--status-ok)]"
+            }`}
+          >
+            {feedback.text}
+          </output>
+        )}
+
+        {shareDrawerOpen && (
+          <div
+            data-testid="color-match-share-drawer"
+            className="flex flex-col gap-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-1.5"
+          >
+            <div className="flex items-center justify-between gap-1">
+              <span className="text-[10px] font-semibold text-[var(--text-primary)]">
+                設定パック共有
+              </span>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  disabled={disabled}
+                  data-testid="color-match-export-button"
+                  onClick={handleExportPack}
+                  className={`flex items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
+                >
+                  <Download className="h-2.5 w-2.5 shrink-0" strokeWidth={1.8} />
+                  書出
+                </button>
+                <button
+                  type="button"
+                  disabled={disabled}
+                  data-testid="color-match-import-button"
+                  onClick={handleImportPack}
+                  className={`flex items-center gap-0.5 rounded-[2px] border border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--tone-blue-fg)] hover:bg-[var(--tone-blue-bg-hover)] ${DISABLED_BTN_CLASS}`}
+                >
+                  <Upload className="h-2.5 w-2.5 shrink-0" strokeWidth={1.8} />
+                  取込
+                </button>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1">
+              <span className="text-[10px] text-[var(--text-secondary)]">重複時:</span>
+              {(
+                [
+                  { id: "skip", label: "スキップ" },
+                  { id: "overwrite", label: "上書き" },
+                  { id: "rename", label: "別名追加" },
+                ] as const
+              ).map((opt) => {
+                const selected = duplicatePolicy === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    disabled={disabled}
+                    data-testid={`color-match-dup-policy-${opt.id}`}
+                    aria-pressed={selected}
+                    onClick={() => setDuplicatePolicy(opt.id)}
+                    className={`rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
+                      selected
+                        ? "border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
+                        : "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    } ${DISABLED_BTN_CLASS}`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <textarea
+              data-testid="color-match-share-textarea"
+              aria-label="共有パック JSON"
+              value={shareJsonText}
+              disabled={disabled}
+              onChange={(e) => setShareJsonText(e.currentTarget.value)}
+              placeholder="書き出し結果または取り込む JSON を貼り付け"
+              rows={4}
+              className="w-full resize-y rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-1.5 font-timecode text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
+            />
+          </div>
+        )}
       </div>
 
       {/* Section 1: Interactive Split-Screen Reference Wipe Preview */}
@@ -716,7 +1161,7 @@ export function ColorMatchWipePanel({
               config.wipeEnabled
                 ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                 : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
-            } disabled:opacity-40`}
+            } ${DISABLED_BTN_CLASS}`}
           >
             {config.wipeEnabled ? (
               <Eye className="h-2.5 w-2.5" strokeWidth={1.8} />
@@ -790,13 +1235,13 @@ export function ColorMatchWipePanel({
           {/* Side Labels */}
           <span
             data-testid="wipe-first-side-badge"
-            className="pointer-events-none absolute top-1.5 left-1.5 rounded-[2px] border border-[var(--canvas-hud-border)] bg-[var(--canvas-hud-bg)] px-1.5 py-0.5 text-[9px] font-medium text-[var(--canvas-hud-muted)]"
+            className="pointer-events-none absolute top-1.5 left-1.5 rounded-[2px] border border-[var(--canvas-hud-border)] bg-[var(--canvas-hud-bg)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--canvas-hud-muted)]"
           >
             {firstSideLabel}
           </span>
           <span
             data-testid="wipe-second-side-badge"
-            className="pointer-events-none absolute right-1.5 bottom-1.5 rounded-[2px] border border-[var(--canvas-hud-border)] bg-[var(--canvas-hud-bg)] px-1.5 py-0.5 text-[9px] font-medium text-[var(--canvas-hud-fg)]"
+            className="pointer-events-none absolute right-1.5 bottom-1.5 rounded-[2px] border border-[var(--canvas-hud-border)] bg-[var(--canvas-hud-bg)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--canvas-hud-fg)]"
           >
             補正後
           </span>
@@ -883,7 +1328,7 @@ export function ColorMatchWipePanel({
                 effectiveCompareMode === "reference-current"
                   ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
                   : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-              } disabled:opacity-40`}
+              } ${DISABLED_BTN_CLASS}`}
             >
               基準カット比較
             </button>
@@ -914,13 +1359,13 @@ export function ColorMatchWipePanel({
         data-testid="auto-wb-section"
         className="flex flex-col gap-2 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2"
       >
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-[10px] font-semibold tracking-wide text-[var(--text-secondary)]">
+        <div className="flex flex-wrap items-center justify-between gap-1.5">
+          <span className="whitespace-nowrap text-[10px] font-semibold tracking-wide text-[var(--text-secondary)]">
             自動ホワイトバランス
           </span>
           <span
             data-testid="wb-temp-tint-readout"
-            className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-0.5 font-timecode text-[10px] tabular-nums text-[var(--text-primary)]"
+            className="whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-0.5 font-timecode text-[10px] tabular-nums text-[var(--text-primary)]"
           >
             {wbReadoutLabel}
           </span>
@@ -932,7 +1377,7 @@ export function ColorMatchWipePanel({
             disabled={disabled}
             data-testid="auto-wb-gray-world-button"
             onClick={handleRunGrayWorld}
-            className="flex flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1 text-[10px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+            className={`flex flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1 text-[10px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
           >
             <Wand2 className="h-3 w-3 shrink-0 text-[var(--accent-focus)]" strokeWidth={1.75} />
             自動ホワイトバランス（全体解析）
@@ -949,7 +1394,7 @@ export function ColorMatchWipePanel({
               eyedropperArmed
                 ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                 : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-            } disabled:opacity-40`}
+            } ${DISABLED_BTN_CLASS}`}
           >
             <Pipette className="h-3 w-3 shrink-0" strokeWidth={1.75} />
             スポイト
@@ -988,7 +1433,7 @@ export function ColorMatchWipePanel({
                 onChange={(e) =>
                   handleWhitePointChannelChange(idx as 0 | 1 | 2, e.currentTarget.value)
                 }
-                className="w-10 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1 py-0.5 text-right font-timecode text-[10px] tabular-nums text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
+                className="w-11 min-w-[44px] rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-right font-timecode text-[10px] tabular-nums text-[var(--text-primary)] outline-none [appearance:textfield] focus:border-[var(--accent-focus)] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
               />
             </label>
           ))}
@@ -998,7 +1443,7 @@ export function ColorMatchWipePanel({
             disabled={disabled}
             data-testid="wb-apply-white-point-button"
             onClick={() => handleRunWhitePoint(config.whitePointRgb)}
-            className="ml-auto rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+            className={`ml-auto rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
           >
             白点補正
           </button>
@@ -1007,7 +1452,7 @@ export function ColorMatchWipePanel({
         {/* RGB Linear Gain Readout */}
         <div
           data-testid="wb-gains-readout"
-          className="flex items-center justify-between text-[9px] font-timecode tabular-nums text-[var(--text-muted)]"
+          className="flex items-center justify-between text-[10px] font-timecode tabular-nums text-[var(--text-muted)]"
         >
           <span>
             ゲイン R {config.whiteBalance.rGain.toFixed(2)} / G{" "}
@@ -1034,7 +1479,7 @@ export function ColorMatchWipePanel({
             precision={0}
             disabled={disabled || config.whiteBalanceMode === "none"}
             onChange={(nextPct) =>
-              onChange({ ...config, whiteBalanceStrength: clampUnit(nextPct / 100) })
+              emitCoreChange({ ...config, whiteBalanceStrength: clampUnit(nextPct / 100) })
             }
           />
         </div>
@@ -1054,9 +1499,9 @@ export function ColorMatchWipePanel({
               type="button"
               disabled={disabled}
               data-testid="shot-match-clear-reference"
-              onClick={() => onChange(registerReferenceShotInConfig(config, null))}
+              onClick={() => emitCoreChange(registerReferenceShotInConfig(config, null))}
               aria-label="基準カットを解除"
-              className="flex items-center gap-0.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1 py-0.5 text-[9px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              className={`flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${DISABLED_BTN_CLASS}`}
             >
               <X className="h-2.5 w-2.5" strokeWidth={1.8} />
               解除
@@ -1071,7 +1516,7 @@ export function ColorMatchWipePanel({
             disabled={disabled}
             data-testid="shot-match-capture-reference"
             onClick={handleCaptureCurrentAsReference}
-            className="flex flex-1 items-center justify-center gap-1.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1 text-[11px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+            className={`flex flex-1 items-center justify-center gap-1.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1 text-[11px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
           >
             <Camera className="h-3 w-3 text-[var(--accent-focus)]" strokeWidth={1.75} />
             現在画を基準登録
@@ -1091,7 +1536,7 @@ export function ColorMatchWipePanel({
             disabled={disabled}
             data-testid="shot-match-upload-reference"
             onClick={() => fileInputRef.current?.click()}
-            className="flex items-center justify-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1 text-[11px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+            className={`flex items-center justify-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1 text-[11px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${DISABLED_BTN_CLASS}`}
           >
             <Upload className="h-3 w-3" strokeWidth={1.75} />
             画像読込
@@ -1126,7 +1571,7 @@ export function ColorMatchWipePanel({
           <div
             role="alert"
             data-testid="shot-match-upload-error"
-            className="rounded-[2px] border border-[var(--status-danger)] bg-[rgba(224,90,90,0.12)] px-2 py-1 text-[10px] text-[var(--text-primary)]"
+            className="rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-2 py-1 text-[10px] text-[var(--btn-danger-fg)]"
           >
             {uploadError}
           </div>
@@ -1142,9 +1587,9 @@ export function ColorMatchWipePanel({
               <span className="truncate font-medium text-[var(--text-primary)]">
                 基準: {config.referenceShot.label}
               </span>
-              <span className="shrink-0 text-[9px] text-[var(--status-ok)]">CIE Lab 解析済</span>
+              <span className="shrink-0 text-[10px] text-[var(--status-ok)]">CIE Lab 解析済</span>
             </div>
-            <div className="grid grid-cols-3 gap-1 font-timecode text-[9px] tabular-nums">
+            <div className="grid grid-cols-3 gap-1 font-timecode text-[10px] tabular-nums">
               <span
                 data-testid="ref-lab-chip-l"
                 className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1 py-0.5 text-center text-[var(--text-secondary)]"
@@ -1201,9 +1646,172 @@ export function ColorMatchWipePanel({
             unit="%"
             precision={0}
             disabled={disabled || !config.referenceShot}
-            onChange={(nextPct) => onChange({ ...config, matchStrength: clampUnit(nextPct / 100) })}
+            onChange={(nextPct) =>
+              emitCoreChange({ ...config, matchStrength: clampUnit(nextPct / 100) })
+            }
           />
         </div>
+      </div>
+
+      {/* Section 4: Custom Color Match Presets */}
+      <div
+        data-testid="color-match-custom-presets-section"
+        className="flex flex-col gap-2 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[10px] font-semibold tracking-wide text-[var(--text-secondary)]">
+            自作色合わせ設定
+          </span>
+          <span
+            data-testid="color-match-preset-count"
+            className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[10px] tabular-nums text-[var(--text-secondary)]"
+          >
+            {presetStore.presets.length} 件
+          </span>
+        </div>
+
+        <div className="flex flex-col gap-1">
+          <input
+            type="text"
+            value={presetNameInput}
+            disabled={disabled}
+            data-testid="color-match-preset-name-input"
+            aria-label="自作設定名"
+            onChange={(e) => setPresetNameInput(e.currentTarget.value)}
+            placeholder="設定名（例: 夕方室内フラット）"
+            maxLength={48}
+            className="w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1 text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
+          />
+          <input
+            type="text"
+            value={presetNoteInput}
+            disabled={disabled}
+            data-testid="color-match-preset-note-input"
+            aria-label="用途メモ"
+            onChange={(e) => setPresetNoteInput(e.currentTarget.value)}
+            placeholder="用途メモ（例: 第3話キッチン向け）"
+            maxLength={120}
+            className="w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1 text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
+          />
+          <button
+            type="button"
+            disabled={disabled || !presetNameInput.trim()}
+            data-testid="color-match-preset-save-button"
+            onClick={handleSavePreset}
+            className={`flex items-center justify-center gap-1 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-2 py-1 text-[10px] font-semibold text-[var(--status-ok-on-solid)] transition-colors enabled:hover:brightness-110 ${DISABLED_BTN_CLASS}`}
+          >
+            <BookmarkPlus className="h-3 w-3 shrink-0" strokeWidth={1.8} />
+            現在の設定を保存
+          </button>
+        </div>
+
+        <div className="flex items-center gap-1">
+          <div className="relative flex min-w-0 flex-1 items-center">
+            <Search
+              className="pointer-events-none absolute left-1.5 h-3 w-3 text-[var(--text-muted)]"
+              strokeWidth={1.8}
+            />
+            <input
+              type="text"
+              value={searchQuery}
+              disabled={disabled}
+              data-testid="color-match-preset-search-input"
+              aria-label="自作色合わせ設定を検索"
+              onChange={(e) => setSearchQuery(e.currentTarget.value)}
+              placeholder="名前・メモ検索"
+              className="w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] py-1 pr-2 pl-6 text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
+            />
+          </div>
+          <button
+            type="button"
+            disabled={disabled}
+            data-testid="color-match-preset-fav-filter"
+            aria-pressed={favoritesOnly}
+            onClick={() => setFavoritesOnly((prev) => !prev)}
+            className={`flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[2px] border px-1.5 py-1 text-[10px] font-medium transition-colors ${
+              favoritesOnly
+                ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            } ${DISABLED_BTN_CLASS}`}
+          >
+            <Star className="h-2.5 w-2.5 shrink-0" strokeWidth={1.8} />
+            のみ
+          </button>
+        </div>
+
+        {filteredPresets.length > 0 ? (
+          <div className="flex flex-col gap-1" data-testid="color-match-preset-list">
+            {filteredPresets.map((preset) => {
+              const isFav = favoriteSet.has(preset.id);
+              const isMatched = areCoreSettingsEqual(preset.settings, currentCore);
+              return (
+                <div
+                  key={preset.id}
+                  data-testid="color-match-preset-card"
+                  aria-current={isMatched ? "true" : undefined}
+                  className={`flex flex-col gap-1 rounded-[2px] border px-2 py-1.5 ${
+                    isMatched
+                      ? "border-[var(--accent-focus)] bg-[var(--accent-tint)]"
+                      : "border-[var(--border-subtle)] bg-[var(--bg-panel)]"
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-1.5">
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-[10px] font-semibold text-[var(--text-primary)]">
+                        {isFav ? "★ " : ""}
+                        {preset.name}
+                      </div>
+                      {preset.note && (
+                        <div className="truncate text-[10px] text-[var(--text-secondary)]">
+                          {preset.note}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-end gap-1">
+                    <button
+                      type="button"
+                      disabled={disabled}
+                      onClick={() => handleApplyPreset(preset)}
+                      className={`rounded-[2px] border border-[var(--status-ok)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--status-ok)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
+                    >
+                      適用
+                    </button>
+                    <button
+                      type="button"
+                      disabled={disabled}
+                      aria-label={`${preset.name}のお気に入り切り替え`}
+                      aria-pressed={isFav}
+                      onClick={() => handleToggleFavorite(preset.id)}
+                      className={`flex items-center justify-center rounded-[2px] border px-1 py-0.5 text-[10px] transition-colors ${
+                        isFav
+                          ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                          : "border-[var(--border-default)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                      } ${DISABLED_BTN_CLASS}`}
+                    >
+                      <Star className="h-2.5 w-2.5 shrink-0" strokeWidth={1.8} />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={disabled}
+                      aria-label={`${preset.name}を削除`}
+                      onClick={() => handleDeletePreset(preset)}
+                      className={`flex items-center justify-center rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-1 py-0.5 text-[10px] text-[var(--btn-danger-fg)] hover:bg-[var(--btn-danger-bg-hover)] ${DISABLED_BTN_CLASS}`}
+                    >
+                      <Trash2 className="h-2.5 w-2.5 shrink-0" strokeWidth={1.8} />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <div className="rounded-[2px] border border-dashed border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1.5 text-[10px] text-[var(--text-muted)]">
+            {presetStore.presets.length === 0
+              ? "よく使う色合わせ設定を保存してカット間で再利用できます。"
+              : "条件に一致する自作設定がありません。"}
+          </div>
+        )}
       </div>
     </section>
   );
