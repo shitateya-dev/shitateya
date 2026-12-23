@@ -75,22 +75,27 @@ import type {
   AppInfoDto,
   AudioMixPresetDto,
   BlendModeDto,
+  BundleProjectsInput_Deserialize,
   ClipColorAdjustmentDto,
   ClipMotionTrackingSpecDto_Deserialize,
   ClipPlacementModeDto,
   ClipSceneSettingRefsDto_Deserialize,
   ClipTransformDto,
   ColorAdjustmentDto,
+  CompareImageExportCandidatesInput_Deserialize,
   CropRectDto,
   DuckingRuleDto,
   EasingKindDto,
   EffectKindDto,
   EffectSpecDto_Deserialize,
+  ExportComparisonResultDto_Serialize,
   ExportedVideoVariantResultDto,
   ExportImageResultDto,
   ExportProgressEventDto_Serialize,
   ExportPsdResultDto,
   ExportVideoResultDto,
+  ExtractBundleProjectInput,
+  ExtractedBundleProjectReportDto_Serialize,
   ImageExportFormatDto,
   KeyframePropertyDto,
   KeyframeSpecDto,
@@ -99,6 +104,7 @@ import type {
   LayerKindDto,
   MediaAssetDto_Serialize,
   MediaAssetKindDto,
+  MultiProjectBundleReportDto_Serialize,
   ProductionDeliverableKindDto,
   ProjectHubSnapshotDto_Serialize,
   ProjectSnapshotDto_Serialize,
@@ -1983,12 +1989,23 @@ export interface StudioStateController {
     outputName: string,
     options?: {
       quality?: number;
+      speed?: number;
       scale?: number;
       outputWidth?: number;
       outputHeight?: number;
     },
   ) => Promise<ExportImageResultDto | null>;
   exportPhotoPsd?: (outputName: string) => Promise<ExportPsdResultDto | null>;
+  compareImageExportCandidates?: (
+    input: CompareImageExportCandidatesInput_Deserialize,
+  ) => Promise<ExportComparisonResultDto_Serialize>;
+  bundleProjects?: (
+    input: BundleProjectsInput_Deserialize,
+  ) => Promise<MultiProjectBundleReportDto_Serialize>;
+  extractBundleProject?: (
+    input: ExtractBundleProjectInput,
+  ) => Promise<ExtractedBundleProjectReportDto_Serialize>;
+  pickMultipleProjectFiles?: () => Promise<string[]>;
 
   // Timeline actions
   addMediaItemToTimeline: (
@@ -3776,6 +3793,7 @@ export function useStudioState(
       outputName: string,
       exportOptions?: {
         quality?: number;
+        speed?: number;
         scale?: number;
         outputWidth?: number;
         outputHeight?: number;
@@ -3801,6 +3819,9 @@ export function useStudioState(
           outputPath,
           format,
           ...(exportOptions?.quality != null ? { quality: Math.round(exportOptions.quality) } : {}),
+          ...(format === "avif" && exportOptions?.speed != null
+            ? { speed: Math.round(exportOptions.speed) }
+            : {}),
           ...(exportOptions?.scale != null ? { scale: exportOptions.scale } : {}),
           ...(exportOptions?.outputWidth != null
             ? { outputWidth: Math.round(exportOptions.outputWidth) }
@@ -3825,6 +3846,60 @@ export function useStudioState(
     },
     [client, project],
   );
+
+  const compareImageExportCandidates = useCallback(
+    async (
+      input: CompareImageExportCandidatesInput_Deserialize,
+    ): Promise<ExportComparisonResultDto_Serialize> => {
+      const ext = client as ExtendedStudioClient;
+      if (!ext.compareImageExportCandidates) {
+        throw new Error(
+          "画像比較エンジンはデスクトップアプリ（Tauri）実行時のみ利用できます。ブラウザプレビューでは実デコード比較を行えません。",
+        );
+      }
+      return ext.compareImageExportCandidates(input);
+    },
+    [client],
+  );
+
+  const bundleProjects = useCallback(
+    async (
+      input: BundleProjectsInput_Deserialize,
+    ): Promise<MultiProjectBundleReportDto_Serialize> => {
+      const ext = client as ExtendedStudioClient;
+      if (!ext.bundleProjects) {
+        throw new Error(
+          "複数案の重複排除バンドルはデスクトップアプリ（Tauri）実行時のみ利用できます。",
+        );
+      }
+      return ext.bundleProjects(input);
+    },
+    [client],
+  );
+
+  const extractBundleProject = useCallback(
+    async (
+      input: ExtractBundleProjectInput,
+    ): Promise<ExtractedBundleProjectReportDto_Serialize> => {
+      const ext = client as ExtendedStudioClient;
+      if (!ext.extractBundleProject) {
+        throw new Error(
+          "バンドルからの個別案件取り出しはデスクトップアプリ（Tauri）実行時のみ利用できます。",
+        );
+      }
+      return ext.extractBundleProject(input);
+    },
+    [client],
+  );
+
+  const pickMultipleProjectFiles = useCallback(async (): Promise<string[]> => {
+    if (client.mode !== "tauri") return [];
+    return client.pickMultipleFilePaths({
+      title: "まとめる作品ファイル (.sht) を選択",
+      filters: [{ name: "Shitateya Project", extensions: ["sht", "json"] }],
+      dialogKind: "project_open",
+    });
+  }, [client]);
 
   const exportPhotoPsd = useCallback(
     async (outputName: string): Promise<ExportPsdResultDto | null> => {
@@ -6178,6 +6253,10 @@ export function useStudioState(
     redo,
     exportPhotoImage,
     exportPhotoPsd,
+    compareImageExportCandidates,
+    bundleProjects,
+    extractBundleProject,
+    pickMultipleProjectFiles,
     addMediaItemToTimeline,
     appendMediaClipsToTimeline,
     dropMediaAssetToTimeline,

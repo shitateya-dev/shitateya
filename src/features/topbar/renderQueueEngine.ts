@@ -199,6 +199,8 @@ export interface RenderQueueJob {
   readonly mixPreset?: AudioMixPresetDto;
   readonly includeSubtitles?: boolean;
   readonly customBitrateKbps?: number | null;
+  readonly imageQuality?: number | null;
+  readonly avifSpeed?: number | null;
 }
 
 export interface DuplicateOutputPathWarning {
@@ -277,6 +279,8 @@ export function formatExtensionForRenderFormat(format: RenderQueueFormat): strin
       return "jpg";
     case "webp":
       return "webp";
+    case "avif":
+      return "avif";
     case "psd":
       return "psd";
     case "audio_aac":
@@ -296,6 +300,8 @@ export function renderFormatLabel(format: RenderQueueFormat): string {
       return "JPEG";
     case "webp":
       return "WebP";
+    case "avif":
+      return "AVIF";
     case "psd":
       return "PSD";
     case "audio_aac":
@@ -304,14 +310,20 @@ export function renderFormatLabel(format: RenderQueueFormat): string {
 }
 
 export function isPhotoRenderFormat(format: RenderQueueFormat): format is PhotoExportFormatOption {
-  return format === "png" || format === "jpeg" || format === "webp" || format === "psd";
+  return (
+    format === "png" ||
+    format === "jpeg" ||
+    format === "webp" ||
+    format === "avif" ||
+    format === "psd"
+  );
 }
 
 export function stripRenderFileExtension(outputPath: string): string {
   const trimmed = outputPath.trim();
   if (!trimmed) return "shitateya_export";
   return (
-    trimmed.replace(/\.(mp4|webm|mov|mkv|png|jpe?g|webp|psd|m4a|aac|wav|mp3)$/i, "") ||
+    trimmed.replace(/\.(mp4|webm|mov|mkv|png|jpe?g|webp|avif|psd|m4a|aac|wav|mp3)$/i, "") ||
     "shitateya_export"
   );
 }
@@ -334,6 +346,7 @@ export function estimateRenderJobBytes(params: {
   readonly qualityPreset: ExportQualityPresetId;
   readonly customBitrateKbps?: number | null;
   readonly imageQuality?: number | null;
+  readonly avifSpeed?: number | null;
   readonly layerCount?: number;
   readonly audioBitrateKbps?: number;
 }): number {
@@ -469,6 +482,7 @@ export function createCustomRenderJob(params: {
   readonly includeSubtitles?: boolean;
   readonly customBitrateKbps?: number | null;
   readonly imageQuality?: number | null;
+  readonly avifSpeed?: number | null;
   readonly layerCount?: number;
   readonly id?: string;
   readonly createdAt?: string;
@@ -522,6 +536,14 @@ export function createCustomRenderJob(params: {
     mixPreset: params.mixPreset ?? "full_mix",
     includeSubtitles: params.includeSubtitles ?? true,
     customBitrateKbps: params.customBitrateKbps ?? null,
+    ...(typeof params.imageQuality === "number" && Number.isFinite(params.imageQuality)
+      ? { imageQuality: Math.max(1, Math.min(100, Math.round(params.imageQuality))) }
+      : {}),
+    ...(params.format === "avif" &&
+    typeof params.avifSpeed === "number" &&
+    Number.isFinite(params.avifSpeed)
+      ? { avifSpeed: Math.max(1, Math.min(10, Math.round(params.avifSpeed))) }
+      : {}),
   };
 }
 

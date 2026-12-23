@@ -43,6 +43,8 @@ export interface RenderQueueTemplateItem {
   mixPreset?: RenderQueueJob["mixPreset"];
   includeSubtitles?: boolean;
   customBitrateKbps?: number | null;
+  imageQuality?: number | null;
+  avifSpeed?: number | null;
 }
 
 export interface RenderQueueTemplateDocument {
@@ -74,6 +76,7 @@ const VALID_FORMATS = new Set<RenderQueueFormat>([
   "png",
   "jpeg",
   "webp",
+  "avif",
   "audio_aac",
 ]);
 
@@ -395,6 +398,14 @@ export function exportRenderQueueTemplateJson(
       mixPreset: job.mixPreset,
       includeSubtitles: job.includeSubtitles,
       customBitrateKbps: job.customBitrateKbps ?? null,
+      ...(typeof job.imageQuality === "number" && Number.isFinite(job.imageQuality)
+        ? { imageQuality: Math.max(1, Math.min(100, Math.round(job.imageQuality))) }
+        : {}),
+      ...(job.format === "avif" &&
+      typeof job.avifSpeed === "number" &&
+      Number.isFinite(job.avifSpeed)
+        ? { avifSpeed: Math.max(1, Math.min(10, Math.round(job.avifSpeed))) }
+        : {}),
     })),
   };
   return JSON.stringify(doc, null, 2);
@@ -546,6 +557,15 @@ export function parseAndApplyQueueTemplateImport(
           ? Math.max(-70, Math.min(0, Math.round(rec.loudnessLufs * 10) / 10))
           : baseJob.loudnessLufs;
 
+    const sanitizedImageQuality =
+      typeof rec.imageQuality === "number" && Number.isFinite(rec.imageQuality)
+        ? Math.max(1, Math.min(100, Math.round(rec.imageQuality)))
+        : undefined;
+    const sanitizedAvifSpeed =
+      format === "avif" && typeof rec.avifSpeed === "number" && Number.isFinite(rec.avifSpeed)
+        ? Math.max(1, Math.min(10, Math.round(rec.avifSpeed)))
+        : undefined;
+
     const preparedJob: RenderQueueJob = {
       ...baseJob,
       presetId,
@@ -562,6 +582,8 @@ export function parseAndApplyQueueTemplateImport(
       errorMessage: undefined,
       includeSubtitles:
         typeof rec.includeSubtitles === "boolean" ? rec.includeSubtitles : baseJob.includeSubtitles,
+      ...(sanitizedImageQuality !== undefined ? { imageQuality: sanitizedImageQuality } : {}),
+      ...(sanitizedAvifSpeed !== undefined ? { avifSpeed: sanitizedAvifSpeed } : {}),
     };
 
     const key = outputPath.toLowerCase();
