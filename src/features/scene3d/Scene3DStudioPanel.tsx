@@ -56,6 +56,13 @@ import {
   useState,
 } from "react";
 import {
+  attachActiveDragAbortListeners,
+  isImeComposingKeyEvent,
+  matchesActivePointerId,
+  releasePointerCaptureSafely,
+  trySetPointerCapture,
+} from "../../app/pointerImeGuards";
+import {
   type Audio3dIpcBridge,
   formatAudio3dIpcError,
   getDefaultAudio3dIpcBridge,
@@ -138,6 +145,9 @@ export interface Scene3DShortcutKeyboardEventLike {
   altKey: boolean;
   repeat?: boolean;
   defaultPrevented?: boolean;
+  isComposing?: boolean;
+  keyCode?: number;
+  nativeEvent?: { isComposing?: boolean; keyCode?: number };
   target: EventTarget | null;
   preventDefault(): void;
 }
@@ -155,6 +165,7 @@ function hasOpenModalDialog(): boolean {
 
 export function handleScene3DStudioKeyDown(event: Scene3DShortcutKeyboardEventLike): boolean {
   if (event.defaultPrevented) return false;
+  if (isImeComposingKeyEvent(event)) return false;
   if (isEditable3DShortcutTarget(event.target)) return false;
 
   const recovery = getRecoveryState();
@@ -474,14 +485,23 @@ export function Scene3DStudioPanel({
   const dragModeRef = useRef<
     | {
         mode: "orbit" | "pan";
+        pointerId: number;
         downX: number;
         downY: number;
         lastX: number;
         lastY: number;
         moved: boolean;
+        startCamera: {
+          yawDeg: number;
+          pitchDeg: number;
+          distance: number;
+          fovDeg: number;
+          target: { x: number; y: number; z: number };
+        };
       }
     | {
         mode: "gizmo";
+        pointerId: number;
         objectId: string;
         gizmoMode: Scene3DGizmoMode;
         axis: Scene3DGizmoAxis;
@@ -492,6 +512,7 @@ export function Scene3DStudioPanel({
       }
     | null
   >(null);
+  const dragAbortCleanupRef = useRef<(() => void) | null>(null);
 
   const effectiveBgUrl = scene.backgroundImageUrl ?? backgroundImageUrl;
   const evaluatedFrame = useMemo(() => evaluateScene3DAtTime(scene), [scene]);
@@ -710,7 +731,40 @@ export function Scene3DStudioPanel({
     };
   };
 
+  const clearViewportDragAbortListeners = () => {
+    const cleanup = dragAbortCleanupRef.current;
+    dragAbortCleanupRef.current = null;
+    cleanup?.();
+  };
+
+  const cancelViewportDrag = () => {
+    const active = dragModeRef.current;
+    if (!active) return;
+    dragModeRef.current = null;
+    clearViewportDragAbortListeners();
+    releasePointerCaptureSafely(canvasRef.current, active.pointerId);
+    if (active.mode === "gizmo") {
+      setActiveGizmoAxis(null);
+      scene3dActions.cancelHistoryTransaction();
+      return;
+    }
+    if (active.moved) {
+      scene3dActions.updateCamera({
+        yawDeg: active.startCamera.yawDeg,
+        pitchDeg: active.startCamera.pitchDeg,
+        distance: active.startCamera.distance,
+        fovDeg: active.startCamera.fovDeg,
+        target: { ...active.startCamera.target },
+      });
+    }
+  };
+  const cancelViewportDragRef = useRef(cancelViewportDrag);
+  cancelViewportDragRef.current = cancelViewportDrag;
+
+  useEffect(() => () => cancelViewportDragRef.current(), []);
+
   const handleViewportPointerDown = (e: ReactPointerEvent<HTMLCanvasElement>) => {
+    if (dragModeRef.current) return;
     if (scene.isPlaying) {
       scene3dActions.setPlaying(false);
     }
@@ -728,11 +782,7 @@ export function Scene3DStudioPanel({
             scene3dActions.selectObject(targetObj.id);
             return;
           }
-          try {
-            e.currentTarget.setPointerCapture(e.pointerId);
-          } catch {
-            // 合成イベント等で pointer capture 非対応の場合もそのまま操作を継続
-          }
+          trySetPointerCapture(e.currentTarget, e.pointerId);
           scene3dActions.beginHistoryTransaction(
             gizmoMode === "translate"
               ? `${targetObj.name} を移動`
@@ -743,6 +793,7 @@ export function Scene3DStudioPanel({
           setActiveGizmoAxis(hitAxis);
           dragModeRef.current = {
             mode: "gizmo",
+            pointerId: e.pointerId,
             objectId: targetObj.id,
             gizmoMode,
             axis: hitAxis,
@@ -755,25 +806,36 @@ export function Scene3DStudioPanel({
               scale: { ...targetObj.transform.scale },
             },
           };
+          dragAbortCleanupRef.current = attachActiveDragAbortListeners({
+            onCancel: () => cancelViewportDragRef.current(),
+          });
           return;
         }
       }
     }
 
-    try {
-      e.currentTarget.setPointerCapture(e.pointerId);
-    } catch {
-      // 合成イベント等で pointer capture 非対応の場合もそのまま操作を継続
-    }
+    trySetPointerCapture(e.currentTarget, e.pointerId);
     const isPan = e.shiftKey || e.button === 1 || e.button === 2;
+    const latestCamera = getScene3DState().camera;
     dragModeRef.current = {
       mode: isPan ? "pan" : "orbit",
+      pointerId: e.pointerId,
       downX: e.clientX,
       downY: e.clientY,
       lastX: e.clientX,
       lastY: e.clientY,
       moved: false,
+      startCamera: {
+        yawDeg: latestCamera.yawDeg,
+        pitchDeg: latestCamera.pitchDeg,
+        distance: latestCamera.distance,
+        fovDeg: latestCamera.fovDeg,
+        target: { ...latestCamera.target },
+      },
     };
+    dragAbortCleanupRef.current = attachActiveDragAbortListeners({
+      onCancel: () => cancelViewportDragRef.current(),
+    });
   };
 
   const handleViewportPointerMove = (e: ReactPointerEvent<HTMLCanvasElement>) => {
@@ -784,6 +846,9 @@ export function Scene3DStudioPanel({
       if (hovered !== hoveredGizmoAxis) {
         setHoveredGizmoAxis(hovered);
       }
+      return;
+    }
+    if (!matchesActivePointerId(active.pointerId, e.pointerId)) {
       return;
     }
 
@@ -821,26 +886,32 @@ export function Scene3DStudioPanel({
 
   const handleViewportPointerUp = (e: ReactPointerEvent<HTMLCanvasElement>) => {
     const active = dragModeRef.current;
-    try {
-      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-        e.currentTarget.releasePointerCapture(e.pointerId);
-      }
-    } catch {
-      // ignore release failure on cancelled/synthetic pointer
+    if (!active || !matchesActivePointerId(active.pointerId, e.pointerId)) {
+      return;
     }
     dragModeRef.current = null;
+    clearViewportDragAbortListeners();
+    releasePointerCaptureSafely(e.currentTarget, active.pointerId);
 
-    if (active?.mode === "gizmo") {
+    if (active.mode === "gizmo") {
       setActiveGizmoAxis(null);
       scene3dActions.endHistoryTransaction();
       return;
     }
 
-    if (active && !active.moved && e.button === 0 && !e.shiftKey) {
+    if (!active.moved && e.button === 0 && !e.shiftKey) {
       const local = getLocalCanvasPoint(e);
       const pickedId = pickScene3DObjectAtPoint(lastRenderPlanRef.current, local.x, local.y);
       scene3dActions.selectObject(pickedId);
     }
+  };
+
+  const handleViewportPointerCancel = (e: ReactPointerEvent<HTMLCanvasElement>) => {
+    const active = dragModeRef.current;
+    if (!active || !matchesActivePointerId(active.pointerId, e.pointerId)) {
+      return;
+    }
+    cancelViewportDrag();
   };
 
   const handleViewportWheel = (e: ReactWheelEvent<HTMLCanvasElement>) => {
@@ -1920,6 +1991,8 @@ export function Scene3DStudioPanel({
             onPointerDown={handleViewportPointerDown}
             onPointerMove={handleViewportPointerMove}
             onPointerUp={handleViewportPointerUp}
+            onPointerCancel={handleViewportPointerCancel}
+            onLostPointerCapture={handleViewportPointerCancel}
             onWheel={handleViewportWheel}
             onDoubleClick={() => scene3dActions.resetCamera()}
             onContextMenu={(e) => e.preventDefault()}

@@ -36,6 +36,13 @@ import {
   useState,
 } from "react";
 import {
+  attachActiveDragAbortListeners,
+  isImeComposingKeyEvent,
+  matchesActivePointerId,
+  releasePointerCaptureSafely,
+  trySetPointerCapture,
+} from "../../app/pointerImeGuards";
+import {
   DEFAULT_CLIP_TRANSFORM,
   formatTimelineBlendModeLabel,
   formatTrackDisplayName,
@@ -96,6 +103,8 @@ import {
 } from "./keyframeCurveMath";
 import { MarkersBeatPanel } from "./MarkersBeatPanel";
 import {
+  clearClipAudioFadeOverride,
+  getAudioMixerState,
   notifyShuttleStop,
   resolveClipAudioFade,
   setClipAudioFade,
@@ -245,12 +254,19 @@ export function handleMultiTrackTimelineKeyDown(
     | "defaultPrevented"
     | "target"
     | "preventDefault"
-  >,
+  > & {
+    isComposing?: boolean;
+    keyCode?: number;
+    nativeEvent?: { isComposing?: boolean; keyCode?: number };
+  },
   studio: Pick<StudioStateController, "workspace" | "activeStudioMode" | "exportModalOpen">,
   handlers: MultiTrackTimelineShortcutHandlers,
   options?: Pick<StudioShortcutOptions, "modalOpen">,
 ): boolean {
   if (event.defaultPrevented) {
+    return false;
+  }
+  if (isImeComposingKeyEvent(event)) {
     return false;
   }
   const effectiveMode = studio.activeStudioMode ?? studio.workspace;
@@ -547,6 +563,8 @@ type ClipDragInteraction =
       audioGainDb: number;
       origFadeInMs: number;
       oppositeFadeOutMs: number;
+      hadFadeOverride: boolean;
+      origFadeOverride: { fadeInMs: number; fadeOutMs: number } | null;
       startClientX: number;
       currentFadeInMs: number;
     }
@@ -558,6 +576,8 @@ type ClipDragInteraction =
       audioGainDb: number;
       origFadeOutMs: number;
       oppositeFadeInMs: number;
+      hadFadeOverride: boolean;
+      origFadeOverride: { fadeInMs: number; fadeOutMs: number } | null;
       startClientX: number;
       currentFadeOutMs: number;
     }
@@ -857,8 +877,27 @@ export function MultiTrackTimeline({
   const lanesRef = useRef<HTMLDivElement>(null);
   const trackRowRefs = useRef<Map<string, HTMLElement>>(new Map());
   const pointerCapturedRef = useRef(false);
+  const activePointerIdRef = useRef<number | null>(null);
+  const activePointerTargetRef = useRef<HTMLElement | null>(null);
+  const dragAbortCleanupRef = useRef<(() => void) | null>(null);
   const scrubbingRef = useRef(false);
+  const scrubPointerIdRef = useRef<number | null>(null);
+  const scrubTargetRef = useRef<HTMLDivElement | null>(null);
+  const scrubStartPlayheadMsRef = useRef<number>(0);
+  const scrubAbortCleanupRef = useRef<(() => void) | null>(null);
+  const cancelActiveClipDragRef = useRef<() => void>(() => {});
+  const cancelRulerScrubRef = useRef<() => void>(() => {});
   const [dragState, setDragState] = useState<ClipDragInteraction | null>(null);
+  const dragStateRef = useRef<ClipDragInteraction | null>(null);
+  dragStateRef.current = dragState;
+
+  useEffect(
+    () => () => {
+      cancelActiveClipDragRef.current();
+      cancelRulerScrubRef.current();
+    },
+    [],
+  );
   const [trackDropPreview, setTrackDropPreview] = useState<TrackDropPreview | null>(null);
   const [clipPresetDropTarget, setClipPresetDropTarget] = useState<ClipPresetDropTarget | null>(
     null,
@@ -1976,24 +2015,34 @@ export function MultiTrackTimeline({
   const windowPointerHandlersRef = useRef<{
     onMove: (clientX: number, clientY: number) => void;
     onUp: () => void;
+    onCancel: () => void;
   }>({
     onMove: () => {},
     onUp: () => {},
+    onCancel: () => {},
   });
 
   useEffect(() => {
     if (!dragState || pointerCapturedRef.current) return;
     const onPointerMove = (event: globalThis.PointerEvent) => {
+      if (!matchesActivePointerId(activePointerIdRef.current, event.pointerId)) return;
       windowPointerHandlersRef.current.onMove(event.clientX, event.clientY);
     };
-    const onPointerUp = () => {
+    const onPointerUp = (event: globalThis.PointerEvent) => {
+      if (!matchesActivePointerId(activePointerIdRef.current, event.pointerId)) return;
       windowPointerHandlersRef.current.onUp();
+    };
+    const onPointerCancel = (event: globalThis.PointerEvent) => {
+      if (!matchesActivePointerId(activePointerIdRef.current, event.pointerId)) return;
+      windowPointerHandlersRef.current.onCancel();
     };
     window.addEventListener("pointermove", onPointerMove);
     window.addEventListener("pointerup", onPointerUp);
+    window.addEventListener("pointercancel", onPointerCancel);
     return () => {
       window.removeEventListener("pointermove", onPointerMove);
       window.removeEventListener("pointerup", onPointerUp);
+      window.removeEventListener("pointercancel", onPointerCancel);
     };
   }, [dragState]);
 
@@ -2145,13 +2194,79 @@ export function MultiTrackTimeline({
     });
   };
 
+  const clearDragAbortListeners = () => {
+    const cleanup = dragAbortCleanupRef.current;
+    dragAbortCleanupRef.current = null;
+    cleanup?.();
+  };
+
+  const clearScrubAbortListeners = () => {
+    const cleanup = scrubAbortCleanupRef.current;
+    scrubAbortCleanupRef.current = null;
+    cleanup?.();
+  };
+
+  const releaseActiveClipDragState = () => {
+    const pointerId = activePointerIdRef.current;
+    const target = activePointerTargetRef.current;
+    pointerCapturedRef.current = false;
+    activePointerIdRef.current = null;
+    activePointerTargetRef.current = null;
+    clearDragAbortListeners();
+    setDragState(null);
+    releasePointerCaptureSafely(target, pointerId);
+  };
+
+  const cancelActiveClipDrag = () => {
+    const active = dragStateRef.current;
+    if (!active) return;
+    dragStateRef.current = null;
+    releaseActiveClipDragState();
+    if (active.kind === "fade-in" || active.kind === "fade-out") {
+      if (!active.hadFadeOverride) {
+        clearClipAudioFadeOverride(active.clipId);
+      } else if (active.origFadeOverride) {
+        setClipAudioFade(active.clipId, active.origFadeOverride, active.clipDurationMs);
+      }
+    }
+  };
+  cancelActiveClipDragRef.current = cancelActiveClipDrag;
+
+  const beginTimelineDragCapture = (target: HTMLElement, pointerId: number) => {
+    clearDragAbortListeners();
+    activePointerIdRef.current = pointerId;
+    activePointerTargetRef.current = target;
+    pointerCapturedRef.current = trySetPointerCapture(target, pointerId);
+    dragAbortCleanupRef.current = attachActiveDragAbortListeners({
+      onCancel: () => cancelActiveClipDragRef.current(),
+    });
+  };
+
+  const finishRulerScrub = (restorePlayhead: boolean) => {
+    if (!scrubbingRef.current) return;
+    const pointerId = scrubPointerIdRef.current;
+    const target = scrubTargetRef.current;
+    const startPlayheadMs = scrubStartPlayheadMsRef.current;
+    scrubbingRef.current = false;
+    scrubPointerIdRef.current = null;
+    scrubTargetRef.current = null;
+    clearScrubAbortListeners();
+    setRulerSnapGuideMs(null);
+    releasePointerCaptureSafely(target, pointerId);
+    if (restorePlayhead) {
+      studio.setPlayheadMs(startPlayheadMs);
+    }
+  };
+  cancelRulerScrubRef.current = () => finishRulerScrub(true);
+
   const handleAdjustmentPointerDown = (
     e: PointerEvent<HTMLButtonElement>,
     adj: AdjustmentClipSpec,
   ) => {
+    if (e.button !== 0 || dragStateRef.current) return;
     e.stopPropagation();
     proEditsStoreActions.selectAdjustmentClip(adj.id);
-    e.currentTarget.setPointerCapture(e.pointerId);
+    beginTimelineDragCapture(e.currentTarget, e.pointerId);
     setDragState({
       kind: "adj-move",
       adjId: adj.id,
@@ -2165,8 +2280,15 @@ export function MultiTrackTimeline({
   };
 
   const onRulerPointerDown = (e: PointerEvent<HTMLDivElement>) => {
-    e.currentTarget.setPointerCapture(e.pointerId);
+    if (e.button !== 0 || scrubbingRef.current) return;
     scrubbingRef.current = true;
+    scrubPointerIdRef.current = e.pointerId;
+    scrubTargetRef.current = e.currentTarget;
+    scrubStartPlayheadMsRef.current = studio.playheadMs;
+    trySetPointerCapture(e.currentTarget, e.pointerId);
+    scrubAbortCleanupRef.current = attachActiveDragAbortListeners({
+      onCancel: () => cancelRulerScrubRef.current(),
+    });
     notifyShuttleStop();
     studio.setIsPlaying(false);
     updatePlayheadFromClientX(e.clientX);
@@ -2174,15 +2296,20 @@ export function MultiTrackTimeline({
 
   const onRulerPointerMove = (e: PointerEvent<HTMLDivElement>) => {
     if (!scrubbingRef.current) return;
+    if (!matchesActivePointerId(scrubPointerIdRef.current, e.pointerId)) return;
     updatePlayheadFromClientX(e.clientX);
   };
 
   const onRulerPointerUp = (e: PointerEvent<HTMLDivElement>) => {
-    scrubbingRef.current = false;
-    setRulerSnapGuideMs(null);
-    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-      e.currentTarget.releasePointerCapture(e.pointerId);
-    }
+    if (!scrubbingRef.current) return;
+    if (!matchesActivePointerId(scrubPointerIdRef.current, e.pointerId)) return;
+    finishRulerScrub(false);
+  };
+
+  const onRulerPointerCancel = (e: PointerEvent<HTMLDivElement>) => {
+    if (!scrubbingRef.current) return;
+    if (!matchesActivePointerId(scrubPointerIdRef.current, e.pointerId)) return;
+    finishRulerScrub(true);
   };
 
   const collectTrackRowRects = (): TrackRowRect[] => {
@@ -2786,7 +2913,7 @@ export function MultiTrackTimeline({
             leftClipId: pair.leftClipId,
             rightClipId: pair.rightClipId,
           });
-          e.currentTarget.setPointerCapture(e.pointerId);
+          beginTimelineDragCapture(e.currentTarget, e.pointerId);
           setDragState({
             kind: "pro-trim",
             mode: "roll",
@@ -2804,7 +2931,7 @@ export function MultiTrackTimeline({
         }
       } else if (trimMode === "slip" || trimMode === "slide") {
         const initialPlan = computePlanForProTrimMode(trimMode, track, clip, 0);
-        e.currentTarget.setPointerCapture(e.pointerId);
+        beginTimelineDragCapture(e.currentTarget, e.pointerId);
         setDragState({
           kind: "pro-trim",
           mode: trimMode,
@@ -2820,7 +2947,7 @@ export function MultiTrackTimeline({
       } else if (trimMode === "ripple") {
         const edge: "start" | "end" = relX < 0.35 ? "start" : "end";
         const initialPlan = computePlanForProTrimMode("ripple", track, clip, 0, { edge });
-        e.currentTarget.setPointerCapture(e.pointerId);
+        beginTimelineDragCapture(e.currentTarget, e.pointerId);
         setDragState({
           kind: "pro-trim",
           mode: "ripple",
@@ -2843,7 +2970,7 @@ export function MultiTrackTimeline({
 
     if (alreadyInMultiSelection) {
       studio.selectClip(track.id, clip.id);
-      e.currentTarget.setPointerCapture(e.pointerId);
+      beginTimelineDragCapture(e.currentTarget, e.pointerId);
       setDragState({
         kind: "batch-move",
         anchorTrackId: track.id,
@@ -2861,14 +2988,7 @@ export function MultiTrackTimeline({
 
     timelineEditingStoreActions.setSelectedClips([clickedRef]);
     studio.selectClip(track.id, clip.id);
-    let captured = false;
-    try {
-      e.currentTarget.setPointerCapture(e.pointerId);
-      captured = true;
-    } catch {
-      captured = false;
-    }
-    pointerCapturedRef.current = captured;
+    beginTimelineDragCapture(e.currentTarget, e.pointerId);
     setDragState({
       kind: "move",
       fromTrackId: track.id,
@@ -2894,10 +3014,12 @@ export function MultiTrackTimeline({
     currentFadeInMs: number,
     currentFadeOutMs: number,
   ) => {
+    if (e.button !== 0 || dragStateRef.current) return;
     e.stopPropagation();
     if (isTrackProtected(track.id)) return;
+    const existingOverride = getAudioMixerState().clipFades[clip.id] ?? null;
     studio.selectClip(track.id, clip.id);
-    e.currentTarget.setPointerCapture(e.pointerId);
+    beginTimelineDragCapture(e.currentTarget, e.pointerId);
     setDragState({
       kind: "fade-in",
       trackId: track.id,
@@ -2906,6 +3028,8 @@ export function MultiTrackTimeline({
       audioGainDb: clip.audioGainDb ?? clip.volumeDb ?? 0,
       origFadeInMs: currentFadeInMs,
       oppositeFadeOutMs: currentFadeOutMs,
+      hadFadeOverride: existingOverride !== null,
+      origFadeOverride: existingOverride ? { ...existingOverride } : null,
       startClientX: e.clientX,
       currentFadeInMs,
     });
@@ -2918,10 +3042,12 @@ export function MultiTrackTimeline({
     currentFadeInMs: number,
     currentFadeOutMs: number,
   ) => {
+    if (e.button !== 0 || dragStateRef.current) return;
     e.stopPropagation();
     if (isTrackProtected(track.id)) return;
+    const existingOverride = getAudioMixerState().clipFades[clip.id] ?? null;
     studio.selectClip(track.id, clip.id);
-    e.currentTarget.setPointerCapture(e.pointerId);
+    beginTimelineDragCapture(e.currentTarget, e.pointerId);
     setDragState({
       kind: "fade-out",
       trackId: track.id,
@@ -2930,6 +3056,8 @@ export function MultiTrackTimeline({
       audioGainDb: clip.audioGainDb ?? clip.volumeDb ?? 0,
       origFadeOutMs: currentFadeOutMs,
       oppositeFadeInMs: currentFadeInMs,
+      hadFadeOverride: existingOverride !== null,
+      origFadeOverride: existingOverride ? { ...existingOverride } : null,
       startClientX: e.clientX,
       currentFadeOutMs,
     });
@@ -2940,10 +3068,11 @@ export function MultiTrackTimeline({
     track: TimelineTrackDto_Serialize,
     clip: TimelineClipDto_Serialize,
   ) => {
+    if (e.button !== 0 || dragStateRef.current) return;
     e.stopPropagation();
     if (isTrackProtected(track.id)) return;
     studio.selectClip(track.id, clip.id);
-    e.currentTarget.setPointerCapture(e.pointerId);
+    beginTimelineDragCapture(e.currentTarget, e.pointerId);
 
     if (trimMode === "roll") {
       const pair = findAdjacentRollPair(track, clip.id, "start");
@@ -3017,10 +3146,11 @@ export function MultiTrackTimeline({
     track: TimelineTrackDto_Serialize,
     clip: TimelineClipDto_Serialize,
   ) => {
+    if (e.button !== 0 || dragStateRef.current) return;
     e.stopPropagation();
     if (isTrackProtected(track.id)) return;
     studio.selectClip(track.id, clip.id);
-    e.currentTarget.setPointerCapture(e.pointerId);
+    beginTimelineDragCapture(e.currentTarget, e.pointerId);
 
     if (trimMode === "roll") {
       const pair = findAdjacentRollPair(track, clip.id, "end");
@@ -3128,7 +3258,7 @@ export function MultiTrackTimeline({
     }
 
     studio.setSelectedSubtitleCueId(cue.id);
-    e.currentTarget.setPointerCapture(e.pointerId);
+    beginTimelineDragCapture(e.currentTarget, e.pointerId);
     setDragState({
       kind: "subtitle-move",
       trackId: track.id,
@@ -3148,10 +3278,11 @@ export function MultiTrackTimeline({
     track: TimelineTrackDto_Serialize,
     cue: SubtitleCueDto,
   ) => {
+    if (e.button !== 0 || dragStateRef.current) return;
     e.stopPropagation();
     if (isTrackProtected(track.id)) return;
     studio.setSelectedSubtitleCueId(cue.id);
-    e.currentTarget.setPointerCapture(e.pointerId);
+    beginTimelineDragCapture(e.currentTarget, e.pointerId);
     setDragState({
       kind: "subtitle-trim-left",
       trackId: track.id,
@@ -3170,10 +3301,11 @@ export function MultiTrackTimeline({
     track: TimelineTrackDto_Serialize,
     cue: SubtitleCueDto,
   ) => {
+    if (e.button !== 0 || dragStateRef.current) return;
     e.stopPropagation();
     if (isTrackProtected(track.id)) return;
     studio.setSelectedSubtitleCueId(cue.id);
-    e.currentTarget.setPointerCapture(e.pointerId);
+    beginTimelineDragCapture(e.currentTarget, e.pointerId);
     setDragState({
       kind: "subtitle-trim-right",
       trackId: track.id,
@@ -3429,14 +3561,16 @@ export function MultiTrackTimeline({
   };
 
   const handleClipPointerMove = (e: PointerEvent<HTMLButtonElement>) => {
+    if (!dragStateRef.current) return;
+    if (!matchesActivePointerId(activePointerIdRef.current, e.pointerId)) return;
     handleClipPointerMoveCoords(e.clientX, e.clientY);
   };
 
   const commitActiveClipPointerUp = () => {
-    if (!dragState) return;
-    pointerCapturedRef.current = false;
-    const active = dragState;
-    setDragState(null);
+    const active = dragStateRef.current;
+    if (!active) return;
+    dragStateRef.current = null;
+    releaseActiveClipDragState();
 
     if (active.kind === "keyframe-move") {
       studio.selectClip(active.trackId, active.clipId);
@@ -3483,8 +3617,12 @@ export function MultiTrackTimeline({
     }
 
     if (active.kind === "fade-in") {
-      setClipAudioFade(active.clipId, { fadeInMs: active.currentFadeInMs }, active.clipDurationMs);
       if (active.currentFadeInMs !== active.origFadeInMs) {
+        setClipAudioFade(
+          active.clipId,
+          { fadeInMs: active.currentFadeInMs },
+          active.clipDurationMs,
+        );
         void persistClipAudioMix(
           studio,
           active.clipId,
@@ -3497,12 +3635,12 @@ export function MultiTrackTimeline({
     }
 
     if (active.kind === "fade-out") {
-      setClipAudioFade(
-        active.clipId,
-        { fadeOutMs: active.currentFadeOutMs },
-        active.clipDurationMs,
-      );
       if (active.currentFadeOutMs !== active.origFadeOutMs) {
+        setClipAudioFade(
+          active.clipId,
+          { fadeOutMs: active.currentFadeOutMs },
+          active.clipDurationMs,
+        );
         void persistClipAudioMix(
           studio,
           active.clipId,
@@ -3598,16 +3736,21 @@ export function MultiTrackTimeline({
   };
 
   const handleClipPointerUp = (e: PointerEvent<HTMLButtonElement>) => {
-    if (!dragState) return;
-    if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
-      e.currentTarget.releasePointerCapture(e.pointerId);
-    }
+    if (!dragStateRef.current) return;
+    if (!matchesActivePointerId(activePointerIdRef.current, e.pointerId)) return;
     commitActiveClipPointerUp();
+  };
+
+  const handleClipPointerCancel = (e: PointerEvent<HTMLButtonElement>) => {
+    if (!dragStateRef.current) return;
+    if (!matchesActivePointerId(activePointerIdRef.current, e.pointerId)) return;
+    cancelActiveClipDrag();
   };
 
   windowPointerHandlersRef.current = {
     onMove: handleClipPointerMoveCoords,
     onUp: commitActiveClipPointerUp,
+    onCancel: cancelActiveClipDrag,
   };
 
   const rulerStepSec = studio.timelineZoom >= 2 ? 1 : studio.timelineZoom >= 1 ? 2 : 5;
@@ -4636,6 +4779,8 @@ export function MultiTrackTimeline({
                   onPointerDown={onRulerPointerDown}
                   onPointerMove={onRulerPointerMove}
                   onPointerUp={onRulerPointerUp}
+                  onPointerCancel={onRulerPointerCancel}
+                  onLostPointerCapture={onRulerPointerCancel}
                   role="slider"
                   aria-label="タイムライン再生位置"
                   aria-valuemin={0}
@@ -4863,6 +5008,8 @@ export function MultiTrackTimeline({
                           onPointerDown={(e) => handleAdjustmentPointerDown(e, adj)}
                           onPointerMove={handleClipPointerMove}
                           onPointerUp={handleClipPointerUp}
+                          onPointerCancel={handleClipPointerCancel}
+                          onLostPointerCapture={handleClipPointerCancel}
                           style={{
                             left: `${leftPx}px`,
                             width: `${widthPx}px`,
@@ -5452,6 +5599,8 @@ export function MultiTrackTimeline({
                               onPointerDown={(e) => handleClipBodyPointerDown(e, track, clip)}
                               onPointerMove={handleClipPointerMove}
                               onPointerUp={handleClipPointerUp}
+                              onPointerCancel={handleClipPointerCancel}
+                              onLostPointerCapture={handleClipPointerCancel}
                               onDoubleClick={
                                 compoundSpec
                                   ? (e) => {
@@ -5493,6 +5642,8 @@ export function MultiTrackTimeline({
                               onPointerDown={(e) => handleTrimLeftPointerDown(e, track, clip)}
                               onPointerMove={handleClipPointerMove}
                               onPointerUp={handleClipPointerUp}
+                              onPointerCancel={handleClipPointerCancel}
+                              onLostPointerCapture={handleClipPointerCancel}
                               title="左端ドラッグで開始位置をトリム"
                               className="absolute bottom-0 left-0 top-0 z-20 w-[7px] cursor-ew-resize border-0 bg-transparent p-0 hover:bg-white/20"
                             />
@@ -5504,6 +5655,8 @@ export function MultiTrackTimeline({
                               onPointerDown={(e) => handleTrimRightPointerDown(e, track, clip)}
                               onPointerMove={handleClipPointerMove}
                               onPointerUp={handleClipPointerUp}
+                              onPointerCancel={handleClipPointerCancel}
+                              onLostPointerCapture={handleClipPointerCancel}
                               title="右端ドラッグで尺をトリム"
                               className="absolute bottom-0 right-0 top-0 z-20 w-[7px] cursor-ew-resize border-0 bg-transparent p-0 hover:bg-white/20"
                             />
@@ -5720,9 +5873,9 @@ export function MultiTrackTimeline({
                                         e.stopPropagation();
                                       }}
                                       onPointerDown={(e) => {
-                                        if (e.button !== 0) return;
+                                        if (e.button !== 0 || dragStateRef.current) return;
                                         e.stopPropagation();
-                                        e.currentTarget.setPointerCapture(e.pointerId);
+                                        beginTimelineDragCapture(e.currentTarget, e.pointerId);
                                         studio.selectClip(track.id, clip.id);
                                         setDragState({
                                           kind: "keyframe-move",
@@ -5748,7 +5901,18 @@ export function MultiTrackTimeline({
                                         e.stopPropagation();
                                         handleClipPointerUp(e);
                                       }}
+                                      onPointerCancel={(e) => {
+                                        if (dragStateRef.current?.kind !== "keyframe-move") return;
+                                        e.stopPropagation();
+                                        handleClipPointerCancel(e);
+                                      }}
+                                      onLostPointerCapture={(e) => {
+                                        if (dragStateRef.current?.kind !== "keyframe-move") return;
+                                        e.stopPropagation();
+                                        handleClipPointerCancel(e);
+                                      }}
                                       onKeyDown={(e) => {
+                                        if (isImeComposingKeyEvent(e)) return;
                                         if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
                                           e.preventDefault();
                                           e.stopPropagation();
@@ -5859,6 +6023,8 @@ export function MultiTrackTimeline({
                                   }
                                   onPointerMove={handleClipPointerMove}
                                   onPointerUp={handleClipPointerUp}
+                                  onPointerCancel={handleClipPointerCancel}
+                                  onLostPointerCapture={handleClipPointerCancel}
                                   onDoubleClick={(e) => {
                                     e.stopPropagation();
                                     setClipAudioFade(clip.id, { fadeInMs: 0 }, clip.durationMs);
@@ -5893,6 +6059,8 @@ export function MultiTrackTimeline({
                                   }
                                   onPointerMove={handleClipPointerMove}
                                   onPointerUp={handleClipPointerUp}
+                                  onPointerCancel={handleClipPointerCancel}
+                                  onLostPointerCapture={handleClipPointerCancel}
                                   onDoubleClick={(e) => {
                                     e.stopPropagation();
                                     setClipAudioFade(clip.id, { fadeOutMs: 0 }, clip.durationMs);
@@ -5974,6 +6142,8 @@ export function MultiTrackTimeline({
                                 onPointerDown={(e) => handleSubtitleBodyPointerDown(e, track, cue)}
                                 onPointerMove={handleClipPointerMove}
                                 onPointerUp={handleClipPointerUp}
+                                onPointerCancel={handleClipPointerCancel}
+                                onLostPointerCapture={handleClipPointerCancel}
                                 onClick={(e) => {
                                   if (e.detail === 0) {
                                     studio.setSelectedSubtitleCueId(cue.id);
@@ -6003,6 +6173,8 @@ export function MultiTrackTimeline({
                                 }
                                 onPointerMove={handleClipPointerMove}
                                 onPointerUp={handleClipPointerUp}
+                                onPointerCancel={handleClipPointerCancel}
+                                onLostPointerCapture={handleClipPointerCancel}
                                 title="左端ドラッグで字幕の開始時刻をトリム"
                                 className="absolute bottom-0 left-0 top-0 z-20 w-[7px] cursor-ew-resize border-0 bg-transparent p-0 hover:bg-white/25"
                               />
@@ -6017,6 +6189,8 @@ export function MultiTrackTimeline({
                                 }
                                 onPointerMove={handleClipPointerMove}
                                 onPointerUp={handleClipPointerUp}
+                                onPointerCancel={handleClipPointerCancel}
+                                onLostPointerCapture={handleClipPointerCancel}
                                 title="右端ドラッグで字幕の終了時刻をトリム"
                                 className="absolute bottom-0 right-0 top-0 z-20 w-[7px] cursor-ew-resize border-0 bg-transparent p-0 hover:bg-white/25"
                               />

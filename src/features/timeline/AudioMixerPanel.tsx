@@ -1,5 +1,12 @@
 import { SlidersVertical, Volume2, VolumeX } from "lucide-react";
-import { type PointerEvent, useMemo, useRef } from "react";
+import { type PointerEvent, useEffect, useMemo, useRef } from "react";
+import {
+  attachActiveDragAbortListeners,
+  isImeComposingKeyEvent,
+  matchesActivePointerId,
+  releasePointerCaptureSafely,
+  trySetPointerCapture,
+} from "../../app/pointerImeGuards";
 import { formatTrackDisplayName } from "../../app/studioTypes";
 import { isTrackExcludedByMixPreset } from "../../app/timecode";
 import type { StudioStateController } from "../../app/useStudioState";
@@ -170,8 +177,13 @@ interface VerticalFaderProps {
 function VerticalFader({ label, valueDb, disabled, onChange, onCommit }: VerticalFaderProps) {
   const railRef = useRef<HTMLDivElement>(null);
   const draggingRef = useRef(false);
+  const activePointerIdRef = useRef<number | null>(null);
+  const startDbRef = useRef(valueDb);
+  const abortCleanupRef = useRef<(() => void) | null>(null);
   const latestDbRef = useRef(valueDb);
   latestDbRef.current = valueDb;
+  const latestOnChangeRef = useRef(onChange);
+  latestOnChangeRef.current = onChange;
 
   const ratio = dbToFaderRatio(valueDb);
   const unityRatio = dbToFaderRatio(0); // 80% height
@@ -185,10 +197,40 @@ function VerticalFader({ label, valueDb, disabled, onChange, onCommit }: Vertica
     return faderRatioToDb(nextRatio);
   };
 
+  const clearAbortListeners = () => {
+    const cleanup = abortCleanupRef.current;
+    abortCleanupRef.current = null;
+    cleanup?.();
+  };
+
+  const cancelDrag = () => {
+    if (!draggingRef.current) return;
+    const pointerId = activePointerIdRef.current;
+    const startDb = startDbRef.current;
+    const prevDb = latestDbRef.current;
+    draggingRef.current = false;
+    activePointerIdRef.current = null;
+    clearAbortListeners();
+    releasePointerCaptureSafely(railRef.current, pointerId);
+    latestDbRef.current = startDb;
+    if (Math.abs(prevDb - startDb) > 1e-4) {
+      latestOnChangeRef.current(startDb);
+    }
+  };
+  const cancelDragRef = useRef(cancelDrag);
+  cancelDragRef.current = cancelDrag;
+
+  useEffect(() => () => cancelDragRef.current(), []);
+
   const handlePointerDown = (e: PointerEvent<HTMLDivElement>) => {
-    if (disabled) return;
-    e.currentTarget.setPointerCapture(e.pointerId);
+    if (disabled || e.button !== 0 || draggingRef.current) return;
+    startDbRef.current = valueDb;
+    activePointerIdRef.current = e.pointerId;
     draggingRef.current = true;
+    trySetPointerCapture(e.currentTarget, e.pointerId);
+    abortCleanupRef.current = attachActiveDragAbortListeners({
+      onCancel: () => cancelDragRef.current(),
+    });
     const next = computeDbFromClientY(e.clientY);
     latestDbRef.current = next;
     onChange(next);
@@ -196,6 +238,7 @@ function VerticalFader({ label, valueDb, disabled, onChange, onCommit }: Vertica
 
   const handlePointerMove = (e: PointerEvent<HTMLDivElement>) => {
     if (!draggingRef.current || disabled) return;
+    if (!matchesActivePointerId(activePointerIdRef.current, e.pointerId)) return;
     const next = computeDbFromClientY(e.clientY);
     latestDbRef.current = next;
     onChange(next);
@@ -203,11 +246,23 @@ function VerticalFader({ label, valueDb, disabled, onChange, onCommit }: Vertica
 
   const handlePointerUp = (e: PointerEvent<HTMLDivElement>) => {
     if (!draggingRef.current) return;
+    if (!matchesActivePointerId(activePointerIdRef.current, e.pointerId)) return;
+    const pointerId = activePointerIdRef.current;
+    const finalDb = latestDbRef.current;
+    const startDb = startDbRef.current;
     draggingRef.current = false;
-    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-      e.currentTarget.releasePointerCapture(e.pointerId);
+    activePointerIdRef.current = null;
+    clearAbortListeners();
+    releasePointerCaptureSafely(e.currentTarget, pointerId);
+    if (Math.abs(finalDb - startDb) > 1e-4) {
+      onCommit?.(finalDb);
     }
-    onCommit?.(latestDbRef.current);
+  };
+
+  const handlePointerCancel = (e: PointerEvent<HTMLDivElement>) => {
+    if (!draggingRef.current) return;
+    if (!matchesActivePointerId(activePointerIdRef.current, e.pointerId)) return;
+    cancelDrag();
   };
 
   const handleReset = () => {
@@ -230,9 +285,11 @@ function VerticalFader({ label, valueDb, disabled, onChange, onCommit }: Vertica
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
+      onPointerCancel={handlePointerCancel}
+      onLostPointerCapture={handlePointerCancel}
       onDoubleClick={handleReset}
       onKeyDown={(e) => {
-        if (disabled) return;
+        if (disabled || isImeComposingKeyEvent(e)) return;
         if (e.key === "ArrowUp") {
           e.preventDefault();
           const next = faderRatioToDb(Math.min(1, ratio + 0.03));

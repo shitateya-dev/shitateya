@@ -832,6 +832,19 @@ export const scene3dActions = {
     }
   },
 
+  cancelHistoryTransaction(): boolean {
+    if (!activeTransaction) return false;
+    const tx = activeTransaction;
+    activeTransaction = null;
+    state = {
+      ...cloneScene3DStateForHistory(tx.state),
+      isPlaying: false,
+    };
+    refreshHistoryStatus();
+    emitChange();
+    return true;
+  },
+
   undo(): boolean {
     if (activeTransaction) {
       activeTransaction = null;

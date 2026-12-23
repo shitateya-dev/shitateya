@@ -33,6 +33,13 @@ import {
   useState,
 } from "react";
 import { PrecisionSlider } from "../../app/PrecisionSlider";
+import {
+  attachActiveDragAbortListeners,
+  isImeComposingKeyEvent,
+  matchesActivePointerId,
+  releasePointerCaptureSafely,
+  trySetPointerCapture,
+} from "../../app/pointerImeGuards";
 import type { AudioSpectrumAnalysisDto_Serialize } from "../../generated/bindings";
 import { getRecoveryState } from "../recovery/recoveryStore";
 import { AudioAutomationEnvelopePanel } from "./AudioAutomationEnvelopePanel";
@@ -156,6 +163,9 @@ export interface FairlightShortcutKeyboardEventLike {
   shiftKey: boolean;
   altKey: boolean;
   defaultPrevented?: boolean;
+  isComposing?: boolean;
+  keyCode?: number;
+  nativeEvent?: { isComposing?: boolean; keyCode?: number };
   target: EventTarget | null;
   preventDefault(): void;
   stopPropagation?(): void;
@@ -181,6 +191,7 @@ export function handleFairlightStudioKeyDown(
   projectId?: string | null,
 ): boolean {
   if (event.defaultPrevented) return false;
+  if (isImeComposingKeyEvent(event)) return false;
   if (isEditableAudioShortcutTarget(event.target)) return false;
   const recovery = getRecoveryState();
   if (recovery.pendingGuard || recovery.shortcutsModalOpen || hasOpenAudioModalDialog()) {
@@ -638,8 +649,14 @@ export function FairlightRackPanel({
   const resolvedIpcBridge = useMemo(() => ipcBridge ?? getDefaultAudio3dIpcBridge(), [ipcBridge]);
 
   const eqSvgRef = useRef<SVGSVGElement>(null);
-  const draggingBandRef = useRef<number | null>(null);
-  const latestDraggedChainRef = useRef<FairlightAudioChain | null>(null);
+  const draggingBandRef = useRef<{
+    pointerId: number;
+    bandIndex: number;
+    startChain: FairlightAudioChain;
+    latestChain: FairlightAudioChain;
+  } | null>(null);
+  const eqAbortCleanupRef = useRef<(() => void) | null>(null);
+  const [draftEqChain, setDraftEqChain] = useState<FairlightAudioChain | null>(null);
   const audioEngineRef = useRef<FairlightWebAudioEngine | null>(null);
   const loudnessAccumulatorRef = useRef<RollingLoudnessAccumulator | null>(null);
   const rafIdRef = useRef<number | null>(null);
@@ -1105,19 +1122,26 @@ export function FairlightRackPanel({
     }
   };
 
-  const selectedBand: EqBandConfig = chain.eq.bands[selectedBandIndex] ?? chain.eq.bands[0];
+  const effectiveEqChain = draftEqChain ?? chain;
+  const selectedBand: EqBandConfig =
+    effectiveEqChain.eq.bands[selectedBandIndex] ?? effectiveEqChain.eq.bands[0];
   const chainBypassed = !chain.enabled;
-  const eqBypassed = chainBypassed || !chain.eq.enabled;
+  const eqBypassed = chainBypassed || !effectiveEqChain.eq.enabled;
 
   // Combined 6-band EQ response + selected band highlight curve
   const combinedEqSamples = useMemo(
     () =>
-      evaluateCombinedEqResponse(chain.eq.bands, EQ_SAMPLE_FREQUENCIES, {
-        eqEnabled: chain.eq.enabled,
-        chainEnabled: chain.enabled,
-        sampleRateHz: chain.sampleRateHz,
+      evaluateCombinedEqResponse(effectiveEqChain.eq.bands, EQ_SAMPLE_FREQUENCIES, {
+        eqEnabled: effectiveEqChain.eq.enabled,
+        chainEnabled: effectiveEqChain.enabled,
+        sampleRateHz: effectiveEqChain.sampleRateHz,
       }),
-    [chain.enabled, chain.eq.bands, chain.eq.enabled, chain.sampleRateHz],
+    [
+      effectiveEqChain.enabled,
+      effectiveEqChain.eq.bands,
+      effectiveEqChain.eq.enabled,
+      effectiveEqChain.sampleRateHz,
+    ],
   );
 
   const combinedEqPaths = useMemo(
@@ -1134,11 +1158,16 @@ export function FairlightRackPanel({
   const selectedBandSamples = useMemo(
     () =>
       evaluateCombinedEqResponse([selectedBand], EQ_SAMPLE_FREQUENCIES, {
-        eqEnabled: chain.eq.enabled,
-        chainEnabled: chain.enabled,
-        sampleRateHz: chain.sampleRateHz,
+        eqEnabled: effectiveEqChain.eq.enabled,
+        chainEnabled: effectiveEqChain.enabled,
+        sampleRateHz: effectiveEqChain.sampleRateHz,
       }),
-    [chain.enabled, chain.eq.enabled, chain.sampleRateHz, selectedBand],
+    [
+      effectiveEqChain.enabled,
+      effectiveEqChain.eq.enabled,
+      effectiveEqChain.sampleRateHz,
+      selectedBand,
+    ],
   );
 
   const selectedBandPaths = useMemo(
@@ -1336,48 +1365,93 @@ export function FairlightRackPanel({
     commitChain(applyInteractiveEqBandEdit(chain, selectedBandIndex, patch), meta);
   };
 
+  const clearEqAbortListeners = () => {
+    const cleanup = eqAbortCleanupRef.current;
+    eqAbortCleanupRef.current = null;
+    cleanup?.();
+  };
+
+  const cancelEqBandDrag = () => {
+    const active = draggingBandRef.current;
+    if (!active) return;
+    draggingBandRef.current = null;
+    clearEqAbortListeners();
+    setDraftEqChain(null);
+    releasePointerCaptureSafely(eqSvgRef.current, active.pointerId);
+  };
+  const cancelEqBandDragRef = useRef(cancelEqBandDrag);
+  cancelEqBandDragRef.current = cancelEqBandDrag;
+
+  useEffect(() => () => cancelEqBandDragRef.current(), []);
+
+  const hasEqBandChanged = (a: FairlightAudioChain, b: FairlightAudioChain): boolean => {
+    if (a.eq.enabled !== b.eq.enabled) return true;
+    for (let i = 0; i < a.eq.bands.length; i += 1) {
+      const ba = a.eq.bands[i];
+      const bb = b.eq.bands[i];
+      if (!ba || !bb) return true;
+      if (
+        ba.enabled !== bb.enabled ||
+        Math.abs(ba.frequencyHz - bb.frequencyHz) > 1e-3 ||
+        Math.abs(ba.gainDb - bb.gainDb) > 1e-3 ||
+        Math.abs(ba.q - bb.q) > 1e-3
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
+
   const handleBandPointerDown = (e: ReactPointerEvent<SVGGElement>, bandIndex: number) => {
-    if (e.button !== 0 || chainBypassed) return;
+    if (e.button !== 0 || chainBypassed || draggingBandRef.current) return;
     e.stopPropagation();
     setSelectedBandIndex(bandIndex);
-    draggingBandRef.current = bandIndex;
-    latestDraggedChainRef.current = null;
-    try {
-      eqSvgRef.current?.setPointerCapture(e.pointerId);
-    } catch {
-      // Ignore synthetic pointer events without an active pointer id
-    }
+    draggingBandRef.current = {
+      pointerId: e.pointerId,
+      bandIndex,
+      startChain: chain,
+      latestChain: chain,
+    };
+    setDraftEqChain(chain);
+    trySetPointerCapture(eqSvgRef.current, e.pointerId);
+    eqAbortCleanupRef.current = attachActiveDragAbortListeners({
+      onCancel: () => cancelEqBandDragRef.current(),
+    });
   };
 
   const handleEqSvgPointerMove = (e: ReactPointerEvent<SVGSVGElement>) => {
-    const idx = draggingBandRef.current;
-    if (idx === null || !eqSvgRef.current || chainBypassed) return;
-    const baseChain = latestDraggedChainRef.current ?? chain;
-    const band = baseChain.eq.bands[idx];
+    const active = draggingBandRef.current;
+    if (!active || !eqSvgRef.current || chainBypassed) return;
+    if (!matchesActivePointerId(active.pointerId, e.pointerId)) return;
+    const band = active.latestChain.eq.bands[active.bandIndex];
     if (!band) return;
     const rect = eqSvgRef.current.getBoundingClientRect();
     const coords = computeEqBandFromPointer(e.clientX, e.clientY, rect, band.filterType);
-    const nextChain = applyInteractiveEqBandEdit(baseChain, idx, {
+    const nextChain = applyInteractiveEqBandEdit(active.latestChain, active.bandIndex, {
       enabled: true,
       frequencyHz: coords.frequencyHz,
       gainDb: coords.gainDb,
     });
-    latestDraggedChainRef.current = nextChain;
-    commitChain(nextChain);
+    active.latestChain = nextChain;
+    setDraftEqChain(nextChain);
   };
 
   const handleEqSvgPointerUp = (e: ReactPointerEvent<SVGSVGElement>) => {
-    if (draggingBandRef.current !== null) {
-      draggingBandRef.current = null;
-      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-        e.currentTarget.releasePointerCapture(e.pointerId);
-      }
-      const committed = latestDraggedChainRef.current;
-      latestDraggedChainRef.current = null;
-      if (committed) {
-        commitChain(committed, { immediate: true });
-      }
+    const active = draggingBandRef.current;
+    if (!active || !matchesActivePointerId(active.pointerId, e.pointerId)) return;
+    draggingBandRef.current = null;
+    clearEqAbortListeners();
+    setDraftEqChain(null);
+    releasePointerCaptureSafely(e.currentTarget, active.pointerId);
+    if (hasEqBandChanged(active.startChain, active.latestChain)) {
+      commitChain(active.latestChain, { immediate: true });
     }
+  };
+
+  const handleEqSvgPointerCancel = (e: ReactPointerEvent<SVGSVGElement>) => {
+    const active = draggingBandRef.current;
+    if (!active || !matchesActivePointerId(active.pointerId, e.pointerId)) return;
+    cancelEqBandDrag();
   };
 
   const handleEqWheel = (e: ReactWheelEvent<SVGSVGElement>, targetBandIdx?: number) => {
@@ -2399,6 +2473,8 @@ export function FairlightRackPanel({
                     aria-label="6バンド パラメトリック EQ 周波数応答グラフ (20Hz〜20kHz)"
                     onPointerMove={handleEqSvgPointerMove}
                     onPointerUp={handleEqSvgPointerUp}
+                    onPointerCancel={handleEqSvgPointerCancel}
+                    onLostPointerCapture={handleEqSvgPointerCancel}
                     onWheel={(e) => handleEqWheel(e)}
                     className="block h-[176px] w-full touch-none select-none"
                   >
@@ -2546,7 +2622,7 @@ export function FairlightRackPanel({
                     />
 
                     {/* 6 Interactive Draggable EQ Band Nodes */}
-                    {chain.eq.bands.map((band) => {
+                    {effectiveEqChain.eq.bands.map((band) => {
                       const cx = frequencyToSvgX(
                         band.frequencyHz,
                         EQ_SVG_WIDTH,
@@ -2587,7 +2663,7 @@ export function FairlightRackPanel({
                             );
                           }}
                           onKeyDown={(e) => {
-                            if (chainBypassed) return;
+                            if (chainBypassed || isImeComposingKeyEvent(e)) return;
                             if (e.key === "ArrowUp" || e.key === "ArrowDown") {
                               e.preventDefault();
                               const delta = e.key === "ArrowUp" ? 1 : -1;

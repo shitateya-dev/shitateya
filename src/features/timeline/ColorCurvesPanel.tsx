@@ -1,6 +1,12 @@
 import { Redo2, RotateCcw, Sparkles, Undo2 } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import {
+  attachActiveDragAbortListeners,
+  matchesActivePointerId,
+  releasePointerCaptureSafely,
+  trySetPointerCapture,
+} from "../../app/pointerImeGuards";
+import {
   buildColorCurvesPresetSpec,
   buildQuickHueAnchorPoints,
   COLOR_CURVE_CHANNELS,
@@ -133,6 +139,38 @@ function findNearestPointIndex(
   return bestIdx;
 }
 
+function haveCurvePointsChanged(
+  a: readonly ColorCurvePoint[],
+  b: readonly ColorCurvePoint[],
+): boolean {
+  if (a.length !== b.length) return true;
+  for (let i = 0; i < a.length; i += 1) {
+    if (Math.abs(a[i].x - b[i].x) > 1e-5 || Math.abs(a[i].y - b[i].y) > 1e-5) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function haveColorCurvesChanged(a: ColorCurvesSpec, b: ColorCurvesSpec): boolean {
+  return (
+    a.enabled !== b.enabled ||
+    a.presetId !== b.presetId ||
+    haveCurvePointsChanged(a.hue_vs_hue, b.hue_vs_hue) ||
+    haveCurvePointsChanged(a.hue_vs_sat, b.hue_vs_sat) ||
+    haveCurvePointsChanged(a.hue_vs_lum, b.hue_vs_lum) ||
+    haveCurvePointsChanged(a.lum_vs_sat, b.lum_vs_sat)
+  );
+}
+
+interface ActiveCurveDrag {
+  pointerId: number;
+  kind: ColorCurveKind;
+  index: number;
+  startSpec: ColorCurvesSpec;
+  latestSpec: ColorCurvesSpec;
+}
+
 export function ColorCurvesPanel({
   spec,
   disabled = false,
@@ -150,19 +188,56 @@ export function ColorCurvesPanel({
   const uid = useId().replace(/:/g, "");
   const [activeKind, setActiveKind] = useState<ColorCurveKind>(initialCurveKind);
   const [selectedPointIndex, setSelectedPointIndex] = useState<number | null>(null);
+  const [draftSpec, setDraftSpec] = useState<ColorCurvesSpec | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
-  const dragStateRef = useRef<{ kind: ColorCurveKind; index: number } | null>(null);
+  const dragStateRef = useRef<ActiveCurveDrag | null>(null);
+  const abortCleanupRef = useRef<(() => void) | null>(null);
   const specRef = useRef(spec);
   specRef.current = spec;
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
 
+  const effectiveSpec = draftSpec ?? spec;
   const activeChannel =
     COLOR_CURVE_CHANNELS.find((ch) => ch.kind === activeKind) ?? COLOR_CURVE_CHANNELS[0];
-  const activePoints = spec[activeKind];
+  const activePoints = effectiveSpec[activeKind];
   const activeCurveFlat = isCurveFlat(activePoints);
-  const isDefault = isColorCurvesDefault(spec);
+  const isDefault = isColorCurvesDefault(effectiveSpec);
   const periodic = activeChannel.isPeriodicHue;
+
+  const clearAbortListeners = () => {
+    const cleanup = abortCleanupRef.current;
+    abortCleanupRef.current = null;
+    cleanup?.();
+  };
+
+  const cancelActiveDrag = () => {
+    const drag = dragStateRef.current;
+    if (!drag) return;
+    dragStateRef.current = null;
+    clearAbortListeners();
+    setDraftSpec(null);
+    setSelectedPointIndex(null);
+    releasePointerCaptureSafely(svgRef.current, drag.pointerId);
+  };
+  const cancelActiveDragRef = useRef(cancelActiveDrag);
+  cancelActiveDragRef.current = cancelActiveDrag;
+
+  const finishActiveDrag = (pointerId: number) => {
+    const drag = dragStateRef.current;
+    if (!drag || !matchesActivePointerId(drag.pointerId, pointerId)) return;
+    dragStateRef.current = null;
+    clearAbortListeners();
+    setDraftSpec(null);
+    releasePointerCaptureSafely(svgRef.current, drag.pointerId);
+    if (haveColorCurvesChanged(drag.startSpec, drag.latestSpec)) {
+      onChangeRef.current(drag.latestSpec);
+    }
+  };
+  const finishActiveDragRef = useRef(finishActiveDrag);
+  finishActiveDragRef.current = finishActiveDrag;
+
+  useEffect(() => () => cancelActiveDragRef.current(), []);
 
   const selectedPoint =
     selectedPointIndex !== null &&
@@ -185,40 +260,50 @@ export function ColorCurvesPanel({
     return { curvePathD: lineD, areaPathD: fillD };
   }, [activeKind, activePoints]);
 
-  // Global pointer listeners while dragging a control point so fast drags never drop
+  // ドラッグ中はローカル下書きのみ更新し、Undo 履歴・親副作用（バイパス解除/同期）の乱発を防ぐ
   useEffect(() => {
     const handleWindowPointerMove = (event: PointerEvent) => {
       const drag = dragStateRef.current;
       const svg = svgRef.current;
-      if (!drag || !svg) return;
-      const currentSpec = specRef.current;
-      const currentPoints = currentSpec[drag.kind];
+      if (!drag || !svg || !matchesActivePointerId(drag.pointerId, event.pointerId)) return;
+      const currentPoints = drag.latestSpec[drag.kind];
       if (drag.index < 0 || drag.index >= currentPoints.length) return;
       const isPeriodic = isPeriodicHueCurve(drag.kind);
       const nextPt = clientToPlotPoint(svg, event.clientX, event.clientY, isPeriodic);
       const nextPoints = upsertColorCurvePoint(drag.kind, currentPoints, nextPt, drag.index);
       const nextIdx = findNearestPointIndex(nextPoints, nextPt.x, isPeriodic);
-      dragStateRef.current = { kind: drag.kind, index: nextIdx };
-      setSelectedPointIndex(nextIdx);
-      onChangeRef.current({
-        ...currentSpec,
+      const nextSpec: ColorCurvesSpec = {
+        ...drag.latestSpec,
         enabled: true,
         presetId: null,
         [drag.kind]: nextPoints,
-      });
+      };
+      dragStateRef.current = {
+        ...drag,
+        index: nextIdx,
+        latestSpec: nextSpec,
+      };
+      setSelectedPointIndex(nextIdx);
+      setDraftSpec(nextSpec);
     };
 
-    const handleWindowPointerUp = () => {
-      dragStateRef.current = null;
+    const handleWindowPointerUp = (event: PointerEvent) => {
+      finishActiveDragRef.current(event.pointerId);
+    };
+
+    const handleWindowPointerCancel = (event: PointerEvent) => {
+      const drag = dragStateRef.current;
+      if (!drag || !matchesActivePointerId(drag.pointerId, event.pointerId)) return;
+      cancelActiveDragRef.current();
     };
 
     window.addEventListener("pointermove", handleWindowPointerMove);
     window.addEventListener("pointerup", handleWindowPointerUp);
-    window.addEventListener("pointercancel", handleWindowPointerUp);
+    window.addEventListener("pointercancel", handleWindowPointerCancel);
     return () => {
       window.removeEventListener("pointermove", handleWindowPointerMove);
       window.removeEventListener("pointerup", handleWindowPointerUp);
-      window.removeEventListener("pointercancel", handleWindowPointerUp);
+      window.removeEventListener("pointercancel", handleWindowPointerCancel);
     };
   }, []);
 
@@ -274,37 +359,61 @@ export function ColorCurvesPanel({
   };
 
   const handleCanvasPointerDown = (event: React.PointerEvent<SVGSVGElement>) => {
-    if (disabled || event.button !== 0) return;
+    if (disabled || event.button !== 0 || dragStateRef.current) return;
     const svg = svgRef.current;
     if (!svg) return;
+    const startSpec = specRef.current;
     const pt = clientToPlotPoint(svg, event.clientX, event.clientY, periodic);
-    const nextPoints = upsertColorCurvePoint(activeKind, activePoints, pt);
+    const nextPoints = upsertColorCurvePoint(activeKind, startSpec[activeKind], pt);
     const insertedIdx = findNearestPointIndex(nextPoints, pt.x, periodic);
-    dragStateRef.current = { kind: activeKind, index: insertedIdx };
-    setSelectedPointIndex(insertedIdx);
-    onChange({
-      ...spec,
+    const nextSpec: ColorCurvesSpec = {
+      ...startSpec,
       enabled: true,
       presetId: null,
       [activeKind]: nextPoints,
+    };
+    dragStateRef.current = {
+      pointerId: event.pointerId,
+      kind: activeKind,
+      index: insertedIdx,
+      startSpec,
+      latestSpec: nextSpec,
+    };
+    trySetPointerCapture(svg, event.pointerId);
+    abortCleanupRef.current = attachActiveDragAbortListeners({
+      onCancel: () => cancelActiveDragRef.current(),
     });
+    setSelectedPointIndex(insertedIdx);
+    setDraftSpec(nextSpec);
   };
 
   const handlePointPointerDown = (event: React.PointerEvent<SVGCircleElement>, index: number) => {
-    if (disabled || event.button !== 0) return;
+    if (disabled || event.button !== 0 || dragStateRef.current) return;
     event.stopPropagation();
-    dragStateRef.current = { kind: activeKind, index };
+    const startSpec = specRef.current;
+    dragStateRef.current = {
+      pointerId: event.pointerId,
+      kind: activeKind,
+      index,
+      startSpec,
+      latestSpec: startSpec,
+    };
+    trySetPointerCapture(svgRef.current, event.pointerId);
+    abortCleanupRef.current = attachActiveDragAbortListeners({
+      onCancel: () => cancelActiveDragRef.current(),
+    });
     setSelectedPointIndex(index);
+    setDraftSpec(startSpec);
   };
 
   const handlePointDoubleClick = (event: React.MouseEvent<SVGCircleElement>, index: number) => {
     if (disabled) return;
     event.stopPropagation();
-    dragStateRef.current = null;
-    const nextPoints = removeColorCurvePoint(activeKind, activePoints, index);
+    cancelActiveDrag();
+    const nextPoints = removeColorCurvePoint(activeKind, specRef.current[activeKind], index);
     setSelectedPointIndex(null);
     onChange({
-      ...spec,
+      ...specRef.current,
       presetId: null,
       [activeKind]: nextPoints,
     });
@@ -449,6 +558,16 @@ export function ColorCurvesPanel({
           role="application"
           aria-label={`${activeChannel.label} インタラクティブカーブ`}
           onPointerDown={handleCanvasPointerDown}
+          onPointerCancel={(event) => {
+            const drag = dragStateRef.current;
+            if (!drag || !matchesActivePointerId(drag.pointerId, event.pointerId)) return;
+            cancelActiveDrag();
+          }}
+          onLostPointerCapture={(event) => {
+            const drag = dragStateRef.current;
+            if (!drag || !matchesActivePointerId(drag.pointerId, event.pointerId)) return;
+            cancelActiveDrag();
+          }}
           className={`block h-auto w-full select-none touch-none ${
             disabled ? "cursor-not-allowed" : "cursor-crosshair"
           }`}

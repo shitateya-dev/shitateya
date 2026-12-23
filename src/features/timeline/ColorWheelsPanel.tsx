@@ -10,6 +10,13 @@ import {
 } from "lucide-react";
 import { type PointerEvent, useEffect, useMemo, useRef, useState } from "react";
 import { PrecisionSlider } from "../../app/PrecisionSlider";
+import {
+  attachActiveDragAbortListeners,
+  isImeComposingKeyEvent,
+  matchesActivePointerId,
+  releasePointerCaptureSafely,
+  trySetPointerCapture,
+} from "../../app/pointerImeGuards";
 import { ZERO_CLIP_ADJUSTMENT } from "../../app/studioTypes";
 import type { StudioStateController } from "../../app/useStudioState";
 import type { ClipColorAdjustmentDto, TimelineClipDto_Serialize } from "../../generated/bindings";
@@ -136,6 +143,49 @@ export function buildClipScopeColorGrade(
   };
 }
 
+export interface ColorWheelsKeyDownEventLike {
+  readonly key: string;
+  readonly code: string;
+  readonly metaKey: boolean;
+  readonly ctrlKey: boolean;
+  readonly shiftKey: boolean;
+  readonly altKey: boolean;
+  readonly defaultPrevented?: boolean;
+  readonly isComposing?: boolean;
+  readonly keyCode?: number;
+  readonly nativeEvent?: { readonly isComposing?: boolean; readonly keyCode?: number };
+  readonly target: EventTarget | null;
+  preventDefault(): void;
+}
+
+export interface ColorWheelsKeyDownContext {
+  readonly mode: string;
+  readonly exportModalOpen: boolean;
+  readonly hasSelectedClip: boolean;
+  readonly onToggleAllBypass: () => void;
+}
+
+export function handleColorWheelsKeyDown(
+  event: ColorWheelsKeyDownEventLike,
+  ctx: ColorWheelsKeyDownContext,
+): boolean {
+  if (event.defaultPrevented || ctx.exportModalOpen) return false;
+  if (isImeComposingKeyEvent(event)) return false;
+  if (ctx.mode !== "timeline" || !ctx.hasSelectedClip) return false;
+  if (event.metaKey || event.ctrlKey || event.altKey || !event.shiftKey) return false;
+  const target = event.target as HTMLElement | null;
+  const tag = target?.tagName?.toUpperCase() ?? "";
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target?.isContentEditable) {
+    return false;
+  }
+  if (event.key.toLowerCase() === "d" || event.code === "KeyD") {
+    event.preventDefault();
+    ctx.onToggleAllBypass();
+    return true;
+  }
+  return false;
+}
+
 export interface ColorWheelsPanelProps {
   studio: StudioStateController;
   selectedClip: TimelineClipDto_Serialize | null;
@@ -233,10 +283,42 @@ interface SingleColorWheelProps {
 
 function SingleColorWheel({ meta, vector, disabled, onChange, onReset }: SingleColorWheelProps) {
   const wheelRef = useRef<HTMLDivElement>(null);
-  const draggingRef = useRef(false);
+  const dragRef = useRef<{
+    pointerId: number;
+    startVector: ColorWheelVector;
+    lastVector: ColorWheelVector;
+  } | null>(null);
+  const abortCleanupRef = useRef<(() => void) | null>(null);
+  const latestOnChangeRef = useRef(onChange);
+  latestOnChangeRef.current = onChange;
 
   const isModified =
     Math.abs(vector.x) > 0.005 || Math.abs(vector.y) > 0.005 || Math.abs(vector.luma) > 0.005;
+
+  const clearAbortListeners = () => {
+    const cleanup = abortCleanupRef.current;
+    abortCleanupRef.current = null;
+    cleanup?.();
+  };
+
+  const cancelDrag = () => {
+    const active = dragRef.current;
+    if (!active) return;
+    dragRef.current = null;
+    clearAbortListeners();
+    releasePointerCaptureSafely(wheelRef.current, active.pointerId);
+    if (
+      Math.abs(active.lastVector.x - active.startVector.x) > 1e-5 ||
+      Math.abs(active.lastVector.y - active.startVector.y) > 1e-5 ||
+      Math.abs(active.lastVector.luma - active.startVector.luma) > 1e-5
+    ) {
+      latestOnChangeRef.current(active.startVector);
+    }
+  };
+  const cancelDragRef = useRef(cancelDrag);
+  cancelDragRef.current = cancelDrag;
+
+  useEffect(() => () => cancelDragRef.current(), []);
 
   const updateFromClientPos = (clientX: number, clientY: number) => {
     const el = wheelRef.current;
@@ -248,30 +330,49 @@ function SingleColorWheel({ meta, vector, disabled, onChange, onReset }: SingleC
     const rawX = (clientX - cx) / radius;
     const rawY = -(clientY - cy) / radius;
     const clamped = clampWheelPoint(rawX, rawY);
-    onChange({
+    const nextVector: ColorWheelVector = {
       ...vector,
       x: clamped.x,
       y: clamped.y,
-    });
+    };
+    if (dragRef.current) {
+      dragRef.current.lastVector = nextVector;
+    }
+    onChange(nextVector);
   };
 
   const handlePointerDown = (e: PointerEvent<HTMLDivElement>) => {
-    if (disabled) return;
-    e.currentTarget.setPointerCapture(e.pointerId);
-    draggingRef.current = true;
+    if (disabled || e.button !== 0 || dragRef.current) return;
+    dragRef.current = {
+      pointerId: e.pointerId,
+      startVector: { ...vector },
+      lastVector: { ...vector },
+    };
+    trySetPointerCapture(e.currentTarget, e.pointerId);
+    abortCleanupRef.current = attachActiveDragAbortListeners({
+      onCancel: () => cancelDragRef.current(),
+    });
     updateFromClientPos(e.clientX, e.clientY);
   };
 
   const handlePointerMove = (e: PointerEvent<HTMLDivElement>) => {
-    if (!draggingRef.current || disabled) return;
+    const active = dragRef.current;
+    if (!active || disabled || !matchesActivePointerId(active.pointerId, e.pointerId)) return;
     updateFromClientPos(e.clientX, e.clientY);
   };
 
   const handlePointerUp = (e: PointerEvent<HTMLDivElement>) => {
-    draggingRef.current = false;
-    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-      e.currentTarget.releasePointerCapture(e.pointerId);
-    }
+    const active = dragRef.current;
+    if (!active || !matchesActivePointerId(active.pointerId, e.pointerId)) return;
+    dragRef.current = null;
+    clearAbortListeners();
+    releasePointerCaptureSafely(e.currentTarget, active.pointerId);
+  };
+
+  const handlePointerCancel = (e: PointerEvent<HTMLDivElement>) => {
+    const active = dragRef.current;
+    if (!active || !matchesActivePointerId(active.pointerId, e.pointerId)) return;
+    cancelDrag();
   };
 
   // Map normalized [-1, 1] vector onto 84x84 SVG space (center 42, usable radius 33)
@@ -320,6 +421,8 @@ function SingleColorWheel({ meta, vector, disabled, onChange, onReset }: SingleC
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerCancel}
+        onLostPointerCapture={handlePointerCancel}
         onDoubleClick={onReset}
         title={`${meta.title} (${meta.sublabel}) ドラッグで色味調整・ダブルクリックでリセット`}
         className={`relative h-[84px] w-[84px] rounded-full p-[4px] ${
@@ -1031,26 +1134,22 @@ export function ColorWheelsPanel({
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || studio.exportModalOpen) return;
-      const mode = studio.activeStudioMode ?? studio.workspace;
-      if (mode !== "timeline" || !selectedClip) return;
-      if (event.metaKey || event.ctrlKey || event.altKey || !event.shiftKey) return;
-      const target = event.target as HTMLElement | null;
-      const tag = target?.tagName?.toUpperCase() ?? "";
-      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target?.isContentEditable) {
-        return;
-      }
-      if (event.key.toLowerCase() === "d" || event.code === "KeyD") {
-        event.preventDefault();
-        const next = colorNodeGraphActions.toggleAllBypassed(projectScopeId, selectedClip.id);
-        syncAdvancedColor(selectedClip.id);
-        setStatusNote({
-          clipId: selectedClip.id,
-          text: next.allBypassed
-            ? "一括バイパス中（Shift+D で復帰）"
-            : "一括バイパスを解除しました",
-        });
-      }
+      handleColorWheelsKeyDown(event, {
+        mode: studio.activeStudioMode ?? studio.workspace,
+        exportModalOpen: Boolean(studio.exportModalOpen),
+        hasSelectedClip: Boolean(selectedClip),
+        onToggleAllBypass: () => {
+          if (!selectedClip) return;
+          const next = colorNodeGraphActions.toggleAllBypassed(projectScopeId, selectedClip.id);
+          syncAdvancedColor(selectedClip.id);
+          setStatusNote({
+            clipId: selectedClip.id,
+            text: next.allBypassed
+              ? "一括バイパス中（Shift+D で復帰）"
+              : "一括バイパスを解除しました",
+          });
+        },
+      });
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
