@@ -451,6 +451,6 @@ describe("Issue #592: キーフレームグラフ一括操作・カスタム緩�
     expect(rampHtml).toContain('data-testid="speed-ramp-paste-btn"');
     expect(rampHtml).toContain("var(--tone-purple-border)");
     expect(rampHtml).toContain("var(--tone-cyan-fg)");
-    expect(rampHtml).toContain("var(--meter-well-bg)");
+    expect(rampHtml).toContain("var(--bg-panel)");
   });
 });

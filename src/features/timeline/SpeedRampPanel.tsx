@@ -1,16 +1,25 @@
 import {
   ArrowLeftRight,
+  BookmarkPlus,
   Check,
   ClipboardPaste,
   Copy,
+  Download,
+  FileJson,
+  FileSpreadsheet,
+  FileText,
   Gauge,
   Music,
   Plus,
   Redo2,
   RotateCcw,
+  Search,
+  Share2,
   Snowflake,
+  Star,
   Trash2,
   Undo2,
+  Upload,
 } from "lucide-react";
 import {
   type KeyboardEvent as ReactKeyboardEvent,
@@ -61,6 +70,27 @@ import {
   updateFreezeSegment,
   updateSpeedPoint,
 } from "./speedRampCurve";
+import {
+  captureSpeedRampAbSlot,
+  compareSpeedRampConfigs,
+  deleteSpeedRampPreset,
+  exportSpeedRampCsv,
+  exportSpeedRampJson,
+  exportSpeedRampMarkdown,
+  formatDurationDeltaMs,
+  getInterpolationLabel,
+  importSpeedRampJson,
+  loadSpeedRampPresets,
+  persistSpeedRampPresets,
+  SPEED_RAMP_CONFLICT_OPTIONS,
+  type SpeedRampAbSlot,
+  type SpeedRampConflictPolicy,
+  type SpeedRampPresetRecord,
+  saveSpeedRampPreset,
+  scaleSpeedRampConfigToDuration,
+  sortAndFilterSpeedRampPresets,
+  toggleSpeedRampPresetFavorite,
+} from "./speedRampPresetStore";
 
 export interface SpeedRampPanelProps {
   readonly clipId: string;
@@ -382,6 +412,23 @@ export function SpeedRampPanel({
     config.points[0]?.id ?? null,
   );
   const [freezeHoldMs, setFreezeHoldMs] = useState<number>(DEFAULT_FREEZE_HOLD_MS);
+  const [activeDrawer, setActiveDrawer] = useState<"none" | "presets" | "share">("none");
+  const [customPresets, setCustomPresets] = useState<readonly SpeedRampPresetRecord[]>(() =>
+    loadSpeedRampPresets(),
+  );
+  const [presetNameInput, setPresetNameInput] = useState("");
+  const [presetMemoInput, setPresetMemoInput] = useState("");
+  const [presetSearch, setPresetSearch] = useState("");
+  const [favoriteOnly, setFavoriteOnly] = useState(false);
+  const [slotA, setSlotA] = useState<SpeedRampAbSlot | null>(null);
+  const [slotB, setSlotB] = useState<SpeedRampAbSlot | null>(null);
+  const [conflictPolicy, setConflictPolicy] = useState<SpeedRampConflictPolicy>("skip");
+  const [shareText, setShareText] = useState("");
+  const [shareFormat, setShareFormat] = useState<"md" | "csv" | "json">("json");
+  const [toolFeedback, setToolFeedback] = useState<{
+    readonly tone: "ok" | "warn";
+    readonly text: string;
+  } | null>(null);
   const [draftDrag, setDraftDrag] = useState<{
     id: string;
     sourceTimeMs: number;
@@ -478,9 +525,168 @@ export function SpeedRampPanel({
         ? `+${durationDeltaPct}%`
         : `${durationDeltaPct}%`;
 
-  const accentStroke = liveConfig.reverse ? "#a78bfa" : "#f59e0b";
-  const accentFill = liveConfig.reverse ? "rgba(167, 139, 250, 0.14)" : "rgba(245, 158, 11, 0.14)";
+  const accentStroke = liveConfig.reverse ? "var(--tone-purple-icon)" : "var(--tone-amber-border)";
+  const accentFill = liveConfig.reverse ? "var(--tone-purple-bg)" : "var(--tone-amber-bg)";
   const accentTextToken = liveConfig.reverse ? "var(--tone-purple-fg)" : "var(--tone-amber-fg)";
+
+  const filteredPresets = useMemo(
+    () => sortAndFilterSpeedRampPresets(customPresets, presetSearch, favoriteOnly),
+    [customPresets, presetSearch, favoriteOnly],
+  );
+
+  const abComparison = useMemo(() => {
+    if (!slotA || !slotB) return null;
+    return compareSpeedRampConfigs(
+      slotA.config,
+      slotA.sourceDurationMs,
+      slotB.config,
+      slotB.sourceDurationMs,
+    );
+  }, [slotA, slotB]);
+
+  const updateAndPersistPresets = (next: readonly SpeedRampPresetRecord[]) => {
+    setCustomPresets(next);
+    persistSpeedRampPresets(next);
+  };
+
+  const handleSaveCustomPreset = () => {
+    const result = saveSpeedRampPreset(customPresets, {
+      name: presetNameInput,
+      memo: presetMemoInput,
+      sourceDurationMs: safeDurationMs,
+      config: liveConfig,
+    });
+    if (!result.ok) {
+      setToolFeedback({ tone: "warn", text: result.message });
+      return;
+    }
+    updateAndPersistPresets(result.presets);
+    setPresetNameInput("");
+    setPresetMemoInput("");
+    setToolFeedback({ tone: "ok", text: result.message });
+  };
+
+  const handleApplyCustomPreset = (preset: SpeedRampPresetRecord) => {
+    const scaled = scaleSpeedRampConfigToDuration(
+      preset.config,
+      preset.sourceDurationMs,
+      safeDurationMs,
+    );
+    onChange(scaled);
+    setSelectedPointId(scaled.points[0]?.id ?? null);
+    setToolFeedback({ tone: "ok", text: `独自見本「${preset.name}」を適用しました。` });
+  };
+
+  const handleToggleFavorite = (presetId: string) => {
+    const next = toggleSpeedRampPresetFavorite(customPresets, presetId);
+    updateAndPersistPresets(next);
+  };
+
+  const handleDeleteCustomPreset = (presetId: string) => {
+    const result = deleteSpeedRampPreset(customPresets, presetId);
+    if (!result.ok) {
+      setToolFeedback({ tone: "warn", text: result.message });
+      return;
+    }
+    updateAndPersistPresets(result.presets);
+    setToolFeedback({ tone: "ok", text: result.message });
+  };
+
+  const handleRecordSlot = (label: "A" | "B") => {
+    const captured = captureSpeedRampAbSlot(label, liveConfig, safeDurationMs);
+    if (label === "A") setSlotA(captured);
+    else setSlotB(captured);
+    setToolFeedback({
+      tone: "ok",
+      text: `案${label}を記録しました（出力 ${formatDurationSeconds(captured.retimedDurationMs)}）。`,
+    });
+  };
+
+  const handleApplySlot = (slot: SpeedRampAbSlot | null) => {
+    if (!slot) return;
+    const scaled = scaleSpeedRampConfigToDuration(
+      slot.config,
+      slot.sourceDurationMs,
+      safeDurationMs,
+    );
+    onChange(scaled);
+    setSelectedPointId(scaled.points[0]?.id ?? null);
+    setToolFeedback({ tone: "ok", text: `案${slot.label}の速度カーブへ切り替えました。` });
+  };
+
+  const handleRunExport = (format: "md" | "csv" | "json", shouldDownload: boolean) => {
+    setShareFormat(format);
+    const result =
+      format === "md"
+        ? exportSpeedRampMarkdown(liveConfig, safeDurationMs, customPresets)
+        : format === "csv"
+          ? exportSpeedRampCsv(liveConfig, safeDurationMs, customPresets)
+          : exportSpeedRampJson(customPresets);
+    if (!result.ok) {
+      setToolFeedback({ tone: "warn", text: result.message });
+      return;
+    }
+    setShareText(result.content);
+    setToolFeedback({ tone: "ok", text: result.message });
+    if (shouldDownload && typeof document !== "undefined" && typeof URL !== "undefined") {
+      try {
+        const mime =
+          format === "csv"
+            ? "text/csv;charset=utf-8"
+            : format === "md"
+              ? "text/markdown;charset=utf-8"
+              : "application/json;charset=utf-8";
+        const blob = new Blob([result.content], { type: mime });
+        const url = URL.createObjectURL(blob);
+        const anchor = document.createElement("a");
+        anchor.href = url;
+        anchor.download = result.filename;
+        anchor.click();
+        URL.revokeObjectURL(url);
+      } catch {
+        setToolFeedback({
+          tone: "warn",
+          text: "ファイル保存に失敗しました。コピーをご利用ください。",
+        });
+      }
+    }
+  };
+
+  const handleCopyShareText = async () => {
+    if (!shareText.trim()) {
+      setToolFeedback({
+        tone: "warn",
+        text: "先に Markdown / CSV / JSON のいずれかを生成してください。",
+      });
+      return;
+    }
+    try {
+      await navigator.clipboard?.writeText(shareText);
+      setToolFeedback({ tone: "ok", text: "出力内容をクリップボードへコピーしました。" });
+    } catch {
+      setToolFeedback({
+        tone: "warn",
+        text: "コピーに失敗しました。テキスト欄から直接コピーしてください。",
+      });
+    }
+  };
+
+  const handleImportJson = () => {
+    if (!shareText.trim()) {
+      setToolFeedback({
+        tone: "warn",
+        text: "取り込む JSON テキストを入力欄へ貼り付けてください。",
+      });
+      return;
+    }
+    const result = importSpeedRampJson(shareText, customPresets, conflictPolicy);
+    if (!result.ok) {
+      setToolFeedback({ tone: "warn", text: result.message });
+      return;
+    }
+    updateAndPersistPresets(result.presets);
+    setToolFeedback({ tone: "ok", text: result.message });
+  };
 
   const { viewport } = curveGeometry;
   actionsRef.current = actions;
@@ -813,15 +1019,389 @@ export function SpeedRampPanel({
             actions.reset();
             setSelectedPointId(null);
           }}
-          className="flex h-[22px] items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+          className="flex h-[22px] items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
         >
           <RotateCcw className="h-2.5 w-2.5 shrink-0" />
           リセット
         </button>
       </div>
 
+      {/* Compact Custom Presets / A-B Compare / Schedule Share Toolbar */}
+      <div
+        data-testid="speed-ramp-library-bar"
+        className="flex flex-wrap items-center gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-1.5"
+      >
+        <button
+          type="button"
+          disabled={disabled}
+          data-testid="speed-ramp-presets-drawer-toggle"
+          aria-expanded={activeDrawer === "presets"}
+          onClick={() => setActiveDrawer((prev) => (prev === "presets" ? "none" : "presets"))}
+          className={`flex h-[22px] items-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors ${DISABLED_BTN_CLASS} ${
+            activeDrawer === "presets"
+              ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+              : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+          }`}
+        >
+          <BookmarkPlus className="h-2.5 w-2.5 shrink-0" />
+          見本・比較{customPresets.length > 0 ? ` (${customPresets.length})` : ""}
+        </button>
+        <button
+          type="button"
+          disabled={disabled}
+          data-testid="speed-ramp-share-drawer-toggle"
+          aria-expanded={activeDrawer === "share"}
+          onClick={() => setActiveDrawer((prev) => (prev === "share" ? "none" : "share"))}
+          className={`flex h-[22px] items-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors ${DISABLED_BTN_CLASS} ${
+            activeDrawer === "share"
+              ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+              : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+          }`}
+        >
+          <Share2 className="h-2.5 w-2.5 shrink-0" />
+          指示表・共有
+        </button>
+        {abComparison && (
+          <span
+            data-testid="speed-ramp-ab-badge"
+            className="ml-auto whitespace-nowrap rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1.5 py-0.5 text-[10px] font-medium tabular-nums text-[var(--tone-amber-fg)]"
+          >
+            差分 {abComparison.diffCount}・尺差{" "}
+            {formatDurationDeltaMs(abComparison.durationDeltaMs)}
+          </span>
+        )}
+      </div>
+
+      {toolFeedback && (
+        <p
+          role="status"
+          data-testid="speed-ramp-tool-feedback"
+          aria-live="polite"
+          className={`rounded-[2px] border px-2 py-1 text-[10px] leading-snug ${
+            toolFeedback.tone === "ok"
+              ? "border-[var(--status-ok)] bg-[var(--bg-panel)] text-[var(--text-primary)]"
+              : "border-[var(--status-warn)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+          }`}
+        >
+          {toolFeedback.text}
+        </p>
+      )}
+
+      {activeDrawer === "presets" && (
+        <div
+          data-testid="speed-ramp-presets-drawer"
+          className="min-w-0 max-w-full space-y-2 overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-2"
+        >
+          {/* Independent A/B Speed Curve Comparison */}
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] text-[var(--text-secondary)]">
+              <span className="font-medium text-[var(--text-primary)]">2案比較（A / B）</span>
+              {abComparison && (
+                <span className="tabular-nums text-[var(--text-secondary)]">
+                  変更 {abComparison.diffCount}項目 / 尺差{" "}
+                  {formatDurationDeltaMs(abComparison.durationDeltaMs)}
+                </span>
+              )}
+            </div>
+            <div className="flex flex-wrap gap-1">
+              <button
+                type="button"
+                disabled={disabled}
+                data-testid="speed-ramp-record-a"
+                onClick={() => handleRecordSlot("A")}
+                className={`h-[22px] whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
+              >
+                案A記録
+              </button>
+              <button
+                type="button"
+                disabled={disabled || !slotA}
+                data-testid="speed-ramp-apply-a"
+                onClick={() => handleApplySlot(slotA)}
+                className={`h-[22px] whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium tabular-nums text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
+              >
+                案A{slotA ? ` ${formatDurationSeconds(slotA.retimedDurationMs)}` : ""}
+              </button>
+              <button
+                type="button"
+                disabled={disabled}
+                data-testid="speed-ramp-record-b"
+                onClick={() => handleRecordSlot("B")}
+                className={`h-[22px] whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
+              >
+                案B記録
+              </button>
+              <button
+                type="button"
+                disabled={disabled || !slotB}
+                data-testid="speed-ramp-apply-b"
+                onClick={() => handleApplySlot(slotB)}
+                className={`h-[22px] whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium tabular-nums text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
+              >
+                案B{slotB ? ` ${formatDurationSeconds(slotB.retimedDurationMs)}` : ""}
+              </button>
+            </div>
+          </div>
+
+          {/* Save Custom Recipe Form */}
+          <div className="space-y-1 border-t border-[var(--border-subtle)] pt-1.5">
+            <div className="text-[10px] font-medium text-[var(--text-primary)]">
+              独自見本として保存
+            </div>
+            <input
+              type="text"
+              disabled={disabled}
+              data-testid="speed-ramp-preset-name-input"
+              aria-label="独自見本名"
+              placeholder="見本名（例: 錆前スロー導入）"
+              value={presetNameInput}
+              onChange={(e) => setPresetNameInput(e.target.value)}
+              className={`h-[24px] w-full min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)] ${DISABLED_BTN_CLASS}`}
+            />
+            <div className="flex items-center gap-1">
+              <input
+                type="text"
+                disabled={disabled}
+                data-testid="speed-ramp-preset-memo-input"
+                aria-label="独自見本メモ"
+                placeholder="用途メモ（任意）"
+                value={presetMemoInput}
+                onChange={(e) => setPresetMemoInput(e.target.value)}
+                className={`h-[24px] min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)] ${DISABLED_BTN_CLASS}`}
+              />
+              <button
+                type="button"
+                disabled={disabled}
+                data-testid="speed-ramp-preset-save-btn"
+                onClick={handleSaveCustomPreset}
+                className={`h-[24px] shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-2 text-[10px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110 ${DISABLED_BTN_CLASS}`}
+              >
+                保存
+              </button>
+            </div>
+          </div>
+
+          {/* Search & Favorite Filter */}
+          <div className="space-y-1 border-t border-[var(--border-subtle)] pt-1.5">
+            <div className="flex items-center gap-1">
+              <div className="relative min-w-0 flex-1">
+                <Search className="pointer-events-none absolute top-1/2 left-1.5 h-2.5 w-2.5 -translate-y-1/2 text-[var(--text-secondary)]" />
+                <input
+                  type="text"
+                  disabled={disabled}
+                  data-testid="speed-ramp-preset-search"
+                  aria-label="独自見本を検索"
+                  placeholder="名前・メモで検索"
+                  value={presetSearch}
+                  onChange={(e) => setPresetSearch(e.target.value)}
+                  className={`h-[22px] w-full min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] pr-1.5 pl-5 text-[10px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)] ${DISABLED_BTN_CLASS}`}
+                />
+              </div>
+              <button
+                type="button"
+                disabled={disabled}
+                data-testid="speed-ramp-preset-fav-filter"
+                aria-pressed={favoriteOnly}
+                onClick={() => setFavoriteOnly((prev) => !prev)}
+                className={`flex h-[22px] shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-medium ${DISABLED_BTN_CLASS} ${
+                  favoriteOnly
+                    ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                    : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                }`}
+              >
+                <Star className="h-2.5 w-2.5 shrink-0" />
+                のみ
+              </button>
+            </div>
+            <div
+              data-testid="speed-ramp-preset-count"
+              className="text-[10px] tabular-nums text-[var(--text-secondary)]"
+            >
+              表示 {filteredPresets.length} / {customPresets.length} 件（既定5種保護中）
+            </div>
+            {filteredPresets.length === 0 ? (
+              <p className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1.5 text-[10px] text-[var(--text-secondary)]">
+                該当する独自見本はありません。
+              </p>
+            ) : (
+              <div className="max-h-40 space-y-1 overflow-y-auto pr-0.5">
+                {filteredPresets.map((preset) => (
+                  <div
+                    key={preset.id}
+                    data-testid="speed-ramp-custom-preset-card"
+                    className="space-y-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-1.5"
+                  >
+                    <div className="flex min-w-0 items-center gap-1">
+                      <button
+                        type="button"
+                        disabled={disabled}
+                        aria-label={`${preset.name}をお気に入り${preset.favorite ? "解除" : "登録"}`}
+                        aria-pressed={preset.favorite}
+                        onClick={() => handleToggleFavorite(preset.id)}
+                        className={`flex h-[20px] w-[20px] shrink-0 items-center justify-center rounded-[2px] border ${DISABLED_BTN_CLASS} ${
+                          preset.favorite
+                            ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                            : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                        }`}
+                      >
+                        <Star className="h-2.5 w-2.5" />
+                      </button>
+                      <span className="min-w-0 flex-1 truncate text-[10px] font-medium text-[var(--text-primary)]">
+                        {preset.name}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={disabled}
+                        onClick={() => handleApplyCustomPreset(preset)}
+                        className={`h-[20px] shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
+                      >
+                        適用
+                      </button>
+                      <button
+                        type="button"
+                        disabled={disabled}
+                        aria-label={`${preset.name}を削除`}
+                        onClick={() => handleDeleteCustomPreset(preset.id)}
+                        className={`flex h-[20px] w-[20px] shrink-0 items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--btn-danger-border)] hover:text-[var(--btn-danger-fg)] ${DISABLED_BTN_CLASS}`}
+                      >
+                        <Trash2 className="h-2.5 w-2.5" />
+                      </button>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[10px] text-[var(--text-secondary)]">
+                      <span>点 {preset.config.points.length}</span>
+                      <span>静止 {preset.config.freezes.length}</span>
+                      <span>{getInterpolationLabel(preset.config.interpolation)}</span>
+                      {preset.config.reverse && <span>逆再生</span>}
+                      {preset.memo && <span className="truncate">{preset.memo}</span>}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {activeDrawer === "share" && (
+        <div
+          data-testid="speed-ramp-share-drawer"
+          className="min-w-0 max-w-full space-y-1.5 overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-2"
+        >
+          <div className="flex flex-wrap gap-1">
+            <button
+              type="button"
+              disabled={disabled}
+              data-testid="speed-ramp-export-md"
+              onClick={() => handleRunExport("md", false)}
+              className={`flex h-[22px] items-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-medium ${DISABLED_BTN_CLASS} ${
+                shareFormat === "md" && shareText
+                  ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                  : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              }`}
+            >
+              <FileText className="h-2.5 w-2.5 shrink-0" />
+              MD表
+            </button>
+            <button
+              type="button"
+              disabled={disabled}
+              data-testid="speed-ramp-export-csv"
+              onClick={() => handleRunExport("csv", false)}
+              className={`flex h-[22px] items-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-medium ${DISABLED_BTN_CLASS} ${
+                shareFormat === "csv" && shareText
+                  ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                  : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              }`}
+            >
+              <FileSpreadsheet className="h-2.5 w-2.5 shrink-0" />
+              CSV表
+            </button>
+            <button
+              type="button"
+              disabled={disabled}
+              data-testid="speed-ramp-export-json"
+              onClick={() => handleRunExport("json", false)}
+              className={`flex h-[22px] items-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-medium ${DISABLED_BTN_CLASS} ${
+                shareFormat === "json" && shareText
+                  ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                  : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              }`}
+            >
+              <FileJson className="h-2.5 w-2.5 shrink-0" />
+              JSON
+            </button>
+          </div>
+          <div className="flex flex-wrap gap-1">
+            <button
+              type="button"
+              disabled={disabled}
+              data-testid="speed-ramp-share-copy"
+              onClick={handleCopyShareText}
+              className={`flex h-[22px] items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
+            >
+              <Copy className="h-2.5 w-2.5 shrink-0" />
+              コピー
+            </button>
+            <button
+              type="button"
+              disabled={disabled}
+              data-testid="speed-ramp-share-download"
+              onClick={() => handleRunExport(shareFormat, true)}
+              className={`flex h-[22px] items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
+            >
+              <Download className="h-2.5 w-2.5 shrink-0" />
+              保存
+            </button>
+            <button
+              type="button"
+              disabled={disabled}
+              data-testid="speed-ramp-import-json"
+              onClick={handleImportJson}
+              className={`flex h-[22px] items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
+            >
+              <Upload className="h-2.5 w-2.5 shrink-0" />
+              JSON読込
+            </button>
+          </div>
+          <div className="flex flex-wrap items-center gap-1">
+            <span className="shrink-0 whitespace-nowrap text-[10px] text-[var(--text-secondary)]">
+              重複時の扱い:
+            </span>
+            {SPEED_RAMP_CONFLICT_OPTIONS.map((opt) => {
+              const active = conflictPolicy === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  disabled={disabled}
+                  data-testid={`speed-ramp-conflict-${opt.id}`}
+                  aria-pressed={active}
+                  onClick={() => setConflictPolicy(opt.id)}
+                  className={`h-[20px] whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-medium ${DISABLED_BTN_CLASS} ${
+                    active
+                      ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                      : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+          <textarea
+            data-testid="speed-ramp-share-textarea"
+            aria-label="リタイム指示表・共有パック"
+            placeholder="MD表 / CSV表 / JSON の出力確認、または取り込みたい JSON をここへ貼り付け"
+            value={shareText}
+            onChange={(e) => setShareText(e.target.value)}
+            rows={4}
+            className="w-full min-w-0 resize-y rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-1.5 font-mono text-[10px] leading-snug text-[var(--text-primary)] outline-none placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)]"
+          />
+        </div>
+      )}
+
       {/* Interactive SVG Speed Curve Graph */}
-      <div className="relative overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[var(--meter-well-bg)]">
+      <div className="relative overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)]">
         <svg
           ref={svgRef}
           data-testid="speed-ramp-curve-svg"
@@ -848,7 +1428,7 @@ export function SpeedRampPanel({
                 y1="0"
                 x2="0"
                 y2="6"
-                stroke="#38bdf8"
+                stroke="var(--tone-cyan-border)"
                 strokeWidth="1.5"
                 strokeOpacity="0.35"
               />
@@ -861,8 +1441,8 @@ export function SpeedRampPanel({
             y={plotTop}
             width={plotRight - plotLeft}
             height={plotBottom - plotTop}
-            fill="#15181e"
-            stroke="#2a2f3a"
+            fill="var(--bg-canvas)"
+            stroke="var(--border-default)"
             strokeWidth="1"
           />
 
@@ -876,7 +1456,7 @@ export function SpeedRampPanel({
                   y1={tick.svgY}
                   x2={plotRight}
                   y2={tick.svgY}
-                  stroke={isUnity ? "#475166" : "#222731"}
+                  stroke={isUnity ? "var(--border-default)" : "var(--border-subtle)"}
                   strokeWidth={isUnity ? "1.1" : "1"}
                   strokeDasharray={isUnity ? "3 2" : undefined}
                 />
@@ -884,7 +1464,7 @@ export function SpeedRampPanel({
                   x={plotLeft - 4}
                   y={tick.svgY + 3.5}
                   textAnchor="end"
-                  fill={isUnity ? "#c8d1e0" : "#9aa4b6"}
+                  fill={isUnity ? "var(--text-primary)" : "var(--text-secondary)"}
                   fontSize="10"
                 >
                   {tick.label}
@@ -901,14 +1481,14 @@ export function SpeedRampPanel({
                 y1={plotTop}
                 x2={tick.svgX}
                 y2={plotBottom}
-                stroke="#222731"
+                stroke="var(--border-subtle)"
                 strokeWidth="1"
               />
               <text
                 x={tick.svgX}
                 y={viewport.height - 6}
                 textAnchor="middle"
-                fill="#9aa4b6"
+                fill="var(--text-secondary)"
                 fontSize="10"
               >
                 {tick.label}
@@ -935,7 +1515,7 @@ export function SpeedRampPanel({
                   width={zone.widthPx}
                   height={plotBottom - plotTop}
                   fill={`url(#freeze-hatch-${clipId})`}
-                  stroke="#38bdf8"
+                  stroke="var(--tone-cyan-border)"
                   strokeOpacity="0.65"
                   strokeWidth="1"
                 />
@@ -944,7 +1524,7 @@ export function SpeedRampPanel({
                   y1={plotTop}
                   x2={zone.svgX}
                   y2={plotBottom}
-                  stroke="#38bdf8"
+                  stroke="var(--tone-cyan-border)"
                   strokeWidth="1.25"
                 />
                 <rect
@@ -953,14 +1533,16 @@ export function SpeedRampPanel({
                   width={labelPillW}
                   height={14}
                   rx="2"
-                  fill="#0f172a"
-                  fillOpacity="0.88"
+                  fill="var(--bg-panel)"
+                  stroke="var(--tone-cyan-border)"
+                  strokeWidth="0.75"
+                  fillOpacity="0.95"
                 />
                 <text
                   x={labelCenterX}
                   y={plotTop + 12.5}
                   textAnchor="middle"
-                  fill="#7dd3fc"
+                  fill="var(--tone-cyan-fg)"
                   fontSize="10"
                   fontWeight="600"
                 >
@@ -993,7 +1575,7 @@ export function SpeedRampPanel({
             y1={plotTop}
             x2={playheadSvg.svgX}
             y2={plotBottom}
-            stroke="#ef5350"
+            stroke="var(--status-danger)"
             strokeWidth="1"
             strokeDasharray="2 2"
           />
@@ -1001,8 +1583,8 @@ export function SpeedRampPanel({
             cx={playheadSvg.svgX}
             cy={playheadSvg.svgY}
             r="3"
-            fill="#ef5350"
-            stroke="#121418"
+            fill="var(--status-danger)"
+            stroke="var(--bg-canvas)"
             strokeWidth="1"
           />
 
@@ -1016,8 +1598,8 @@ export function SpeedRampPanel({
                   cx={pt.svgX}
                   cy={pt.svgY}
                   r={isSelected ? 5.2 : 4}
-                  fill={isSelected ? "#ffffff" : accentStroke}
-                  stroke="#121418"
+                  fill={isSelected ? "var(--text-primary)" : accentStroke}
+                  stroke="var(--bg-canvas)"
                   strokeWidth="1.5"
                   tabIndex={disabled ? -1 : 0}
                   role="slider"
@@ -1317,7 +1899,7 @@ export function SpeedRampPanel({
           disabled={disabled}
           data-testid="speed-ramp-apply"
           onClick={() => actions.apply()}
-          className="flex h-[26px] w-full items-center justify-center gap-1.5 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[10px] font-semibold text-[var(--text-primary)] transition-colors hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+          className="flex h-[26px] w-full items-center justify-center gap-1.5 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[10px] font-semibold text-[var(--text-primary)] transition-colors enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
         >
           <Check className="h-3 w-3" />
           リタイムを適用 ({formatDurationSeconds(retimedDurationMs)})
