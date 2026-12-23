@@ -1583,7 +1583,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
     if (!slotA || !slotB) return;
 
     const activeMediaUrl = activeSeg?.mediaUrl
-      ? resolveMediaUrl(activeSeg.mediaUrl, studio.appInfo.mediaBaseUrl)
+      ? resolveMediaUrl(activeSeg.mediaUrl, studio.appInfo?.mediaBaseUrl)
       : null;
     if (!useVideo || !activeSeg || !activeMediaUrl) {
       if (!slotA.paused) slotA.pause();
@@ -1668,7 +1668,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
       if (videoSlotHashesRef.current[preloadSlot] !== nextSeg.hash) {
         videoSlotHashesRef.current[preloadSlot] = nextSeg.hash;
         videoSlotPendingSeekSecRef.current[preloadSlot] = 0;
-        preloadEl.src = resolveMediaUrl(nextSeg.mediaUrl, studio.appInfo.mediaBaseUrl);
+        preloadEl.src = resolveMediaUrl(nextSeg.mediaUrl, studio.appInfo?.mediaBaseUrl);
         preloadEl.load();
       }
     }
@@ -1676,7 +1676,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
     dualBufferPlan,
     effectiveRate,
     failedSegmentHashes,
-    studio.appInfo.mediaBaseUrl,
+    studio.appInfo?.mediaBaseUrl,
     studio.clientMode,
     studio.playheadMs,
   ]);

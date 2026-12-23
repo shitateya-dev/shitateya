@@ -1935,7 +1935,7 @@ export function SharedAssetLibraryModal({
                       active={open && !state.registerFormOpen && state.inspectorMode === "detail"}
                       sourceUrl={buildLibraryMediaUrl(
                         selectedEntry.id,
-                        studio.appInfo.mediaBaseUrl,
+                        studio.appInfo?.mediaBaseUrl,
                         state.clientMode === "tauri",
                       )}
                       useNativeAudio={state.clientMode === "tauri"}
