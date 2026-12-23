@@ -220,8 +220,9 @@ pub use transitions::{
     StyledPreviewTransitionEffect, TrackClipTransitionInput, ANGLED_WIPE_FEATHER,
 };
 pub use trim_path::{
-    evaluate_trim_path_at_frame, evaluate_trim_path_at_ms, parse_trim_path_hex_rgba,
-    trim_paths_active_frame_span, EvaluatedTrimPath, TrimPathAnchor, TrimPathLineCap,
+    evaluate_trim_path_at_frame, evaluate_trim_path_at_frame_rational, evaluate_trim_path_at_ms,
+    evaluate_trim_path_at_ms_rational, parse_trim_path_hex_rgba, trim_paths_active_frame_span,
+    trim_paths_active_frame_span_rational, EvaluatedTrimPath, TrimPathAnchor, TrimPathLineCap,
     TrimPathLineJoin, TrimPathMarkerKind, TrimPathMarkerSpec, TrimPathOverlay, TrimPathPoint,
     MAX_TRIM_PATH_MARKER_SIZE_PX, MAX_TRIM_PATH_STROKE_WIDTH_PX, MIN_TRIM_PATH_MARKER_SIZE_PX,
     MIN_TRIM_PATH_STROKE_WIDTH_PX,
@@ -4022,13 +4023,14 @@ impl TimelineSequence {
             .cloned()
             .collect();
 
+        let seq_rate = seq.rational_fps();
         let active_trim_paths: Vec<TrimPathOverlay> = seq
             .trim_paths
             .iter()
             .filter(|tp| {
                 tp.enabled
-                    && frame_index >= tp.start_frame_index(seq.fps)
-                    && frame_index < tp.end_frame_index(seq.fps)
+                    && frame_index >= tp.start_frame_index_rational(seq_rate)
+                    && frame_index < tp.end_frame_index_rational(seq_rate)
             })
             .cloned()
             .collect();
@@ -4080,6 +4082,8 @@ impl TimelineSequence {
             time_ms,
             frame_index,
             fps: seq.fps.max(1),
+            fps_num: seq.fps_num,
+            fps_den: seq.fps_den,
             width: out_width,
             height: out_height,
             preview_scale,
@@ -4645,6 +4649,10 @@ pub struct TimelineFrameSpec {
     pub frame_index: u64,
     #[serde(default = "default_frame_fps")]
     pub fps: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fps_num: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fps_den: Option<u32>,
     pub width: u32,
     pub height: u32,
     /// Uniform preview-to-canvas scale factor (`1.0` when rendered at full sequence resolution).
@@ -4669,6 +4677,13 @@ pub struct TimelineFrameSpec {
     pub subtitles: Vec<SubtitleCue>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub custom_luts: BTreeMap<String, CustomLutEntry>,
+}
+
+impl TimelineFrameSpec {
+    /// Returns the authoritative rational frame rate (`fps_num / fps_den`, falling back to `fps`).
+    pub fn rational_fps(&self) -> RationalFps {
+        RationalFps::from_optional_pair(self.fps_num, self.fps_den, self.fps)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

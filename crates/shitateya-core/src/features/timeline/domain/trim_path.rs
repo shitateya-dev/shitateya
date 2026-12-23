@@ -6,7 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{EasingKind, TimelineError, TimelineSequence};
+use super::{EasingKind, RationalFps, TimelineError};
 
 /// 3 次ベジェ曲線 1 セグメントあたりの弧長離散化分割数。
 /// 1920px 幅の大きな曲線でも弦誤差 < 0.01px に収まる精度と高速性を両立する。
@@ -324,25 +324,41 @@ impl TrimPathOverlay {
         self.enabled && time_ms >= self.start_ms && time_ms < self.end_ms()
     }
 
-    /// 開始フレーム番号（0 始まり）。
+    /// 開始フレーム番号（0 始まり・整数 fps 基準）。
     pub fn start_frame_index(&self, fps: u32) -> u64 {
-        TimelineSequence::frame_index_for_time_ms(self.start_ms, fps)
+        self.start_frame_index_rational(RationalFps::from_integer(fps.max(1)))
     }
 
-    /// 終了フレーム番号（排他上限、常に `> start_frame_index`）。
+    /// 開始フレーム番号（0 始まり・有理数 fps 基準）。
+    pub fn start_frame_index_rational(&self, rate: RationalFps) -> u64 {
+        rate.time_ms_to_frame(self.start_ms)
+    }
+
+    /// 終了フレーム番号（排他上限、常に `> start_frame_index`・整数 fps 基準）。
     pub fn end_frame_index(&self, fps: u32) -> u64 {
-        let start = self.start_frame_index(fps);
-        TimelineSequence::frame_index_for_time_ms(self.end_ms(), fps).max(start.saturating_add(1))
+        self.end_frame_index_rational(RationalFps::from_integer(fps.max(1)))
     }
 
-    /// 線を描き終え、同時に先端印が終点へ到着する厳密なフレーム番号（0 始まり）。
+    /// 終了フレーム番号（排他上限、常に `> start_frame_index_rational`・有理数 fps 基準）。
+    pub fn end_frame_index_rational(&self, rate: RationalFps) -> u64 {
+        let start = self.start_frame_index_rational(rate);
+        rate.time_ms_to_frame(self.end_ms())
+            .max(start.saturating_add(1))
+    }
+
+    /// 線を描き終え、同時に先端印が終点へ到着する厳密なフレーム番号（0 始まり・整数 fps 基準）。
     pub fn completion_frame_index(&self, fps: u32) -> u64 {
-        let start = self.start_frame_index(fps);
-        let end = self.end_frame_index(fps);
+        self.completion_frame_index_rational(RationalFps::from_integer(fps.max(1)))
+    }
+
+    /// 線を描き終え、同時に先端印が終点へ到着する厳密なフレーム番号（0 始まり・有理数 fps 基準）。
+    pub fn completion_frame_index_rational(&self, rate: RationalFps) -> u64 {
+        let start = self.start_frame_index_rational(rate);
+        let end = self.end_frame_index_rational(rate);
         let draw_end_ms = self
             .start_ms
             .saturating_add(self.effective_draw_duration_ms());
-        let raw_draw_end_frame = TimelineSequence::frame_index_for_time_ms(draw_end_ms, fps);
+        let raw_draw_end_frame = rate.time_ms_to_frame(draw_end_ms);
         if raw_draw_end_frame < end {
             raw_draw_end_frame.max(start)
         } else {
@@ -491,16 +507,24 @@ pub fn parse_trim_path_hex_rgba(hex: &str) -> Option<[u8; 4]> {
     }
 }
 
-/// 有効なトリミングパス群全体を覆う最小開始フレーム・最大終了フレーム範囲を返す。
+/// 有効なトリミングパス群全体を覆う最小開始フレーム・最大終了フレーム範囲を返す（整数 fps 基準）。
 pub fn trim_paths_active_frame_span(overlays: &[TrimPathOverlay], fps: u32) -> Option<(u64, u64)> {
+    trim_paths_active_frame_span_rational(overlays, RationalFps::from_integer(fps.max(1)))
+}
+
+/// 有効なトリミングパス群全体を覆う最小開始フレーム・最大終了フレーム範囲を返す（有理数 fps 基準）。
+pub fn trim_paths_active_frame_span_rational(
+    overlays: &[TrimPathOverlay],
+    rate: RationalFps,
+) -> Option<(u64, u64)> {
     let mut min_start: Option<u64> = None;
     let mut max_end: Option<u64> = None;
     for overlay in overlays {
         if !overlay.enabled || overlay.anchors.len() < 2 || overlay.duration_ms == 0 {
             continue;
         }
-        let s = overlay.start_frame_index(fps);
-        let e = overlay.end_frame_index(fps);
+        let s = overlay.start_frame_index_rational(rate);
+        let e = overlay.end_frame_index_rational(rate);
         min_start = Some(min_start.map_or(s, |cur| cur.min(s)));
         max_end = Some(max_end.map_or(e, |cur| cur.max(e)));
     }
@@ -510,13 +534,30 @@ pub fn trim_paths_active_frame_span(overlays: &[TrimPathOverlay], fps: u32) -> O
     }
 }
 
-/// 指定フレーム番号におけるパスのトリミング状態・描画折れ線・先端印座標を評価する。
+/// 指定フレーム番号におけるパスのトリミング状態・描画折れ線・先端印座標を評価する（整数 fps 基準）。
 ///
-/// プレビュー PNG・FFmpeg 書き出し MP4・テスト検証のすべてがこの単一関数を使う。
+/// プレビュー PNG・FFmpeg 書き出し MP4・テスト検証のすべてがこの単一評価系を使う。
 pub fn evaluate_trim_path_at_frame(
     overlay: &TrimPathOverlay,
     frame_index: u64,
     fps: u32,
+    canvas_width: u32,
+    canvas_height: u32,
+) -> Option<EvaluatedTrimPath> {
+    evaluate_trim_path_at_frame_rational(
+        overlay,
+        frame_index,
+        RationalFps::from_integer(fps.max(1)),
+        canvas_width,
+        canvas_height,
+    )
+}
+
+/// 指定フレーム番号におけるパスのトリミング状態・描画折れ線・先端印座標を評価する（有理数 fps 基準）。
+pub fn evaluate_trim_path_at_frame_rational(
+    overlay: &TrimPathOverlay,
+    frame_index: u64,
+    rate: RationalFps,
     canvas_width: u32,
     canvas_height: u32,
 ) -> Option<EvaluatedTrimPath> {
@@ -527,13 +568,13 @@ pub fn evaluate_trim_path_at_frame(
         return None;
     }
 
-    let start_frame = overlay.start_frame_index(fps);
-    let end_frame = overlay.end_frame_index(fps);
+    let start_frame = overlay.start_frame_index_rational(rate);
+    let end_frame = overlay.end_frame_index_rational(rate);
     if frame_index < start_frame || frame_index >= end_frame {
         return None;
     }
 
-    let completion_frame = overlay.completion_frame_index(fps);
+    let completion_frame = overlay.completion_frame_index_rational(rate);
     let raw_progress = if completion_frame <= start_frame || frame_index >= completion_frame {
         1.0
     } else {
@@ -588,7 +629,7 @@ pub fn evaluate_trim_path_at_frame(
     })
 }
 
-/// 指定時刻（ms）をフレーム番号へ変換した上で [`evaluate_trim_path_at_frame`] を呼ぶ補助入口。
+/// 指定時刻（ms）を整数 fps でフレーム番号へ変換した上で評価する補助入口。
 pub fn evaluate_trim_path_at_ms(
     overlay: &TrimPathOverlay,
     time_ms: u32,
@@ -596,8 +637,25 @@ pub fn evaluate_trim_path_at_ms(
     canvas_width: u32,
     canvas_height: u32,
 ) -> Option<EvaluatedTrimPath> {
-    let frame_index = TimelineSequence::frame_index_for_time_ms(time_ms, fps);
-    evaluate_trim_path_at_frame(overlay, frame_index, fps, canvas_width, canvas_height)
+    evaluate_trim_path_at_ms_rational(
+        overlay,
+        time_ms,
+        RationalFps::from_integer(fps.max(1)),
+        canvas_width,
+        canvas_height,
+    )
+}
+
+/// 指定時刻（ms）を有理数 fps でフレーム番号へ変換した上で評価する補助入口。
+pub fn evaluate_trim_path_at_ms_rational(
+    overlay: &TrimPathOverlay,
+    time_ms: u32,
+    rate: RationalFps,
+    canvas_width: u32,
+    canvas_height: u32,
+) -> Option<EvaluatedTrimPath> {
+    let frame_index = rate.time_ms_to_frame(time_ms);
+    evaluate_trim_path_at_frame_rational(overlay, frame_index, rate, canvas_width, canvas_height)
 }
 
 fn build_arc_length_samples(
