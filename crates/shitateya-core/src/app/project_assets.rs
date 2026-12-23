@@ -154,6 +154,18 @@ impl ShitateyaApp {
                     compound_id: None,
                     compound_name: None,
                 },
+                TimelineMediaUser::CelTimesheetCell {
+                    layer_id,
+                    layer_name,
+                    cell_key,
+                } => AssetUser {
+                    kind: AssetUserKind::TimelineClip,
+                    id: format!("{layer_id}:{cell_key}"),
+                    name: format!("セル {layer_name}（{cell_key}）"),
+                    track_id: None,
+                    compound_id: None,
+                    compound_name: None,
+                },
                 TimelineMediaUser::ImageSequenceFrame {
                     track_id,
                     clip_id,
