@@ -102,8 +102,10 @@ import {
   type TitleTemplatesPanelActions,
 } from "./TitleTemplatesPanel";
 import {
+  applyTemplateStyleToSubtitleCues,
   DEFAULT_CANVAS_HEIGHT,
   DEFAULT_CANVAS_WIDTH,
+  restoreSubtitleCueStyles,
   type TitleInsertionPayload,
   type TitleTemplateCategory,
   type TitleTemplateDefinition,
@@ -1109,6 +1111,77 @@ export function SubtitleInspectorTab({
     setSrtStatus(result.notice);
   };
 
+  const batchStyleUndoRef = useRef<Array<Record<string, SubtitleCueDto["style"]>>>([]);
+  const batchStyleRedoRef = useRef<Array<Record<string, SubtitleCueDto["style"]>>>([]);
+  const [batchStyleHistory, setBatchStyleHistory] = useState({ undo: 0, redo: 0 });
+
+  const handleApplyStyleToSubtitles = async (payload: TitleInsertionPayload) => {
+    if (cues.length === 0) return { appliedCount: 0 };
+    const {
+      cues: nextCues,
+      previousStyles,
+      appliedCount,
+    } = applyTemplateStyleToSubtitleCues(cues, payload);
+    setBatchBusy(true);
+    try {
+      for (const cue of nextCues) {
+        await studio.upsertSubtitleCue(cue);
+      }
+      batchStyleUndoRef.current = [...batchStyleUndoRef.current.slice(-19), previousStyles];
+      batchStyleRedoRef.current = [];
+      setBatchStyleHistory({
+        undo: batchStyleUndoRef.current.length,
+        redo: 0,
+      });
+      setSrtStatus(`既存字幕 ${appliedCount} 件へスタイルを一括適用しました`);
+      return { appliedCount };
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
+  const handleUndoBatchStyle = async () => {
+    const prevMap = batchStyleUndoRef.current.pop();
+    if (!prevMap) return false;
+    const { cues: restored, currentStyles } = restoreSubtitleCueStyles(cues, prevMap);
+    batchStyleRedoRef.current = [...batchStyleRedoRef.current.slice(-19), currentStyles];
+    setBatchBusy(true);
+    try {
+      for (const cue of restored) {
+        await studio.upsertSubtitleCue(cue);
+      }
+      setBatchStyleHistory({
+        undo: batchStyleUndoRef.current.length,
+        redo: batchStyleRedoRef.current.length,
+      });
+      setSrtStatus("既存字幕への一括スタイル適用を元に戻しました");
+      return true;
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
+  const handleRedoBatchStyle = async () => {
+    const nextMap = batchStyleRedoRef.current.pop();
+    if (!nextMap) return false;
+    const { cues: restored, currentStyles } = restoreSubtitleCueStyles(cues, nextMap);
+    batchStyleUndoRef.current = [...batchStyleUndoRef.current.slice(-19), currentStyles];
+    setBatchBusy(true);
+    try {
+      for (const cue of restored) {
+        await studio.upsertSubtitleCue(cue);
+      }
+      setBatchStyleHistory({
+        undo: batchStyleUndoRef.current.length,
+        redo: batchStyleRedoRef.current.length,
+      });
+      setSrtStatus("既存字幕への一括スタイル適用をやり直しました");
+      return true;
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
   const handleAnalyzeAudioFile = async (file: File | null | undefined) => {
     if (!file) return;
     setAutoCapBusy(true);
@@ -1569,6 +1642,12 @@ export function SubtitleInspectorTab({
               initialCategory={initialTemplateCategory}
               initialOverrides={initialTemplateOverrides}
               disabled={!timeline}
+              subtitleCount={cues.length}
+              onApplyStyleToSubtitles={handleApplyStyleToSubtitles}
+              onUndoBatchStyle={handleUndoBatchStyle}
+              onRedoBatchStyle={handleRedoBatchStyle}
+              canUndoBatchStyle={batchStyleHistory.undo > 0}
+              canRedoBatchStyle={batchStyleHistory.redo > 0}
               onInsertTitle={(payload) => {
                 void handleInsertTitleTemplate(payload);
               }}

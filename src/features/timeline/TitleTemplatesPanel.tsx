@@ -4,27 +4,40 @@ import {
   AlignRight,
   BookmarkPlus,
   Clapperboard,
+  ClipboardCopy,
+  Copy,
+  Download,
   Monitor,
+  Paintbrush,
   Plus,
+  Redo2,
   RotateCcw,
   Search,
   Smartphone,
   Sparkles,
+  Star,
   Trash2,
+  Undo2,
+  Upload,
   X,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { type ChangeEvent, useMemo, useRef, useState } from "react";
 import {
   BUILTIN_TITLE_TEMPLATES,
   buildTitleInsertionPayload,
+  countActiveFavoriteTemplates,
   createCustomTemplateFromOverrides,
   customTitleTemplatesStore,
   DEFAULT_CANVAS_HEIGHT,
   DEFAULT_CANVAS_WIDTH,
+  duplicateTitleTemplate,
   evaluateTitleAnimationCompatibility,
+  exportCustomTitleTemplatesJson,
+  favoriteTitleTemplatesStore,
   filterTitleTemplates,
   getTitleAnimationLabel,
   getTitleCategoryLabel,
+  importCustomTitleTemplatesJson,
   MAX_TITLE_DURATION_MS,
   MAX_TITLE_FONT_SIZE_PX,
   MIN_TITLE_DURATION_MS,
@@ -60,6 +73,14 @@ export interface TitleTemplatesPanelProps {
   readonly initialOverrides?: TitleTemplateOverrides;
   readonly initialPreviewAspect?: TitlePreviewAspect;
   readonly disabled?: boolean;
+  readonly subtitleCount?: number;
+  readonly onApplyStyleToSubtitles?: (
+    payload: TitleInsertionPayload,
+  ) => Promise<{ appliedCount: number }> | { appliedCount: number };
+  readonly onUndoBatchStyle?: () => Promise<boolean> | boolean;
+  readonly onRedoBatchStyle?: () => Promise<boolean> | boolean;
+  readonly canUndoBatchStyle?: boolean;
+  readonly canRedoBatchStyle?: boolean;
 }
 
 export interface TitleTemplatesPanelStateSnapshot {
@@ -558,10 +579,25 @@ export function TitleTemplatesPanel({
   initialOverrides,
   initialPreviewAspect,
   disabled = false,
+  subtitleCount = 0,
+  onApplyStyleToSubtitles,
+  onUndoBatchStyle,
+  onRedoBatchStyle,
+  canUndoBatchStyle = false,
+  canRedoBatchStyle = false,
 }: TitleTemplatesPanelProps) {
   const [customTemplates, setCustomTemplates] = useState<TitleTemplateDefinition[]>(() =>
     initialCustomTemplates ? [...initialCustomTemplates] : customTitleTemplatesStore.load(storage),
   );
+  const [favoriteIds, setFavoriteIds] = useState<string[]>(() =>
+    favoriteTitleTemplatesStore.load(storage),
+  );
+  const [favoriteOnly, setFavoriteOnly] = useState(false);
+  const [jsonText, setJsonText] = useState("");
+  const [jsonStatus, setJsonStatus] = useState<{ tone: "ok" | "error"; message: string } | null>(
+    null,
+  );
+  const jsonFileInputRef = useRef<HTMLInputElement | null>(null);
   const [activeCategory, setActiveCategory] = useState<TitleTemplateCategory | "all">(
     initialCategory,
   );
@@ -593,9 +629,22 @@ export function TitleTemplatesPanel({
     [customTemplates],
   );
 
+  const activeFavoriteCount = useMemo(
+    () => countActiveFavoriteTemplates(allTemplates, favoriteIds),
+    [allTemplates, favoriteIds],
+  );
+
+  const favoriteSet = useMemo(() => new Set(favoriteIds), [favoriteIds]);
+
   const filteredTemplates = useMemo(
-    () => filterTitleTemplates(allTemplates, { category: activeCategory, query: searchQuery }),
-    [allTemplates, activeCategory, searchQuery],
+    () =>
+      filterTitleTemplates(allTemplates, {
+        category: activeCategory,
+        query: searchQuery,
+        favoriteOnly,
+        favoriteIds: favoriteSet,
+      }),
+    [allTemplates, activeCategory, searchQuery, favoriteOnly, favoriteSet],
   );
 
   const selectedTemplate = useMemo(
@@ -698,6 +747,135 @@ export function TitleTemplatesPanel({
     );
   };
 
+  const handleToggleFavorite = (templateId: string) => {
+    if (disabled) return;
+    const next = favoriteTitleTemplatesStore.toggle(templateId, storage);
+    setFavoriteIds(next);
+  };
+
+  const handleDuplicateTemplate = () => {
+    if (disabled) return;
+    const created = duplicateTitleTemplate(selectedTemplate, allTemplates, overrides);
+    const nextCustom = customTitleTemplatesStore.save(created, storage);
+    setCustomTemplates(nextCustom);
+    setSelectedTemplateId(created.id);
+    setOverrides({});
+    setCustomTemplateName("");
+    onCustomTemplatesChange?.(nextCustom);
+    setStatusNotice(`「${created.name}」として複製しました。`);
+  };
+
+  const handleExportJson = () => {
+    if (disabled) return;
+    const res = exportCustomTitleTemplatesJson(customTemplates);
+    if (!res.ok || !res.json) {
+      setJsonStatus({ tone: "error", message: res.error ?? "書き出せませんでした。" });
+      return;
+    }
+    setJsonText(res.json);
+    setJsonStatus({
+      tone: "ok",
+      message: `マイテンプレート ${res.count} 件を JSON 形式で書き出しました。`,
+    });
+  };
+
+  const handleCopyJson = async () => {
+    if (disabled) return;
+    const source = jsonText.trim()
+      ? jsonText
+      : (exportCustomTitleTemplatesJson(customTemplates).json ?? "");
+    if (!source) {
+      setJsonStatus({
+        tone: "error",
+        message: "コピーするマイテンプレートがまだありません。",
+      });
+      return;
+    }
+    setJsonText(source);
+    try {
+      await navigator.clipboard.writeText(source);
+      setJsonStatus({ tone: "ok", message: "JSON をクリップボードへコピーしました。" });
+    } catch {
+      setJsonStatus({ tone: "ok", message: "下の入力欄からテキストをコピーしてください。" });
+    }
+  };
+
+  const handleDownloadJson = () => {
+    if (disabled) return;
+    const res = exportCustomTitleTemplatesJson(customTemplates);
+    if (!res.ok || !res.json) {
+      setJsonStatus({ tone: "error", message: res.error ?? "保存できませんでした。" });
+      return;
+    }
+    setJsonText(res.json);
+    if (typeof document !== "undefined" && typeof Blob !== "undefined") {
+      const blob = new Blob([res.json], { type: "application/json;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = "title-templates.json";
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+    setJsonStatus({
+      tone: "ok",
+      message: `title-templates.json（${res.count} 件）を保存しました。`,
+    });
+  };
+
+  const applyImportJson = (raw: string) => {
+    const res = importCustomTitleTemplatesJson(raw, allTemplates);
+    if (!res.ok) {
+      setJsonStatus({ tone: "error", message: res.error ?? "読み込めませんでした。" });
+      return;
+    }
+    let nextCustom = customTemplates;
+    for (const tpl of res.imported) {
+      nextCustom = customTitleTemplatesStore.save(tpl, storage);
+    }
+    setCustomTemplates(nextCustom);
+    setSelectedTemplateId(res.imported[0].id);
+    setOverrides({});
+    onCustomTemplatesChange?.(nextCustom);
+    const notes = [`${res.imported.length} 件を読み込みました`];
+    if (res.renamedCount > 0) notes.push(`重複回避 ${res.renamedCount} 件`);
+    if (res.skippedInvalid > 0) notes.push(`不正スキップ ${res.skippedInvalid} 件`);
+    setJsonStatus({ tone: "ok", message: `${notes.join(" / ")}。` });
+  };
+
+  const handleJsonFileChange = (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const content = typeof reader.result === "string" ? reader.result : "";
+      setJsonText(content);
+      applyImportJson(content);
+    };
+    reader.readAsText(file);
+    event.target.value = "";
+  };
+
+  const handleApplyStyleBatch = async () => {
+    if (disabled || !onApplyStyleToSubtitles || subtitleCount === 0) return;
+    const res = await onApplyStyleToSubtitles(livePayload);
+    setStatusNotice(`既存字幕 ${res.appliedCount} 件へスタイルを一括適用しました。`);
+  };
+
+  const handleUndoBatch = async () => {
+    if (disabled || !onUndoBatchStyle || !canUndoBatchStyle) return;
+    const ok = await onUndoBatchStyle();
+    if (ok) setStatusNotice("既存字幕への一括スタイル適用を元に戻しました。");
+  };
+
+  const handleRedoBatch = async () => {
+    if (disabled || !onRedoBatchStyle || !canRedoBatchStyle) return;
+    const ok = await onRedoBatchStyle();
+    if (ok) setStatusNotice("既存字幕への一括スタイル適用をやり直しました。");
+  };
+
   return (
     <section
       data-testid="title-templates-panel"
@@ -781,6 +959,21 @@ export function TitleTemplatesPanel({
               </button>
             );
           })}
+          <button
+            type="button"
+            disabled={disabled}
+            data-testid="title-favorite-filter-btn"
+            aria-pressed={favoriteOnly}
+            onClick={() => setFavoriteOnly((prev) => !prev)}
+            className={`inline-flex h-[22px] items-center gap-1 rounded-[2px] border px-2 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
+              favoriteOnly
+                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                : "border-[var(--border-default)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            <Star className={`h-2.5 w-2.5 ${favoriteOnly ? "fill-current" : ""}`} />
+            <span>お気に入り {activeFavoriteCount}</span>
+          </button>
         </div>
 
         <div className="relative flex items-center">
@@ -817,7 +1010,9 @@ export function TitleTemplatesPanel({
             data-testid="title-templates-empty"
             className="col-span-2 rounded-[2px] border border-dashed border-[var(--border-default)] bg-[var(--bg-panel)] px-3 py-5 text-center text-[10px] text-[var(--text-muted)]"
           >
-            条件に一致するタイトルテンプレートが見つかりません。
+            {favoriteOnly && activeFavoriteCount === 0
+              ? "お気に入り登録されたテンプレートがまだありません。カードの星印から登録できます。"
+              : "条件に一致するタイトルテンプレートが見つかりません。"}
           </div>
         ) : (
           filteredTemplates.map((template) => {
@@ -857,7 +1052,7 @@ export function TitleTemplatesPanel({
                         {template.name}
                       </span>
                       {template.isCustom && (
-                        <span className="shrink-0 whitespace-nowrap rounded-[2px] bg-[var(--accent-tint)] px-1 py-0.2 text-[10px] font-medium text-[var(--tone-blue-fg)]">
+                        <span className="shrink-0 whitespace-nowrap rounded-[2px] bg-[var(--accent-tint)] px-1 py-0.5 text-[10px] font-medium text-[var(--tone-blue-fg)]">
                           カスタム
                         </span>
                       )}
@@ -871,6 +1066,29 @@ export function TitleTemplatesPanel({
                       </span>
                     </div>
                   </div>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={disabled}
+                  data-favorite-template-id={template.id}
+                  aria-pressed={favoriteSet.has(template.id)}
+                  aria-label={
+                    favoriteSet.has(template.id)
+                      ? `${template.name} をお気に入り解除`
+                      : `${template.name} をお気に入り登録`
+                  }
+                  title={favoriteSet.has(template.id) ? "お気に入りを解除" : "お気に入りに登録"}
+                  onClick={() => handleToggleFavorite(template.id)}
+                  className={`absolute left-1 top-1 flex h-5 w-5 items-center justify-center rounded-[2px] border transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
+                    favoriteSet.has(template.id)
+                      ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                      : "border-[var(--canvas-hud-border)] bg-[var(--canvas-hud-bg)] text-[var(--canvas-hud-fg)] hover:border-[var(--accent-focus)]"
+                  }`}
+                >
+                  <Star
+                    className={`h-3 w-3 ${favoriteSet.has(template.id) ? "fill-current" : ""}`}
+                  />
                 </button>
 
                 {template.isCustom && (
@@ -1264,16 +1482,28 @@ export function TitleTemplatesPanel({
               placeholder="マイテンプレート名（省略時は自動命名）"
               className="h-[24px] w-full min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
             />
-            <button
-              type="button"
-              disabled={disabled}
-              data-testid="title-save-custom-button"
-              onClick={handleSaveCustomTemplate}
-              className="flex h-[24px] w-full items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
-            >
-              <BookmarkPlus className="h-3 w-3 shrink-0" />
-              <span>マイテンプレートとして保存</span>
-            </button>
+            <div className="flex flex-col gap-1">
+              <button
+                type="button"
+                disabled={disabled}
+                data-testid="title-save-custom-button"
+                onClick={handleSaveCustomTemplate}
+                className="flex h-[24px] w-full items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+              >
+                <BookmarkPlus className="h-3 w-3 shrink-0" />
+                <span>マイテンプレートとして保存</span>
+              </button>
+              <button
+                type="button"
+                disabled={disabled}
+                data-testid="title-duplicate-button"
+                onClick={handleDuplicateTemplate}
+                className="flex h-[24px] w-full items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+              >
+                <Copy className="h-3 w-3 shrink-0" />
+                <span>選択中テンプレートを複製</span>
+              </button>
+            </div>
           </div>
 
           {selectedTemplate.isCustom && (
@@ -1287,6 +1517,141 @@ export function TitleTemplatesPanel({
               <Trash2 className="h-3 w-3" />
               <span>選択中のマイテンプレートを削除</span>
             </button>
+          )}
+        </div>
+
+        {/* Batch Apply Style to Existing Subtitles */}
+        <div
+          data-testid="title-batch-apply-section"
+          className="space-y-1 border-t border-[var(--border-subtle)] pt-1.5"
+        >
+          <button
+            type="button"
+            disabled={disabled || !onApplyStyleToSubtitles || subtitleCount === 0}
+            data-testid="title-batch-apply-btn"
+            onClick={() => void handleApplyStyleBatch()}
+            className="flex h-[24px] w-full items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+          >
+            <Paintbrush className="h-3 w-3 shrink-0" />
+            <span>
+              {subtitleCount > 0
+                ? `既存字幕へスタイル一括適用（${subtitleCount} 件）`
+                : "既存字幕へスタイル一括適用（対象 0 件）"}
+            </span>
+          </button>
+          <div className="grid grid-cols-2 gap-1">
+            <button
+              type="button"
+              disabled={disabled || !canUndoBatchStyle}
+              data-testid="title-batch-undo-btn"
+              onClick={() => void handleUndoBatch()}
+              className="flex h-[22px] items-center justify-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+            >
+              <Undo2 className="h-3 w-3 shrink-0" />
+              <span>適用を元に戻す</span>
+            </button>
+            <button
+              type="button"
+              disabled={disabled || !canRedoBatchStyle}
+              data-testid="title-batch-redo-btn"
+              onClick={() => void handleRedoBatch()}
+              className="flex h-[22px] items-center justify-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+            >
+              <Redo2 className="h-3 w-3 shrink-0" />
+              <span>やり直す</span>
+            </button>
+          </div>
+        </div>
+
+        {/* JSON Team Share (Export / Import) */}
+        <div
+          data-testid="title-json-share-section"
+          className="space-y-1 border-t border-[var(--border-subtle)] pt-1.5"
+        >
+          <div className="text-[10px] font-semibold text-[var(--text-secondary)]">
+            マイテンプレート JSON 共有
+          </div>
+          <div className="grid grid-cols-3 gap-1">
+            <button
+              type="button"
+              disabled={disabled}
+              data-testid="title-json-export-btn"
+              onClick={handleExportJson}
+              className="flex h-[22px] items-center justify-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 text-[10px] text-[var(--text-primary)] hover:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+            >
+              <span>書き出し</span>
+            </button>
+            <button
+              type="button"
+              disabled={disabled}
+              data-testid="title-json-copy-btn"
+              onClick={() => void handleCopyJson()}
+              className="flex h-[22px] items-center justify-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 text-[10px] text-[var(--text-primary)] hover:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+            >
+              <ClipboardCopy className="h-2.5 w-2.5 shrink-0" />
+              <span>コピー</span>
+            </button>
+            <button
+              type="button"
+              disabled={disabled}
+              data-testid="title-json-download-btn"
+              onClick={handleDownloadJson}
+              className="flex h-[22px] items-center justify-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 text-[10px] text-[var(--text-primary)] hover:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+            >
+              <Download className="h-2.5 w-2.5 shrink-0" />
+              <span>保存</span>
+            </button>
+          </div>
+          <textarea
+            data-testid="title-json-textarea"
+            aria-label="マイテンプレート共有 JSON"
+            disabled={disabled}
+            rows={3}
+            value={jsonText}
+            onChange={(event) => setJsonText(event.target.value)}
+            placeholder="共有用 JSON を貼り付け、または「書き出し」を押してください"
+            className="w-full resize-y rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-1.5 font-mono text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+          />
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              disabled={disabled}
+              data-testid="title-json-import-btn"
+              onClick={() => applyImportJson(jsonText)}
+              className="flex h-[22px] flex-1 items-center justify-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+            >
+              <Upload className="h-2.5 w-2.5 shrink-0" />
+              <span>JSON から読み込み</span>
+            </button>
+            <button
+              type="button"
+              disabled={disabled}
+              onClick={() => jsonFileInputRef.current?.click()}
+              className="flex h-[22px] shrink-0 items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+            >
+              <span>ファイル選択</span>
+            </button>
+            <input
+              ref={jsonFileInputRef}
+              type="file"
+              accept=".json,.txt"
+              data-testid="title-json-file-input"
+              onChange={handleJsonFileChange}
+              className="hidden"
+            />
+          </div>
+          {jsonStatus && (
+            <div
+              role={jsonStatus.tone === "error" ? "alert" : "status"}
+              data-testid="title-json-status"
+              className={`rounded-[2px] border px-2 py-1 text-[10px] leading-snug ${
+                jsonStatus.tone === "error"
+                  ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
+                  : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--status-ok)]"
+              }`}
+            >
+              {jsonStatus.message}
+            </div>
           )}
         </div>
 
