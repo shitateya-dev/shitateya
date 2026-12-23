@@ -575,20 +575,22 @@ pub fn xdts_text_to_cel_timesheet(
         {
             for (k, v) in meta_cells {
                 if let Some(path) = v.as_str() {
-                    if !k.trim().is_empty() && !path.trim().is_empty() {
-                        cells.insert(k.clone(), path.to_string());
+                    let trimmed_key = k.trim();
+                    if !trimmed_key.is_empty() && !path.trim().is_empty() {
+                        cells.insert(trimmed_key.to_string(), path.to_string());
                     }
                 }
             }
         }
         if let Some(override_map) = cell_assets.and_then(|m| m.get(&layer_id)) {
             for (k, v) in override_map {
-                if k.trim().is_empty() || v.trim().is_empty() {
+                let trimmed_key = k.trim();
+                if trimmed_key.is_empty() || v.trim().is_empty() {
                     return Err(TimelineError::InvalidSpec(
                         "cell_assets keys and paths must not be empty".to_string(),
                     ));
                 }
-                cells.insert(k.clone(), v.clone());
+                cells.insert(trimmed_key.to_string(), v.clone());
             }
         }
 
