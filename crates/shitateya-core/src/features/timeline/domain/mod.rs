@@ -3717,18 +3717,7 @@ impl TimelineSequence {
         let speed = orig.effective_speed();
         let source_advance = (f64::from(left_duration) * speed).round() as u32;
 
-        let mut left_keyframes = Vec::new();
-        let mut right_keyframes = Vec::new();
-        for kf in &orig.keyframes {
-            if kf.time_ms <= left_duration {
-                left_keyframes.push(kf.clone());
-            } else {
-                let mut shifted = kf.clone();
-                shifted.id = format!("{}_r", kf.id);
-                shifted.time_ms = kf.time_ms.saturating_sub(left_duration);
-                right_keyframes.push(shifted);
-            }
-        }
+        let (left_keyframes, right_keyframes) = split_clip_keyframes(&orig, left_duration);
 
         let orig_frame_range = orig.effective_frame_range_rational(rate);
         let orig_source_in_frame = orig.source_in_frame;
@@ -4740,4 +4729,140 @@ pub struct VideoExportOutcome {
     /// 書き出された動画ファイルのサイズ（バイト数）。
     #[serde(default)]
     pub file_size_bytes: u64,
+}
+
+fn claim_unique_keyframe_id(used: &mut std::collections::HashSet<String>, base: String) -> String {
+    if used.insert(base.clone()) {
+        return base;
+    }
+    let mut idx = 2u32;
+    loop {
+        let candidate = format!("{base}_{idx}");
+        if used.insert(candidate.clone()) {
+            return candidate;
+        }
+        idx += 1;
+    }
+}
+
+/// Splits clip keyframes per `KeyframeProperty` at `left_duration`, preserving
+/// interpolated boundary values, AE-style outgoing `Hold` / active easing,
+/// exact-timestamp keyframes on both halves, and clamped values when splitting
+/// before the first or after the last keyframe of any property.
+fn split_clip_keyframes(
+    orig: &TimelineClip,
+    left_duration: u32,
+) -> (Vec<KeyframeSpec>, Vec<KeyframeSpec>) {
+    if orig.keyframes.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+
+    let mut properties: Vec<KeyframeProperty> = Vec::new();
+    let mut seen_props = std::collections::HashSet::new();
+    for kf in &orig.keyframes {
+        if seen_props.insert(kf.property) {
+            properties.push(kf.property);
+        }
+    }
+
+    let mut left_out = Vec::new();
+    let mut right_out = Vec::new();
+    let mut used_left = std::collections::HashSet::new();
+    let mut used_right = std::collections::HashSet::new();
+
+    for property in properties {
+        let mut points: Vec<&KeyframeSpec> = orig
+            .keyframes
+            .iter()
+            .filter(|kf| kf.property == property)
+            .collect();
+        points.sort_by_key(|kf| kf.time_ms);
+
+        let mut prop_left = Vec::new();
+        let mut prop_right = Vec::new();
+        let mut has_exact = false;
+
+        for kf in &points {
+            if kf.time_ms == left_duration {
+                has_exact = true;
+            }
+            if kf.time_ms <= left_duration {
+                let mut cloned = (*kf).clone();
+                cloned.id = claim_unique_keyframe_id(&mut used_left, cloned.id);
+                prop_left.push(cloned);
+            }
+            if kf.time_ms >= left_duration {
+                let mut shifted = (*kf).clone();
+                shifted.id = claim_unique_keyframe_id(&mut used_right, format!("{}_r", shifted.id));
+                shifted.time_ms = shifted.time_ms.saturating_sub(left_duration);
+                prop_right.push(shifted);
+            }
+        }
+
+        if !has_exact {
+            if prop_left.is_empty() {
+                let first = points[0];
+                let id = claim_unique_keyframe_id(&mut used_left, format!("{}_split_l", first.id));
+                prop_left.push(KeyframeSpec {
+                    id,
+                    property,
+                    time_ms: left_duration,
+                    value: first.value,
+                    easing: EasingKind::Linear,
+                });
+            } else if prop_right.is_empty() {
+                let last = points[points.len() - 1];
+                let id = claim_unique_keyframe_id(&mut used_right, format!("{}_split_r", last.id));
+                prop_right.insert(
+                    0,
+                    KeyframeSpec {
+                        id,
+                        property,
+                        time_ms: 0,
+                        value: last.value,
+                        easing: EasingKind::Linear,
+                    },
+                );
+            } else {
+                let k0 = prop_left.last().expect("prop_left non-empty");
+                let k1 = points
+                    .iter()
+                    .copied()
+                    .find(|kf| kf.time_ms > left_duration)
+                    .expect("straddling next keyframe");
+                let active_easing = resolve_segment_easing(k0.easing, k1.easing);
+                let boundary_value = orig
+                    .evaluate_property(property, left_duration)
+                    .unwrap_or(k0.value);
+                let left_id =
+                    claim_unique_keyframe_id(&mut used_left, format!("{}_split_l", k0.id));
+                let right_id =
+                    claim_unique_keyframe_id(&mut used_right, format!("{}_split_r", k0.id));
+                prop_left.push(KeyframeSpec {
+                    id: left_id,
+                    property,
+                    time_ms: left_duration,
+                    value: boundary_value,
+                    easing: active_easing,
+                });
+                prop_right.insert(
+                    0,
+                    KeyframeSpec {
+                        id: right_id,
+                        property,
+                        time_ms: 0,
+                        value: boundary_value,
+                        easing: active_easing,
+                    },
+                );
+            }
+        }
+
+        left_out.extend(prop_left);
+        right_out.extend(prop_right);
+    }
+
+    left_out.sort_by_key(|kf| kf.time_ms);
+    right_out.sort_by_key(|kf| kf.time_ms);
+    (left_out, right_out)
 }
