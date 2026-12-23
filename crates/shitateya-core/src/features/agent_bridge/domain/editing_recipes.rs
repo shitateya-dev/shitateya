@@ -1,5 +1,338 @@
+use std::collections::HashSet;
+
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
+
+use super::AgentBridgeError;
+
+/// Maximum per-axis dimension accepted when validating recipe canvas presets or arguments.
+pub const MAX_RECIPE_CANVAS_DIMENSION: u32 = 16_384;
+/// Maximum total pixel budget (`16_384 * 8_640 = 141_557_760`) to guard against multi-GB RGBA buffers.
+pub const MAX_RECIPE_CANVAS_PIXELS: u64 = 16_384_u64 * 8_640_u64;
+/// Maximum frame rate accepted when validating recipe canvas presets or arguments.
+pub const MAX_RECIPE_FPS: u32 = 240;
+/// Maximum timeline duration or timestamp accepted in recipe sample arguments (24 hours).
+pub const MAX_RECIPE_TIME_MS: u64 = 86_400_000;
+/// Maximum font size accepted in recipe sample arguments.
+pub const MAX_RECIPE_FONT_SIZE: f64 = 2_000.0;
+/// Maximum absolute coordinate/pan offset accepted in recipe sample arguments.
+pub const MAX_RECIPE_OFFSET_ABS: f64 = 16_384.0;
+/// Maximum scale/zoom multiplier accepted in recipe sample arguments.
+pub const MAX_RECIPE_SCALE: f64 = 100.0;
+
+fn is_disallowed_invisible_or_line_char(ch: char) -> bool {
+    matches!(ch, '\u{2028}' | '\u{2029}' | '\u{feff}')
+}
+
+fn is_ascii_trim_whitespace(ch: char) -> bool {
+    matches!(ch, ' ' | '\t' | '\n' | '\r')
+}
+
+fn validate_identifier(field: &str, value: &str) -> Result<(), AgentBridgeError> {
+    if value.is_empty() {
+        return Err(AgentBridgeError::InvalidRequest(format!(
+            "{field} must not be empty"
+        )));
+    }
+    if value
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_control() || is_disallowed_invisible_or_line_char(c))
+    {
+        return Err(AgentBridgeError::InvalidRequest(format!(
+            "{field} contains disallowed whitespace, control, or invisible character"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_text_field(field: &str, value: &str) -> Result<(), AgentBridgeError> {
+    if value.trim().is_empty() {
+        return Err(AgentBridgeError::InvalidRequest(format!(
+            "{field} must not be empty or whitespace-only"
+        )));
+    }
+    if value
+        .chars()
+        .any(|c| c.is_control() || is_disallowed_invisible_or_line_char(c))
+    {
+        return Err(AgentBridgeError::InvalidRequest(format!(
+            "{field} contains disallowed control or invisible character"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_canvas_dimensions(
+    field: &str,
+    width: u32,
+    height: u32,
+) -> Result<(), AgentBridgeError> {
+    if width == 0 || height == 0 {
+        return Err(AgentBridgeError::InvalidRequest(format!(
+            "{field} dimensions must be > 0 (got {width}x{height})"
+        )));
+    }
+    let pixels = width.checked_mul(height).ok_or_else(|| {
+        AgentBridgeError::InvalidRequest(format!(
+            "{field} pixel count overflows u32 (got {width}x{height})"
+        ))
+    })?;
+    if width > MAX_RECIPE_CANVAS_DIMENSION || height > MAX_RECIPE_CANVAS_DIMENSION {
+        return Err(AgentBridgeError::InvalidRequest(format!(
+            "{field} dimensions {width}x{height} exceed axis limit {MAX_RECIPE_CANVAS_DIMENSION}"
+        )));
+    }
+    if u64::from(pixels) > MAX_RECIPE_CANVAS_PIXELS {
+        return Err(AgentBridgeError::InvalidRequest(format!(
+            "{field} pixel count {pixels} exceeds budget {MAX_RECIPE_CANVAS_PIXELS}"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_arg_string(
+    field: &str,
+    value: &str,
+    allow_newlines: bool,
+) -> Result<(), AgentBridgeError> {
+    let invalid = value.chars().any(|c| {
+        is_disallowed_invisible_or_line_char(c)
+            || (c.is_control() && !(allow_newlines && matches!(c, '\n' | '\r')))
+    });
+    if invalid {
+        return Err(AgentBridgeError::InvalidRequest(format!(
+            "{field} contains disallowed control or invisible character"
+        )));
+    }
+    Ok(())
+}
+
+fn require_finite_non_neg_zero(
+    field: &str,
+    num: &serde_json::Number,
+) -> Result<f64, AgentBridgeError> {
+    let v = num.as_f64().ok_or_else(|| {
+        AgentBridgeError::InvalidRequest(format!("{field} is not a representable finite number"))
+    })?;
+    if !v.is_finite() {
+        return Err(AgentBridgeError::InvalidRequest(format!(
+            "{field} must be a finite number"
+        )));
+    }
+    if v.to_bits() == (-0.0_f64).to_bits() {
+        return Err(AgentBridgeError::InvalidRequest(format!(
+            "{field} must not be negative zero (-0.0)"
+        )));
+    }
+    Ok(v)
+}
+
+fn require_u64_arg(field: &str, val: &Value, min: u64, max: u64) -> Result<u64, AgentBridgeError> {
+    let Some(num) = val.as_number() else {
+        return Err(AgentBridgeError::InvalidRequest(format!(
+            "{field} must be an integer within {min}..={max}"
+        )));
+    };
+    let _ = require_finite_non_neg_zero(field, num)?;
+    let Some(n) = num.as_u64() else {
+        return Err(AgentBridgeError::InvalidRequest(format!(
+            "{field} must be a non-negative integer within {min}..={max}"
+        )));
+    };
+    if n < min || n > max {
+        return Err(AgentBridgeError::InvalidRequest(format!(
+            "{field} ({n}) must be within {min}..={max}"
+        )));
+    }
+    Ok(n)
+}
+
+fn require_f64_arg(
+    field: &str,
+    val: &Value,
+    min: f64,
+    max: f64,
+    exclusive_min: bool,
+) -> Result<f64, AgentBridgeError> {
+    let Some(num) = val.as_number() else {
+        return Err(AgentBridgeError::InvalidRequest(format!(
+            "{field} must be a finite number"
+        )));
+    };
+    let v = require_finite_non_neg_zero(field, num)?;
+    let below_min = if exclusive_min { v <= min } else { v < min };
+    if below_min || v > max {
+        return Err(AgentBridgeError::InvalidRequest(format!(
+            "{field} ({v}) out of allowed range"
+        )));
+    }
+    Ok(v)
+}
+
+/// Maximum stroke width accepted by `add_layer_effect` (`type: "stroke"`).
+const MAX_STROKE_EFFECT_WIDTH: f64 = 256.0;
+
+fn validate_clip_effect_intensity(
+    field: &str,
+    val: &Value,
+    kind: Option<&str>,
+) -> Result<(), AgentBridgeError> {
+    let (min, max) = match kind {
+        Some("border") => (0.0, 128.0),
+        Some("gaussian_blur") => (0.0, 50.0),
+        Some("speed") => (0.1, 8.0),
+        Some("chroma_key") => (0.01, 1.0),
+        _ => (0.0, 1.0),
+    };
+    let _ = require_f64_arg(field, val, min, max, false)?;
+    Ok(())
+}
+
+fn validate_known_arg_field(
+    field: &str,
+    key: &str,
+    val: &Value,
+    tool: &str,
+    parent: &Map<String, Value>,
+) -> Result<(), AgentBridgeError> {
+    let is_stroke_effect =
+        tool == "add_layer_effect" && parent.get("type").and_then(Value::as_str) == Some("stroke");
+    let is_selection_tool = tool == "set_selection";
+    match key {
+        "width" if is_stroke_effect => {
+            let _ = require_f64_arg(field, val, 0.0, MAX_STROKE_EFFECT_WIDTH, false)?;
+        }
+        "width" | "height" if is_selection_tool => {
+            let _ = require_f64_arg(
+                field,
+                val,
+                0.0,
+                f64::from(MAX_RECIPE_CANVAS_DIMENSION),
+                true,
+            )?;
+        }
+        "width" | "height" => {
+            let _ = require_u64_arg(field, val, 1, u64::from(MAX_RECIPE_CANVAS_DIMENSION))?;
+        }
+        "fps" => {
+            let _ = require_u64_arg(field, val, 1, u64::from(MAX_RECIPE_FPS))?;
+        }
+        "duration_ms" | "default_image_duration_ms" => {
+            let _ = require_u64_arg(field, val, 1, MAX_RECIPE_TIME_MS)?;
+        }
+        "start_ms" | "end_ms" | "time_ms" | "source_in_ms" => {
+            let _ = require_u64_arg(field, val, 0, MAX_RECIPE_TIME_MS)?;
+        }
+        "font_size" => {
+            let _ = require_f64_arg(field, val, 0.0, MAX_RECIPE_FONT_SIZE, true)?;
+        }
+        "opacity" | "background_opacity" => {
+            let _ = require_f64_arg(field, val, 0.0, 1.0, false)?;
+        }
+        "intensity" if tool == "add_clip_effect" => {
+            validate_clip_effect_intensity(field, val, parent.get("kind").and_then(Value::as_str))?;
+        }
+        "intensity" => {
+            let _ = require_f64_arg(field, val, 0.0, 1.0, false)?;
+        }
+        "offset_x" | "offset_y" | "pan_x" | "pan_y" => {
+            let _ = require_f64_arg(
+                field,
+                val,
+                -MAX_RECIPE_OFFSET_ABS,
+                MAX_RECIPE_OFFSET_ABS,
+                false,
+            )?;
+        }
+        "scale_x" | "scale_y" | "zoom" => {
+            let _ = require_f64_arg(field, val, 0.0, MAX_RECIPE_SCALE, true)?;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn validate_json_object(
+    field: &str,
+    map: &Map<String, Value>,
+    tool: &str,
+    is_top_level: bool,
+) -> Result<(), AgentBridgeError> {
+    let mut keys: Vec<&String> = map.keys().collect();
+    keys.sort();
+    for key in keys {
+        let child_field = format!("{field}.{key}");
+        validate_identifier(&child_field, key)?;
+        let val = &map[key];
+        validate_known_arg_field(&child_field, key, val, tool, map)?;
+        validate_json_value(&child_field, val, tool, is_top_level && key == "srt")?;
+    }
+
+    let is_stroke_effect =
+        tool == "add_layer_effect" && map.get("type").and_then(Value::as_str) == Some("stroke");
+    if tool != "set_selection" && !is_stroke_effect {
+        if let (Some(w_val), Some(h_val)) = (map.get("width"), map.get("height")) {
+            let w = u32::try_from(require_u64_arg(
+                &format!("{field}.width"),
+                w_val,
+                1,
+                u64::from(MAX_RECIPE_CANVAS_DIMENSION),
+            )?)
+            .map_err(|_| {
+                AgentBridgeError::InvalidRequest(format!("{field}.width overflows u32"))
+            })?;
+            let h = u32::try_from(require_u64_arg(
+                &format!("{field}.height"),
+                h_val,
+                1,
+                u64::from(MAX_RECIPE_CANVAS_DIMENSION),
+            )?)
+            .map_err(|_| {
+                AgentBridgeError::InvalidRequest(format!("{field}.height overflows u32"))
+            })?;
+            validate_canvas_dimensions(field, w, h)?;
+        }
+    }
+
+    if let (Some(start_val), Some(end_val)) = (map.get("start_ms"), map.get("end_ms")) {
+        let start_ms = require_u64_arg(
+            &format!("{field}.start_ms"),
+            start_val,
+            0,
+            MAX_RECIPE_TIME_MS,
+        )?;
+        let end_ms = require_u64_arg(&format!("{field}.end_ms"), end_val, 0, MAX_RECIPE_TIME_MS)?;
+        if end_ms <= start_ms {
+            return Err(AgentBridgeError::InvalidRequest(format!(
+                "{field}.end_ms ({end_ms}) must be greater than start_ms ({start_ms})"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn validate_json_value(
+    field: &str,
+    val: &Value,
+    tool: &str,
+    allow_newlines: bool,
+) -> Result<(), AgentBridgeError> {
+    match val {
+        Value::Null | Value::Bool(_) => Ok(()),
+        Value::Number(num) => {
+            let _ = require_finite_non_neg_zero(field, num)?;
+            Ok(())
+        }
+        Value::String(s) => validate_arg_string(field, s, allow_newlines),
+        Value::Array(items) => {
+            for (idx, item) in items.iter().enumerate() {
+                validate_json_value(&format!("{field}[{idx}]"), item, tool, false)?;
+            }
+            Ok(())
+        }
+        Value::Object(map) => validate_json_object(field, map, tool, false),
+    }
+}
 
 /// Workflow domain category for a structured Shitateya editing recipe.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -12,8 +345,19 @@ pub enum EditingRecipeCategory {
 }
 
 impl EditingRecipeCategory {
+    /// Parses a recipe category key while allowing only explicit ASCII surrounding
+    /// whitespace (`' '`, `'\t'`, `'\n'`, `'\r'`) and rejecting control characters,
+    /// invisible separators (`U+2028`/`U+2029`/`U+FEFF`), and non-ASCII whitespace.
     pub fn parse_key(raw: &str) -> Option<Self> {
-        match raw.trim().to_ascii_lowercase().as_str() {
+        if raw.chars().any(|c| {
+            is_disallowed_invisible_or_line_char(c)
+                || (c.is_whitespace() && !c.is_ascii_whitespace())
+                || (c.is_control() && !matches!(c, '\t' | '\n' | '\r'))
+        }) {
+            return None;
+        }
+        let trimmed = raw.trim_matches(is_ascii_trim_whitespace);
+        match trimmed.to_ascii_lowercase().as_str() {
             "photo" => Some(Self::Photo),
             "timeline" => Some(Self::Timeline),
             "audio" => Some(Self::Audio),
@@ -29,6 +373,20 @@ pub struct RecipeCanvasPreset {
     pub width: u32,
     pub height: u32,
     pub fps: u32,
+}
+
+impl RecipeCanvasPreset {
+    /// Validates canvas dimensions, pixel budget (with checked multiplication), and frame rate.
+    pub fn validate(&self) -> Result<(), AgentBridgeError> {
+        validate_canvas_dimensions("recommended_canvas", self.width, self.height)?;
+        if self.fps == 0 || self.fps > MAX_RECIPE_FPS {
+            return Err(AgentBridgeError::InvalidRequest(format!(
+                "recommended_canvas.fps ({}) must be within 1..={MAX_RECIPE_FPS}",
+                self.fps
+            )));
+        }
+        Ok(())
+    }
 }
 
 /// Single ordered MCP tool invocation within an `EditingRecipe`.
@@ -50,6 +408,74 @@ pub struct EditingRecipe {
     pub recommended_canvas: RecipeCanvasPreset,
     pub tips: Vec<String>,
     pub steps: Vec<RecipeStep>,
+}
+
+impl EditingRecipe {
+    /// Validates recipe metadata hygiene, canvas preset bounds, strictly increasing
+    /// step orders, and JSON sample argument safety for untrusted/deserialized recipes.
+    pub fn validate(&self) -> Result<(), AgentBridgeError> {
+        validate_identifier("recipe.id", &self.id)?;
+        validate_text_field("recipe.title", &self.title)?;
+        validate_text_field("recipe.summary", &self.summary)?;
+        self.recommended_canvas.validate()?;
+
+        for (idx, tip) in self.tips.iter().enumerate() {
+            validate_text_field(&format!("recipe.tips[{idx}]"), tip)?;
+        }
+
+        if self.steps.is_empty() {
+            return Err(AgentBridgeError::InvalidRequest(format!(
+                "recipe '{}' must contain at least one step",
+                self.id
+            )));
+        }
+
+        let mut prev_order: Option<u32> = None;
+        for (idx, step) in self.steps.iter().enumerate() {
+            let label = format!("recipe.steps[{idx}]");
+            if step.order == 0 {
+                return Err(AgentBridgeError::InvalidRequest(format!(
+                    "{label}.order must be >= 1"
+                )));
+            }
+            if let Some(prev) = prev_order {
+                if step.order <= prev {
+                    return Err(AgentBridgeError::InvalidRequest(format!(
+                        "{label}.order ({}) must be strictly greater than previous ({prev})",
+                        step.order
+                    )));
+                }
+            }
+            prev_order = Some(step.order);
+
+            validate_identifier(&format!("{label}.tool"), &step.tool)?;
+            validate_text_field(&format!("{label}.purpose"), &step.purpose)?;
+
+            let Some(args) = step.sample_arguments.as_object() else {
+                return Err(AgentBridgeError::InvalidRequest(format!(
+                    "{label}.sample_arguments must be a JSON object"
+                )));
+            };
+            validate_json_object(&format!("{label}.sample_arguments"), args, &step.tool, true)?;
+        }
+
+        Ok(())
+    }
+}
+
+/// Validates every recipe in a catalog slice and rejects duplicate recipe IDs.
+pub fn validate_editing_recipes_catalog(recipes: &[EditingRecipe]) -> Result<(), AgentBridgeError> {
+    let mut seen_ids = HashSet::with_capacity(recipes.len());
+    for recipe in recipes {
+        recipe.validate()?;
+        if !seen_ids.insert(recipe.id.as_str()) {
+            return Err(AgentBridgeError::InvalidRequest(format!(
+                "duplicate recipe id '{}'",
+                recipe.id
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Builds the 5 canonical Shitateya editing recipes so AI agents can immediately
