@@ -43,6 +43,8 @@ const CJK_CHAR_PATTERN =
   /[\u3000-\u303F\u3040-\u309F\u30A0-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF\uFF00-\uFFEF]/;
 // biome-ignore lint/suspicious/noControlCharactersInRegex: Explicit C0/DEL control character filter
 const CONTROL_CHAR_PATTERN = /[\u0000-\u001F\u007F]/;
+// biome-ignore lint/suspicious/noControlCharactersInRegex: Explicit global C0/DEL control character filter
+const CONTROL_CHAR_PATTERN_GLOBAL = /[\u0000-\u001F\u007F]/g;
 // biome-ignore lint/suspicious/noControlCharactersInRegex: Explicit ASS control char filter preserving \n (handled separately)
 const ASS_CONTROL_CHAR_PATTERN = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g;
 
@@ -718,7 +720,10 @@ export interface SubtitleExportResult {
 
 export function redactLocalPaths(text: string): string {
   let out = text;
-  out = out.replace(/file:\/\/\/[^\s"'<>|]+/gi, "[LOCAL_PATH_REDACTED]");
+  out = out.replace(
+    /file:\/\/(?:localhost)?\/[^\n\r"'<>|]+?(?=\s+(?:and|or|to|from|in|on|at|with|https?:\/\/|\[|$)|[",;)]|$)/gi,
+    "[LOCAL_PATH_REDACTED]",
+  );
   out = out.replace(
     /(?<![A-Za-z0-9:/])\/(?:Users|home|private\/var|Volumes)\/[^\n\r"'<>|]+?(?=\s+(?:and|or|to|from|in|on|at|with|https?:\/\/|\[|$)|[",;)]|$)/gi,
     "[LOCAL_PATH_REDACTED]",
@@ -727,12 +732,15 @@ export function redactLocalPaths(text: string): string {
     /(?<![A-Za-z0-9])[A-Za-z]:\\[^\n\r"'<>|]+?(?=\s+(?:and|or|https?:\/\/|$)|[",;)]|$)/g,
     "[LOCAL_PATH_REDACTED]",
   );
-  out = out.replace(/\\\\[A-Za-z0-9._-]+\\[^\s"'<>|]+/g, "[LOCAL_PATH_REDACTED]");
+  out = out.replace(
+    /\\\\[A-Za-z0-9._-]+\\[^\n\r"'<>|]+?(?=\s+(?:and|or|https?:\/\/|$)|[",;)]|$)/g,
+    "[LOCAL_PATH_REDACTED]",
+  );
   return out;
 }
 
 export function sanitizeExportFilename(raw: string): string {
-  const withoutCtrl = raw.replace(CONTROL_CHAR_PATTERN, "");
+  const withoutCtrl = raw.replace(CONTROL_CHAR_PATTERN_GLOBAL, "");
   const cleaned = withoutCtrl
     .replace(/\.\./g, "_")
     .replace(/[/\\:*?"<>|]/g, "_")
@@ -861,7 +869,7 @@ function formatItemsToSubtitleText(
   }
 
   if (format === "vtt") {
-    if (items.length === 0) return "WEBVTT\n";
+    if (items.length === 0) return "WEBVTT\n\n";
     const body = items
       .map(
         (item) =>
@@ -991,7 +999,7 @@ export function exportBilingualSubtitlesToAss(
 function escapeCsvCell(raw: string): string {
   const withoutBom = raw.replace(/^\uFEFF+/, "");
   const redacted = redactLocalPaths(withoutBom);
-  const formulaNeutralized = /^[ \u3000]*[=+\-@\t\r]/.test(redacted) ? `'${redacted}` : redacted;
+  const formulaNeutralized = /^[\s\u3000]*[=+\-@\t\r]/.test(redacted) ? `'${redacted}` : redacted;
   if (/[",\r\n]/.test(formulaNeutralized) || formulaNeutralized.startsWith("'")) {
     return `"${formulaNeutralized.replace(/"/g, '""')}"`;
   }
@@ -1081,8 +1089,14 @@ export function exportLocalizationWorksheetMarkdown(
 
   for (const cue of activeCues) {
     const qc = report.byCueId[cue.id];
+    const safeStart =
+      Number.isFinite(cue.startMs) && cue.startMs >= 0
+        ? formatVttTimestamp(cue.startMs)
+        : "00:00:00.000";
+    const safeEnd =
+      Number.isFinite(cue.endMs) && cue.endMs >= 0 ? formatVttTimestamp(cue.endMs) : "00:00:00.000";
     lines.push(
-      `| ${escapeMarkdownCell(cue.id)} | ${formatVttTimestamp(cue.startMs)} | ${formatVttTimestamp(cue.endMs)} | ${escapeMarkdownCell(cue.text)} | ${escapeMarkdownCell(qc?.text ?? "")} | ${escapeMarkdownCell(qc?.status ?? "untranslated")} | ${qc?.cps === null || qc?.cps === undefined ? "-" : qc.cps.toFixed(1)} | ${escapeMarkdownCell(qc?.issues.map((i) => i.labelJa).join(", ") ?? "")} | ${escapeMarkdownCell(qc?.note ?? "")} |`,
+      `| ${escapeMarkdownCell(cue.id)} | ${safeStart} | ${safeEnd} | ${escapeMarkdownCell(cue.text)} | ${escapeMarkdownCell(qc?.text ?? "")} | ${escapeMarkdownCell(qc?.status ?? "untranslated")} | ${qc?.cps === null || qc?.cps === undefined ? "-" : qc.cps.toFixed(1)} | ${escapeMarkdownCell(qc?.issues.map((i) => i.labelJa).join(", ") ?? "")} | ${escapeMarkdownCell(qc?.note ?? "")} |`,
     );
   }
 
@@ -1093,18 +1107,35 @@ export function exportLocalizationWorksheetMarkdown(
 // Strict O(N) Pre-Parse Raw JSON Scanner & Atomic Localization Pack Codec
 // ---------------------------------------------------------------------------
 
-export function scanRawJsonSafety(raw: string): ValidationResult<true> {
+export interface RawJsonScanLimits {
+  readonly maxBytes: number;
+  readonly maxDepth: number;
+  readonly maxNodes: number;
+}
+
+export const DEFAULT_PACK_JSON_LIMITS: RawJsonScanLimits = Object.freeze({
+  maxBytes: MAX_L10N_JSON_BYTES,
+  maxDepth: MAX_L10N_JSON_DEPTH,
+  maxNodes: MAX_L10N_JSON_NODES,
+});
+
+export function scanRawJsonSafety(
+  raw: string,
+  limits: RawJsonScanLimits = DEFAULT_PACK_JSON_LIMITS,
+): ValidationResult<true> {
   const bytes = new TextEncoder().encode(raw).length;
-  if (bytes > MAX_L10N_JSON_BYTES) {
+  if (bytes > limits.maxBytes) {
     return {
       ok: false,
-      error: `JSON サイズが上限（${MAX_L10N_JSON_BYTES.toLocaleString()} bytes）を超えています`,
+      error: `JSON サイズが上限（${limits.maxBytes.toLocaleString()} bytes）を超えています`,
     };
   }
 
   const len = raw.length;
   let i = 0;
   let nodeCount = 0;
+  let rootStarted = false;
+  let rootFinished = false;
 
   type Frame =
     | {
@@ -1114,7 +1145,7 @@ export function scanRawJsonSafety(raw: string): ValidationResult<true> {
         expectColon: boolean;
         afterValue: boolean;
       }
-    | { kind: "array"; afterValue: boolean };
+    | { kind: "array"; expectValue: boolean; afterValue: boolean; count: number };
   const stack: Frame[] = [];
 
   const isWs = (ch: string) => ch === " " || ch === "\t" || ch === "\n" || ch === "\r";
@@ -1133,6 +1164,18 @@ export function scanRawJsonSafety(raw: string): ValidationResult<true> {
       }
       if (code <= 0x1f || code === 0x7f) {
         return { ok: false, error: "JSON 文字列に未エスケープ制御文字が含まれています" };
+      }
+      if (code >= 0xd800 && code <= 0xdbff) {
+        const nextCode = i + 1 < len ? raw.charCodeAt(i + 1) : -1;
+        if (nextCode < 0xdc00 || nextCode > 0xdfff) {
+          return { ok: false, error: "JSON に孤立サロゲートが含まれています" };
+        }
+        decoded += ch + raw[i + 1];
+        i += 2;
+        continue;
+      }
+      if (code >= 0xdc00 && code <= 0xdfff) {
+        return { ok: false, error: "JSON に孤立サロゲートが含まれています" };
       }
       if (ch === "\\") {
         i += 1;
@@ -1217,8 +1260,19 @@ export function scanRawJsonSafety(raw: string): ValidationResult<true> {
     while (i < len && isWs(raw[i])) i += 1;
     if (i >= len) break;
 
+    if (rootFinished) {
+      return { ok: false, error: "JSON ルート末尾に不正な文字があります" };
+    }
+
     const top = stack[stack.length - 1];
     const ch = raw[i];
+
+    if (!rootStarted) {
+      if (ch !== "{") {
+        return { ok: false, error: "JSON ルートはオブジェクトである必要があります" };
+      }
+      rootStarted = true;
+    }
 
     if (top?.kind === "object" && !top.expectColon) {
       if (ch === "}") {
@@ -1228,7 +1282,15 @@ export function scanRawJsonSafety(raw: string): ValidationResult<true> {
         stack.pop();
         i += 1;
         const parent = stack[stack.length - 1];
-        if (parent) parent.afterValue = true;
+        if (parent) {
+          parent.afterValue = true;
+          if (parent.kind === "array") {
+            parent.expectValue = false;
+            parent.count += 1;
+          }
+        } else {
+          rootFinished = true;
+        }
         continue;
       }
       if (ch === ",") {
@@ -1268,32 +1330,45 @@ export function scanRawJsonSafety(raw: string): ValidationResult<true> {
 
     if (top?.kind === "array") {
       if (ch === "]") {
+        if (top.expectValue && top.count > 0) {
+          return { ok: false, error: "JSON 配列に末尾カンマがあります" };
+        }
         stack.pop();
         i += 1;
         const parent = stack[stack.length - 1];
-        if (parent) parent.afterValue = true;
+        if (parent) {
+          parent.afterValue = true;
+          if (parent.kind === "array") {
+            parent.expectValue = false;
+            parent.count += 1;
+          }
+        }
         continue;
       }
       if (ch === ",") {
         if (!top.afterValue) return { ok: false, error: "JSON 配列のカンマ位置が不正です" };
         top.afterValue = false;
+        top.expectValue = true;
         i += 1;
         continue;
+      }
+      if (top.afterValue) {
+        return { ok: false, error: "JSON 配列要素間のカンマが欠落しています" };
       }
     }
 
     // Parse a value node
     const cur = raw[i];
     nodeCount += 1;
-    if (nodeCount > MAX_L10N_JSON_NODES) {
-      return { ok: false, error: `JSON ノード数が上限（${MAX_L10N_JSON_NODES}）を超えています` };
+    if (nodeCount > limits.maxNodes) {
+      return { ok: false, error: `JSON ノード数が上限（${limits.maxNodes}）を超えています` };
     }
 
     if (cur === "{") {
-      if (stack.length + 1 > MAX_L10N_JSON_DEPTH) {
+      if (stack.length + 1 > limits.maxDepth) {
         return {
           ok: false,
-          error: `JSON 入れ子深さが上限（${MAX_L10N_JSON_DEPTH}）を超えています`,
+          error: `JSON 入れ子深さが上限（${limits.maxDepth}）を超えています`,
         };
       }
       stack.push({
@@ -1305,27 +1380,51 @@ export function scanRawJsonSafety(raw: string): ValidationResult<true> {
       });
       i += 1;
     } else if (cur === "[") {
-      if (stack.length + 1 > MAX_L10N_JSON_DEPTH) {
+      if (stack.length + 1 > limits.maxDepth) {
         return {
           ok: false,
-          error: `JSON 入れ子深さが上限（${MAX_L10N_JSON_DEPTH}）を超えています`,
+          error: `JSON 入れ子深さが上限（${limits.maxDepth}）を超えています`,
         };
       }
-      stack.push({ kind: "array", afterValue: false });
+      stack.push({ kind: "array", expectValue: true, afterValue: false, count: 0 });
       i += 1;
     } else if (cur === '"') {
       const strRes = readString(false);
       if (!strRes.ok) return strRes;
-      if (top) top.afterValue = true;
+      if (top) {
+        top.afterValue = true;
+        if (top.kind === "array") {
+          top.expectValue = false;
+          top.count += 1;
+        }
+      }
     } else if (cur === "t" && raw.startsWith("true", i)) {
       i += 4;
-      if (top) top.afterValue = true;
+      if (top) {
+        top.afterValue = true;
+        if (top.kind === "array") {
+          top.expectValue = false;
+          top.count += 1;
+        }
+      }
     } else if (cur === "f" && raw.startsWith("false", i)) {
       i += 5;
-      if (top) top.afterValue = true;
+      if (top) {
+        top.afterValue = true;
+        if (top.kind === "array") {
+          top.expectValue = false;
+          top.count += 1;
+        }
+      }
     } else if (cur === "n" && raw.startsWith("null", i)) {
       i += 4;
-      if (top) top.afterValue = true;
+      if (top) {
+        top.afterValue = true;
+        if (top.kind === "array") {
+          top.expectValue = false;
+          top.count += 1;
+        }
+      }
     } else if (cur === "-" || (cur >= "0" && cur <= "9")) {
       const start = i;
       while (i < len && /[0-9eE+\-.]/.test(raw[i])) i += 1;
@@ -1337,14 +1436,20 @@ export function scanRawJsonSafety(raw: string): ValidationResult<true> {
       if (!Number.isFinite(numVal)) {
         return { ok: false, error: "JSON 内に非有限数値（オーバーフロー等）が検出されました" };
       }
-      if (top) top.afterValue = true;
+      if (top) {
+        top.afterValue = true;
+        if (top.kind === "array") {
+          top.expectValue = false;
+          top.count += 1;
+        }
+      }
     } else {
       return { ok: false, error: "JSON 構文が不正です" };
     }
   }
 
-  if (stack.length !== 0) {
-    return { ok: false, error: "JSON の括弧が閉じられていません" };
+  if (!rootStarted || !rootFinished || stack.length !== 0) {
+    return { ok: false, error: "JSON が空または閉じられていません" };
   }
   return { ok: true, value: true };
 }
@@ -1484,8 +1589,16 @@ export function validateLocalizationDataObject(
       if (!VALID_STATUS_SET.has(entryRaw.status)) {
         return { ok: false, error: `未対応の翻訳状態「${entryRaw.status}」が含まれています` };
       }
-      const status: TranslationStatus =
-        entryRaw.text.trim().length === 0 ? "untranslated" : (entryRaw.status as TranslationStatus);
+      const isEmptyText = entryRaw.text.trim().length === 0;
+      if (!isEmptyText && entryRaw.status === "untranslated") {
+        return {
+          ok: false,
+          error: "訳文が入力されている字幕に「未翻訳」状態は指定できません",
+        };
+      }
+      const status: TranslationStatus = isEmptyText
+        ? "untranslated"
+        : (entryRaw.status as TranslationStatus);
       cueMap[cueId] = {
         text: entryRaw.text,
         status,
@@ -1499,6 +1612,7 @@ export function validateLocalizationDataObject(
     return { ok: false, error: `用語集は 0〜${MAX_GLOSSARY_ENTRIES} 件の範囲である必要があります` };
   }
   const seenTerms = new Set<string>();
+  const seenIds = new Set<string>();
   const glossary: GlossaryEntry[] = [];
   for (const gRaw of raw.glossary) {
     if (!isPlainRecord(gRaw)) return { ok: false, error: "用語集エントリの形式が不正です" };
@@ -1515,6 +1629,15 @@ export function validateLocalizationDataObject(
     ) {
       return { ok: false, error: "用語集エントリの必須項目が不足しています" };
     }
+    const cleanId = gRaw.id.trim();
+    if (
+      isDangerousObjectKey(cleanId) ||
+      CONTROL_CHAR_PATTERN.test(cleanId) ||
+      seenIds.has(cleanId)
+    ) {
+      return { ok: false, error: `用語 ID「${cleanId}」が不正または重複しています` };
+    }
+    seenIds.add(cleanId);
     const transRecord: Record<string, string> = {};
     for (const [lk, lv] of Object.entries(gRaw.translations)) {
       if (typeof lv !== "string") return { ok: false, error: "指定訳語は文字列で指定してください" };
@@ -1532,7 +1655,7 @@ export function validateLocalizationDataObject(
     }
     seenTerms.add(lowerTerm);
     glossary.push({
-      id: gRaw.id.trim(),
+      id: cleanId,
       sourceTerm: gRes.value.sourceTerm,
       translations: gRes.value.translations,
       note: gRes.value.note,

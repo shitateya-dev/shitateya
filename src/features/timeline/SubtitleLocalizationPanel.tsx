@@ -114,18 +114,29 @@ export function SubtitleLocalizationPanel({ studio, storage }: SubtitleLocalizat
   const [newLangCode, setNewLangCode] = useState("");
   const [newLangLabel, setNewLangLabel] = useState("");
   const [langCodeInvalid, setLangCodeInvalid] = useState(false);
+  const [langLabelInvalid, setLangLabelInvalid] = useState(false);
+
+  // Base language inline edit draft
+  const [editingBaseLang, setEditingBaseLang] = useState(false);
+  const [baseLangDraft, setBaseLangDraft] = useState(data.baseLanguageCode);
+  const [baseLangInvalid, setBaseLangInvalid] = useState(false);
 
   // QC threshold drafts
   const [cpsDraft, setCpsDraft] = useState("17");
   const [charsDraft, setCharsDraft] = useState("42");
   const [linesDraft, setLinesDraft] = useState("2");
-  const [qcInvalid, setQcInvalid] = useState(false);
+  const [qcCpsInvalid, setQcCpsInvalid] = useState(false);
+  const [qcCharsInvalid, setQcCharsInvalid] = useState(false);
+  const [qcLinesInvalid, setQcLinesInvalid] = useState(false);
 
   // Glossary drafts
+  const [editingGlossaryId, setEditingGlossaryId] = useState<string | null>(null);
   const [glossarySource, setGlossarySource] = useState("");
   const [glossaryTarget, setGlossaryTarget] = useState("");
   const [glossaryNote, setGlossaryNote] = useState("");
-  const [glossaryInvalid, setGlossaryInvalid] = useState(false);
+  const [glossarySourceInvalid, setGlossarySourceInvalid] = useState(false);
+  const [glossaryTargetInvalid, setGlossaryTargetInvalid] = useState(false);
+  const [glossaryNoteInvalid, setGlossaryNoteInvalid] = useState(false);
 
   // Export controls
   const [exportMode, setExportMode] = useState<"single" | "bilingual">("bilingual");
@@ -168,8 +179,26 @@ export function SubtitleLocalizationPanel({ studio, storage }: SubtitleLocalizat
     setCpsDraft(String(activeLanguage.thresholds.maxCps));
     setCharsDraft(String(activeLanguage.thresholds.maxCharsPerLine));
     setLinesDraft(String(activeLanguage.thresholds.maxLines));
-    setQcInvalid(false);
+    setQcCpsInvalid(false);
+    setQcCharsInvalid(false);
+    setQcLinesInvalid(false);
   }, [activeLanguage]);
+
+  // Sync base language draft when stored base language changes externally
+  useEffect(() => {
+    setBaseLangDraft(data.baseLanguageCode);
+    setBaseLangInvalid(false);
+  }, [data.baseLanguageCode]);
+
+  // Sync target term input when switching active language while editing a glossary entry
+  useEffect(() => {
+    if (!editingGlossaryId || !activeLanguage) return;
+    const found = data.glossary.find((g) => g.id === editingGlossaryId);
+    if (found) {
+      setGlossaryTarget(found.translations[activeLanguage.code] ?? "");
+      setGlossaryTargetInvalid(false);
+    }
+  }, [activeLanguage, data.glossary, editingGlossaryId]);
 
   // Reset transient drafts & cancel in-flight FileReader on project switch
   const prevProjectIdRef = useRef<string | null>(projectId);
@@ -189,9 +218,17 @@ export function SubtitleLocalizationPanel({ studio, storage }: SubtitleLocalizat
     setErrorMessage(null);
     setInfoMessage(null);
     setOpenDrawer(null);
+    setEditingBaseLang(false);
+    setBaseLangInvalid(false);
     setLangCodeInvalid(false);
-    setQcInvalid(false);
-    setGlossaryInvalid(false);
+    setLangLabelInvalid(false);
+    setQcCpsInvalid(false);
+    setQcCharsInvalid(false);
+    setQcLinesInvalid(false);
+    setEditingGlossaryId(null);
+    setGlossarySourceInvalid(false);
+    setGlossaryTargetInvalid(false);
+    setGlossaryNoteInvalid(false);
     setJsonImportInvalid(false);
     if (fileInputRef.current) fileInputRef.current.value = "";
   }, [projectId]);
@@ -224,13 +261,19 @@ export function SubtitleLocalizationPanel({ studio, storage }: SubtitleLocalizat
     };
   }, []);
 
-  // LIFO Escape handler for open drawers
+  // LIFO Escape handler for open drawers / inline base language editor
   useEffect(() => {
-    if (openDrawer === null) return;
+    if (openDrawer === null && !editingBaseLang) return;
     return registerModalEscapeHandler(() => {
-      setOpenDrawer(null);
+      if (openDrawer !== null) {
+        setOpenDrawer(null);
+      } else {
+        setEditingBaseLang(false);
+        setBaseLangDraft(data.baseLanguageCode);
+        setBaseLangInvalid(false);
+      }
     });
-  }, [openDrawer]);
+  }, [data.baseLanguageCode, editingBaseLang, openDrawer]);
 
   // Propagate latest storage error cleanly into single role="alert"
   const displayedAlert = errorMessage ?? storeSnapshot.lastStorageError;
@@ -313,6 +356,18 @@ export function SubtitleLocalizationPanel({ studio, storage }: SubtitleLocalizat
     return false;
   };
 
+  const handleSaveBaseLanguage = () => {
+    const res = subtitleLocalizationActions.setBaseLanguageCode(projectId, baseLangDraft, storage);
+    if (!res.ok) {
+      setBaseLangInvalid(true);
+      setAlert(res.error ?? "基準言語コードを更新できませんでした");
+      return;
+    }
+    setBaseLangInvalid(false);
+    setEditingBaseLang(false);
+    setOkInfo(`基準言語を「${baseLangDraft.trim()}」に変更しました`);
+  };
+
   const handleAddLanguage = () => {
     const res = subtitleLocalizationActions.addLanguage(
       projectId,
@@ -320,12 +375,15 @@ export function SubtitleLocalizationPanel({ studio, storage }: SubtitleLocalizat
       storage,
     );
     if (!res.ok) {
-      setLangCodeInvalid(true);
-      setAlert(res.error ?? "言語を追加できませんでした");
+      const msg = res.error ?? "言語を追加できませんでした";
+      setLangCodeInvalid(!msg.includes("表示名"));
+      setLangLabelInvalid(msg.includes("表示名"));
+      setAlert(msg);
       return;
     }
     const addedCode = newLangCode.trim();
     setLangCodeInvalid(false);
+    setLangLabelInvalid(false);
     setSelectedLangCode(addedCode);
     setNewLangCode("");
     setNewLangLabel("");
@@ -351,40 +409,61 @@ export function SubtitleLocalizationPanel({ studio, storage }: SubtitleLocalizat
       storage,
     );
     if (!res.ok) {
-      setQcInvalid(true);
-      setAlert(res.error ?? "QC 基準値を更新できませんでした");
+      const msg = res.error ?? "QC 基準値を更新できませんでした";
+      setQcCpsInvalid(msg.includes("読了速度"));
+      setQcCharsInvalid(msg.includes("1 行文字数"));
+      setQcLinesInvalid(msg.includes("最大行数"));
+      setAlert(msg);
       return;
     }
-    setQcInvalid(false);
+    setQcCpsInvalid(false);
+    setQcCharsInvalid(false);
+    setQcLinesInvalid(false);
     setOpenDrawer(null);
     setOkInfo(`${activeLanguage.label} の品質基準を更新しました`);
   };
 
-  const handleAddGlossary = () => {
+  const handleSaveGlossary = () => {
     if (!activeLanguage) {
-      setGlossaryInvalid(true);
+      setGlossarySourceInvalid(true);
       setAlert("先に翻訳対象言語を追加してください");
       return;
+    }
+    const existing = editingGlossaryId
+      ? data.glossary.find((g) => g.id === editingGlossaryId)
+      : undefined;
+    const nextTranslations: Record<string, string> = existing ? { ...existing.translations } : {};
+    if (glossaryTarget.trim()) {
+      nextTranslations[activeLanguage.code] = glossaryTarget;
+    } else if (existing) {
+      delete nextTranslations[activeLanguage.code];
     }
     const res = subtitleLocalizationActions.upsertGlossaryEntry(
       projectId,
       {
+        ...(existing ? { id: existing.id } : {}),
         sourceTerm: glossarySource,
-        translations: glossaryTarget.trim() ? { [activeLanguage.code]: glossaryTarget } : {},
+        translations: nextTranslations,
         note: glossaryNote,
       },
       storage,
     );
     if (!res.ok) {
-      setGlossaryInvalid(true);
-      setAlert(res.error ?? "用語を追加できませんでした");
+      const msg = res.error ?? "用語を保存できませんでした";
+      setGlossarySourceInvalid(msg.includes("原文用語") || msg.includes("すでに登録"));
+      setGlossaryTargetInvalid(msg.includes("指定訳語"));
+      setGlossaryNoteInvalid(msg.includes("補足メモ"));
+      setAlert(msg);
       return;
     }
-    setGlossaryInvalid(false);
+    setGlossarySourceInvalid(false);
+    setGlossaryTargetInvalid(false);
+    setGlossaryNoteInvalid(false);
+    setEditingGlossaryId(null);
     setGlossarySource("");
     setGlossaryTarget("");
     setGlossaryNote("");
-    setOkInfo("用語集に登録しました");
+    setOkInfo(existing ? "用語集を更新しました" : "用語集に登録しました");
   };
 
   const handleInsertGlossaryTerm = (
@@ -578,9 +657,62 @@ export function SubtitleLocalizationPanel({ studio, storage }: SubtitleLocalizat
         <div className="flex min-w-0 items-center gap-1.5">
           <Globe className="h-3.5 w-3.5 shrink-0 text-[var(--tone-cyan-fg)]" />
           <span className="truncate font-semibold">多言語字幕</span>
-          <span className="shrink-0 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1 py-0.5 text-[10px] text-[var(--text-secondary)]">
-            基準: {data.baseLanguageCode}
-          </span>
+          {editingBaseLang ? (
+            <div className="flex items-center gap-1">
+              <input
+                type="text"
+                data-testid="l10n-base-lang-input"
+                aria-label="基準言語コード"
+                aria-invalid={baseLangInvalid || undefined}
+                value={baseLangDraft}
+                onChange={(e) => {
+                  setBaseLangDraft(e.target.value);
+                  if (baseLangInvalid) setBaseLangInvalid(false);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !shouldIgnoreKey(e)) {
+                    e.preventDefault();
+                    handleSaveBaseLanguage();
+                  }
+                }}
+                className="h-[20px] w-[58px] rounded-[2px] border border-[var(--accent-focus)] bg-[var(--bg-canvas)] px-1 text-[10px] text-[var(--text-primary)]"
+              />
+              <button
+                type="button"
+                data-testid="l10n-save-base-lang"
+                onClick={handleSaveBaseLanguage}
+                className="h-[20px] rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-1 text-[10px] text-[var(--text-primary)]"
+              >
+                保存
+              </button>
+              <button
+                type="button"
+                aria-label="基準言語編集をキャンセル"
+                onClick={() => {
+                  setEditingBaseLang(false);
+                  setBaseLangDraft(data.baseLanguageCode);
+                  setBaseLangInvalid(false);
+                }}
+                className="rounded-[2px] p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              >
+                <X className="h-2.5 w-2.5" />
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              data-testid="l10n-edit-base-lang"
+              title="基準言語コードを変更"
+              onClick={() => {
+                setBaseLangDraft(data.baseLanguageCode);
+                setBaseLangInvalid(false);
+                setEditingBaseLang(true);
+              }}
+              className="shrink-0 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1 py-0.5 text-[10px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)]"
+            >
+              基準: {data.baseLanguageCode}
+            </button>
+          )}
         </div>
         <div className="flex items-center gap-1">
           <button
@@ -691,7 +823,9 @@ export function SubtitleLocalizationPanel({ studio, storage }: SubtitleLocalizat
                   setCpsDraft(String(activeLanguage.thresholds.maxCps));
                   setCharsDraft(String(activeLanguage.thresholds.maxCharsPerLine));
                   setLinesDraft(String(activeLanguage.thresholds.maxLines));
-                  setQcInvalid(false);
+                  setQcCpsInvalid(false);
+                  setQcCharsInvalid(false);
+                  setQcLinesInvalid(false);
                   setOpenDrawer("qc_settings");
                 }
               }}
@@ -833,9 +967,13 @@ export function SubtitleLocalizationPanel({ studio, storage }: SubtitleLocalizat
             <input
               type="text"
               aria-label="言語表示名"
+              aria-invalid={langLabelInvalid || undefined}
               placeholder="例: フランス語"
               value={newLangLabel}
-              onChange={(e) => setNewLangLabel(e.target.value)}
+              onChange={(e) => {
+                setNewLangLabel(e.target.value);
+                if (langLabelInvalid) setLangLabelInvalid(false);
+              }}
               onKeyDown={(e) => {
                 if (e.key === "Enter" && !shouldIgnoreKey(e)) {
                   e.preventDefault();
@@ -873,9 +1011,12 @@ export function SubtitleLocalizationPanel({ studio, storage }: SubtitleLocalizat
               <input
                 type="text"
                 inputMode="decimal"
-                aria-invalid={qcInvalid || undefined}
+                aria-invalid={qcCpsInvalid || undefined}
                 value={cpsDraft}
-                onChange={(e) => setCpsDraft(e.target.value)}
+                onChange={(e) => {
+                  setCpsDraft(e.target.value);
+                  if (qcCpsInvalid) setQcCpsInvalid(false);
+                }}
                 className="h-[24px] min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 tabular-nums text-[var(--text-primary)]"
               />
             </label>
@@ -884,9 +1025,12 @@ export function SubtitleLocalizationPanel({ studio, storage }: SubtitleLocalizat
               <input
                 type="text"
                 inputMode="numeric"
-                aria-invalid={qcInvalid || undefined}
+                aria-invalid={qcCharsInvalid || undefined}
                 value={charsDraft}
-                onChange={(e) => setCharsDraft(e.target.value)}
+                onChange={(e) => {
+                  setCharsDraft(e.target.value);
+                  if (qcCharsInvalid) setQcCharsInvalid(false);
+                }}
                 className="h-[24px] min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 tabular-nums text-[var(--text-primary)]"
               />
             </label>
@@ -895,9 +1039,12 @@ export function SubtitleLocalizationPanel({ studio, storage }: SubtitleLocalizat
               <input
                 type="text"
                 inputMode="numeric"
-                aria-invalid={qcInvalid || undefined}
+                aria-invalid={qcLinesInvalid || undefined}
                 value={linesDraft}
-                onChange={(e) => setLinesDraft(e.target.value)}
+                onChange={(e) => {
+                  setLinesDraft(e.target.value);
+                  if (qcLinesInvalid) setQcLinesInvalid(false);
+                }}
                 className="h-[24px] min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 tabular-nums text-[var(--text-primary)]"
               />
             </label>
@@ -928,19 +1075,25 @@ export function SubtitleLocalizationPanel({ studio, storage }: SubtitleLocalizat
             <input
               type="text"
               aria-label="原文用語"
-              aria-invalid={glossaryInvalid || undefined}
+              aria-invalid={glossarySourceInvalid || undefined}
               placeholder="原文用語（例: 仕立屋）"
               value={glossarySource}
-              onChange={(e) => setGlossarySource(e.target.value)}
+              onChange={(e) => {
+                setGlossarySource(e.target.value);
+                if (glossarySourceInvalid) setGlossarySourceInvalid(false);
+              }}
               className="h-[24px] min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)]"
             />
             <input
               type="text"
               aria-label="指定訳語"
-              aria-invalid={glossaryInvalid || undefined}
+              aria-invalid={glossaryTargetInvalid || undefined}
               placeholder={`${activeLanguage?.code ?? "対象"} の指定訳語`}
               value={glossaryTarget}
-              onChange={(e) => setGlossaryTarget(e.target.value)}
+              onChange={(e) => {
+                setGlossaryTarget(e.target.value);
+                if (glossaryTargetInvalid) setGlossaryTargetInvalid(false);
+              }}
               className="h-[24px] min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)]"
             />
           </div>
@@ -948,18 +1101,39 @@ export function SubtitleLocalizationPanel({ studio, storage }: SubtitleLocalizat
             <input
               type="text"
               aria-label="用語メモ"
+              aria-invalid={glossaryNoteInvalid || undefined}
               placeholder="補足メモ（任意）"
               value={glossaryNote}
-              onChange={(e) => setGlossaryNote(e.target.value)}
+              onChange={(e) => {
+                setGlossaryNote(e.target.value);
+                if (glossaryNoteInvalid) setGlossaryNoteInvalid(false);
+              }}
               className="h-[24px] min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-primary)]"
             />
+            {editingGlossaryId && (
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingGlossaryId(null);
+                  setGlossarySource("");
+                  setGlossaryTarget("");
+                  setGlossaryNote("");
+                  setGlossarySourceInvalid(false);
+                  setGlossaryTargetInvalid(false);
+                  setGlossaryNoteInvalid(false);
+                }}
+                className="shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+              >
+                取消
+              </button>
+            )}
             <button
               type="button"
               data-testid="l10n-add-glossary"
-              onClick={handleAddGlossary}
+              onClick={handleSaveGlossary}
               className="shrink-0 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
             >
-              登録
+              {editingGlossaryId ? "更新" : "登録"}
             </button>
           </div>
           {data.glossary.length > 0 && (
@@ -975,21 +1149,48 @@ export function SubtitleLocalizationPanel({ studio, storage }: SubtitleLocalizat
                       ? ` → ${entry.translations[activeLanguage.code]}`
                       : " （未指定）"}
                   </span>
-                  <button
-                    type="button"
-                    aria-label={`用語 ${entry.sourceTerm} を削除`}
-                    onClick={() => {
-                      const res = subtitleLocalizationActions.removeGlossaryEntry(
-                        projectId,
-                        entry.id,
-                        storage,
-                      );
-                      if (!res.ok) setAlert(res.error ?? "削除に失敗しました");
-                    }}
-                    className="shrink-0 rounded-[2px] p-0.5 text-[var(--text-muted)] hover:bg-[var(--btn-danger-bg)] hover:text-[var(--btn-danger-fg)]"
-                  >
-                    <Trash2 className="h-3 w-3" />
-                  </button>
+                  <div className="flex shrink-0 items-center gap-0.5">
+                    <button
+                      type="button"
+                      data-testid={`l10n-edit-glossary-${entry.id}`}
+                      aria-label={`用語 ${entry.sourceTerm} を編集`}
+                      onClick={() => {
+                        setEditingGlossaryId(entry.id);
+                        setGlossarySource(entry.sourceTerm);
+                        setGlossaryTarget(
+                          activeLanguage ? (entry.translations[activeLanguage.code] ?? "") : "",
+                        );
+                        setGlossaryNote(entry.note);
+                        setGlossarySourceInvalid(false);
+                        setGlossaryTargetInvalid(false);
+                        setGlossaryNoteInvalid(false);
+                      }}
+                      className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 py-0.5 text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                    >
+                      編集
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`用語 ${entry.sourceTerm} を削除`}
+                      onClick={() => {
+                        const res = subtitleLocalizationActions.removeGlossaryEntry(
+                          projectId,
+                          entry.id,
+                          storage,
+                        );
+                        if (!res.ok) setAlert(res.error ?? "削除に失敗しました");
+                        else if (editingGlossaryId === entry.id) {
+                          setEditingGlossaryId(null);
+                          setGlossarySource("");
+                          setGlossaryTarget("");
+                          setGlossaryNote("");
+                        }
+                      }}
+                      className="shrink-0 rounded-[2px] p-0.5 text-[var(--text-muted)] hover:bg-[var(--btn-danger-bg)] hover:text-[var(--btn-danger-fg)]"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                    </button>
+                  </div>
                 </li>
               ))}
             </ul>
@@ -1103,11 +1304,17 @@ export function SubtitleLocalizationPanel({ studio, storage }: SubtitleLocalizat
                       }}
                       className="h-[22px] rounded-[2px] border border-[var(--select-border)] px-1 text-[10px]"
                     >
-                      {(Object.keys(STATUS_LABEL_JA) as TranslationStatus[]).map((st) => (
-                        <option key={st} value={st}>
-                          {STATUS_LABEL_JA[st]}
-                        </option>
-                      ))}
+                      {(Object.keys(STATUS_LABEL_JA) as TranslationStatus[]).map((st) => {
+                        const hasText = qc.text.trim().length > 0;
+                        const optionDisabled = hasText
+                          ? st === "untranslated"
+                          : st !== "untranslated";
+                        return (
+                          <option key={st} value={st} disabled={optionDisabled}>
+                            {STATUS_LABEL_JA[st]}
+                          </option>
+                        );
+                      })}
                     </select>
                   </div>
                 </div>
@@ -1129,10 +1336,7 @@ export function SubtitleLocalizationPanel({ studio, storage }: SubtitleLocalizat
                     draftSnapshotsRef.current.delete(draftKey);
                   }}
                   onChange={(e) => {
-                    const isFirstEditInFocus = draftSnapshotsRef.current.get(draftKey) === true;
-                    if (isFirstEditInFocus) {
-                      draftSnapshotsRef.current.set(draftKey, false);
-                    }
+                    const isFirstEditInFocus = draftSnapshotsRef.current.get(draftKey) !== false;
                     const res = subtitleLocalizationActions.setCueTranslation(
                       projectId,
                       activeLanguage.code,
@@ -1141,7 +1345,13 @@ export function SubtitleLocalizationPanel({ studio, storage }: SubtitleLocalizat
                       storage,
                       { recordHistory: isFirstEditInFocus },
                     );
-                    if (!res.ok) setAlert(res.error ?? "訳文を保存できませんでした");
+                    if (!res.ok) {
+                      setAlert(res.error ?? "訳文を保存できませんでした");
+                      return;
+                    }
+                    if (isFirstEditInFocus) {
+                      draftSnapshotsRef.current.set(draftKey, false);
+                    }
                   }}
                   className="min-h-[42px] w-full resize-y rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-1 text-[11px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
                 />
@@ -1159,8 +1369,7 @@ export function SubtitleLocalizationPanel({ studio, storage }: SubtitleLocalizat
                   }}
                   onChange={(e) => {
                     const nk = `${draftKey}:note`;
-                    const isFirst = draftSnapshotsRef.current.get(nk) === true;
-                    if (isFirst) draftSnapshotsRef.current.set(nk, false);
+                    const isFirst = draftSnapshotsRef.current.get(nk) !== false;
                     const res = subtitleLocalizationActions.setCueNote(
                       projectId,
                       activeLanguage.code,
@@ -1169,7 +1378,11 @@ export function SubtitleLocalizationPanel({ studio, storage }: SubtitleLocalizat
                       storage,
                       { recordHistory: isFirst },
                     );
-                    if (!res.ok) setAlert(res.error ?? "訳注を保存できませんでした");
+                    if (!res.ok) {
+                      setAlert(res.error ?? "訳注を保存できませんでした");
+                      return;
+                    }
+                    if (isFirst) draftSnapshotsRef.current.set(nk, false);
                   }}
                   className="h-[22px] w-full rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-secondary)]"
                 />

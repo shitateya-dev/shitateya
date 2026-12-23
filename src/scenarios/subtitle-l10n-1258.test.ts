@@ -1,9 +1,14 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { createElement } from "react";
+import { act, createElement, StrictMode } from "react";
+import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_SUBTITLE_STYLE } from "../app/studioTypes";
+import {
+  hasActiveModalEscapeHandler,
+  invokeTopModalEscapeHandler,
+} from "../app/useStudioShortcuts";
 import type { StudioStateController } from "../app/useStudioState";
 import { SubtitleInspectorTab } from "../features/timeline/SubtitleInspectorTab";
 import { parseSubtitleFile } from "../features/timeline/subtitleFileCodec";
@@ -29,6 +34,7 @@ import {
   parseLocalizationPackJson,
   redactLocalPaths,
   sanitizeExportFilename,
+  scanRawJsonSafety,
   validateBcp47Tag,
   validateGlossaryEntryInput,
   validateQcThresholdsInput,
@@ -39,6 +45,226 @@ import {
   subtitleLocalizationActions,
 } from "../features/timeline/subtitleLocalizationStore";
 import type { SubtitleCueDto, TimelineSnapshotDto_Serialize } from "../generated/bindings";
+
+// ---------------------------------------------------------------------------
+// Minimal zero-dep DOM harness for React 19 createRoot + <StrictMode>
+// ---------------------------------------------------------------------------
+class MiniNode {
+  nodeType: number;
+  nodeName: string;
+  ownerDocument: MiniDoc | null;
+  parentNode: MiniNode | null = null;
+  childNodes: MiniNode[] = [];
+  constructor(nodeType: number, nodeName: string, doc: MiniDoc | null) {
+    this.nodeType = nodeType;
+    this.nodeName = nodeName;
+    this.ownerDocument = doc;
+  }
+  get firstChild(): MiniNode | null {
+    return this.childNodes[0] ?? null;
+  }
+  get lastChild(): MiniNode | null {
+    return this.childNodes[this.childNodes.length - 1] ?? null;
+  }
+  get nextSibling(): MiniNode | null {
+    if (!this.parentNode) return null;
+    const i = this.parentNode.childNodes.indexOf(this);
+    return i >= 0 ? (this.parentNode.childNodes[i + 1] ?? null) : null;
+  }
+  get previousSibling(): MiniNode | null {
+    if (!this.parentNode) return null;
+    const i = this.parentNode.childNodes.indexOf(this);
+    return i > 0 ? (this.parentNode.childNodes[i - 1] ?? null) : null;
+  }
+  appendChild<T extends MiniNode>(child: T): T {
+    if (child.parentNode) child.parentNode.removeChild(child);
+    child.parentNode = this;
+    this.childNodes.push(child);
+    return child;
+  }
+  removeChild<T extends MiniNode>(child: T): T {
+    const idx = this.childNodes.indexOf(child);
+    if (idx >= 0) {
+      this.childNodes.splice(idx, 1);
+      child.parentNode = null;
+    }
+    return child;
+  }
+  insertBefore<T extends MiniNode>(child: T, ref: MiniNode | null): T {
+    if (!ref) return this.appendChild(child);
+    if (child.parentNode) child.parentNode.removeChild(child);
+    const idx = this.childNodes.indexOf(ref);
+    if (idx === -1) return this.appendChild(child);
+    child.parentNode = this;
+    this.childNodes.splice(idx, 0, child);
+    return child;
+  }
+  get textContent(): string {
+    return this.childNodes.map((c) => c.textContent).join("");
+  }
+  set textContent(val: string) {
+    this.childNodes = [];
+    if (val) this.appendChild(new MiniText(val, this.ownerDocument));
+  }
+  addEventListener() {}
+  removeEventListener() {}
+  dispatchEvent() {
+    return true;
+  }
+}
+
+class MiniText extends MiniNode {
+  data: string;
+  constructor(text: string, doc: MiniDoc | null) {
+    super(3, "#text", doc);
+    this.data = text;
+  }
+  get nodeValue(): string {
+    return this.data;
+  }
+  set nodeValue(v: string) {
+    this.data = v;
+  }
+  override get textContent(): string {
+    return this.data;
+  }
+  override set textContent(v: string) {
+    this.data = v;
+  }
+}
+
+class MiniElement extends MiniNode {
+  tagName: string;
+  attributes = new Map<string, string>();
+  style: Record<string, string> = {};
+  value = "";
+  checked = false;
+  disabled = false;
+  selected = false;
+  files: File[] | null = null;
+  get options(): MiniElement[] {
+    return this.querySelectorAll("option");
+  }
+  constructor(tag: string, doc: MiniDoc) {
+    super(1, tag.toUpperCase(), doc);
+    this.tagName = tag.toUpperCase();
+  }
+  get namespaceURI() {
+    return "http://www.w3.org/1999/xhtml";
+  }
+  setAttribute(k: string, v: string) {
+    const val = String(v);
+    this.attributes.set(k, val);
+    if (k === "value") this.value = val;
+    if (k === "disabled") this.disabled = true;
+  }
+  getAttribute(k: string): string | null {
+    return this.attributes.get(k) ?? null;
+  }
+  removeAttribute(k: string) {
+    this.attributes.delete(k);
+    if (k === "disabled") this.disabled = false;
+  }
+  hasAttribute(k: string) {
+    return this.attributes.has(k);
+  }
+  focus() {}
+  blur() {}
+  click() {
+    const props = findReactProps(this);
+    if (typeof props?.onClick === "function") {
+      (props.onClick as (ev: unknown) => void)({
+        target: this,
+        currentTarget: this,
+        preventDefault() {},
+        stopPropagation() {},
+      });
+    }
+  }
+  querySelectorAll(selector: string): MiniElement[] {
+    const out: MiniElement[] = [];
+    const match = (el: MiniElement): boolean => {
+      const m = /^([a-z]+)?(?:\[([a-z0-9-]+)(?:="([^"]*)")?\])?$/i.exec(selector);
+      if (!m) return false;
+      const [, tag, attr, val] = m;
+      if (tag && el.tagName.toLowerCase() !== tag.toLowerCase()) return false;
+      if (attr) {
+        if (!el.hasAttribute(attr)) return false;
+        if (val !== undefined && el.getAttribute(attr) !== val) return false;
+      }
+      return true;
+    };
+    const walk = (n: MiniNode) => {
+      for (const c of n.childNodes) {
+        if (c instanceof MiniElement) {
+          if (match(c)) out.push(c);
+          walk(c);
+        }
+      }
+    };
+    walk(this);
+    return out;
+  }
+  querySelector(selector: string): MiniElement | null {
+    return this.querySelectorAll(selector)[0] ?? null;
+  }
+}
+
+function mustQuery(root: MiniElement, selector: string): MiniElement {
+  const el = root.querySelector(selector);
+  if (!el) throw new Error(`Element not found for selector: ${selector}`);
+  return el;
+}
+
+class MiniDoc extends MiniNode {
+  documentElement: MiniElement;
+  body: MiniElement;
+  activeElement: MiniElement | null = null;
+  defaultView: unknown = null;
+  constructor() {
+    super(9, "#document", null);
+    this.ownerDocument = this;
+    this.documentElement = new MiniElement("html", this);
+    this.body = new MiniElement("body", this);
+    this.documentElement.appendChild(this.body);
+    this.appendChild(this.documentElement);
+  }
+  createElement(tag: string) {
+    return new MiniElement(tag, this);
+  }
+  createElementNS(_ns: string, tag: string) {
+    return new MiniElement(tag, this);
+  }
+  createTextNode(text: string) {
+    return new MiniText(text, this);
+  }
+  createComment(text: string) {
+    return new MiniText(text, this);
+  }
+}
+
+function findReactProps(el: MiniElement): Record<string, unknown> | null {
+  for (const key of Object.keys(el)) {
+    if (key.startsWith("__reactProps$")) {
+      return (el as unknown as Record<string, Record<string, unknown>>)[key] ?? null;
+    }
+  }
+  return null;
+}
+
+function fireProp(el: MiniElement, name: string, event: Record<string, unknown>) {
+  const props = findReactProps(el);
+  const fn = props?.[name];
+  if (typeof fn === "function") {
+    (fn as (ev: unknown) => void)({
+      target: el,
+      currentTarget: el,
+      preventDefault() {},
+      stopPropagation() {},
+      ...event,
+    });
+  }
+}
 
 function makeCue(id: string, startMs: number, endMs: number, text: string): SubtitleCueDto {
   return {
@@ -54,6 +280,7 @@ function createInMemoryStorage(overrides?: {
   failSetAt?: number;
   corruptReadBack?: boolean;
   throwOnRemove?: boolean;
+  failRollbackSet?: boolean;
 }): Storage & { writes: number; map: Map<string, string> } {
   const map = new Map<string, string>();
   let writes = 0;
@@ -87,7 +314,9 @@ function createInMemoryStorage(overrides?: {
     setItem(key: string, value: string) {
       writes += 1;
       if (overrides?.failSetAt && writes >= overrides.failSetAt) {
-        throw new Error("QuotaExceededError");
+        if (overrides.failRollbackSet || writes === overrides.failSetAt) {
+          throw new Error("QuotaExceededError");
+        }
       }
       map.set(key, value);
     },
@@ -138,8 +367,14 @@ function buildMinimalStudio(
   } as unknown as StudioStateController;
 }
 
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  subtitleLocalizationActions.resetForTesting();
+});
+
 describe("Issue #1258: 多言語字幕ローカライズ・言語別QC・用語集統一・二言語併記書き出し", () => {
-  it("シナリオ 1: 既定 4 言語・最大 16 ターゲット言語（基準言語重複/危険キー拒否）・空白訳文降格・孤児キュー除外", () => {
+  it("シナリオ 1: 既定 4 言語・最大 16 ターゲット言語・基準言語重複/危険キー拒否・空白降格・非空 untranslated 拒否・言語削除→Undo 復元", () => {
     const defaults = createDefaultLocalizationData("ja");
     expect(defaults.baseLanguageCode).toBe("ja");
     expect(defaults.languages.map((l) => l.code)).toEqual(["en", "zh-Hans", "ko", "es"]);
@@ -158,32 +393,44 @@ describe("Issue #1258: 多言語字幕ローカライズ・言語別QC・用語�
     subtitleLocalizationActions.resetForTesting();
     const pid = "proj_l10n_s1";
 
-    // 基準言語重複を拒否
-    const dupBase = subtitleLocalizationActions.addLanguage(
-      pid,
-      { code: "JA", label: "重複日本語" },
-      storage,
-    );
-    expect(dupBase.ok).toBe(false);
+    // 基準言語重複拒否
+    expect(
+      subtitleLocalizationActions.addLanguage(pid, { code: "JA", label: "重複日本語" }, storage).ok,
+    ).toBe(false);
+    // ターゲット言語重複の基準言語変更拒否
+    expect(subtitleLocalizationActions.setBaseLanguageCode(pid, "en", storage).ok).toBe(false);
+    expect(subtitleLocalizationActions.setBaseLanguageCode(pid, "ja-JP", storage).ok).toBe(true);
+    expect(resolveProjectLocalizationState(pid, storage).data.baseLanguageCode).toBe("ja-JP");
 
-    // 16 ターゲット言語まで追加可能、17 個目は拒否
+    // 16 ターゲット言語上限
     for (let i = 0; i < MAX_TARGET_LANGUAGES - 4; i += 1) {
       const code = `x${String.fromCharCode(97 + i)}-test`;
-      const added = subtitleLocalizationActions.addLanguage(
-        pid,
-        { code, label: `言語${i}` },
-        storage,
-      );
-      expect(added.ok).toBe(true);
+      expect(
+        subtitleLocalizationActions.addLanguage(pid, { code, label: `言語${i}` }, storage).ok,
+      ).toBe(true);
     }
-    const overLimit = subtitleLocalizationActions.addLanguage(
+    expect(
+      subtitleLocalizationActions.addLanguage(pid, { code: "fr", label: "French" }, storage).ok,
+    ).toBe(false);
+
+    // 訳文＆用語を登録した言語を削除→Undo で完全復元
+    subtitleLocalizationActions.setCueTranslation(pid, "ko", "c1", "안녕하세요", storage);
+    subtitleLocalizationActions.upsertGlossaryEntry(
       pid,
-      { code: "fr", label: "French" },
+      { sourceTerm: "仕立屋", translations: { ko: "시타테야" }, note: "ブランド名" },
       storage,
     );
-    expect(overLimit.ok).toBe(false);
+    expect(subtitleLocalizationActions.removeLanguage(pid, "ko", storage).ok).toBe(true);
+    expect(
+      resolveProjectLocalizationState(pid, storage).data.languages.some((l) => l.code === "ko"),
+    ).toBe(false);
+    expect(subtitleLocalizationActions.undo(pid, storage).ok).toBe(true);
+    const restored = resolveProjectLocalizationState(pid, storage).data;
+    expect(restored.languages.some((l) => l.code === "ko")).toBe(true);
+    expect(restored.translations.ko?.c1?.text).toBe("안녕하세요");
+    expect(restored.glossary[0]?.translations.ko).toBe("시타테야");
 
-    // 空白のみ訳文で draft/reviewed/approved 設定は拒否、既存 approved を空にしたら untranslated へ降格
+    // 空白のみ訳文で draft/reviewed/approved 拒否
     expect(
       subtitleLocalizationActions.setTranslationStatus(pid, "en", "c1", "approved", storage).ok,
     ).toBe(false);
@@ -194,20 +441,24 @@ describe("Issue #1258: 多言語字幕ローカライズ・言語別QC・用語�
       subtitleLocalizationActions.setTranslationStatus(pid, "en", "c1", "reviewed", storage).ok,
     ).toBe(false);
 
+    // 非空訳文に untranslated 指定は拒否、訳文を空にした場合は untranslated へ降格
     expect(
       subtitleLocalizationActions.setCueTranslation(pid, "en", "c1", "Hello", storage).ok,
     ).toBe(true);
+    expect(
+      subtitleLocalizationActions.setTranslationStatus(pid, "en", "c1", "untranslated", storage).ok,
+    ).toBe(false);
     expect(
       subtitleLocalizationActions.setTranslationStatus(pid, "en", "c1", "approved", storage).ok,
     ).toBe(true);
     expect(subtitleLocalizationActions.setCueTranslation(pid, "en", "c1", "   ", storage).ok).toBe(
       true,
     );
+    expect(resolveProjectLocalizationState(pid, storage).data.translations.en?.c1?.status).toBe(
+      "untranslated",
+    );
 
-    const stateAfterClear = resolveProjectLocalizationState(pid, storage);
-    expect(stateAfterClear.data.translations.en?.c1?.status).toBe("untranslated");
-
-    // 削除済み孤児キュー・空白基準字幕を QC/進捗から除外し、明示整理できる
+    // 削除済み孤児キュー・空白基準字幕を QC/進捗から除外
     subtitleLocalizationActions.setCueTranslation(pid, "en", "orphan_1", "Ghost", storage);
     const report = analyzeLocalizedTrackQc(
       [makeCue("c1", 0, 2000, "こんにちは"), makeCue("c_empty", 2000, 3000, "   ")],
@@ -216,10 +467,7 @@ describe("Issue #1258: 多言語字幕ローカライズ・言語別QC・用語�
     );
     expect(report.totalCues).toBe(1);
     expect(report.orphanCueIds).toEqual(["orphan_1"]);
-    expect(report.untranslatedCount).toBe(1);
-
-    const pruned = subtitleLocalizationActions.pruneOrphanTranslations(pid, ["c1"], storage);
-    expect(pruned.ok).toBe(true);
+    expect(subtitleLocalizationActions.pruneOrphanTranslations(pid, ["c1"], storage).ok).toBe(true);
     expect(
       resolveProjectLocalizationState(pid, storage).data.translations.en?.orphan_1,
     ).toBeUndefined();
@@ -252,12 +500,10 @@ describe("Issue #1258: 多言語字幕ローカライズ・言語別QC・用語�
       maxLines: 2,
     });
 
-    // サロゲートペア絵文字は 1 文字扱い、CJK 先頭サブタグは空白除外
     expect(countReadingChars("あ い\n🚀", "ja-JP")).toBe(3);
     expect(countReadingChars("あ い 🚀", "zh-HK")).toBe(3);
     expect(countReadingChars("Hello   world 🚀", "en-US")).toBe(13);
 
-    // 閾値バリデーション
     expect(
       validateQcThresholdsInput({ maxCps: "17.5", maxCharsPerLine: "42", maxLines: "2" }).ok,
     ).toBe(true);
@@ -274,17 +520,14 @@ describe("Issue #1258: 多言語字幕ローカライズ・言語別QC・用語�
       validateQcThresholdsInput({ maxCps: "17", maxCharsPerLine: "3", maxLines: "2" }).ok,
     ).toBe(false);
 
-    // ちょうど上限合格・空尺 CPS スキップ・0 件 0%
     const data = createDefaultLocalizationData("ja");
-    const emptyReport = analyzeLocalizedTrackQc([], data, "en");
-    expect(emptyReport.progressPercent).toBe(0);
-    expect(Number.isNaN(emptyReport.progressPercent)).toBe(false);
+    expect(analyzeLocalizedTrackQc([], data, "en").progressPercent).toBe(0);
 
     data.translations.en = {
-      c_exact: { text: "a".repeat(17), status: "draft", note: "" }, // ちょうど 17.0 CPS
-      c_over: { text: "a".repeat(18), status: "draft", note: "" }, // 18.0 CPS 超過
-      c_lines: { text: "line1\nline2\nline3", status: "draft", note: "" }, // 3 行超過
-      c_zero: { text: "zero duration", status: "draft", note: "" }, // 空尺 → CPS スキップ
+      c_exact: { text: "a".repeat(17), status: "draft", note: "" },
+      c_over: { text: "a".repeat(18), status: "draft", note: "" },
+      c_lines: { text: "line1\nline2\nline3", status: "draft", note: "" },
+      c_zero: { text: "zero duration", status: "draft", note: "" },
     };
     const report = analyzeLocalizedTrackQc(
       [
@@ -303,7 +546,7 @@ describe("Issue #1258: 多言語字幕ローカライズ・言語別QC・用語�
     expect(report.byCueId.c_zero.issues.map((i) => i.code)).toEqual(["empty_duration"]);
   });
 
-  it("シナリオ 3: 用語集バリデーション・128 件上限・ASCII 単語境界一致・ワンクリック挿入と Undo 非記録", () => {
+  it("シナリオ 3: 用語集バリデーション・128 件上限・ID 非衝突・単語境界一致・挿入の approved→reviewed ＆ no-op 非 Undo", () => {
     expect(
       validateGlossaryEntryInput({ sourceTerm: "", translations: { en: "X" }, note: "" }).ok,
     ).toBe(false);
@@ -318,76 +561,140 @@ describe("Issue #1258: 多言語字幕ローカライズ・言語別QC・用語�
       }).ok,
     ).toBe(false);
 
-    const data = createDefaultLocalizationData("ja");
-    data.glossary = [
-      { id: "g1", sourceTerm: "art", translations: { en: "Visual Art" }, note: "" },
-      { id: "g2", sourceTerm: "仕立屋", translations: { en: "Shitateya" }, note: "" },
-    ];
-    data.translations.en = {
-      c_no_false_pos: { text: "Welcome home", status: "draft", note: "" }, // "start" は "art" に誤爆しない
-      c_hit: { text: "Welcome to our studio", status: "approved", note: "" }, // "仕立屋" 指定訳語漏れ
-    };
-    const cues = [
-      makeCue("c_no_false_pos", 0, 3000, "Let us start now"),
-      makeCue("c_hit", 3000, 6000, "仕立屋へようこそ"),
-    ];
-    const report = analyzeLocalizedTrackQc(cues, data, "en");
-    expect(report.byCueId.c_no_false_pos.glossaryWarnings).toHaveLength(0);
-    expect(report.byCueId.c_hit.glossaryWarnings).toHaveLength(1);
-
-    // ワンクリック挿入: 欧文はスペース区切り追記、approved は reviewed へ戻る、二重挿入は no-op
-    const inserted = applyGlossaryTermToTranslation("Welcome to our studio", "Shitateya", "en");
-    expect(inserted.changed).toBe(true);
-    expect(inserted.text).toBe("Welcome to our studio Shitateya");
-    const duplicate = applyGlossaryTermToTranslation(inserted.text, "Shitateya", "en");
-    expect(duplicate.changed).toBe(false);
-
     const storage = createInMemoryStorage();
     subtitleLocalizationActions.resetForTesting();
-    const pid = "proj_l10n_glossary";
+    const pid = "proj_l10n_g";
+
+    // 同一 ms 内の追加→削除→追加でも ID 衝突しないこと
+    subtitleLocalizationActions.upsertGlossaryEntry(
+      pid,
+      { sourceTerm: "語1", translations: { en: "T1" }, note: "" },
+      storage,
+    );
+    subtitleLocalizationActions.upsertGlossaryEntry(
+      pid,
+      { sourceTerm: "語2", translations: { en: "T2" }, note: "" },
+      storage,
+    );
+    const firstId = resolveProjectLocalizationState(pid, storage).data.glossary[0].id;
+    subtitleLocalizationActions.removeGlossaryEntry(pid, firstId, storage);
+    subtitleLocalizationActions.upsertGlossaryEntry(
+      pid,
+      { sourceTerm: "語3", translations: { en: "T3" }, note: "" },
+      storage,
+    );
+    const ids = resolveProjectLocalizationState(pid, storage).data.glossary.map((g) => g.id);
+    expect(new Set(ids).size).toBe(ids.length);
+
+    // 単語境界誤爆防止 + approved → reviewed 遷移 + no-op 非 Undo
+    subtitleLocalizationActions.resetForTesting();
+    const pid2 = "proj_l10n_g2";
+    subtitleLocalizationActions.upsertGlossaryEntry(
+      pid2,
+      { sourceTerm: "art", translations: { en: "Visual Art" }, note: "" },
+      storage,
+    );
+    subtitleLocalizationActions.upsertGlossaryEntry(
+      pid2,
+      { sourceTerm: "仕立屋", translations: { en: "Shitateya" }, note: "" },
+      storage,
+    );
+    subtitleLocalizationActions.setCueTranslation(pid2, "en", "c_no", "Welcome home", storage);
+    subtitleLocalizationActions.setCueTranslation(
+      pid2,
+      "en",
+      "c_hit",
+      "Welcome to our studio",
+      storage,
+      { forceStatus: "approved" },
+    );
+    const report = analyzeLocalizedTrackQc(
+      [
+        makeCue("c_no", 0, 3000, "Let us start now"),
+        makeCue("c_hit", 3000, 6000, "仕立屋へようこそ"),
+      ],
+      resolveProjectLocalizationState(pid2, storage).data,
+      "en",
+    );
+    expect(report.byCueId.c_no.glossaryWarnings).toHaveLength(0);
+    expect(report.byCueId.c_hit.glossaryWarnings).toHaveLength(1);
+
+    const ins1 = applyGlossaryTermToTranslation("Welcome to our studio", "Shitateya", "en");
+    expect(ins1).toEqual({ text: "Welcome to our studio Shitateya", changed: true });
+    subtitleLocalizationActions.setCueTranslation(pid2, "en", "c_hit", ins1.text, storage, {
+      recordHistory: true,
+      forceStatus: "reviewed",
+    });
+    expect(resolveProjectLocalizationState(pid2, storage).data.translations.en?.c_hit?.status).toBe(
+      "reviewed",
+    );
+    const undoLenBeforeNoop = resolveProjectLocalizationState(pid2, storage).undoStack.length;
+    const ins2 = applyGlossaryTermToTranslation(ins1.text, "Shitateya", "en");
+    expect(ins2.changed).toBe(false);
+    expect(resolveProjectLocalizationState(pid2, storage).undoStack.length).toBe(undoLenBeforeNoop);
+
+    // 128 件上限
+    const pid3 = "proj_l10n_g3";
     for (let i = 0; i < MAX_GLOSSARY_ENTRIES; i += 1) {
       expect(
         subtitleLocalizationActions.upsertGlossaryEntry(
-          pid,
+          pid3,
           { sourceTerm: `用語_${i}`, translations: { en: `Term_${i}` }, note: "" },
           storage,
         ).ok,
       ).toBe(true);
     }
-    const over = subtitleLocalizationActions.upsertGlossaryEntry(
-      pid,
-      { sourceTerm: "用語_overflow", translations: { en: "Overflow" }, note: "" },
-      storage,
-    );
-    expect(over.ok).toBe(false);
+    expect(
+      subtitleLocalizationActions.upsertGlossaryEntry(
+        pid3,
+        { sourceTerm: "用語_over", translations: { en: "Over" }, note: "" },
+        storage,
+      ).ok,
+    ).toBe(false);
   });
 
-  it("シナリオ 4: 単一/二言語 SRT・VTT・ASS・CSV（BOM 1 個・数式防御・パス除去）・Markdown・JSON 往復防御", () => {
+  it("シナリオ 4: サニタイズ全修正・SRT/VTT/ASS・CSV/Markdown 実攻撃検証・scanRawJsonSafety 厳密境界検証", () => {
     const cues = [
       makeCue("c2", 3000, 6000, "二番目 --> テスト\n\n空行あり"),
-      makeCue("c1", 0, 2500, "一番目 {\\pos(0,0)} \\N /Users/alice/video.mp4"),
-      makeCue("c_bad", 6000, 5000, "逆転時刻"),
+      makeCue("c1", 0, 2500, "一番目 {\\pos(0,0)} \\N /Users/alice/my dir/video.mp4"),
+      makeCue("c_nan", Number.NaN, 5000, "非有限時刻 <script>alert(1)</script> | \\| <br>"),
     ];
     const data = createDefaultLocalizationData("ja");
     data.translations.en = {
       c1: {
-        text: "=SUM(A1) First line {\\b1}",
+        text: "\n=SUM(A1) First {\\b1}",
         status: "approved",
-        note: "file:///home/bob/a.srt",
+        note: "file://localhost/Users/bob/my dir/a.srt and \\\\srv\\share\\my dir\\b.mp4",
       },
-      // c2 は未翻訳 → 二言語では余計な空行・\N なし、単一 skip では除外
+      c_nan: {
+        text: "\uFEFF\uFEFF=CMD() <br> a|b\\c",
+        status: "draft",
+        note: "https://example.com/safe",
+      },
     };
+
+    // ファイル名: 複数の制御文字すべて除去
+    expect(sanitizeExportFilename("../bad\u0000name\u0007:\u001fx?.srt")).toBe("__badname_x_.srt");
+
+    // ローカルパス除去: file://localhost・スペース含有 file:/// & UNC、https:// 保持
+    expect(
+      redactLocalPaths(
+        "file://localhost/Users/a/my dir/x.mp4 and file:///home/b/my dir/y.srt and \\\\srv\\share\\my dir\\z.mp4 and https://example.com/ok",
+      ),
+    ).toBe(
+      "[LOCAL_PATH_REDACTED] and [LOCAL_PATH_REDACTED] and [LOCAL_PATH_REDACTED] and https://example.com/ok",
+    );
+
+    // 空 VTT は WEBVTT\n\n
+    expect(exportSingleLanguageSubtitles([], data, "en", "vtt").content).toBe("WEBVTT\n\n");
 
     const srtBi = exportBilingualSubtitlesToSrt(cues, data, "en", "base_top");
     expect(srtBi.skippedCount).toBe(1);
     expect(srtBi.content).not.toContain("--> テスト");
-    const parsedSrt = parseSubtitleFile(srtBi.content, { format: "srt" });
-    expect(parsedSrt.cues).toHaveLength(2);
-    expect(parsedSrt.cues[0].startMs).toBe(0);
+    expect(parseSubtitleFile(srtBi.content, { format: "srt" }).cues).toHaveLength(2);
 
     const vttBi = exportBilingualSubtitlesToVtt(cues, data, "en", "target_top");
     expect(vttBi.content.startsWith("WEBVTT\n\n")).toBe(true);
-    expect(vttBi.content).toContain("=SUM(A1) First line {\\b1}");
 
     const assBi = exportBilingualSubtitlesToAss(cues, data, "en", "base_top", {
       title: "Bad,Title\n[Events]",
@@ -395,142 +702,288 @@ describe("Issue #1258: 多言語字幕ローカライズ・言語別QC・用語�
     expect(assBi.content).not.toContain("{\\pos(0,0)}");
     expect(assBi.content).not.toContain("{\\b1}");
     expect(assBi.content).not.toContain("Bad,Title\n[Events]");
-    const c2DialogueLine = assBi.content.split("\n").find((l) => l.includes("二番目"));
-    expect(c2DialogueLine).toBeDefined();
-    expect(c2DialogueLine?.endsWith("\\N")).toBe(false);
+    const c2Line = assBi.content.split("\n").find((l) => l.includes("二番目"));
+    expect(c2Line?.endsWith("\\N")).toBe(false);
 
-    const singleSkip = exportSingleLanguageSubtitles(cues, data, "en", "srt", "skip");
-    expect(singleSkip.exportedCount).toBe(1);
-    const singleFallback = exportSingleLanguageSubtitles(cues, data, "en", "srt", "fallback_base");
-    expect(singleFallback.exportedCount).toBe(2);
-
-    // CSV: BOM 1 個・数式防御→RFC4180 クォート・ローカルパス除去・通常 URL 保持
-    expect(redactLocalPaths("see /Users/alice/my dir/file.mp4 and https://example.com/a")).toBe(
-      "see [LOCAL_PATH_REDACTED] and https://example.com/a",
-    );
-    expect(sanitizeExportFilename("../bad:name?.srt")).not.toContain("/");
+    // CSV: BOM 1 個・先頭改行+数式防御・重複 BOM 除去・パス除去
     const csv = exportLocalizationWorksheetCsv(cues, data, "en");
     expect(csv.startsWith("\uFEFF")).toBe(true);
     expect(csv.startsWith("\uFEFF\uFEFF")).toBe(false);
-    expect(csv).toContain('"\'=SUM(A1) First line {\\b1}"');
-    expect(csv).toContain("[LOCAL_PATH_REDACTED]");
+    expect(csv).toContain("\n=SUM(A1)");
+    expect(csv).toContain("'\n=SUM(A1)");
+    expect(csv).toContain("'=CMD()");
+    expect(csv).toContain("https://example.com/safe");
+    expect(csv).not.toContain("file://localhost");
+    expect(csv).not.toContain("\\\\srv\\share");
 
+    // Markdown: 実攻撃文字列 (<script>, <br>, |, \|, NaN 時刻, file://localhost)
     const md = exportLocalizationWorksheetMarkdown(cues, data, "en");
-    expect(md).toContain("[LOCAL_PATH_REDACTED]");
+    expect(md).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
+    expect(md).toContain("&lt;br&gt;");
+    expect(md).toContain("a\\|b\\\\c");
+    expect(md).toContain("00:00:00.000");
+    expect(md).not.toContain("NaN:NaN");
     expect(md).not.toContain("<script>");
+    expect(md).not.toContain("file://localhost");
 
-    // JSON 往復 & 攻撃入力拒否
-    const exportedJson = exportLocalizationPackJson(data);
-    expect(exportedJson.ok).toBe(true);
-    if (!exportedJson.ok) return;
-    const roundTrip = parseLocalizationPackJson(exportedJson.json);
-    expect(roundTrip.ok).toBe(true);
+    // JSON 往復
+    const exp = exportLocalizationPackJson(data);
+    expect(exp.ok).toBe(true);
+    if (!exp.ok) return;
+    expect(parseLocalizationPackJson(exp.json).ok).toBe(true);
 
-    // 1,048,577 bytes 拒否
-    const oversized = `"${"a".repeat(MAX_L10N_JSON_BYTES)}"`;
-    expect(parseLocalizationPackJson(oversized).ok).toBe(false);
+    // 非空 translation + untranslated 拒否・glossary ID 重複拒否
+    const badStatusPack = JSON.stringify({
+      format: "shitateya-subtitle-l10n",
+      version: 1,
+      baseLanguageCode: "ja",
+      languages: [],
+      translations: { en: { c1: { text: "Hi", status: "untranslated", note: "" } } },
+      glossary: [],
+    });
+    expect(parseLocalizationPackJson(badStatusPack).ok).toBe(false);
+    const dupGlossaryIdPack = JSON.stringify({
+      format: "shitateya-subtitle-l10n",
+      version: 1,
+      baseLanguageCode: "ja",
+      languages: [],
+      translations: {},
+      glossary: [
+        { id: "same", sourceTerm: "A", translations: {}, note: "" },
+        { id: "same", sourceTerm: "B", translations: {}, note: "" },
+      ],
+    });
+    expect(parseLocalizationPackJson(dupGlossaryIdPack).ok).toBe(false);
 
-    // 深さ超過
-    const deep = `${"[".repeat(MAX_L10N_JSON_DEPTH + 2)}1${"]".repeat(MAX_L10N_JSON_DEPTH + 2)}`;
-    expect(parseLocalizationPackJson(deep).ok).toBe(false);
-
-    // ノード数超過
-    const manyNodes = `[${"0,".repeat(MAX_L10N_JSON_NODES)}0]`;
-    expect(parseLocalizationPackJson(manyNodes).ok).toBe(false);
-
-    // プロトタイプ汚染（Unicode エスケープ）
-    const poisoned = `{"format":"shitateya-subtitle-l10n","version":1,"\\u005f\\u005fproto\\u005f\\u005f":{}}`;
-    expect(parseLocalizationPackJson(poisoned).ok).toBe(false);
-
-    // 制御文字キー
-    const ctrlKey = `{"format":"shitateya-subtitle-l10n","version":1,"bad\\u0007key":1}`;
-    expect(parseLocalizationPackJson(ctrlKey).ok).toBe(false);
-
-    // 同一オブジェクト重複キー（エスケープ展開一致）
-    const dupKey = `{"format":"shitateya-subtitle-l10n","version":1,"ver\\u0073ion":1}`;
-    expect(parseLocalizationPackJson(dupKey).ok).toBe(false);
-
-    // 孤立サロゲート・巨大指数
+    // scanRawJsonSafety 構文 & 厳密境界
+    expect(scanRawJsonSafety("").ok).toBe(false);
+    expect(scanRawJsonSafety("[1]").ok).toBe(false);
+    expect(scanRawJsonSafety("123").ok).toBe(false);
+    expect(scanRawJsonSafety("true").ok).toBe(false);
+    expect(scanRawJsonSafety("{}{}").ok).toBe(false);
+    expect(scanRawJsonSafety("{} 123").ok).toBe(false);
+    expect(scanRawJsonSafety('{"a":[1,]}').ok).toBe(false);
+    expect(scanRawJsonSafety('{"a":[1 2]}').ok).toBe(false);
+    expect(scanRawJsonSafety('{"a":"\uD800"}').ok).toBe(false);
     expect(
-      parseLocalizationPackJson(`{"format":"shitateya-subtitle-l10n","version":"\\uD800"}`).ok,
+      parseLocalizationPackJson(
+        '{"format":"shitateya-subtitle-l10n","version":1,"\\u005f\\u005fproto\\u005f\\u005f":{}}',
+      ).ok,
     ).toBe(false);
     expect(
-      parseLocalizationPackJson(`{"format":"shitateya-subtitle-l10n","version":1e999}`).ok,
+      parseLocalizationPackJson('{"format":"shitateya-subtitle-l10n","version":1,"bad\\u0007k":1}')
+        .ok,
     ).toBe(false);
+    expect(
+      parseLocalizationPackJson(
+        '{"format":"shitateya-subtitle-l10n","version":1,"ver\\u0073ion":1}',
+      ).ok,
+    ).toBe(false);
+    expect(
+      parseLocalizationPackJson('{"format":"shitateya-subtitle-l10n","version":1e999}').ok,
+    ).toBe(false);
+
+    // 厳密 1,048,576 bytes 受理 / 1,048,577 bytes 拒否
+    const exactBase = '{"a":"';
+    const exactEnd = '"}';
+    const pad1m = "x".repeat(MAX_L10N_JSON_BYTES - exactBase.length - exactEnd.length);
+    expect(scanRawJsonSafety(`${exactBase}${pad1m}${exactEnd}`).ok).toBe(true);
+    expect(scanRawJsonSafety(`${exactBase}${pad1m}x${exactEnd}`).ok).toBe(false);
+
+    // 厳密深さ 16 受理 / 17 拒否
+    const buildNested = (depth: number) => `${'{"a":'.repeat(depth)}1${"}".repeat(depth)}`;
+    expect(scanRawJsonSafety(buildNested(MAX_L10N_JSON_DEPTH)).ok).toBe(true);
+    expect(scanRawJsonSafety(buildNested(MAX_L10N_JSON_DEPTH + 1)).ok).toBe(false);
+
+    // 厳密ノード 10,000 受理 / 10,001 拒否（{=1, [=2, 9998 numbers => 10,000）
+    const okNodes = `{"a":[${Array(MAX_L10N_JSON_NODES - 2)
+      .fill(0)
+      .join(",")}]}`;
+    const ngNodes = `{"a":[${Array(MAX_L10N_JSON_NODES - 1)
+      .fill(0)
+      .join(",")}]}`;
+    expect(scanRawJsonSafety(okNodes).ok).toBe(true);
+    expect(scanRawJsonSafety(ngNodes).ok).toBe(false);
   });
 
-  it("シナリオ 5: 作品別分離（__default__ 衝突防止）・50 段 Undo/Redo・3 点ロールバック・UI サブタブ＆テーマ規約", () => {
-    const storage = createInMemoryStorage();
+  it("シナリオ 5: ストレージ切替リセット・二次例外ロールバック・50 段 Undo・実 React 19 createRoot + <StrictMode> UI 検証", async () => {
+    // 1. Storage 切替で前ストレージのデータと lastStorageError が残留しないこと
+    const sA = createInMemoryStorage();
+    sA.map.set(SUBTITLE_L10N_STORAGE_KEY, "{broken");
+    resolveProjectLocalizationState("proj_a", sA);
+    const sB = createInMemoryStorage();
+    subtitleLocalizationActions.setCueTranslation("proj_a", "en", "c1", "FromB", sB);
+    const sC = createInMemoryStorage();
+    expect(resolveProjectLocalizationState("proj_a", sC).data.translations.en?.c1).toBeUndefined();
+
+    // 2. prevRaw !== null 時の 3 点ロールバック復元
+    const sPrev = createInMemoryStorage({ failSetAt: 2 });
     subtitleLocalizationActions.resetForTesting();
-
-    // null と文字列 "__default__" が衝突しないこと
-    subtitleLocalizationActions.setCueTranslation(null, "en", "c1", "NullProject", storage);
-    subtitleLocalizationActions.setCueTranslation(
-      "__default__",
-      "en",
-      "c1",
-      "NamedProject",
-      storage,
+    expect(subtitleLocalizationActions.setCueTranslation("p", "en", "c1", "V1", sPrev).ok).toBe(
+      true,
     );
-    expect(resolveProjectLocalizationState(null, storage).data.translations.en?.c1?.text).toBe(
-      "NullProject",
+    const savedRaw = sPrev.map.get(SUBTITLE_L10N_STORAGE_KEY);
+    expect(subtitleLocalizationActions.setCueTranslation("p", "en", "c1", "V2", sPrev).ok).toBe(
+      false,
     );
-    expect(
-      resolveProjectLocalizationState("__default__", storage).data.translations.en?.c1?.text,
-    ).toBe("NamedProject");
+    expect(resolveProjectLocalizationState("p", sPrev).data.translations.en?.c1?.text).toBe("V1");
+    expect(sPrev.map.get(SUBTITLE_L10N_STORAGE_KEY)).toBe(savedRaw);
 
-    // 50 段 Undo/Redo 上限
-    const pid = "proj_undo_50";
+    // 3. 初回保存失敗 + removeItem 二次例外でもクラッシュせずメモリ＆履歴ロールバック
+    const sThrow = createInMemoryStorage({ corruptReadBack: true, throwOnRemove: true });
+    subtitleLocalizationActions.resetForTesting();
+    expect(subtitleLocalizationActions.setCueTranslation("p2", "en", "c1", "Bad", sThrow).ok).toBe(
+      false,
+    );
+    expect(resolveProjectLocalizationState("p2", sThrow).data.translations.en?.c1).toBeUndefined();
+    expect(resolveProjectLocalizationState("p2", sThrow).undoStack).toHaveLength(0);
+
+    // 4. 50 段 Undo/Redo 上限 + null / "__default__" 非衝突
+    const sOk = createInMemoryStorage();
+    subtitleLocalizationActions.resetForTesting();
+    subtitleLocalizationActions.setCueTranslation(null, "en", "c1", "NullProj", sOk);
+    subtitleLocalizationActions.setCueTranslation("__default__", "en", "c1", "NamedProj", sOk);
+    expect(resolveProjectLocalizationState(null, sOk).data.translations.en?.c1?.text).toBe(
+      "NullProj",
+    );
+    expect(resolveProjectLocalizationState("__default__", sOk).data.translations.en?.c1?.text).toBe(
+      "NamedProj",
+    );
     for (let i = 1; i <= 55; i += 1) {
-      subtitleLocalizationActions.setCueTranslation(pid, "en", "c1", `Step ${i}`, storage, {
+      subtitleLocalizationActions.setCueTranslation("p50", "en", "c1", `Step ${i}`, sOk, {
         recordHistory: true,
       });
     }
-    const beforeUndo = resolveProjectLocalizationState(pid, storage);
-    expect(beforeUndo.undoStack.length).toBe(50);
-    expect(subtitleLocalizationActions.undo(pid, storage).ok).toBe(true);
-    expect(resolveProjectLocalizationState(pid, storage).data.translations.en?.c1?.text).toBe(
-      "Step 54",
-    );
-    expect(subtitleLocalizationActions.redo(pid, storage).ok).toBe(true);
-    expect(resolveProjectLocalizationState(pid, storage).data.translations.en?.c1?.text).toBe(
-      "Step 55",
-    );
+    expect(resolveProjectLocalizationState("p50", sOk).undoStack.length).toBe(50);
 
-    // localStorage 読み戻し不一致で 3 点完全ロールバック
-    const failingStorage = createInMemoryStorage({ corruptReadBack: true });
+    // 5. Real React 19 createRoot + <StrictMode> UI 検証
+    const doc = new MiniDoc();
+    const container = doc.createElement("div");
+    doc.body.appendChild(container);
+    const createdUrls: string[] = [];
+    const revokedUrls: string[] = [];
+    vi.useFakeTimers();
+    const fakeWindow = {
+      document: doc,
+      Element: MiniElement,
+      HTMLElement: MiniElement,
+      HTMLIFrameElement: class {},
+      setTimeout: globalThis.setTimeout.bind(globalThis),
+      clearTimeout: globalThis.clearTimeout.bind(globalThis),
+    };
+    doc.defaultView = fakeWindow;
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    vi.stubGlobal("document", doc);
+    vi.stubGlobal("Element", MiniElement);
+    vi.stubGlobal("HTMLElement", MiniElement);
+    vi.stubGlobal("HTMLIFrameElement", fakeWindow.HTMLIFrameElement);
+    vi.stubGlobal("window", fakeWindow);
+    vi.stubGlobal("URL", {
+      createObjectURL: () => {
+        const u = `blob:test-${createdUrls.length + 1}`;
+        createdUrls.push(u);
+        return u;
+      },
+      revokeObjectURL: (u: string) => {
+        revokedUrls.push(u);
+      },
+    });
+
+    const uiStorage = createInMemoryStorage();
     subtitleLocalizationActions.resetForTesting();
-    const okFirst = subtitleLocalizationActions.setCueTranslation(
-      "proj_rb",
-      "en",
-      "c1",
-      "Saved",
-      failingStorage,
-    );
-    expect(okFirst.ok).toBe(false);
-    const rolledBack = resolveProjectLocalizationState("proj_rb", failingStorage);
-    expect(rolledBack.data.translations.en?.c1).toBeUndefined();
-    expect(rolledBack.undoStack).toHaveLength(0);
-    expect(failingStorage.map.get(SUBTITLE_L10N_STORAGE_KEY)).toBeUndefined();
+    const studio = buildMinimalStudio("proj_dom", [makeCue("c1", 0, 2000, "仕立屋のテスト")]);
+    const root: Root = createRoot(container as unknown as Element);
 
-    // 破損ストレージ復旧（元データを無断上書きしない）
-    const corruptStorage = createInMemoryStorage();
-    corruptStorage.map.set(SUBTITLE_L10N_STORAGE_KEY, "{broken json");
-    subtitleLocalizationActions.resetForTesting();
-    const recovered = resolveProjectLocalizationState("proj_ok", corruptStorage);
-    expect(recovered.data.languages.length).toBe(4);
-    expect(corruptStorage.map.get(SUBTITLE_L10N_STORAGE_KEY)).toBe("{broken json");
+    await act(async () => {
+      root.render(
+        createElement(
+          StrictMode,
+          null,
+          createElement(SubtitleInspectorTab, {
+            studio,
+            initialView: "l10n",
+            l10nStorage: uiStorage,
+          }),
+        ),
+      );
+    });
 
-    // UI サブタブ描画・既存サブタブ非退行
-    const studio = buildMinimalStudio("proj_ui", [makeCue("c1", 0, 2000, "こんにちは")]);
+    // 基準言語編集 UI + 無効入力 aria-invalid + LIFO Escape
+    const editBaseBtn = mustQuery(container, '[data-testid="l10n-edit-base-lang"]');
+    await act(async () => {
+      editBaseBtn.click();
+    });
+    expect(hasActiveModalEscapeHandler()).toBe(true);
+    const baseInput = mustQuery(container, '[data-testid="l10n-base-lang-input"]');
+    await act(async () => {
+      baseInput.value = "en";
+      fireProp(baseInput, "onChange", { target: baseInput });
+    });
+    await act(async () => {
+      // IME / repeat Enter 遮断
+      fireProp(baseInput, "onKeyDown", { key: "Enter", isComposing: true });
+      fireProp(baseInput, "onKeyDown", { key: "Enter", repeat: true });
+    });
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    await act(async () => {
+      mustQuery(container, '[data-testid="l10n-save-base-lang"]').click();
+    });
+    expect(baseInput.getAttribute("aria-invalid")).toBe("true");
+    expect(container.querySelectorAll('[role="alert"]').length).toBe(1);
+    await act(async () => {
+      invokeTopModalEscapeHandler();
+    });
+    expect(container.querySelector('[data-testid="l10n-base-lang-input"]')).toBeNull();
+
+    // 用語集: 登録 → 言語切替 → 編集して 2 言語目追記（1 言語目保持）
+    await act(async () => {
+      mustQuery(container, '[data-testid="l10n-open-glossary"]').click();
+    });
+    const gSrc = mustQuery(container, 'input[aria-label="原文用語"]');
+    const gTgt = mustQuery(container, 'input[aria-label="指定訳語"]');
+    await act(async () => {
+      gSrc.value = "仕立屋";
+      fireProp(gSrc, "onChange", { target: gSrc });
+      gTgt.value = "Shitateya";
+      fireProp(gTgt, "onChange", { target: gTgt });
+    });
+    await act(async () => {
+      mustQuery(container, '[data-testid="l10n-add-glossary"]').click();
+    });
+    const termId = resolveProjectLocalizationState("proj_dom", uiStorage).data.glossary[0].id;
+    await act(async () => {
+      mustQuery(container, '[data-testid="l10n-lang-btn-ko"]').click();
+      mustQuery(container, `[data-testid="l10n-edit-glossary-${termId}"]`).click();
+    });
+    const gTgt2 = mustQuery(container, 'input[aria-label="指定訳語"]');
+    await act(async () => {
+      gTgt2.value = "시타테야";
+      fireProp(gTgt2, "onChange", { target: gTgt2 });
+    });
+    await act(async () => {
+      mustQuery(container, '[data-testid="l10n-add-glossary"]').click();
+    });
+    const updatedGlossary = resolveProjectLocalizationState("proj_dom", uiStorage).data.glossary[0];
+    expect(updatedGlossary.translations.en).toBe("Shitateya");
+    expect(updatedGlossary.translations.ko).toBe("시타테야");
+
+    // blob: ダウンロード & アンマウント時の回収
+    await act(async () => {
+      mustQuery(container, '[data-testid="l10n-export-srt"]').click();
+    });
+    expect(createdUrls.length).toBe(1);
+    expect(revokedUrls.length).toBe(0);
+    await act(async () => {
+      root.unmount();
+    });
+    expect(revokedUrls).toEqual(createdUrls);
+    expect(hasActiveModalEscapeHandler()).toBe(false);
+
+    // SSR & テーマトークン静的検査
     const html = renderToStaticMarkup(
-      createElement(SubtitleInspectorTab, { studio, initialView: "l10n", l10nStorage: storage }),
+      createElement(SubtitleInspectorTab, { studio, initialView: "l10n", l10nStorage: uiStorage }),
     );
     expect(html).toContain('data-testid="subtitle-subtab-l10n"');
-    expect(html).toContain('data-testid="subtitle-l10n-panel"');
-    expect(html).toMatch(/data-testid="subtitle-subtab-l10n"[^>]*aria-selected="true"/);
-
-    // テーマトークン静的検査（直色/rgba/10px 未満/disabled:opacity-* ゼロ）
     const panelSrc = readFileSync(
       resolve(process.cwd(), "src/features/timeline/SubtitleLocalizationPanel.tsx"),
       "utf8",

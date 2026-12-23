@@ -106,9 +106,29 @@ function serializeStoreMap(map: Map<string, ProjectLocalizationState>): string {
   return JSON.stringify({ version: 1, byProjectId: projects });
 }
 
+const STORAGE_JSON_LIMITS = {
+  maxBytes: 10 * 1024 * 1024, // 10 MiB aggregate multi-project storage cap
+  maxDepth: 16,
+  maxNodes: 500_000,
+} as const;
+
+let glossaryIdSeq = 0;
+
+function nextUniqueGlossaryId(existing: readonly { id: string }[]): string {
+  const existingIds = new Set(existing.map((e) => e.id));
+  while (true) {
+    glossaryIdSeq += 1;
+    const candidate = `term_${Date.now().toString(36)}_${glossaryIdSeq.toString(36)}`;
+    if (!existingIds.has(candidate)) return candidate;
+  }
+}
+
 function hydrateFromStorage(storage: Storage | null, notify = true): void {
   if (!storage || storage === hydratedStorageRef) return;
   hydratedStorageRef = storage;
+  // Reset previous storage state cleanly on storage switch
+  byProjectId = new Map();
+  lastStorageError = null;
   const syncSnapshot = () => {
     const obj: Record<string, ProjectLocalizationState> = {};
     for (const [k, v] of byProjectId.entries()) {
@@ -129,9 +149,12 @@ function hydrateFromStorage(storage: Storage | null, notify = true): void {
     syncSnapshot();
     return;
   }
-  if (raw === null) return;
+  if (raw === null) {
+    syncSnapshot();
+    return;
+  }
 
-  const scanRes = scanRawJsonSafety(raw);
+  const scanRes = scanRawJsonSafety(raw, STORAGE_JSON_LIMITS);
   if (!scanRes.ok) {
     lastStorageError = `保存データが破損しているため既定状態で起動しました（${scanRes.error}）`;
     syncSnapshot();
@@ -216,6 +239,19 @@ function commitProjectState(
 
   if (storage) {
     const serialized = serializeStoreMap(nextMap);
+    const sizeCheck = scanRawJsonSafety(serialized, STORAGE_JSON_LIMITS);
+    if (!sizeCheck.ok) {
+      const rollbackMap = new Map(byProjectId);
+      if (prevProjectState) {
+        rollbackMap.set(projectKey, prevProjectState);
+      } else {
+        rollbackMap.delete(projectKey);
+      }
+      byProjectId = rollbackMap;
+      lastStorageError = `保存データ上限を超えたため変更を中止しました（${sizeCheck.error}）`;
+      emitChange();
+      return { ok: false, error: lastStorageError };
+    }
     try {
       storage.setItem(SUBTITLE_L10N_STORAGE_KEY, serialized);
       const readBack = storage.getItem(SUBTITLE_L10N_STORAGE_KEY);
@@ -476,6 +512,13 @@ export const subtitleLocalizationActions = {
             error: "未翻訳の字幕には状態を設定できません。先に訳文を入力してください",
           };
         }
+        if (prev.text.trim().length > 0 && status === "untranslated") {
+          return {
+            ok: false,
+            error:
+              "訳文が入力されている字幕は「未翻訳」にできません。訳文を空にするか他の状態を選んでください",
+          };
+        }
         if (prev.status === status) {
           return { ok: false, error: "__NOOP__" };
         }
@@ -554,7 +597,7 @@ export const subtitleLocalizationActions = {
           if (draft.glossary.length >= MAX_GLOSSARY_ENTRIES) {
             return { ok: false, error: `用語集は最大 ${MAX_GLOSSARY_ENTRIES} 件まで登録できます` };
           }
-          const nextId = `term_${Date.now().toString(36)}_${draft.glossary.length + 1}`;
+          const nextId = nextUniqueGlossaryId(draft.glossary);
           draft.glossary.push({
             id: nextId,
             sourceTerm: res.value.sourceTerm,
