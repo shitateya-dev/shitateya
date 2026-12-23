@@ -10,6 +10,7 @@ import {
   FileText,
   FileUp,
   FolderOpen,
+  Globe,
   Merge,
   MessageSquareText,
   Paintbrush,
@@ -66,6 +67,7 @@ import {
   resolveKaraokeCueConfig,
   useKaraokeSubtitleStore,
 } from "./karaokeSubtitleStore";
+import { SubtitleLocalizationPanel } from "./SubtitleLocalizationPanel";
 import {
   type AudioContextDecodeLike,
   alignScriptLinesToSpeechRegions,
@@ -125,12 +127,13 @@ import {
   type TitleTemplateOverrides,
 } from "./titleTemplatesEngine";
 
-export type SubtitleInspectorView = "editor" | "textedit" | "templates";
+export type SubtitleInspectorView = "editor" | "textedit" | "templates" | "l10n";
 
 export interface SubtitleInspectorTabProps {
   studio: StudioStateController;
   initialView?: SubtitleInspectorView;
   textEditStorage?: Storage | null;
+  l10nStorage?: Storage | null;
   titleTemplatesStorage?: Storage | null;
   initialCustomTemplates?: readonly TitleTemplateDefinition[];
   initialSelectedTemplateId?: string;
@@ -917,6 +920,7 @@ export function SubtitleInspectorTab({
   studio,
   initialView = "editor",
   textEditStorage,
+  l10nStorage,
   titleTemplatesStorage,
   initialCustomTemplates,
   initialSelectedTemplateId,
@@ -2672,7 +2676,7 @@ export function SubtitleInspectorTab({
         role="tablist"
         data-testid="subtitle-inspector-subtabs"
         aria-label="字幕・タイトル表示切替"
-        className="sticky top-0 z-10 flex items-stretch gap-0.5 border-b border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-1.5 text-[10px]"
+        className="sticky top-0 z-10 flex items-stretch gap-0.5 overflow-x-auto border-b border-[var(--border-default)] bg-[var(--bg-panel)] px-0.5 py-1.5 text-[10px]"
       >
         <button
           type="button"
@@ -2681,7 +2685,7 @@ export function SubtitleInspectorTab({
           aria-selected={activeView === "editor"}
           title="字幕の追加・時刻調整・スタイル編集"
           onClick={() => setActiveView("editor")}
-          className={`flex h-[24px] flex-1 items-center justify-center gap-0.5 whitespace-nowrap rounded-[2px] px-1 font-medium transition-colors ${
+          className={`flex h-[24px] flex-1 items-center justify-center gap-0.5 whitespace-nowrap rounded-[2px] px-0.5 font-medium transition-colors ${
             activeView === "editor"
               ? "bg-[var(--accent-tint)] text-[var(--text-primary)] shadow-[inset_0_0_0_1px_var(--accent-focus)]"
               : "bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
@@ -2705,7 +2709,7 @@ export function SubtitleInspectorTab({
               setAutoCapOpen((open) => !open);
             }
           }}
-          className={`flex h-[24px] flex-1 items-center justify-center gap-0.5 whitespace-nowrap rounded-[2px] px-1 font-medium transition-colors ${
+          className={`flex h-[24px] flex-1 items-center justify-center gap-0.5 whitespace-nowrap rounded-[2px] px-0.5 font-medium transition-colors ${
             activeView === "editor" && autoCapOpen
               ? "bg-[var(--accent-tint)] text-[var(--text-primary)] shadow-[inset_0_0_0_1px_var(--accent-focus)]"
               : "bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
@@ -2721,7 +2725,7 @@ export function SubtitleInspectorTab({
           aria-selected={activeView === "textedit"}
           title="会話テキストの削除・並べ替えで映像・音声・字幕を同期カット編集"
           onClick={() => setActiveView("textedit")}
-          className={`flex h-[24px] flex-1 items-center justify-center gap-0.5 whitespace-nowrap rounded-[2px] px-1 font-medium transition-colors ${
+          className={`flex h-[24px] flex-1 items-center justify-center gap-0.5 whitespace-nowrap rounded-[2px] px-0.5 font-medium transition-colors ${
             activeView === "textedit"
               ? "bg-[var(--accent-tint)] text-[var(--text-primary)] shadow-[inset_0_0_0_1px_var(--accent-focus)]"
               : "bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
@@ -2737,7 +2741,7 @@ export function SubtitleInspectorTab({
           aria-selected={activeView === "templates"}
           title="モーションタイトル・テロップテンプレート一覧"
           onClick={() => setActiveView("templates")}
-          className={`flex h-[24px] flex-1 items-center justify-center gap-0.5 whitespace-nowrap rounded-[2px] px-1 font-medium transition-colors ${
+          className={`flex h-[24px] flex-1 items-center justify-center gap-0.5 whitespace-nowrap rounded-[2px] px-0.5 font-medium transition-colors ${
             activeView === "templates"
               ? "bg-[var(--accent-tint)] text-[var(--text-primary)] shadow-[inset_0_0_0_1px_var(--accent-focus)]"
               : "bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
@@ -2746,11 +2750,29 @@ export function SubtitleInspectorTab({
           <Clapperboard className="h-2.5 w-2.5 shrink-0 text-[var(--accent-focus)]" />
           <span className="whitespace-nowrap">タイトル</span>
         </button>
+        <button
+          type="button"
+          role="tab"
+          data-testid="subtitle-subtab-l10n"
+          aria-selected={activeView === "l10n"}
+          title="多言語翻訳・読了速度QC・用語集・二言語併記書き出し"
+          onClick={() => setActiveView("l10n")}
+          className={`flex h-[24px] shrink-0 items-center justify-center gap-0.5 whitespace-nowrap rounded-[2px] px-1 font-medium transition-colors ${
+            activeView === "l10n"
+              ? "bg-[var(--accent-tint)] text-[var(--text-primary)] shadow-[inset_0_0_0_1px_var(--accent-focus)]"
+              : "bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+          }`}
+        >
+          <Globe className="h-2.5 w-2.5 shrink-0 text-[var(--tone-cyan-fg)]" />
+          <span className="whitespace-nowrap">多言語</span>
+        </button>
       </div>
 
       <div className="space-y-2.5 p-2.5">
         {activeView === "textedit" ? (
           <TextBasedEditingPanel studio={studio} storage={textEditStorage} />
+        ) : activeView === "l10n" ? (
+          <SubtitleLocalizationPanel studio={studio} storage={l10nStorage} />
         ) : activeView === "templates" ? (
           <div data-testid="subtitle-templates-view" className="space-y-2">
             {titleInsertFeedback && (
