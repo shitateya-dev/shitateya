@@ -39,7 +39,10 @@ impl StudioEnvPreset {
     }
 
     pub fn from_str_key(key: &str) -> Option<Self> {
-        match key.trim().to_ascii_lowercase().as_str() {
+        if key.chars().any(is_disallowed_preset_key_char) || has_non_ascii_outer_whitespace(key) {
+            return None;
+        }
+        match key.trim_matches(' ').to_ascii_lowercase().as_str() {
             "none" | "off" => Some(Self::None),
             "studio_softbox" | "softbox" => Some(Self::StudioSoftbox),
             "warm_sunset" | "sunset" => Some(Self::WarmSunset),
@@ -62,6 +65,46 @@ impl StudioEnvPreset {
     }
 }
 
+fn is_disallowed_preset_key_char(ch: char) -> bool {
+    ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}' | '\u{feff}')
+}
+
+fn has_non_ascii_outer_whitespace(raw: &str) -> bool {
+    let inner = raw.trim_matches(' ');
+    inner.chars().next().is_some_and(char::is_whitespace)
+        || inner.chars().next_back().is_some_and(char::is_whitespace)
+}
+
+#[inline]
+fn normalize_pos_zero(v: f32) -> f32 {
+    if v == 0.0 {
+        0.0
+    } else {
+        v
+    }
+}
+
+#[inline]
+fn sanitize_radiance(v: Vec3) -> Vec3 {
+    Vec3::new(
+        if v.x.is_finite() && v.x > 0.0 {
+            v.x
+        } else {
+            0.0
+        },
+        if v.y.is_finite() && v.y > 0.0 {
+            v.y
+        } else {
+            0.0
+        },
+        if v.z.is_finite() && v.z > 0.0 {
+            v.z
+        } else {
+            0.0
+        },
+    )
+}
+
 #[inline]
 fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
     if !edge0.is_finite() || !edge1.is_finite() || !x.is_finite() || edge1 <= edge0 {
@@ -69,7 +112,7 @@ fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
     }
     let denom = (edge1 - edge0).max(1e-5);
     let t = ((x - edge0) / denom).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
+    normalize_pos_zero(t * t * (3.0 - 2.0 * t))
 }
 
 #[inline]
@@ -98,7 +141,7 @@ pub fn sample_studio_environment(preset: StudioEnvPreset, dir: Vec3, roughness: 
     let panel_energy = 1.0 / (1.0 + r * 1.9);
     let y = d.y.clamp(-1.0, 1.0);
 
-    match preset {
+    let raw = match preset {
         StudioEnvPreset::None => Vec3::ZERO,
         StudioEnvPreset::StudioSoftbox => {
             // Neutral commercial studio dome: crisp cool-white ceiling, subtle horizon, dark floor.
@@ -206,7 +249,8 @@ pub fn sample_studio_environment(preset: StudioEnvPreset, dir: Vec3, roughness: 
                 + Vec3::new(0.55, 0.85, 1.35) * (sky_glint * panel_energy * 0.75);
             env
         }
-    }
+    };
+    sanitize_radiance(raw)
 }
 
 /// Fast hemisphere diffuse irradiance approximation for studio wrap lighting on matte & semi-metal surfaces.
@@ -218,7 +262,7 @@ pub fn sample_studio_environment_irradiance(preset: StudioEnvPreset, normal: Vec
     let n = normal.normalize_or(Vec3::UNIT_Y);
     let y_t = (n.y * 0.5 + 0.5).clamp(0.0, 1.0);
     let x_t = (n.x * 0.5 + 0.5).clamp(0.0, 1.0);
-    match preset {
+    let raw = match preset {
         StudioEnvPreset::None => Vec3::ZERO,
         StudioEnvPreset::StudioSoftbox => {
             let down = Vec3::new(0.14, 0.15, 0.18);
@@ -243,7 +287,8 @@ pub fn sample_studio_environment_irradiance(preset: StudioEnvPreset, normal: Vec
             let sky = Vec3::new(0.54, 0.76, 1.08);
             ground.lerp(sky, y_t)
         }
-    }
+    };
+    sanitize_radiance(raw)
 }
 
 /// Evaluates 3-point studio rim & subtle fill lighting in linear RGB.
@@ -299,7 +344,7 @@ pub fn evaluate_studio_rim_and_fill(
     let rim = rim_color * (fresnel_rim * rim_align * rim_int * 0.85);
     let fill_ndotl = n.dot(fill_dir).max(0.0);
     let fill = fill_color * (fill_ndotl * rim_int * 0.28);
-    rim + fill
+    sanitize_radiance(rim + fill)
 }
 
 /// World-space bounding footprint of a single visible 3D object used for analytical shadow catching.
@@ -379,6 +424,13 @@ impl PreparedGroundShadow {
         if footprints.is_empty() || clamped_opacity <= 0.001 || width == 0 || height == 0 {
             return None;
         }
+        let dx_cam = f64::from(camera.target.x) - f64::from(camera.position.x);
+        let dy_cam = f64::from(camera.target.y) - f64::from(camera.position.y);
+        let dz_cam = f64::from(camera.target.z) - f64::from(camera.position.z);
+        let view_dist_sq = dx_cam * dx_cam + dy_cam * dy_cam + dz_cam * dz_cam;
+        if !view_dist_sq.is_finite() || view_dist_sq <= 1e-12 {
+            return None;
+        }
 
         let mut ground_y = f32::INFINITY;
         for fp in footprints {
@@ -389,10 +441,10 @@ impl PreparedGroundShadow {
         if !ground_y.is_finite() {
             return None;
         }
-        ground_y -= 0.002;
+        ground_y = normalize_pos_zero(ground_y - 0.002);
 
-        // If the camera is at or below the ground plane, skip rendering the ground shadow.
-        if camera.position.y <= ground_y + 0.02 {
+        // If the camera is at or below the ground plane, or vertical span overflows, skip shadow.
+        if !(camera.position.y - ground_y).is_finite() || camera.position.y <= ground_y + 0.02 {
             return None;
         }
 
@@ -418,13 +470,18 @@ impl PreparedGroundShadow {
         if !cam_right.is_finite()
             || !cam_up.is_finite()
             || !cam_forward.is_finite()
+            || cam_right.length_sq() <= 1e-8
+            || cam_up.length_sq() <= 1e-8
+            || cam_forward.length_sq() <= 1e-8
             || !half_h.is_finite()
             || !half_w.is_finite()
+            || half_h <= 0.0
+            || half_w <= 0.0
         {
             return None;
         }
 
-        let mut casters = Vec::with_capacity(footprints.len());
+        let mut casters = Vec::with_capacity(footprints.len().min(4096));
         let mut s_min_x = width;
         let mut s_max_x = 0_u32;
         let mut s_min_y = height;
@@ -449,7 +506,7 @@ impl PreparedGroundShadow {
             let cz = ((min_z + max_z) * 0.5) as f32;
             let hx = (((max_x - min_x) * 0.5) as f32).max(0.16);
             let hz = (((max_z - min_z) * 0.5) as f32).max(0.16);
-            let elevation = (min_y as f32 - ground_y).max(0.0);
+            let elevation = ((min_y - f64::from(ground_y)).max(0.0)) as f32;
             let center_h = (cy - ground_y).max(0.08);
             if !cx.is_finite()
                 || !cy.is_finite()
@@ -465,8 +522,14 @@ impl PreparedGroundShadow {
             // Key-light projected offset along the ground plane.
             let proj_scale = (center_h * 0.42).min(1.8) / (-light_ray.y).max(0.35);
             let max_shift = hx.max(hz) * 1.15;
+            if !proj_scale.is_finite() || !max_shift.is_finite() {
+                continue;
+            }
             let offset_x = (light_ray.x * proj_scale).clamp(-max_shift, max_shift);
             let offset_z = (light_ray.z * proj_scale).clamp(-max_shift, max_shift);
+            if !offset_x.is_finite() || !offset_z.is_finite() {
+                continue;
+            }
 
             let cx_cast = cx + offset_x * 0.58;
             let cz_cast = cz + offset_z * 0.58;
@@ -544,6 +607,10 @@ impl PreparedGroundShadow {
                 let inv_w = 1.0 / clip.w;
                 let sx = (clip.x * inv_w * 0.5 + 0.5) * w_f;
                 let sy = (0.5 - clip.y * inv_w * 0.5) * h_f;
+                if !sx.is_finite() || !sy.is_finite() {
+                    behind_near = true;
+                    break;
+                }
                 local_min_x = local_min_x.min(sx);
                 local_max_x = local_max_x.max(sx);
                 local_min_y = local_min_y.min(sy);
@@ -680,7 +747,7 @@ impl PreparedGroundShadow {
             }
         }
 
-        (1.0 - transmittance).clamp(0.0, 0.92)
+        normalize_pos_zero((1.0 - transmittance).clamp(0.0, 0.92))
     }
 
     /// Composites the transparent-background soft ground shadow BEHIND the already-rendered 3D
@@ -722,7 +789,7 @@ impl PreparedGroundShadow {
                 }
 
                 let shadow_a = self.sample_shadow_alpha(ox as f32 + 0.5, py_center);
-                if shadow_a <= 0.002 {
+                if !shadow_a.is_finite() || shadow_a <= 0.002 {
                     continue;
                 }
 
