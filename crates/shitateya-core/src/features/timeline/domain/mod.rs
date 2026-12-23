@@ -361,8 +361,8 @@ impl TimelineBlendMode {
     /// Evaluates W3C / FFmpeg channel blend function `B(base, top)` for normalized RGB in `[0.0, 1.0]`.
     #[inline]
     pub fn blend_channel(self, base: f64, top: f64) -> f64 {
-        let b = base.clamp(0.0, 1.0);
-        let t = top.clamp(0.0, 1.0);
+        let b = finite_or(base, 0.0).clamp(0.0, 1.0);
+        let t = finite_or(top, 0.0).clamp(0.0, 1.0);
         match self {
             Self::Normal => t,
             Self::Multiply => b * t,
@@ -454,17 +454,27 @@ pub fn fit_target_box(
     zoom: f64,
     rotation_deg: f64,
 ) -> (f64, f64) {
-    let frame_w = (f64::from(canvas_w) * zoom).max(2.0);
-    let frame_h = (f64::from(canvas_h) * zoom).max(2.0);
+    let safe_zoom = finite_or(zoom, 1.0);
+    let safe_rot = finite_or(rotation_deg, 0.0);
+    let frame_w = finite_or(f64::from(canvas_w) * safe_zoom, f64::from(canvas_w)).max(2.0);
+    let frame_h = finite_or(f64::from(canvas_h) * safe_zoom, f64::from(canvas_h)).max(2.0);
     match fit_mode {
         ClipFitMode::Contain => (frame_w, frame_h),
         ClipFitMode::Cover => {
-            let rad = rotation_deg.to_radians();
+            let rad = safe_rot.to_radians();
             let (cos, sin) = (rad.cos().abs(), rad.sin().abs());
             // Snap float noise so 0/90/180/270 degrees keep exact canvas-sized boxes.
             let (cos, sin) = (snap_unit(cos), snap_unit(sin));
             (frame_w * cos + frame_h * sin, frame_w * sin + frame_h * cos)
         }
+    }
+}
+
+fn finite_or(value: f64, fallback: f64) -> f64 {
+    if value.is_finite() {
+        value
+    } else {
+        fallback
     }
 }
 
@@ -623,7 +633,7 @@ impl EasingKind {
     }
 
     pub fn apply(self, u: f64) -> f64 {
-        let t = u.clamp(0.0, 1.0);
+        let t = finite_or(u, 0.0).clamp(0.0, 1.0);
         match self {
             Self::Linear => t,
             Self::EaseIn => t * t,
@@ -637,10 +647,10 @@ impl EasingKind {
                 }
             }
             Self::CubicBezier { x1, y1, x2, y2 } => evaluate_cubic_bezier(
-                x1.clamp(0.0, 1.0),
-                y1.clamp(-2.5, 3.5),
-                x2.clamp(0.0, 1.0),
-                y2.clamp(-2.5, 3.5),
+                finite_or(x1, 0.0).clamp(0.0, 1.0),
+                finite_or(y1, 0.0).clamp(-2.5, 3.5),
+                finite_or(x2, 1.0).clamp(0.0, 1.0),
+                finite_or(y2, 1.0).clamp(-2.5, 3.5),
                 t,
             ),
         }
@@ -1092,7 +1102,10 @@ impl TimelineClip {
     }
 
     pub fn effective_audio_gain_db(&self) -> f64 {
-        self.volume_db + self.audio_gain_db
+        finite_or(
+            finite_or(self.volume_db, 0.0) + finite_or(self.audio_gain_db, 0.0),
+            0.0,
+        )
     }
 
     pub fn effective_speed(&self) -> f64 {
@@ -1100,7 +1113,13 @@ impl TimelineClip {
             .iter()
             .rev()
             .find(|effect| effect.enabled && effect.kind == EffectKind::Speed)
-            .map_or(1.0, |effect| effect.intensity.clamp(0.1, 8.0))
+            .map_or(1.0, |effect| {
+                if effect.intensity.is_finite() {
+                    effect.intensity.clamp(0.1, 8.0)
+                } else {
+                    1.0
+                }
+            })
     }
 
     pub fn evaluate_transform_at(&self, local_time_ms: u32) -> ClipTransform {
@@ -1312,7 +1331,10 @@ pub struct TimelineTrack {
 
 impl TimelineTrack {
     pub fn effective_gain_db(&self) -> f64 {
-        self.volume_db + self.gain_db
+        finite_or(
+            finite_or(self.volume_db, 0.0) + finite_or(self.gain_db, 0.0),
+            0.0,
+        )
     }
 
     pub fn validate(&self) -> Result<(), TimelineError> {
