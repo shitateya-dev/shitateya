@@ -3,6 +3,7 @@ import {
   BookOpen,
   Clapperboard,
   Compass,
+  Download,
   ExternalLink,
   Film,
   Image as ImageIcon,
@@ -10,10 +11,14 @@ import {
   MapPin,
   Network,
   Plus,
+  Redo2,
   RotateCcw,
+  Search,
   Sparkles,
   Trash2,
+  Undo2,
   Upload,
+  X,
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
@@ -38,6 +43,14 @@ import {
   applyWorldbuildingGraphMapDemo,
 } from "./worldGraphMapPresets";
 import { useWorldGraphMapState, worldGraphMapActions } from "./worldGraphMapStore";
+import {
+  buildWorldStageMapCsv,
+  buildWorldStageMapJson,
+  buildWorldStageMapMarkdown,
+  filterWorldStageMapPins,
+  planWorldStageMapImport,
+  type WorldStageMapImportPolicy,
+} from "./worldStageMapExport";
 
 export interface WorldStageMapPanelProps {
   context: WorldBibleContext;
@@ -52,6 +65,8 @@ export interface WorldStageMapPanelProps {
   onJumpToCastingCut: (clipId: string, sceneId: string | null) => void;
   onJumpToCastingScene: (sceneId: string) => void;
   onCreateEntry: (kind: WorldBibleEntryKind) => void;
+  /** Optional initial expanded state for the export/share drawer */
+  defaultExchangeOpen?: boolean;
 }
 
 const PRESET_ORDER: readonly Exclude<WorldKindPresetId, "custom">[] = [
@@ -61,6 +76,11 @@ const PRESET_ORDER: readonly Exclude<WorldKindPresetId, "custom">[] = [
 ];
 
 const PIN_COLORS: readonly WorldMapPinColor[] = ["emerald", "sky", "amber", "rose", "violet"];
+
+const DISABLED_CONTROL_CLS =
+  "disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]";
+
+type ExportFormat = "markdown" | "csv" | "json";
 
 export function WorldStageMapPanel({
   context,
@@ -75,16 +95,39 @@ export function WorldStageMapPanel({
   onJumpToCastingCut,
   onJumpToCastingScene,
   onCreateEntry,
+  defaultExchangeOpen = false,
 }: WorldStageMapPanelProps) {
   const graphState = useWorldGraphMapState();
   const [zoom, setZoom] = useState(1);
   const [placingLocationId, setPlacingLocationId] = useState<string | null>(null);
   const [draggingPinId, setDraggingPinId] = useState<string | null>(null);
+  const [dragOrigin, setDragOrigin] = useState<{
+    readonly pinId: string;
+    readonly xPercent: number;
+    readonly yPercent: number;
+  } | null>(null);
   const [dragPinPreview, setDragPinPreview] = useState<{
     readonly pinId: string;
     readonly xPercent: number;
     readonly yPercent: number;
   } | null>(null);
+
+  // Pin search & filter state
+  const [searchQuery, setSearchQuery] = useState("");
+  const [colorFilter, setColorFilter] = useState<WorldMapPinColor | "all">("all");
+  const [cutsOnlyFilter, setCutsOnlyFilter] = useState(false);
+
+  // Export / Import drawer state
+  const [exchangeOpen, setExchangeOpen] = useState(defaultExchangeOpen);
+  const [exportFormat, setExportFormat] = useState<ExportFormat>("markdown");
+  const [exportOutputText, setExportOutputText] = useState("");
+  const [importJsonText, setImportJsonText] = useState("");
+  const [importPolicy, setImportPolicy] = useState<WorldStageMapImportPolicy>("skip");
+  const [exchangeFeedback, setExchangeFeedback] = useState<{
+    readonly kind: "ok" | "error";
+    readonly text: string;
+  } | null>(null);
+
   const mapBoardRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -101,17 +144,31 @@ export function WorldStageMapPanel({
     [castingDocument, context, graphState.document, libraryEntries, timeline, visibleEntries],
   );
 
+  const filteredPins = useMemo(
+    () =>
+      filterWorldStageMapPins(mapView.pins, {
+        query: searchQuery,
+        color: colorFilter,
+        cutsOnly: cutsOnlyFilter,
+      }),
+    [mapView.pins, searchQuery, colorFilter, cutsOnlyFilter],
+  );
+
+  const hasActiveFilter = searchQuery.trim().length > 0 || colorFilter !== "all" || cutsOnlyFilter;
+
   const selectedPin: ResolvedMapPin | null = useMemo(() => {
     if (graphState.selectedPinId) {
       const exact = mapView.pins.find((p) => p.pin.pinId === graphState.selectedPinId);
       if (exact) return exact;
     }
-    return mapView.pins[0] ?? null;
-  }, [graphState.selectedPinId, mapView.pins]);
+    return filteredPins[0] ?? mapView.pins[0] ?? null;
+  }, [filteredPins, graphState.selectedPinId, mapView.pins]);
 
   const activePresetMeta =
     graphState.activePreset !== "custom" ? WORLD_KIND_PRESETS[graphState.activePreset] : null;
   const isCommercialMode = graphState.activePreset === "commercial";
+  const canUndo = graphState.past.length > 0;
+  const canRedo = graphState.future.length > 0;
 
   const computePercentFromPointer = (clientX: number, clientY: number) => {
     const board = mapBoardRef.current;
@@ -143,12 +200,14 @@ export function WorldStageMapPanel({
   ) => {
     event.stopPropagation();
     worldGraphMapActions.selectPin(pinItem.pin.pinId);
-    setDraggingPinId(pinItem.pin.pinId);
-    setDragPinPreview({
+    const origin = {
       pinId: pinItem.pin.pinId,
       xPercent: pinItem.pin.xPercent,
       yPercent: pinItem.pin.yPercent,
-    });
+    };
+    setDraggingPinId(pinItem.pin.pinId);
+    setDragOrigin(origin);
+    setDragPinPreview(origin);
   };
 
   const handleBoardPointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
@@ -158,10 +217,20 @@ export function WorldStageMapPanel({
   };
 
   const handleBoardPointerUp = () => {
-    if (draggingPinId && dragPinPreview) {
-      worldGraphMapActions.movePin(draggingPinId, dragPinPreview.xPercent, dragPinPreview.yPercent);
+    if (draggingPinId && dragPinPreview && dragOrigin) {
+      const movedX = Math.abs(dragPinPreview.xPercent - dragOrigin.xPercent);
+      const movedY = Math.abs(dragPinPreview.yPercent - dragOrigin.yPercent);
+      // Avoid polluting Undo history on plain click / zero-distance pointer release
+      if (movedX > 0.05 || movedY > 0.05) {
+        worldGraphMapActions.movePin(
+          draggingPinId,
+          dragPinPreview.xPercent,
+          dragPinPreview.yPercent,
+        );
+      }
     }
     setDraggingPinId(null);
+    setDragOrigin(null);
     setDragPinPreview(null);
   };
 
@@ -192,6 +261,85 @@ export function WorldStageMapPanel({
     });
   };
 
+  const handleClearFilters = () => {
+    setSearchQuery("");
+    setColorFilter("all");
+    setCutsOnlyFilter(false);
+  };
+
+  const handleGenerateExport = (format: ExportFormat) => {
+    setExportFormat(format);
+    const targetPins = mapView.pins;
+    if (format === "markdown") {
+      setExportOutputText(buildWorldStageMapMarkdown(mapView.mapConfig, targetPins));
+      setExchangeFeedback({
+        kind: "ok",
+        text: `文書形式（Markdown）で ${targetPins.length} 件の地点一覧を書き出しました。`,
+      });
+    } else if (format === "csv") {
+      setExportOutputText(buildWorldStageMapCsv(mapView.mapConfig, targetPins));
+      setExchangeFeedback({
+        kind: "ok",
+        text: `表計算形式（CSV）で ${targetPins.length} 件の地点一覧を書き出しました。`,
+      });
+    } else {
+      setExportOutputText(buildWorldStageMapJson(mapView.mapConfig, targetPins));
+      setExchangeFeedback({
+        kind: "ok",
+        text: `共有形式（JSON）で ${targetPins.length} 件の配置データを書き出しました。`,
+      });
+    }
+  };
+
+  const handleCopyExport = async () => {
+    if (!exportOutputText) return;
+    try {
+      await navigator.clipboard?.writeText(exportOutputText);
+      setExchangeFeedback({ kind: "ok", text: "書き出し内容をクリップボードへ複製しました。" });
+    } catch {
+      setExchangeFeedback({
+        kind: "error",
+        text: "クリップボードへ複製できませんでした。下の欄から選択してコピーしてください。",
+      });
+    }
+  };
+
+  const handleImportLayout = () => {
+    const locationEntries = visibleEntries.filter((e) => e.kind === "location");
+    const plan = planWorldStageMapImport(
+      importJsonText,
+      importPolicy,
+      locationEntries,
+      mapView.pins,
+      isCommercialMode ? "amber" : "emerald",
+    );
+    if (!plan.ok) {
+      setExchangeFeedback({ kind: "error", text: plan.error ?? plan.summary });
+      return;
+    }
+    if (plan.mapTitle || plan.scaleLabel) {
+      worldGraphMapActions.updateMapConfig({
+        ...(plan.mapTitle ? { mapTitle: plan.mapTitle } : {}),
+        ...(plan.scaleLabel ? { scaleLabel: plan.scaleLabel } : {}),
+      });
+    }
+    for (const item of plan.items) {
+      worldGraphMapActions.placePin({
+        ...(item.existingPinId ? { pinId: item.existingPinId } : {}),
+        locationEntryId: item.locationEntryId,
+        xPercent: item.xPercent,
+        yPercent: item.yPercent,
+        color: item.color,
+        regionNote: item.regionNote,
+      });
+    }
+    const missingNote =
+      plan.missingLocations.length > 0
+        ? `（未登録: ${plan.missingLocations.slice(0, 3).join("、")}${plan.missingLocations.length > 3 ? " ほか" : ""}）`
+        : "";
+    setExchangeFeedback({ kind: "ok", text: `${plan.summary}${missingNote}` });
+  };
+
   return (
     <section
       data-testid="world-stage-map-panel"
@@ -212,7 +360,7 @@ export function WorldStageMapPanel({
             data-testid="world-map-title-input"
             value={mapView.mapConfig.mapTitle}
             onChange={(e) => worldGraphMapActions.updateMapConfig({ mapTitle: e.target.value })}
-            className="h-[24px] w-[180px] rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-[10.5px] font-medium text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+            className="h-[24px] w-[160px] rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-[10.5px] font-medium text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
           />
 
           <fieldset
@@ -243,6 +391,47 @@ export function WorldStageMapPanel({
         </div>
 
         <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+          {/* Undo / Redo Buttons (backed by worldGraphMapStore history) */}
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              data-testid="world-map-undo-btn"
+              disabled={!canUndo}
+              onClick={() => worldGraphMapActions.undo()}
+              title="直前の地図操作を元に戻す"
+              className={`inline-flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${DISABLED_CONTROL_CLS}`}
+            >
+              <Undo2 className="h-3 w-3 shrink-0" />
+              <span>戻す</span>
+            </button>
+            <button
+              type="button"
+              data-testid="world-map-redo-btn"
+              disabled={!canRedo}
+              onClick={() => worldGraphMapActions.redo()}
+              title="取り消した地図操作をやり直す"
+              className={`inline-flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${DISABLED_CONTROL_CLS}`}
+            >
+              <Redo2 className="h-3 w-3 shrink-0" />
+              <span>やり直す</span>
+            </button>
+          </div>
+
+          <button
+            type="button"
+            data-testid="world-map-exchange-toggle"
+            aria-expanded={exchangeOpen}
+            onClick={() => setExchangeOpen((prev) => !prev)}
+            className={`inline-flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[3px] border px-2 text-[10px] font-medium ${
+              exchangeOpen
+                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            }`}
+          >
+            <Download className="h-3 w-3 shrink-0 text-[var(--accent-focus)]" />
+            <span>一覧書出・共有</span>
+          </button>
+
           <input
             ref={fileInputRef}
             type="file"
@@ -254,7 +443,7 @@ export function WorldStageMapPanel({
             type="button"
             data-testid="world-map-upload-image-btn"
             onClick={() => fileInputRef.current?.click()}
-            className="inline-flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            className="inline-flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
           >
             <Upload className="h-3 w-3 text-[var(--accent-focus)]" />
             <span>背景地図画像を読み込み</span>
@@ -270,7 +459,7 @@ export function WorldStageMapPanel({
                   backgroundImageName: null,
                 })
               }
-              className="inline-flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10.5px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              className="inline-flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             >
               <span>内蔵グリッドに戻す</span>
             </button>
@@ -280,7 +469,7 @@ export function WorldStageMapPanel({
             type="button"
             data-testid="world-map-add-location-btn"
             onClick={() => onCreateEntry("location")}
-            className="inline-flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            className="inline-flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
           >
             <Plus className="h-3 w-3 text-[var(--accent-focus)]" />
             <span>{isCommercialMode ? "撮影場所を追加" : "場所設定を追加"}</span>
@@ -315,6 +504,110 @@ export function WorldStageMapPanel({
               <RotateCcw className="h-3 w-3" />
             </button>
           </div>
+        </div>
+      </div>
+
+      {/* Pin Search & Filter Bar */}
+      <div
+        data-testid="world-map-filter-bar"
+        className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-panel)] px-3 py-1.5 text-[10px]"
+      >
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <div className="relative min-w-0">
+            <Search
+              aria-hidden="true"
+              className="pointer-events-none absolute top-1/2 left-2 h-3 w-3 -translate-y-1/2 text-[var(--text-muted)]"
+            />
+            <input
+              type="search"
+              value={searchQuery}
+              data-testid="world-map-search-input"
+              aria-label="地点ピンを検索"
+              placeholder="場所名・移動メモで検索"
+              onChange={(e) => setSearchQuery(e.target.value)}
+              className="h-[24px] w-[190px] rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-canvas)] py-0.5 pr-2 pl-6 text-[10px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)]"
+            />
+          </div>
+
+          <fieldset
+            className="m-0 flex items-center gap-1 border-0 p-0"
+            aria-label="ピン色で絞り込み"
+          >
+            <button
+              type="button"
+              data-testid="world-map-filter-color-all"
+              aria-pressed={colorFilter === "all"}
+              onClick={() => setColorFilter("all")}
+              className={`h-[22px] whitespace-nowrap rounded-[3px] border px-1.5 text-[10px] font-medium ${
+                colorFilter === "all"
+                  ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                  : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              全色
+            </button>
+            {PIN_COLORS.map((colorKey) => {
+              const meta = WORLD_MAP_PIN_COLOR_META[colorKey];
+              const active = colorFilter === colorKey;
+              return (
+                <button
+                  key={colorKey}
+                  type="button"
+                  data-testid={`world-map-filter-color-${colorKey}`}
+                  aria-label={`${meta.labelJa}のピンで絞り込み`}
+                  aria-pressed={active}
+                  onClick={() => setColorFilter(active ? "all" : colorKey)}
+                  title={meta.labelJa}
+                  className={`flex h-[22px] w-[22px] items-center justify-center rounded-[3px] border ${
+                    active
+                      ? "border-[var(--accent-focus)] bg-[var(--accent-tint)]"
+                      : "border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-default)]"
+                  }`}
+                >
+                  <span
+                    aria-hidden="true"
+                    style={{ backgroundColor: meta.hex }}
+                    className="h-3 w-3 rounded-full border border-[var(--border-default)]"
+                  />
+                </button>
+              );
+            })}
+          </fieldset>
+
+          <button
+            type="button"
+            data-testid="world-map-filter-cuts-only"
+            aria-pressed={cutsOnlyFilter}
+            onClick={() => setCutsOnlyFilter((prev) => !prev)}
+            className={`inline-flex h-[22px] items-center gap-1 whitespace-nowrap rounded-[3px] border px-2 text-[10px] font-medium ${
+              cutsOnlyFilter
+                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            <Clapperboard className="h-3 w-3 shrink-0" />
+            <span>登場カットあり</span>
+          </button>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-1.5">
+          <span
+            data-testid="world-map-filter-count"
+            className="whitespace-nowrap rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10px] font-medium tabular-nums text-[var(--text-secondary)]"
+          >
+            表示 {filteredPins.length} / {mapView.pins.length} 件
+          </span>
+          {hasActiveFilter && (
+            <button
+              type="button"
+              data-testid="world-map-filter-clear"
+              onClick={handleClearFilters}
+              className="inline-flex h-[22px] items-center gap-0.5 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            >
+              <X className="h-3 w-3 shrink-0" />
+              <span>条件を解除</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -469,7 +762,7 @@ export function WorldStageMapPanel({
                       y="-21"
                       textAnchor="middle"
                       fill="var(--text-secondary)"
-                      fontSize="9"
+                      fontSize="10"
                       fontWeight="700"
                     >
                       N
@@ -488,7 +781,7 @@ export function WorldStageMapPanel({
               </div>
 
               {/* Interactive Location Pins (SSOT by locationEntryId) */}
-              {mapView.pins.map((item) => {
+              {filteredPins.map((item) => {
                 const isSelected = selectedPin?.pin.pinId === item.pin.pinId;
                 const pos =
                   dragPinPreview && dragPinPreview.pinId === item.pin.pinId
@@ -517,8 +810,8 @@ export function WorldStageMapPanel({
                   >
                     <div className="flex flex-col items-center gap-1">
                       <span
-                        style={{ backgroundColor: colorMeta.hex }}
-                        className={`flex h-7 w-7 items-center justify-center rounded-full border-2 border-[var(--bg-surface)] text-white shadow-md transition-transform ${
+                        style={{ borderColor: colorMeta.hex }}
+                        className={`flex h-7 w-7 items-center justify-center rounded-full border-[3px] bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-md transition-transform ${
                           isSelected
                             ? "scale-115 ring-2 ring-[var(--accent-focus)]"
                             : "group-hover:scale-110"
@@ -533,9 +826,14 @@ export function WorldStageMapPanel({
                             : "border-[var(--border-default)] bg-[var(--bg-surface)]/95 text-[var(--text-primary)]"
                         }`}
                       >
+                        <span
+                          aria-hidden="true"
+                          style={{ backgroundColor: colorMeta.hex }}
+                          className="inline-block h-2 w-2 shrink-0 rounded-full"
+                        />
                         <span>{item.locationEntry.title}</span>
                         {item.appearingCuts.length > 0 && (
-                          <span className="rounded-[2px] bg-[var(--accent-tint)] px-1 text-[9.5px] tabular-nums text-[var(--accent-focus)]">
+                          <span className="rounded-[2px] bg-[var(--accent-tint)] px-1 text-[10px] tabular-nums text-[var(--text-primary)]">
                             {item.appearingCuts.length}カット
                           </span>
                         )}
@@ -544,6 +842,28 @@ export function WorldStageMapPanel({
                   </button>
                 );
               })}
+
+              {/* Filtered Empty State Overlay */}
+              {mapView.pins.length > 0 && filteredPins.length === 0 && !placingLocationId && (
+                <div
+                  data-testid="world-map-filtered-empty"
+                  className="pointer-events-auto absolute inset-0 flex flex-col items-center justify-center gap-2 bg-[var(--bg-canvas)]/60 p-6 text-center backdrop-blur-[1px]"
+                >
+                  <div className="max-w-sm space-y-2 rounded-[8px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-4 shadow-md">
+                    <p className="text-[11px] font-medium text-[var(--text-primary)]">
+                      絞り込み条件に一致する地点ピンはありません。
+                    </p>
+                    <button
+                      type="button"
+                      onClick={handleClearFilters}
+                      className="inline-flex h-[26px] items-center gap-1 rounded-[4px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2.5 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                    >
+                      <X className="h-3 w-3" />
+                      <span>条件を解除</span>
+                    </button>
+                  </div>
+                </div>
+              )}
 
               {/* Empty Map Guidance Overlay */}
               {mapView.pins.length === 0 && !placingLocationId && (
@@ -611,6 +931,132 @@ export function WorldStageMapPanel({
           className="flex w-[340px] shrink-0 flex-col overflow-hidden border-l border-[var(--border-default)] bg-[var(--bg-panel)] xl:w-[376px]"
         >
           <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3">
+            {/* Export & JSON Layout Share Drawer */}
+            {exchangeOpen && (
+              <div
+                data-testid="world-map-exchange-drawer"
+                className="space-y-2 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2.5 text-[10px]"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-1">
+                  <span className="font-semibold text-[var(--text-primary)]">
+                    ロケ・舞台一覧の書き出しと共有
+                  </span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      data-testid="world-map-export-md-btn"
+                      onClick={() => handleGenerateExport("markdown")}
+                      className={`rounded-[3px] border px-1.5 py-0.5 text-[10px] font-medium ${
+                        exportFormat === "markdown" && exportOutputText
+                          ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                          : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                      }`}
+                    >
+                      Markdown
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="world-map-export-csv-btn"
+                      onClick={() => handleGenerateExport("csv")}
+                      className={`rounded-[3px] border px-1.5 py-0.5 text-[10px] font-medium ${
+                        exportFormat === "csv" && exportOutputText
+                          ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                          : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                      }`}
+                    >
+                      CSV
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="world-map-export-json-btn"
+                      onClick={() => handleGenerateExport("json")}
+                      className={`rounded-[3px] border px-1.5 py-0.5 text-[10px] font-medium ${
+                        exportFormat === "json" && exportOutputText
+                          ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                          : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                      }`}
+                    >
+                      JSON
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!exportOutputText}
+                      data-testid="world-map-copy-export-btn"
+                      onClick={handleCopyExport}
+                      className={`rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${DISABLED_CONTROL_CLS}`}
+                    >
+                      複製
+                    </button>
+                  </div>
+                </div>
+
+                {exportOutputText && (
+                  <textarea
+                    readOnly
+                    rows={4}
+                    value={exportOutputText}
+                    data-testid="world-map-export-textarea"
+                    aria-label="書き出した一覧データ"
+                    className="font-timecode w-full resize-y rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-1.5 text-[10px] leading-snug text-[var(--text-primary)] outline-none"
+                  />
+                )}
+
+                <div className="space-y-1.5 border-t border-[var(--border-subtle)] pt-2">
+                  <div className="flex flex-wrap items-center justify-between gap-1">
+                    <label
+                      htmlFor="world-map-import-policy-select"
+                      className="text-[10px] font-medium text-[var(--text-secondary)]"
+                    >
+                      重複時の扱い
+                    </label>
+                    <select
+                      id="world-map-import-policy-select"
+                      value={importPolicy}
+                      data-testid="world-map-import-policy-select"
+                      onChange={(e) => setImportPolicy(e.target.value as WorldStageMapImportPolicy)}
+                      className="rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
+                    >
+                      <option value="skip">既存ピンを維持（スキップ）</option>
+                      <option value="overwrite">座標・色・メモを上書き</option>
+                      <option value="unpinned_only">未配置地点のみ追加</option>
+                    </select>
+                  </div>
+                  <textarea
+                    rows={3}
+                    value={importJsonText}
+                    data-testid="world-map-import-textarea"
+                    placeholder="受け取った共有データ（JSON）を貼り付け"
+                    aria-label="取り込む地図配置データ"
+                    onChange={(e) => setImportJsonText(e.target.value)}
+                    className="font-timecode w-full resize-y rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-1.5 text-[10px] leading-snug text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)]"
+                  />
+                  <button
+                    type="button"
+                    data-testid="world-map-import-json-btn"
+                    onClick={handleImportLayout}
+                    className="flex w-full items-center justify-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 py-1 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                  >
+                    <Upload className="h-3 w-3 shrink-0" />
+                    <span>地図配置を取り込む</span>
+                  </button>
+                </div>
+
+                {exchangeFeedback && (
+                  <p
+                    data-testid="world-map-exchange-feedback"
+                    role={exchangeFeedback.kind === "error" ? "alert" : "status"}
+                    className={`m-0 rounded-[3px] border px-2 py-1 text-[10px] leading-snug ${
+                      exchangeFeedback.kind === "error"
+                        ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
+                        : "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
+                    }`}
+                  >
+                    {exchangeFeedback.text}
+                  </p>
+                )}
+              </div>
+            )}
+
             {/* Unpinned Location Tray */}
             {mapView.unpinnedLocationEntries.length > 0 && (
               <div className="space-y-1.5 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2.5">
@@ -634,7 +1080,7 @@ export function WorldStageMapPanel({
                           type="button"
                           data-testid={`world-map-place-mode-${loc.entryId}`}
                           onClick={() => setPlacingLocationId(loc.entryId)}
-                          className="rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[9.5px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)]"
+                          className="rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)]"
                         >
                           位置を選んで配置
                         </button>
@@ -642,7 +1088,7 @@ export function WorldStageMapPanel({
                           type="button"
                           data-testid={`world-map-quick-place-${loc.entryId}`}
                           onClick={() => handleQuickPlaceLocation(loc.entryId, idx)}
-                          className="rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-1.5 py-0.5 text-[9.5px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                          className="rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                         >
                           配置
                         </button>
@@ -660,7 +1106,7 @@ export function WorldStageMapPanel({
                 <div className="space-y-2 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-3">
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0 space-y-0.5">
-                      <span className="inline-flex items-center gap-1 rounded-[3px] border border-emerald-500/45 bg-emerald-500/15 px-1.5 py-0.5 text-[9.5px] font-semibold text-[var(--badge-main-fg)]">
+                      <span className="inline-flex items-center gap-1 rounded-[3px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--tone-emerald-fg)]">
                         <MapPin className="h-2.5 w-2.5" />
                         <span>{isCommercialMode ? "撮影場所" : "場所・舞台"}</span>
                       </span>
@@ -680,7 +1126,7 @@ export function WorldStageMapPanel({
                       type="button"
                       aria-label="地図からこの地点ピンを外す"
                       onClick={() => worldGraphMapActions.removePin(selectedPin.pin.pinId)}
-                      className="rounded-[3px] border border-[var(--border-default)] p-1 text-[var(--text-secondary)] hover:border-rose-500/50 hover:text-[var(--badge-bonus-fg)]"
+                      className="rounded-[3px] border border-[var(--border-default)] p-1 text-[var(--text-secondary)] hover:border-[var(--btn-danger-border)] hover:bg-[var(--btn-danger-bg)] hover:text-[var(--btn-danger-fg)]"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </button>
@@ -754,10 +1200,10 @@ export function WorldStageMapPanel({
                                 })
                               }
                               style={{ backgroundColor: meta.hex }}
-                              className={`h-4 w-4 rounded-full border-2 border-[var(--bg-surface)] ${
+                              className={`h-4 w-4 rounded-full border-2 border-[var(--bg-surface)] transition-transform ${
                                 active
-                                  ? "ring-2 ring-[var(--accent-focus)]"
-                                  : "opacity-75 hover:opacity-100"
+                                  ? "scale-110 ring-2 ring-[var(--accent-focus)]"
+                                  : "hover:scale-105"
                               }`}
                             />
                           );
@@ -828,7 +1274,7 @@ export function WorldStageMapPanel({
                                 className="h-11 w-14 shrink-0 rounded-[3px] border border-[var(--border-default)] object-cover"
                               />
                             ) : (
-                              <div className="flex h-11 w-14 shrink-0 items-center justify-center rounded-[3px] border border-amber-500/45 bg-amber-500/10 text-[var(--badge-warn-fg)]">
+                              <div className="flex h-11 w-14 shrink-0 items-center justify-center rounded-[3px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]">
                                 <AlertTriangle className="h-4 w-4" />
                               </div>
                             )}
@@ -841,7 +1287,7 @@ export function WorldStageMapPanel({
                                 {sample.ref.note ? ` · ${sample.ref.note}` : ""}
                               </p>
                               {sample.status === "missing" && (
-                                <p className="text-[9.5px] font-medium text-[var(--badge-warn-fg)]">
+                                <p className="text-[10px] font-medium text-[var(--tone-amber-fg)]">
                                   共有ライブラリーで見本が未検出です
                                 </p>
                               )}
@@ -887,7 +1333,7 @@ export function WorldStageMapPanel({
                           type="button"
                           data-testid={`world-map-jump-scene-${scene.sceneId}`}
                           onClick={() => onJumpToCastingScene(scene.sceneId)}
-                          className="inline-flex items-center gap-1 rounded-[3px] border border-violet-500/45 bg-violet-500/15 px-1.5 py-0.5 text-[9.5px] font-semibold text-[var(--badge-teaser-fg)] hover:opacity-90"
+                          className="inline-flex items-center gap-1 rounded-[3px] border border-[var(--tone-purple-border)] bg-[var(--tone-purple-bg)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--tone-purple-fg)] hover:bg-[var(--tone-purple-bg-hover)]"
                         >
                           <span>場面: {scene.sceneTitle}</span>
                           <ExternalLink className="h-2.5 w-2.5" />
@@ -915,7 +1361,7 @@ export function WorldStageMapPanel({
                               <Film className="h-3 w-3 shrink-0 text-[var(--accent-focus)]" />
                               <span className="truncate">{cut.clipName}</span>
                             </span>
-                            <span className="inline-flex shrink-0 items-center gap-1 text-[9.5px] font-medium text-[var(--accent-focus)]">
+                            <span className="inline-flex shrink-0 items-center gap-1 text-[10px] font-medium text-[var(--accent-focus)]">
                               <span>カットを開く</span>
                               <ExternalLink className="h-2.5 w-2.5" />
                             </span>
@@ -925,7 +1371,7 @@ export function WorldStageMapPanel({
                             {cut.timeOfDay && <span>· {cut.timeOfDay}</span>}
                             {cut.weather && <span>· {cut.weather}</span>}
                             {cut.sourceLevel && (
-                              <span className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 text-[9px]">
+                              <span className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 text-[10px]">
                                 {CASTING_SCOPE_META[cut.sourceLevel].shortLabelJa}指定
                               </span>
                             )}
@@ -935,7 +1381,7 @@ export function WorldStageMapPanel({
                               {cut.castMembers.map((member) => (
                                 <span
                                   key={member.entryId}
-                                  className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[9.5px] font-medium text-[var(--text-primary)]"
+                                  className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-primary)]"
                                 >
                                   {member.displayTitle}
                                   {member.costumeOrColor ? `（${member.costumeOrColor}）` : ""}
