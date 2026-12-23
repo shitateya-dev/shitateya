@@ -367,7 +367,7 @@ export function LiquifyPanel({
             aria-hidden="true"
             className={`inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-[2px] border ${
               isActive
-                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--accent-focus)]"
+                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--tone-blue-fg)]"
                 : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-muted)]"
             }`}
           >
@@ -378,11 +378,11 @@ export function LiquifyPanel({
           </span>
           <span
             data-testid="liquify-status-badge"
-            className={`shrink-0 rounded-[2px] px-1 py-0 text-[9px] font-medium ${
+            className={`shrink-0 rounded-[2px] px-1 py-0 text-[10px] font-medium ${
               !safeConfig.enabled
-                ? "bg-[rgba(217,164,65,0.14)] text-[var(--status-warn)]"
+                ? "bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
                 : isActive
-                  ? "bg-[var(--accent-tint)] text-[var(--accent-focus)]"
+                  ? "bg-[var(--accent-tint)] text-[var(--tone-blue-fg)]"
                   : "bg-[var(--bg-panel)] text-[var(--text-muted)]"
             }`}
           >
@@ -401,10 +401,10 @@ export function LiquifyPanel({
               safeConfig.enabled ? "ゆがみ補正を一時無効にして元画像を確認" : "ゆがみ補正を有効化"
             }
             onClick={handleToggleMaster}
-            className={`flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors disabled:opacity-45 ${
+            className={`flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
               safeConfig.enabled
                 ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
-                : "border-[var(--status-warn)] bg-[rgba(217,164,65,0.14)] text-[var(--status-warn)]"
+                : "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
             }`}
           >
             {safeConfig.enabled ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
@@ -418,7 +418,7 @@ export function LiquifyPanel({
             onClick={handleReset}
             title="ゆがみ補正のストロークと強度をすべて初期状態へ戻す"
             aria-label="ゆがみ補正をリセット"
-            className="flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--status-danger)] hover:text-[var(--status-danger)] disabled:cursor-not-allowed disabled:opacity-40"
+            className="flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--btn-danger-border)] hover:text-[var(--btn-danger-fg)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
             <RotateCcw className="h-2.5 w-2.5 shrink-0" />
             <span>リセット</span>
@@ -429,7 +429,7 @@ export function LiquifyPanel({
       {!safeConfig.enabled && (
         <div
           data-testid="liquify-disabled-banner"
-          className="rounded-[2px] border border-[var(--status-warn)] bg-[rgba(217,164,65,0.1)] px-2 py-1 text-[10px] text-[var(--status-warn)]"
+          className="rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-2 py-1 text-[10px] text-[var(--tone-amber-fg)]"
         >
           一時無効中 — 元画像の形のまま表示しています
         </div>
@@ -439,7 +439,7 @@ export function LiquifyPanel({
       <div className="space-y-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5">
         <div className="flex items-center justify-between gap-1 text-[10px] text-[var(--text-secondary)]">
           <span className="font-medium">ブラシ種別</span>
-          <span className="truncate text-[9px] text-[var(--text-muted)]">
+          <span className="truncate text-[10px] text-[var(--text-muted)]">
             {activeModeMeta.label}
           </span>
         </div>
@@ -456,7 +456,7 @@ export function LiquifyPanel({
                 aria-pressed={selected}
                 title={item.description}
                 onClick={() => setActiveMode(item.id)}
-                className={`h-[22px] shrink-0 rounded-[2px] border px-1.5 text-[10px] font-medium whitespace-nowrap transition-colors disabled:opacity-45 ${
+                className={`h-[22px] shrink-0 rounded-[2px] border px-1.5 text-[10px] font-medium whitespace-nowrap transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                   selected
                     ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                     : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -478,7 +478,7 @@ export function LiquifyPanel({
           <div className="flex shrink-0 items-center gap-1">
             <span
               data-testid="liquify-stroke-count"
-              className="rounded-[2px] bg-[var(--bg-panel)] px-1 py-0 font-mono text-[9px] text-[var(--text-secondary)] tabular-nums"
+              className="rounded-[2px] bg-[var(--bg-panel)] px-1 py-0 font-mono text-[10px] text-[var(--text-secondary)] tabular-nums"
             >
               {strokeCount}回
             </span>
@@ -489,7 +489,7 @@ export function LiquifyPanel({
               aria-pressed={showMeshGrid}
               title="変形格子の表示を切り替え"
               onClick={() => setShowMeshGrid((prev) => !prev)}
-              className={`flex h-[18px] shrink-0 items-center gap-0.5 rounded-[2px] border px-1 text-[9px] transition-colors disabled:opacity-45 ${
+              className={`flex h-[18px] shrink-0 items-center gap-0.5 rounded-[2px] border px-1 text-[10px] transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                 showMeshGrid
                   ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                   : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-muted)]"
@@ -505,7 +505,7 @@ export function LiquifyPanel({
               onClick={handleUndoStroke}
               title="直前の変形を1回戻す"
               aria-label="1手戻す"
-              className="flex h-[18px] shrink-0 items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 text-[9px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
+              className="flex h-[18px] shrink-0 items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 text-[10px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               <Undo2 className="h-2.5 w-2.5 shrink-0" />
               <span>1手戻す</span>
@@ -527,8 +527,10 @@ export function LiquifyPanel({
             dragAnchorRef.current = null;
             setCursorNorm(null);
           }}
-          className={`relative h-[96px] w-full select-none overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[#141517] touch-none ${
-            controlsDisabled ? "cursor-not-allowed opacity-50" : "cursor-crosshair"
+          className={`relative h-[96px] w-full select-none overflow-hidden rounded-[2px] border border-[var(--border-default)] bg-[var(--meter-well-bg)] touch-none ${
+            controlsDisabled
+              ? "cursor-not-allowed border-[var(--select-border-disabled)] opacity-100"
+              : "cursor-crosshair"
           }`}
         >
           <canvas
@@ -573,7 +575,7 @@ export function LiquifyPanel({
           )}
         </div>
 
-        <div className="flex items-center justify-between text-[9px] text-[var(--text-muted)]">
+        <div className="flex items-center justify-between text-[10px] text-[var(--text-muted)]">
           <span data-testid="liquify-preview-source-label">
             {hasCustomSample ? "実画像連動" : "画像未読込（見本）"} ({previewSource.width}×
             {previewSource.height})
@@ -631,7 +633,7 @@ export function LiquifyPanel({
             disabled={controlsDisabled}
             checked={safeConfig.pinEdges}
             onChange={(e) => handleTogglePinEdges(e.target.checked)}
-            className="h-3.5 w-3.5 shrink-0 accent-[var(--accent-focus)] disabled:opacity-45"
+            className="h-3.5 w-3.5 shrink-0 accent-[var(--accent-focus)] disabled:cursor-not-allowed disabled:opacity-100"
           />
         </label>
       </div>
@@ -646,7 +648,7 @@ export function LiquifyPanel({
             <Sparkles className="h-3 w-3 shrink-0 text-[var(--accent-focus)]" />
             <span>クイックプリセット</span>
           </span>
-          <span className="text-[9px] text-[var(--text-muted)]">
+          <span className="text-[10px] text-[var(--text-muted)]">
             {activePresetId ? "適用中" : "開閉"}
           </span>
         </summary>
@@ -663,7 +665,7 @@ export function LiquifyPanel({
                 aria-pressed={selected}
                 title={preset.description}
                 onClick={() => handleApplyPreset(preset.id)}
-                className={`h-[24px] shrink-0 rounded-[2px] border px-1.5 text-left text-[10px] font-medium whitespace-nowrap transition-colors disabled:opacity-45 ${
+                className={`h-[24px] shrink-0 rounded-[2px] border px-1.5 text-left text-[10px] font-medium whitespace-nowrap transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                   selected
                     ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                     : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"

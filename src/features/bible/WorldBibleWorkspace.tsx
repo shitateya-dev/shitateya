@@ -539,7 +539,7 @@ export function WorldBibleWorkspace({
               <Network className="h-3 w-3" />
               <span>相関図</span>
               {visibleRelationCount > 0 && (
-                <span className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 text-[9px] tabular-nums text-[var(--text-secondary)]">
+                <span className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 text-[10px] tabular-nums text-[var(--text-secondary)]">
                   {visibleRelationCount}
                 </span>
               )}
@@ -559,7 +559,7 @@ export function WorldBibleWorkspace({
               <MapIcon className="h-3 w-3" />
               <span>舞台地図</span>
               {visiblePinCount > 0 && (
-                <span className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 text-[9px] tabular-nums text-[var(--text-secondary)]">
+                <span className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 text-[10px] tabular-nums text-[var(--text-secondary)]">
                   {visiblePinCount}
                 </span>
               )}
@@ -579,7 +579,7 @@ export function WorldBibleWorkspace({
               <CalendarClock className="h-3 w-3" />
               <span>年表・時系列</span>
               {scopedStoryEvents.length > 0 && (
-                <span className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 text-[9px] tabular-nums text-[var(--text-secondary)]">
+                <span className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 text-[10px] tabular-nums text-[var(--text-secondary)]">
                   {scopedStoryEvents.length}
                 </span>
               )}
@@ -599,7 +599,7 @@ export function WorldBibleWorkspace({
               <Clapperboard className="h-3 w-3" />
               <span>場面割り当て</span>
               {castingLayerCount > 0 && (
-                <span className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 text-[9px] tabular-nums text-[var(--text-secondary)]">
+                <span className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 text-[10px] tabular-nums text-[var(--text-secondary)]">
                   {castingLayerCount}
                 </span>
               )}
@@ -619,7 +619,7 @@ export function WorldBibleWorkspace({
               <GitBranch className="h-3 w-3" />
               <span>版管理</span>
               {totalRevisionCount > 0 && (
-                <span className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 text-[9px] tabular-nums text-[var(--text-secondary)]">
+                <span className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 text-[10px] tabular-nums text-[var(--text-secondary)]">
                   {totalRevisionCount}
                 </span>
               )}
@@ -639,7 +639,7 @@ export function WorldBibleWorkspace({
               <ShieldCheck className="h-3 w-3" />
               <span>整合性検査</span>
               {consistencyBadgeCount > 0 && (
-                <span className="rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-1 text-[9px] font-bold tabular-nums text-[var(--btn-danger-fg)]">
+                <span className="rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-1 text-[10px] font-bold tabular-nums text-[var(--btn-danger-fg)]">
                   {consistencyBadgeCount}
                 </span>
               )}
@@ -670,7 +670,7 @@ export function WorldBibleWorkspace({
           {activeTab === "articles" && missingEntryCount > 0 && (
             <span
               data-testid="world-bible-header-missing-badge"
-              className="inline-flex shrink-0 items-center gap-1 rounded-[2px] border border-amber-500/50 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-[var(--badge-warn-fg)]"
+              className="inline-flex shrink-0 items-center gap-1 rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-[var(--tone-amber-fg)]"
             >
               <AlertTriangle className="h-3 w-3" />
               <span>見本未検出 {missingEntryCount} 件</span>
@@ -703,7 +703,7 @@ export function WorldBibleWorkspace({
               }
               title="変更を元に戻す"
               aria-label="設定資料を元に戻す"
-              className="flex h-[24px] w-[24px] items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-35"
+              className="flex h-[24px] w-[24px] items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               <Undo2 className="h-3.5 w-3.5" />
             </button>
@@ -724,7 +724,7 @@ export function WorldBibleWorkspace({
               }
               title="変更をやり直す"
               aria-label="設定資料をやり直す"
-              className="flex h-[24px] w-[24px] items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-35"
+              className="flex h-[24px] w-[24px] items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               <Redo2 className="h-3.5 w-3.5" />
             </button>

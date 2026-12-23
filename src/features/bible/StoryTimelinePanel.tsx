@@ -539,7 +539,7 @@ export function StoryTimelinePanel({
                   data-testid="story-timeline-submit-event-btn"
                   disabled={!newEventTitle.trim()}
                   onClick={handleAddEvent}
-                  className="h-[24px] rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2.5 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                  className="h-[24px] rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2.5 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                 >
                   年表へ追加
                 </button>
@@ -578,11 +578,11 @@ export function StoryTimelinePanel({
                       className="min-w-0 flex-1 text-left"
                     >
                       <div className="mb-1 flex flex-wrap items-center gap-1">
-                        <span className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 py-0.5 text-[9.5px] font-bold tabular-nums text-[var(--text-primary)]">
+                        <span className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 py-0.5 text-[10px] font-bold tabular-nums text-[var(--text-primary)]">
                           #{idx + 1}
                         </span>
                         <span
-                          className={`rounded-[2px] border px-1.5 py-0.5 text-[9.5px] font-semibold ${catMeta.badgeClass}`}
+                          className={`rounded-[2px] border px-1.5 py-0.5 text-[10px] font-semibold ${catMeta.badgeClass}`}
                         >
                           {catMeta.labelJa}
                         </span>
@@ -613,7 +613,7 @@ export function StoryTimelinePanel({
                         onClick={() =>
                           setPendingReorder({ eventId: ev.eventId, targetOrder: idx - 1 })
                         }
-                        className="flex h-[20px] w-[20px] items-center justify-center rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-30"
+                        className="flex h-[20px] w-[20px] items-center justify-center rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                       >
                         <ArrowUp className="h-3 w-3" />
                       </button>
@@ -626,7 +626,7 @@ export function StoryTimelinePanel({
                         onClick={() =>
                           setPendingReorder({ eventId: ev.eventId, targetOrder: idx + 1 })
                         }
-                        className="flex h-[20px] w-[20px] items-center justify-center rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-30"
+                        className="flex h-[20px] w-[20px] items-center justify-center rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                       >
                         <ArrowDown className="h-3 w-3" />
                       </button>
@@ -638,7 +638,7 @@ export function StoryTimelinePanel({
                       {involvedNames.map((name) => (
                         <span
                           key={name}
-                          className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[9.5px] text-[var(--text-secondary)]"
+                          className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]"
                         >
                           {name}
                         </span>
@@ -647,7 +647,7 @@ export function StoryTimelinePanel({
                   )}
 
                   {(startCount > 0 || endCount > 0) && (
-                    <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[9.5px] text-[var(--text-secondary)]">
+                    <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[10px] text-[var(--text-secondary)]">
                       {startCount > 0 && <span>開始する状態 {startCount} 件</span>}
                       {endCount > 0 && <span>終了・切替 {endCount} 件</span>}
                     </div>
@@ -845,14 +845,14 @@ export function StoryTimelinePanel({
                           className="min-w-0 flex-1 text-left"
                         >
                           <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="rounded-[2px] border border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] px-1.5 py-0.5 text-[9.5px] font-bold tabular-nums text-[var(--tone-blue-fg)]">
+                            <span className="rounded-[2px] border border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] px-1.5 py-0.5 text-[10px] font-bold tabular-nums text-[var(--tone-blue-fg)]">
                               上映 #{item.playbackOrder} · {formatTimecodeShort(item.cut.startMs)}
                             </span>
                             <span className="truncate font-semibold text-[var(--text-primary)]">
                               {item.cut.clipName}
                             </span>
                             {item.sceneTitle && (
-                              <span className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[9.5px] text-[var(--text-secondary)]">
+                              <span className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]">
                                 {item.sceneTitle}
                               </span>
                             )}
@@ -878,13 +878,13 @@ export function StoryTimelinePanel({
                             )}
 
                             {item.adoptedVersions.some((v) => v.pinned) && (
-                              <span className="inline-flex items-center gap-1 rounded-[2px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-1.5 py-0.5 text-[9.5px] font-medium text-[var(--tone-emerald-fg)]">
+                              <span className="inline-flex items-center gap-1 rounded-[2px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--tone-emerald-fg)]">
                                 <Lock className="h-2.5 w-2.5" />
                                 <span>承認固定版あり</span>
                               </span>
                             )}
                             {item.cutExceptions.length > 0 && (
-                              <span className="rounded-[2px] border border-[var(--tone-purple-border)] bg-[var(--tone-purple-bg)] px-1.5 py-0.5 text-[9.5px] font-medium text-[var(--tone-purple-fg)]">
+                              <span className="rounded-[2px] border border-[var(--tone-purple-border)] bg-[var(--tone-purple-bg)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--tone-purple-fg)]">
                                 カット例外 {item.cutExceptions.length} 件
                               </span>
                             )}
@@ -897,7 +897,7 @@ export function StoryTimelinePanel({
                             onClick={() =>
                               storyTimelineActions.setCompareCut(isCompare ? null : item.cut.clipId)
                             }
-                            className={`h-[22px] rounded-[3px] border px-2 text-[9.5px] font-medium ${
+                            className={`h-[22px] rounded-[3px] border px-2 text-[10px] font-medium ${
                               isCompare
                                 ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                                 : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -911,7 +911,7 @@ export function StoryTimelinePanel({
                               storyTimelineActions.selectCut(item.cut.clipId);
                               setInspectorTab("cut_binding");
                             }}
-                            className="h-[22px] rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[9.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                            className="h-[22px] rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                           >
                             時点設定
                           </button>
@@ -1088,7 +1088,7 @@ export function StoryTimelinePanel({
                           <button
                             type="button"
                             onClick={() => onJumpToArticle(subject.subjectEntryId)}
-                            className="inline-flex h-[22px] items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[9.5px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                            className="inline-flex h-[22px] items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                           >
                             <BookOpen className="h-3 w-3" />
                             <span>設定記事を開く</span>
@@ -1108,7 +1108,7 @@ export function StoryTimelinePanel({
                                 <div className="min-w-0 flex-1 space-y-0.5">
                                   <div className="flex flex-wrap items-center gap-1.5">
                                     <span
-                                      className={`rounded-[2px] border px-1.5 py-0.5 text-[9.5px] font-semibold ${kindMeta.badgeClass}`}
+                                      className={`rounded-[2px] border px-1.5 py-0.5 text-[10px] font-semibold ${kindMeta.badgeClass}`}
                                     >
                                       {kindMeta.shortLabelJa}
                                     </span>
@@ -1126,7 +1126,7 @@ export function StoryTimelinePanel({
                                       {item.fact.detail}
                                     </div>
                                   )}
-                                  <div className="text-[9.5px] text-[var(--text-secondary)]">
+                                  <div className="text-[10px] text-[var(--text-secondary)]">
                                     根拠: {item.evidenceSummaryJa}
                                   </div>
                                 </div>
@@ -1141,7 +1141,7 @@ export function StoryTimelinePanel({
                                       );
                                       setViewMode("event");
                                     }}
-                                    className="shrink-0 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[9.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                                    className="shrink-0 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                                   >
                                     根拠の出来事へ
                                   </button>
@@ -1165,7 +1165,7 @@ export function StoryTimelinePanel({
                               {subject.futureBlockedFacts.map((item) => (
                                 <span
                                   key={item.fact.factId}
-                                  className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[9.5px] text-[var(--text-secondary)]"
+                                  className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]"
                                 >
                                   {TEMPORAL_FACT_KIND_META[item.fact.factKind].shortLabelJa}:{" "}
                                   {item.fact.label}
@@ -1202,7 +1202,7 @@ export function StoryTimelinePanel({
                   <button
                     type="button"
                     onClick={() => storyTimelineActions.setCompareCut(null)}
-                    className="h-[22px] rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[9.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                    className="h-[22px] rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                   >
                     比較を閉じる
                   </button>
@@ -1311,7 +1311,7 @@ export function StoryTimelinePanel({
                         type="button"
                         onClick={() => storyTimelineActions.removeEvent(selectedEvent.eventId)}
                         title="この出来事を年表から削除"
-                        className="inline-flex h-[22px] items-center gap-1 rounded-[3px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-1.5 text-[9.5px] font-medium text-[var(--btn-danger-fg)] hover:bg-[var(--btn-danger-bg-hover)]"
+                        className="inline-flex h-[22px] items-center gap-1 rounded-[3px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-1.5 text-[10px] font-medium text-[var(--btn-danger-fg)] hover:bg-[var(--btn-danger-bg-hover)]"
                       >
                         <Trash2 className="h-3 w-3" />
                         <span>削除</span>
@@ -1342,7 +1342,7 @@ export function StoryTimelinePanel({
                     <button
                       type="button"
                       onClick={() => setShowAddFactForm((v) => !v)}
-                      className="inline-flex h-[22px] items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[9.5px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                      className="inline-flex h-[22px] items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                     >
                       <Plus className="h-3 w-3 text-[var(--accent-focus)]" />
                       <span>{showAddFactForm ? "閉じる" : "追加"}</span>
@@ -1442,7 +1442,7 @@ export function StoryTimelinePanel({
                         data-testid="story-timeline-submit-fact-btn"
                         disabled={!newFactLabel.trim()}
                         onClick={handleAddFact}
-                        className="h-[26px] w-full rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[10.5px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                        className="h-[26px] w-full rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[10.5px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                       >
                         有効期間付き状態を保存
                       </button>
@@ -1469,7 +1469,7 @@ export function StoryTimelinePanel({
                             <div className="min-w-0 flex-1">
                               <div className="flex flex-wrap items-center gap-1">
                                 <span
-                                  className={`rounded-[2px] border px-1 py-0.5 text-[9px] font-semibold ${kindMeta.badgeClass}`}
+                                  className={`rounded-[2px] border px-1 py-0.5 text-[10px] font-semibold ${kindMeta.badgeClass}`}
                                 >
                                   {kindMeta.shortLabelJa}
                                 </span>
@@ -1480,7 +1480,7 @@ export function StoryTimelinePanel({
                               <div className="mt-0.5 font-medium text-[var(--text-primary)]">
                                 {fact.label}
                               </div>
-                              <div className="mt-0.5 text-[9.5px] text-[var(--text-secondary)]">
+                              <div className="mt-0.5 text-[10px] text-[var(--text-secondary)]">
                                 {startEv ? startEv.title : "開始前"} 〜{" "}
                                 {endEv ? endEv.title : "継続"}
                               </div>
@@ -1510,7 +1510,7 @@ export function StoryTimelinePanel({
                 ) : (
                   <div className="space-y-2.5 rounded-[5px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-2.5">
                     <div>
-                      <div className="text-[9.5px] font-semibold text-[var(--tone-blue-fg)]">
+                      <div className="text-[10px] font-semibold text-[var(--tone-blue-fg)]">
                         上映 #{selectedCutResolved.playbackOrder} ·{" "}
                         {formatTimecodeShort(selectedCutResolved.cut.startMs)}
                       </div>
@@ -1557,7 +1557,7 @@ export function StoryTimelinePanel({
                             <span className="truncate">
                               #{idx + 1} {ev.title}
                             </span>
-                            <span className="shrink-0 text-[9.5px] text-[var(--accent-focus)]">
+                            <span className="shrink-0 text-[10px] text-[var(--accent-focus)]">
                               確定
                             </span>
                           </button>

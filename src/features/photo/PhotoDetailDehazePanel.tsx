@@ -153,7 +153,7 @@ export function PhotoDetailDehazePanel({
             aria-hidden="true"
             className={`inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-[2px] border ${
               isActive
-                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--accent-focus)]"
+                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--tone-blue-fg)]"
                 : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-muted)]"
             }`}
           >
@@ -164,11 +164,11 @@ export function PhotoDetailDehazePanel({
           </span>
           <span
             data-testid="photo-detail-dehaze-status-badge"
-            className={`shrink-0 whitespace-nowrap rounded-[2px] px-1 py-0 text-[9px] font-medium ${
+            className={`shrink-0 whitespace-nowrap rounded-[2px] px-1 py-0 text-[10px] font-medium ${
               spec.showBeforeOriginal || !spec.enabled
-                ? "bg-[rgba(217,164,65,0.14)] text-[var(--status-warn)]"
+                ? "bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
                 : isActive
-                  ? "bg-[var(--accent-tint)] text-[var(--accent-focus)]"
+                  ? "bg-[var(--accent-tint)] text-[var(--tone-blue-fg)]"
                   : "bg-[var(--bg-panel)] text-[var(--text-muted)]"
             }`}
           >
@@ -188,10 +188,10 @@ export function PhotoDetailDehazePanel({
               : "明瞭度・かすみ除去・シャープ・ノイズ低減を有効にする"
           }
           onClick={onToggleEnabled}
-          className={`flex shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[10px] transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+          className={`flex shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[10px] transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
             spec.enabled
               ? "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-              : "border-[var(--status-warn)]/60 bg-[rgba(217,164,65,0.12)] text-[var(--status-warn)]"
+              : "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
           }`}
         >
           {spec.enabled ? <Eye className="h-2.5 w-2.5" /> : <EyeOff className="h-2.5 w-2.5" />}
@@ -205,7 +205,7 @@ export function PhotoDetailDehazePanel({
           <span className="font-medium text-[var(--text-secondary)]">ワンクリックプリセット</span>
           <span
             data-testid="photo-detail-dehaze-active-preset"
-            className="truncate text-[9px] text-[var(--text-muted)]"
+            className="truncate text-[10px] text-[var(--text-muted)]"
           >
             {spec.presetId === "custom" ? "カスタム" : "適用中"}
           </span>
@@ -222,7 +222,7 @@ export function PhotoDetailDehazePanel({
                 title={preset.description}
                 data-testid={`photo-detail-preset-${preset.id}`}
                 onClick={() => onApplyPreset(preset.id)}
-                className={`flex w-full items-center justify-between gap-1.5 whitespace-nowrap rounded-[2px] border px-2 py-1 text-left text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+                className={`flex w-full items-center justify-between gap-1.5 whitespace-nowrap rounded-[2px] border px-2 py-1 text-left text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                   selected
                     ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                     : "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -230,7 +230,7 @@ export function PhotoDetailDehazePanel({
               >
                 <span className="truncate">{preset.label}</span>
                 {selected && (
-                  <span className="shrink-0 rounded-[2px] bg-[var(--accent-focus)]/20 px-1 py-0 text-[9px] font-semibold text-[var(--accent-focus)]">
+                  <span className="shrink-0 rounded-[2px] border border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] px-1 py-0 text-[10px] font-semibold text-[var(--tone-blue-fg)]">
                     選択中
                   </span>
                 )}
@@ -242,7 +242,7 @@ export function PhotoDetailDehazePanel({
 
       {/* Group 1: Presence & Dehaze */}
       <div className="space-y-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5">
-        <div className="text-[9.5px] font-semibold text-[var(--text-muted)]">質感・かすみ除去</div>
+        <div className="text-[10px] font-semibold text-[var(--text-muted)]">質感・かすみ除去</div>
         <CompactDetailSlider
           testId="photo-detail-dehaze-slider"
           label="かすみ除去"
@@ -277,7 +277,7 @@ export function PhotoDetailDehazePanel({
 
       {/* Group 2: Unsharp Mask Sharpening */}
       <div className="space-y-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5">
-        <div className="text-[9.5px] font-semibold text-[var(--text-muted)]">
+        <div className="text-[10px] font-semibold text-[var(--text-muted)]">
           シャープ（アンシャープマスク）
         </div>
         <CompactDetailSlider
@@ -315,7 +315,7 @@ export function PhotoDetailDehazePanel({
 
       {/* Group 3: Luminance & Chroma Noise Reduction */}
       <div className="space-y-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5">
-        <div className="text-[9.5px] font-semibold text-[var(--text-muted)]">ノイズ低減</div>
+        <div className="text-[10px] font-semibold text-[var(--text-muted)]">ノイズ低減</div>
         <CompactDetailSlider
           testId="photo-detail-luma-nr-slider"
           label="輝度ノイズ低減"
@@ -344,9 +344,9 @@ export function PhotoDetailDehazePanel({
           data-testid="photo-detail-dehaze-compare-btn"
           aria-pressed={spec.showBeforeOriginal}
           onClick={() => onToggleShowBeforeOriginal(!spec.showBeforeOriginal)}
-          className={`flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-1 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+          className={`flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 py-1 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
             spec.showBeforeOriginal
-              ? "border-[var(--status-warn)] bg-[rgba(217,164,65,0.16)] text-[var(--status-warn)]"
+              ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
               : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           }`}
         >
@@ -359,7 +359,7 @@ export function PhotoDetailDehazePanel({
           disabled={disabled || (!hasParams && spec.enabled && !spec.showBeforeOriginal)}
           data-testid="photo-detail-dehaze-reset-btn"
           onClick={onReset}
-          className="flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-1 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
+          className="flex items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-1 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
         >
           <RotateCcw className="h-2.5 w-2.5 shrink-0" />
           <span>初期値に戻す</span>

@@ -53,7 +53,8 @@ export const WORLD_BIBLE_KIND_META: Record<WorldBibleEntryKind, WorldBibleKindMe
     descriptionJa: "登場人物・出演者・ナレーターの性格・年齢・外見・話し方",
     placeholderTitle: "例: 主人公 アオイ",
     placeholderSummary: "年齢・立場・話し方・表情のクセなど外せない要点",
-    badgeClass: "border-sky-500/45 bg-sky-500/15 text-[var(--badge-folder-def-fg)]",
+    badgeClass:
+      "border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] text-[var(--tone-cyan-fg)]",
   },
   organization: {
     kind: "organization",
@@ -62,7 +63,8 @@ export const WORLD_BIBLE_KIND_META: Record<WorldBibleEntryKind, WorldBibleKindMe
     descriptionJa: "ギルド・部隊・企業・学校・制作チームなどの目的・構成・規約",
     placeholderTitle: "例: 港湾警備隊（旧区画支部）",
     placeholderSummary: "組織の目的・上下関係・紋章や制服の決まり",
-    badgeClass: "border-teal-500/45 bg-teal-500/15 text-[var(--badge-folder-reg-fg)]",
+    badgeClass:
+      "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]",
   },
   nation: {
     kind: "nation",
@@ -71,7 +73,8 @@ export const WORLD_BIBLE_KIND_META: Record<WorldBibleEntryKind, WorldBibleKindMe
     descriptionJa: "国家・地方・都市圏の地理・政体・外交関係・経済圏",
     placeholderTitle: "例: 蒼海連邦",
     placeholderSummary: "首都・統治形態・周辺国との関係・気候と産業",
-    badgeClass: "border-blue-500/45 bg-blue-500/15 text-[var(--badge-folder-def-fg)]",
+    badgeClass:
+      "border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]",
   },
   culture: {
     kind: "culture",
@@ -80,7 +83,8 @@ export const WORLD_BIBLE_KIND_META: Record<WorldBibleEntryKind, WorldBibleKindMe
     descriptionJa: "言語・礼儀作法・食生活・祭事・建築様式や価値観の決まり",
     placeholderTitle: "例: 潮待ちの灯り（港町の慣習）",
     placeholderSummary: "挨拶・禁忌・祝い事・暮らしのリズムや所作",
-    badgeClass: "border-fuchsia-500/45 bg-fuchsia-500/15 text-[var(--badge-teaser-fg)]",
+    badgeClass:
+      "border-[var(--tone-purple-border)] bg-[var(--tone-purple-bg)] text-[var(--tone-purple-fg)]",
   },
   world_rule: {
     kind: "world_rule",
@@ -89,7 +93,8 @@ export const WORLD_BIBLE_KIND_META: Record<WorldBibleEntryKind, WorldBibleKindMe
     descriptionJa: "技術水準・魔法や物理の制約・法律・条約など物語の前提条件",
     placeholderTitle: "例: 夜間航行禁止条約",
     placeholderSummary: "破ったときの帰結・例外条件・作劇上の絶対制約",
-    badgeClass: "border-amber-500/50 bg-amber-500/15 text-[var(--badge-warn-fg)]",
+    badgeClass:
+      "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]",
   },
   costume: {
     kind: "costume",
@@ -98,7 +103,8 @@ export const WORLD_BIBLE_KIND_META: Record<WorldBibleEntryKind, WorldBibleKindMe
     descriptionJa: "服装・靴・髪型・装飾品・季節やシーンごとの着替え規定",
     placeholderTitle: "例: 制服（夏服・カーディガンあり）",
     placeholderSummary: "生地の色味・シルエット・小物の有無・禁止アレンジ",
-    badgeClass: "border-violet-500/45 bg-violet-500/15 text-[var(--badge-teaser-fg)]",
+    badgeClass:
+      "border-[var(--tone-purple-border)] bg-[var(--tone-purple-bg)] text-[var(--tone-purple-fg)]",
   },
   location: {
     kind: "location",
@@ -107,7 +113,8 @@ export const WORLD_BIBLE_KIND_META: Record<WorldBibleEntryKind, WorldBibleKindMe
     descriptionJa: "ロケーション・背景美術・時間帯・光源と空間レイアウト",
     placeholderTitle: "例: 雨上がりの路地裏",
     placeholderSummary: "時間帯・色温度・反射・背景の奥行きと合成余白",
-    badgeClass: "border-emerald-500/45 bg-emerald-500/15 text-[var(--badge-main-fg)]",
+    badgeClass:
+      "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]",
   },
   prop: {
     kind: "prop",
@@ -116,7 +123,8 @@ export const WORLD_BIBLE_KIND_META: Record<WorldBibleEntryKind, WorldBibleKindMe
     descriptionJa: "手持ち道具・家具・乗り物などのサイズ比・質感・扱い方",
     placeholderTitle: "例: スタジオ卓上ランプ",
     placeholderSummary: "実寸比・素材感・持ち方や光の当たり方の基準",
-    badgeClass: "border-cyan-500/45 bg-cyan-500/15 text-[var(--badge-digest-fg)]",
+    badgeClass:
+      "border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] text-[var(--tone-cyan-fg)]",
   },
   product: {
     kind: "product",
@@ -125,7 +133,8 @@ export const WORLD_BIBLE_KIND_META: Record<WorldBibleEntryKind, WorldBibleKindMe
     descriptionJa: "広告・紹介対象商品の正式名称・色・質感・ロゴ位置・NG表現",
     placeholderTitle: "例: 精密Bluetoothスピーカー（マット黒）",
     placeholderSummary: "正式表記・筐体色・金属粗さ・映してはいけない角度",
-    badgeClass: "border-amber-500/50 bg-amber-500/15 text-[var(--badge-trailer-fg)]",
+    badgeClass:
+      "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]",
   },
   art_style: {
     kind: "art_style",
@@ -134,7 +143,8 @@ export const WORLD_BIBLE_KIND_META: Record<WorldBibleEntryKind, WorldBibleKindMe
     descriptionJa: "線画・陰影・ボケ・色調・音像など作品全体の質感ルール",
     placeholderTitle: "例: ティール＆アンバー映画調トーン",
     placeholderSummary: "コントラスト・彩度・音圧バランス・ナレーション帯域",
-    badgeClass: "border-rose-500/45 bg-rose-500/15 text-[var(--badge-bonus-fg)]",
+    badgeClass:
+      "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]",
   },
   brand_rule: {
     kind: "brand_rule",
@@ -143,7 +153,8 @@ export const WORLD_BIBLE_KIND_META: Record<WorldBibleEntryKind, WorldBibleKindMe
     descriptionJa: "ロゴ余白・正式表記・禁止配色・法務/クレジット表記ルール",
     placeholderTitle: "例: ブランドロゴ最小余白・正式表記",
     placeholderSummary: "英数字表記ルール・公式カラーコード・アイソレーション規定",
-    badgeClass: "border-indigo-500/45 bg-indigo-500/15 text-[var(--badge-teaser-fg)]",
+    badgeClass:
+      "border-[var(--tone-purple-border)] bg-[var(--tone-purple-bg)] text-[var(--tone-purple-fg)]",
   },
   custom: {
     kind: "custom",

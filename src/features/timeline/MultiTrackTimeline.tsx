@@ -3893,7 +3893,7 @@ export function MultiTrackTimeline({
             onClick={() => void executeDeleteSelectedClips()}
             title="選択中のクリップを削除 (Delete)"
             aria-label="選択クリップを削除"
-            className={`flex h-[22px] shrink-0 items-center whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:border-[var(--status-danger)] hover:text-[var(--status-danger)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
+            className={`flex h-[22px] shrink-0 items-center whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:border-[var(--btn-danger-border)] hover:text-[var(--btn-danger-fg)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
               isCompactToolbar ? "gap-0.5 px-1 text-[10px]" : "gap-1 px-1.5 text-[10px]"
             }`}
           >
@@ -3915,7 +3915,7 @@ export function MultiTrackTimeline({
             onClick={() => void executeRippleDelete()}
             title="選択クリップをリップル削除して後続を詰める (Shift+Delete)"
             aria-label="リップル削除"
-            className={`flex h-[22px] shrink-0 items-center whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:border-[var(--status-danger)] hover:text-[var(--status-danger)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
+            className={`flex h-[22px] shrink-0 items-center whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:border-[var(--btn-danger-border)] hover:text-[var(--btn-danger-fg)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
               isCompactToolbar ? "gap-0.5 px-1 text-[10px]" : "gap-1 px-1.5 text-[10px]"
             }`}
           >
@@ -4504,8 +4504,12 @@ export function MultiTrackTimeline({
                     style={{ height: `${trackRowHeight}px` }}
                     className={`relative flex items-center justify-between gap-1 border-b border-[var(--border-subtle)] pl-2.5 pr-1.5 text-[11px] ${
                       idx === firstAudioIndex ? "border-t-2 border-t-[var(--border-default)]" : ""
-                    } ${isLocked ? "bg-[var(--tone-amber-bg)]" : ""} ${
-                      excludedByPreset || !track.visible ? "opacity-55" : ""
+                    } ${
+                      isLocked
+                        ? "bg-[var(--tone-amber-bg)]"
+                        : excludedByPreset || !track.visible
+                          ? "bg-[var(--select-bg-disabled)]"
+                          : ""
                     }`}
                   >
                     <span
@@ -4517,7 +4521,13 @@ export function MultiTrackTimeline({
 
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1">
-                        <span className="truncate font-medium text-[var(--text-primary)]">
+                        <span
+                          className={`truncate font-medium ${
+                            excludedByPreset || !track.visible
+                              ? "text-[var(--select-fg-disabled)]"
+                              : "text-[var(--text-primary)]"
+                          }`}
+                        >
                           {displayLabel}
                         </span>
                         {isLocked && (
@@ -4568,10 +4578,10 @@ export function MultiTrackTimeline({
                             aria-label={`${displayLabel} ミュート`}
                             aria-pressed={track.muted}
                             onClick={() => studio.toggleTrackMute(track.id)}
-                            className={`flex h-5 w-5 items-center justify-center rounded-[2px] text-[10px] font-semibold ${
+                            className={`flex h-5 w-5 items-center justify-center rounded-[2px] border text-[10px] font-semibold ${
                               track.muted
-                                ? "bg-[var(--status-danger)] text-white"
-                                : "border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                                ? "border-transparent bg-[var(--status-danger)] text-[var(--status-danger-on-solid)]"
+                                : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                             }`}
                           >
                             M
@@ -4581,10 +4591,10 @@ export function MultiTrackTimeline({
                             aria-label={`${displayLabel} ソロ`}
                             aria-pressed={track.solo}
                             onClick={() => studio.toggleTrackSolo(track.id)}
-                            className={`flex h-5 w-5 items-center justify-center rounded-[2px] text-[10px] font-semibold ${
+                            className={`flex h-5 w-5 items-center justify-center rounded-[2px] border text-[10px] font-semibold ${
                               track.solo
-                                ? "bg-[var(--status-warn)] text-[#141518]"
-                                : "border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                                ? "border-transparent bg-[var(--status-warn)] text-[var(--status-warn-on-solid)]"
+                                : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                             }`}
                           >
                             S
@@ -5225,7 +5235,7 @@ export function MultiTrackTimeline({
                                 left: `${msToPx(audioWin.startMs)}px`,
                                 width: `${Math.max(16, msToPx(audioWin.durationMs))}px`,
                               }}
-                              className={`pointer-events-none absolute bottom-[1px] z-[15] flex h-[7px] items-center justify-between rounded-[1px] border border-[#4db6ac]/80 bg-[#1e4b47]/90 px-1 text-[7px] font-semibold text-[#9be7df] tabular-nums ${
+                              className={`pointer-events-none absolute bottom-[1px] z-[15] flex h-[12px] items-center justify-between rounded-[1px] border border-[#4db6ac]/80 bg-[#1e4b47]/95 px-1 text-[10px] font-semibold leading-none text-[#9be7df] tabular-nums ${
                                 clip.muted ? "opacity-45 line-through" : ""
                               }`}
                             >
@@ -6252,7 +6262,7 @@ export function MultiTrackTimeline({
                   </>
                 ) : (
                   <>
-                    <VolumeX className="h-3.5 w-3.5 text-[var(--status-danger)]" />
+                    <VolumeX className="h-3.5 w-3.5 text-[var(--btn-danger-fg)]" />
                     <span>クリップの音を消す（映像は維持）</span>
                   </>
                 )}
@@ -6268,7 +6278,7 @@ export function MultiTrackTimeline({
                   }
                   setClipContextMenu(null);
                 }}
-                className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[var(--status-danger)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[var(--btn-danger-fg)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 <Trash2 className="h-3.5 w-3.5" />
                 <span>クリップを削除</span>

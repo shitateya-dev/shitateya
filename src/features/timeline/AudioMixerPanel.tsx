@@ -137,7 +137,7 @@ function VerticalVuBars({ left, right, clipping, muted }: VerticalVuBarsProps) {
 
   return (
     <div className="flex h-full items-stretch gap-[2px]" aria-hidden="true">
-      <div className="relative flex w-[5px] flex-col justify-end overflow-hidden rounded-[1px] bg-[#101216]">
+      <div className="relative flex w-[5px] flex-col justify-end overflow-hidden rounded-[1px] bg-[var(--meter-well-bg)]">
         <div
           className="w-full transition-[height] duration-75"
           style={{
@@ -146,7 +146,7 @@ function VerticalVuBars({ left, right, clipping, muted }: VerticalVuBarsProps) {
           }}
         />
       </div>
-      <div className="relative flex w-[5px] flex-col justify-end overflow-hidden rounded-[1px] bg-[#101216]">
+      <div className="relative flex w-[5px] flex-col justify-end overflow-hidden rounded-[1px] bg-[var(--meter-well-bg)]">
         <div
           className="w-full transition-[height] duration-75"
           style={{
@@ -251,7 +251,7 @@ function VerticalFader({ label, valueDb, disabled, onChange, onCommit }: Vertica
       className="relative flex h-full w-6 cursor-ns-resize items-center justify-center select-none outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-focus)]"
     >
       {/* Fader slot rail */}
-      <div className="relative h-full w-[3px] rounded-[1px] bg-[#101216]">
+      <div className="relative h-full w-[3px] rounded-[1px] bg-[var(--meter-well-bg)]">
         {/* 0dB unity reference tick */}
         <span
           style={{ bottom: `${unityRatio * 100}%` }}
@@ -387,13 +387,13 @@ export function AudioMixerPanel({ studio, compact = false }: AudioMixerPanelProp
           <SlidersVertical className="h-3 w-3 text-[var(--accent-focus)]" />
           <span>ミキサー</span>
         </span>
-        <span className="font-timecode text-[9px] text-[var(--text-muted)]">
+        <span className="font-timecode text-[10px] text-[var(--text-muted)]">
           MASTER {formatMixerDb(mixerState.masterVolumeDb)}
         </span>
       </div>
 
       {/* Fairlight Channel Strips + Master Strip */}
-      <div className="flex min-h-0 flex-1 overflow-x-auto overflow-y-hidden bg-[#181a1e] px-1.5 py-1.5">
+      <div className="flex min-h-0 flex-1 overflow-x-auto overflow-y-hidden bg-[var(--bg-subbar)] px-1.5 py-1.5">
         <div className="flex min-h-0 flex-1 items-stretch gap-1">
           {audioTracks.map((track, idx) => {
             const code = getShortTrackCode(track, idx);
@@ -409,8 +409,10 @@ export function AudioMixerPanel({ studio, compact = false }: AudioMixerPanelProp
               <div
                 key={track.id}
                 data-mixer-strip={track.id}
-                className={`relative flex min-w-[66px] flex-1 flex-col rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1 pb-1 pt-1.5 ${
-                  excludedByPreset ? "opacity-55" : ""
+                className={`relative flex min-w-[66px] flex-1 flex-col rounded-[2px] border px-1 pb-1 pt-1.5 ${
+                  excludedByPreset
+                    ? "border-[var(--select-border-disabled)] bg-[var(--select-bg-disabled)] text-[var(--select-fg-disabled)]"
+                    : "border-[var(--border-subtle)] bg-[var(--bg-panel)]"
                 }`}
               >
                 {/* 2px track color top bar */}
@@ -426,22 +428,43 @@ export function AudioMixerPanel({ studio, compact = false }: AudioMixerPanelProp
                     {reading?.ducked && (
                       <span
                         title="BGM 自動ダッキング減衰中"
-                        className="rounded-[2px] bg-[#d9a441]/20 px-1 text-[8px] font-semibold text-[var(--status-warn)]"
+                        className="rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1 text-[10px] font-semibold text-[var(--tone-amber-fg)]"
                       >
                         DUCK
                       </span>
                     )}
                   </div>
-                  <div className="truncate text-[9px] text-[var(--text-muted)]" title={displayName}>
+                  <div
+                    className={`truncate text-[10px] ${
+                      excludedByPreset
+                        ? "text-[var(--select-fg-disabled)]"
+                        : "text-[var(--text-muted)]"
+                    }`}
+                    title={displayName}
+                  >
                     {shortName}
                   </div>
                 </div>
 
                 {/* Pan Control */}
                 <div className="mb-1 flex flex-col gap-0.5 px-0.5">
-                  <div className="flex items-center justify-between text-[8px] text-[var(--text-muted)] tabular-nums">
+                  <div
+                    className={`flex items-center justify-between text-[10px] tabular-nums ${
+                      excludedByPreset
+                        ? "text-[var(--select-fg-disabled)]"
+                        : "text-[var(--text-muted)]"
+                    }`}
+                  >
                     <span>PAN</span>
-                    <span className="text-[var(--text-secondary)]">{formatPanLabel(pan)}</span>
+                    <span
+                      className={
+                        excludedByPreset
+                          ? "text-[var(--select-fg-disabled)]"
+                          : "text-[var(--text-secondary)]"
+                      }
+                    >
+                      {formatPanLabel(pan)}
+                    </span>
                   </div>
                   <input
                     type="range"
@@ -471,10 +494,10 @@ export function AudioMixerPanel({ studio, compact = false }: AudioMixerPanelProp
                     aria-label={`${displayName} ミュート`}
                     aria-pressed={track.muted}
                     onClick={() => studio.toggleTrackMute(track.id)}
-                    className={`h-[18px] rounded-[2px] text-[9px] font-semibold ${
+                    className={`h-[18px] rounded-[2px] border text-[10px] font-semibold ${
                       track.muted
-                        ? "bg-[var(--status-danger)] text-white"
-                        : "border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                        ? "border-transparent bg-[var(--status-danger)] text-[var(--status-danger-on-solid)]"
+                        : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                     }`}
                   >
                     M
@@ -484,10 +507,10 @@ export function AudioMixerPanel({ studio, compact = false }: AudioMixerPanelProp
                     aria-label={`${displayName} ソロ`}
                     aria-pressed={track.solo}
                     onClick={() => studio.toggleTrackSolo(track.id)}
-                    className={`h-[18px] rounded-[2px] text-[9px] font-semibold ${
+                    className={`h-[18px] rounded-[2px] border text-[10px] font-semibold ${
                       track.solo
-                        ? "bg-[var(--status-warn)] text-[#141518]"
-                        : "border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                        ? "border-transparent bg-[var(--status-warn)] text-[var(--status-warn-on-solid)]"
+                        : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                     }`}
                   >
                     S
@@ -511,7 +534,7 @@ export function AudioMixerPanel({ studio, compact = false }: AudioMixerPanelProp
                 </div>
 
                 {/* dB Numeric Readout */}
-                <div className="mt-1 rounded-[2px] bg-[#141518] py-0.5 text-center font-timecode text-[9px] text-[var(--text-primary)]">
+                <div className="mt-1 rounded-[2px] bg-[var(--meter-well-bg)] py-0.5 text-center font-timecode text-[10px] text-[var(--canvas-hud-fg)]">
                   {formatMixerDb(volumeDb)}
                 </div>
               </div>
@@ -521,7 +544,7 @@ export function AudioMixerPanel({ studio, compact = false }: AudioMixerPanelProp
           {/* Master Bus Channel Strip */}
           <div
             data-mixer-strip="master"
-            className="relative flex w-[84px] shrink-0 flex-col rounded-[2px] border border-[var(--border-default)] bg-[#202329] px-1.5 pb-1 pt-1.5"
+            className="relative flex w-[92px] shrink-0 flex-col rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 pb-1 pt-1.5"
           >
             <span className="absolute inset-x-0 top-0 h-[2px] bg-[var(--accent-focus)]" />
 
@@ -529,25 +552,25 @@ export function AudioMixerPanel({ studio, compact = false }: AudioMixerPanelProp
               <div className="text-[10px] font-semibold tracking-[0.04em] text-[var(--text-primary)]">
                 MASTER
               </div>
-              <div className="text-[9px] text-[var(--text-muted)]">出力バス</div>
+              <div className="text-[10px] text-[var(--text-muted)]">出力バス</div>
             </div>
 
             {/* Alignment row matching track PAN height so all 0dB unity notches align horizontally */}
             <div className="mb-1 flex flex-col gap-0.5 px-0.5">
-              <div className="flex items-center justify-between text-[8px] text-[var(--text-muted)] tabular-nums">
+              <div className="flex items-center justify-between text-[10px] text-[var(--text-muted)] tabular-nums">
                 <span>PEAK</span>
                 <span
                   className={
                     meterSnapshot.master.clipping
-                      ? "font-semibold text-[var(--status-danger)]"
+                      ? "font-semibold text-[var(--btn-danger-fg)]"
                       : "text-[var(--text-secondary)]"
                   }
                 >
                   {formatMixerDb(meterSnapshot.master.peakDb)}
                 </span>
               </div>
-              <div className="flex h-2.5 items-center justify-center rounded-[1px] bg-[#141518] font-timecode text-[8px] text-[var(--text-muted)]">
-                L / R STEREO
+              <div className="flex h-[14px] items-center justify-center whitespace-nowrap rounded-[1px] bg-[var(--meter-well-bg)] px-1 font-timecode text-[10px] leading-none text-[var(--canvas-hud-muted)]">
+                L/R STEREO
               </div>
             </div>
 
@@ -557,10 +580,10 @@ export function AudioMixerPanel({ studio, compact = false }: AudioMixerPanelProp
                 aria-label="マスターミュート"
                 aria-pressed={mixerState.masterMuted}
                 onClick={toggleMixerMasterMute}
-                className={`flex h-[18px] w-full items-center justify-center gap-1 rounded-[2px] text-[9px] font-semibold ${
+                className={`flex h-[18px] w-full items-center justify-center gap-1 rounded-[2px] border text-[10px] font-semibold ${
                   mixerState.masterMuted
-                    ? "bg-[var(--status-danger)] text-white"
-                    : "border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                    ? "border-transparent bg-[var(--status-danger)] text-[var(--status-danger-on-solid)]"
+                    : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                 }`}
               >
                 {mixerState.masterMuted ? (
@@ -596,7 +619,7 @@ export function AudioMixerPanel({ studio, compact = false }: AudioMixerPanelProp
               />
             </div>
 
-            <div className="mt-1 rounded-[2px] bg-[#141518] py-0.5 text-center font-timecode text-[9px] text-[var(--text-primary)]">
+            <div className="mt-1 rounded-[2px] bg-[var(--meter-well-bg)] py-0.5 text-center font-timecode text-[10px] text-[var(--canvas-hud-fg)]">
               {formatMixerDb(mixerState.masterVolumeDb)}
             </div>
           </div>
@@ -606,7 +629,7 @@ export function AudioMixerPanel({ studio, compact = false }: AudioMixerPanelProp
       {/* Selected Audio Clip Fade-In / Fade-Out (ms) Control Bar */}
       <div className="flex shrink-0 items-center justify-between gap-2 border-t border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1.5 text-[10px]">
         <div className="min-w-0 flex-1">
-          <div className="text-[8px] text-[var(--text-muted)]">クリップフェード</div>
+          <div className="text-[10px] text-[var(--text-muted)]">クリップフェード</div>
           <div
             className="truncate text-[10px] font-medium text-[var(--text-primary)]"
             title={targetAudioClip ? targetAudioClip.clip.name : "音声クリップ未配置"}
@@ -617,7 +640,7 @@ export function AudioMixerPanel({ studio, compact = false }: AudioMixerPanelProp
 
         <div className="flex shrink-0 items-center gap-1.5">
           <label className="flex items-center gap-1">
-            <span className="text-[9px] text-[var(--text-secondary)]">IN</span>
+            <span className="text-[10px] text-[var(--text-secondary)]">IN</span>
             <input
               type="number"
               min={0}
@@ -641,13 +664,13 @@ export function AudioMixerPanel({ studio, compact = false }: AudioMixerPanelProp
                   activeFade.fadeOutMs,
                 );
               }}
-              className="w-[54px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 py-0.5 text-right font-timecode text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)] disabled:opacity-45"
+              className="w-[54px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 py-0.5 text-right font-timecode text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             />
-            <span className="text-[9px] text-[var(--text-muted)]">ms</span>
+            <span className="text-[10px] text-[var(--text-muted)]">ms</span>
           </label>
 
           <label className="flex items-center gap-1">
-            <span className="text-[9px] text-[var(--text-secondary)]">OUT</span>
+            <span className="text-[10px] text-[var(--text-secondary)]">OUT</span>
             <input
               type="number"
               min={0}
@@ -675,9 +698,9 @@ export function AudioMixerPanel({ studio, compact = false }: AudioMixerPanelProp
                   nextFadeOut,
                 );
               }}
-              className="w-[54px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 py-0.5 text-right font-timecode text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)] disabled:opacity-45"
+              className="w-[54px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 py-0.5 text-right font-timecode text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             />
-            <span className="text-[9px] text-[var(--text-muted)]">ms</span>
+            <span className="text-[10px] text-[var(--text-muted)]">ms</span>
           </label>
         </div>
       </div>

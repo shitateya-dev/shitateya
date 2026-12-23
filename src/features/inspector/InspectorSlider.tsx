@@ -106,7 +106,7 @@ export function InspectorSlider({
   const fillWidthPct = bipolar ? Math.abs(ratio - zeroRatio) * 100 : ratio * 100;
 
   return (
-    <div className={`group flex flex-col gap-1 py-0.5 ${disabled ? "opacity-50" : ""}`}>
+    <div className="group flex flex-col gap-1 py-0.5">
       <div className="flex items-center justify-between gap-2 text-[11px]">
         <button
           type="button"
@@ -116,7 +116,7 @@ export function InspectorSlider({
           onPointerUp={handleLabelPointerUp}
           onDoubleClick={handleReset}
           title={`${label}（左右ドラッグで微調整 / ダブルクリックで 0 リセット）`}
-          className="cursor-ew-resize truncate border-0 bg-transparent p-0 text-left text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+          className="cursor-ew-resize truncate border-0 bg-transparent p-0 text-left text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
         >
           {label}
         </button>
@@ -166,7 +166,7 @@ export function InspectorSlider({
               onDoubleClick={handleReset}
               title="クリックで数値直接入力 (Enter 確定) / ダブルクリックで 0 リセット"
               aria-label={`${label} 数値 (${formatNumber(value)}${unit})`}
-              className="min-w-[46px] rounded-[2px] border border-transparent px-1 py-0 text-right text-[11px] tabular-nums text-[var(--text-primary)] hover:border-[var(--border-default)] hover:bg-[var(--bg-surface)]"
+              className="min-w-[46px] rounded-[2px] border border-transparent px-1 py-0 text-right text-[11px] tabular-nums text-[var(--text-primary)] hover:border-[var(--border-default)] hover:bg-[var(--bg-surface)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               {formatNumber(value)}
               {unit}
@@ -178,9 +178,11 @@ export function InspectorSlider({
             onClick={handleReset}
             title={`${label}を既定値 (${defaultValue}) に戻す`}
             aria-label={`${label}をリセット`}
-            className={`flex h-4 w-4 items-center justify-center rounded-[2px] transition-opacity ${
+            className={`flex h-4 w-4 items-center justify-center rounded-[2px] border border-transparent transition-opacity ${
               isModified
-                ? "text-[var(--text-secondary)] opacity-80 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] hover:opacity-100"
+                ? disabled
+                  ? "cursor-not-allowed border-[var(--select-border-disabled)] bg-[var(--select-bg-disabled)] text-[var(--select-fg-disabled)] opacity-100"
+                  : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                 : "pointer-events-none opacity-0"
             }`}
           >
@@ -198,7 +200,9 @@ export function InspectorSlider({
             />
           )}
           <span
-            className="absolute top-0 h-[2px] bg-[var(--accent-focus)]"
+            className={`absolute top-0 h-[2px] ${
+              disabled ? "bg-[var(--select-fg-disabled)]" : "bg-[var(--accent-focus)]"
+            }`}
             style={{
               left: `${fillLeftPct}%`,
               width: `${fillWidthPct}%`,
@@ -217,7 +221,7 @@ export function InspectorSlider({
           onPointerUp={() => onCommit?.(value)}
           onKeyUp={() => onCommit?.(value)}
           onDoubleClick={handleReset}
-          className="st-range absolute inset-0 h-full w-full opacity-95"
+          className="st-range absolute inset-0 h-full w-full disabled:cursor-not-allowed disabled:opacity-100"
         />
       </div>
     </div>

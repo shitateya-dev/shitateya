@@ -40,40 +40,45 @@ export const CASTING_SCOPE_META: Record<CastingScopeLevel, CastingScopeMeta> = {
     labelJa: "シリーズ共通",
     shortLabelJa: "シリーズ",
     descriptionJa: "シリーズ全話に共通する基本の登場人物・衣装・商品・舞台ルール",
-    badgeClass: "border-sky-500/45 bg-sky-500/15 text-[var(--badge-folder-def-fg)]",
+    badgeClass:
+      "border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] text-[var(--tone-cyan-fg)]",
   },
   project: {
     level: "project",
     labelJa: "作品共通",
     shortLabelJa: "作品",
     descriptionJa: "この作品ファイル全体に適用する基準設定",
-    badgeClass: "border-emerald-500/45 bg-emerald-500/15 text-[var(--badge-main-fg)]",
+    badgeClass:
+      "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]",
   },
   episode: {
     level: "episode",
     labelJa: "各話指定",
     shortLabelJa: "各話",
     descriptionJa: "該当話数（エピソード）で切り替わる季節・衣装・演出条件",
-    badgeClass: "border-cyan-500/45 bg-cyan-500/15 text-[var(--badge-digest-fg)]",
+    badgeClass:
+      "border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] text-[var(--tone-cyan-fg)]",
   },
   scene: {
     level: "scene",
     labelJa: "場面指定",
     shortLabelJa: "場面",
     descriptionJa: "現代パート・回想パート・商品訴求パートなど場面単位のまとめ指定",
-    badgeClass: "border-violet-500/45 bg-violet-500/15 text-[var(--badge-teaser-fg)]",
+    badgeClass:
+      "border-[var(--tone-purple-border)] bg-[var(--tone-purple-bg)] text-[var(--tone-purple-fg)]",
   },
   cut: {
     level: "cut",
     labelJa: "カット例外",
     shortLabelJa: "カット例外",
     descriptionJa: "不変カットIDに紐づく個別カットだけの例外指定（並べ替え・尺変更に追従）",
-    badgeClass: "border-amber-500/50 bg-amber-500/15 text-[var(--badge-trailer-fg)]",
+    badgeClass:
+      "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]",
   },
 };
 
 export const CASTING_EXCLUDED_BADGE_CLASS =
-  "border-rose-500/45 bg-rose-500/15 text-[var(--badge-bonus-fg)]";
+  "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]";
 
 export const CASTING_UNSET_BADGE_CLASS =
   "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)]";

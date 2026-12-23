@@ -238,7 +238,7 @@ export function WindowControlButtons({
         onClick={onClose}
         aria-label="ウィンドウを閉じる"
         title="閉じる"
-        className="inline-flex h-[26px] w-[26px] items-center justify-center rounded-[3px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--status-danger)] hover:text-white"
+        className="inline-flex h-[26px] w-[26px] items-center justify-center rounded-[3px] border border-transparent text-[var(--text-secondary)] transition-colors hover:bg-[var(--status-danger)] hover:text-[var(--status-danger-on-solid)]"
       >
         <X className="h-3.5 w-3.5" strokeWidth={1.6} aria-hidden="true" />
       </button>

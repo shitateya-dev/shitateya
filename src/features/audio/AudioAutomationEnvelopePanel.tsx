@@ -392,7 +392,7 @@ export function AudioAutomationEnvelopePanel({
           <span className="text-[10px] font-semibold tracking-[0.03em] text-[var(--text-primary)]">
             音量オートメーション＆自動ダッキング
           </span>
-          <span className="hidden rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-1.5 py-[1px] text-[9px] text-[var(--text-muted)] sm:inline">
+          <span className="hidden rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-1.5 py-[1px] text-[10px] text-[var(--text-muted)] sm:inline">
             オートメーション曲線
           </span>
 
@@ -406,7 +406,7 @@ export function AudioAutomationEnvelopePanel({
               role="tab"
               aria-selected={laneMode === "volume"}
               onClick={() => setLaneMode("volume")}
-              className={`whitespace-nowrap rounded-[2px] px-1.5 py-0 text-[9px] font-semibold ${
+              className={`whitespace-nowrap rounded-[2px] px-1.5 py-0 text-[10px] font-semibold ${
                 laneMode === "volume"
                   ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
                   : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
@@ -419,7 +419,7 @@ export function AudioAutomationEnvelopePanel({
               role="tab"
               aria-selected={laneMode === "pan"}
               onClick={() => setLaneMode("pan")}
-              className={`whitespace-nowrap rounded-[2px] px-1.5 py-0 text-[9px] font-semibold ${
+              className={`whitespace-nowrap rounded-[2px] px-1.5 py-0 text-[10px] font-semibold ${
                 laneMode === "pan"
                   ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
                   : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
@@ -433,7 +433,7 @@ export function AudioAutomationEnvelopePanel({
         <div className="flex items-center gap-1.5">
           <span
             data-testid="automation-point-count"
-            className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-1.5 py-[1px] font-timecode text-[9px] text-[var(--text-secondary)]"
+            className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-1.5 py-[1px] font-timecode text-[10px] text-[var(--text-secondary)]"
           >
             キーフレーム {normalizedVolumePoints.length} 点
           </span>
@@ -453,11 +453,11 @@ export function AudioAutomationEnvelopePanel({
                 });
               }
             }}
-            className={`flex h-[18px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] px-1.5 text-[9px] font-semibold ${
+            className={`flex h-[18px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-semibold ${
               activeLaneEnabled
-                ? "bg-[var(--accent-focus)]/20 text-[var(--accent-focus)] ring-1 ring-inset ring-[var(--accent-focus)]/60"
+                ? "border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
                 : "border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-muted)]"
-            } disabled:opacity-40`}
+            } disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100`}
           >
             <Power className="h-2.5 w-2.5" />
             <span>{activeLaneEnabled ? "有効" : "無効"}</span>
@@ -469,7 +469,7 @@ export function AudioAutomationEnvelopePanel({
       <div className="space-y-2 p-2">
         {/* Interactive SVG Curve Canvas */}
         <div className="overflow-hidden rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] p-1">
-          <div className="mb-1 flex flex-wrap items-center justify-between gap-1 px-1 text-[9px] text-[var(--text-muted)]">
+          <div className="mb-1 flex flex-wrap items-center justify-between gap-1 px-1 text-[10px] text-[var(--text-muted)]">
             <span>
               {laneMode === "volume"
                 ? "グラフをクリックで点を追加・ドラッグで時刻と音量(dB)を調整"
@@ -478,7 +478,7 @@ export function AudioAutomationEnvelopePanel({
             {laneMode === "volume" && selectedPoint && (
               <span
                 data-testid="automation-selected-readout"
-                className="font-timecode text-[9px] text-[var(--text-secondary)]"
+                className="font-timecode text-[10px] text-[var(--text-secondary)]"
               >
                 選択点 #{selectedPointIndex + 1}: {(selectedPoint.timeMs / 1_000).toFixed(2)}秒 /{" "}
                 <strong className="text-[var(--status-ok)]">
@@ -674,11 +674,11 @@ export function AudioAutomationEnvelopePanel({
             {/* Selected Keyframe Editor & 4 Studio Curve Presets */}
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-2 py-1.5">
               <div className="flex flex-wrap items-center gap-2">
-                <span className="text-[9.5px] font-semibold text-[var(--text-secondary)]">
+                <span className="text-[10px] font-semibold text-[var(--text-secondary)]">
                   選択点編集
                 </span>
 
-                <label className="flex items-center gap-1 text-[9.5px] text-[var(--text-secondary)]">
+                <label className="flex items-center gap-1 text-[10px] text-[var(--text-secondary)]">
                   <span>時刻 (秒)</span>
                   <input
                     type="number"
@@ -694,11 +694,11 @@ export function AudioAutomationEnvelopePanel({
                       if (!Number.isFinite(sec)) return;
                       handleUpdateSelectedPoint({ timeMs: Math.round(sec * 1_000) });
                     }}
-                    className="h-[20px] w-[62px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-subbar)] px-1.5 text-right font-timecode text-[10px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none disabled:opacity-40"
+                    className="h-[20px] w-[62px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-subbar)] px-1.5 text-right font-timecode text-[10px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                   />
                 </label>
 
-                <label className="flex items-center gap-1 text-[9.5px] text-[var(--text-secondary)]">
+                <label className="flex items-center gap-1 text-[10px] text-[var(--text-secondary)]">
                   <span>音量 (dB)</span>
                   <input
                     type="number"
@@ -714,7 +714,7 @@ export function AudioAutomationEnvelopePanel({
                       if (!Number.isFinite(db)) return;
                       handleUpdateSelectedPoint({ gainDb: db });
                     }}
-                    className="h-[20px] w-[62px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-subbar)] px-1.5 text-right font-timecode text-[10px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none disabled:opacity-40"
+                    className="h-[20px] w-[62px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-subbar)] px-1.5 text-right font-timecode text-[10px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                   />
                 </label>
               </div>
@@ -725,7 +725,7 @@ export function AudioAutomationEnvelopePanel({
                   data-testid="automation-point-add-btn"
                   disabled={disabled}
                   onClick={handleAddMidpoint}
-                  className="flex h-[20px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[9.5px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                  className="flex h-[20px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                 >
                   <Plus className="h-2.5 w-2.5" />
                   <span>点を追加</span>
@@ -735,7 +735,7 @@ export function AudioAutomationEnvelopePanel({
                   data-testid="automation-point-delete-btn"
                   disabled={disabled || !selectedPoint || normalizedVolumePoints.length <= 1}
                   onClick={handleDeleteSelectedPoint}
-                  className="flex h-[20px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[9.5px] font-medium text-[var(--text-secondary)] hover:border-[var(--btn-danger-border)] hover:text-[var(--status-danger)] disabled:opacity-40"
+                  className="flex h-[20px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-secondary)] hover:border-[var(--btn-danger-border)] hover:text-[var(--btn-danger-fg)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                 >
                   <Trash2 className="h-2.5 w-2.5" />
                   <span>選択点を削除</span>
@@ -745,7 +745,7 @@ export function AudioAutomationEnvelopePanel({
 
             {/* 4 Studio Curve Presets */}
             <div className="flex flex-wrap items-center gap-1">
-              <span className="mr-0.5 flex items-center gap-1 text-[9.5px] font-semibold text-[var(--text-secondary)]">
+              <span className="mr-0.5 flex items-center gap-1 text-[10px] font-semibold text-[var(--text-secondary)]">
                 <Sparkles className="h-2.5 w-2.5 text-[var(--accent-focus)]" />
                 <span>カーブプリセット</span>
               </span>
@@ -757,7 +757,7 @@ export function AudioAutomationEnvelopePanel({
                   title={preset.description}
                   disabled={disabled}
                   onClick={() => handleApplyPreset(preset.id)}
-                  className="h-[20px] whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[9.5px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent-focus)]/70 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                  className="h-[20px] whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent-focus)]/70 hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                 >
                   {preset.label}
                 </button>
@@ -777,7 +777,7 @@ export function AudioAutomationEnvelopePanel({
                   </span>
                   <span
                     data-testid="audio-auto-ducking-source-badge"
-                    className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-1.5 py-[1px] text-[9px] text-[var(--text-muted)]"
+                    className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-1.5 py-[1px] text-[10px] text-[var(--text-muted)]"
                   >
                     {hasRealSpeechRanges
                       ? `声区間 ${speechRanges.length} 件検出`
@@ -790,7 +790,7 @@ export function AudioAutomationEnvelopePanel({
                   data-testid="audio-auto-ducking-generate-btn"
                   disabled={disabled}
                   onClick={handleGenerateAutoDucking}
-                  className="flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] bg-[var(--status-ok)] px-2 text-[10px] font-semibold text-[var(--status-ok-on-solid)] transition-colors hover:brightness-110 disabled:opacity-40"
+                  className="flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-transparent bg-[var(--status-ok)] px-2 text-[10px] font-semibold text-[var(--status-ok-on-solid)] transition-colors hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                 >
                   <Wand2 className="h-3 w-3" />
                   <span>声区間から自動ダッキング生成</span>
@@ -851,7 +851,7 @@ export function AudioAutomationEnvelopePanel({
               {lastDuckingNotice && (
                 <div
                   data-testid="audio-auto-ducking-notice"
-                  className="text-[9px] text-[var(--status-ok)]"
+                  className="text-[10px] text-[var(--status-ok)]"
                 >
                   {lastDuckingNotice}
                 </div>
@@ -869,7 +869,7 @@ export function AudioAutomationEnvelopePanel({
                   points: buildPanPresetPoints("flat", safeDurationMs),
                 })
               }
-              className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-0.5 text-[9.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
             >
               中央固定
             </button>
@@ -882,7 +882,7 @@ export function AudioAutomationEnvelopePanel({
                   points: buildPanPresetPoints("sweep", safeDurationMs),
                 })
               }
-              className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-0.5 text-[9.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
             >
               L → R パン移動
             </button>
