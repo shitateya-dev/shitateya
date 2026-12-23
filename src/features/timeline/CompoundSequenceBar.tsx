@@ -17,7 +17,8 @@ import {
   Unlink,
   X,
 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { isImeComposingKeyEvent, registerModalEscapeHandler } from "../../app/useStudioShortcuts";
 import {
   type CompoundUsageSummary,
   compoundSequenceStoreActions,
@@ -113,6 +114,49 @@ export function CompoundSequenceBar({
   const [presetMenuOpen, setPresetMenuOpen] = useState(initialPresetMenuOpen);
   const [renamingSequenceId, setRenamingSequenceId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
+  const renameCancelRef = useRef(false);
+  const renameCommittedRef = useRef(false);
+  const renameInputRef = useRef<HTMLInputElement | null>(null);
+  const presetMenuWrapRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (renamingSequenceId) {
+      renameInputRef.current?.focus();
+    }
+  }, [renamingSequenceId]);
+
+  // アクティブシーケンス切替時は進行中の名称変更ドラフトを破棄する
+  const prevActiveSequenceIdRef = useRef(activeSequence.id);
+  useEffect(() => {
+    if (prevActiveSequenceIdRef.current !== activeSequence.id) {
+      prevActiveSequenceIdRef.current = activeSequence.id;
+      renameCancelRef.current = true;
+      renameCommittedRef.current = false;
+      setRenamingSequenceId(null);
+      setRenameDraft("");
+      setPresetMenuOpen(false);
+    }
+  }, [activeSequence.id]);
+
+  // プリセットメニュー展開中は Esc（LIFO 先取り）および外側クリックでメニューのみ閉じる
+  useEffect(() => {
+    if (!presetMenuOpen) return;
+    const unregisterEscape = registerModalEscapeHandler(() => {
+      setPresetMenuOpen(false);
+    });
+    const handlePointerDown = (event: PointerEvent) => {
+      const wrap = presetMenuWrapRef.current;
+      if (wrap && event.target instanceof Node && wrap.contains(event.target)) {
+        return;
+      }
+      setPresetMenuOpen(false);
+    };
+    window.addEventListener("pointerdown", handlePointerDown);
+    return () => {
+      unregisterEscape();
+      window.removeEventListener("pointerdown", handlePointerDown);
+    };
+  }, [presetMenuOpen]);
 
   const resolvedSelectedCompoundId =
     selectedProxyClip?.compoundId && activeSequence.compoundClips[selectedProxyClip.compoundId]
@@ -203,22 +247,41 @@ export function CompoundSequenceBar({
   };
 
   const handleStartRename = (seq: ProjectSequenceSpec) => {
+    renameCancelRef.current = false;
+    renameCommittedRef.current = false;
     setRenamingSequenceId(seq.id);
     setRenameDraft(seq.name);
   };
 
-  const handleCommitRename = () => {
-    if (!renamingSequenceId) return;
-    const trimmed = renameDraft.trim();
-    if (trimmed) {
-      if (onRenameSequence) {
-        onRenameSequence(renamingSequenceId, trimmed);
-      } else {
-        compoundSequenceStoreActions.renameSequence(renamingSequenceId, trimmed);
-      }
-    }
+  const handleCancelRename = () => {
+    renameCancelRef.current = true;
+    renameCommittedRef.current = false;
     setRenamingSequenceId(null);
     setRenameDraft("");
+  };
+
+  const handleCommitRename = (rawOverride?: string) => {
+    if (!renamingSequenceId) return;
+    if (renameCancelRef.current || renameCommittedRef.current) {
+      renameCancelRef.current = false;
+      renameCommittedRef.current = false;
+      setRenamingSequenceId(null);
+      setRenameDraft("");
+      return;
+    }
+    const targetId = renamingSequenceId;
+    const targetSeq = state.sequences.find((s) => s.id === targetId);
+    const trimmed = (rawOverride ?? renameDraft).trim();
+    renameCommittedRef.current = true;
+    setRenamingSequenceId(null);
+    setRenameDraft("");
+    if (trimmed && (!targetSeq || trimmed !== targetSeq.name)) {
+      if (onRenameSequence) {
+        onRenameSequence(targetId, trimmed);
+      } else {
+        compoundSequenceStoreActions.renameSequence(targetId, trimmed);
+      }
+    }
   };
 
   const handleReframeToShort = () => {
@@ -280,13 +343,13 @@ export function CompoundSequenceBar({
       className="relative flex flex-col border-b border-[var(--border-default)] bg-[var(--bg-subbar)] text-[11px] text-[var(--text-primary)] select-none"
     >
       {/* Top Row: DaVinci Resolve style Sequence Tabs + Quick Preset & 9:16 Reframe + Compound Actions */}
-      <div className="flex min-h-[30px] items-center justify-between gap-2 px-2 py-0.5">
+      <div className="flex min-h-[30px] flex-wrap items-center justify-between gap-x-2 gap-y-1 px-2 py-1">
         {/* Left: Sequence Tabs & Add Preset Dropdown */}
-        <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1">
           <div
             role="tablist"
             aria-label="プロジェクト内シーケンス一覧"
-            className="flex min-w-0 items-center gap-1"
+            className="flex min-w-0 max-w-full items-center gap-1 overflow-x-auto"
           >
             {state.sequences.map((seq) => {
               const isActive = seq.id === activeSequence.id;
@@ -304,16 +367,22 @@ export function CompoundSequenceBar({
                 >
                   {isRenaming ? (
                     <input
+                      ref={renameInputRef}
                       type="text"
                       value={renameDraft}
                       aria-label="シーケンス名を変更"
                       onChange={(event) => setRenameDraft(event.target.value)}
-                      onBlur={handleCommitRename}
+                      onBlur={(event) => handleCommitRename(event.currentTarget.value)}
                       onKeyDown={(event) => {
-                        if (event.key === "Enter") handleCommitRename();
-                        if (event.key === "Escape") {
-                          setRenamingSequenceId(null);
-                          setRenameDraft("");
+                        if (isImeComposingKeyEvent(event)) return;
+                        if (event.key === "Enter") {
+                          event.preventDefault();
+                          event.stopPropagation();
+                          handleCommitRename(event.currentTarget.value);
+                        } else if (event.key === "Escape") {
+                          event.preventDefault();
+                          event.stopPropagation();
+                          handleCancelRename();
                         }
                       }}
                       className="h-[18px] w-[112px] rounded-[2px] border border-[var(--accent-focus)] bg-[var(--bg-canvas)] px-1 text-[10px] text-[var(--text-primary)] outline-none"
@@ -335,11 +404,11 @@ export function CompoundSequenceBar({
                       />
                       <span className="max-w-[140px] truncate font-medium">{seq.name}</span>
                       <span
-                        className={`rounded-[2px] border px-1 py-px text-[9px] font-semibold tracking-tight tabular-nums ${getAspectBadgeTone(seq.presetId)}`}
+                        className={`rounded-[2px] border px-1 py-px text-[10px] font-semibold tracking-tight tabular-nums ${getAspectBadgeTone(seq.presetId)}`}
                       >
                         {seq.aspectLabel}
                       </span>
-                      <span className="text-[9px] text-[var(--text-muted)] tabular-nums">
+                      <span className="text-[10px] text-[var(--text-muted)] tabular-nums">
                         {formatResolutionLabel(seq)}
                       </span>
                     </button>
@@ -384,7 +453,7 @@ export function CompoundSequenceBar({
           </div>
 
           {/* Add Sequence Preset Dropdown Trigger */}
-          <div className="relative shrink-0">
+          <div ref={presetMenuWrapRef} className="relative shrink-0">
             <button
               type="button"
               data-testid="add-sequence-preset-btn"
@@ -398,6 +467,44 @@ export function CompoundSequenceBar({
               <span>＋シーケンス追加</span>
               <ChevronDown className="h-2.5 w-2.5 text-[var(--text-muted)]" />
             </button>
+
+            {/* Quick Preset Dropdown Menu (anchored to trigger so wrapped rows never overlap) */}
+            {presetMenuOpen && (
+              <div
+                role="menu"
+                data-testid="sequence-preset-dropdown"
+                aria-label="新規シーケンスプリセット"
+                className="absolute top-full left-0 z-30 mt-1 w-[min(290px,calc(100vw-1rem))] rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-popover)] p-1 shadow-xl"
+              >
+                <div className="px-2 py-1 text-[10px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
+                  クイックシーケンスプリセット
+                </div>
+                {SEQUENCE_PRESETS.map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    role="menuitem"
+                    data-testid={`sequence-preset-option-${preset.id}`}
+                    onClick={() => handleCreateSequence(preset.id)}
+                    className="flex w-full items-center justify-between gap-2 rounded-[2px] px-2 py-1.5 text-left hover:bg-[var(--bg-hover)]"
+                  >
+                    <div className="min-w-0">
+                      <div className="truncate text-[11px] font-medium text-[var(--text-primary)]">
+                        {preset.label}
+                      </div>
+                      <div className="truncate text-[10px] text-[var(--text-muted)]">
+                        {preset.description}
+                      </div>
+                    </div>
+                    <span
+                      className={`shrink-0 rounded-[2px] border px-1.5 py-0.5 text-[10px] font-semibold tabular-nums ${getAspectBadgeTone(preset.id)}`}
+                    >
+                      {preset.aspectLabel}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
 
           {/* One-click 16:9 -> 9:16 Vertical Short Reframe Button */}
@@ -414,7 +521,7 @@ export function CompoundSequenceBar({
         </div>
 
         {/* Right: Compound Clip Actions (Nest / Open / Decompose) */}
-        <div className="flex shrink-0 items-center gap-1">
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1">
           <button
             type="button"
             data-testid="nest-compound-clip-btn"
@@ -425,7 +532,7 @@ export function CompoundSequenceBar({
                 ? `選択中の ${selectedClips.length} クリップを 1 本の複合クリップへネスト化`
                 : "2 つ以上のクリップを選択すると複合クリップ化（ネスト）できます"
             }
-            className={`flex h-[24px] items-center gap-1 rounded-[2px] border px-2 text-[10px] font-medium transition-colors disabled:cursor-not-allowed ${
+            className={`flex h-[24px] items-center gap-1 rounded-[2px] border px-2 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-100 ${
               canNestSelection
                 ? "border-[var(--tone-purple-border)] bg-[var(--tone-purple-bg-strong)] text-[var(--tone-purple-fg)] hover:bg-[var(--tone-purple-bg-hover)]"
                 : "border-[var(--select-border-disabled)] bg-[var(--select-bg-disabled)] text-[var(--select-fg-disabled)]"
@@ -531,7 +638,7 @@ export function CompoundSequenceBar({
                 ? "選択中または編集中の複合クリップを元の個別クリップ群へ展開（分解）"
                 : "複合クリップを選択すると展開（分解）できます"
             }
-            className={`flex h-[24px] items-center gap-1 rounded-[2px] border px-2 text-[10px] font-medium transition-colors disabled:cursor-not-allowed ${
+            className={`flex h-[24px] items-center gap-1 rounded-[2px] border px-2 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-100 ${
               canDecompose
                 ? "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:border-[var(--status-warn)] hover:text-[var(--status-warn)]"
                 : "border-[var(--select-border-disabled)] bg-[var(--select-bg-disabled)] text-[var(--select-fg-disabled)]"
@@ -543,53 +650,15 @@ export function CompoundSequenceBar({
         </div>
       </div>
 
-      {/* Quick Preset Dropdown Menu */}
-      {presetMenuOpen && (
-        <div
-          role="menu"
-          data-testid="sequence-preset-dropdown"
-          aria-label="新規シーケンスプリセット"
-          className="absolute top-[30px] left-2 z-30 w-[290px] rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-popover)] p-1 shadow-xl"
-        >
-          <div className="px-2 py-1 text-[9px] font-semibold tracking-wider text-[var(--text-muted)] uppercase">
-            クイックシーケンスプリセット
-          </div>
-          {SEQUENCE_PRESETS.map((preset) => (
-            <button
-              key={preset.id}
-              type="button"
-              role="menuitem"
-              data-testid={`sequence-preset-option-${preset.id}`}
-              onClick={() => handleCreateSequence(preset.id)}
-              className="flex w-full items-center justify-between gap-2 rounded-[2px] px-2 py-1.5 text-left hover:bg-[var(--bg-hover)]"
-            >
-              <div className="min-w-0">
-                <div className="truncate text-[11px] font-medium text-[var(--text-primary)]">
-                  {preset.label}
-                </div>
-                <div className="truncate text-[9px] text-[var(--text-muted)]">
-                  {preset.description}
-                </div>
-              </div>
-              <span
-                className={`shrink-0 rounded-[2px] border px-1.5 py-0.5 text-[9px] font-semibold tabular-nums ${getAspectBadgeTone(preset.id)}`}
-              >
-                {preset.aspectLabel}
-              </span>
-            </button>
-          ))}
-        </div>
-      )}
-
       {/* Compound Clip Breadcrumb Navigation Row (shown when editing inside a nested compound clip) */}
       {isInsideCompound && (
         <nav
           data-testid="compound-breadcrumb-nav"
           aria-label="複合クリップ階層パンくず"
-          className="flex h-[26px] items-center justify-between gap-2 border-t border-[var(--compound-nav-border)] bg-[var(--compound-nav-bg)] px-2.5 text-[10px]"
+          className="flex min-h-[26px] flex-wrap items-center justify-between gap-2 border-t border-[var(--compound-nav-border)] bg-[var(--compound-nav-bg)] px-2.5 py-1 text-[10px]"
         >
-          <div className="flex min-w-0 items-center gap-1 overflow-x-auto">
-            <span className="shrink-0 rounded-[2px] border border-[var(--tone-purple-border)] bg-[var(--tone-purple-bg-strong)] px-1.5 py-px text-[9px] font-semibold text-[var(--tone-purple-fg)]">
+          <div className="flex min-w-0 max-w-full items-center gap-1 overflow-x-auto">
+            <span className="shrink-0 rounded-[2px] border border-[var(--tone-purple-border)] bg-[var(--tone-purple-bg-strong)] px-1.5 py-px text-[10px] font-semibold text-[var(--tone-purple-fg)]">
               ネスト編集中
             </span>
 
@@ -635,11 +704,11 @@ export function CompoundSequenceBar({
             })}
           </div>
 
-          <div className="flex shrink-0 items-center gap-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
             {effectiveUsageSummary && (
               <span
                 data-testid="compound-breadcrumb-impact-badge"
-                className={`rounded-[2px] border px-1.5 py-px text-[9px] font-medium tabular-nums ${
+                className={`rounded-[2px] border px-1.5 py-px text-[10px] font-medium tabular-nums ${
                   effectiveUsageSummary.isShared
                     ? "border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg-strong)] text-[var(--tone-cyan-fg)]"
                     : "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg-strong)] text-[var(--tone-emerald-fg)]"
@@ -675,8 +744,8 @@ export function CompoundSequenceBar({
           className="flex items-center justify-between gap-2 border-t border-[var(--compound-error-border)] bg-[var(--compound-error-bg)] px-2.5 py-1 text-[10px] text-[var(--compound-error-fg)]"
         >
           <div className="flex min-w-0 items-center gap-1.5">
-            <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-[var(--status-danger)]" />
-            <span className="truncate font-medium">{compoundErrorMessage}</span>
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-[var(--compound-error-fg)]" />
+            <span className="break-words font-medium">{compoundErrorMessage}</span>
           </div>
           {onDismissCompoundError && (
             <button

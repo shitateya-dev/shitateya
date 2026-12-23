@@ -15,9 +15,10 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  useStudioBackdropCloseGuard,
-  useStudioRangeSliderDrafts,
-} from "../../app/studioCanvasPointerGuards";
+  blurFocusedTextEntryInModal,
+  createDualBackdropCloseGuard,
+} from "../../app/modalFocusGuards";
+import { useStudioRangeSliderDrafts } from "../../app/studioCanvasPointerGuards";
 import { formatRulerLabel } from "../../app/timecode";
 import { registerModalEscapeHandler } from "../../app/useStudioShortcuts";
 import type { StudioStateController } from "../../app/useStudioState";
@@ -154,12 +155,20 @@ export function DepthCameraStudioModal({ studio, open, onClose }: DepthCameraStu
   const depthState = useDepthCameraState();
   const [activeControlTab, setActiveControlTab] = useState<"layers" | "camera" | "focus">("layers");
   const [playing, setPlaying] = useState(false);
+  const modalRootRef = useRef<HTMLDivElement | null>(null);
   const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const sliderDrafts = useStudioRangeSliderDrafts();
-  const { cancelActive: cancelSliderDrag } = sliderDrafts;
+  const { cancelActive: cancelSliderDrag, isAnyDragging: isSliderDragging } = sliderDrafts;
+  const projectId = studio.project?.id ?? null;
+  const playheadRef = useRef(studio.playheadMs);
+  playheadRef.current = studio.playheadMs;
+  const setPlayheadMsRef = useRef(studio.setPlayheadMs);
+  setPlayheadMsRef.current = studio.setPlayheadMs;
 
   const timeline = studio.timeline;
   const durationMs = Math.max(3000, timeline?.totalDurationMs ?? 3000);
+  const durationMsRef = useRef(durationMs);
+  durationMsRef.current = durationMs;
   const videoEntries = useMemo(() => collectTimelineVideoClips(studio), [studio]);
 
   const demoFallbackLayers = useMemo(() => {
@@ -260,36 +269,47 @@ export function DepthCameraStudioModal({ studio, open, onClose }: DepthCameraStu
     );
   }, [draftCamera, effectiveClipPlanes, studio.playheadMs, timeline?.height, timeline?.width]);
 
-  // モーダル閉鎖・タブ切替・選択クリップ切替時は再生停止＆未確定スライダードラッグを破棄
+  // モーダル閉鎖・案件切替・タブ切替・選択クリップ切替時は再生停止＆未確定スライダードラッグを後続イベント抑止付きで破棄
   useEffect(() => {
     if (!open) {
       setPlaying(false);
-      cancelSliderDrag();
+      cancelSliderDrag(undefined, true);
     }
   }, [cancelSliderDrag, open]);
 
-  const prevTabClipRef = useRef({ tab: activeControlTab, clipId: selectedEntry?.clip.id ?? null });
+  const prevTabClipProjectRef = useRef({
+    tab: activeControlTab,
+    clipId: selectedEntry?.clip.id ?? null,
+    projectId,
+  });
   useEffect(() => {
     const nextClipId = selectedEntry?.clip.id ?? null;
+    const projectChanged = prevTabClipProjectRef.current.projectId !== projectId;
     if (
-      prevTabClipRef.current.tab !== activeControlTab ||
-      prevTabClipRef.current.clipId !== nextClipId
+      prevTabClipProjectRef.current.tab !== activeControlTab ||
+      prevTabClipProjectRef.current.clipId !== nextClipId ||
+      projectChanged
     ) {
-      prevTabClipRef.current = { tab: activeControlTab, clipId: nextClipId };
-      cancelSliderDrag();
+      prevTabClipProjectRef.current = { tab: activeControlTab, clipId: nextClipId, projectId };
+      cancelSliderDrag(undefined, true);
+      if (projectChanged) {
+        setPlaying(false);
+      }
     }
-  }, [activeControlTab, cancelSliderDrag, selectedEntry?.clip.id]);
+  }, [activeControlTab, cancelSliderDrag, projectId, selectedEntry?.clip.id]);
 
-  // 簡易再生タイマー（モーダル内で視差とピント移動を即確認できる）
+  // 簡易再生タイマー（モーダル内で視差とピント移動を即確認できる・毎ティック再生成せず ref 参照）
   useEffect(() => {
     if (!open || !playing) return;
     const stepMs = 50;
     const timer = window.setInterval(() => {
-      const next = studio.playheadMs + stepMs;
-      studio.setPlayheadMs(next > durationMs ? 0 : next);
+      const next = playheadRef.current + stepMs;
+      const wrapped = next > durationMsRef.current ? 0 : next;
+      playheadRef.current = wrapped;
+      setPlayheadMsRef.current(wrapped);
     }, stepMs);
     return () => window.clearInterval(timer);
-  }, [durationMs, open, playing, studio]);
+  }, [open, playing]);
 
   // 2.5D ステージプレビュー描画（Rust 同一数式の透視投影＋錯乱円ボケ）
   useEffect(() => {
@@ -394,14 +414,47 @@ export function DepthCameraStudioModal({ studio, open, onClose }: DepthCameraStu
 
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
-  const backdropGuard = useStudioBackdropCloseGuard(open, onCloseRef);
+  const isClosingRef = useRef(false);
+  const backdropGuardRef = useRef<ReturnType<typeof createDualBackdropCloseGuard> | null>(null);
+  if (!backdropGuardRef.current) {
+    backdropGuardRef.current = createDualBackdropCloseGuard({
+      isBusy: () => isClosingRef.current,
+      onClose: () => {
+        if (isClosingRef.current) return;
+        isClosingRef.current = true;
+        onCloseRef.current();
+      },
+    });
+  }
+
+  const prevGuardKeyRef = useRef<string | null>(null);
+  useEffect(() => {
+    const key = `${open ? "1" : "0"}:${projectId ?? ""}`;
+    if (prevGuardKeyRef.current !== key) {
+      prevGuardKeyRef.current = key;
+      isClosingRef.current = false;
+      backdropGuardRef.current?.reset();
+    }
+    return () => {
+      backdropGuardRef.current?.reset();
+    };
+  }, [open, projectId]);
 
   useEffect(() => {
     if (!open) return;
     return registerModalEscapeHandler(() => {
+      if (isSliderDragging()) {
+        cancelSliderDrag(undefined, true);
+        return;
+      }
+      if (blurFocusedTextEntryInModal(modalRootRef.current)) {
+        return;
+      }
+      if (isClosingRef.current) return;
+      isClosingRef.current = true;
       onCloseRef.current();
     });
-  }, [open]);
+  }, [cancelSliderDrag, isSliderDragging, open]);
 
   if (!open) return null;
 
@@ -445,19 +498,41 @@ export function DepthCameraStudioModal({ studio, open, onClose }: DepthCameraStu
 
   return (
     <div
+      ref={modalRootRef}
       data-testid="depth-camera-studio-modal"
       role="dialog"
       aria-modal="true"
       aria-label="多層カメラ・ピントスタジオ"
-      className="fixed inset-0 z-[120] flex items-center justify-center bg-black/60 p-4 backdrop-blur-[2px]"
+      className="fixed inset-0 z-[120] flex items-center justify-center bg-black/60 p-2 backdrop-blur-[2px] sm:p-4"
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget) {
-          backdropGuard.onMouseDown(event);
-        }
+        backdropGuardRef.current?.mouseDown({
+          button: event.button,
+          isBackdropTarget: event.target === event.currentTarget,
+        });
       }}
-      onPointerDown={backdropGuard.onPointerDown}
-      onPointerUp={backdropGuard.onPointerUp}
-      onPointerCancel={backdropGuard.onPointerCancel}
+      onMouseUp={(event) => {
+        backdropGuardRef.current?.mouseUp({
+          button: event.button,
+          isBackdropTarget: event.target === event.currentTarget,
+        });
+      }}
+      onPointerDown={(event) => {
+        backdropGuardRef.current?.pointerDown({
+          pointerId: event.pointerId,
+          button: event.button,
+          isBackdropTarget: event.target === event.currentTarget,
+        });
+      }}
+      onPointerUp={(event) => {
+        backdropGuardRef.current?.pointerUp({
+          pointerId: event.pointerId,
+          button: event.button,
+          isBackdropTarget: event.target === event.currentTarget,
+        });
+      }}
+      onPointerCancel={(event) => {
+        backdropGuardRef.current?.pointerCancel(event.pointerId);
+      }}
     >
       <div className="flex max-h-[90vh] w-full max-w-[1160px] flex-col overflow-hidden rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] shadow-2xl">
         {/* ヘッダー */}
@@ -564,7 +639,7 @@ export function DepthCameraStudioModal({ studio, open, onClose }: DepthCameraStu
                     enabled: depthState.camera.enabled,
                   })
                 }
-                className="ml-auto flex items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                className="flex items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] sm:ml-auto"
               >
                 <RotateCcw className="h-3 w-3" />
                 <span>初期視点へ</span>
@@ -620,7 +695,12 @@ export function DepthCameraStudioModal({ studio, open, onClose }: DepthCameraStu
                   max={durationMs}
                   step={50}
                   value={Math.min(durationMs, Math.max(0, studio.playheadMs))}
-                  onChange={(e) => studio.setPlayheadMs(Number(e.target.value))}
+                  onChange={(e) => {
+                    const next = Number(e.target.value);
+                    if (Number.isFinite(next)) {
+                      studio.setPlayheadMs(Math.max(0, Math.min(durationMs, next)));
+                    }
+                  }}
                   className="h-1.5 min-w-0 flex-1 accent-[var(--accent-focus)]"
                 />
                 <span className="shrink-0 text-[10.5px] font-medium text-[var(--text-primary)] tabular-nums">
@@ -658,9 +738,9 @@ export function DepthCameraStudioModal({ studio, open, onClose }: DepthCameraStu
                         />
                         <text
                           x={x}
-                          y={124}
+                          y={125}
                           textAnchor="middle"
-                          fontSize="9"
+                          fontSize="10"
                           fill="var(--text-secondary)"
                         >
                           Z={zTick}
@@ -694,7 +774,7 @@ export function DepthCameraStudioModal({ studio, open, onClose }: DepthCameraStu
                     x={Math.min(488, camDiagramX)}
                     y={Math.max(14, camDiagramY - 10)}
                     textAnchor="middle"
-                    fontSize="9.5"
+                    fontSize="10"
                     fontWeight="600"
                     fill="var(--text-primary)"
                   >
@@ -704,9 +784,9 @@ export function DepthCameraStudioModal({ studio, open, onClose }: DepthCameraStu
                   {/* 各奥行き面 */}
                   {diagramPlanes.map((plane, idx) => {
                     const x = mapZToDiagramX(plane.depthZ);
-                    const yLabel = 18 + (idx % 3) * 18;
+                    const yLabel = 19 + (idx % 3) * 19;
                     const shortLabel = plane.label.replace(/（.*$/, "").slice(0, 10);
-                    const pillW = Math.max(42, shortLabel.length * 9.5 + 10);
+                    const pillW = Math.max(46, shortLabel.length * 10.5 + 12);
                     const halfPill = pillW / 2;
                     const clampedX = Math.max(halfPill + 4, Math.min(520 - halfPill - 4, x));
                     return (
@@ -727,9 +807,9 @@ export function DepthCameraStudioModal({ studio, open, onClose }: DepthCameraStu
                         />
                         <rect
                           x={clampedX - pillW / 2}
-                          y={yLabel - 10}
+                          y={yLabel - 11}
                           width={pillW}
-                          height={13}
+                          height={15}
                           rx="3"
                           fill="var(--bg-canvas)"
                           stroke="var(--border-subtle)"
@@ -739,7 +819,7 @@ export function DepthCameraStudioModal({ studio, open, onClose }: DepthCameraStu
                           x={clampedX}
                           y={yLabel}
                           textAnchor="middle"
-                          fontSize="9"
+                          fontSize="10"
                           fontWeight="600"
                           fill="var(--text-primary)"
                         >

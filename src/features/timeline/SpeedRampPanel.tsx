@@ -139,7 +139,32 @@ export function createSpeedRampPanelActions(params: {
       return addedPoint;
     },
     updatePoint(pointId, patch) {
-      const next = updateSpeedPoint(config, pointId, patch, sourceDurationMs);
+      const target = config.points.find((pt) => pt.id === pointId);
+      if (!target) return config;
+      const sanitizedPatch: {
+        sourceTimeMs?: number;
+        speed?: number;
+        ease?: SpeedEaseMode;
+      } = {};
+      if (patch.sourceTimeMs !== undefined && Number.isFinite(patch.sourceTimeMs)) {
+        sanitizedPatch.sourceTimeMs = patch.sourceTimeMs;
+      }
+      if (patch.speed !== undefined && Number.isFinite(patch.speed)) {
+        sanitizedPatch.speed = patch.speed;
+      }
+      if (patch.ease !== undefined) {
+        sanitizedPatch.ease = patch.ease;
+      }
+      const next = updateSpeedPoint(config, pointId, sanitizedPatch, sourceDurationMs);
+      const updated = next.points.find((pt) => pt.id === pointId);
+      if (
+        updated &&
+        updated.sourceTimeMs === target.sourceTimeMs &&
+        Math.abs(updated.speed - target.speed) < 1e-9 &&
+        updated.ease === target.ease
+      ) {
+        return config;
+      }
       onChange(next);
       return next;
     },
@@ -159,7 +184,24 @@ export function createSpeedRampPanelActions(params: {
       return next;
     },
     updateFreeze(freezeId, patch) {
-      const next = updateFreezeSegment(config, freezeId, patch, sourceDurationMs);
+      const target = config.freezes.find((fz) => fz.id === freezeId);
+      if (!target) return config;
+      const sanitizedPatch: Partial<{ sourceTimeMs: number; holdDurationMs: number }> = {};
+      if (patch.sourceTimeMs !== undefined && Number.isFinite(patch.sourceTimeMs)) {
+        sanitizedPatch.sourceTimeMs = patch.sourceTimeMs;
+      }
+      if (patch.holdDurationMs !== undefined && Number.isFinite(patch.holdDurationMs)) {
+        sanitizedPatch.holdDurationMs = patch.holdDurationMs;
+      }
+      const next = updateFreezeSegment(config, freezeId, sanitizedPatch, sourceDurationMs);
+      const updated = next.freezes.find((fz) => fz.id === freezeId);
+      if (
+        updated &&
+        updated.sourceTimeMs === target.sourceTimeMs &&
+        updated.holdDurationMs === target.holdDurationMs
+      ) {
+        return config;
+      }
       onChange(next);
       return next;
     },
@@ -185,6 +227,7 @@ export function createSpeedRampPanelActions(params: {
       return next;
     },
     setInterpolation(mode) {
+      if (config.interpolation === mode) return config;
       const next: SpeedRampConfig = {
         ...config,
         interpolation: mode,
@@ -202,7 +245,113 @@ export function createSpeedRampPanelActions(params: {
 }
 
 const SVG_WIDTH = 320;
-const SVG_HEIGHT = 168;
+const SVG_HEIGHT = 176;
+const DISABLED_BTN_CLASS =
+  "disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100";
+
+function DraftNumericInput({
+  id,
+  testId,
+  ariaLabel,
+  value,
+  min,
+  max,
+  step,
+  disabled,
+  parse,
+  onCommit,
+  className,
+}: {
+  readonly id?: string;
+  readonly testId?: string;
+  readonly ariaLabel?: string;
+  readonly value: number;
+  readonly min: number;
+  readonly max: number;
+  readonly step: number;
+  readonly disabled: boolean;
+  readonly parse: (raw: string) => number | null;
+  readonly onCommit: (next: number) => void;
+  readonly className: string;
+}) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const draftRef = useRef<string | null>(null);
+  const cancelRef = useRef(false);
+  const settledRef = useRef(false);
+
+  const updateDraft = (next: string | null) => {
+    draftRef.current = next;
+    setDraft(next);
+  };
+
+  useEffect(() => {
+    if (disabled) {
+      draftRef.current = null;
+      setDraft(null);
+      cancelRef.current = false;
+      settledRef.current = false;
+    }
+  }, [disabled]);
+
+  const commitDraft = (raw: string) => {
+    if (settledRef.current || draftRef.current === null) return;
+    settledRef.current = true;
+    const parsed = parse(raw);
+    updateDraft(null);
+    if (parsed !== null && Number.isFinite(parsed) && Math.abs(parsed - value) > 1e-9) {
+      onCommit(parsed);
+    }
+  };
+
+  return (
+    <input
+      id={id}
+      data-testid={testId}
+      aria-label={ariaLabel}
+      type="number"
+      min={min}
+      max={max}
+      step={step}
+      disabled={disabled}
+      value={draft ?? String(value)}
+      onFocus={() => {
+        cancelRef.current = false;
+        settledRef.current = false;
+        updateDraft(String(value));
+      }}
+      onChange={(e) => {
+        settledRef.current = false;
+        updateDraft(e.target.value);
+      }}
+      onBlur={(e) => {
+        if (cancelRef.current || settledRef.current || draftRef.current === null) {
+          cancelRef.current = false;
+          settledRef.current = false;
+          updateDraft(null);
+          return;
+        }
+        commitDraft(e.target.value);
+      }}
+      onKeyDown={(e) => {
+        if (isImeComposingStudioKey(e)) return;
+        if (e.key === "Enter") {
+          e.preventDefault();
+          e.stopPropagation();
+          commitDraft(e.currentTarget.value);
+          e.currentTarget.blur();
+        } else if (e.key === "Escape") {
+          e.preventDefault();
+          e.stopPropagation();
+          cancelRef.current = true;
+          settledRef.current = true;
+          updateDraft(null);
+          e.currentTarget.blur();
+        }
+      }}
+      className={className}
+    />
+  );
+}
 
 export function SpeedRampPanel({
   clipId,
@@ -286,6 +435,8 @@ export function SpeedRampPanel({
       generateSpeedRampCurveSvgPath(liveConfig, safeDurationMs, {
         width: SVG_WIDTH,
         height: SVG_HEIGHT,
+        padLeft: 42,
+        padBottom: 24,
       }),
     [liveConfig, safeDurationMs],
   );
@@ -333,10 +484,19 @@ export function SpeedRampPanel({
   const clientToSpeedRamp = (clientX: number, clientY: number) => {
     const svg = svgRef.current;
     const activeViewport = viewportRef.current ?? viewport;
-    if (!svg) return { sourceTimeMs: 0, speed: 1 };
+    if (!svg || !Number.isFinite(clientX) || !Number.isFinite(clientY)) return null;
     const rect = svg.getBoundingClientRect();
-    const svgX = ((clientX - rect.left) / Math.max(1, rect.width)) * activeViewport.width;
-    const svgY = ((clientY - rect.top) / Math.max(1, rect.height)) * activeViewport.height;
+    if (
+      !Number.isFinite(rect.width) ||
+      !Number.isFinite(rect.height) ||
+      rect.width <= 0 ||
+      rect.height <= 0
+    ) {
+      return null;
+    }
+    const svgX = ((clientX - rect.left) / rect.width) * activeViewport.width;
+    const svgY = ((clientY - rect.top) / rect.height) * activeViewport.height;
+    if (!Number.isFinite(svgX) || !Number.isFinite(svgY)) return null;
     return svgPointToSpeedRamp(svgX, svgY, activeViewport);
   };
 
@@ -347,6 +507,7 @@ export function SpeedRampPanel({
       onWindowPointerMove: (event, session) => {
         if (event === lastMoveEventRef.current) return;
         const next = clientToSpeedRamp(event.clientX, event.clientY);
+        if (!next) return;
         const updated = {
           id: session.origin.id,
           sourceTimeMs: next.sourceTimeMs,
@@ -356,6 +517,7 @@ export function SpeedRampPanel({
         setDraftDrag(updated);
       },
       onCommit: (draft) => {
+        lastMoveEventRef.current = null;
         setDraftDrag(null);
         actionsRef.current?.updatePoint(draft.id, {
           sourceTimeMs: draft.sourceTimeMs,
@@ -363,9 +525,11 @@ export function SpeedRampPanel({
         });
       },
       onCancel: () => {
+        lastMoveEventRef.current = null;
         setDraftDrag(null);
       },
       onRestore: () => {
+        lastMoveEventRef.current = null;
         setDraftDrag(null);
       },
     });
@@ -415,8 +579,9 @@ export function SpeedRampPanel({
 
   const handleSvgPointerDown = (e: ReactPointerEvent<SVGSVGElement>) => {
     if (disabled || !isPrimaryPointerEvent(e) || dragControllerRef.current?.isActive()) return;
-    const { sourceTimeMs } = clientToSpeedRamp(e.clientX, e.clientY);
-    onSeekOffsetMs?.(sourceTimeMs);
+    const hit = clientToSpeedRamp(e.clientX, e.clientY);
+    if (!hit) return;
+    onSeekOffsetMs?.(hit.sourceTimeMs);
   };
 
   const handleSvgPointerMove = (e: ReactPointerEvent<SVGSVGElement>) => {
@@ -425,6 +590,7 @@ export function SpeedRampPanel({
     if (!controller || !active || active.pointerId !== e.pointerId || disabled) return;
     lastMoveEventRef.current = e.nativeEvent;
     const next = clientToSpeedRamp(e.clientX, e.clientY);
+    if (!next) return;
     const updated = {
       id: active.origin.id,
       sourceTimeMs: next.sourceTimeMs,
@@ -605,6 +771,7 @@ export function SpeedRampPanel({
           </div>
           {opsStatusMessage && (
             <p
+              role="status"
               data-testid="speed-ramp-ops-status"
               aria-live="polite"
               className="text-[10px] leading-snug text-[var(--text-secondary)]"
@@ -661,7 +828,7 @@ export function SpeedRampPanel({
           onPointerUp={handleSvgPointerUp}
           onPointerCancel={handleSvgPointerCancel}
           onLostPointerCapture={handleSvgPointerCancel}
-          className="block h-[168px] w-full touch-none select-none"
+          className="block h-[176px] w-full touch-none select-none"
         >
           <defs>
             <pattern
@@ -710,10 +877,10 @@ export function SpeedRampPanel({
                 />
                 <text
                   x={plotLeft - 4}
-                  y={tick.svgY + 3}
+                  y={tick.svgY + 3.5}
                   textAnchor="end"
-                  fill={isUnity ? "#a8b3c7" : "#767e8e"}
-                  fontSize="8"
+                  fill={isUnity ? "#c8d1e0" : "#9aa4b6"}
+                  fontSize="10"
                 >
                   {tick.label}
                 </text>
@@ -736,8 +903,8 @@ export function SpeedRampPanel({
                 x={tick.svgX}
                 y={viewport.height - 6}
                 textAnchor="middle"
-                fill="#767e8e"
-                fontSize="8"
+                fill="#9aa4b6"
+                fontSize="10"
               >
                 {tick.label}
               </text>
@@ -749,6 +916,11 @@ export function SpeedRampPanel({
             const rectX = Math.max(
               plotLeft,
               Math.min(plotRight - zone.widthPx, zone.svgX - zone.widthPx * 0.5),
+            );
+            const labelPillW = Math.max(28, zone.label.length * 6.5 + 8);
+            const labelCenterX = Math.max(
+              plotLeft + labelPillW * 0.5 + 1,
+              Math.min(plotRight - labelPillW * 0.5 - 1, rectX + zone.widthPx * 0.5),
             );
             return (
               <g key={zone.id} data-freeze-zone-id={zone.id}>
@@ -770,12 +942,22 @@ export function SpeedRampPanel({
                   stroke="#38bdf8"
                   strokeWidth="1.25"
                 />
+                <rect
+                  x={labelCenterX - labelPillW * 0.5}
+                  y={plotTop + 2}
+                  width={labelPillW}
+                  height={14}
+                  rx="2"
+                  fill="#0f172a"
+                  fillOpacity="0.88"
+                />
                 <text
-                  x={rectX + zone.widthPx * 0.5}
-                  y={plotTop + 10}
+                  x={labelCenterX}
+                  y={plotTop + 12.5}
                   textAnchor="middle"
                   fill="#7dd3fc"
-                  fontSize="7.5"
+                  fontSize="10"
+                  fontWeight="600"
                 >
                   {zone.label}
                 </text>
@@ -848,7 +1030,7 @@ export function SpeedRampPanel({
         </svg>
 
         {/* Bottom inline graph bar */}
-        <div className="flex items-center justify-between border-t border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-2 py-1 text-[10px] text-[var(--text-secondary)]">
+        <div className="flex flex-wrap items-center justify-between gap-1 border-t border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-2 py-1 text-[10px] text-[var(--text-secondary)]">
           <span>
             {liveConfig.points.length === 0
               ? "点未設定（等速 1.00x）"
@@ -906,7 +1088,7 @@ export function SpeedRampPanel({
       </div>
 
       {/* Insert Freeze Frame Row */}
-      <div className="flex items-center gap-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1.5">
+      <div className="flex flex-wrap items-center gap-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1.5">
         <Snowflake className="h-3.5 w-3.5 shrink-0 text-[var(--tone-cyan-fg)]" />
         <label
           htmlFor={`freeze-hold-input-${clipId}`}
@@ -914,22 +1096,20 @@ export function SpeedRampPanel({
         >
           静止時間
         </label>
-        <input
+        <DraftNumericInput
           id={`freeze-hold-input-${clipId}`}
-          data-testid="speed-ramp-freeze-hold-input"
-          type="number"
+          testId="speed-ramp-freeze-hold-input"
           min={MIN_FREEZE_HOLD_MS}
           max={MAX_FREEZE_HOLD_MS}
           step={50}
           disabled={disabled}
           value={freezeHoldMs}
-          onChange={(e) => {
-            const parsed = Number.parseInt(e.target.value, 10);
-            if (Number.isFinite(parsed)) {
-              setFreezeHoldMs(clampFreezeHoldMs(parsed));
-            }
+          parse={(raw) => {
+            const parsed = Number.parseInt(raw, 10);
+            return Number.isFinite(parsed) ? clampFreezeHoldMs(parsed) : null;
           }}
-          className="h-[22px] w-20 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-right font-mono text-[10px] tabular-nums text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+          onCommit={(next) => setFreezeHoldMs(next)}
+          className={`h-[22px] w-20 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-right font-mono text-[10px] tabular-nums text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)] ${DISABLED_BTN_CLASS}`}
         />
         <span className="text-[10px] text-[var(--text-muted)]">ms</span>
         <button
@@ -937,7 +1117,7 @@ export function SpeedRampPanel({
           disabled={disabled}
           data-testid="speed-ramp-insert-freeze"
           onClick={() => actions.insertFreezeAtPlayhead(freezeHoldMs)}
-          className="ml-auto flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] px-2 text-[10px] font-medium text-[var(--tone-cyan-fg)] hover:bg-[var(--tone-cyan-bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+          className={`ml-auto flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] px-2 text-[10px] font-medium text-[var(--tone-cyan-fg)] hover:bg-[var(--tone-cyan-bg-hover)] ${DISABLED_BTN_CLASS}`}
         >
           <Snowflake className="h-2.5 w-2.5" />
           フリーズ挿入
@@ -1005,48 +1185,49 @@ export function SpeedRampPanel({
                 <div
                   key={pt.id}
                   data-speed-point-row={pt.id}
-                  className={`flex items-center gap-1 rounded-[2px] border px-1.5 py-1 text-[10px] ${
+                  className={`flex flex-wrap items-center gap-1 rounded-[2px] border px-1.5 py-1 text-[10px] ${
                     isSelected
                       ? "border-[var(--accent-focus)] bg-[var(--bg-surface)]"
-                      : "border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60"
+                      : "border-[var(--border-subtle)] bg-[var(--bg-canvas)]"
                   }`}
                 >
                   <button
                     type="button"
+                    disabled={disabled}
                     onClick={() => {
                       setSelectedPointId(pt.id);
                       onSeekOffsetMs?.(pt.sourceTimeMs);
                     }}
-                    className="w-11 shrink-0 text-left font-mono text-[10px] tabular-nums text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                    className={`w-11 shrink-0 rounded-[2px] border border-transparent text-left font-mono text-[10px] tabular-nums text-[var(--text-secondary)] hover:text-[var(--text-primary)] ${DISABLED_BTN_CLASS}`}
                   >
                     {formatDurationSeconds(pt.sourceTimeMs)}
                   </button>
-                  <input
-                    type="number"
-                    aria-label={`${formatDurationSeconds(pt.sourceTimeMs)} の速度倍率`}
+                  <DraftNumericInput
+                    ariaLabel={`${formatDurationSeconds(pt.sourceTimeMs)} の速度倍率`}
                     min={MIN_SPEED_MULTIPLIER}
                     max={MAX_SPEED_MULTIPLIER}
                     step={0.05}
+                    disabled={disabled}
                     value={pt.speed}
-                    onChange={(e) => {
-                      const parsed = Number.parseFloat(e.target.value);
-                      if (Number.isFinite(parsed)) {
-                        actions.updatePoint(pt.id, { speed: clampSpeed(parsed) });
-                      }
+                    parse={(raw) => {
+                      const parsed = Number.parseFloat(raw);
+                      return Number.isFinite(parsed) ? clampSpeed(parsed) : null;
                     }}
-                    className="h-[20px] w-14 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 text-right font-mono text-[10px] tabular-nums text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
+                    onCommit={(speed) => actions.updatePoint(pt.id, { speed })}
+                    className={`h-[20px] w-14 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 text-right font-mono text-[10px] tabular-nums text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)] ${DISABLED_BTN_CLASS}`}
                   />
                   <span className="text-[10px] text-[var(--text-muted)]">x</span>
-                  <div className="ml-auto flex items-center gap-0.5">
+                  <div className="ml-auto flex flex-wrap items-center gap-0.5">
                     {SPEED_EASE_OPTIONS.map((easeOpt) => {
                       const active = pt.ease === easeOpt.id;
                       return (
                         <button
                           key={easeOpt.id}
                           type="button"
+                          disabled={disabled}
                           aria-pressed={active}
                           onClick={() => actions.updatePoint(pt.id, { ease: easeOpt.id })}
-                          className={`h-[19px] rounded-[2px] px-1 text-[10px] ${
+                          className={`h-[19px] rounded-[2px] border border-transparent px-1 text-[10px] ${DISABLED_BTN_CLASS} ${
                             active
                               ? "bg-[var(--accent-tint)] font-medium text-[var(--text-primary)]"
                               : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
@@ -1058,9 +1239,10 @@ export function SpeedRampPanel({
                     })}
                     <button
                       type="button"
+                      disabled={disabled}
                       aria-label={`速度点 ${formatDurationSeconds(pt.sourceTimeMs)} を削除`}
                       onClick={() => actions.removePoint(pt.id)}
-                      className="ml-0.5 flex h-[19px] w-[19px] items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--status-danger)]"
+                      className={`ml-0.5 flex h-[19px] w-[19px] items-center justify-center rounded-[2px] border border-transparent text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--btn-danger-fg)] ${DISABLED_BTN_CLASS}`}
                     >
                       <Trash2 className="h-2.5 w-2.5" />
                     </button>
@@ -1085,33 +1267,33 @@ export function SpeedRampPanel({
             <div
               key={fz.id}
               data-freeze-row={fz.id}
-              className="flex items-center gap-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/80 px-1.5 py-1 text-[10px]"
+              className="flex flex-wrap items-center gap-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-1 text-[10px]"
             >
               <Snowflake className="h-2.5 w-2.5 shrink-0 text-[var(--tone-cyan-fg)]" />
               <span className="font-mono tabular-nums text-[var(--text-secondary)]">
                 @{formatDurationSeconds(fz.sourceTimeMs)}
               </span>
-              <input
-                type="number"
-                aria-label={`${formatDurationSeconds(fz.sourceTimeMs)} のフリーズ静止時間`}
+              <DraftNumericInput
+                ariaLabel={`${formatDurationSeconds(fz.sourceTimeMs)} のフリーズ静止時間`}
                 min={MIN_FREEZE_HOLD_MS}
                 max={MAX_FREEZE_HOLD_MS}
                 step={50}
+                disabled={disabled}
                 value={fz.holdDurationMs}
-                onChange={(e) => {
-                  const parsed = Number.parseInt(e.target.value, 10);
-                  if (Number.isFinite(parsed)) {
-                    actions.updateFreeze(fz.id, { holdDurationMs: clampFreezeHoldMs(parsed) });
-                  }
+                parse={(raw) => {
+                  const parsed = Number.parseInt(raw, 10);
+                  return Number.isFinite(parsed) ? clampFreezeHoldMs(parsed) : null;
                 }}
-                className="ml-auto h-[20px] w-20 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 text-right font-mono text-[10px] tabular-nums text-[var(--text-primary)] outline-none focus:border-[var(--tone-cyan-border)]"
+                onCommit={(holdDurationMs) => actions.updateFreeze(fz.id, { holdDurationMs })}
+                className={`ml-auto h-[20px] w-20 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 text-right font-mono text-[10px] tabular-nums text-[var(--text-primary)] outline-none focus:border-[var(--tone-cyan-border)] ${DISABLED_BTN_CLASS}`}
               />
               <span className="text-[10px] text-[var(--text-muted)]">ms</span>
               <button
                 type="button"
+                disabled={disabled}
                 aria-label={`フリーズ ${formatDurationSeconds(fz.sourceTimeMs)} を削除`}
                 onClick={() => actions.removeFreeze(fz.id)}
-                className="flex h-[19px] w-[19px] items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--status-danger)]"
+                className={`flex h-[19px] w-[19px] items-center justify-center rounded-[2px] border border-transparent text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--btn-danger-fg)] ${DISABLED_BTN_CLASS}`}
               >
                 <Trash2 className="h-2.5 w-2.5" />
               </button>

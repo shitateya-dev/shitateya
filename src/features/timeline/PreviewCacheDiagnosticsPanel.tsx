@@ -8,7 +8,12 @@ import {
   ShieldCheck,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  blurFocusedTextEntryInModal,
+  createDualBackdropCloseGuard,
+} from "../../app/modalFocusGuards";
+import { registerModalEscapeHandler } from "../../app/useStudioShortcuts";
 import type { TimelineSnapshotDto_Serialize } from "../../generated/bindings";
 import {
   type CacheBenchmarkProfile,
@@ -241,13 +246,116 @@ export function PreviewCacheDiagnosticsPanel({
   const defaultProfile: CacheBenchmarkProfile =
     (timeline?.totalDurationMs ?? 0) >= 30_000 ? "long_form" : "short_form";
   const [selectedProfile, setSelectedProfile] = useState<CacheBenchmarkProfile>(defaultProfile);
+  const [actionBusy, setActionBusy] = useState(false);
+  const [actionStatusMessage, setActionStatusMessage] = useState<string | null>(null);
+  const [actionErrorMessage, setActionErrorMessage] = useState<string | null>(null);
 
-  // Sync default profile whenever the dialog opens on a different timeline length (e.g. 60s project).
+  const modalRootRef = useRef<HTMLDivElement | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const actionBusyRef = useRef(false);
+  const isClosingRef = useRef(false);
+  const generationRef = useRef(0);
+  const mountedRef = useRef(true);
+
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      generationRef.current += 1;
+    };
+  }, []);
+
+  const backdropGuardRef = useRef<ReturnType<typeof createDualBackdropCloseGuard> | null>(null);
+  if (!backdropGuardRef.current) {
+    backdropGuardRef.current = createDualBackdropCloseGuard({
+      isBusy: () => actionBusyRef.current || isClosingRef.current,
+      onClose: () => {
+        if (actionBusyRef.current || isClosingRef.current) return;
+        isClosingRef.current = true;
+        onCloseRef.current();
+      },
+    });
+  }
+
+  // Sync default profile and invalidate pending async feedback whenever open or timeline changes.
+  const prevLifecycleRef = useRef<{ open: boolean; timeline: typeof timeline }>({
+    open,
+    timeline,
+  });
+  useEffect(() => {
+    const changed =
+      prevLifecycleRef.current.open !== open || prevLifecycleRef.current.timeline !== timeline;
+    prevLifecycleRef.current = { open, timeline };
+    if (changed) {
+      generationRef.current += 1;
+    }
+    actionBusyRef.current = false;
+    isClosingRef.current = false;
+    setActionBusy(false);
+    setActionStatusMessage(null);
+    setActionErrorMessage(null);
+    backdropGuardRef.current?.reset();
     if (open) {
       setSelectedProfile(defaultProfile);
     }
-  }, [open, defaultProfile]);
+    return () => {
+      backdropGuardRef.current?.reset();
+    };
+  }, [open, timeline, defaultProfile]);
+
+  // 共通 Escape スタックへ登録（処理中は誤閉鎖抑止 → 入力欄離脱 → モーダル閉鎖）
+  useEffect(() => {
+    if (!open) return;
+    return registerModalEscapeHandler(() => {
+      if (actionBusyRef.current) return;
+      if (blurFocusedTextEntryInModal(modalRootRef.current)) return;
+      if (isClosingRef.current) return;
+      isClosingRef.current = true;
+      onCloseRef.current();
+    });
+  }, [open]);
+
+  const runGuardedAction = (
+    fn: () => void | Promise<void>,
+    successText: string,
+    errorText: string,
+  ) => {
+    if (actionBusyRef.current) return;
+    const myGen = ++generationRef.current;
+    setActionErrorMessage(null);
+    setActionStatusMessage(null);
+    try {
+      const maybePromise = fn();
+      if (maybePromise && typeof (maybePromise as Promise<void>).then === "function") {
+        actionBusyRef.current = true;
+        setActionBusy(true);
+        (maybePromise as Promise<void>).then(
+          () => {
+            if (!mountedRef.current || generationRef.current !== myGen) return;
+            actionBusyRef.current = false;
+            setActionBusy(false);
+            setActionStatusMessage(successText);
+          },
+          (err: unknown) => {
+            if (!mountedRef.current || generationRef.current !== myGen) return;
+            actionBusyRef.current = false;
+            setActionBusy(false);
+            const detail = err instanceof Error && err.message.trim() ? `（${err.message}）` : "";
+            setActionErrorMessage(`${errorText}${detail}`);
+          },
+        );
+      } else {
+        setActionStatusMessage(successText);
+      }
+    } catch (err: unknown) {
+      if (!mountedRef.current || generationRef.current !== myGen) return;
+      actionBusyRef.current = false;
+      setActionBusy(false);
+      const detail = err instanceof Error && err.message.trim() ? `（${err.message}）` : "";
+      setActionErrorMessage(`${errorText}${detail}`);
+    }
+  };
 
   const dependencies: SegmentSourceDependency[] = useMemo(() => {
     if (!timeline) return [];
@@ -331,19 +439,48 @@ export function PreviewCacheDiagnosticsPanel({
 
   return (
     <div
+      ref={modalRootRef}
       data-testid="preview-cache-diagnostics-panel"
       role="dialog"
+      aria-modal="true"
       aria-label="キャッシュ整合・性能診断"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
+      onMouseDown={(event) => {
+        backdropGuardRef.current?.mouseDown({
+          button: event.button,
+          isBackdropTarget: event.target === event.currentTarget,
+        });
+      }}
+      onMouseUp={(event) => {
+        backdropGuardRef.current?.mouseUp({
+          button: event.button,
+          isBackdropTarget: event.target === event.currentTarget,
+        });
+      }}
+      onPointerDown={(event) => {
+        backdropGuardRef.current?.pointerDown({
+          pointerId: event.pointerId,
+          button: event.button,
+          isBackdropTarget: event.target === event.currentTarget,
+        });
+      }}
+      onPointerUp={(event) => {
+        backdropGuardRef.current?.pointerUp({
+          pointerId: event.pointerId,
+          button: event.button,
+          isBackdropTarget: event.target === event.currentTarget,
+        });
+      }}
+      onPointerCancel={(event) => {
+        backdropGuardRef.current?.pointerCancel(event.pointerId);
+      }}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-2 sm:p-4"
     >
-      <div className="flex max-h-[84vh] w-full max-w-[780px] flex-col overflow-hidden rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-popover)] text-[var(--text-primary)] shadow-2xl">
+      <div className="flex max-h-[88vh] w-full max-w-[780px] flex-col overflow-hidden rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-popover)] text-[var(--text-primary)] shadow-2xl">
         {/* Header */}
-        <div className="flex items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-panel)] px-4 py-2.5">
-          <div className="flex min-w-0 items-center gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-panel)] px-4 py-2.5">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
             <ShieldCheck className="h-4 w-4 shrink-0 text-[var(--tone-cyan-fg)]" />
-            <h2 className="truncate text-[13px] font-semibold">
-              プレビューキャッシュ整合・性能比較
-            </h2>
+            <h2 className="text-[13px] font-semibold">プレビューキャッシュ整合・性能比較</h2>
             <span
               data-testid="cache-diagnostics-stale-badge"
               data-stale-count={String(staleCount)}
@@ -375,20 +512,32 @@ export function PreviewCacheDiagnosticsPanel({
             {onReinspectCache && (
               <button
                 type="button"
+                disabled={actionBusy}
                 data-testid="cache-diagnostics-reinspect-button"
-                onClick={onReinspectCache}
-                className="inline-flex h-[26px] items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                onClick={() =>
+                  runGuardedAction(
+                    onReinspectCache,
+                    "素材変更の再点検が完了しました。",
+                    "素材変更の再点検に失敗しました。",
+                  )
+                }
+                className="inline-flex h-[26px] items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
-                <RefreshCw className="h-3 w-3 shrink-0" />
-                <span>素材変更を再点検</span>
+                <RefreshCw className={`h-3 w-3 shrink-0 ${actionBusy ? "animate-spin" : ""}`} />
+                <span>{actionBusy ? "点検中..." : "素材変更を再点検"}</span>
               </button>
             )}
             <button
               type="button"
+              disabled={actionBusy}
               data-testid="cache-diagnostics-close-button"
-              onClick={onClose}
+              onClick={() => {
+                if (actionBusyRef.current || isClosingRef.current) return;
+                isClosingRef.current = true;
+                onCloseRef.current();
+              }}
               aria-label="キャッシュ診断を閉じる"
-              className="inline-flex h-[26px] w-[26px] items-center justify-center rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              className="inline-flex h-[26px] w-[26px] items-center justify-center rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
               <X className="h-3.5 w-3.5" />
             </button>
@@ -397,6 +546,27 @@ export function PreviewCacheDiagnosticsPanel({
 
         {/* Scrollable Content */}
         <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-4 text-[11px]">
+          {actionErrorMessage && (
+            <div
+              role="alert"
+              data-testid="cache-diagnostics-error-banner"
+              className="flex items-start gap-2 rounded-[4px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-3 py-2 text-[11px] text-[var(--btn-danger-fg)]"
+            >
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              <span className="break-words">{actionErrorMessage}</span>
+            </div>
+          )}
+          {actionStatusMessage && !actionErrorMessage && (
+            <div
+              role="status"
+              aria-live="polite"
+              data-testid="cache-diagnostics-status-banner"
+              className="flex items-start gap-2 rounded-[4px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-3 py-2 text-[11px] text-[var(--tone-emerald-fg)]"
+            >
+              <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              <span className="break-words">{actionStatusMessage}</span>
+            </div>
+          )}
           {/* Summary Strip */}
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
             <div className="rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-2.5">
@@ -474,12 +644,20 @@ export function PreviewCacheDiagnosticsPanel({
                 <div className="inline-flex rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-0.5">
                   <button
                     type="button"
+                    disabled={actionBusy}
+                    aria-pressed={selectedProfile === "short_form"}
                     data-testid="cache-profile-short-button"
                     onClick={() => {
                       setSelectedProfile("short_form");
-                      onRunBenchmark?.("short_form");
+                      if (onRunBenchmark) {
+                        runGuardedAction(
+                          () => onRunBenchmark("short_form"),
+                          "短尺基準の計測が完了しました。",
+                          "短尺基準の計測に失敗しました。",
+                        );
+                      }
                     }}
-                    className={`rounded-[2px] px-2 py-0.5 text-[10px] font-medium transition-colors ${
+                    className={`rounded-[2px] border border-transparent px-2 py-0.5 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                       selectedProfile === "short_form"
                         ? "bg-[var(--accent-focus)] text-[var(--accent-on-solid)]"
                         : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
@@ -489,12 +667,20 @@ export function PreviewCacheDiagnosticsPanel({
                   </button>
                   <button
                     type="button"
+                    disabled={actionBusy}
+                    aria-pressed={selectedProfile === "long_form"}
                     data-testid="cache-profile-long-button"
                     onClick={() => {
                       setSelectedProfile("long_form");
-                      onRunBenchmark?.("long_form");
+                      if (onRunBenchmark) {
+                        runGuardedAction(
+                          () => onRunBenchmark("long_form"),
+                          "長尺基準の計測が完了しました。",
+                          "長尺基準の計測に失敗しました。",
+                        );
+                      }
                     }}
-                    className={`rounded-[2px] px-2 py-0.5 text-[10px] font-medium transition-colors ${
+                    className={`rounded-[2px] border border-transparent px-2 py-0.5 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                       selectedProfile === "long_form"
                         ? "bg-[var(--accent-focus)] text-[var(--accent-on-solid)]"
                         : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
@@ -516,7 +702,7 @@ export function PreviewCacheDiagnosticsPanel({
                 </p>
                 <table
                   data-testid="cache-diagnostics-benchmark-table"
-                  className="w-full border-collapse text-left text-[11px]"
+                  className="w-full min-w-[440px] border-collapse text-left text-[11px]"
                 >
                   <thead>
                     <tr className="border-b border-[var(--border-default)] text-[10px] text-[var(--text-secondary)]">

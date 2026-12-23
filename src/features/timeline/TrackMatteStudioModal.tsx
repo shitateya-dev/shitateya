@@ -11,9 +11,10 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  useStudioBackdropCloseGuard,
-  useStudioRangeSliderDrafts,
-} from "../../app/studioCanvasPointerGuards";
+  blurFocusedTextEntryInModal,
+  createDualBackdropCloseGuard,
+} from "../../app/modalFocusGuards";
+import { useStudioRangeSliderDrafts } from "../../app/studioCanvasPointerGuards";
 import { formatRulerLabel } from "../../app/timecode";
 import { registerModalEscapeHandler } from "../../app/useStudioShortcuts";
 import type { StudioStateController } from "../../app/useStudioState";
@@ -149,15 +150,23 @@ function drawDemoMovingTitleMatte(
 export function TrackMatteStudioModal({ studio }: TrackMatteStudioModalProps) {
   const matteState = useTrackMatteState();
   const [playing, setPlaying] = useState(false);
+  const modalRootRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const sliderDrafts = useStudioRangeSliderDrafts();
-  const { cancelActive: cancelSliderDrag } = sliderDrafts;
+  const { cancelActive: cancelSliderDrag, isAnyDragging: isSliderDragging } = sliderDrafts;
   const open = matteState.studioModalOpen;
   const timeline = studio.timeline;
+  const projectId = studio.project?.id ?? null;
+  const playheadRef = useRef(studio.playheadMs);
+  playheadRef.current = studio.playheadMs;
+  const setPlayheadMsRef = useRef(studio.setPlayheadMs);
+  setPlayheadMsRef.current = studio.setPlayheadMs;
 
   const videoEntries = useMemo(() => collectTrackMatteVideoClipEntries(timeline), [timeline]);
   const isDemoMode = videoEntries.length < 2;
   const durationMs = Math.max(DEMO_DURATION_MS, timeline?.totalDurationMs ?? DEMO_DURATION_MS);
+  const durationMsRef = useRef(durationMs);
+  durationMsRef.current = durationMs;
 
   const selectedFillEntry = useMemo(() => {
     if (videoEntries.length === 0) return null;
@@ -184,22 +193,26 @@ export function TrackMatteStudioModal({ studio }: TrackMatteStudioModalProps) {
     : (currentSpec?.hideMatteSource ?? true);
   const effectiveMatteClipId: string = isDemoMode ? "" : (currentSpec?.matteClipId ?? "");
 
-  // モーダル閉鎖時は再生停止＆未確定スライダードラッグを破棄
+  // モーダル閉鎖時は再生停止＆未確定スライダードラッグを後続イベント抑止付きで破棄
   useEffect(() => {
     if (!open) {
       setPlaying(false);
-      cancelSliderDrag();
+      cancelSliderDrag(undefined, true);
     }
   }, [cancelSliderDrag, open]);
 
-  // モード切替・対象クリップ切替時は未確定スライダードラッグを破棄
-  const prevTargetKeyRef = useRef(featherDraftKey);
+  // モード切替・対象クリップ切替・案件切替時は未確定スライダードラッグを破棄し再生を停止
+  const prevTargetRef = useRef({ featherDraftKey, projectId });
   useEffect(() => {
-    if (prevTargetKeyRef.current !== featherDraftKey) {
-      prevTargetKeyRef.current = featherDraftKey;
-      cancelSliderDrag();
+    const projectChanged = prevTargetRef.current.projectId !== projectId;
+    if (prevTargetRef.current.featherDraftKey !== featherDraftKey || projectChanged) {
+      prevTargetRef.current = { featherDraftKey, projectId };
+      cancelSliderDrag(undefined, true);
+      if (projectChanged) {
+        setPlaying(false);
+      }
     }
-  }, [cancelSliderDrag, featherDraftKey]);
+  }, [cancelSliderDrag, featherDraftKey, projectId]);
 
   const eligibleMatteEntries = useMemo(
     () =>
@@ -218,24 +231,59 @@ export function TrackMatteStudioModal({ studio }: TrackMatteStudioModalProps) {
     if (!open || !playing) return;
     const stepMs = 50;
     const timer = window.setInterval(() => {
-      const next = studio.playheadMs + stepMs;
-      studio.setPlayheadMs(next > durationMs ? 0 : next);
+      const next = playheadRef.current + stepMs;
+      const wrapped = next > durationMsRef.current ? 0 : next;
+      playheadRef.current = wrapped;
+      setPlayheadMsRef.current(wrapped);
     }, stepMs);
     return () => window.clearInterval(timer);
-  }, [durationMs, open, playing, studio]);
+  }, [open, playing]);
 
   const onCloseRef = useRef(() => {
     trackMatteStoreActions.closeStudioModal();
   });
-  const backdropGuard = useStudioBackdropCloseGuard(open, onCloseRef);
+  const isClosingRef = useRef(false);
+  const backdropGuardRef = useRef<ReturnType<typeof createDualBackdropCloseGuard> | null>(null);
+  if (!backdropGuardRef.current) {
+    backdropGuardRef.current = createDualBackdropCloseGuard({
+      isBusy: () => isClosingRef.current,
+      onClose: () => {
+        if (isClosingRef.current) return;
+        isClosingRef.current = true;
+        onCloseRef.current();
+      },
+    });
+  }
 
-  // 共通の Escape スタックへ登録（他モーダル重なり順と裏ショートカット抑止を統一）
+  const prevGuardKeyRef = useRef<string | null>(null);
+  useEffect(() => {
+    const key = `${open ? "1" : "0"}:${projectId ?? ""}`;
+    if (prevGuardKeyRef.current !== key) {
+      prevGuardKeyRef.current = key;
+      isClosingRef.current = false;
+      backdropGuardRef.current?.reset();
+    }
+    return () => {
+      backdropGuardRef.current?.reset();
+    };
+  }, [open, projectId]);
+
+  // 共通の Escape スタックへ登録（ドラッグ中断 → 入力欄離脱 → モーダル閉鎖の LIFO 順）
   useEffect(() => {
     if (!open) return;
     return registerModalEscapeHandler(() => {
+      if (isSliderDragging()) {
+        cancelSliderDrag(undefined, true);
+        return;
+      }
+      if (blurFocusedTextEntryInModal(modalRootRef.current)) {
+        return;
+      }
+      if (isClosingRef.current) return;
+      isClosingRef.current = true;
       onCloseRef.current();
     });
-  }, [open]);
+  }, [cancelSliderDrag, isSliderDragging, open]);
 
   // 単一ロジック `applyTrackMatteToRgbaBuffer` による実時間プレビュー描画
   useEffect(() => {
@@ -413,23 +461,45 @@ export function TrackMatteStudioModal({ studio }: TrackMatteStudioModalProps) {
 
   return (
     <div
+      ref={modalRootRef}
       role="dialog"
       aria-modal="true"
       aria-label="トラックマットスタジオ"
       data-testid="track-matte-studio-modal"
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget) {
-          backdropGuard.onMouseDown(e);
-        }
+        backdropGuardRef.current?.mouseDown({
+          button: e.button,
+          isBackdropTarget: e.target === e.currentTarget,
+        });
       }}
-      onPointerDown={backdropGuard.onPointerDown}
-      onPointerUp={backdropGuard.onPointerUp}
-      onPointerCancel={backdropGuard.onPointerCancel}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4"
+      onMouseUp={(e) => {
+        backdropGuardRef.current?.mouseUp({
+          button: e.button,
+          isBackdropTarget: e.target === e.currentTarget,
+        });
+      }}
+      onPointerDown={(e) => {
+        backdropGuardRef.current?.pointerDown({
+          pointerId: e.pointerId,
+          button: e.button,
+          isBackdropTarget: e.target === e.currentTarget,
+        });
+      }}
+      onPointerUp={(e) => {
+        backdropGuardRef.current?.pointerUp({
+          pointerId: e.pointerId,
+          button: e.button,
+          isBackdropTarget: e.target === e.currentTarget,
+        });
+      }}
+      onPointerCancel={(e) => {
+        backdropGuardRef.current?.pointerCancel(e.pointerId);
+      }}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-2 sm:p-4"
     >
       <div className="flex max-h-[90vh] w-full max-w-[1140px] flex-col overflow-hidden rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-panel)] shadow-2xl">
         {/* ヘッダー */}
-        <div className="flex items-center justify-between gap-3 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-4 py-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-4 py-2.5">
           <div className="flex min-w-0 items-center gap-2">
             <Layers2 className="h-4 w-4 shrink-0 text-[var(--accent-focus)]" />
             <h2 className="truncate text-[13px] font-bold text-[var(--text-primary)]">
@@ -487,6 +557,7 @@ export function TrackMatteStudioModal({ studio }: TrackMatteStudioModalProps) {
                       key={item.id}
                       type="button"
                       data-testid={`track-matte-quick-mode-${item.id}`}
+                      aria-pressed={active}
                       onClick={() => applyPatch({ mode: item.id })}
                       className={`rounded-[3px] border px-2.5 py-1 text-[11px] font-semibold transition-colors ${
                         active
@@ -500,7 +571,7 @@ export function TrackMatteStudioModal({ studio }: TrackMatteStudioModalProps) {
                 })}
               </div>
 
-              <div className="flex items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-0.5 text-[10px]">
+              <div className="flex flex-wrap items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-0.5 text-[10px]">
                 {(
                   [
                     { id: "composite", label: "合成結果" },
@@ -514,6 +585,7 @@ export function TrackMatteStudioModal({ studio }: TrackMatteStudioModalProps) {
                       key={view.id}
                       type="button"
                       data-testid={`track-matte-view-${view.id}`}
+                      aria-pressed={active}
                       onClick={() => trackMatteStoreActions.setPreviewViewMode(view.id)}
                       className={`rounded-[2px] px-2 py-1 font-medium transition-colors ${
                         active
@@ -572,7 +644,12 @@ export function TrackMatteStudioModal({ studio }: TrackMatteStudioModalProps) {
                 max={durationMs}
                 step={50}
                 value={Math.min(durationMs, studio.playheadMs)}
-                onChange={(e) => studio.setPlayheadMs(Number(e.target.value))}
+                onChange={(e) => {
+                  const next = Number(e.target.value);
+                  if (Number.isFinite(next)) {
+                    studio.setPlayheadMs(Math.max(0, Math.min(durationMs, next)));
+                  }
+                }}
                 className="min-w-0 flex-1 accent-[var(--accent-focus)]"
               />
               <span className="shrink-0 text-[11px] font-medium text-[var(--text-secondary)] tabular-nums">
@@ -619,7 +696,7 @@ export function TrackMatteStudioModal({ studio }: TrackMatteStudioModalProps) {
               <div
                 role="alert"
                 data-testid="track-matte-error-banner"
-                className="flex items-start gap-2 rounded-[4px] border border-[var(--status-danger)] bg-[var(--bg-surface)] px-3 py-2 text-[11px] text-[var(--status-danger)]"
+                className="flex items-start gap-2 rounded-[4px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-3 py-2 text-[11px] text-[var(--btn-danger-fg)]"
               >
                 <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                 <span>{matteState.lastError}</span>
@@ -705,6 +782,7 @@ export function TrackMatteStudioModal({ studio }: TrackMatteStudioModalProps) {
                       key={item.id}
                       type="button"
                       data-testid={`track-matte-mode-card-${item.id}`}
+                      aria-pressed={selected}
                       onClick={() => applyPatch({ mode: item.id })}
                       className={`rounded-[4px] border px-2.5 py-2 text-left transition-colors ${
                         selected
