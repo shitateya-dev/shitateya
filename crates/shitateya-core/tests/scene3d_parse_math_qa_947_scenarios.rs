@@ -256,6 +256,10 @@ endsolid BomPart
             "solid s\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nvertex 1 1 1\nendsolid s\n",
         ),
         (
+            "bare_endfacet_only",
+            "solid s\nendfacet\nendsolid s\n",
+        ),
+        (
             "bare_endfacet_with_stray_vertices",
             "solid s\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendfacet\nendsolid s\n",
         ),
@@ -684,16 +688,12 @@ fn s4_math_lerp_large_angles_and_far_look_at_stay_accurate() {
     }
 
     // Extreme finite radians remain orthonormal and finite.
-    for m in [
-        Mat4::from_rotation_x(1e30_f32),
-        Mat4::from_rotation_y(1e30_f32),
-        Mat4::from_rotation_z(1e30_f32),
+    for (label, m) in [
+        ("rot_x_1e30", Mat4::from_rotation_x(1e30_f32)),
+        ("rot_y_1e30", Mat4::from_rotation_y(1e30_f32)),
+        ("rot_z_1e30", Mat4::from_rotation_z(1e30_f32)),
     ] {
-        for col in m.cols {
-            for val in col {
-                assert!(val.is_finite());
-            }
-        }
+        assert_view_orthonormal_rh(&m, label);
     }
 
     // 3. Extremely distant look_at_rh_with_roll preserves +X forward direction without f32 overflow.
