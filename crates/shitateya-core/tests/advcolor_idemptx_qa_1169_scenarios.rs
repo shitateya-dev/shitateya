@@ -938,7 +938,16 @@ fn scenario_3_non_finite_hash_digest_collision_guard_and_control_char_hygiene() 
         "normal finite compound hash must stay bit-identical to legacy format"
     );
 
-    // 3.1b: Non-finite values in clip body, side-table, and compound must NOT collide on ""
+    // 3.1b: Distinct non-finite values (NaN / +Inf / -Inf) must NEVER collapse to JSON `null`
+    let mut body_hashes = std::collections::BTreeSet::new();
+    for v in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 0.0] {
+        seq.tracks[0].clips[0].adjustment.exposure = v;
+        let h = compute_clip_state_hash(&seq, "c1").expect("body hash");
+        assert!(
+            body_hashes.insert(h.clone()),
+            "clip body hash collided for exposure={v}: {h}"
+        );
+    }
     seq.tracks[0].clips[0].adjustment.exposure = f64::NAN;
     let h_nan_a = compute_clip_state_hash(&seq, "c1").expect("h_nan_a");
     seq.tracks[0].clips[0].name = "Scene 1 Edited".to_string();
@@ -947,55 +956,51 @@ fn scenario_3_non_finite_hash_digest_collision_guard_and_control_char_hygiene() 
     seq.tracks[0].clips[0].adjustment.exposure = 0.0;
     seq.tracks[0].clips[0].name = "Scene 1".to_string();
 
-    seq.clip_advanced_color.insert(
-        "c1".to_string(),
-        ClipAdvancedColorSpec {
-            film_look: Some(FilmLookSpec {
-                enabled: true,
-                halation_strength: f64::INFINITY,
-                warmth: 0.1,
-                ..FilmLookSpec::default()
-            }),
-            ..ClipAdvancedColorSpec::default()
-        },
-    );
-    let h_side_a = compute_clip_state_hash(&seq, "c1").expect("h_side_a");
-    seq.clip_advanced_color
-        .get_mut("c1")
-        .unwrap()
-        .film_look
-        .as_mut()
-        .unwrap()
-        .warmth = 0.5;
-    let h_side_b = compute_clip_state_hash(&seq, "c1").expect("h_side_b");
-    assert_ne!(
-        h_side_a, h_side_b,
-        "non-finite advanced_color side table edit must change state hash"
-    );
-    seq.clip_advanced_color.clear();
-
-    seq.compound_definitions
-        .get_mut("cmp1")
-        .unwrap()
-        .clip_advanced_color
-        .insert(
-            "inner".to_string(),
+    let mut side_hashes = std::collections::BTreeSet::new();
+    for v in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 0.0] {
+        seq.clip_advanced_color.insert(
+            "c1".to_string(),
             ClipAdvancedColorSpec {
                 film_look: Some(FilmLookSpec {
                     enabled: true,
-                    warmth: f64::NAN,
+                    halation_strength: 0.2,
+                    warmth: v,
                     ..FilmLookSpec::default()
                 }),
                 ..ClipAdvancedColorSpec::default()
             },
         );
-    let h_cmp_a = compute_compound_state_hash(&seq, "cmp1").expect("h_cmp_a");
-    seq.compound_definitions.get_mut("cmp1").unwrap().name = "Group 1 Edited".to_string();
-    let h_cmp_b = compute_compound_state_hash(&seq, "cmp1").expect("h_cmp_b");
-    assert_ne!(
-        h_cmp_a, h_cmp_b,
-        "non-finite compound edit must change compound state hash"
-    );
+        let h = compute_clip_state_hash(&seq, "c1").expect("side hash");
+        assert!(
+            side_hashes.insert(h.clone()),
+            "advanced_color side table hash collided for warmth={v}: {h}"
+        );
+    }
+    seq.clip_advanced_color.clear();
+
+    let mut cmp_hashes = std::collections::BTreeSet::new();
+    for v in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 0.0] {
+        seq.compound_definitions
+            .get_mut("cmp1")
+            .unwrap()
+            .clip_advanced_color
+            .insert(
+                "inner".to_string(),
+                ClipAdvancedColorSpec {
+                    film_look: Some(FilmLookSpec {
+                        enabled: true,
+                        warmth: v,
+                        ..FilmLookSpec::default()
+                    }),
+                    ..ClipAdvancedColorSpec::default()
+                },
+            );
+        let h = compute_compound_state_hash(&seq, "cmp1").expect("cmp hash");
+        assert!(
+            cmp_hashes.insert(h.clone()),
+            "compound state hash collided for warmth={v}: {h}"
+        );
+    }
     seq.compound_definitions
         .get_mut("cmp1")
         .unwrap()
@@ -1003,7 +1008,7 @@ fn scenario_3_non_finite_hash_digest_collision_guard_and_control_char_hygiene() 
         .clear();
     seq.compound_definitions.get_mut("cmp1").unwrap().name = "Group 1".to_string();
 
-    // 3.1c: Anti-false-green request_digest collision test with NaN via Conflicted path
+    // 3.1c: Anti-false-green request_digest distinction across NaN / +Inf / -Inf
     let conflicted = execute_idempotent_transaction(
         &mut seq,
         ExecuteIdempotentTransactionRequest {
@@ -1025,57 +1030,63 @@ fn scenario_3_non_finite_hash_digest_collision_guard_and_control_char_hygiene() 
     .expect("conflicted record stores non-finite digest");
     assert!(conflicted.conflicted);
 
-    let mismatch_err = execute_idempotent_transaction(
-        &mut seq,
-        ExecuteIdempotentTransactionRequest {
-            idempotency_key: Some("k_nan_digest".to_string()),
-            expected_project_id: Some("proj_1169".to_string()),
-            label: "nan req".to_string(),
-            source_label: "QA".to_string(),
-            steps: vec![EditTransactionStep::UpdateClipAdjustment {
-                target_clip_id: Some("c1".to_string()),
-                target_name_hint: None,
-                adjustment: ClipColorAdjustment {
-                    exposure: f64::NAN,
-                    contrast: 0.5,
-                    ..ClipColorAdjustment::default()
-                },
-            }],
-            expected_target_hashes: BTreeMap::new(),
-        },
-    )
-    .expect_err("different payload with same key must fail on digest mismatch");
-    assert!(
-        mismatch_err
-            .to_string()
-            .contains("同じ依頼識別子で異なる操作内容"),
-        "must fail specifically with digest mismatch, got: {mismatch_err}"
-    );
+    for other_non_finite in [f64::INFINITY, f64::NEG_INFINITY] {
+        let mismatch_err = execute_idempotent_transaction(
+            &mut seq,
+            ExecuteIdempotentTransactionRequest {
+                idempotency_key: Some("k_nan_digest".to_string()),
+                expected_project_id: Some("proj_1169".to_string()),
+                label: "nan req".to_string(),
+                source_label: "QA".to_string(),
+                steps: vec![EditTransactionStep::UpdateClipAdjustment {
+                    target_clip_id: Some("c1".to_string()),
+                    target_name_hint: None,
+                    adjustment: ClipColorAdjustment {
+                        exposure: other_non_finite,
+                        ..ClipColorAdjustment::default()
+                    },
+                }],
+                expected_target_hashes: BTreeMap::new(),
+            },
+        )
+        .expect_err("NaN vs ±Inf with same key must fail on digest mismatch");
+        assert!(
+            mismatch_err
+                .to_string()
+                .contains("同じ依頼識別子で異なる操作内容"),
+            "exposure={other_non_finite}: must fail with digest mismatch, got: {mismatch_err}"
+        );
+    }
 
-    // Even if recorded status is Applied, retry with different non-finite payload must NOT deduplicate
+    // Even if recorded status is Applied, retry with +Inf / -Inf must NOT deduplicate
     seq.edit_transactions[0].status = EditTransactionStatus::Applied;
-    let applied_mismatch = execute_idempotent_transaction(
-        &mut seq,
-        ExecuteIdempotentTransactionRequest {
-            idempotency_key: Some("k_nan_digest".to_string()),
-            expected_project_id: Some("proj_1169".to_string()),
-            label: "nan req".to_string(),
-            source_label: "QA".to_string(),
-            steps: vec![EditTransactionStep::RenameClip {
-                target_clip_id: Some("c1".to_string()),
-                target_name_hint: None,
-                new_name: "Different".to_string(),
-            }],
-            expected_target_hashes: BTreeMap::new(),
-        },
-    )
-    .expect_err("Applied record must not deduplicate different payload");
-    assert!(
-        applied_mismatch
-            .to_string()
-            .contains("同じ依頼識別子で異なる操作内容"),
-        "unexpected error: {applied_mismatch}"
-    );
+    for other_non_finite in [f64::INFINITY, f64::NEG_INFINITY] {
+        let applied_mismatch = execute_idempotent_transaction(
+            &mut seq,
+            ExecuteIdempotentTransactionRequest {
+                idempotency_key: Some("k_nan_digest".to_string()),
+                expected_project_id: Some("proj_1169".to_string()),
+                label: "nan req".to_string(),
+                source_label: "QA".to_string(),
+                steps: vec![EditTransactionStep::UpdateClipAdjustment {
+                    target_clip_id: Some("c1".to_string()),
+                    target_name_hint: None,
+                    adjustment: ClipColorAdjustment {
+                        exposure: other_non_finite,
+                        ..ClipColorAdjustment::default()
+                    },
+                }],
+                expected_target_hashes: BTreeMap::new(),
+            },
+        )
+        .expect_err("Applied record must not deduplicate NaN vs ±Inf");
+        assert!(
+            applied_mismatch
+                .to_string()
+                .contains("同じ依頼識別子で異なる操作内容"),
+            "exposure={other_non_finite}: unexpected error: {applied_mismatch}"
+        );
+    }
     seq.edit_transactions.clear();
 
     // 3.2: Control/invisible char hygiene runs BEFORE conflict recording / mutation
@@ -1282,6 +1293,122 @@ fn scenario_3_non_finite_hash_digest_collision_guard_and_control_char_hygiene() 
                         let mut c = make_clip("c_new", "New");
                         c.source_path = "/tmp/bad\nfile.mp4".to_string();
                         c
+                    },
+                }],
+                expected_target_hashes: BTreeMap::new(),
+            },
+        ),
+        (
+            "ensure_clip_id_ctrl",
+            ExecuteIdempotentTransactionRequest {
+                idempotency_key: None,
+                expected_project_id: None,
+                label: "t".to_string(),
+                source_label: "QA".to_string(),
+                steps: vec![EditTransactionStep::EnsureClipOnTrack {
+                    track_id: "v1".to_string(),
+                    clip: make_clip("c\u{2028}new", "New"),
+                }],
+                expected_target_hashes: BTreeMap::new(),
+            },
+        ),
+        (
+            "ensure_clip_name_ctrl",
+            ExecuteIdempotentTransactionRequest {
+                idempotency_key: None,
+                expected_project_id: None,
+                label: "t".to_string(),
+                source_label: "QA".to_string(),
+                steps: vec![EditTransactionStep::EnsureClipOnTrack {
+                    track_id: "v1".to_string(),
+                    clip: make_clip("c_new", "New\u{feff}Clip"),
+                }],
+                expected_target_hashes: BTreeMap::new(),
+            },
+        ),
+        (
+            "scene_settings_loc_ctrl",
+            ExecuteIdempotentTransactionRequest {
+                idempotency_key: None,
+                expected_project_id: None,
+                label: "t".to_string(),
+                source_label: "QA".to_string(),
+                steps: vec![EditTransactionStep::UpdateClipSceneSettings {
+                    target_clip_id: Some("c1".to_string()),
+                    target_name_hint: None,
+                    expected_project_id: None,
+                    scene_settings: ClipSceneSettingRefs {
+                        character_ids: Vec::new(),
+                        location_id: Some("loc\n1".to_string()),
+                        costume_id: None,
+                        setting_version: None,
+                        costume_override: None,
+                    },
+                }],
+                expected_target_hashes: BTreeMap::new(),
+            },
+        ),
+        (
+            "scene_settings_costume_ctrl",
+            ExecuteIdempotentTransactionRequest {
+                idempotency_key: None,
+                expected_project_id: None,
+                label: "t".to_string(),
+                source_label: "QA".to_string(),
+                steps: vec![EditTransactionStep::UpdateClipSceneSettings {
+                    target_clip_id: Some("c1".to_string()),
+                    target_name_hint: None,
+                    expected_project_id: None,
+                    scene_settings: ClipSceneSettingRefs {
+                        character_ids: Vec::new(),
+                        location_id: None,
+                        costume_id: Some("cos\t1".to_string()),
+                        setting_version: None,
+                        costume_override: None,
+                    },
+                }],
+                expected_target_hashes: BTreeMap::new(),
+            },
+        ),
+        (
+            "scene_settings_ver_ctrl",
+            ExecuteIdempotentTransactionRequest {
+                idempotency_key: None,
+                expected_project_id: None,
+                label: "t".to_string(),
+                source_label: "QA".to_string(),
+                steps: vec![EditTransactionStep::UpdateClipSceneSettings {
+                    target_clip_id: Some("c1".to_string()),
+                    target_name_hint: None,
+                    expected_project_id: None,
+                    scene_settings: ClipSceneSettingRefs {
+                        character_ids: Vec::new(),
+                        location_id: None,
+                        costume_id: None,
+                        setting_version: Some("v\u{2029}1".to_string()),
+                        costume_override: None,
+                    },
+                }],
+                expected_target_hashes: BTreeMap::new(),
+            },
+        ),
+        (
+            "scene_settings_override_ctrl",
+            ExecuteIdempotentTransactionRequest {
+                idempotency_key: None,
+                expected_project_id: None,
+                label: "t".to_string(),
+                source_label: "QA".to_string(),
+                steps: vec![EditTransactionStep::UpdateClipSceneSettings {
+                    target_clip_id: Some("c1".to_string()),
+                    target_name_hint: None,
+                    expected_project_id: None,
+                    scene_settings: ClipSceneSettingRefs {
+                        character_ids: Vec::new(),
+                        location_id: None,
+                        costume_id: None,
+                        setting_version: None,
+                        costume_override: Some("ov\x001".to_string()),
                     },
                 }],
                 expected_target_hashes: BTreeMap::new(),
