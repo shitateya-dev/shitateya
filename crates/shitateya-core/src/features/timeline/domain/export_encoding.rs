@@ -9,7 +9,64 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{RationalFps, TimelineError};
+use super::{RationalFps, TimelineError, MAX_RATIONAL_FPS};
+
+#[inline]
+fn normalize_zero_f64(value: f64) -> f64 {
+    if value == 0.0 {
+        0.0
+    } else {
+        value
+    }
+}
+
+/// 制御文字・行/段落区切り・BOM・非 ASCII 空白を trim 前に拒否し、前後の ASCII 半角スペースのみ剥がす。
+fn sanitize_preset_key(raw: &str) -> Option<&str> {
+    if raw
+        .chars()
+        .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}' | '\u{feff}'))
+    {
+        return None;
+    }
+    if raw
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_whitespace() && c != ' ')
+        || raw
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.is_whitespace() && c != ' ')
+    {
+        return None;
+    }
+    Some(raw.trim_matches(' '))
+}
+
+fn sanitize_loudness_override(value: Option<f64>, fallback: f64, min: f64, max: f64) -> f64 {
+    let raw = match value {
+        Some(v) if v.is_finite() => v.clamp(min, max),
+        _ => fallback,
+    };
+    normalize_zero_f64(raw)
+}
+
+fn normalize_loudness_target(target: LoudnessTarget) -> LoudnessTarget {
+    LoudnessTarget {
+        integrated_lufs: normalize_zero_f64(target.integrated_lufs),
+        true_peak_dbtp: normalize_zero_f64(target.true_peak_dbtp),
+        loudness_range_lu: normalize_zero_f64(target.loudness_range_lu),
+    }
+}
+
+fn normalize_loudness_measurement(m: LoudnessMeasurement) -> LoudnessMeasurement {
+    LoudnessMeasurement {
+        integrated_lufs: normalize_zero_f64(m.integrated_lufs),
+        true_peak_dbtp: normalize_zero_f64(m.true_peak_dbtp),
+        loudness_range_lu: normalize_zero_f64(m.loudness_range_lu),
+        threshold_lufs: normalize_zero_f64(m.threshold_lufs),
+        target_offset_lu: normalize_zero_f64(m.target_offset_lu),
+    }
+}
 
 /// 目標ビットレートとして受け付ける範囲（kbps）。
 pub const MIN_VIDEO_BITRATE_KBPS: u32 = 100;
@@ -63,7 +120,8 @@ impl ExportQuality {
     /// UI 側の画質プリセット名（`sns_standard` / `standard` / `high` / `master` / `lightweight` / `draft` 等）
     /// をドメインの `ExportQuality` へ解決する。
     pub fn parse_preset_key(key: &str) -> Option<Self> {
-        match key.trim().to_ascii_lowercase().as_str() {
+        let cleaned = sanitize_preset_key(key)?;
+        match cleaned.to_ascii_lowercase().as_str() {
             "draft" | "lightweight" => Some(Self::Draft),
             "balanced" | "standard" | "sns_standard" => Some(Self::Balanced),
             "social_high" | "high" => Some(Self::SocialHigh),
@@ -316,10 +374,13 @@ impl VideoEncodingSettings {
             .encoder_preset
             .unwrap_or_else(|| self.quality.encoder_speed());
         let rate_control = match self.video_bitrate_kbps {
-            Some(kbps) => VideoRateControl::AverageBitrateCap { speed, kbps },
+            Some(kbps) => VideoRateControl::AverageBitrateCap {
+                speed,
+                kbps: kbps.clamp(MIN_VIDEO_BITRATE_KBPS, MAX_VIDEO_BITRATE_KBPS),
+            },
             None => VideoRateControl::ConstantQuality {
                 speed,
-                crf: self.crf.unwrap_or_else(|| self.quality.crf()),
+                crf: self.crf.unwrap_or_else(|| self.quality.crf()).min(MAX_CRF),
             },
         };
         ResolvedVideoEncoding {
@@ -339,9 +400,19 @@ impl VideoEncodingSettings {
             None => return None,
         };
         Some(LoudnessTarget {
-            integrated_lufs: self.loudness_target_lufs.unwrap_or(base.integrated_lufs),
-            true_peak_dbtp: self.true_peak_dbtp.unwrap_or(base.true_peak_dbtp),
-            ..base
+            integrated_lufs: sanitize_loudness_override(
+                self.loudness_target_lufs,
+                base.integrated_lufs,
+                MIN_LOUDNESS_TARGET_LUFS,
+                MAX_LOUDNESS_TARGET_LUFS,
+            ),
+            true_peak_dbtp: sanitize_loudness_override(
+                self.true_peak_dbtp,
+                base.true_peak_dbtp,
+                MIN_TRUE_PEAK_DBTP,
+                MAX_TRUE_PEAK_DBTP,
+            ),
+            ..normalize_loudness_target(base)
         })
     }
 }
@@ -417,9 +488,20 @@ fn resolve_frame_rates(
     requested_fps: RationalFps,
     source_fps: Option<f64>,
 ) -> FrameRatePlan {
+    let requested_fps =
+        RationalFps::new(requested_fps.num, requested_fps.den).unwrap_or_else(|_| {
+            RationalFps::from_integer(
+                requested_fps
+                    .nominal_int_fps()
+                    .clamp(1, MAX_RATIONAL_FPS as u32),
+            )
+        });
+    let sanitized_source_fps = source_fps
+        .filter(|fps| fps.is_finite() && *fps > 0.0)
+        .map(normalize_zero_f64);
     let req_int = requested_fps.nominal_int_fps();
     let req_opt = requested_fps.is_fractional().then_some(requested_fps);
-    let resolved_source = source_fps.and_then(RationalFps::from_approx_f64);
+    let resolved_source = sanitized_source_fps.and_then(RationalFps::from_approx_f64);
     let rounded_source = resolved_source.map(RationalFps::nominal_int_fps);
     let unchanged = |note: Option<String>| FrameRatePlan {
         mode,
@@ -428,7 +510,7 @@ fn resolve_frame_rates(
         render_fps_rational: req_opt,
         output_fps_rational: req_opt,
         blend_frames: false,
-        source_fps,
+        source_fps: sanitized_source_fps,
         note,
     };
     match (mode, resolved_source, rounded_source) {
@@ -444,7 +526,7 @@ fn resolve_frame_rates(
             render_fps_rational: src_rat.is_fractional().then_some(src_rat),
             output_fps_rational: src_rat.is_fractional().then_some(src_rat),
             blend_frames: false,
-            source_fps,
+            source_fps: sanitized_source_fps,
             note: (src_rat != requested_fps).then(|| {
                 format!(
                     "素材に合わせ、指定の {} ではなく素材の {} で書き出しました",
@@ -469,7 +551,7 @@ fn resolve_frame_rates(
             render_fps_rational: src_rat.is_fractional().then_some(src_rat),
             output_fps_rational: req_opt,
             blend_frames: true,
-            source_fps,
+            source_fps: sanitized_source_fps,
             note: None,
         },
     }
@@ -556,8 +638,8 @@ impl AppliedLoudness {
     ) -> Self {
         Self {
             status: LoudnessStatus::Skipped,
-            target: Some(target),
-            measured_before,
+            target: Some(normalize_loudness_target(target)),
+            measured_before: measured_before.map(normalize_loudness_measurement),
             measured_output: None,
             target_reached: None,
             note: Some(note.to_string()),
@@ -571,8 +653,16 @@ impl AppliedLoudness {
         measured_before: LoudnessMeasurement,
         output_measurement: Result<OutputLoudness, String>,
     ) -> Self {
+        let target = normalize_loudness_target(target);
+        let measured_before = normalize_loudness_measurement(measured_before);
         let (measured_output, unmeasured_reason) = match output_measurement {
-            Ok(out) if out.is_finite() => (Some(out), None),
+            Ok(out) if out.is_finite() => (
+                Some(OutputLoudness {
+                    integrated_lufs: normalize_zero_f64(out.integrated_lufs),
+                    true_peak_dbtp: normalize_zero_f64(out.true_peak_dbtp),
+                }),
+                None,
+            ),
             Ok(out) => (
                 None,
                 Some(format!(
@@ -582,20 +672,36 @@ impl AppliedLoudness {
             ),
             Err(reason) => (None, Some(reason)),
         };
-        let target_reached = measured_output.map(|out| {
-            (out.integrated_lufs - target.integrated_lufs).abs() <= LOUDNESS_TOLERANCE_LU
-                && out.true_peak_dbtp <= target.true_peak_dbtp
-        });
-        let note = match target_reached {
-            Some(false) => Some(
-                "真のピークを優先したため、統合ラウドネスが目標の ±1 LU に届きませんでした（measured_output を参照）"
-                    .to_string(),
+        let target_is_finite = target.integrated_lufs.is_finite()
+            && target.true_peak_dbtp.is_finite()
+            && target.loudness_range_lu.is_finite();
+        let (target_reached, note) = match measured_output {
+            None => (
+                None,
+                Some(format!(
+                    "書き出したファイルの音の大きさを測れませんでした: {}",
+                    unmeasured_reason.unwrap_or_default()
+                )),
             ),
-            None => Some(format!(
-                "書き出したファイルの音の大きさを測れませんでした: {}",
-                unmeasured_reason.unwrap_or_default()
-            )),
-            Some(true) => None,
+            Some(_) if !target_is_finite => (
+                None,
+                Some("ラウドネス目標に非有限値が含まれているため判定できませんでした".to_string()),
+            ),
+            Some(out) => {
+                let diff = (out.integrated_lufs - target.integrated_lufs).abs();
+                let reached = diff.is_finite()
+                    && diff <= LOUDNESS_TOLERANCE_LU
+                    && out.true_peak_dbtp <= target.true_peak_dbtp;
+                let note = if reached {
+                    None
+                } else {
+                    Some(
+                        "真のピークを優先したため、統合ラウドネスが目標の ±1 LU に届きませんでした（measured_output を参照）"
+                            .to_string(),
+                    )
+                };
+                (Some(reached), note)
+            }
         };
         Self {
             status: LoudnessStatus::Normalized,
