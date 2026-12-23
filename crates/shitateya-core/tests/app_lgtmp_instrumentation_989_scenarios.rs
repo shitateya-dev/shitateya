@@ -673,9 +673,10 @@ fn scenario_d_pyroscope_folded_nanoseconds_upload_and_offline_resilience() {
     let mut rt = ObservabilityRuntime::start(config);
 
     // Generate genuine CPU work so the sampler records non-empty folded stacks,
-    // even on a busy CI runner where SIGPROF delivery may be delayed slightly.
+    // even on a busy 2-vCPU CI runner where cold DWARF / framehop unwind setup
+    // and SIGPROF delivery can take over 1.5s before the first upload arrives.
     let min_deadline = Instant::now() + Duration::from_millis(350);
-    let max_deadline = Instant::now() + Duration::from_millis(1_500);
+    let max_deadline = Instant::now() + Duration::from_secs(10);
     let mut acc: u64 = 1;
     while Instant::now() < max_deadline {
         for i in 0..50_000u64 {
@@ -684,6 +685,7 @@ fn scenario_d_pyroscope_folded_nanoseconds_upload_and_offline_resilience() {
         if Instant::now() >= min_deadline && !server.captured().is_empty() {
             break;
         }
+        thread::yield_now();
     }
     std::hint::black_box(acc);
 
