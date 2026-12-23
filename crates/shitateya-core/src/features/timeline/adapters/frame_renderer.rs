@@ -14,7 +14,7 @@ use super::adjustment_clip_renderer::apply_adjustment_clip;
 use super::depth_camera_renderer::{
     composite_depth_camera_stage_onto_canvas, DepthBehindParticles,
 };
-use super::particle_renderer::composite_particle_layers_onto_canvas;
+use super::particle_renderer::composite_particle_layers_onto_canvas_rational;
 use super::smooth_zoom_renderer::{render_smooth_zoom_frame, render_smooth_zoom_opaque_frame};
 use super::styled_transition_renderer::apply_styled_transition;
 use super::subtitle_renderer::{composite_subtitle, render_subtitle_cue_rgba_at_ms};
@@ -207,12 +207,12 @@ impl RealTimelineFrameRenderer {
 
         let mut layer_cursor = 0usize;
         if track_count <= 1 && !behind_in_depth_stage {
-            composite_particle_layers_onto_canvas(
+            composite_particle_layers_onto_canvas_rational(
                 &mut canvas,
                 &spec.particle_layers,
                 ParticleLayerDepth::Behind,
                 spec.frame_index,
-                spec.fps,
+                spec.rational_fps(),
                 preview_scale,
             )?;
         }
@@ -258,7 +258,7 @@ impl RealTimelineFrameRenderer {
                     let behind_particles = behind_in_depth_stage.then_some(DepthBehindParticles {
                         layers: &spec.particle_layers,
                         frame_index: spec.frame_index,
-                        fps: spec.fps,
+                        rate: spec.rational_fps(),
                         scale: preview_scale,
                     });
                     composite_depth_camera_stage_onto_canvas(
@@ -279,12 +279,12 @@ impl RealTimelineFrameRenderer {
             }
 
             if track_count >= 2 && track_order == 0 && !behind_in_depth_stage {
-                composite_particle_layers_onto_canvas(
+                composite_particle_layers_onto_canvas_rational(
                     &mut canvas,
                     &spec.particle_layers,
                     ParticleLayerDepth::Behind,
                     spec.frame_index,
-                    spec.fps,
+                    spec.rational_fps(),
                     preview_scale,
                 )?;
             }
@@ -294,12 +294,12 @@ impl RealTimelineFrameRenderer {
             canvas = apply_adjustment_clip(canvas, adj, spec.time_ms, preview_scale);
         }
 
-        composite_particle_layers_onto_canvas(
+        composite_particle_layers_onto_canvas_rational(
             &mut canvas,
             &spec.particle_layers,
             ParticleLayerDepth::Front,
             spec.frame_index,
-            spec.fps,
+            spec.rational_fps(),
             preview_scale,
         )?;
 

@@ -32,7 +32,7 @@ use crate::features::timeline::application::ports::{
 };
 use crate::features::timeline::domain::{
     format_missing_media_error, format_unreadable_media_error, ms_to_frames,
-    particles_active_frame_span, subtitle_overlay_duration_sec,
+    particles_active_frame_span_rational, subtitle_overlay_duration_sec,
     trim_paths_active_frame_span_rational, AppliedVideoEncoding, AudioMixPlan, FfmpegInputSpec,
     ParticleLayerDepth, ReferencedMediaAsset, ResolvedVideoEncoding, TimelineError,
     TimelineRenderPlan, VideoExportOutcome, VideoExportProgress, AUDIO_CHANNELS, AUDIO_SAMPLE_RATE,
@@ -211,17 +211,17 @@ impl FfmpegVideoExporter {
                         .is_some();
                 let has_particles_behind = cfg!(unix)
                     && !plan.composites_behind_particles_in_depth_stage()
-                    && particles_active_frame_span(
+                    && particles_active_frame_span_rational(
                         &plan.particle_layers,
                         ParticleLayerDepth::Behind,
-                        plan.fps,
+                        plan.rational_fps(),
                     )
                     .is_some();
                 let has_particles_front = cfg!(unix)
-                    && particles_active_frame_span(
+                    && particles_active_frame_span_rational(
                         &plan.particle_layers,
                         ParticleLayerDepth::Front,
-                        plan.fps,
+                        plan.rational_fps(),
                     )
                     .is_some();
                 let has_depth_camera_stream = cfg!(unix) && plan.has_active_depth_camera();
@@ -1066,7 +1066,7 @@ fn run_export_ffmpeg(
                 ParticleLayerDepth::Behind,
                 plan.width,
                 plan.height,
-                plan.fps,
+                plan.rational_fps(),
                 plan.trim_path_scale,
             )?
         } else {
@@ -1078,7 +1078,7 @@ fn run_export_ffmpeg(
                 ParticleLayerDepth::Front,
                 plan.width,
                 plan.height,
-                plan.fps,
+                plan.rational_fps(),
                 plan.trim_path_scale,
             )?
         } else {

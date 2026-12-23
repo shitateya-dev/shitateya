@@ -146,7 +146,8 @@ pub use motion_tracking::{
     StabilizationSmoothingKernel, TrackPointSpec, TrackingFollowTargetKind, TrackingRegionSpec,
 };
 pub use particle::{
-    evaluate_particle_layer_at_frame, parse_particle_hex_rgba, particles_active_frame_span,
+    evaluate_particle_layer_at_frame, evaluate_particle_layer_at_frame_rational,
+    parse_particle_hex_rgba, particles_active_frame_span, particles_active_frame_span_rational,
     EvaluatedParticle, ParticleDensityOverride, ParticleKind, ParticleLayer, ParticleLayerDepth,
     MAX_PARTICLE_ANGLE_DEG, MAX_PARTICLE_DENSITY, MAX_PARTICLE_SIZE_PX, MAX_PARTICLE_SPEED,
     MAX_PARTICLE_WIND_SPEED, MIN_PARTICLE_ANGLE_DEG, MIN_PARTICLE_SIZE_PX, MIN_PARTICLE_SPEED,
@@ -4087,8 +4088,8 @@ impl TimelineSequence {
             .iter()
             .filter(|p| {
                 p.enabled
-                    && frame_index >= p.start_frame_index(seq.fps)
-                    && frame_index < p.end_frame_index(seq.fps)
+                    && frame_index >= p.start_frame_index_rational(seq_rate)
+                    && frame_index < p.end_frame_index_rational(seq_rate)
             })
             .cloned()
             .collect();

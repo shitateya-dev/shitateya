@@ -15,7 +15,7 @@ use std::thread::{self, JoinHandle};
 
 use image::RgbaImage;
 
-use super::particle_renderer::render_particle_layers_frame_rgba;
+use super::particle_renderer::render_particle_layers_frame_rgba_rational;
 use crate::features::timeline::application::ports::TimelineModel3dRendererPort;
 use crate::features::timeline::domain::{
     apply_clip_color_pipeline_rgba, apply_clip_keyer_rgba_scaled, compute_depth_coc_px,
@@ -51,7 +51,7 @@ pub struct DepthStagePlaneInput<'a> {
 pub struct DepthBehindParticles<'a> {
     pub layers: &'a [ParticleLayer],
     pub frame_index: u64,
-    pub fps: u32,
+    pub rate: RationalFps,
     pub scale: f64,
 }
 
@@ -126,11 +126,11 @@ fn render_behind_particles_only(
     let Some(bp) = behind_particles else {
         return Ok(None);
     };
-    render_particle_layers_frame_rgba(
+    render_particle_layers_frame_rgba_rational(
         bp.layers,
         ParticleLayerDepth::Behind,
         bp.frame_index,
-        bp.fps,
+        bp.rate,
         width,
         height,
         bp.scale,
@@ -237,11 +237,11 @@ pub fn render_depth_camera_stage_rgba(
         let Some(bp) = behind else {
             return Ok(());
         };
-        if let Some(img) = render_particle_layers_frame_rgba(
+        if let Some(img) = render_particle_layers_frame_rgba_rational(
             bp.layers,
             ParticleLayerDepth::Behind,
             bp.frame_index,
-            bp.fps,
+            bp.rate,
             width,
             height,
             bp.scale,
@@ -911,10 +911,10 @@ impl DepthCameraFifoSession {
             .unwrap_or(0);
         let dur_frames = rational_fps.duration_ms_to_frame_count(plan.total_duration_ms.max(1_000));
         let behind_end_frame = if plan.composites_behind_particles_in_depth_stage() {
-            crate::features::timeline::domain::particles_active_frame_span(
+            crate::features::timeline::domain::particles_active_frame_span_rational(
                 &plan.particle_layers,
                 ParticleLayerDepth::Behind,
-                fps,
+                rational_fps,
             )
             .map_or(0, |(_, ef)| ef)
         } else {
@@ -1185,7 +1185,7 @@ fn feed_depth_camera_to_fifo(
             (!behind_particle_layers.is_empty()).then_some(DepthBehindParticles {
                 layers: behind_particle_layers,
                 frame_index: frame_idx,
-                fps,
+                rate: rational_fps,
                 scale,
             });
         let write_result = match render_depth_camera_stage_rgba(
