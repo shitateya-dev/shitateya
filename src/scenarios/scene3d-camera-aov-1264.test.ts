@@ -501,17 +501,47 @@ describe("Issue #1264: 3D 多点カメラ軌道演出＆AOV レンダーパス�
     ).camera;
     expect(Math.abs(catPose.distance - linPose.distance)).toBeGreaterThan(0.05);
 
-    // Same-time waypoints never produce NaN
-    const dupTimeState = {
+    // Same-time waypoints (head, middle, tail) with hold / non-hold never produce NaN and follow spec
+    const sameHead = {
       ...baseState,
       waypoints: [
-        { ...tt[0], timeSec: 1, distance: 4, easing: "hold" as const },
-        { ...tt[1], timeSec: 1, distance: 9, easing: "linear" as const },
+        { ...tt[0], id: "h1", timeSec: 1, distance: 4, easing: "linear" as const },
+        { ...tt[1], id: "h2", timeSec: 1, distance: 9, easing: "linear" as const },
       ],
     };
-    expect(Number.isFinite(evaluateCameraChoreographyAtTime(dupTimeState, 1).camera.distance)).toBe(
-      true,
-    );
+    expect(evaluateCameraChoreographyAtTime(sameHead, 1).camera.distance).toBe(9);
+    const sameHeadHold = {
+      ...baseState,
+      waypoints: [
+        { ...tt[0], id: "hh1", timeSec: 1, distance: 4, easing: "hold" as const },
+        { ...tt[1], id: "hh2", timeSec: 1, distance: 9, easing: "linear" as const },
+      ],
+    };
+    expect(evaluateCameraChoreographyAtTime(sameHeadHold, 1).camera.distance).toBe(4);
+    const sameMidHold = {
+      ...baseState,
+      waypoints: [
+        { ...tt[0], id: "m0", timeSec: 0, distance: 2, easing: "linear" as const },
+        { ...tt[1], id: "m1", timeSec: 2, distance: 4, easing: "hold" as const },
+        { ...tt[2], id: "m2", timeSec: 2, distance: 9, easing: "linear" as const },
+        { ...tt[3], id: "m3", timeSec: 4, distance: 12, easing: "linear" as const },
+      ],
+    };
+    expect(evaluateCameraChoreographyAtTime(sameMidHold, 2).camera.distance).toBe(4);
+    const sameMidLinear = {
+      ...sameMidHold,
+      waypoints: sameMidHold.waypoints.map((w) => ({ ...w, easing: "linear" as const })),
+    };
+    expect(evaluateCameraChoreographyAtTime(sameMidLinear, 2).camera.distance).toBe(9);
+    const sameTailHold = {
+      ...baseState,
+      waypoints: [
+        { ...tt[0], id: "t0", timeSec: 0, distance: 3, easing: "linear" as const },
+        { ...tt[1], id: "t1", timeSec: 5, distance: 4, easing: "hold" as const },
+        { ...tt[2], id: "t2", timeSec: 5, distance: 9, easing: "linear" as const },
+      ],
+    };
+    expect(evaluateCameraChoreographyAtTime(sameTailHold, 5).camera.distance).toBe(4);
 
     // Reorder keeps time slots for distinct times & swaps order for equal times
     const reordered = reorderWaypoint(
@@ -752,6 +782,12 @@ describe("Issue #1264: 3D 多点カメラ軌道演出＆AOV レンダーパス�
     expect(failRes2.ok).toBe(false);
     expect(rbStore.getSnapshot("p").state.presetLabel).toBe("初期正常");
 
+    // Root-corrupted storage exposes loadCorrupted: true even for named projects
+    const rootBadStore = createCameraAovStore(
+      createMemoryStorage({ [CAMERA_AOV_STORAGE_KEY]: "{broken-root" }),
+    );
+    expect(rootBadStore.getSnapshot("named-project").loadCorrupted).toBe(true);
+
     // prevRaw === null -> removeItem on rollback
     const nullStorage = createMemoryStorage();
     const origNullSet = nullStorage.setItem.bind(nullStorage);
@@ -800,9 +836,20 @@ describe("Issue #1264: 3D 多点カメラ軌道演出＆AOV レンダーパス�
     expect(validateStrictJsonText(mkDepth(16), PACK_JSON_LIMITS).ok).toBe(true);
     expect(validateStrictJsonText(mkDepth(17), PACK_JSON_LIMITS).ok).toBe(false);
 
-    // > 10,000 nodes rejected
-    const tooMany = `{"a":[${Array.from({ length: 10_001 }, () => "1").join(",")}]}`;
-    expect(validateStrictJsonText(tooMany, PACK_JSON_LIMITS).ok).toBe(false);
+    // Exact UTF-8 byte boundaries: 1,048,576 allowed / 1,048,577 rejected
+    const overhead = measureUtf8Bytes('{"s":""}');
+    const exactOk = `{"s":"${"a".repeat(PACK_JSON_LIMITS.maxBytes - overhead)}"}`;
+    const exactOver = `{"s":"${"a".repeat(PACK_JSON_LIMITS.maxBytes - overhead + 1)}"}`;
+    expect(measureUtf8Bytes(exactOk)).toBe(PACK_JSON_LIMITS.maxBytes);
+    expect(validateStrictJsonText(exactOk, PACK_JSON_LIMITS).ok).toBe(true);
+    expect(measureUtf8Bytes(exactOver)).toBe(PACK_JSON_LIMITS.maxBytes + 1);
+    expect(validateStrictJsonText(exactOver, PACK_JSON_LIMITS).ok).toBe(false);
+
+    // Exact node boundaries: 10,000 nodes allowed (root obj + array + 9,998 elems) / 10,001 rejected
+    const exactNodesOk = `{"a":[${Array.from({ length: 9_998 }, () => "1").join(",")}]}`;
+    const exactNodesOver = `{"a":[${Array.from({ length: 9_999 }, () => "1").join(",")}]}`;
+    expect(validateStrictJsonText(exactNodesOk, PACK_JSON_LIMITS).ok).toBe(true);
+    expect(validateStrictJsonText(exactNodesOver, PACK_JSON_LIMITS).ok).toBe(false);
 
     // Schema reject > MAX_WAYPOINTS
     const overWp = buildCameraAovJsonPack({
@@ -842,23 +889,36 @@ describe("Issue #1264: 3D 多点カメラ軌道演出＆AOV レンダーパス�
     expect(csv).not.toContain("\\\\srv\\share");
     expect(csv).toContain("1/2");
     expect(sanitizeCsvCell("file://localhost/tmp/test.png")).toBe("[local-path-removed]");
+    expect(sanitizeCsvCell("file://localhost/Users/alice/my scene.json")).toBe(
+      "[local-path-removed]",
+    );
+    expect(sanitizeCsvCell("file:///Users/alice/scene.json 正面/引き 1/2")).toBe(
+      "[local-path-removed] 正面/引き 1/2",
+    );
+    expect(sanitizeCsvCell("0.5/1.0")).toBe("0.5/1.0");
+    expect(sanitizeCsvCell("\u00A0=1+1").startsWith("'")).toBe(true);
+    expect(sanitizeCsvCell("C:\\Users\\alice\\scene.json")).toBe("[local-path-removed]");
+    expect(sanitizeCsvCell("c:/Users/alice/scene.json")).toBe("[local-path-removed]");
 
     // Markdown single-pass escape & path stripping & non-finite guard
+    const mdReport = computeAovInspectionReport(valid, {
+      shadowCoveragePct: Number.NaN,
+      shadowSoftness: Number.NaN,
+      specularClippedPct: Number.NaN,
+      depthClippedPct: Number.NaN,
+    });
     const md = buildCameraAovMarkdown(
       {
         ...valid,
         presetLabel: "a|b <script> & \\ /home/user/doc.md",
       },
-      computeAovInspectionReport(valid, {
-        shadowCoveragePct: Number.NaN,
-        shadowSoftness: 0.5,
-        specularClippedPct: 0,
-        depthClippedPct: 0,
-      }),
+      mdReport,
     );
     expect(md).toContain("a\\|b &lt;script&gt; &amp; \\\\ [local-path-removed]");
     expect(md).not.toContain("&amp;lt;");
     expect(md).not.toContain("/home/user");
+    expect(md).not.toContain("NaN");
+    expect(md).toContain("影被覆 —%");
   });
 
   it("S4-B: 本物の React 19 createRoot + <StrictMode> DOM検証（LIFO Escape・単一alert・rAF+visibilitychange・FileReader・Blob・確認モーダル・IMEガード）", async () => {
@@ -958,9 +1018,13 @@ describe("Issue #1264: 3D 多点カメラ軌道演出＆AOV レンダーパス�
     expect(container.byTestId("scene3d-choreo-svg")).not.toBeNull();
     expect(container.byTestId("scene3d-choreo-item-0")).not.toBeNull();
 
-    // Applying preset again with existing waypoints -> opens confirm dialog, Escape closes it!
+    // Applying preset again with existing waypoints -> opens confirm dialog; backdrop click does NOT dismiss/execute; Escape closes it!
     await act(async () => {
       container.byTestId("scene3d-choreo-preset-dolly-in")?.click();
+    });
+    expect(container.byTestId("scene3d-camera-confirm-dialog")).not.toBeNull();
+    await act(async () => {
+      container.byTestId("scene3d-camera-confirm-backdrop")?.click();
     });
     expect(container.byTestId("scene3d-camera-confirm-dialog")).not.toBeNull();
     expect(hasActiveModalEscapeHandler()).toBe(true);
@@ -970,7 +1034,7 @@ describe("Issue #1264: 3D 多点カメラ軌道演出＆AOV レンダーパス�
     expect(container.byTestId("scene3d-camera-confirm-dialog")).toBeNull();
     expect(hasActiveModalEscapeHandler()).toBe(false);
 
-    // Edit invalid label -> single role="alert", IME Enter ignored
+    // Edit invalid label -> single role="alert", IME/repeat/altKey/ctrlKey Enter ignored; collapsing clears Escape handler!
     await act(async () => {
       container.byTestId("scene3d-choreo-edit-0")?.click();
     });
@@ -980,14 +1044,42 @@ describe("Issue #1264: 3D 多点カメラ軌道演出＆AOV レンダーパス�
       await act(async () => {
         setInputValue(labelInput, "");
       });
-      const imeEvt = fireKeyDown(labelInput, { key: "Enter", isComposing: true, keyCode: 229 });
-      expect(imeEvt.value).toBe(true);
+      expect(fireKeyDown(labelInput, { key: "Enter", isComposing: true, keyCode: 229 }).value).toBe(
+        true,
+      );
+      expect(fireKeyDown(labelInput, { key: "Enter", repeat: true }).value).toBe(true);
+      expect(fireKeyDown(labelInput, { key: "Enter", altKey: true }).value).toBe(true);
+      expect(fireKeyDown(labelInput, { key: "Enter", ctrlKey: true }).value).toBe(true);
       expect(container.byRole("alert").length).toBe(0);
+      // Collapsing section with editor open must NOT leave Escape handler active
+      await act(async () => {
+        container.byTestId("scene3d-choreo-toggle")?.click();
+      });
+      expect(hasActiveModalEscapeHandler()).toBe(false);
+      await act(async () => {
+        container.byTestId("scene3d-choreo-toggle")?.click();
+      });
+      // Re-open editor and trigger single role="alert"
+      await act(async () => {
+        container.byTestId("scene3d-choreo-edit-0")?.click();
+      });
+      const labelInput2 = container.byTestId("scene3d-choreo-draft-label");
+      if (labelInput2) {
+        await act(async () => {
+          setInputValue(labelInput2, "");
+        });
+      }
       await act(async () => {
         container.byTestId("scene3d-choreo-draft-save")?.click();
       });
       expect(container.byRole("alert").length).toBe(1);
     }
+
+    // projectId switch clears transient editor & alert state
+    await mount("camera", "p2");
+    expect(container.byTestId("scene3d-choreo-editor")).toBeNull();
+    expect(container.byRole("alert").length).toBe(0);
+    await mount("camera", "p1");
 
     // Play -> advances via rAF -> visibilitychange hidden stops it (no auto-resume!)
     await act(async () => {
@@ -1071,9 +1163,59 @@ describe("Issue #1264: 3D 多点カメラ軌道演出＆AOV レンダーパス�
         latest.onload?.();
       });
       expect(container.byRole("alert").length).toBe(1);
+      expect(fileInput.value).toBe("");
+
+      // FileReader onerror unlocks and surfaces single alert
+      fileInput.files = [{ name: "err.json", size: 10 }];
+      await act(async () => {
+        onChange({ currentTarget: fileInput });
+      });
+      const errReader = createdReaders[createdReaders.length - 1];
+      await act(async () => {
+        errReader.onerror?.();
+      });
+      expect(container.byRole("alert").length).toBe(1);
+
+      // Multi-layer LIFO Escape: share drawer + import confirm dialog
+      const validPackJson = buildCameraAovJsonPack({
+        ...createDefaultCameraAovState(),
+        presetLabel: "上書き確認テスト",
+        waypoints: generateCameraChoreoPreset("dolly-in", 6).waypoints,
+      });
+      const ta = container.byTestId("scene3d-aov-share-textarea");
+      if (ta) {
+        await act(async () => {
+          setInputValue(ta, validPackJson);
+        });
+        await act(async () => {
+          container.byTestId("scene3d-aov-import-json-btn")?.click();
+        });
+        expect(container.byTestId("scene3d-inspect-confirm-dialog")).not.toBeNull();
+        await act(async () => {
+          expect(invokeTopModalEscapeHandler()).toBe(true);
+        });
+        expect(container.byTestId("scene3d-inspect-confirm-dialog")).toBeNull();
+        expect(container.byTestId("scene3d-aov-share-drawer")).not.toBeNull();
+        await act(async () => {
+          expect(invokeTopModalEscapeHandler()).toBe(true);
+        });
+        expect(container.byTestId("scene3d-aov-share-drawer")).toBeNull();
+        expect(hasActiveModalEscapeHandler()).toBe(false);
+        // Re-open share drawer for final blob URL test
+        await act(async () => {
+          container.byTestId("scene3d-aov-share-toggle")?.click();
+        });
+      }
+
+      // Start an in-flight read and verify unmount calls abort()
+      fileInput.files = [{ name: "hang.json", size: 10 }];
+      await act(async () => {
+        onChange({ currentTarget: fileInput });
+      });
     }
 
-    // Export again and unmount before timer expires -> immediate revoke & no double revoke
+    // Export again and unmount before timer expires -> immediate revoke & FileReader abort & no double revoke
+    const readersBeforeUnmount = createdReaders.length;
     await act(async () => {
       container.byTestId("scene3d-aov-export-md")?.click();
     });
@@ -1083,6 +1225,7 @@ describe("Issue #1264: 3D 多点カメラ軌道演出＆AOV レンダーパス�
     });
     roots.pop();
     expect(revoked.length).toBe(2);
+    expect(abortedReaders).toContain(readersBeforeUnmount);
     expect(hasActiveModalEscapeHandler()).toBe(false);
     await act(async () => {
       vi.advanceTimersByTime(2000);

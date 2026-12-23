@@ -112,6 +112,7 @@ function serializeBuckets(buckets: Map<string, InternalProjectBucket>): string {
 export function createCameraAovStore(defaultStorageOverride?: Storage | null) {
   let hydrated = false;
   let hydratedStorage: Storage | null | undefined;
+  let rootCorrupted = false;
   let buckets = new Map<string, InternalProjectBucket>();
   const listeners = new Set<() => void>();
 
@@ -132,6 +133,7 @@ export function createCameraAovStore(defaultStorageOverride?: Storage | null) {
     if (hydrated && hydratedStorage === storage) return;
 
     const nextBuckets = new Map<string, InternalProjectBucket>();
+    let nextRootCorrupted = false;
     if (storage) {
       try {
         const raw = storage.getItem(CAMERA_AOV_STORAGE_KEY);
@@ -162,6 +164,7 @@ export function createCameraAovStore(defaultStorageOverride?: Storage | null) {
               }
             }
           } else {
+            nextRootCorrupted = true;
             nextBuckets.set(
               DEFAULT_PROJECT_KEY,
               makeBucket(createDefaultCameraAovState(), [], [], true),
@@ -169,6 +172,7 @@ export function createCameraAovStore(defaultStorageOverride?: Storage | null) {
           }
         }
       } catch {
+        nextRootCorrupted = true;
         nextBuckets.set(
           DEFAULT_PROJECT_KEY,
           makeBucket(createDefaultCameraAovState(), [], [], true),
@@ -177,6 +181,7 @@ export function createCameraAovStore(defaultStorageOverride?: Storage | null) {
     }
 
     buckets = nextBuckets;
+    rootCorrupted = nextRootCorrupted;
     hydrated = true;
     hydratedStorage = storage;
   }
@@ -191,12 +196,12 @@ export function createCameraAovStore(defaultStorageOverride?: Storage | null) {
     if (existing) return existing.snapshot;
     // 読み取り関数では buckets を破壊変更しない
     let cached = defaultSnapshots.get(key);
-    if (!cached) {
+    if (!cached || cached.loadCorrupted !== rootCorrupted) {
       cached = {
         state: createDefaultCameraAovState(),
         undoCount: 0,
         redoCount: 0,
-        loadCorrupted: false,
+        loadCorrupted: rootCorrupted,
       };
       defaultSnapshots.set(key, cached);
     }
@@ -310,6 +315,7 @@ export function createCameraAovStore(defaultStorageOverride?: Storage | null) {
     bucket.state = nextState;
     bucket.loadCorrupted = false;
     bucket.snapshot = makeSnapshot(bucket);
+    rootCorrupted = false;
 
     return persistWithThreePointRollback(storage, prevBuckets, knownGoodSerialized, prevRawExisted);
   }
@@ -387,6 +393,7 @@ export function createCameraAovStore(defaultStorageOverride?: Storage | null) {
   function resetMemoryForTests(): void {
     hydrated = false;
     hydratedStorage = undefined;
+    rootCorrupted = false;
     buckets = new Map();
     defaultSnapshots.clear();
   }

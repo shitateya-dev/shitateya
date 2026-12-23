@@ -580,6 +580,30 @@ export function evaluateCameraChoreographyAtTime(
     };
   }
 
+  const lastIdx = sorted.length - 1;
+  // 先頭・中間・末尾すべての同一時刻群を検出し、先頭が hold なら先頭点・それ以外は群末尾点（後続点）を返す
+  let runStart = -1;
+  let runEnd = -1;
+  for (let i = 0; i <= lastIdx; i += 1) {
+    if (Math.abs(sorted[i].timeSec - timeSec) <= 1e-9) {
+      if (runStart < 0) runStart = i;
+      runEnd = i;
+    } else if (runStart >= 0) {
+      break;
+    }
+  }
+  if (runStart >= 0 && runEnd > runStart) {
+    const startWp = sorted[runStart];
+    const chosen = startWp.easing === "hold" ? startWp : sorted[runEnd];
+    return {
+      camera: waypointToCamera(chosen),
+      segmentIndex: chosen === startWp ? runStart : runEnd,
+      segmentProgress: chosen === startWp ? 0 : 1,
+      activeEasing: startWp.easing,
+      activeWaypointId: chosen.id,
+    };
+  }
+
   if (sorted.length === 1 || timeSec <= sorted[0].timeSec) {
     return {
       camera: waypointToCamera(sorted[0]),
@@ -590,7 +614,6 @@ export function evaluateCameraChoreographyAtTime(
     };
   }
 
-  const lastIdx = sorted.length - 1;
   if (timeSec >= sorted[lastIdx].timeSec) {
     return {
       camera: waypointToCamera(sorted[lastIdx]),
@@ -1354,33 +1377,34 @@ export function computeAovInspectionReport(
           : `経由点 ${wpCount} 点（${state.interpolation === "catmull-rom" ? "曲線補間" : "直線補間"}）。`,
   });
 
-  const specPct = Number.isFinite(metrics.specularClippedPct) ? metrics.specularClippedPct : 0;
-  const specLevel: InspectionLevel = specPct >= 15 ? "danger" : specPct >= 5 ? "warn" : "ok";
+  const specPctNum = Number.isFinite(metrics.specularClippedPct) ? metrics.specularClippedPct : 0;
+  const specLevel: InspectionLevel = specPctNum >= 15 ? "danger" : specPctNum >= 5 ? "warn" : "ok";
   checks.push({
     id: "specular",
     label: "鏡面ハイライト飽和",
     level: specLevel,
-    detail: `白飛び率 ${specPct.toFixed(1)}%（警告 5% / 危険 15% 基準）。`,
+    detail: `白飛び率 ${fmtSafe(metrics.specularClippedPct, 1)}%（警告 5% / 危険 15% 基準）。`,
   });
 
-  const depthPct = Number.isFinite(metrics.depthClippedPct) ? metrics.depthClippedPct : 0;
-  const depthLevel: InspectionLevel = depthPct >= 25 ? "danger" : depthPct >= 10 ? "warn" : "ok";
+  const depthPctNum = Number.isFinite(metrics.depthClippedPct) ? metrics.depthClippedPct : 0;
+  const depthLevel: InspectionLevel =
+    depthPctNum >= 25 ? "danger" : depthPctNum >= 10 ? "warn" : "ok";
   checks.push({
     id: "depth",
     label: "奥行き飽和（Z 深度）",
     level: depthLevel,
-    detail: `範囲外率 ${depthPct.toFixed(1)}%（ニア ${state.aov.depthNear.toFixed(1)}〜ファー ${state.aov.depthFar.toFixed(1)}）。`,
+    detail: `範囲外率 ${fmtSafe(metrics.depthClippedPct, 1)}%（ニア ${fmtSafe(state.aov.depthNear, 1)}〜ファー ${fmtSafe(state.aov.depthFar, 1)}）。`,
   });
 
-  const soft = Number.isFinite(metrics.shadowSoftness) ? metrics.shadowSoftness : 0;
+  const softNum = Number.isFinite(metrics.shadowSoftness) ? metrics.shadowSoftness : 0;
   const threshold = clampNum(state.aov.shadowSoftnessThreshold, 0.05, 1);
   const shadowLevel: InspectionLevel =
-    soft < threshold - 0.15 ? "danger" : soft < threshold ? "warn" : "ok";
+    softNum < threshold - 0.15 ? "danger" : softNum < threshold ? "warn" : "ok";
   checks.push({
     id: "shadow",
     label: "落ち影の柔らかさ",
     level: shadowLevel,
-    detail: `柔らかさ ${soft.toFixed(2)}（基準 ${threshold.toFixed(2)} / 影被覆 ${metrics.shadowCoveragePct.toFixed(1)}%）。`,
+    detail: `柔らかさ ${fmtSafe(metrics.shadowSoftness, 2)}（基準 ${fmtSafe(threshold, 2)} / 影被覆 ${fmtSafe(metrics.shadowCoveragePct, 1)}%）。`,
   });
 
   let overall: InspectionLevel = "ok";
@@ -1931,8 +1955,7 @@ export function parseCameraAovJsonPack(
 // ---------------------------------------------------------------------------
 
 const LOCAL_PATH_PATTERNS: readonly RegExp[] = [
-  /file:\/\/localhost\/[^\s"'<>|]+/gi,
-  /file:\/\/\/[^\s"'<>|]+(?:\s+(?!https?:|file:|\/\/)[^\s"'<>|]+)*/gi,
+  /file:\/\/(?:localhost)?\/[^\s"'<>|]+(?:\s+[^\s"'<>|/]+\.[A-Za-z0-9]{1,8}(?=\s|$|["'<>|,;]))?/gi,
   /\\\\[A-Za-z0-9._-]+\\[A-Za-z0-9$._-]+(?:\\[^\s"'<>|]+)*/g,
   /[A-Za-z]:\\(?:[^\s"'<>|]+\\)*[^\s"'<>|]*/g,
   /[A-Za-z]:\/(?:[^\s"'<>|]+\/)*[^\s"'<>|]*/g,
@@ -1951,7 +1974,7 @@ function isCsvFormulaLeading(value: string): boolean {
   let i = 0;
   while (i < value.length) {
     const code = value.charCodeAt(i);
-    if (code <= 0x20 || code === 0xfeff || code === 0x3000) {
+    if (code <= 0x20 || code === 0xfeff || /\s/.test(value[i])) {
       i += 1;
       continue;
     }

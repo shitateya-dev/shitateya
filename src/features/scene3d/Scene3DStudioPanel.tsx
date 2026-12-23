@@ -1199,6 +1199,16 @@ export function Scene3DStudioPanel({
   const ipcVideoPathErrId = `${instanceId}-ipc-video-err`;
 
   const scene = useScene3DState();
+  const aovObjectProxies = useMemo(
+    () =>
+      scene.objects.map((o) => ({
+        position: o.transform.position,
+        scale: o.transform.scale,
+        visible: o.visible,
+        colorHex: o.material.baseColorHex,
+      })),
+    [scene.objects],
+  );
   const gizmoMode = useScene3DGizmoMode();
   const historyStatus = useScene3DHistoryStatus();
   const [rigPresetState, setRigPresetState] = useState<Scene3DRigPresetState>(() =>
@@ -5207,12 +5217,7 @@ export function Scene3DStudioPanel({
                   storage={cameraAovStorage}
                   currentCamera={evaluatedFrame.camera}
                   lighting={scene.lighting}
-                  objects={scene.objects.map((o) => ({
-                    position: o.transform.position,
-                    scale: o.transform.scale,
-                    visible: o.visible,
-                    colorHex: o.material.baseColorHex,
-                  }))}
+                  objects={aovObjectProxies}
                   onApplyCameraPose={(nextCam) => scene3dActions.updateCamera(nextCam)}
                   onSelectViewportShading={(nextMode) => scene3dActions.setShadingMode(nextMode)}
                 />
@@ -6231,12 +6236,7 @@ export function Scene3DStudioPanel({
                   storage={cameraAovStorage}
                   currentCamera={evaluatedFrame.camera}
                   lighting={scene.lighting}
-                  objects={scene.objects.map((o) => ({
-                    position: o.transform.position,
-                    scale: o.transform.scale,
-                    visible: o.visible,
-                    colorHex: o.material.baseColorHex,
-                  }))}
+                  objects={aovObjectProxies}
                   onApplyCameraPose={(nextCam) => scene3dActions.updateCamera(nextCam)}
                   onSelectViewportShading={(nextMode) => scene3dActions.setShadingMode(nextMode)}
                 />

@@ -309,7 +309,7 @@ export function Scene3DCameraAovPanel({
           playTimeRef.current = duration;
           const endPose = evaluateCameraChoreographyAtTime(curState, duration).camera;
           onApplyCameraPoseRef.current(endPose);
-          defaultCameraAovStore.commitMutation(
+          const endRes = defaultCameraAovStore.commitMutation(
             projectId,
             (prev) => ({
               ...prev,
@@ -318,6 +318,9 @@ export function Scene3DCameraAovPanel({
             }),
             { recordHistory: false, storage },
           );
+          if (!endRes.ok) {
+            setError(endRes.error ?? "再生時刻の保存に失敗しました。");
+          }
           stopPlayback();
           return;
         }
@@ -325,7 +328,7 @@ export function Scene3DCameraAovPanel({
       playTimeRef.current = nextTime;
       const evaluated = evaluateCameraChoreographyAtTime(curState, nextTime).camera;
       onApplyCameraPoseRef.current(evaluated);
-      defaultCameraAovStore.commitMutation(
+      const tickRes = defaultCameraAovStore.commitMutation(
         projectId,
         (prev) => ({
           ...prev,
@@ -334,6 +337,11 @@ export function Scene3DCameraAovPanel({
         }),
         { recordHistory: false, storage },
       );
+      if (!tickRes.ok) {
+        setError(tickRes.error ?? "再生時刻の保存に失敗しました。");
+        stopPlayback();
+        return;
+      }
       rafIdRef.current = requestAnimationFrame(tick);
     };
 
@@ -351,21 +359,22 @@ export function Scene3DCameraAovPanel({
         document.removeEventListener("visibilitychange", onVisibility);
       }
     };
-  }, [isPlaying, mode, projectId, storage, stopPlayback]);
+  }, [isPlaying, mode, projectId, storage, stopPlayback, setError]);
 
   // LIFO Escape 登録（確認モーダル → 共有ドロワー → 経由点編集）
-  const hasEscapeTarget = Boolean(confirmAction || shareOpen || editingWaypointId);
+  // 折りたたみ閉鎖時は共有ドロワー／編集フォームの Escape ハンドラを残留させない
+  const hasEscapeTarget = Boolean(confirmAction || (expanded && (shareOpen || editingWaypointId)));
   const topEscapeRef = useRef<() => boolean>(() => false);
   topEscapeRef.current = () => {
     if (confirmAction) {
       setConfirmAction(null);
       return true;
     }
-    if (shareOpen) {
+    if (expanded && shareOpen) {
       setShareOpen(false);
       return true;
     }
-    if (editingWaypointId) {
+    if (expanded && editingWaypointId) {
       setEditingWaypointId(null);
       return true;
     }
@@ -390,7 +399,7 @@ export function Scene3DCameraAovPanel({
   );
 
   const aovEval = useMemo(() => {
-    if (mode !== "inspect") return null;
+    if (mode !== "inspect" || !expanded) return null;
     const evaluated = evaluateAovPassBuffers({
       width: AOV_PREVIEW_W,
       height: AOV_PREVIEW_H,
@@ -408,7 +417,7 @@ export function Scene3DCameraAovPanel({
     });
     const report = computeAovInspectionReport(state, evaluated.metrics);
     return { evaluated, split, report };
-  }, [mode, currentCamera, lighting, objects, state]);
+  }, [mode, expanded, currentCamera, lighting, objects, state]);
 
   useEffect(() => {
     if (mode !== "inspect" || !expanded || !aovEval || !aovEval.split.ok) return;
@@ -904,7 +913,15 @@ export function Scene3DCameraAovPanel({
           data-testid="scene3d-choreo-toggle"
           aria-expanded={expanded}
           aria-controls={`${uid}-choreo-body`}
-          onClick={() => setExpanded((v) => !v)}
+          onClick={() =>
+            setExpanded((v) => {
+              if (v) {
+                setShareOpen(false);
+                setEditingWaypointId(null);
+              }
+              return !v;
+            })
+          }
           className="flex w-full items-center justify-between gap-1 text-left text-[10px] font-semibold text-[var(--text-primary)]"
         >
           <span className="flex min-w-0 items-center gap-1">
@@ -1405,7 +1422,15 @@ export function Scene3DCameraAovPanel({
         data-testid="scene3d-aov-toggle"
         aria-expanded={expanded}
         aria-controls={`${uid}-aov-body`}
-        onClick={() => setExpanded((v) => !v)}
+        onClick={() =>
+          setExpanded((v) => {
+            if (v) {
+              setShareOpen(false);
+              setEditingWaypointId(null);
+            }
+            return !v;
+          })
+        }
         className="flex w-full items-center justify-between gap-1 text-left text-[10px] font-semibold text-[var(--text-primary)]"
       >
         <span className="flex min-w-0 items-center gap-1">
