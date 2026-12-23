@@ -929,12 +929,18 @@ fn scenario_all_86_mcp_tools_reject_wrong_types_and_unknown_keys_without_mutatin
     let mcp = McpClient::new(&app);
     let base = setup_baseline(&dir, &mcp);
 
-    let listed = mcp.raw("tools/list", json!({}));
+    let full_session = McpSession::with_exposure(
+        &app,
+        shitateya_core::features::agent_bridge::domain::McpToolExposureConfig::full(),
+    );
+    let listed = full_session
+        .handle_line(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
+        .expect("full tools/list responds");
     let tools = listed["result"]["tools"].as_array().expect("tools array");
     assert_eq!(
         tools.len(),
-        138,
-        "expected exact 138 MCP tools (including #510 bible sync, #481 idempotent tx, #621 R5 compositing, #633 R2 mograph/image sequence, #647 studio parity, #658 keyer/tracking & #706 color/cel/karaoke/reframe) in tools/list, got {}",
+        141,
+        "expected exact 141 MCP tools (138 catalog + 3 discovery meta-tools) in full mode tools/list, got {}",
         tools.len()
     );
 

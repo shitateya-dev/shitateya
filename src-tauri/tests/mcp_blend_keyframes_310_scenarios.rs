@@ -128,10 +128,20 @@ fn scenario_issue_310_mcp_blend_mode_cubic_bezier_and_inplace_keyframe_edit_roun
     let app = ShitateyaApp::with_in_memory_presets();
     let mcp = McpClient::new(&app);
 
-    // 1. Verify tools/list exposes 138 tools including the #310, #71, #362, #370, #510, #481, #621, #633, #647, #658 & #706 tools
-    let listed = mcp.raw("tools/list", json!({}));
+    // 1. Verify full-exposure tools/list exposes 141 tools (138 catalog + 3 discovery meta-tools)
+    let full_session = shitateya_lib::headless::McpSession::with_exposure(
+        &app,
+        shitateya_core::features::agent_bridge::domain::McpToolExposureConfig::full(),
+    );
+    let listed = full_session
+        .handle_line(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
+        .expect("full tools/list responds");
     let tools = listed["result"]["tools"].as_array().expect("tools array");
-    assert_eq!(tools.len(), 138, "expected 138 registered MCP tools");
+    assert_eq!(
+        tools.len(),
+        141,
+        "expected 141 MCP tools (138 catalog + 3 meta) in full mode"
+    );
     let blend_tool = tools
         .iter()
         .find(|t| t["name"] == "set_clip_blend_mode")

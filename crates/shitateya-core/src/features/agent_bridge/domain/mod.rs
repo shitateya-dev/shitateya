@@ -1,4 +1,5 @@
 pub mod batch_plan;
+pub mod catalog_discovery;
 pub mod editing_recipes;
 pub mod error_hints;
 pub mod mcp_protocol;
@@ -8,6 +9,15 @@ pub use batch_plan::{
     validate_batch_edit_envelope, validate_batch_plan, AtomicBatchFailure, AtomicBatchOutcome,
     AtomicStepResult, BatchOperationPlan, BatchResponseMode, BatchStepSpec, CompactStepSummary,
     ValidatedBatchPlan, ValidatedBatchStep, MAX_BATCH_STEPS,
+};
+pub use catalog_discovery::{
+    categorize_mcp_tool, describe_catalog_op, discovery_meta_tools, execute_describe_tool,
+    execute_search_tools, exposed_tools_for_config, format_cli_describe_op_text,
+    format_cli_ops_text, is_core_resident_tool, is_discovery_meta_tool, parse_toolset_csv,
+    search_catalog_tools, valid_toolset_names, validate_call_tool_arguments, McpToolCategory,
+    McpToolExposure, McpToolExposureConfig, COMPACT_TOOLS_LIST_MAX_BYTES, CORE_RESIDENT_TOOL_NAMES,
+    DEFAULT_SEARCH_LIMIT, DISCOVERY_META_TOOL_NAMES, MAX_DESCRIBE_TOOLS_BATCH,
+    MAX_SEARCH_SUMMARY_CHARS,
 };
 pub use editing_recipes::{
     build_editing_recipes, EditingRecipe, EditingRecipeCategory, RecipeCanvasPreset, RecipeStep,

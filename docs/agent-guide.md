@@ -20,6 +20,16 @@ shitateya cli info
 利用可能な全 MCP ツール定義（JSON Schema 付き）は以下で確認できます。
 
 ```bash
+# 全 138 カタログ操作を一覧・検索（MCP コンテキスト消費ゼロ）
+shitateya cli list-ops
+shitateya cli list-ops --category keying_tracking
+shitateya cli list-ops --query "背景透過" --json
+
+# 1 操作の詳細スキーマ・必須キー・受理キーを確認（camelCase の inputSchema）
+shitateya cli describe-op set_clip_keyer
+shitateya cli describe-op set_clip_keyer --json
+
+# 旧来の全件ダンプ（後方互換・snake_case の input_schema）
 shitateya cli tools
 ```
 
@@ -28,6 +38,24 @@ shitateya cli tools
 ## 2. エージェント別の `shitateya mcp` 登録設定
 
 `shitateya mcp` は標準入出力（stdio）上の JSON-RPC 2.0 MCP サーバーとして動作します。GUI ウィンドウやディスプレイサーバーを一切初期化しないため、ローカル端末・SSH・ヘッドレス環境のいずれでも動作します。
+
+### 段階的発見（Progressive Discovery）— 既定 `compact` モード（10 ツール）
+
+コンテキストウィンドウの圧迫やツール数上限（例: 128 ツール）を避けるため、既定の `shitateya mcp` は `tools/list` に **常駐 10 ツールのみ（12,000 バイト以下）** を公開します。
+
+- **発見・実行用メタツール 3 件**: `search_tools`（14 カテゴリ・日英キーワード検索）／ `describe_tool`（1〜10 件の厳密 `inputSchema` と `accepted_keys` 取得）／ `call_tool`（全 138 カタログ操作を同一検証・Undo/Redo・`.sht` 保存で実行。メタツールの再帰呼び出しは拒否）
+- **高頻度コア 7 件**: `create_project`, `inspect_project`, `batch_edit`, `render_timeline_frame`, `export_video`, `export_image`, `get_editing_recipes`
+- **後方互換**: `compact` モードのままでも、全 138 カタログツールを `tools/call` で直接呼び出せば従来どおり動作します（`batch_edit` も常に全 138 カタログを検証対象とします）。
+
+起動オプションで公開範囲を切り替えられます（環境変数 `SHITATEYA_MCP_TOOL_EXPOSURE=compact|full` はフォールバックで、CLI 引数が優先されます）:
+
+```bash
+shitateya mcp                              # 既定: compact（10 ツール）
+shitateya mcp --tool-exposure full         # 全 138 カタログ + メタ 3 件 = 141 ツール
+shitateya mcp --toolset core,color         # メタ 3 件 + 指定分野（core / video / 14 カテゴリ）
+```
+
+> **注意**: `--tool-exposure full` と `--toolset` の同時指定は矛盾として終了コード `2` で拒否されます。シェル操作が可能なエージェントは、`shitateya cli list-ops` / `shitateya cli describe-op` を使うと MCP トークンを一切使わずに仕様を調べられます。
 
 ### 2.1 Codex（`~/.codex/config.toml`）
 
@@ -400,7 +428,7 @@ shitateya cli apply ./reel.sht update_clip_transform '{
 
 ## 5. MCP ツール一覧（全 138 ツール）
 
-`shitateya mcp` の `tools/list`（および `shitateya cli tools`）が返す全 138 ツールの一覧です。この一覧と実装の同期は CI（`scripts/arch-check.py` および `src/scenarios/mcp-docs-sync.test.ts`）で自動検証されます。
+`default_mcp_tools()`（および `shitateya cli tools` / `--tool-exposure full`）に含まれる全 138 カタログツールの一覧です。既定の `shitateya mcp`（`compact`）では、発見メタツール 3 件（`search_tools` / `describe_tool` / `call_tool`）＋コア 7 件の計 10 ツールのみを `tools/list` に公開し、残りは `search_tools` → `describe_tool` → `call_tool`（または直接 `tools/call`）で利用できます。この一覧と実装の同期は CI（`scripts/arch-check.py` および `src/scenarios/mcp-docs-sync.test.ts`）で自動検証されます。
 
 | カテゴリ | ツール名 | 主な用途 |
 | :--- | :--- | :--- |
@@ -434,9 +462,11 @@ shitateya cli apply ./reel.sht update_clip_transform '{
 | :--- | :--- |
 | `shitateya [project.sht]` | デスクトップ GUI を起動（`.sht` 指定時はそのまま開いてライブ同期） |
 | `shitateya --version` | バージョン出力（導入・スモーク確認） |
-| `shitateya mcp` | stdio JSON-RPC 2.0 MCP サーバーを起動 |
+| `shitateya mcp [--tool-exposure compact\|full] [--toolset <csv>]` | stdio JSON-RPC 2.0 MCP サーバーを起動（既定 `compact`: 10 ツール／`full`: 141 ツール／`--toolset`: メタ 3 件＋指定分野） |
 | `shitateya cli info` | エンジン機能・`ffmpeg` / `ffprobe` 有無を JSON 出力 |
-| `shitateya cli tools` | 利用可能な全 MCP ツール定義を JSON 出力 |
+| `shitateya cli list-ops [--category <c>] [--query <q>] [--json]` | 全 138 カタログ操作を日英キーワード・カテゴリで一覧／検索（0 MCP トークン） |
+| `shitateya cli describe-op <name> [--json]` | 1 操作の完全な `inputSchema`（camelCase）・`accepted_keys`・必須キー・補足を出力 |
+| `shitateya cli tools` | 利用可能な全 MCP ツール定義を JSON 出力（後方互換・`input_schema` snake_case） |
 | `shitateya cli init <project.sht> [--name <name>] [--width <w>] [--height <h>] [--fps <fps>]` | 新規 `.sht` プロジェクトを作成 |
 | `shitateya cli inspect <project.sht>` | プロジェクトのキャンバス・レイヤー・MediaPool・タイムラインを JSON 出力 |
 | `shitateya cli apply <project.sht> <operation> ['{...}' \| -]` | 任意の編集操作を実行して `.sht` へ保存（`-` で標準入力から JSON 読込） |

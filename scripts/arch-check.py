@@ -576,7 +576,98 @@ def check_mcp_docs_sync(violations: list[str]) -> int:
                 f"declared {readme_count}, actual registered {len(domain_set)}"
             )
 
+    check_progressive_discovery_sync(domain_set, violations)
     return len(domain_set)
+
+
+def check_progressive_discovery_sync(domain_set: set[str], violations: list[str]) -> None:
+    discovery_file = CORE_SRC / "features" / "agent_bridge" / "domain" / "catalog_discovery.rs"
+    if not discovery_file.is_file():
+        violations.append(f"[mcp-discovery-sync] Missing {rel(discovery_file)}")
+        return
+
+    src = strip_rust_comments_only(discovery_file.read_text(encoding="utf-8"))
+
+    budget_match = re.search(r"pub const COMPACT_TOOLS_LIST_MAX_BYTES:\s*usize\s*=\s*([0-9_]+);", src)
+    if not budget_match:
+        violations.append(
+            f"[mcp-discovery-sync] Missing COMPACT_TOOLS_LIST_MAX_BYTES in {rel(discovery_file)}"
+        )
+    else:
+        budget_bytes = int(budget_match.group(1).replace("_", ""))
+        if budget_bytes <= 0 or budget_bytes > 12_000:
+            violations.append(
+                f"[mcp-discovery-sync] COMPACT_TOOLS_LIST_MAX_BYTES={budget_bytes} exceeds 12,000 byte limit"
+            )
+
+    meta_match = re.search(r"pub const DISCOVERY_META_TOOL_NAMES:\s*&\[&str\]\s*=\s*&\[([^\]]+)\];", src)
+    if not meta_match:
+        violations.append(
+            f"[mcp-discovery-sync] Missing DISCOVERY_META_TOOL_NAMES in {rel(discovery_file)}"
+        )
+        meta_tools: list[str] = []
+    else:
+        meta_tools = re.findall(r'"([a-z0-9_]+)"', meta_match.group(1))
+        if meta_tools != ["search_tools", "describe_tool", "call_tool"]:
+            violations.append(
+                f"[mcp-discovery-sync] Unexpected DISCOVERY_META_TOOL_NAMES: {meta_tools}"
+            )
+        overlap = sorted(set(meta_tools) & domain_set)
+        if overlap:
+            violations.append(
+                f"[mcp-discovery-sync] Meta-tools must not collide with default_mcp_tools(): {', '.join(overlap)}"
+            )
+
+    core_match = re.search(r"pub const CORE_RESIDENT_TOOL_NAMES:\s*&\[&str\]\s*=\s*&\[([^\]]+)\];", src)
+    if not core_match:
+        violations.append(
+            f"[mcp-discovery-sync] Missing CORE_RESIDENT_TOOL_NAMES in {rel(discovery_file)}"
+        )
+        core_tools: list[str] = []
+    else:
+        core_tools = re.findall(r'"([a-z0-9_]+)"', core_match.group(1))
+        if len(core_tools) != 7 or len(set(core_tools)) != 7:
+            violations.append(
+                f"[mcp-discovery-sync] CORE_RESIDENT_TOOL_NAMES must contain exactly 7 unique tools, got {core_tools}"
+            )
+        missing_core = sorted(set(core_tools) - domain_set)
+        if missing_core:
+            violations.append(
+                f"[mcp-discovery-sync] Core resident tool(s) missing from default_mcp_tools(): {', '.join(missing_core)}"
+            )
+
+    cat_sig = re.search(
+        r"pub fn categorize_mcp_tool\(tool_name:\s*&str\)\s*->\s*Option<McpToolCategory>\s*\{",
+        src,
+    )
+    if not cat_sig:
+        violations.append(
+            f"[mcp-discovery-sync] Missing categorize_mcp_tool() in {rel(discovery_file)}"
+        )
+        return
+    cat_body = extract_brace_block(src, cat_sig.end() - 1)
+    if cat_body is None:
+        violations.append(
+            f"[mcp-discovery-sync] Failed to parse categorize_mcp_tool() in {rel(discovery_file)}"
+        )
+        return
+    categorized_tools = re.findall(r'"([a-z0-9_]+)"', cat_body)
+    cat_dups = find_duplicates(categorized_tools)
+    if cat_dups:
+        violations.append(
+            f"[mcp-discovery-sync] Duplicate tools in categorize_mcp_tool(): {', '.join(cat_dups)}"
+        )
+    cat_set = set(categorized_tools)
+    uncategorized = sorted(domain_set - cat_set)
+    stale_cat = sorted(cat_set - domain_set)
+    if uncategorized:
+        violations.append(
+            f"[mcp-discovery-sync] Tool(s) in default_mcp_tools() missing from categorize_mcp_tool(): {', '.join(uncategorized)}"
+        )
+    if stale_cat:
+        violations.append(
+            f"[mcp-discovery-sync] Stale tool(s) in categorize_mcp_tool(): {', '.join(stale_cat)}"
+        )
 
 
 def main() -> int:

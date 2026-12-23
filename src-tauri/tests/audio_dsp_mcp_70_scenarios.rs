@@ -383,14 +383,18 @@ fn scenario_mcp_set_clip_audio_mix_reverb_echo_pan_pitch_88_roundtrip_and_valida
     let app = ShitateyaApp::new();
     let session = McpSession::new(&app);
 
-    // Confirm exact 138 MCP tools (including #510 bible sync, #481 idempotent tx, #621 R5 compositing, #633 R2 mograph/image sequence, #647 studio parity, #658 keyer/tracking & #706 color/cel/karaoke/reframe) remain synced
-    let tools_resp = session
+    // Confirm exact 141 MCP tools (138 catalog + 3 discovery meta-tools) in full exposure mode
+    let full_session = McpSession::with_exposure(
+        &app,
+        shitateya_core::features::agent_bridge::domain::McpToolExposureConfig::full(),
+    );
+    let tools_resp = full_session
         .handle_line(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
         .expect("tools/list");
     assert_eq!(
         tools_resp["result"]["tools"].as_array().unwrap().len(),
-        138,
-        "MCP ツール数は厳密に 138 個（#510 + #481 + #621 + #633 + #647 + #658 + #706 追加後）のままであること"
+        141,
+        "full モードの MCP ツール数は厳密に 141 個（カタログ 138 + メタツール 3）であること"
     );
 
     parse_tool_result(&call_tool(

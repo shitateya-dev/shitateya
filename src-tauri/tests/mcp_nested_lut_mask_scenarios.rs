@@ -420,10 +420,19 @@ fn create_basic_project(dir: &ScratchDir, mcp: &McpClient<'_>, name: &str) -> St
 #[test]
 fn scenario_tools_list_exposes_138_tools_including_studio_parity() {
     let app = ShitateyaApp::with_in_memory_presets();
-    let mcp = McpClient::new(&app);
-    let listed = mcp.raw("tools/list", json!({}));
+    let full_session = McpSession::with_exposure(
+        &app,
+        shitateya_core::features::agent_bridge::domain::McpToolExposureConfig::full(),
+    );
+    let listed = full_session
+        .handle_line(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
+        .expect("full tools/list responds");
     let tools = listed["result"]["tools"].as_array().expect("tools array");
-    assert_eq!(tools.len(), 138, "expected exact 138 MCP tools");
+    assert_eq!(
+        tools.len(),
+        141,
+        "expected exact 141 MCP tools (138 catalog + 3 meta) in full mode"
+    );
     let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
     for expected in [
         "create_compound_clip",

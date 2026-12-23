@@ -107,13 +107,19 @@ fn scenario_mcp_five_scene_preset_tools_end_to_end() {
     let app = ShitateyaApp::with_preset_dir(&presets_dir);
     let mcp = McpClient::new(&app);
 
-    // 1. Verify tools/list exposes exact 138 synced MCP tools (including #510 bible sync, #481 idempotent tx, #621 R5 compositing, #633 R2 mograph/image sequence, #647 studio parity, #658 keyer/tracking & #706 color/cel/karaoke/reframe) including the 5 new Issue #370 tools
-    let listed = mcp.raw("tools/list", json!({}));
+    // 1. Verify full-exposure tools/list exposes 141 tools (138 catalog + 3 discovery meta-tools)
+    let full_session = McpSession::with_exposure(
+        &app,
+        shitateya_core::features::agent_bridge::domain::McpToolExposureConfig::full(),
+    );
+    let listed = full_session
+        .handle_line(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
+        .expect("full tools/list responds");
     let tools = listed["result"]["tools"].as_array().expect("tools array");
     assert_eq!(
         tools.len(),
-        138,
-        "expected exact 138 synced MCP tools (including #510 bible sync, #481 idempotent tx, #621 R5 compositing, #633 R2 mograph/image sequence, #647 studio parity, #658 keyer/tracking & #706 color/cel/karaoke/reframe)"
+        141,
+        "expected exact 141 MCP tools (138 catalog + 3 meta) in full mode"
     );
     for expected in [
         "list_scene_composition_presets",

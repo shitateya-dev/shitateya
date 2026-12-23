@@ -327,8 +327,12 @@ fn scenario_preflight_project_detects_issues_and_clears_after_fix() {
     let app = ShitateyaApp::with_in_memory_presets();
     let session = McpSession::new(&app);
 
-    // tools/list に preflight_project が公開されていること
-    let tools_resp = session
+    // full モードの tools/list に preflight_project が公開されていること
+    let full_session = McpSession::with_exposure(
+        &app,
+        shitateya_core::features::agent_bridge::domain::McpToolExposureConfig::full(),
+    );
+    let tools_resp = full_session
         .handle_line(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
         .expect("tools/list responds");
     let tools = tools_resp["result"]["tools"]

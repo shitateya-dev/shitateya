@@ -30,7 +30,7 @@ fn main() {
             std::process::exit(code);
         }
         Some("mcp") => {
-            let code = shitateya_lib::headless::run_mcp();
+            let code = shitateya_lib::headless::run_mcp_with_args(&args[2..]);
             std::process::exit(code);
         }
         Some(other) => {

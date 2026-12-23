@@ -6,6 +6,9 @@ use std::path::Path;
 use serde_json::{json, Map, Value};
 use shitateya_core::app::ShitateyaApp;
 use shitateya_core::features::agent_bridge::application::ports::McpToolExecutorPort;
+use shitateya_core::features::agent_bridge::domain::{
+    describe_catalog_op, format_cli_describe_op_text, format_cli_ops_text, search_catalog_tools,
+};
 use shitateya_core::features::project::domain::hub::is_bare_project_filename;
 use shitateya_core::media_binaries::{is_media_binary_available, MediaBinary};
 
@@ -27,6 +30,16 @@ const CLI_SUBCOMMANDS: &[CliSubcommandSpec] = &[
         name: "tools",
         usage: "Usage: shitateya cli tools\n  List available MCP tool descriptors as JSON",
         positional_args: &[],
+    },
+    CliSubcommandSpec {
+        name: "list-ops",
+        usage: "Usage: shitateya cli list-ops [--category <category>] [--query <keywords>] [--json]\n  List or search all 138 catalog operations without consuming MCP tokens",
+        positional_args: &[],
+    },
+    CliSubcommandSpec {
+        name: "describe-op",
+        usage: "Usage: shitateya cli describe-op <operation_name> [--json]\n  Print inputSchema, accepted_keys, required_keys, and usage notes for one operation",
+        positional_args: &[(0, "<operation_name>")],
     },
     CliSubcommandSpec {
         name: "create",
@@ -152,7 +165,7 @@ pub fn run_cli(args: &[String]) -> i32 {
                 "mcp_ready": true,
                 "ffmpeg_available": ffmpeg_available,
                 "ffprobe_available": ffprobe_available,
-                "commands": ["info", "tools", "create", "init", "inspect", "apply", "render-frame", "export-image", "export-psd", "export-video"],
+                "commands": ["info", "tools", "list-ops", "describe-op", "create", "init", "inspect", "apply", "render-frame", "export-image", "export-psd", "export-video"],
             });
             println!("{payload}");
             0
@@ -161,6 +174,8 @@ pub fn run_cli(args: &[String]) -> i32 {
             let tools = app.list_mcp_tools();
             print_pretty_json(&json!(tools))
         }
+        "list-ops" => run_cli_list_ops(&app, sub_args, spec.usage),
+        "describe-op" => run_cli_describe_op(&app, sub_args, spec.usage),
         "create" => run_cli_create(&executor, sub_args),
         "init" => run_cli_init(&executor, sub_args),
         "inspect" => run_cli_inspect(&executor, sub_args),
@@ -548,6 +563,106 @@ fn export_encoding_flag_key(flag: &str) -> Option<(&'static str, CliValueKind)> 
         "--true-peak" => ("true_peak_dbtp", CliValueKind::Number),
         _ => return None,
     })
+}
+
+fn run_cli_list_ops(app: &ShitateyaApp, args: &[String], usage: &str) -> i32 {
+    let mut category: Option<&str> = None;
+    let mut query: Option<&str> = None;
+    let mut as_json = false;
+
+    let mut idx = 0;
+    while idx < args.len() {
+        let arg = args[idx].as_str();
+        match arg {
+            "--json" => {
+                as_json = true;
+                idx += 1;
+            }
+            "--category" => {
+                let Some(val) = args.get(idx + 1) else {
+                    eprintln!("Error: --category の値が指定されていません。\n{usage}");
+                    return 2;
+                };
+                category = Some(val.as_str());
+                idx += 2;
+            }
+            "--query" => {
+                let Some(val) = args.get(idx + 1) else {
+                    eprintln!("Error: --query の値が指定されていません。\n{usage}");
+                    return 2;
+                };
+                query = Some(val.as_str());
+                idx += 2;
+            }
+            other if other.starts_with("--category=") => {
+                category = Some(&other["--category=".len()..]);
+                idx += 1;
+            }
+            other if other.starts_with("--query=") => {
+                query = Some(&other["--query=".len()..]);
+                idx += 1;
+            }
+            flag if flag.starts_with('-') => {
+                eprintln!("Error: unrecognized option '{flag}' for list-ops.\n{usage}");
+                return 2;
+            }
+            extra => {
+                eprintln!("Error: unexpected extra argument '{extra}' for list-ops.\n{usage}");
+                return 2;
+            }
+        }
+    }
+
+    let catalog = app.list_mcp_tools();
+    match search_catalog_tools(&catalog, query, category, None) {
+        Ok(result) => {
+            if as_json {
+                print_pretty_json(&result)
+            } else {
+                println!("{}", format_cli_ops_text(&result));
+                0
+            }
+        }
+        Err(err) => {
+            eprintln!("Error: {err}");
+            2
+        }
+    }
+}
+
+fn run_cli_describe_op(app: &ShitateyaApp, args: &[String], usage: &str) -> i32 {
+    let op_name = args[0].as_str();
+    let mut as_json = false;
+
+    for arg in &args[1..] {
+        match arg.as_str() {
+            "--json" => as_json = true,
+            flag if flag.starts_with('-') => {
+                eprintln!("Error: unrecognized option '{flag}' for describe-op.\n{usage}");
+                return 2;
+            }
+            extra => {
+                eprintln!("Error: unexpected extra argument '{extra}' for describe-op.\n{usage}");
+                return 2;
+            }
+        }
+    }
+
+    let catalog = app.list_mcp_tools();
+    match describe_catalog_op(&catalog, op_name) {
+        Ok(result) => {
+            if as_json {
+                print_pretty_json(&result)
+            } else {
+                println!("{}", format_cli_describe_op_text(&result));
+                0
+            }
+        }
+        Err(err) => {
+            eprintln!("Error: {err}");
+            2
+        }
+    }
 }
 
 fn execute_cli_tool(executor: &ShitateyaMcpExecutor<'_>, name: &str, payload: Value) -> i32 {

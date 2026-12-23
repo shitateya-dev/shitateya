@@ -8,11 +8,13 @@ use crate::features::agent_bridge::application::ports::{
 use crate::features::agent_bridge::domain::{
     build_editing_recipes, build_initialize_response, build_tool_call_error,
     build_tool_call_error_with_structured, build_tool_call_success, build_tools_list_response,
-    default_mcp_tools, format_batch_step_entry, format_unknown_parameter_hint, jsonrpc_error,
+    default_mcp_tools, execute_describe_tool, execute_search_tools, exposed_tools_for_config,
+    format_batch_step_entry, format_unknown_parameter_hint, is_discovery_meta_tool, jsonrpc_error,
     jsonrpc_result, parse_mcp_message, run_preflight, suggest_candidates,
-    validate_batch_edit_envelope, validate_batch_plan, AgentBridgeError, AgentBridgeStatus,
-    AgentSyncEvent, BatchOperationPlan, EditingRecipeCategory, FileFingerprint, McpRequestKind,
-    McpToolDescriptor, PreflightProject, PreflightReport,
+    validate_batch_edit_envelope, validate_batch_plan, validate_call_tool_arguments,
+    AgentBridgeError, AgentBridgeStatus, AgentSyncEvent, BatchOperationPlan, EditingRecipeCategory,
+    FileFingerprint, McpRequestKind, McpToolDescriptor, McpToolExposureConfig, PreflightProject,
+    PreflightReport,
 };
 
 pub struct AgentBridgeFlows<'a> {
@@ -62,20 +64,41 @@ impl<'a> AgentBridgeFlows<'a> {
 pub struct McpDispatchFlow<'a> {
     server_name: String,
     server_version: String,
-    tools: Vec<McpToolDescriptor>,
+    catalog: Vec<McpToolDescriptor>,
+    exposed_tools: Vec<McpToolDescriptor>,
     executor: &'a dyn McpToolExecutorPort,
 }
 
 impl<'a> McpDispatchFlow<'a> {
+    /// Creates a dispatch flow using default `compact` progressive discovery
+    /// (3 meta-tools + 7 high-frequency core tools = 10 resident tools).
     pub fn new(
         server_name: impl Into<String>,
         server_version: impl Into<String>,
         executor: &'a dyn McpToolExecutorPort,
     ) -> Self {
+        Self::with_exposure(
+            server_name,
+            server_version,
+            executor,
+            McpToolExposureConfig::compact(),
+        )
+    }
+
+    /// Creates a dispatch flow with an explicit exposure policy (`compact`, `full`, or `--toolset`).
+    pub fn with_exposure(
+        server_name: impl Into<String>,
+        server_version: impl Into<String>,
+        executor: &'a dyn McpToolExecutorPort,
+        exposure: McpToolExposureConfig,
+    ) -> Self {
+        let catalog = default_mcp_tools();
+        let exposed_tools = exposed_tools_for_config(&catalog, &exposure);
         Self {
             server_name: server_name.into(),
             server_version: server_version.into(),
-            tools: default_mcp_tools(),
+            catalog,
+            exposed_tools,
             executor,
         }
     }
@@ -98,52 +121,9 @@ impl<'a> McpDispatchFlow<'a> {
             )),
             McpRequestKind::InitializedNotification => None,
             McpRequestKind::Ping => Some(jsonrpc_result(id, json!({}))),
-            McpRequestKind::ToolsList => Some(build_tools_list_response(id, &self.tools)),
+            McpRequestKind::ToolsList => Some(build_tools_list_response(id, &self.exposed_tools)),
             McpRequestKind::ToolsCall { name, arguments } => {
-                if !self.tools.iter().any(|tool| tool.name == name) {
-                    let known: Vec<&str> = self.tools.iter().map(|t| t.name.as_str()).collect();
-                    let suggestions = suggest_candidates(&name, &known, 3);
-                    let msg = if suggestions.is_empty() {
-                        format!("Unknown MCP tool: {name}")
-                    } else {
-                        format!(
-                            "Unknown MCP tool: {name} (closest tools: {})",
-                            suggestions.join(", ")
-                        )
-                    };
-                    return Some(build_tool_call_error(id, &msg));
-                }
-                let outcome = match name.as_str() {
-                    "get_editing_recipes" => self.execute_get_editing_recipes(&arguments),
-                    "batch_edit" => self
-                        .executor
-                        .execute_batch_edit(&arguments)
-                        .unwrap_or_else(|| self.execute_batch_edit(&arguments)),
-                    _ => self.executor.execute_tool(&name, &arguments),
-                };
-                match outcome {
-                    Ok(payload) => Some(build_tool_call_success(id, &payload)),
-                    Err(
-                        ref err @ AgentBridgeError::BatchRolledBack {
-                            failed_step_index,
-                            ref failed_tool,
-                            rolled_back_steps,
-                            ref error,
-                        },
-                    ) => Some(build_tool_call_error_with_structured(
-                        id,
-                        &err.to_string(),
-                        &json!({
-                            "committed": false,
-                            "rolled_back": true,
-                            "failed_step_index": failed_step_index,
-                            "failed_tool": failed_tool,
-                            "rolled_back_steps": rolled_back_steps,
-                            "error": error,
-                        }),
-                    )),
-                    Err(err) => Some(build_tool_call_error(id, &err.to_string())),
-                }
+                Some(self.handle_tools_call(id, &name, &arguments))
             }
             McpRequestKind::Unknown(method) => {
                 // Per JSON-RPC 2.0, unknown notifications (missing id) are ignored silently.
@@ -154,6 +134,78 @@ impl<'a> McpDispatchFlow<'a> {
                     format!("Method not found: {method}"),
                 ))
             }
+        }
+    }
+
+    fn handle_tools_call(&self, id: Value, name: &str, arguments: &Value) -> Value {
+        if is_discovery_meta_tool(name) {
+            return match name {
+                "search_tools" => match execute_search_tools(&self.catalog, arguments) {
+                    Ok(payload) => build_tool_call_success(id, &payload),
+                    Err(err) => build_tool_call_error(id, &err.to_string()),
+                },
+                "describe_tool" => match execute_describe_tool(&self.catalog, arguments) {
+                    Ok(payload) => build_tool_call_success(id, &payload),
+                    Err(err) => build_tool_call_error(id, &err.to_string()),
+                },
+                "call_tool" => match validate_call_tool_arguments(&self.catalog, arguments) {
+                    Ok((target_name, target_args)) => {
+                        self.dispatch_catalog_tool(id, &target_name, &target_args)
+                    }
+                    Err(err) => build_tool_call_error(id, &err.to_string()),
+                },
+                _ => unreachable!("all discovery meta-tools handled"),
+            };
+        }
+
+        if !self.catalog.iter().any(|tool| tool.name == name) {
+            let known: Vec<&str> = self.catalog.iter().map(|t| t.name.as_str()).collect();
+            let suggestions = suggest_candidates(name, &known, 3);
+            let msg = if suggestions.is_empty() {
+                format!("Unknown MCP tool: {name}")
+            } else {
+                format!(
+                    "Unknown MCP tool: {name} (closest tools: {})",
+                    suggestions.join(", ")
+                )
+            };
+            return build_tool_call_error(id, &msg);
+        }
+
+        self.dispatch_catalog_tool(id, name, arguments)
+    }
+
+    fn dispatch_catalog_tool(&self, id: Value, name: &str, arguments: &Value) -> Value {
+        let outcome = match name {
+            "get_editing_recipes" => self.execute_get_editing_recipes(arguments),
+            "batch_edit" => self
+                .executor
+                .execute_batch_edit(arguments)
+                .unwrap_or_else(|| self.execute_batch_edit(arguments)),
+            _ => self.executor.execute_tool(name, arguments),
+        };
+        match outcome {
+            Ok(payload) => build_tool_call_success(id, &payload),
+            Err(
+                ref err @ AgentBridgeError::BatchRolledBack {
+                    failed_step_index,
+                    ref failed_tool,
+                    rolled_back_steps,
+                    ref error,
+                },
+            ) => build_tool_call_error_with_structured(
+                id,
+                &err.to_string(),
+                &json!({
+                    "committed": false,
+                    "rolled_back": true,
+                    "failed_step_index": failed_step_index,
+                    "failed_tool": failed_tool,
+                    "rolled_back_steps": rolled_back_steps,
+                    "error": error,
+                }),
+            ),
+            Err(err) => build_tool_call_error(id, &err.to_string()),
         }
     }
 
@@ -224,7 +276,7 @@ impl<'a> McpDispatchFlow<'a> {
             serde_json::from_value(arguments.clone()).map_err(|err| {
                 AgentBridgeError::InvalidRequest(format!("Invalid batch_edit plan: {err}"))
             })?;
-        let validated = validate_batch_plan(&plan, &self.tools)?;
+        let validated = validate_batch_plan(&plan, &self.catalog)?;
 
         if validated.dry_run {
             return Ok(json!({

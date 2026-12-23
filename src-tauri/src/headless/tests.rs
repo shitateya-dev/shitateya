@@ -200,8 +200,12 @@ mod photo_pro_mcp_tests {
         let path_str = project_path.to_string_lossy().to_string();
         let png_str = export_png.to_string_lossy().to_string();
 
-        // 1. Verify tools/list exposes 60+ tools
-        let listed = session
+        // 1. Verify full-exposure tools/list exposes 60+ tools
+        let full_session = McpSession::with_exposure(
+            &app,
+            shitateya_core::features::agent_bridge::domain::McpToolExposureConfig::full(),
+        );
+        let listed = full_session
             .handle_line(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
             .expect("tools/list responds");
         let tools = listed["result"]["tools"].as_array().expect("tools array");
@@ -458,8 +462,12 @@ mod photo_pro_mcp_tests {
         }
         std::fs::write(&click_wav, wav).expect("click wav written");
 
-        // 1. tools/list advertises 75 tools (71+ target)
-        let listed = session
+        // 1. full-exposure tools/list advertises 75+ tools
+        let full_session = McpSession::with_exposure(
+            &app,
+            shitateya_core::features::agent_bridge::domain::McpToolExposureConfig::full(),
+        );
+        let listed = full_session
             .handle_line(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
             .expect("tools/list responds");
         let tools = listed["result"]["tools"].as_array().expect("tools array");
@@ -691,8 +699,12 @@ mod photo_pro_mcp_tests {
         let cli_apply_str = cli_apply_psd.to_string_lossy().to_string();
         let cli_subcmd_str = cli_subcmd_psd.to_string_lossy().to_string();
 
-        // 1. tools/list advertises 76+ tools including export_psd
-        let listed = session
+        // 1. full-exposure tools/list advertises 76+ tools including export_psd
+        let full_session = McpSession::with_exposure(
+            &app,
+            shitateya_core::features::agent_bridge::domain::McpToolExposureConfig::full(),
+        );
+        let listed = full_session
             .handle_line(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
             .expect("tools/list responds");
         let tools = listed["result"]["tools"].as_array().expect("tools array");
