@@ -2442,7 +2442,11 @@ export function TimelineInspector({
           </>
         )}
       </div>
-      <CelTimesheetStudioModal open={celSheetOpen} onClose={() => setCelSheetOpen(false)} />
+      <CelTimesheetStudioModal
+        open={celSheetOpen}
+        onClose={() => setCelSheetOpen(false)}
+        projectId={studio.project?.id ?? studio.timeline?.projectId ?? null}
+      />
     </aside>
   );
 }
