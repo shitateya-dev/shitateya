@@ -3,8 +3,18 @@ use image::{Rgba, RgbaImage};
 
 use super::styled_transition_renderer::apply_film_burn_grain;
 use crate::features::timeline::domain::{
-    vignette_angle_for_intensity, AdjustmentClip, TransitionStyle,
+    vignette_angle_for_intensity, AdjustmentClip, TransitionStyle, MAX_ADJUSTMENT_ZOOM,
+    MIN_ADJUSTMENT_ZOOM,
 };
+
+#[inline]
+fn finite_or(value: f64, fallback: f64) -> f64 {
+    if value.is_finite() {
+        value
+    } else {
+        fallback
+    }
+}
 
 #[derive(Debug, Clone, Copy, Default)]
 struct ColorBalanceParams {
@@ -52,44 +62,63 @@ pub(super) fn apply_adjustment_clip(
         return img;
     }
 
-    // 1. Zoom
-    img = apply_zoom(img, adj.zoom, preview_scale);
+    let safe_scale = if preview_scale.is_finite() && preview_scale > 0.0 {
+        preview_scale
+    } else {
+        1.0
+    };
 
-    // 2. Color adjustment (FFmpeg `eq` + `colorbalance`)
+    // 1. Zoom
+    let safe_zoom = if adj.zoom.is_finite() {
+        adj.zoom.clamp(MIN_ADJUSTMENT_ZOOM, MAX_ADJUSTMENT_ZOOM)
+    } else {
+        1.0
+    };
+    img = apply_zoom(img, safe_zoom, safe_scale);
+
+    // 2. Color adjustment (FFmpeg `eq` + `colorbalance`, matching `domain/render_plan.rs`)
     let ca = &adj.color_adjustment;
-    let eq_active = ca.exposure.abs() >= 1e-4
-        || ca.contrast.abs() >= 1e-4
-        || ca.highlights.abs() >= 1e-4
-        || ca.shadows.abs() >= 1e-4
-        || ca.saturation.abs() >= 1e-4;
+    let exposure = finite_or(ca.exposure, 0.0);
+    let contrast_in = finite_or(ca.contrast, 0.0);
+    let highlights = finite_or(ca.highlights, 0.0);
+    let shadows = finite_or(ca.shadows, 0.0);
+    let saturation_in = finite_or(ca.saturation, 0.0);
+    let temperature = finite_or(ca.temperature, 0.0);
+    let tint = finite_or(ca.tint, 0.0);
+    let eq_active = exposure.abs() >= 1e-4
+        || contrast_in.abs() >= 1e-4
+        || highlights.abs() >= 1e-4
+        || shadows.abs() >= 1e-4
+        || saturation_in.abs() >= 1e-4;
     if eq_active {
-        let brightness =
-            (ca.exposure * 0.12 + ca.shadows * 0.08 - ca.highlights * 0.04).clamp(-1.0, 1.0);
-        let contrast = (1.0 + ca.contrast * 0.5).clamp(0.1, 3.0);
-        let saturation = (1.0 + ca.saturation).clamp(0.0, 3.0);
-        let gamma = (1.0 + ca.shadows * 0.25 - ca.highlights * 0.15).clamp(0.1, 3.0);
+        let brightness = (exposure * 0.12 + shadows * 0.08 - highlights * 0.04).clamp(-1.0, 1.0);
+        let contrast = (1.0 + contrast_in * 0.5).clamp(0.1, 3.0);
+        let saturation = (1.0 + saturation_in).clamp(0.0, 3.0);
+        let gamma = (1.0 + shadows * 0.25 - highlights * 0.15).clamp(0.1, 3.0);
         apply_ffmpeg_eq(&mut img, brightness, contrast, saturation, gamma);
     }
-    if ca.temperature.abs() >= 1e-4 || ca.tint.abs() >= 1e-4 {
-        let rs = (ca.temperature * 0.25).clamp(-1.0, 1.0);
-        let bs = (-ca.temperature * 0.25).clamp(-1.0, 1.0);
-        let gs = (ca.tint * 0.25).clamp(-1.0, 1.0);
+    if temperature.abs() >= 1e-4 || tint.abs() >= 1e-4 {
+        let rs = (temperature * 0.25).clamp(-1.0, 1.0);
+        let bs = (-temperature * 0.25).clamp(-1.0, 1.0);
+        let gs = (tint * 0.25).clamp(-1.0, 1.0);
         apply_ffmpeg_colorbalance(&mut img, ColorBalanceParams::shadows(rs, gs, bs));
     }
 
-    // 3. Gaussian blur (radius scaled proportionally by preview_scale)
-    if adj.gaussian_blur_sigma > 0.01 {
-        img = apply_scaled_blur(img, adj.gaussian_blur_sigma, preview_scale);
+    // 3. Gaussian blur (radius scaled proportionally by safe_scale)
+    if adj.gaussian_blur_sigma.is_finite() && adj.gaussian_blur_sigma > 0.01 {
+        let safe_sigma = adj.gaussian_blur_sigma.clamp(0.0, 50.0);
+        img = apply_scaled_blur(img, safe_sigma, safe_scale);
     }
 
     // 4. Light leak (`eq` + `colorbalance` with shadows + red highlights)
-    if adj.light_leak_intensity > 0.01 {
+    if adj.light_leak_intensity.is_finite() && adj.light_leak_intensity > 0.01 {
+        let leak = adj.light_leak_intensity.clamp(0.0, 1.0);
         let (rs, gs, bs) = hex_to_colorbalance_deltas(
             adj.light_leak_color_hex.as_deref().unwrap_or("#ffb347"),
-            (0.45 * adj.light_leak_intensity).clamp(0.1, 0.7),
+            (0.45 * leak).clamp(0.1, 0.7),
         );
-        let br = (0.22 * adj.light_leak_intensity).clamp(0.05, 0.45);
-        let sat = (1.0 + 0.25 * adj.light_leak_intensity).clamp(1.0, 2.0);
+        let br = (0.22 * leak).clamp(0.05, 0.45);
+        let sat = (1.0 + 0.25 * leak).clamp(1.0, 2.0);
         apply_ffmpeg_eq(&mut img, br, 1.0, sat, 1.0);
         apply_ffmpeg_colorbalance(
             &mut img,
@@ -104,11 +133,11 @@ pub(super) fn apply_adjustment_clip(
     }
 
     // 5. RGB glitch chromatic shift (`rgbashift=rh=s:bh=-s:gv=v:edge=smear`)
-    if adj.rgb_glitch_px >= 1.0 {
+    if adj.rgb_glitch_px.is_finite() && adj.rgb_glitch_px >= 1.0 {
         let full_shift = (adj.rgb_glitch_px.round() as i32).clamp(1, 60);
         let full_vshift = (full_shift / 3).max(1);
-        let shift = (f64::from(full_shift) * preview_scale).round() as i32;
-        let vshift = (f64::from(full_vshift) * preview_scale).round() as i32;
+        let shift = (f64::from(full_shift) * safe_scale).round() as i32;
+        let vshift = (f64::from(full_vshift) * safe_scale).round() as i32;
         if shift != 0 || vshift != 0 {
             img = apply_ffmpeg_rgbashift(&img, shift, -shift, vshift);
         }
@@ -116,19 +145,20 @@ pub(super) fn apply_adjustment_clip(
 
     // 6. Vignette (`format=rgb24,vignette=angle=...:dither=0,format=rgba`) using the same
     // shared `vignette_angle_for_intensity` RGB cos^4 curve as clip-level `EffectKind::Vignette`.
-    if adj.vignette_intensity > 0.01 {
+    if adj.vignette_intensity.is_finite() && adj.vignette_intensity > 0.01 {
         let angle = vignette_angle_for_intensity(adj.vignette_intensity);
         apply_ffmpeg_vignette_rgb(&mut img, angle);
     }
 
     // 7. Flash (`eq=brightness=...` + optional tint)
-    if adj.flash_intensity > 0.01 {
-        let br = (adj.flash_intensity * 0.75).clamp(0.05, 0.90);
+    if adj.flash_intensity.is_finite() && adj.flash_intensity > 0.01 {
+        let flash = adj.flash_intensity.clamp(0.0, 1.0);
+        let br = (flash * 0.75).clamp(0.05, 0.90);
         apply_ffmpeg_eq(&mut img, br, 1.0, 1.0, 1.0);
         if let Some(ref hex) = adj.flash_color_hex {
             let norm = normalize_hex_arg(Some(hex), "#ffffff");
             if !norm.eq_ignore_ascii_case("#ffffff") {
-                let (rs, gs, bs) = hex_to_colorbalance_deltas(&norm, adj.flash_intensity * 0.35);
+                let (rs, gs, bs) = hex_to_colorbalance_deltas(&norm, flash * 0.35);
                 apply_ffmpeg_colorbalance(&mut img, ColorBalanceParams::shadows(rs, gs, bs));
             }
         }
@@ -136,7 +166,7 @@ pub(super) fn apply_adjustment_clip(
 
     // 8. Transition style (if attached to the adjustment clip)
     if let Some(style) = adj.transition_style {
-        img = apply_adjustment_transition_style(img, adj, style, time_ms, preview_scale);
+        img = apply_adjustment_transition_style(img, adj, style, time_ms, safe_scale);
     }
 
     img
@@ -518,6 +548,9 @@ fn normalize_hex_arg(raw: Option<&str>, fallback: &str) -> String {
 }
 
 fn hex_to_colorbalance_deltas(raw_hex: &str, strength: f64) -> (f64, f64, f64) {
+    if !strength.is_finite() {
+        return (0.0, 0.0, 0.0);
+    }
     let norm = normalize_hex_arg(Some(raw_hex), "#ffb347");
     let hex = norm.trim_start_matches('#');
     let r = f64::from(u8::from_str_radix(&hex[0..2], 16).unwrap_or(255)) / 255.0;
