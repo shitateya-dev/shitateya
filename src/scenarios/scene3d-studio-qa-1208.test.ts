@@ -692,11 +692,19 @@ describe("Issue #1208: 3D 空間スタジオパネル UX・入力安全性・操
 
       // ボタンの repeat=true Enter/Space は capture で抑止
       const saveLightBtn = h.container.requireByTestId("scene3d-light-rig-save");
-      expect(fireKeyDown(saveLightBtn, "Enter", { repeat: true }).prevented).toBe(true);
-      expect(fireKeyDown(saveLightBtn, " ", { repeat: true }).prevented).toBe(true);
+      let repeatBtnEnter = { prevented: false, stopped: false };
+      let repeatBtnSpace = { prevented: false, stopped: false };
+      await act(async () => {
+        repeatBtnEnter = fireKeyDown(saveLightBtn, "Enter", { repeat: true });
+        repeatBtnSpace = fireKeyDown(saveLightBtn, " ", { repeat: true });
+      });
+      expect(repeatBtnEnter.prevented).toBe(true);
+      expect(repeatBtnSpace.prevented).toBe(true);
 
       // handleScene3DStudioKeyDown の repeat 抑止
-      scene3dActions.addPrimitive("cube", "RepeatGuardCube");
+      await act(async () => {
+        scene3dActions.addPrimitive("cube", "RepeatGuardCube");
+      });
       expect(handleScene3DStudioKeyDown(makeShortcutEvent({ key: "Delete", repeat: true }))).toBe(
         false,
       );
@@ -739,11 +747,18 @@ describe("Issue #1208: 3D 空間スタジオパネル UX・入力安全性・操
       expect(h.container.findByTestId("scene3d-export-drawer")).not.toBeNull();
       expect(h.container.findByTestId("scene3d-spec-share-body")).not.toBeNull();
 
-      // 3. 両ドロワー展開中に入力欄へ不正入力してフォーカス → 1回目 Escape は入力欄復帰のみ（ドロワーは両方維持）
+      // 3. 両ドロワー展開中に入力欄へ不正入力してフォーカス → 1回目 Escape は入力欄をフォーカス開始値へ復帰＆エラー解除（ドロワーは両方維持）
       const lightName = h.container.requireByTestId("scene3d-light-rig-name");
       await act(async () => {
+        fireChange(lightName, "初期照明名");
+      });
+      await act(async () => {
         lightName.focus();
+      });
+      await act(async () => {
         fireChange(lightName, "bad\u0007name");
+      });
+      await act(async () => {
         h.container.requireByTestId("scene3d-light-rig-save").click();
       });
       expect(lightName.getAttribute("aria-invalid")).toBe("true");
@@ -752,6 +767,53 @@ describe("Issue #1208: 3D 空間スタジオパネル UX・入力安全性・操
         expect(invokeTopModalEscapeHandler()).toBe(true);
       });
       expect(lightName.getAttribute("aria-invalid")).toBeNull();
+      expect(lightName.value).toBe("初期照明名");
+      expect(h.container.findByTestId("scene3d-spec-share-body")).not.toBeNull();
+      expect(h.container.findByTestId("scene3d-export-drawer")).not.toBeNull();
+
+      // 3b. 検索欄フォーカス中の Escape も背後のドロワーを閉じず検索値のみ復帰
+      const lightSearch = h.container.requireByTestId("scene3d-light-rig-search");
+      await act(async () => {
+        lightSearch.focus();
+      });
+      await act(async () => {
+        fireChange(lightSearch, "検索途中");
+      });
+      await act(async () => {
+        expect(invokeTopModalEscapeHandler()).toBe(true);
+      });
+      expect(lightSearch.value).toBe("");
+      expect(h.container.findByTestId("scene3d-spec-share-body")).not.toBeNull();
+      expect(h.container.findByTestId("scene3d-export-drawer")).not.toBeNull();
+
+      // 3c. ドラッグ実行中の Escape は最優先でドラッグ取消のみ行う（ドロワーも閉じない）
+      const canvas = h.container.queryAll((el) => el.tagName === "CANVAS")[0];
+      expect(canvas).toBeDefined();
+      const canvasProps = getReactProps(canvas);
+      const startYaw = getScene3DState().camera.yawDeg;
+      await act(async () => {
+        (canvasProps.onPointerDown as (e: unknown) => void)({
+          button: 0,
+          shiftKey: false,
+          pointerId: 7,
+          clientX: 100,
+          clientY: 100,
+          currentTarget: canvas,
+        });
+      });
+      await act(async () => {
+        (canvasProps.onPointerMove as (e: unknown) => void)({
+          pointerId: 7,
+          clientX: 180,
+          clientY: 100,
+          currentTarget: canvas,
+        });
+      });
+      expect(getScene3DState().camera.yawDeg).not.toBe(startYaw);
+      await act(async () => {
+        expect(invokeTopModalEscapeHandler()).toBe(true);
+      });
+      expect(getScene3DState().camera.yawDeg).toBeCloseTo(startYaw, 2);
       expect(h.container.findByTestId("scene3d-spec-share-body")).not.toBeNull();
       expect(h.container.findByTestId("scene3d-export-drawer")).not.toBeNull();
 
@@ -781,20 +843,17 @@ describe("Issue #1208: 3D 空間スタジオパネル UX・入力安全性・操
         getScene3DState().objects.find((o) => o.id === getScene3DState().selectedObjectId)
           ?.transform.position.x ?? 0;
 
-      // 途中入力 "1." や "-" を破壊せず生文字列保持
-      await act(async () => {
-        posX.focus();
-        fireChange(posX, "1.");
-      });
-      expect(posX.value).toBe("1.");
-      expect(posX.getAttribute("aria-invalid")).toBeNull();
+      // 途中入力 "1." / "-" / "-0" / "-0." / "0.0" を破壊せず生文字列保持
+      for (const partial of ["1.", "-", "-0", "-0.", "0.0"]) {
+        await act(async () => {
+          posX.focus();
+          fireChange(posX, partial);
+        });
+        expect(posX.value).toBe(partial);
+        expect(posX.getAttribute("aria-invalid")).toBeNull();
+      }
 
-      await act(async () => {
-        fireChange(posX, "-");
-      });
-      expect(posX.value).toBe("-");
-
-      // 全角正規化 "１．２５" → 1.25 としてコミット＆下書きクリア
+      // 全角正規化 "１．２５" → 1.25 としてコミット（Undo は直前 beforeX へ 1 ステップで戻る）
       await act(async () => {
         fireChange(posX, "１．２５");
       });
@@ -803,7 +862,7 @@ describe("Issue #1208: 3D 空間スタジオパネル UX・入力安全性・操
       )?.transform.position.x;
       expect(updatedX).toBeCloseTo(1.25, 2);
 
-      // 外部ストア更新 / Undo が古い下書きに覆い隠されない
+      // フォーカス中でも Undo / 外部ストア更新が古い下書きに覆い隠されない
       await act(async () => {
         scene3dActions.undo();
       });
@@ -811,6 +870,54 @@ describe("Issue #1208: 3D 空間スタジオパネル UX・入力安全性・操
         beforeX,
         2,
       );
+
+      // CompactRangeField（小数 precision=2）でも "1" → "0." → "0.45" が途中で "1.00" へ破壊されない
+      const sideShade = h.container.requireByTestId("scene3d-text-side-shade-slider-input");
+      await act(async () => {
+        sideShade.focus();
+        fireChange(sideShade, "1");
+      });
+      expect(sideShade.value).toBe("1");
+      await act(async () => {
+        fireChange(sideShade, "0.");
+      });
+      expect(sideShade.value).toBe("0.");
+      await act(async () => {
+        fireChange(sideShade, "0.45");
+      });
+      expect(sideShade.value).toBe("0.45");
+      await act(async () => {
+        sideShade.blur();
+      });
+      expect(h.container.requireByTestId("scene3d-text-side-shade-slider-input").value).toBe(
+        "0.45",
+      );
+
+      // 3D 立体文字テキストの空白のみ入力を拒否（aria-invalid + role="alert"）
+      const textObj = getScene3DState().objects.find((o) => o.kind === "text3d");
+      expect(textObj).toBeDefined();
+      if (textObj) {
+        await act(async () => {
+          scene3dActions.selectObject(textObj.id);
+        });
+        const textLabel = h.container.queryAll(
+          (el) => el.tagName === "LABEL" && el.textContent === "表示テキスト",
+        )[0];
+        const textId = textLabel?.getAttribute("for");
+        expect(textId).toBeTruthy();
+        const text3dInput = textId ? h.doc.getElementById(textId) : null;
+        expect(text3dInput).not.toBeNull();
+        if (!text3dInput) throw new Error("missing text3d input");
+        await act(async () => {
+          text3dInput.focus();
+          fireChange(text3dInput, "   ");
+        });
+        expect(text3dInput.getAttribute("aria-invalid")).toBe("true");
+        await act(async () => {
+          fireKeyDown(text3dInput, "Escape");
+        });
+        expect(text3dInput.getAttribute("aria-invalid")).toBeNull();
+      }
 
       // 範囲外 / NaN / Infinity / 制御文字は個別 aria-invalid + role="alert" + 下書き保持 + Escape 復帰
       for (const badVal of ["999", "NaN", "Infinity", "1\u0007"]) {
@@ -850,7 +957,7 @@ describe("Issue #1208: 3D 空間スタジオパネル UX・入力安全性・操
       expect(objName.getAttribute("aria-invalid")).toBe("true");
       expect(objName.value).toHaveLength(81);
 
-      // IPC パス制御文字拒否
+      // IPC パス 3 欄（モデル / PNG / 動画）制御文字拒否
       await act(async () => {
         h.container.requireByTestId("scene3d-export-drawer-toggle").click();
       });
@@ -863,6 +970,24 @@ describe("Issue #1208: 3D 空間スタジオパネル UX・入力安全性・操
       });
       expect(meshPathInput.getAttribute("aria-invalid")).toBe("true");
       expect(h.container.requireByTestId("scene3d-ipc-error").getAttribute("role")).toBe("alert");
+
+      const pngPathInput = h.container.requireByTestId("scene3d-ipc-png-path");
+      await act(async () => {
+        fireChange(pngPathInput, "bad\u0007out.png");
+      });
+      await act(async () => {
+        h.container.requireByTestId("scene3d-ipc-png-btn").click();
+      });
+      expect(pngPathInput.getAttribute("aria-invalid")).toBe("true");
+
+      const videoPathInput = h.container.requireByTestId("scene3d-ipc-video-path");
+      await act(async () => {
+        fireChange(videoPathInput, "bad\u0007out.mp4");
+      });
+      await act(async () => {
+        h.container.requireByTestId("scene3d-ipc-mp4-btn").click();
+      });
+      expect(videoPathInput.getAttribute("aria-invalid")).toBe("true");
     } finally {
       await h.unmount();
     }
@@ -897,52 +1022,81 @@ describe("Issue #1208: 3D 空間スタジオパネル UX・入力安全性・操
         });
       };
 
-      // 1. UTF-8 1 MiB + 1 byte 拒否（下書き保持 + aria-invalid）
-      const over1MiB = `{"a":"${"x".repeat(1_048_576)}"}`;
+      // 1. UTF-8 1 MiB 境界（1,048,576 byte 許容 / 1,048,577 byte 拒否、マルチバイト含む）
+      const validBase = JSON.stringify({
+        cameraBookmarks: [{ name: "SizeOk", memo: "", camera: s.camera }],
+      });
+      const exactPadLen = 1_048_576 - new TextEncoder().encode(validBase).byteLength;
+      const exact1MiB = validBase.replace('"memo":""', `"memo":"${"x".repeat(exactPadLen)}"`);
+      expect(new TextEncoder().encode(exact1MiB).byteLength).toBe(1_048_576);
+      await tryImport(exact1MiB);
+      expect(textarea.getAttribute("aria-invalid")).toBeNull();
+
+      const over1MiB = validBase.replace('"memo":""', `"memo":"${"あ".repeat(350_000)}"`);
+      expect(new TextEncoder().encode(over1MiB).byteLength).toBeGreaterThan(1_048_576);
       await tryImport(over1MiB);
       expect(textarea.getAttribute("aria-invalid")).toBe("true");
       expect(textarea.value).toBe(over1MiB);
+      expect(h.container.requireByTestId("scene3d-rig-feedback").textContent).toContain("1 MiB");
 
-      // 2. 深さ 16 許容 vs 深さ 17 拒否
+      // 2. 深さ 16 許容 vs 深さ 17 拒否（ルート depth=1 起点・有効 cameraBookmarks あり）
+      const nest = (levels: number) => {
+        let cur: unknown = 1;
+        for (let i = 0; i < levels; i += 1) cur = { a: cur };
+        return cur;
+      };
       const deep16 = JSON.stringify({
-        cameraBookmarks: [{ name: "DeepOk", camera: s.camera }],
-        meta: {
-          a: {
-            b: {
-              c: { d: { e: { f: { g: { h: { i: { j: { k: { l: { m: { n: 1 } } } } } } } } } } },
-            },
-          },
-        },
+        cameraBookmarks: [{ name: "Deep16", camera: s.camera }],
+        meta: nest(15), // root(1) + 15 = 16
       });
       await tryImport(deep16);
       expect(textarea.getAttribute("aria-invalid")).toBeNull();
-      const deep17 = `${'{"a":'.repeat(17)}1${"}".repeat(17)}`;
+
+      const deep17 = JSON.stringify({
+        cameraBookmarks: [{ name: "Deep17", camera: s.camera }],
+        meta: nest(16), // root(1) + 16 = 17
+      });
       await tryImport(deep17);
       expect(textarea.getAttribute("aria-invalid")).toBe("true");
+      expect(h.container.requireByTestId("scene3d-rig-feedback").textContent).toContain(
+        "入れ子深さ",
+      );
 
-      // 2b. ノード数 10,001 拒否
+      // 2b. ノード数 10,000 超拒否（有効 cameraBookmarks あり）
       const overNodes = JSON.stringify({
-        cameraBookmarks: [{ name: "NodeOk", camera: s.camera }],
+        cameraBookmarks: [{ name: "NodeOver", camera: s.camera }],
         pad: Array.from({ length: 10_000 }, () => 1),
       });
       await tryImport(overNodes);
       expect(textarea.getAttribute("aria-invalid")).toBe("true");
+      expect(h.container.requireByTestId("scene3d-rig-feedback").textContent).toContain("要素数");
 
-      // 3. プロトタイプ汚染キー拒否
-      await tryImport('{"cameraBookmarks":[],"__proto__":{"polluted":true}}');
+      // 3. プロトタイプ汚染キー拒否（有効 cameraBookmarks あり・エラー文言検証）
+      await tryImport(
+        `{"cameraBookmarks":[{"name":"ProtoTest","camera":${JSON.stringify(s.camera)}}],"__proto__":{"polluted":true}}`,
+      );
       expect(textarea.getAttribute("aria-invalid")).toBe("true");
+      expect(h.container.requireByTestId("scene3d-rig-feedback").textContent).toContain(
+        "__proto__",
+      );
 
-      // 4. キー内制御文字拒否
-      await tryImport('{"cameraBookmarks":[],"bad\\u0007key":1}');
+      // 4. キー内制御文字拒否（有効 cameraBookmarks あり・エラー文言検証）
+      await tryImport(
+        `{"cameraBookmarks":[{"name":"CtrlKeyTest","camera":${JSON.stringify(s.camera)}}],"bad\\u0007key":1}`,
+      );
       expect(textarea.getAttribute("aria-invalid")).toBe("true");
+      expect(h.container.requireByTestId("scene3d-rig-feedback").textContent).toContain("制御文字");
 
-      // 5. 非有限数値 1e309 拒否
+      // 5. 非有限数値 1e309 拒否（エラー文言検証）
       await tryImport(
         JSON.stringify({
           cameraBookmarks: [{ name: "InfCam", camera: { ...s.camera, distance: 1 } }],
         }).replace('"distance":1', '"distance":1e309'),
       );
       expect(textarea.getAttribute("aria-invalid")).toBe("true");
+      expect(h.container.requireByTestId("scene3d-rig-feedback").textContent).toContain(
+        "非有限数値",
+      );
 
       // 6. 0件拒否 & 全件除外拒否 & 入力配列内重複名拒否
       await tryImport(makeValidPack([], []));
@@ -969,11 +1123,25 @@ describe("Issue #1208: 3D 空間スタジオパネル UX・入力安全性・操
         "status",
       );
 
-      // 8. ファイル検証拒否時は既存の specExchangeText 下書きを破壊しない
+      // 8. ファイル読込競合（遅い正常A → サイズ超過B の順で選択すると A の結果が B のエラーと既存下書きを上書きしない）
       await act(async () => {
         fireChange(textarea, "既存の下書きテキスト");
       });
       const fileInput = h.container.requireByAriaLabel("リグパック JSON ファイルを選択");
+      let resolveSlowA: ((v: string) => void) | null = null;
+      fileInput.files = [
+        {
+          name: "slow-a.json",
+          size: 120,
+          text: () =>
+            new Promise<string>((res) => {
+              resolveSlowA = res;
+            }),
+        },
+      ];
+      await act(async () => {
+        fireChange(fileInput, "a");
+      });
       fileInput.files = [
         {
           name: "too-big.json",
@@ -982,7 +1150,13 @@ describe("Issue #1208: 3D 空間スタジオパネル UX・入力安全性・操
         },
       ];
       await act(async () => {
-        fireChange(fileInput, "ignored");
+        fireChange(fileInput, "b");
+      });
+      expect(textarea.value).toBe("既存の下書きテキスト");
+      expect(textarea.getAttribute("aria-invalid")).toBe("true");
+      await act(async () => {
+        resolveSlowA?.(makeValidPack([{ name: "StaleSlowA", camera: s.camera }], []));
+        await Promise.resolve();
       });
       expect(textarea.value).toBe("既存の下書きテキスト");
       expect(textarea.getAttribute("aria-invalid")).toBe("true");
@@ -1089,6 +1263,35 @@ describe("Issue #1208: 3D 空間スタジオパネル UX・入力安全性・操
         delBtn.click();
       });
       expect(h.container.requireByTestId("scene3d-custom-lighting-count").textContent).toBe("0");
+
+      // 13. タブ切替 & 対象切替の双方で rigFeedback がクリアされ、同一対象の外部更新では編集中下書きを保護
+      await act(async () => {
+        h.container.requireByTestId("scene3d-light-rig-save").click();
+      });
+      expect(h.container.findByTestId("scene3d-rig-feedback")).not.toBeNull();
+      await act(async () => {
+        h.container.requireByTestId("scene3d-inspector-tab-camera").click();
+      });
+      expect(h.container.findByTestId("scene3d-rig-feedback")).toBeNull();
+
+      await act(async () => {
+        h.container.requireByTestId("scene3d-cam-bookmark-save").click();
+      });
+      expect(h.container.findByTestId("scene3d-rig-feedback")).not.toBeNull();
+      const firstObjId = getScene3DState().objects[0].id;
+      await act(async () => {
+        scene3dActions.selectObject(firstObjId);
+      });
+      expect(h.container.findByTestId("scene3d-rig-feedback")).toBeNull();
+
+      const bmName = h.container.requireByTestId("scene3d-cam-bookmark-name");
+      await act(async () => {
+        fireChange(bmName, "編集中構図ドラフト");
+      });
+      await act(async () => {
+        scene3dActions.updateCamera({ fovDeg: 55 });
+      });
+      expect(bmName.value).toBe("編集中構図ドラフト");
     } finally {
       await h.unmount();
     }

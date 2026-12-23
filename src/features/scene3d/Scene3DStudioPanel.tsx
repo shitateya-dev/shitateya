@@ -179,7 +179,6 @@ const MAX_CAM_LIGHT_MEMO_LEN = 240;
 const MAX_OBJECT_NAME_LEN = 80;
 const MAX_TEXT3D_LEN = 40;
 const STRICT_NUMBER_RE = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/;
-const INCOMPLETE_NUMBER_RE = /^[+-]?(?:\.|\d+\.)?$/;
 const SCENE3D_INSPECTOR_TAB_IDS: readonly Scene3DInspectorTabId[] = [
   "object",
   "camera",
@@ -241,12 +240,13 @@ function evaluateNumericDraft(
     return { status: "invalid", error: `${options.label}を入力してください` };
   }
   if (
-    INCOMPLETE_NUMBER_RE.test(normalized) &&
-    (normalized === "-" ||
-      normalized === "+" ||
-      normalized === "." ||
-      normalized === "-." ||
-      normalized === "+.")
+    normalized === "-" ||
+    normalized === "+" ||
+    normalized === "." ||
+    normalized === "-." ||
+    normalized === "+." ||
+    normalized === "-0" ||
+    normalized === "-0."
   ) {
     return { status: "partial" };
   }
@@ -269,7 +269,7 @@ function evaluateNumericDraft(
   return {
     status: "valid",
     value: parsed,
-    isPartialTrailingDot: normalized.endsWith("."),
+    isPartialTrailingDot: normalized.endsWith(".") || /\.\d*0$/.test(normalized),
   };
 }
 
@@ -298,7 +298,8 @@ function validateRigPackJsonSafety(rawJson: string): { ok: true } | { ok: false;
   }
 
   // 非再帰スタック走査で全入れ子オブジェクト・配列の深さ・ノード数・汚染キー・キー制御文字・非有限数値を検証
-  const stack: Array<{ value: unknown; depth: number }> = [{ value: parsed, depth: 0 }];
+  // ルートオブジェクトを depth=1 とし、16 階層まで許容・17 階層以上を拒否する
+  const stack: Array<{ value: unknown; depth: number }> = [{ value: parsed, depth: 1 }];
   let nodeCount = 0;
 
   while (stack.length > 0) {
@@ -729,6 +730,35 @@ function CompactAxisRow({
   draftsRef.current = drafts;
   const [errors, setErrors] = useState<Partial<Record<"x" | "y" | "z", string>>>({});
   const inputRefs = useRef<Partial<Record<"x" | "y" | "z", HTMLInputElement | null>>>({});
+  const revertingRef = useRef<Partial<Record<"x" | "y" | "z", boolean>>>({});
+  const lastCommittedRef = useRef<Record<"x" | "y" | "z", number>>({ x, y, z });
+
+  // Undo/Redo や外部ストア更新で props が自前コミット値と異なる値へ変わったときは下書きをクリアして正本へ追従
+  useEffect(() => {
+    const vals: Record<"x" | "y" | "z", number> = { x, y, z };
+    for (const axis of ["x", "y", "z"] as const) {
+      if (Math.abs(vals[axis] - lastCommittedRef.current[axis]) > 1e-6) {
+        lastCommittedRef.current[axis] = vals[axis];
+        if (axis in draftsRef.current) {
+          const nextDrafts = { ...draftsRef.current };
+          delete nextDrafts[axis];
+          draftsRef.current = nextDrafts;
+          setDrafts((prev) => {
+            if (!(axis in prev)) return prev;
+            const next = { ...prev };
+            delete next[axis];
+            return next;
+          });
+          setErrors((prev) => {
+            if (!(axis in prev)) return prev;
+            const next = { ...prev };
+            delete next[axis];
+            return next;
+          });
+        }
+      }
+    }
+  }, [x, y, z]);
 
   const prevResetTokenRef = useRef(resetToken);
   useEffect(() => {
@@ -761,10 +791,12 @@ function CompactAxisRow({
   };
 
   const revertAxis = (axis: "x" | "y" | "z", blurEl = false) => {
+    revertingRef.current[axis] = true;
     clearAxisDraft(axis);
     if (blurEl) {
       inputRefs.current[axis]?.blur();
     }
+    revertingRef.current[axis] = false;
   };
 
   const axes: ReadonlyArray<{ key: "x" | "y" | "z"; value: number; badgeClass: string }> = [
@@ -815,6 +847,7 @@ function CompactAxisRow({
                 onFocus={() => registerFieldFocus?.(fieldId, () => revertAxis(item.key, true))}
                 onBlur={() => {
                   unregisterFieldFocus?.(fieldId);
+                  if (revertingRef.current[item.key]) return;
                   const currentDraft = draftsRef.current[item.key];
                   if (currentDraft !== undefined) {
                     const res = evaluateNumericDraft(currentDraft, {
@@ -823,6 +856,7 @@ function CompactAxisRow({
                       max,
                     });
                     if (res.status === "valid") {
+                      lastCommittedRef.current[item.key] = res.value;
                       onChange(item.key, res.value);
                     }
                     clearAxisDraft(item.key);
@@ -840,6 +874,7 @@ function CompactAxisRow({
                         max,
                       });
                       if (res.status === "valid") {
+                        lastCommittedRef.current[item.key] = res.value;
                         onChange(item.key, res.value);
                         clearAxisDraft(item.key);
                       } else if (res.status === "invalid") {
@@ -865,16 +900,8 @@ function CompactAxisRow({
                       return next;
                     });
                     if (!res.isPartialTrailingDot) {
+                      lastCommittedRef.current[item.key] = res.value;
                       onChange(item.key, res.value);
-                      const nextDrafts = { ...draftsRef.current };
-                      delete nextDrafts[item.key];
-                      draftsRef.current = nextDrafts;
-                      setDrafts((prev) => {
-                        if (!(item.key in prev)) return prev;
-                        const next = { ...prev };
-                        delete next[item.key];
-                        return next;
-                      });
                     }
                   } else if (res.status === "partial") {
                     setErrors((prev) => {
@@ -946,6 +973,20 @@ function CompactRangeField({
   draftRef.current = draft;
   const [error, setError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const revertingRef = useRef(false);
+  const lastCommittedRef = useRef(value);
+
+  // Undo/Redo や外部ストア更新時は下書きをクリアして正本値へ追従
+  useEffect(() => {
+    if (Math.abs(value - lastCommittedRef.current) > 1e-6) {
+      lastCommittedRef.current = value;
+      if (draftRef.current !== null) {
+        draftRef.current = null;
+        setDraft(null);
+        setError(null);
+      }
+    }
+  }, [value]);
 
   const prevResetTokenRef = useRef(resetToken);
   useEffect(() => {
@@ -958,12 +999,14 @@ function CompactRangeField({
   }, [resetToken]);
 
   const revert = (blurEl = false) => {
+    revertingRef.current = true;
     draftRef.current = null;
     setDraft(null);
     setError(null);
     if (blurEl) {
       inputRef.current?.blur();
     }
+    revertingRef.current = false;
   };
 
   const displayVal = draft ?? value.toFixed(precision);
@@ -989,10 +1032,12 @@ function CompactRangeField({
             onFocus={() => registerFieldFocus?.(fieldId, () => revert(true))}
             onBlur={() => {
               unregisterFieldFocus?.(fieldId);
+              if (revertingRef.current) return;
               const currentDraft = draftRef.current;
               if (currentDraft !== null) {
                 const res = evaluateNumericDraft(currentDraft, { label, min, max, integer });
                 if (res.status === "valid") {
+                  lastCommittedRef.current = res.value;
                   onChange(res.value);
                 }
                 draftRef.current = null;
@@ -1008,6 +1053,7 @@ function CompactRangeField({
                   if (currentDraft === null) return;
                   const res = evaluateNumericDraft(currentDraft, { label, min, max, integer });
                   if (res.status === "valid") {
+                    lastCommittedRef.current = res.value;
                     onChange(res.value);
                     draftRef.current = null;
                     setDraft(null);
@@ -1026,9 +1072,8 @@ function CompactRangeField({
               if (res.status === "valid") {
                 setError(null);
                 if (!res.isPartialTrailingDot) {
+                  lastCommittedRef.current = res.value;
                   onChange(res.value);
-                  draftRef.current = null;
-                  setDraft(null);
                 }
               } else if (res.status === "partial") {
                 setError(null);
@@ -1127,10 +1172,12 @@ export function Scene3DStudioPanel({
   const camBookmarkNameErrId = `${instanceId}-cam-name-err`;
   const camBookmarkMemoId = `${instanceId}-cam-memo`;
   const camBookmarkMemoErrId = `${instanceId}-cam-memo-err`;
+  const camBookmarkSearchId = `${instanceId}-cam-search`;
   const lightRigNameId = `${instanceId}-light-name`;
   const lightRigNameErrId = `${instanceId}-light-name-err`;
   const lightRigMemoId = `${instanceId}-light-memo`;
   const lightRigMemoErrId = `${instanceId}-light-memo-err`;
+  const lightRigSearchId = `${instanceId}-light-search`;
   const specTextareaId = `${instanceId}-spec-textarea`;
   const specTextareaErrId = `${instanceId}-spec-textarea-err`;
   const objectNameId = `${instanceId}-obj-name`;
@@ -1185,6 +1232,8 @@ export function Scene3DStudioPanel({
   const [focusedFieldState, setFocusedFieldState] = useState<string | null>(null);
   const fieldRevertMapRef = useRef<Map<string, () => void>>(new Map());
   const inputElRefs = useRef<Record<string, HTMLInputElement | HTMLTextAreaElement | null>>({});
+  const focusStartValuesRef = useRef<Record<string, string>>({});
+  const revertingTextFieldRef = useRef<Record<string, boolean>>({});
 
   const [activeGizmoAxis, setActiveGizmoAxis] = useState<Scene3DGizmoAxis | null>(null);
   const [hoveredGizmoAxis, setHoveredGizmoAxis] = useState<Scene3DGizmoAxis | null>(null);
@@ -1253,51 +1302,69 @@ export function Scene3DStudioPanel({
     }
   }, []);
 
-  // 毎レンダー更新の復帰関数（stale closure 防止）
+  // 毎レンダー更新の復帰関数（stale closure 防止・フォーカス開始時有効値へ復帰）
+  const revertControlledField = (
+    fieldId: string,
+    fieldKey: string,
+    setVal: (val: string) => void,
+    fallbackVal: string,
+  ) => {
+    revertingTextFieldRef.current[fieldKey] = true;
+    const restored = focusStartValuesRef.current[fieldKey] ?? fallbackVal;
+    setVal(restored);
+    setFieldError(fieldKey, null);
+    inputElRefs.current[fieldKey]?.blur();
+    delete focusStartValuesRef.current[fieldKey];
+    revertingTextFieldRef.current[fieldKey] = false;
+    void fieldId;
+  };
+
   const latestRevertFnsRef = useRef<Record<string, () => void>>({});
   latestRevertFnsRef.current = {
-    [camBookmarkNameId]: () => {
-      setFieldError("camBookmarkName", null);
-      inputElRefs.current.camBookmarkName?.blur();
-    },
-    [camBookmarkMemoId]: () => {
-      setFieldError("camBookmarkMemo", null);
-      inputElRefs.current.camBookmarkMemo?.blur();
-    },
-    [lightRigNameId]: () => {
-      setFieldError("lightRigName", null);
-      inputElRefs.current.lightRigName?.blur();
-    },
-    [lightRigMemoId]: () => {
-      setFieldError("lightRigMemo", null);
-      inputElRefs.current.lightRigMemo?.blur();
-    },
-    [specTextareaId]: () => {
-      setFieldError("specExchangeText", null);
-      inputElRefs.current.specExchangeText?.blur();
-    },
+    [camBookmarkNameId]: () =>
+      revertControlledField(camBookmarkNameId, "camBookmarkName", setCamBookmarkName, ""),
+    [camBookmarkMemoId]: () =>
+      revertControlledField(camBookmarkMemoId, "camBookmarkMemo", setCamBookmarkMemo, ""),
+    [camBookmarkSearchId]: () =>
+      revertControlledField(camBookmarkSearchId, "camBookmarkQuery", setCamBookmarkQuery, ""),
+    [lightRigNameId]: () =>
+      revertControlledField(lightRigNameId, "lightRigName", setLightRigName, ""),
+    [lightRigMemoId]: () =>
+      revertControlledField(lightRigMemoId, "lightRigMemo", setLightRigMemo, ""),
+    [lightRigSearchId]: () =>
+      revertControlledField(lightRigSearchId, "lightRigQuery", setLightRigQuery, ""),
+    [specTextareaId]: () =>
+      revertControlledField(specTextareaId, "specExchangeText", setSpecExchangeText, ""),
     [objectNameId]: () => {
+      revertingTextFieldRef.current.objectName = true;
       setObjectNameDraft(null);
       setFieldError("objectName", null);
       inputElRefs.current.objectName?.blur();
+      revertingTextFieldRef.current.objectName = false;
     },
     [text3dInputId]: () => {
+      revertingTextFieldRef.current.text3d = true;
       setText3dDraft(null);
       setFieldError("text3d", null);
       inputElRefs.current.text3d?.blur();
+      revertingTextFieldRef.current.text3d = false;
     },
-    [ipcMeshPathId]: () => {
-      setFieldError("ipcMeshPath", null);
-      inputElRefs.current.ipcMeshPath?.blur();
-    },
-    [ipcPngPathId]: () => {
-      setFieldError("ipcPngOutputPath", null);
-      inputElRefs.current.ipcPngOutputPath?.blur();
-    },
-    [ipcVideoPathId]: () => {
-      setFieldError("ipcVideoOutputPath", null);
-      inputElRefs.current.ipcVideoOutputPath?.blur();
-    },
+    [ipcMeshPathId]: () =>
+      revertControlledField(ipcMeshPathId, "ipcMeshPath", setIpcMeshPath, defaultMeshInspectPath),
+    [ipcPngPathId]: () =>
+      revertControlledField(
+        ipcPngPathId,
+        "ipcPngOutputPath",
+        setIpcPngOutputPath,
+        defaultPngOutputPath,
+      ),
+    [ipcVideoPathId]: () =>
+      revertControlledField(
+        ipcVideoPathId,
+        "ipcVideoOutputPath",
+        setIpcVideoOutputPath,
+        defaultVideoOutputPath,
+      ),
   };
 
   const runWithSyncOpLock = useCallback((op: string, targetId: string, fn: () => void): boolean => {
@@ -1488,6 +1555,7 @@ export function Scene3DStudioPanel({
       prevSelectedObjectIdRef.current = scene.selectedObjectId;
       setObjectNameDraft(null);
       setText3dDraft(null);
+      setRigFeedback(null);
       setFieldErrors((prev) => {
         if (!prev.objectName && !prev.text3d) return prev;
         const next = { ...prev };
@@ -2004,15 +2072,16 @@ export function Scene3DStudioPanel({
     event.target.value = "";
     if (!file) return;
 
+    // 進行中の古い非同期読込が新エラーや下書きを上書きしないよう先に世代番号を進める
+    const gen = rigFileReadGenRef.current + 1;
+    rigFileReadGenRef.current = gen;
+
     if (file.size > MAX_RIG_PACK_UTF8_BYTES) {
       const msg = `ファイルサイズが上限（1 MiB / ${MAX_RIG_PACK_UTF8_BYTES.toLocaleString("ja-JP")} bytes）を超えています（現在 ${file.size.toLocaleString("ja-JP")} bytes）`;
       setFieldError("specExchangeText", msg);
       setRigFeedback({ tone: "error", message: msg });
       return;
     }
-
-    const gen = rigFileReadGenRef.current + 1;
-    rigFileReadGenRef.current = gen;
 
     try {
       const content = await file.text();
@@ -2095,7 +2164,7 @@ export function Scene3DStudioPanel({
     const focusedId = focusedFieldRef.current;
     if (focusedId) {
       const revertFn =
-        fieldRevertMapRef.current.get(focusedId) ?? latestRevertFnsRef.current[focusedId];
+        latestRevertFnsRef.current[focusedId] ?? fieldRevertMapRef.current.get(focusedId);
       if (revertFn) {
         revertFn();
         return true;
@@ -2130,6 +2199,7 @@ export function Scene3DStudioPanel({
       executeTopEscapeRef.current();
     });
     const onCaptureEscape = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return;
       if (event.key !== "Escape") return;
       if (isImeComposingKeyEvent(event)) return;
       if (
@@ -2142,6 +2212,7 @@ export function Scene3DStudioPanel({
       if (executeTopEscapeRef.current()) {
         event.preventDefault();
         event.stopPropagation();
+        event.stopImmediatePropagation?.();
       }
     };
     if (typeof window !== "undefined") {
@@ -3256,15 +3327,24 @@ export function Scene3DStudioPanel({
                     data-testid="scene3d-ipc-pick-mesh"
                     aria-label="検査対象 3D モデルを参照"
                     disabled={ipcBusyAction !== null}
-                    onClick={async () => {
-                      const picked = await resolvedIpcBridge.pickOpenFilePath?.({
-                        title: "形状チェックする .obj / .glb / .gltf / .stl モデルを選択",
-                        filters: [{ name: "3D Model", extensions: ["obj", "glb", "gltf", "stl"] }],
+                    onClick={() => {
+                      void runWithAsyncOpLock("ipc-pick-mesh", "mesh", async () => {
+                        try {
+                          const picked = await resolvedIpcBridge.pickOpenFilePath?.({
+                            title: "形状チェックする .obj / .glb / .gltf / .stl モデルを選択",
+                            filters: [
+                              { name: "3D Model", extensions: ["obj", "glb", "gltf", "stl"] },
+                            ],
+                          });
+                          if (picked) {
+                            setIpcMeshPath(picked);
+                            setFieldError("ipcMeshPath", null);
+                            setIpcError(null);
+                          }
+                        } catch (error) {
+                          setIpcError(formatAudio3dIpcError(error));
+                        }
                       });
-                      if (picked) {
-                        setIpcMeshPath(picked);
-                        setIpcError(null);
-                      }
                     }}
                     className="flex h-[24px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                   >
@@ -3285,19 +3365,16 @@ export function Scene3DStudioPanel({
                   placeholder="未指定時は実行時にファイル選択が開きます"
                   value={ipcMeshPath}
                   disabled={ipcBusyAction !== null}
-                  onFocus={() =>
-                    registerFieldFocus(ipcMeshPathId, () => {
-                      setFieldError("ipcMeshPath", null);
-                      inputElRefs.current.ipcMeshPath?.blur();
-                    })
-                  }
+                  onFocus={() => {
+                    focusStartValuesRef.current.ipcMeshPath = ipcMeshPath;
+                    registerFieldFocus(ipcMeshPathId, () =>
+                      latestRevertFnsRef.current[ipcMeshPathId]?.(),
+                    );
+                  }}
                   onBlur={() => unregisterFieldFocus(ipcMeshPathId)}
                   onKeyDown={(e) =>
                     guardEditableKeyDown(e, {
-                      onEscape: () => {
-                        setFieldError("ipcMeshPath", null);
-                        inputElRefs.current.ipcMeshPath?.blur();
-                      },
+                      onEscape: () => latestRevertFnsRef.current[ipcMeshPathId]?.(),
                     })
                   }
                   onChange={(e) => {
@@ -3344,19 +3421,16 @@ export function Scene3DStudioPanel({
                     placeholder="静止画 PNG 保存先（空欄時は保存ダイアログ）"
                     value={ipcPngOutputPath}
                     disabled={ipcBusyAction !== null}
-                    onFocus={() =>
-                      registerFieldFocus(ipcPngPathId, () => {
-                        setFieldError("ipcPngOutputPath", null);
-                        inputElRefs.current.ipcPngOutputPath?.blur();
-                      })
-                    }
+                    onFocus={() => {
+                      focusStartValuesRef.current.ipcPngOutputPath = ipcPngOutputPath;
+                      registerFieldFocus(ipcPngPathId, () =>
+                        latestRevertFnsRef.current[ipcPngPathId]?.(),
+                      );
+                    }}
                     onBlur={() => unregisterFieldFocus(ipcPngPathId)}
                     onKeyDown={(e) =>
                       guardEditableKeyDown(e, {
-                        onEscape: () => {
-                          setFieldError("ipcPngOutputPath", null);
-                          inputElRefs.current.ipcPngOutputPath?.blur();
-                        },
+                        onEscape: () => latestRevertFnsRef.current[ipcPngPathId]?.(),
                       })
                     }
                     onChange={(e) => {
@@ -3376,17 +3450,23 @@ export function Scene3DStudioPanel({
                       type="button"
                       aria-label="静止画PNG保存先を参照"
                       disabled={ipcBusyAction !== null}
-                      onClick={async () => {
-                        const picked = await resolvedIpcBridge.pickSaveFilePath?.({
-                          title: "3D 透過 PNG の書き出し先を選択",
-                          defaultName: "scene3d_frame.png",
-                          filters: [{ name: "PNG Image", extensions: ["png"] }],
+                      onClick={() => {
+                        void runWithAsyncOpLock("ipc-pick-png", "export", async () => {
+                          try {
+                            const picked = await resolvedIpcBridge.pickSaveFilePath?.({
+                              title: "3D 透過 PNG の書き出し先を選択",
+                              defaultName: "scene3d_frame.png",
+                              filters: [{ name: "PNG Image", extensions: ["png"] }],
+                            });
+                            if (picked) {
+                              setIpcPngOutputPath(picked);
+                              setFieldError("ipcPngOutputPath", null);
+                              setIpcError(null);
+                            }
+                          } catch (error) {
+                            setIpcError(formatAudio3dIpcError(error));
+                          }
                         });
-                        if (picked) {
-                          setIpcPngOutputPath(picked);
-                          setFieldError("ipcPngOutputPath", null);
-                          setIpcError(null);
-                        }
                       }}
                       className="flex h-[22px] items-center rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                     >
@@ -3419,19 +3499,16 @@ export function Scene3DStudioPanel({
                     placeholder="回転動画保存先 (.mp4 / .webm・空欄時は保存ダイアログ)"
                     value={ipcVideoOutputPath}
                     disabled={ipcBusyAction !== null}
-                    onFocus={() =>
-                      registerFieldFocus(ipcVideoPathId, () => {
-                        setFieldError("ipcVideoOutputPath", null);
-                        inputElRefs.current.ipcVideoOutputPath?.blur();
-                      })
-                    }
+                    onFocus={() => {
+                      focusStartValuesRef.current.ipcVideoOutputPath = ipcVideoOutputPath;
+                      registerFieldFocus(ipcVideoPathId, () =>
+                        latestRevertFnsRef.current[ipcVideoPathId]?.(),
+                      );
+                    }}
                     onBlur={() => unregisterFieldFocus(ipcVideoPathId)}
                     onKeyDown={(e) =>
                       guardEditableKeyDown(e, {
-                        onEscape: () => {
-                          setFieldError("ipcVideoOutputPath", null);
-                          inputElRefs.current.ipcVideoOutputPath?.blur();
-                        },
+                        onEscape: () => latestRevertFnsRef.current[ipcVideoPathId]?.(),
                       })
                     }
                     onChange={(e) => {
@@ -3451,20 +3528,26 @@ export function Scene3DStudioPanel({
                       type="button"
                       aria-label="回転動画書き出し先を参照"
                       disabled={ipcBusyAction !== null}
-                      onClick={async () => {
-                        const picked = await resolvedIpcBridge.pickSaveFilePath?.({
-                          title: "3D 回転動画の書き出し先を選択",
-                          defaultName: "scene3d_animation.mp4",
-                          filters: [
-                            { name: "MP4 Video", extensions: ["mp4"] },
-                            { name: "WebM Alpha", extensions: ["webm"] },
-                          ],
+                      onClick={() => {
+                        void runWithAsyncOpLock("ipc-pick-video", "export", async () => {
+                          try {
+                            const picked = await resolvedIpcBridge.pickSaveFilePath?.({
+                              title: "3D 回転動画の書き出し先を選択",
+                              defaultName: "scene3d_animation.mp4",
+                              filters: [
+                                { name: "MP4 Video", extensions: ["mp4"] },
+                                { name: "WebM Alpha", extensions: ["webm"] },
+                              ],
+                            });
+                            if (picked) {
+                              setIpcVideoOutputPath(picked);
+                              setFieldError("ipcVideoOutputPath", null);
+                              setIpcError(null);
+                            }
+                          } catch (error) {
+                            setIpcError(formatAudio3dIpcError(error));
+                          }
                         });
-                        if (picked) {
-                          setIpcVideoOutputPath(picked);
-                          setFieldError("ipcVideoOutputPath", null);
-                          setIpcError(null);
-                        }
                       }}
                       className="flex h-[22px] items-center rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                     >
@@ -4029,14 +4112,13 @@ export function Scene3DStudioPanel({
                       disabled={selectedObject.locked}
                       value={objectNameDraft ?? selectedObject.name}
                       onFocus={() =>
-                        registerFieldFocus(objectNameId, () => {
-                          setObjectNameDraft(null);
-                          setFieldError("objectName", null);
-                          inputElRefs.current.objectName?.blur();
-                        })
+                        registerFieldFocus(objectNameId, () =>
+                          latestRevertFnsRef.current[objectNameId]?.(),
+                        )
                       }
                       onBlur={() => {
                         unregisterFieldFocus(objectNameId);
+                        if (revertingTextFieldRef.current.objectName) return;
                         if (objectNameDraft !== null) {
                           const res = validateTextField(objectNameDraft, {
                             label: "オブジェクト名",
@@ -4052,11 +4134,7 @@ export function Scene3DStudioPanel({
                       }}
                       onKeyDown={(e) =>
                         guardEditableKeyDown(e, {
-                          onEscape: () => {
-                            setObjectNameDraft(null);
-                            setFieldError("objectName", null);
-                            inputElRefs.current.objectName?.blur();
-                          },
+                          onEscape: () => latestRevertFnsRef.current[objectNameId]?.(),
                           onEnter: () => {
                             if (objectNameDraft === null) return;
                             const res = validateTextField(objectNameDraft, {
@@ -4156,18 +4234,18 @@ export function Scene3DStudioPanel({
                         disabled={selectedObject.locked}
                         value={text3dDraft ?? selectedObject.textOptions.text}
                         onFocus={() =>
-                          registerFieldFocus(text3dInputId, () => {
-                            setText3dDraft(null);
-                            setFieldError("text3d", null);
-                            inputElRefs.current.text3d?.blur();
-                          })
+                          registerFieldFocus(text3dInputId, () =>
+                            latestRevertFnsRef.current[text3dInputId]?.(),
+                          )
                         }
                         onBlur={() => {
                           unregisterFieldFocus(text3dInputId);
+                          if (revertingTextFieldRef.current.text3d) return;
                           if (text3dDraft !== null) {
                             const res = validateTextField(text3dDraft, {
                               label: "表示テキスト",
                               maxLen: MAX_TEXT3D_LEN,
+                              required: true,
                             });
                             if (res.ok) {
                               scene3dActions.updateText3D(selectedObject.id, { text: res.value });
@@ -4178,16 +4256,13 @@ export function Scene3DStudioPanel({
                         }}
                         onKeyDown={(e) =>
                           guardEditableKeyDown(e, {
-                            onEscape: () => {
-                              setText3dDraft(null);
-                              setFieldError("text3d", null);
-                              inputElRefs.current.text3d?.blur();
-                            },
+                            onEscape: () => latestRevertFnsRef.current[text3dInputId]?.(),
                             onEnter: () => {
                               if (text3dDraft === null) return;
                               const res = validateTextField(text3dDraft, {
                                 label: "表示テキスト",
                                 maxLen: MAX_TEXT3D_LEN,
+                                required: true,
                               });
                               if (res.ok) {
                                 scene3dActions.updateText3D(selectedObject.id, { text: res.value });
@@ -4205,6 +4280,7 @@ export function Scene3DStudioPanel({
                           const res = validateTextField(raw, {
                             label: "表示テキスト",
                             maxLen: MAX_TEXT3D_LEN,
+                            required: true,
                           });
                           if (res.ok) {
                             setFieldError("text3d", null);
@@ -4702,12 +4778,12 @@ export function Scene3DStudioPanel({
                       aria-describedby={
                         fieldErrors.camBookmarkName ? camBookmarkNameErrId : undefined
                       }
-                      onFocus={() =>
-                        registerFieldFocus(camBookmarkNameId, () => {
-                          setFieldError("camBookmarkName", null);
-                          inputElRefs.current.camBookmarkName?.blur();
-                        })
-                      }
+                      onFocus={() => {
+                        focusStartValuesRef.current.camBookmarkName = camBookmarkName;
+                        registerFieldFocus(camBookmarkNameId, () =>
+                          latestRevertFnsRef.current[camBookmarkNameId]?.(),
+                        );
+                      }}
                       onBlur={() => unregisterFieldFocus(camBookmarkNameId)}
                       onChange={(e) => {
                         setCamBookmarkName(e.target.value);
@@ -4718,10 +4794,7 @@ export function Scene3DStudioPanel({
                       onKeyDown={(e) =>
                         guardEditableKeyDown(e, {
                           onEnter: handleSaveCameraBookmark,
-                          onEscape: () => {
-                            setFieldError("camBookmarkName", null);
-                            inputElRefs.current.camBookmarkName?.blur();
-                          },
+                          onEscape: () => latestRevertFnsRef.current[camBookmarkNameId]?.(),
                         })
                       }
                       placeholder="構図名（例：正面ヒーロー）"
@@ -4763,19 +4836,16 @@ export function Scene3DStudioPanel({
                     aria-describedby={
                       fieldErrors.camBookmarkMemo ? camBookmarkMemoErrId : undefined
                     }
-                    onFocus={() =>
-                      registerFieldFocus(camBookmarkMemoId, () => {
-                        setFieldError("camBookmarkMemo", null);
-                        inputElRefs.current.camBookmarkMemo?.blur();
-                      })
-                    }
+                    onFocus={() => {
+                      focusStartValuesRef.current.camBookmarkMemo = camBookmarkMemo;
+                      registerFieldFocus(camBookmarkMemoId, () =>
+                        latestRevertFnsRef.current[camBookmarkMemoId]?.(),
+                      );
+                    }}
                     onBlur={() => unregisterFieldFocus(camBookmarkMemoId)}
                     onKeyDown={(e) =>
                       guardEditableKeyDown(e, {
-                        onEscape: () => {
-                          setFieldError("camBookmarkMemo", null);
-                          inputElRefs.current.camBookmarkMemo?.blur();
-                        },
+                        onEscape: () => latestRevertFnsRef.current[camBookmarkMemoId]?.(),
                       })
                     }
                     onChange={(e) => {
@@ -4805,9 +4875,24 @@ export function Scene3DStudioPanel({
                   <label className="flex h-[20px] items-center gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5">
                     <Search className="h-2.5 w-2.5 shrink-0 text-[var(--text-muted)]" />
                     <input
+                      ref={(el) => {
+                        inputElRefs.current.camBookmarkQuery = el;
+                      }}
+                      id={camBookmarkSearchId}
                       type="search"
                       value={camBookmarkQuery}
-                      onKeyDown={(e) => guardEditableKeyDown(e)}
+                      onFocus={() => {
+                        focusStartValuesRef.current.camBookmarkQuery = camBookmarkQuery;
+                        registerFieldFocus(camBookmarkSearchId, () =>
+                          latestRevertFnsRef.current[camBookmarkSearchId]?.(),
+                        );
+                      }}
+                      onBlur={() => unregisterFieldFocus(camBookmarkSearchId)}
+                      onKeyDown={(e) =>
+                        guardEditableKeyDown(e, {
+                          onEscape: () => latestRevertFnsRef.current[camBookmarkSearchId]?.(),
+                        })
+                      }
                       onChange={(e) => setCamBookmarkQuery(e.target.value)}
                       placeholder="構図を検索"
                       aria-label="保存済みカメラ構図を検索"
@@ -5203,12 +5288,12 @@ export function Scene3DStudioPanel({
                       value={lightRigName}
                       aria-invalid={fieldErrors.lightRigName ? "true" : undefined}
                       aria-describedby={fieldErrors.lightRigName ? lightRigNameErrId : undefined}
-                      onFocus={() =>
-                        registerFieldFocus(lightRigNameId, () => {
-                          setFieldError("lightRigName", null);
-                          inputElRefs.current.lightRigName?.blur();
-                        })
-                      }
+                      onFocus={() => {
+                        focusStartValuesRef.current.lightRigName = lightRigName;
+                        registerFieldFocus(lightRigNameId, () =>
+                          latestRevertFnsRef.current[lightRigNameId]?.(),
+                        );
+                      }}
                       onBlur={() => unregisterFieldFocus(lightRigNameId)}
                       onChange={(e) => {
                         setLightRigName(e.target.value);
@@ -5219,10 +5304,7 @@ export function Scene3DStudioPanel({
                       onKeyDown={(e) =>
                         guardEditableKeyDown(e, {
                           onEnter: handleSaveCustomLightingRig,
-                          onEscape: () => {
-                            setFieldError("lightRigName", null);
-                            inputElRefs.current.lightRigName?.blur();
-                          },
+                          onEscape: () => latestRevertFnsRef.current[lightRigNameId]?.(),
                         })
                       }
                       placeholder="照明名（例：金属強リム）"
@@ -5262,19 +5344,16 @@ export function Scene3DStudioPanel({
                     value={lightRigMemo}
                     aria-invalid={fieldErrors.lightRigMemo ? "true" : undefined}
                     aria-describedby={fieldErrors.lightRigMemo ? lightRigMemoErrId : undefined}
-                    onFocus={() =>
-                      registerFieldFocus(lightRigMemoId, () => {
-                        setFieldError("lightRigMemo", null);
-                        inputElRefs.current.lightRigMemo?.blur();
-                      })
-                    }
+                    onFocus={() => {
+                      focusStartValuesRef.current.lightRigMemo = lightRigMemo;
+                      registerFieldFocus(lightRigMemoId, () =>
+                        latestRevertFnsRef.current[lightRigMemoId]?.(),
+                      );
+                    }}
                     onBlur={() => unregisterFieldFocus(lightRigMemoId)}
                     onKeyDown={(e) =>
                       guardEditableKeyDown(e, {
-                        onEscape: () => {
-                          setFieldError("lightRigMemo", null);
-                          inputElRefs.current.lightRigMemo?.blur();
-                        },
+                        onEscape: () => latestRevertFnsRef.current[lightRigMemoId]?.(),
                       })
                     }
                     onChange={(e) => {
@@ -5304,9 +5383,24 @@ export function Scene3DStudioPanel({
                   <label className="flex h-[20px] items-center gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5">
                     <Search className="h-2.5 w-2.5 shrink-0 text-[var(--text-muted)]" />
                     <input
+                      ref={(el) => {
+                        inputElRefs.current.lightRigQuery = el;
+                      }}
+                      id={lightRigSearchId}
                       type="search"
                       value={lightRigQuery}
-                      onKeyDown={(e) => guardEditableKeyDown(e)}
+                      onFocus={() => {
+                        focusStartValuesRef.current.lightRigQuery = lightRigQuery;
+                        registerFieldFocus(lightRigSearchId, () =>
+                          latestRevertFnsRef.current[lightRigSearchId]?.(),
+                        );
+                      }}
+                      onBlur={() => unregisterFieldFocus(lightRigSearchId)}
+                      onKeyDown={(e) =>
+                        guardEditableKeyDown(e, {
+                          onEscape: () => latestRevertFnsRef.current[lightRigSearchId]?.(),
+                        })
+                      }
                       onChange={(e) => setLightRigQuery(e.target.value)}
                       placeholder="自作照明を検索"
                       aria-label="自作スタジオ照明リグを検索"
@@ -5527,19 +5621,16 @@ export function Scene3DStudioPanel({
                         aria-describedby={
                           fieldErrors.specExchangeText ? specTextareaErrId : undefined
                         }
-                        onFocus={() =>
-                          registerFieldFocus(specTextareaId, () => {
-                            setFieldError("specExchangeText", null);
-                            inputElRefs.current.specExchangeText?.blur();
-                          })
-                        }
+                        onFocus={() => {
+                          focusStartValuesRef.current.specExchangeText = specExchangeText;
+                          registerFieldFocus(specTextareaId, () =>
+                            latestRevertFnsRef.current[specTextareaId]?.(),
+                          );
+                        }}
                         onBlur={() => unregisterFieldFocus(specTextareaId)}
                         onKeyDown={(e) =>
                           guardEditableKeyDown(e, {
-                            onEscape: () => {
-                              setFieldError("specExchangeText", null);
-                              inputElRefs.current.specExchangeText?.blur();
-                            },
+                            onEscape: () => latestRevertFnsRef.current[specTextareaId]?.(),
                           })
                         }
                         onChange={(e) => {
