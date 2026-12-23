@@ -35,6 +35,7 @@ const LOSSY_TRUE_PEAK_MARGIN_DB: f64 = 0.5;
 const MAX_LOUDNORM_LRA: f64 = 50.0;
 
 static PARTIAL_COUNTER: AtomicU64 = AtomicU64::new(1);
+const MAX_EXCLUSIVE_PARTIAL_ATTEMPTS: usize = 1024;
 
 /// 合成の出口の映像を、書き出しのフレームレートと BT.709・通常レンジへ仕上げる段。
 ///
@@ -348,19 +349,35 @@ pub(super) struct PartialOutput {
 }
 
 impl PartialOutput {
-    /// 一時ファイルを先に作り、出力先のフォルダに書けることを長い処理の前に確かめる。
+    /// 一時ファイルを先に排他作成し、出力先のフォルダに書けることを長い処理の前に確かめる。
     pub(super) fn reserve(output: &Path) -> Result<Self, TimelineError> {
-        let path = partial_output_path(output);
-        std::fs::File::create(&path).map_err(|err| {
-            TimelineError::Export(format!(
-                "出力先のフォルダに書き込めません（{}）: {err}",
-                output.display()
-            ))
-        })?;
-        Ok(Self {
-            path,
-            published: false,
-        })
+        for _ in 0..MAX_EXCLUSIVE_PARTIAL_ATTEMPTS {
+            let path = partial_output_path(output);
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+            {
+                Ok(file) => {
+                    drop(file);
+                    return Ok(Self {
+                        path,
+                        published: false,
+                    });
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(err) => {
+                    return Err(TimelineError::Export(format!(
+                        "出力先のフォルダに書き込めません（{}）: {err}",
+                        output.display()
+                    )));
+                }
+            }
+        }
+        Err(TimelineError::Export(format!(
+            "出力先のフォルダに一時ファイルを確保できませんでした（{}）",
+            output.display()
+        )))
     }
 
     pub(super) fn path(&self) -> &Path {
