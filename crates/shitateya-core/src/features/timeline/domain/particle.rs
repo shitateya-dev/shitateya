@@ -367,7 +367,12 @@ pub fn evaluate_particle_layer_at_frame_rational(
     height: u32,
     scale: f64,
 ) -> Vec<EvaluatedParticle> {
-    if !layer.enabled || layer.duration_ms == 0 || width == 0 || height == 0 || layer.opacity <= 0.0
+    if !layer.enabled
+        || layer.duration_ms == 0
+        || width == 0
+        || height == 0
+        || !layer.opacity.is_finite()
+        || layer.opacity <= 0.0
     {
         return Vec::new();
     }
@@ -383,11 +388,27 @@ pub fn evaluate_particle_layer_at_frame_rational(
         return Vec::new();
     }
 
-    let safe_scale = scale.clamp(1e-3, 16.0);
+    let safe_scale = if scale.is_finite() {
+        scale.clamp(1e-3, 16.0)
+    } else {
+        1.0
+    };
     let w = f64::from(width);
     let h = f64::from(height);
-    let t_sec = ((frame_index.saturating_sub(start_frame)) as f64) / rate.as_f64();
-    let angle_rad = layer.angle_deg.to_radians();
+    let rate_f64 = rate.as_f64();
+    let t_sec = if rate_f64.is_finite() && rate_f64 > 0.0 {
+        finite_or(
+            (frame_index.saturating_sub(start_frame)) as f64 / rate_f64,
+            0.0,
+        )
+    } else {
+        0.0
+    };
+    let angle_deg = finite_or(layer.angle_deg, 0.0);
+    let speed = finite_or(layer.speed, 0.0);
+    let wind_speed = finite_or(layer.wind_speed, 0.0);
+    let size_px = finite_or(layer.size_px, 0.0);
+    let angle_rad = angle_deg.to_radians();
     let cos_a = angle_rad.cos();
     let sin_a = angle_rad.sin();
     let base_rgba = parse_particle_hex_rgba(&layer.color_hex).unwrap_or([191, 232, 255, 255]);
@@ -406,9 +427,11 @@ pub fn evaluate_particle_layer_at_frame_rational(
         let u_alpha = rand_u01(seed, idx, 0x08);
 
         let speed_factor = 0.75 + 0.50 * u_speed;
-        let vy_norm = layer.speed * speed_factor * cos_a;
-        let vx_norm =
-            layer.speed * speed_factor * sin_a + layer.wind_speed * (0.35 + 0.30 * u_speed);
+        let vy_norm = finite_or(speed * speed_factor * cos_a, 0.0);
+        let vx_norm = finite_or(
+            speed * speed_factor * sin_a + wind_speed * (0.35 + 0.30 * u_speed),
+            0.0,
+        );
 
         let flutter_x = match layer.kind {
             ParticleKind::Rain => 0.0,
@@ -428,11 +451,12 @@ pub fn evaluate_particle_layer_at_frame_rational(
 
         match layer.kind {
             ParticleKind::Rain => {
-                let height_px = (layer.size_px * safe_scale * (0.75 + 0.55 * u_size)).max(2.0);
+                let height_px =
+                    finite_or(size_px * safe_scale * (0.75 + 0.55 * u_size), 2.0).max(2.0);
                 let width_px =
-                    (layer.size_px * 0.16 * safe_scale * (0.85 + 0.30 * u_size)).max(1.0);
+                    finite_or(size_px * 0.16 * safe_scale * (0.85 + 0.30 * u_size), 1.0).max(1.0);
                 // 実際の画面速度ベクトルに沿って筋を傾けることでアスペクト比に依存せず自然な雨になる。
-                let rotation_rad = -(vx_norm * w).atan2((vy_norm * h).max(1e-6));
+                let rotation_rad = finite_or(-(vx_norm * w).atan2((vy_norm * h).max(1e-6)), 0.0);
                 out.push(EvaluatedParticle {
                     index: idx,
                     kind: ParticleKind::Rain,
@@ -445,13 +469,15 @@ pub fn evaluate_particle_layer_at_frame_rational(
                 });
             }
             ParticleKind::Confetti => {
-                let base_size = (layer.size_px * safe_scale * (0.80 + 0.45 * u_size)).max(2.0);
+                let base_size =
+                    finite_or(size_px * safe_scale * (0.80 + 0.45 * u_size), 2.0).max(2.0);
                 let tumble =
                     0.32 + 0.68 * (t_sec * (2.6 + 2.0 * u_spin) + u_phase * TAU).cos().abs();
-                let width_px = (base_size * tumble).max(1.2);
-                let height_px = (base_size * 0.62).max(1.2);
+                let width_px = finite_or(base_size * tumble, 1.2).max(1.2);
+                let height_px = finite_or(base_size * 0.62, 1.2).max(1.2);
                 let dir = if u_spin >= 0.5 { 1.0 } else { -1.0 };
-                let rotation_rad = u_phase * TAU + dir * (1.4 + 3.0 * u_spin) * t_sec;
+                let rotation_rad =
+                    finite_or(u_phase * TAU + dir * (1.4 + 3.0 * u_spin) * t_sec, 0.0);
                 let palette_idx = ((u_color * (CONFETTI_PALETTE.len() as f64)).floor() as usize)
                     .min(CONFETTI_PALETTE.len() - 1);
                 let [r, g, b] = CONFETTI_PALETTE[palette_idx];
@@ -503,9 +529,21 @@ pub fn parse_particle_hex_rgba(hex: &str) -> Option<[u8; 4]> {
 }
 
 #[inline]
+fn finite_or(v: f64, fallback: f64) -> f64 {
+    if v.is_finite() {
+        v
+    } else {
+        fallback
+    }
+}
+
+#[inline]
 fn wrap_unit(v: f64) -> f64 {
+    if !v.is_finite() {
+        return 0.0;
+    }
     let r = v.rem_euclid(1.0);
-    if r >= 1.0 {
+    if !r.is_finite() || r >= 1.0 {
         0.0
     } else {
         r
