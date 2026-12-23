@@ -781,7 +781,7 @@ fn parse_hex_color_rgb(raw: &str) -> ColorRgb {
 
 fn parse_hex_color_rgba(raw: &str) -> ColorRgba {
     let hex = raw.trim().trim_start_matches('#');
-    if hex.len() == 6 || hex.len() == 8 {
+    if hex.is_ascii() && (hex.len() == 6 || hex.len() == 8) {
         let r = u8::from_str_radix(&hex[0..2], 16).unwrap_or(219);
         let g = u8::from_str_radix(&hex[2..4], 16).unwrap_or(230);
         let b = u8::from_str_radix(&hex[4..6], 16).unwrap_or(245);

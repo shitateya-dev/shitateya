@@ -82,6 +82,9 @@ pub fn linear_luminance(color: LinearRgba) -> f32 {
 /// Falls back to neutral studio dark (`#18191c`) if the hex string is malformed.
 pub fn parse_hex_rgba(hex: &str) -> LinearRgba {
     let trimmed = hex.trim().trim_start_matches('#');
+    if !trimmed.is_ascii() {
+        return LinearRgba::from_srgb_u8(0x18, 0x19, 0x1c, 0xff);
+    }
     let parsed = match trimmed.len() {
         3 => {
             let r = parse_hex_nibble(trimmed.as_bytes()[0]);

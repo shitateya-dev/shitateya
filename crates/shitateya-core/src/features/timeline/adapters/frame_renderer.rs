@@ -1863,7 +1863,7 @@ fn parse_hex_rgba(hex: &str) -> Option<Rgba<u8>> {
         return Some(Rgba([0, 0, 0, 0]));
     }
     let clean = trimmed.trim_start_matches('#');
-    if clean.len() != 6 && clean.len() != 8 {
+    if !clean.is_ascii() || (clean.len() != 6 && clean.len() != 8) {
         return None;
     }
     let r = u8::from_str_radix(&clean[0..2], 16).ok()?;
