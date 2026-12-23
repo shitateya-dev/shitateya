@@ -1,6 +1,7 @@
 import {
   BookmarkCheck,
   BookOpen,
+  Camera,
   Check,
   ClipboardCopy,
   Clock,
@@ -23,6 +24,30 @@ import {
 } from "lucide-react";
 import { type ChangeEvent, useEffect, useMemo, useRef, useState } from "react";
 import { formatTimecode } from "../../app/timecode";
+import { type AnimaticCameraDisplayMode, AnimaticCameraOverlay } from "./AnimaticCameraOverlay";
+import { AnimaticCameraPanel } from "./AnimaticCameraPanel";
+import {
+  type AnimaticCameraMotion,
+  type AnimaticCameraPreset,
+  cloneAnimaticCameraMotionSpec,
+  createDefaultAnimaticCameraMotion,
+  evaluateAnimaticCameraAtTime,
+} from "./animaticCameraEngine";
+import {
+  type AnimaticCameraDuplicatePolicy,
+  type AnimaticCameraHistory,
+  createCameraHistory,
+  createCustomCameraPreset,
+  deleteCustomCameraPreset,
+  getCutCameraMotion,
+  importAnimaticCameraPackJson,
+  loadAnimaticCameraProject,
+  persistAnimaticCameraProject,
+  pushCameraHistory,
+  redoCameraHistory,
+  toggleCustomCameraPresetFavorite,
+  undoCameraHistory,
+} from "./animaticCameraStore";
 import {
   ANIMATIC_SPEED_OPTIONS,
   type AnimaticCompareSlot,
@@ -58,6 +83,7 @@ import {
 } from "./storyboardEngine";
 
 export interface StoryboardAnimaticMonitorProps {
+  projectId?: string | null;
   cuts: readonly StoryboardCut[];
   fps: number;
   playheadMs: number;
@@ -72,6 +98,7 @@ export interface StoryboardAnimaticMonitorProps {
 }
 
 export function StoryboardAnimaticMonitor({
+  projectId,
   cuts,
   fps,
   playheadMs,
@@ -116,6 +143,254 @@ export function StoryboardAnimaticMonitor({
   const [opsNotice, setOpsNotice] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
   const [copiedShare, setCopiedShare] = useState(false);
   const importFileRef = useRef<HTMLInputElement | null>(null);
+
+  // Animatic Camera Work Studio state (strictly isolated per projectId)
+  const [cameraPanelOpen, setCameraPanelOpen] = useState(false);
+  const [cameraDisplayMode, setCameraDisplayMode] = useState<AnimaticCameraDisplayMode>("stage");
+  const [cameraLoadState, setCameraLoadState] = useState(() =>
+    loadAnimaticCameraProject(projectId),
+  );
+  const [cameraHistory, setCameraHistory] = useState<AnimaticCameraHistory>(() =>
+    createCameraHistory(cameraLoadState.data.cutsById),
+  );
+  const [cameraCustomPresets, setCameraCustomPresets] = useState<AnimaticCameraPreset[]>(
+    () => cameraLoadState.data.customPresets,
+  );
+  const [cameraDragPreview, setCameraDragPreview] = useState<AnimaticCameraMotion | null>(null);
+  const lastCameraProjectIdRef = useRef(projectId ?? null);
+
+  useEffect(() => {
+    const normalized = projectId ?? null;
+    if (lastCameraProjectIdRef.current === normalized) return;
+    lastCameraProjectIdRef.current = normalized;
+    const loaded = loadAnimaticCameraProject(normalized);
+    setCameraLoadState(loaded);
+    setCameraHistory(createCameraHistory(loaded.data.cutsById));
+    setCameraCustomPresets(loaded.data.customPresets);
+    setCameraDragPreview(null);
+  }, [projectId]);
+
+  const activeCameraMotion = useMemo<AnimaticCameraMotion>(() => {
+    if (!activeCut) return createDefaultAnimaticCameraMotion();
+    return getCutCameraMotion(cameraHistory.present, activeCut.cutId);
+  }, [activeCut, cameraHistory.present]);
+
+  const effectiveCameraMotion = cameraDragPreview ?? activeCameraMotion;
+  const activeCameraEval = useMemo(
+    () =>
+      evaluateAnimaticCameraAtTime(
+        effectiveCameraMotion,
+        frame.localTimeMs,
+        activeCut?.durationMs ?? 1000,
+        fps,
+      ),
+    [effectiveCameraMotion, frame.localTimeMs, activeCut?.durationMs, fps],
+  );
+
+  const commitCameraState = (
+    nextHistory: AnimaticCameraHistory,
+    nextCustomPresets: AnimaticCameraPreset[],
+    okMessage?: string,
+  ): boolean => {
+    const persisted = persistAnimaticCameraProject(projectId, {
+      cutsById: nextHistory.present,
+      customPresets: nextCustomPresets,
+    });
+    if (!persisted.ok) {
+      // Atomic 3-point rollback: storage already restored; keep memory & history untouched
+      setOpsNotice({
+        kind: "error",
+        text: persisted.error ?? "カメラワーク設定の保存に失敗したためロールバックしました。",
+      });
+      return false;
+    }
+    setCameraHistory(nextHistory);
+    setCameraCustomPresets(nextCustomPresets);
+    if (okMessage) {
+      setOpsNotice({ kind: "ok", text: okMessage });
+    }
+    return true;
+  };
+
+  const handleUpdateCutCamera = (nextMotion: AnimaticCameraMotion, label?: string): boolean => {
+    if (!activeCut) return false;
+    if (activeCameraMotion.locked) {
+      setOpsNotice({ kind: "error", text: "カメラロック中のため変更できません。" });
+      return false;
+    }
+    const nextCuts = { ...cameraHistory.present, [activeCut.cutId]: nextMotion };
+    return commitCameraState(
+      pushCameraHistory(cameraHistory, nextCuts),
+      cameraCustomPresets,
+      label,
+    );
+  };
+
+  const handleCameraDragCommit = (
+    originSnapshot: AnimaticCameraMotion,
+    nextMotion: AnimaticCameraMotion,
+  ) => {
+    if (!activeCut || originSnapshot.locked || activeCameraMotion.locked) return;
+    const nextCuts = { ...cameraHistory.present, [activeCut.cutId]: nextMotion };
+    commitCameraState(
+      pushCameraHistory(cameraHistory, nextCuts),
+      cameraCustomPresets,
+      `${activeCut.cutCode} のカメラ枠を更新しました`,
+    );
+  };
+
+  const handleToggleCameraLock = () => {
+    if (!activeCut) return;
+    const nextMotion: AnimaticCameraMotion = {
+      ...activeCameraMotion,
+      locked: !activeCameraMotion.locked,
+    };
+    const nextCuts = { ...cameraHistory.present, [activeCut.cutId]: nextMotion };
+    commitCameraState(
+      pushCameraHistory(cameraHistory, nextCuts),
+      cameraCustomPresets,
+      nextMotion.locked
+        ? `${activeCut.cutCode} のカメラをロックしました`
+        : `${activeCut.cutCode} のカメラロックを解除しました`,
+    );
+  };
+
+  const handleResetCutCamera = () => {
+    if (!activeCut) return;
+    if (activeCameraMotion.locked) {
+      setOpsNotice({ kind: "error", text: "カメラロック中のため初期化できません。" });
+      return;
+    }
+    const nextCuts = {
+      ...cameraHistory.present,
+      [activeCut.cutId]: createDefaultAnimaticCameraMotion(),
+    };
+    commitCameraState(
+      pushCameraHistory(cameraHistory, nextCuts),
+      cameraCustomPresets,
+      `${activeCut.cutCode} のカメラを FIX（固定）へ戻しました`,
+    );
+  };
+
+  const handleApplyCameraPreset = (preset: AnimaticCameraPreset) => {
+    if (!activeCut) return;
+    if (activeCameraMotion.locked) {
+      setOpsNotice({ kind: "error", text: "カメラロック中のためプリセットを適用できません。" });
+      return;
+    }
+    const nextMotion: AnimaticCameraMotion = {
+      ...cloneAnimaticCameraMotionSpec(preset.motion),
+      locked: false,
+      presetId: preset.id,
+    };
+    const nextCuts = { ...cameraHistory.present, [activeCut.cutId]: nextMotion };
+    commitCameraState(
+      pushCameraHistory(cameraHistory, nextCuts),
+      cameraCustomPresets,
+      `カメラプリセット「${preset.name}」を適用しました`,
+    );
+  };
+
+  const handleSaveCustomCameraPreset = (name: string, memo: string): boolean => {
+    const res = createCustomCameraPreset(cameraCustomPresets, {
+      name,
+      memo,
+      motion: activeCameraMotion,
+    });
+    if (!res.ok) {
+      setOpsNotice({ kind: "error", text: res.error });
+      return false;
+    }
+    return commitCameraState(
+      cameraHistory,
+      res.customPresets,
+      `独自カメラプリセット「${res.preset.name}」を保存しました`,
+    );
+  };
+
+  const handleDeleteCustomCameraPreset = (presetId: string) => {
+    const res = deleteCustomCameraPreset(cameraCustomPresets, presetId);
+    if (!res.ok) {
+      setOpsNotice({ kind: "error", text: res.error });
+      return;
+    }
+    commitCameraState(cameraHistory, res.customPresets, "独自カメラプリセットを削除しました");
+  };
+
+  const handleToggleCameraFavorite = (presetId: string) => {
+    const nextPresets = toggleCustomCameraPresetFavorite(cameraCustomPresets, presetId);
+    commitCameraState(cameraHistory, nextPresets);
+  };
+
+  const handleCameraUndo = () => {
+    if (cameraHistory.past.length === 0) return;
+    const prev = undoCameraHistory(cameraHistory);
+    const defaultJson = JSON.stringify(createDefaultAnimaticCameraMotion());
+    for (const [cutId, curMotion] of Object.entries(cameraHistory.present)) {
+      if (!curMotion.locked) continue;
+      const targetJson = prev.present[cutId] ? JSON.stringify(prev.present[cutId]) : defaultJson;
+      if (targetJson !== JSON.stringify(curMotion)) {
+        setOpsNotice({
+          kind: "error",
+          text: `カメラロック中のカット（${cutId}）が変更されるため元に戻せません。`,
+        });
+        return;
+      }
+    }
+    commitCameraState(prev, cameraCustomPresets, "カメラ設定を 1 手戻しました");
+  };
+
+  const handleCameraRedo = () => {
+    if (cameraHistory.future.length === 0) return;
+    const next = redoCameraHistory(cameraHistory);
+    const defaultJson = JSON.stringify(createDefaultAnimaticCameraMotion());
+    for (const [cutId, curMotion] of Object.entries(cameraHistory.present)) {
+      if (!curMotion.locked) continue;
+      const targetJson = next.present[cutId] ? JSON.stringify(next.present[cutId]) : defaultJson;
+      if (targetJson !== JSON.stringify(curMotion)) {
+        setOpsNotice({
+          kind: "error",
+          text: `カメラロック中のカット（${cutId}）が変更されるためやり直せません。`,
+        });
+        return;
+      }
+    }
+    commitCameraState(next, cameraCustomPresets, "カメラ設定をやり直しました");
+  };
+
+  const handleImportCameraPack = (
+    rawJson: string,
+    policy: AnimaticCameraDuplicatePolicy,
+  ): boolean => {
+    const res = importAnimaticCameraPackJson(
+      rawJson,
+      cameraHistory.present,
+      cameraCustomPresets,
+      policy,
+    );
+    if (!res.ok) {
+      setOpsNotice({ kind: "error", text: res.error });
+      return false;
+    }
+    for (const cutId of Object.keys(res.cutsById)) {
+      if (cameraHistory.present[cutId]?.locked) {
+        const prevSerialized = JSON.stringify(cameraHistory.present[cutId]);
+        const nextSerialized = JSON.stringify(res.cutsById[cutId]);
+        if (prevSerialized !== nextSerialized) {
+          setOpsNotice({
+            kind: "error",
+            text: `ロック中のカット（${cutId}）を上書きするため取り込みを拒否しました。`,
+          });
+          return false;
+        }
+      }
+    }
+    return commitCameraState(
+      pushCameraHistory(cameraHistory, res.cutsById),
+      res.customPresets,
+      `カメラワーク取込完了（カット ${res.importedCutCount} / 新規 ${res.importedPresetCount} / 上書き ${res.overwrittenPresetCount} / 別名 ${res.renamedPresetCount} / スキップ ${res.skippedPresetCount}）`,
+    );
+  };
 
   const effectiveSettings = useMemo<AnimaticViewSettings>(
     () => ({ ...settings, loopPlayback }),
@@ -340,7 +615,13 @@ export function StoryboardAnimaticMonitor({
   };
 
   const toggleDrawer = (target: "compare" | "presets" | "share") => {
+    setCameraPanelOpen(false);
     setActiveDrawer((prev) => (prev === target ? "none" : target));
+  };
+
+  const toggleCameraPanel = () => {
+    setActiveDrawer("none");
+    setCameraPanelOpen((prev) => !prev);
   };
 
   const handleScrub = (rawValue: string) => {
@@ -358,7 +639,7 @@ export function StoryboardAnimaticMonitor({
     <section
       data-testid="storyboard-animatic-monitor"
       aria-label="アニマティック仮再生モニター"
-      className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden border-r border-[var(--border-default)] bg-[var(--bg-canvas)]"
+      className="flex min-h-[300px] min-w-0 flex-1 flex-col overflow-hidden border-b border-[var(--border-default)] bg-[var(--bg-canvas)] md:min-h-0 md:border-b-0 md:border-r"
     >
       {/* Compact Monitor Header */}
       <div className="flex h-[28px] shrink-0 items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-[11px]">
@@ -405,6 +686,29 @@ export function StoryboardAnimaticMonitor({
         </span>
       </div>
 
+      {/* Single unified opaque status/alert strip (zero overlap with stage image/text) */}
+      {opsNotice && activeDrawer === "none" && (
+        <div
+          data-testid="animatic-ops-notice"
+          role={opsNotice.kind === "error" ? "alert" : "status"}
+          className={`flex shrink-0 items-center justify-between gap-2 border-b px-2.5 py-1 text-[10px] font-medium bg-[var(--bg-panel)] ${
+            opsNotice.kind === "error"
+              ? "border-[var(--btn-danger-border)] text-[var(--status-danger)]"
+              : "border-[var(--tone-emerald-border)] text-[var(--status-ok)]"
+          }`}
+        >
+          <span className="truncate">{opsNotice.text}</span>
+          <button
+            type="button"
+            aria-label="通知を閉じる"
+            onClick={() => setOpsNotice(null)}
+            className="shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+          >
+            ×
+          </button>
+        </div>
+      )}
+
       {/* 16:9 Stage Viewport (100% theme-linked) */}
       <div
         data-testid="animatic-stage-viewport"
@@ -417,7 +721,29 @@ export function StoryboardAnimaticMonitor({
                 data-testid="animatic-stage-image"
                 src={frame.activeVisualUrl}
                 alt={`${activeCut.cutCode} ${activeCut.title}`}
+                style={
+                  cameraDisplayMode === "camera"
+                    ? {
+                        transform: activeCameraEval.viewportTransformCss,
+                        transformOrigin: "50% 50%",
+                      }
+                    : undefined
+                }
                 className="h-full w-full object-contain"
+              />
+
+              <AnimaticCameraOverlay
+                key={`${projectId ?? "default"}:${activeCut.cutId}`}
+                ownerKey={`${projectId ?? "default"}:${activeCut.cutId}`}
+                displayMode={cameraDisplayMode}
+                motion={activeCameraMotion}
+                evaluation={activeCameraEval}
+                cutCode={activeCut.cutCode}
+                onDragCommit={handleCameraDragCommit}
+                onDragPreviewChange={setCameraDragPreview}
+                onLockedDragAttempt={() =>
+                  setOpsNotice({ kind: "error", text: "カメラロック中のため移動できません。" })
+                }
               />
 
               {/* Top-left cut info overlay (solid opaque backing) */}
@@ -461,6 +787,37 @@ export function StoryboardAnimaticMonitor({
             <Sparkles className="h-5 w-5" />
             <span>カットがありません。下の「絵からカット追加」から始めてください。</span>
           </div>
+        )}
+
+        {/* Camera Work Studio Floating Panel */}
+        {activeCut && (
+          <AnimaticCameraPanel
+            open={cameraPanelOpen}
+            cuts={cuts}
+            activeCut={activeCut}
+            cutsById={cameraHistory.present}
+            motion={activeCameraMotion}
+            customPresets={cameraCustomPresets}
+            fps={fps}
+            displayMode={cameraDisplayMode}
+            canUndo={cameraHistory.past.length > 0}
+            canRedo={cameraHistory.future.length > 0}
+            undoCount={cameraHistory.past.length}
+            storageWarning={cameraLoadState.warning}
+            onClose={() => setCameraPanelOpen(false)}
+            onChangeDisplayMode={setCameraDisplayMode}
+            onUpdateMotion={handleUpdateCutCamera}
+            onToggleLock={handleToggleCameraLock}
+            onResetCut={handleResetCutCamera}
+            onApplyPreset={handleApplyCameraPreset}
+            onSaveCustomPreset={handleSaveCustomCameraPreset}
+            onDeleteCustomPreset={handleDeleteCustomCameraPreset}
+            onToggleFavoritePreset={handleToggleCameraFavorite}
+            onUndo={handleCameraUndo}
+            onRedo={handleCameraRedo}
+            onImportPackJson={handleImportCameraPack}
+            onNotify={setOpsNotice}
+          />
         )}
 
         {/* Floating Drawer Overlay (keeps 16:9 stage uncrushed even at 1366x768) */}
@@ -929,6 +1286,38 @@ export function StoryboardAnimaticMonitor({
             className="flex h-[20px] items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
           >
             <Redo2 className="h-3 w-3" />
+          </button>
+          <button
+            type="button"
+            data-testid="animatic-camera-mode-quick-btn"
+            aria-pressed={cameraDisplayMode === "camera"}
+            title={
+              cameraDisplayMode === "stage"
+                ? "実カメラ画角プレビューへ切替"
+                : "全体枠オーバーレイ表示へ切替"
+            }
+            onClick={() => setCameraDisplayMode((prev) => (prev === "stage" ? "camera" : "stage"))}
+            className={`flex h-[20px] items-center gap-0.5 rounded-[2px] border px-1.5 text-[10px] font-medium ${
+              cameraDisplayMode === "camera"
+                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            }`}
+          >
+            <span>{cameraDisplayMode === "camera" ? "画角" : "全体枠"}</span>
+          </button>
+          <button
+            type="button"
+            data-testid="animatic-camera-panel-toggle-btn"
+            aria-expanded={cameraPanelOpen}
+            onClick={toggleCameraPanel}
+            className={`flex h-[20px] items-center gap-0.5 rounded-[2px] border px-1.5 text-[10px] font-medium ${
+              cameraPanelOpen
+                ? "border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
+                : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+            }`}
+          >
+            <Camera className="h-3 w-3" />
+            <span>カメラ</span>
           </button>
           <button
             type="button"

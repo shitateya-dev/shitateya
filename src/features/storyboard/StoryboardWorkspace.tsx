@@ -394,7 +394,7 @@ export function StoryboardWorkspace({
         />
       ) : (
         <>
-          <div className="flex min-h-0 flex-[58] overflow-hidden">
+          <div className="flex min-h-0 flex-[58] flex-col overflow-y-auto md:flex-row md:overflow-hidden">
             {viewMode === "script" ? (
               <ScriptStoryboardPanel
                 scriptDocument={session.scriptDocument}
@@ -487,6 +487,7 @@ export function StoryboardWorkspace({
             ) : (
               <>
                 <StoryboardAnimaticMonitor
+                  projectId={projectId}
                   cuts={session.cuts}
                   fps={fps}
                   playheadMs={session.playheadMs}

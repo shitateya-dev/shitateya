@@ -197,7 +197,7 @@ export function StoryboardCutEditor({
     return (
       <aside
         data-testid="storyboard-cut-editor"
-        className="flex w-[380px] shrink-0 flex-col items-center justify-center bg-[var(--bg-panel)] p-4 text-center text-[11px] text-[var(--text-secondary)] xl:w-[440px]"
+        className="flex w-full shrink-0 flex-col items-center justify-center bg-[var(--bg-panel)] p-4 text-center text-[11px] text-[var(--text-secondary)] md:w-[380px] xl:w-[440px]"
       >
         編集するカットを下段のボードから選択してください。
       </aside>
@@ -502,7 +502,7 @@ export function StoryboardCutEditor({
     <aside
       data-testid="storyboard-cut-editor"
       aria-label="選択カット詳細エディタ"
-      className="flex min-h-0 w-[380px] shrink-0 flex-col overflow-hidden bg-[var(--bg-panel)] xl:w-[440px]"
+      className="flex min-h-0 w-full shrink-0 flex-col overflow-hidden bg-[var(--bg-panel)] md:w-[380px] xl:w-[440px]"
     >
       {/* Hidden file inputs for rough/final media */}
       <input
