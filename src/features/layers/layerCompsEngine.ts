@@ -12,8 +12,37 @@ export interface LayerCompTransform {
   flipY?: boolean;
 }
 
+export type LayerCompStatus = "draft" | "proposed" | "approved";
+
+export const LAYER_COMP_STATUS_ORDER: readonly LayerCompStatus[] = [
+  "draft",
+  "proposed",
+  "approved",
+];
+
+export const LAYER_COMP_STATUS_META: Record<
+  LayerCompStatus,
+  { readonly labelJa: string; readonly badgeClass: string }
+> = {
+  draft: {
+    labelJa: "作成中",
+    badgeClass: "border-[var(--border-default)] bg-[var(--bg-canvas)] text-[var(--text-secondary)]",
+  },
+  proposed: {
+    labelJa: "提案中",
+    badgeClass:
+      "border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]",
+  },
+  approved: {
+    labelJa: "承認済",
+    badgeClass:
+      "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]",
+  },
+};
+
 export interface LayerCompSnapshot {
   layerId: string;
+  layerName?: string;
   visible: boolean;
   opacity: number;
   blendMode?: BlendModeDto;
@@ -24,6 +53,7 @@ export interface LayerComp {
   id: string;
   name: string;
   note?: string;
+  status?: LayerCompStatus;
   createdAt: string;
   updatedAt: string;
   captureVisibility: boolean;
@@ -35,6 +65,7 @@ export interface LayerComp {
 export interface LayerCompCaptureOptions {
   id?: string;
   note?: string;
+  status?: LayerCompStatus;
   captureVisibility?: boolean;
   captureOpacity?: boolean;
   capturePosition?: boolean;
@@ -44,6 +75,7 @@ export interface LayerCompCaptureOptions {
 export interface UpdateLayerCompOptions {
   name?: string;
   note?: string;
+  status?: LayerCompStatus;
   captureVisibility?: boolean;
   captureOpacity?: boolean;
   capturePosition?: boolean;
@@ -186,11 +218,19 @@ export function toLayerTransformDto(
 function buildSnapshotsFromLayers(layers: readonly LayerDto_Serialize[]): LayerCompSnapshot[] {
   return layers.map((layer) => ({
     layerId: layer.id,
+    layerName: layer.name,
     visible: Boolean(layer.visible),
     opacity: clampOpacity(layer.opacity),
     blendMode: layer.blendMode,
     transform: extractLayerCompTransform(layer.transform),
   }));
+}
+
+export function normalizeLayerCompStatus(raw: unknown): LayerCompStatus {
+  if (raw === "proposed" || raw === "approved" || raw === "draft") {
+    return raw;
+  }
+  return "draft";
 }
 
 function normalizeTransform(raw: unknown): LayerCompTransform | undefined {
@@ -223,6 +263,9 @@ function normalizeSnapshot(raw: unknown): LayerCompSnapshot | null {
   const transform = normalizeTransform(obj.transform);
   return {
     layerId: obj.layerId,
+    ...(typeof obj.layerName === "string" && obj.layerName.trim().length > 0
+      ? { layerName: obj.layerName.trim() }
+      : {}),
     visible: obj.visible !== undefined ? Boolean(obj.visible) : true,
     opacity: clampOpacity(typeof obj.opacity === "number" ? obj.opacity : 1),
     ...(blendMode ? { blendMode } : {}),
@@ -252,6 +295,7 @@ function normalizeLayerComp(raw: unknown): LayerComp | null {
     ...(typeof obj.note === "string" && obj.note.trim().length > 0
       ? { note: obj.note.trim() }
       : {}),
+    status: normalizeLayerCompStatus(obj.status),
     createdAt,
     updatedAt,
     captureVisibility: obj.captureVisibility !== undefined ? Boolean(obj.captureVisibility) : true,
@@ -326,6 +370,7 @@ export function captureLayerComp(
     id: options.id?.trim() || generateCompId(),
     name: safeName,
     ...(trimmedNote ? { note: trimmedNote } : {}),
+    status: normalizeLayerCompStatus(options.status),
     createdAt: timestamp,
     updatedAt: timestamp,
     captureVisibility: options.captureVisibility ?? true,
@@ -348,6 +393,10 @@ export function updateLayerComp(
     ...comp,
     name: nextName,
     ...(nextNote ? { note: nextNote } : { note: undefined }),
+    status:
+      options.status !== undefined
+        ? normalizeLayerCompStatus(options.status)
+        : normalizeLayerCompStatus(comp.status),
     updatedAt: timestamp,
     captureVisibility: options.captureVisibility ?? comp.captureVisibility,
     captureOpacity: options.captureOpacity ?? comp.captureOpacity,
@@ -576,4 +625,220 @@ export async function applyLayerCompPlan(
   }
   await target.onApplyLayerComp?.(comp, plan);
   return plan;
+}
+
+// ---------------------------------------------------------------------------
+// 検索・承認状態・提案メモ・プレゼン順並び替え・層別構造化差分（Issue #701）
+// ---------------------------------------------------------------------------
+
+export function updateLayerCompMeta(
+  comp: LayerComp,
+  patch: { readonly status?: LayerCompStatus; readonly note?: string },
+  now?: string,
+): LayerComp {
+  const nextStatus =
+    patch.status !== undefined
+      ? normalizeLayerCompStatus(patch.status)
+      : normalizeLayerCompStatus(comp.status);
+  const nextNote = patch.note !== undefined ? patch.note.trim().slice(0, 200) : comp.note;
+  return {
+    ...comp,
+    status: nextStatus,
+    ...(nextNote ? { note: nextNote } : { note: undefined }),
+    updatedAt: now ?? new Date().toISOString(),
+  };
+}
+
+export function moveLayerComp(
+  comps: readonly LayerComp[],
+  compId: string,
+  direction: -1 | 1,
+): LayerComp[] {
+  const idx = comps.findIndex((item) => item.id === compId);
+  if (idx < 0) return [...comps];
+  const targetIdx = idx + direction;
+  if (targetIdx < 0 || targetIdx >= comps.length) return [...comps];
+  const next = [...comps];
+  const [moved] = next.splice(idx, 1);
+  next.splice(targetIdx, 0, moved);
+  return next;
+}
+
+export function filterLayerComps(
+  comps: readonly LayerComp[],
+  options: { readonly query?: string; readonly statusFilter?: "all" | LayerCompStatus },
+): LayerComp[] {
+  const query = (options.query ?? "").trim().toLowerCase();
+  const statusFilter = options.statusFilter ?? "all";
+  return comps.filter((comp) => {
+    const compStatus = normalizeLayerCompStatus(comp.status);
+    if (statusFilter !== "all" && compStatus !== statusFilter) {
+      return false;
+    }
+    if (!query) return true;
+    const nameLower = comp.name.toLowerCase();
+    const noteLower = (comp.note ?? "").toLowerCase();
+    return nameLower.includes(query) || noteLower.includes(query);
+  });
+}
+
+const BLEND_MODE_LABELS_JA: Partial<Record<BlendModeDto, string>> = {
+  normal: "通常",
+  darken: "比較（暗）",
+  multiply: "乗算",
+  color_burn: "焼き込みカラー",
+  linear_burn: "焼き込み（リニア）",
+  lighten: "比較（明）",
+  screen: "スクリーン",
+  color_dodge: "覆い焼きカラー",
+  linear_dodge: "覆い焼き（リニア）",
+  overlay: "オーバーレイ",
+  soft_light: "ソフトライト",
+  hard_light: "ハードライト",
+  difference: "差の絶対値",
+  exclusion: "除外",
+  hue: "色相",
+  saturation: "彩度",
+  color: "カラー",
+  luminosity: "輝度",
+};
+
+function blendModeJa(mode?: BlendModeDto): string {
+  if (!mode) return "通常";
+  return BLEND_MODE_LABELS_JA[mode] ?? "通常";
+}
+
+export interface LayerCompStructuredDiffItem {
+  readonly layerName: string;
+  readonly kind: "changed" | "missing";
+  readonly changes: readonly string[];
+}
+
+export interface LayerCompStructuredDiffResult {
+  readonly items: readonly LayerCompStructuredDiffItem[];
+  readonly changedCount: number;
+  readonly missingCount: number;
+}
+
+function resolveDisplayLayerName(
+  snap: LayerCompSnapshot,
+  currentById: ReadonlyMap<string, LayerDto_Serialize>,
+): string {
+  const current = currentById.get(snap.layerId);
+  if (current?.name?.trim()) return current.name.trim();
+  if (snap.layerName?.trim()) return snap.layerName.trim();
+  return "削除されたレイヤー";
+}
+
+function diffTwoSnapshots(
+  target: LayerCompSnapshot,
+  base: {
+    readonly visible: boolean;
+    readonly opacity: number;
+    readonly blendMode?: BlendModeDto;
+    readonly transform?: LayerCompTransform;
+  },
+  flags: Pick<LayerComp, "captureVisibility" | "captureOpacity" | "capturePosition">,
+): string[] {
+  const changes: string[] = [];
+  if (flags.captureVisibility && Boolean(target.visible) !== Boolean(base.visible)) {
+    changes.push(
+      `表示: ${base.visible ? "表示" : "非表示"} → ${target.visible ? "表示" : "非表示"}`,
+    );
+  }
+  if (flags.captureOpacity) {
+    const bOp = clampOpacity(base.opacity);
+    const tOp = clampOpacity(target.opacity);
+    if (Math.abs(bOp - tOp) > FLOAT_EPSILON) {
+      changes.push(`不透明度: ${Math.round(bOp * 100)}% → ${Math.round(tOp * 100)}%`);
+    }
+    if (target.blendMode && base.blendMode && target.blendMode !== base.blendMode) {
+      changes.push(`合成: ${blendModeJa(base.blendMode)} → ${blendModeJa(target.blendMode)}`);
+    }
+  }
+  if (flags.capturePosition && target.transform && base.transform) {
+    const dx = Math.abs(target.transform.x - base.transform.x);
+    const dy = Math.abs(target.transform.y - base.transform.y);
+    const ds = Math.abs(target.transform.scale - base.transform.scale);
+    const dr = Math.abs(target.transform.rotation - base.transform.rotation);
+    if (dx > FLOAT_EPSILON || dy > FLOAT_EPSILON || ds > FLOAT_EPSILON || dr > FLOAT_EPSILON) {
+      changes.push(
+        `位置: (${Math.round(base.transform.x)}, ${Math.round(base.transform.y)}) → (${Math.round(target.transform.x)}, ${Math.round(target.transform.y)})`,
+      );
+    }
+  }
+  return changes;
+}
+
+export function computeLayerCompStructuredDiff(
+  comp: LayerComp,
+  currentLayers: readonly LayerDto_Serialize[],
+): LayerCompStructuredDiffResult {
+  const currentById = new Map(currentLayers.map((l) => [l.id, l]));
+  const items: LayerCompStructuredDiffItem[] = [];
+  let changedCount = 0;
+  let missingCount = 0;
+
+  for (const snap of comp.layers) {
+    const current = currentById.get(snap.layerId);
+    const layerName = resolveDisplayLayerName(snap, currentById);
+    if (!current) {
+      missingCount += 1;
+      items.push({
+        layerName,
+        kind: "missing",
+        changes: ["現在の作品に存在しないためスキップされます"],
+      });
+      continue;
+    }
+    const changes = diffTwoSnapshots(
+      snap,
+      {
+        visible: current.visible,
+        opacity: clampOpacity(current.opacity),
+        blendMode: current.blendMode,
+        transform: extractLayerCompTransform(current.transform),
+      },
+      comp,
+    );
+    if (changes.length > 0) {
+      changedCount += 1;
+      items.push({ layerName, kind: "changed", changes });
+    }
+  }
+
+  return { items, changedCount, missingCount };
+}
+
+export function computeLayerCompPairDiff(
+  targetComp: LayerComp,
+  baseComp: LayerComp,
+  currentLayers: readonly LayerDto_Serialize[],
+): LayerCompStructuredDiffResult {
+  const currentById = new Map(currentLayers.map((l) => [l.id, l]));
+  const baseById = new Map(baseComp.layers.map((s) => [s.layerId, s]));
+  const items: LayerCompStructuredDiffItem[] = [];
+  let changedCount = 0;
+  let missingCount = 0;
+
+  for (const snap of targetComp.layers) {
+    const layerName = resolveDisplayLayerName(snap, currentById);
+    const baseSnap = baseById.get(snap.layerId);
+    if (!baseSnap) {
+      missingCount += 1;
+      items.push({
+        layerName,
+        kind: "missing",
+        changes: ["比較基準案に記録がないレイヤーです"],
+      });
+      continue;
+    }
+    const changes = diffTwoSnapshots(snap, baseSnap, targetComp);
+    if (changes.length > 0) {
+      changedCount += 1;
+      items.push({ layerName, kind: "changed", changes });
+    }
+  }
+
+  return { items, changedCount, missingCount };
 }
