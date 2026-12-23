@@ -3,22 +3,35 @@ import {
   ArrowUp,
   ChevronDown,
   ChevronRight,
+  ClipboardCopy,
+  ClipboardPaste,
   Copy,
+  Download,
   Eye,
   EyeOff,
+  FileJson,
+  FolderPlus,
   Plus,
+  Redo2,
   RotateCcw,
+  Save,
+  Search,
   Shuffle,
   SlidersHorizontal,
+  Star,
   Trash2,
+  Undo2,
+  Upload,
 } from "lucide-react";
-import { useState } from "react";
+import { type ChangeEvent, useEffect, useMemo, useRef, useState } from "react";
 import {
   addSmartFilter,
+  applySmartFilterStackMode,
   buildGradientCss,
   CHROMATIC_ABERRATION_PRESETS,
   type ChromaticAberrationMode,
   type ChromaticAberrationPresetId,
+  clearSmartFilterStack,
   DEFAULT_HALFTONE_DARK_HEX,
   DEFAULT_HALFTONE_LIGHT_HEX,
   duplicateSmartFilter,
@@ -40,6 +53,7 @@ import {
   type SmartFilterEntry,
   type SmartFilterKind,
   type SmartFilterStack,
+  setAllSmartFiltersEnabled,
   setSmartFilterStackBypass,
   TILT_SHIFT_PRESETS,
   type TiltShiftPresetId,
@@ -47,6 +61,45 @@ import {
   updateSmartFilterEntry,
 } from "../photo/smartFilterMath";
 import { InspectorSlider } from "./InspectorSlider";
+import {
+  copySmartFilterStackToClipboard,
+  countActiveFavoriteRecipes,
+  createSmartFilterHistory,
+  deleteSmartFilterRecipe,
+  exportSmartFilterRecipePackJson,
+  filterAndSortSmartFilterRecipes,
+  getSmartFilterClipboard,
+  getSmartFilterClipboardCount,
+  importSmartFilterRecipePackJson,
+  loadSmartFilterRecipeState,
+  recordSmartFilterHistory,
+  redoSmartFilterHistory,
+  type SmartFilterDuplicateMode,
+  type SmartFilterRecipe,
+  type SmartFilterRecipeState,
+  type SmartFilterStackHistory,
+  saveSmartFilterRecipe,
+  saveSmartFilterRecipeState,
+  subscribeSmartFilterClipboard,
+  toggleSmartFilterRecipeFavorite,
+  undoSmartFilterHistory,
+} from "./smartFilterRecipeStore";
+
+const DISABLED_BTN_CLASS =
+  "disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100";
+
+type FeedbackTone = "ok" | "warn" | "error";
+
+interface FeedbackBanner {
+  readonly tone: FeedbackTone;
+  readonly message: string;
+}
+
+const FEEDBACK_TONE_CLASS: Record<FeedbackTone, string> = {
+  ok: "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]",
+  warn: "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]",
+  error: "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]",
+};
 
 export interface SmartFiltersPanelProps {
   stack: SmartFilterStack;
@@ -55,6 +108,12 @@ export interface SmartFiltersPanelProps {
   disabled?: boolean;
   /** Optional initial state for the "＋フィルター追加" menu (useful for testing/inspection). */
   defaultAddMenuOpen?: boolean;
+  /** Optional initial state for the custom recipe library section. */
+  defaultRecipesOpen?: boolean;
+  /** Optional initial state for the JSON share pack drawer. */
+  defaultShareOpen?: boolean;
+  /** Optional storage override (useful for isolated tests). */
+  storage?: Storage | null;
 }
 
 export function SmartFiltersPanel({
@@ -63,11 +122,79 @@ export function SmartFiltersPanel({
   layerName,
   disabled = false,
   defaultAddMenuOpen = false,
+  defaultRecipesOpen = true,
+  defaultShareOpen = false,
+  storage,
 }: SmartFiltersPanelProps) {
   const [addMenuOpen, setAddMenuOpen] = useState(defaultAddMenuOpen);
+  const [recipesOpen, setRecipesOpen] = useState(defaultRecipesOpen);
+  const [shareOpen, setShareOpen] = useState(defaultShareOpen);
   const [collapsedIds, setCollapsedIds] = useState<ReadonlySet<string>>(() => new Set());
 
+  // Per-layer Undo/Redo history keyed by layerName so switching layers never cross-applies history.
+  const layerHistoryKey = layerName ?? "__default__";
+  const [historyByLayer, setHistoryByLayer] = useState<Record<string, SmartFilterStackHistory>>({});
+  const currentHistory = historyByLayer[layerHistoryKey] ?? createSmartFilterHistory();
+
+  // Persistent recipe library state.
+  const [recipeState, setRecipeState] = useState<SmartFilterRecipeState>(() =>
+    loadSmartFilterRecipeState(storage),
+  );
+  const [recipeName, setRecipeName] = useState("");
+  const [recipeMemo, setRecipeMemo] = useState("");
+  const [recipeQuery, setRecipeQuery] = useState("");
+  const [favoritesOnly, setFavoritesOnly] = useState(false);
+
+  // JSON pack share state.
+  const [jsonText, setJsonText] = useState("");
+  const [duplicateMode, setDuplicateMode] = useState<SmartFilterDuplicateMode>("skip");
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Shared cross-layer clipboard count synced reactively.
+  const [clipboardCount, setClipboardCount] = useState<number>(() =>
+    getSmartFilterClipboardCount(),
+  );
+  const [feedback, setFeedback] = useState<FeedbackBanner | null>(null);
+
+  useEffect(() => {
+    setClipboardCount(getSmartFilterClipboardCount());
+    return subscribeSmartFilterClipboard(() => {
+      setClipboardCount(getSmartFilterClipboardCount());
+    });
+  }, []);
+
+  // Re-hydrate recipes when explicit storage instance changes.
+  useEffect(() => {
+    if (storage !== undefined) {
+      setRecipeState(loadSmartFilterRecipeState(storage));
+    }
+  }, [storage]);
+
   const activeCount = stack.filters.filter((f) => f.enabled).length;
+  const allEnabled = stack.filters.length > 0 && stack.filters.every((f) => f.enabled);
+  const allDisabled = stack.filters.length > 0 && stack.filters.every((f) => !f.enabled);
+  const favoriteCount = useMemo(() => countActiveFavoriteRecipes(recipeState), [recipeState]);
+  const favoriteSet = useMemo(() => new Set(recipeState.favoriteIds), [recipeState.favoriteIds]);
+  const visibleRecipes = useMemo(
+    () => filterAndSortSmartFilterRecipes(recipeState, recipeQuery, favoritesOnly),
+    [recipeState, recipeQuery, favoritesOnly],
+  );
+
+  const commitStack = (next: SmartFilterStack) => {
+    if (disabled) return;
+    setHistoryByLayer((prev) => {
+      const existing = prev[layerHistoryKey] ?? createSmartFilterHistory();
+      const updated = recordSmartFilterHistory(existing, stack, next);
+      if (updated === existing) return prev;
+      return { ...prev, [layerHistoryKey]: updated };
+    });
+    onChange(next);
+  };
+
+  const persistRecipes = (nextState: SmartFilterRecipeState) => {
+    setRecipeState(nextState);
+    saveSmartFilterRecipeState(nextState, storage);
+  };
 
   const toggleCollapsed = (id: string) => {
     setCollapsedIds((prev) => {
@@ -83,18 +210,188 @@ export function SmartFiltersPanel({
 
   const handleAddFilter = (kind: SmartFilterKind) => {
     if (disabled) return;
-    onChange(addSmartFilter(stack, kind));
+    commitStack(addSmartFilter(stack, kind));
     setAddMenuOpen(false);
   };
 
   const handleToggleBypass = () => {
     if (disabled) return;
-    onChange(setSmartFilterStackBypass(stack, !stack.bypass));
+    commitStack(setSmartFilterStackBypass(stack, !stack.bypass));
   };
 
   const handleUpdateEntry = (updated: SmartFilterEntry) => {
     if (disabled) return;
-    onChange(updateSmartFilterEntry(stack, updated));
+    commitStack(updateSmartFilterEntry(stack, updated));
+  };
+
+  const handleUndo = () => {
+    if (disabled || currentHistory.past.length === 0) return;
+    const result = undoSmartFilterHistory(currentHistory, stack);
+    if (!result.stack) return;
+    setHistoryByLayer((prev) => ({ ...prev, [layerHistoryKey]: result.history }));
+    onChange(result.stack);
+    setFeedback({ tone: "ok", message: "直前のフィルター構成へ戻しました" });
+  };
+
+  const handleRedo = () => {
+    if (disabled || currentHistory.future.length === 0) return;
+    const result = redoSmartFilterHistory(currentHistory, stack);
+    if (!result.stack) return;
+    setHistoryByLayer((prev) => ({ ...prev, [layerHistoryKey]: result.history }));
+    onChange(result.stack);
+    setFeedback({ tone: "ok", message: "フィルター構成をやり直しました" });
+  };
+
+  const handleCopyStack = () => {
+    const result = copySmartFilterStackToClipboard(stack);
+    if (!result.ok) {
+      setFeedback({ tone: "warn", message: result.error });
+      return;
+    }
+    setFeedback({ tone: "ok", message: `${result.count}段のフィルター構成をコピーしました` });
+  };
+
+  const handlePasteStack = (mode: "replace" | "append") => {
+    if (disabled) return;
+    const copied = getSmartFilterClipboard();
+    if (!copied || copied.filters.length === 0) {
+      setFeedback({ tone: "warn", message: "先にフィルター構成をコピーしてください" });
+      return;
+    }
+    commitStack(applySmartFilterStackMode(stack, copied, mode));
+    setFeedback({
+      tone: "ok",
+      message:
+        mode === "replace"
+          ? `${copied.filters.length}段のフィルター構成で置換しました`
+          : `${copied.filters.length}段のフィルター構成を追記しました`,
+    });
+  };
+
+  const handleEnableAll = () => {
+    if (disabled || allEnabled || stack.filters.length === 0) return;
+    commitStack(setAllSmartFiltersEnabled(stack, true));
+    setFeedback({ tone: "ok", message: "すべてのフィルターを有効にしました" });
+  };
+
+  const handleDisableAll = () => {
+    if (disabled || allDisabled || stack.filters.length === 0) return;
+    commitStack(setAllSmartFiltersEnabled(stack, false));
+    setFeedback({ tone: "ok", message: "すべてのフィルターを無効にしました" });
+  };
+
+  const handleClearAll = () => {
+    if (disabled || stack.filters.length === 0) return;
+    commitStack(clearSmartFilterStack(stack));
+    setFeedback({
+      tone: "warn",
+      message: "全フィルターを消去しました（元に戻すで復帰できます）",
+    });
+  };
+
+  const handleSaveRecipe = () => {
+    const result = saveSmartFilterRecipe(recipeState, {
+      name: recipeName,
+      memo: recipeMemo,
+      stack,
+    });
+    if (!result.ok) {
+      setFeedback({ tone: "error", message: result.error });
+      return;
+    }
+    persistRecipes(result.state);
+    setRecipeName("");
+    setRecipeMemo("");
+    setFeedback({ tone: "ok", message: `レシピ「${result.recipe.name}」を保存しました` });
+  };
+
+  const handleApplyRecipe = (recipe: SmartFilterRecipe, mode: "replace" | "append") => {
+    if (disabled) return;
+    commitStack(applySmartFilterStackMode(stack, recipe.stack, mode));
+    setFeedback({
+      tone: "ok",
+      message:
+        mode === "replace"
+          ? `レシピ「${recipe.name}」で置換しました`
+          : `レシピ「${recipe.name}」を追記しました`,
+    });
+  };
+
+  const handleDeleteRecipe = (recipe: SmartFilterRecipe) => {
+    const next = deleteSmartFilterRecipe(recipeState, recipe.id);
+    persistRecipes(next);
+    setFeedback({ tone: "warn", message: `レシピ「${recipe.name}」を削除しました` });
+  };
+
+  const handleToggleFavorite = (recipeId: string) => {
+    persistRecipes(toggleSmartFilterRecipeFavorite(recipeState, recipeId));
+  };
+
+  const handleExportJson = async () => {
+    const result = exportSmartFilterRecipePackJson(recipeState.recipes);
+    if (!result.ok) {
+      setFeedback({ tone: "warn", message: result.error });
+      return;
+    }
+    setJsonText(result.json);
+    setShareOpen(true);
+    try {
+      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(result.json);
+      }
+    } catch {
+      // Clipboard write may fail in non-secure / headless contexts; preview text is already populated.
+    }
+    setFeedback({
+      tone: "ok",
+      message: `自作レシピ ${result.count}件の JSON を書き出しました`,
+    });
+  };
+
+  const handleDownloadJson = () => {
+    const result = exportSmartFilterRecipePackJson(recipeState.recipes);
+    if (!result.ok) {
+      setFeedback({ tone: "warn", message: result.error });
+      return;
+    }
+    setJsonText(result.json);
+    const blob = new Blob([result.json], { type: "application/json;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = "smart-filter-recipes.json";
+    anchor.click();
+    URL.revokeObjectURL(url);
+    setFeedback({
+      tone: "ok",
+      message: `自作レシピ ${result.count}件をファイル保存しました`,
+    });
+  };
+
+  const handleImportJsonText = (raw: string) => {
+    const result = importSmartFilterRecipePackJson(recipeState, raw, duplicateMode);
+    if (!result.ok) {
+      setFeedback({ tone: "error", message: result.error ?? "取り込みに失敗しました" });
+      return;
+    }
+    persistRecipes(result.state);
+    setFeedback({
+      tone: result.rejected > 0 ? "warn" : "ok",
+      message: `取込完了: 追加 ${result.added} / 上書き ${result.overwritten} / スキップ ${result.skipped} / 除外 ${result.rejected}`,
+    });
+  };
+
+  const handleImportFile = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file || disabled) return;
+    try {
+      const content = await file.text();
+      setJsonText(content);
+      handleImportJsonText(content);
+    } catch {
+      setFeedback({ tone: "error", message: "ファイルの読み込みに失敗しました" });
+    }
   };
 
   return (
@@ -103,8 +400,8 @@ export function SmartFiltersPanel({
       aria-label="スマートフィルター"
       className="space-y-2 px-2.5 py-2 text-[var(--text-primary)]"
     >
-      {/* Header Bar: Title + Active Count + Global Bypass + Add Menu Trigger */}
-      <div className="flex items-center justify-between gap-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5">
+      {/* Header Bar: Title + Active Count + Undo/Redo + Global Bypass */}
+      <div className="flex flex-wrap items-center justify-between gap-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5">
         <div className="flex min-w-0 items-center gap-1.5">
           <SlidersHorizontal className="h-3 w-3 shrink-0 text-[var(--accent-focus)]" />
           <div className="min-w-0">
@@ -123,26 +420,144 @@ export function SmartFiltersPanel({
           </div>
         </div>
 
-        <button
-          type="button"
-          disabled={disabled}
-          data-testid="smart-filters-bypass-toggle"
-          aria-pressed={stack.bypass}
-          aria-label="スマートフィルター全体バイパス"
-          title={
-            stack.bypass ? "バイパス解除（フィルター適用を再開）" : "全フィルターを一時バイパス"
-          }
-          onClick={handleToggleBypass}
-          className={`flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
-            stack.bypass
-              ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
-              : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-          }`}
-        >
-          {stack.bypass ? <EyeOff className="h-3 w-3" /> : <Eye className="h-3 w-3" />}
-          <span>{stack.bypass ? "バイパス中" : "バイパス"}</span>
-        </button>
+        <div className="flex shrink-0 items-center gap-1">
+          <button
+            type="button"
+            disabled={disabled || currentHistory.past.length === 0}
+            data-testid="smart-filters-undo"
+            aria-label="フィルター変更を元に戻す"
+            title={`元に戻す（${currentHistory.past.length}件）`}
+            onClick={handleUndo}
+            className={`flex h-[22px] w-[22px] items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${DISABLED_BTN_CLASS}`}
+          >
+            <Undo2 className="h-3 w-3" />
+          </button>
+          <button
+            type="button"
+            disabled={disabled || currentHistory.future.length === 0}
+            data-testid="smart-filters-redo"
+            aria-label="フィルター変更をやり直す"
+            title={`やり直す（${currentHistory.future.length}件）`}
+            onClick={handleRedo}
+            className={`flex h-[22px] w-[22px] items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${DISABLED_BTN_CLASS}`}
+          >
+            <Redo2 className="h-3 w-3" />
+          </button>
+          <button
+            type="button"
+            disabled={disabled}
+            data-testid="smart-filters-bypass-toggle"
+            aria-pressed={stack.bypass}
+            aria-label="スマートフィルター全体バイパス"
+            title={
+              stack.bypass ? "バイパス解除（フィルター適用を再開）" : "全フィルターを一時バイパス"
+            }
+            onClick={handleToggleBypass}
+            className={`flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors ${DISABLED_BTN_CLASS} ${
+              stack.bypass
+                ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            {stack.bypass ? <EyeOff className="h-3 w-3" /> : <Eye className="h-3 w-3" />}
+            <span>{stack.bypass ? "バイパス中" : "バイパス"}</span>
+          </button>
+        </div>
       </div>
+
+      {/* Stack Bulk Operations & Cross-layer Clipboard Toolbar */}
+      <div
+        data-testid="smart-filters-bulk-toolbar"
+        className="space-y-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-1">
+          <div className="flex flex-wrap items-center gap-1">
+            <button
+              type="button"
+              disabled={disabled || stack.filters.length === 0}
+              data-testid="smart-filters-copy-stack"
+              onClick={handleCopyStack}
+              className={`flex h-[22px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${DISABLED_BTN_CLASS}`}
+            >
+              <ClipboardCopy className="h-3 w-3 shrink-0" />
+              <span>構成コピー</span>
+            </button>
+            <button
+              type="button"
+              disabled={disabled || clipboardCount === 0}
+              data-testid="smart-filters-paste-replace"
+              onClick={() => handlePasteStack("replace")}
+              className={`flex h-[22px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${DISABLED_BTN_CLASS}`}
+            >
+              <ClipboardPaste className="h-3 w-3 shrink-0" />
+              <span>置換貼付</span>
+            </button>
+            <button
+              type="button"
+              disabled={disabled || clipboardCount === 0}
+              data-testid="smart-filters-paste-append"
+              onClick={() => handlePasteStack("append")}
+              className={`flex h-[22px] items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${DISABLED_BTN_CLASS}`}
+            >
+              <FolderPlus className="h-3 w-3 shrink-0" />
+              <span>追記貼付</span>
+            </button>
+          </div>
+          {clipboardCount > 0 && (
+            <span
+              data-testid="smart-filters-clipboard-badge"
+              className="rounded-[2px] border border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] px-1.5 py-0 text-[10px] font-medium text-[var(--tone-blue-fg)] tabular-nums"
+            >
+              {clipboardCount}段コピー済
+            </span>
+          )}
+        </div>
+
+        <div className="grid grid-cols-3 gap-1">
+          <button
+            type="button"
+            disabled={disabled || stack.filters.length === 0 || allEnabled}
+            data-testid="smart-filters-enable-all"
+            onClick={handleEnableAll}
+            className={`flex h-[22px] items-center justify-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${DISABLED_BTN_CLASS}`}
+          >
+            <Eye className="h-3 w-3 shrink-0" />
+            <span>全有効</span>
+          </button>
+          <button
+            type="button"
+            disabled={disabled || stack.filters.length === 0 || allDisabled}
+            data-testid="smart-filters-disable-all"
+            onClick={handleDisableAll}
+            className={`flex h-[22px] items-center justify-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${DISABLED_BTN_CLASS}`}
+          >
+            <EyeOff className="h-3 w-3 shrink-0" />
+            <span>全無効</span>
+          </button>
+          <button
+            type="button"
+            disabled={disabled || stack.filters.length === 0}
+            data-testid="smart-filters-clear-all"
+            onClick={handleClearAll}
+            className={`flex h-[22px] items-center justify-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--btn-danger-border)] hover:bg-[var(--btn-danger-bg)] hover:text-[var(--btn-danger-fg)] ${DISABLED_BTN_CLASS}`}
+          >
+            <Trash2 className="h-3 w-3 shrink-0" />
+            <span>全消去</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Live Feedback Banner */}
+      {feedback && (
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="smart-filters-feedback"
+          className={`rounded-[2px] border px-2 py-1 text-[10px] leading-snug ${FEEDBACK_TONE_CLASS[feedback.tone]}`}
+        >
+          {feedback.message}
+        </div>
+      )}
 
       {/* "+ フィルター追加" Menu Button & Dropdown Catalog */}
       <div className="relative">
@@ -153,7 +568,7 @@ export function SmartFiltersPanel({
           aria-expanded={addMenuOpen}
           aria-haspopup="menu"
           onClick={() => setAddMenuOpen((open) => !open)}
-          className="flex h-[26px] w-full items-center justify-center gap-1.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[11px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+          className={`flex h-[26px] w-full items-center justify-center gap-1.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[11px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
         >
           <Plus className="h-3.5 w-3.5 text-[var(--accent-focus)]" />
           <span>＋フィルター追加</span>
@@ -234,8 +649,8 @@ export function SmartFiltersPanel({
                       aria-label={`${meta.label} の有効切替`}
                       aria-pressed={entry.enabled}
                       data-smart-filter-toggle={entry.id}
-                      onClick={() => onChange(toggleSmartFilterEnabled(stack, entry.id))}
-                      className="border border-transparent flex h-4 w-4 shrink-0 items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                      onClick={() => commitStack(toggleSmartFilterEnabled(stack, entry.id))}
+                      className={`border border-transparent flex h-4 w-4 shrink-0 items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${DISABLED_BTN_CLASS}`}
                     >
                       {entry.enabled ? (
                         <Eye className="h-3 w-3 text-[var(--accent-focus)]" />
@@ -276,8 +691,8 @@ export function SmartFiltersPanel({
                       aria-label={`${meta.label} を上へ移動`}
                       title="上へ移動"
                       data-smart-filter-move-up={entry.id}
-                      onClick={() => onChange(moveSmartFilter(stack, entry.id, "up"))}
-                      className="border border-transparent flex h-4 w-4 items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                      onClick={() => commitStack(moveSmartFilter(stack, entry.id, "up"))}
+                      className={`border border-transparent flex h-4 w-4 items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${DISABLED_BTN_CLASS}`}
                     >
                       <ArrowUp className="h-2.5 w-2.5" />
                     </button>
@@ -287,8 +702,8 @@ export function SmartFiltersPanel({
                       aria-label={`${meta.label} を下へ移動`}
                       title="下へ移動"
                       data-smart-filter-move-down={entry.id}
-                      onClick={() => onChange(moveSmartFilter(stack, entry.id, "down"))}
-                      className="border border-transparent flex h-4 w-4 items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                      onClick={() => commitStack(moveSmartFilter(stack, entry.id, "down"))}
+                      className={`border border-transparent flex h-4 w-4 items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${DISABLED_BTN_CLASS}`}
                     >
                       <ArrowDown className="h-2.5 w-2.5" />
                     </button>
@@ -298,8 +713,8 @@ export function SmartFiltersPanel({
                       aria-label={`${meta.label} を複製`}
                       title="フィルターを複製"
                       data-smart-filter-duplicate={entry.id}
-                      onClick={() => onChange(duplicateSmartFilter(stack, entry.id))}
-                      className="border border-transparent flex h-4 w-4 items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                      onClick={() => commitStack(duplicateSmartFilter(stack, entry.id))}
+                      className={`border border-transparent flex h-4 w-4 items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${DISABLED_BTN_CLASS}`}
                     >
                       <Copy className="h-2.5 w-2.5" />
                     </button>
@@ -309,8 +724,8 @@ export function SmartFiltersPanel({
                       aria-label={`${meta.label} を初期値へ戻す`}
                       title="パラメータを初期値へ戻す"
                       data-smart-filter-reset={entry.id}
-                      onClick={() => onChange(resetSmartFilterEntry(stack, entry.id))}
-                      className="border border-transparent flex h-4 w-4 items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                      onClick={() => commitStack(resetSmartFilterEntry(stack, entry.id))}
+                      className={`border border-transparent flex h-4 w-4 items-center justify-center rounded-[2px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${DISABLED_BTN_CLASS}`}
                     >
                       <RotateCcw className="h-2.5 w-2.5" />
                     </button>
@@ -320,8 +735,8 @@ export function SmartFiltersPanel({
                       aria-label={`${meta.label} を削除`}
                       title="削除"
                       data-smart-filter-delete={entry.id}
-                      onClick={() => onChange(removeSmartFilter(stack, entry.id))}
-                      className="border border-transparent flex h-4 w-4 items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--btn-danger-fg)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                      onClick={() => commitStack(removeSmartFilter(stack, entry.id))}
+                      className={`border border-transparent flex h-4 w-4 items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--btn-danger-fg)] ${DISABLED_BTN_CLASS}`}
                     >
                       <Trash2 className="h-2.5 w-2.5" />
                     </button>
@@ -343,6 +758,324 @@ export function SmartFiltersPanel({
           })}
         </div>
       )}
+
+      {/* Custom Recipe Library & JSON Share Pack */}
+      <div
+        data-testid="smart-filters-recipes-section"
+        className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)]"
+      >
+        <button
+          type="button"
+          aria-expanded={recipesOpen}
+          data-testid="smart-filters-recipes-toggle"
+          onClick={() => setRecipesOpen((open) => !open)}
+          className="flex w-full items-center justify-between gap-1.5 px-2 py-1.5 text-left text-[11px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+        >
+          <span className="flex min-w-0 items-center gap-1">
+            {recipesOpen ? (
+              <ChevronDown className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
+            ) : (
+              <ChevronRight className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
+            )}
+            <span className="truncate">自作レシピ</span>
+            <span
+              data-testid="smart-filters-recipes-count"
+              className="rounded-[2px] bg-[var(--bg-panel)] px-1 py-0 text-[10px] font-mono text-[var(--text-secondary)] tabular-nums"
+            >
+              {recipeState.recipes.length}
+            </span>
+          </span>
+          {favoriteCount > 0 && (
+            <span className="flex shrink-0 items-center gap-0.5 text-[10px] font-medium text-[var(--tone-amber-fg)] tabular-nums">
+              <Star className="h-2.5 w-2.5 fill-current" />
+              {favoriteCount}
+            </span>
+          )}
+        </button>
+
+        {recipesOpen && (
+          <div className="space-y-2 border-t border-[var(--border-subtle)] px-2 py-2">
+            {/* Save Current Stack as Recipe */}
+            <div className="space-y-1">
+              <div className="flex items-center gap-1">
+                <input
+                  type="text"
+                  disabled={disabled}
+                  value={recipeName}
+                  onChange={(e) => setRecipeName(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                      e.preventDefault();
+                      handleSaveRecipe();
+                    }
+                  }}
+                  placeholder="レシピ名（例：サムネ質感強め）"
+                  aria-label="保存するレシピ名"
+                  data-testid="smart-filters-recipe-name-input"
+                  className={`h-[24px] min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none ${DISABLED_BTN_CLASS}`}
+                />
+                <button
+                  type="button"
+                  disabled={disabled || stack.filters.length === 0}
+                  data-testid="smart-filters-recipe-save"
+                  onClick={handleSaveRecipe}
+                  className={`flex h-[24px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
+                >
+                  <Save className="h-3 w-3 shrink-0" />
+                  <span>保存</span>
+                </button>
+              </div>
+              <input
+                type="text"
+                disabled={disabled}
+                value={recipeMemo}
+                onChange={(e) => setRecipeMemo(e.target.value)}
+                placeholder="メモ（任意：用途や対象素材）"
+                aria-label="レシピのメモ"
+                data-testid="smart-filters-recipe-memo-input"
+                className={`h-[22px] w-full rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none ${DISABLED_BTN_CLASS}`}
+              />
+            </div>
+
+            {/* Search & Favorites Filter */}
+            <div className="flex items-center gap-1">
+              <label className="flex h-[22px] min-w-0 flex-1 items-center gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5">
+                <Search className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
+                <input
+                  type="search"
+                  disabled={disabled}
+                  value={recipeQuery}
+                  onChange={(e) => setRecipeQuery(e.target.value)}
+                  placeholder="レシピ検索"
+                  aria-label="自作レシピを検索"
+                  data-testid="smart-filters-recipe-search"
+                  className={`min-w-0 flex-1 border border-transparent bg-transparent text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none ${DISABLED_BTN_CLASS}`}
+                />
+              </label>
+              <button
+                type="button"
+                disabled={disabled}
+                aria-pressed={favoritesOnly}
+                data-testid="smart-filters-recipe-fav-filter"
+                onClick={() => setFavoritesOnly((prev) => !prev)}
+                className={`flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors ${DISABLED_BTN_CLASS} ${
+                  favoritesOnly
+                    ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                    : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                <Star className={`h-2.5 w-2.5 ${favoritesOnly ? "fill-current" : ""}`} />
+                <span className="tabular-nums">{favoriteCount}</span>
+              </button>
+            </div>
+
+            {/* Recipe List */}
+            {visibleRecipes.length === 0 ? (
+              <div
+                data-testid="smart-filters-recipes-empty"
+                className="rounded-[2px] border border-dashed border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-2.5 text-center text-[10px] text-[var(--text-muted)]"
+              >
+                {recipeState.recipes.length === 0
+                  ? "保存済みの自作レシピはありません。上の入力欄から現在の構成を保存できます。"
+                  : "条件に一致するレシピが見つかりませんでした。"}
+              </div>
+            ) : (
+              <div
+                data-testid="smart-filters-recipes-list"
+                className="max-h-[210px] space-y-1 overflow-y-auto pr-0.5"
+              >
+                {visibleRecipes.map((recipe) => {
+                  const isFav = favoriteSet.has(recipe.id);
+                  return (
+                    <div
+                      key={recipe.id}
+                      data-testid="smart-filters-recipe-item"
+                      className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-1"
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <div className="flex min-w-0 items-center gap-1">
+                          <button
+                            type="button"
+                            disabled={disabled}
+                            aria-label={`${recipe.name} のお気に入り切替`}
+                            aria-pressed={isFav}
+                            data-testid="smart-filters-recipe-favorite-btn"
+                            onClick={() => handleToggleFavorite(recipe.id)}
+                            className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-[2px] border border-transparent hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS} ${
+                              isFav
+                                ? "text-[var(--tone-amber-fg)]"
+                                : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                            }`}
+                          >
+                            <Star className={`h-3 w-3 ${isFav ? "fill-current" : ""}`} />
+                          </button>
+                          <span className="truncate text-[10px] font-medium text-[var(--text-primary)]">
+                            {recipe.name}
+                          </span>
+                          <span className="shrink-0 rounded-[2px] bg-[var(--bg-surface)] px-1 py-0 text-[10px] font-mono text-[var(--text-secondary)] tabular-nums">
+                            {recipe.stack.filters.length}段
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={disabled}
+                          aria-label={`${recipe.name} を削除`}
+                          title="レシピを削除"
+                          data-testid="smart-filters-recipe-delete-btn"
+                          onClick={() => handleDeleteRecipe(recipe)}
+                          className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-[2px] border border-transparent text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--btn-danger-fg)] ${DISABLED_BTN_CLASS}`}
+                        >
+                          <Trash2 className="h-2.5 w-2.5" />
+                        </button>
+                      </div>
+                      {recipe.memo && (
+                        <div className="mt-0.5 truncate pl-5 text-[10px] text-[var(--text-muted)]">
+                          {recipe.memo}
+                        </div>
+                      )}
+                      <div className="mt-1 flex items-center gap-1 pl-5">
+                        <button
+                          type="button"
+                          disabled={disabled}
+                          data-testid="smart-filters-recipe-apply-replace"
+                          onClick={() => handleApplyRecipe(recipe, "replace")}
+                          className={`flex h-[20px] flex-1 items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
+                        >
+                          置換適用
+                        </button>
+                        <button
+                          type="button"
+                          disabled={disabled}
+                          data-testid="smart-filters-recipe-apply-append"
+                          onClick={() => handleApplyRecipe(recipe, "append")}
+                          className={`flex h-[20px] flex-1 items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${DISABLED_BTN_CLASS}`}
+                        >
+                          追記適用
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* JSON Pack Share Drawer */}
+            <div className="border-t border-[var(--border-subtle)] pt-1.5">
+              <button
+                type="button"
+                aria-expanded={shareOpen}
+                data-testid="smart-filters-json-toggle"
+                onClick={() => setShareOpen((open) => !open)}
+                className="flex w-full items-center justify-between gap-1 rounded-[2px] px-1 py-1 text-[10px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              >
+                <span className="flex items-center gap-1">
+                  <FileJson className="h-3 w-3 shrink-0" />
+                  <span>レシピ共有（JSON）</span>
+                </span>
+                {shareOpen ? (
+                  <ChevronDown className="h-3 w-3 shrink-0" />
+                ) : (
+                  <ChevronRight className="h-3 w-3 shrink-0" />
+                )}
+              </button>
+
+              {shareOpen && (
+                <div
+                  data-testid="smart-filters-json-drawer"
+                  className="mt-1.5 space-y-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-1.5"
+                >
+                  <div className="grid grid-cols-2 gap-1">
+                    <button
+                      type="button"
+                      disabled={disabled || recipeState.recipes.length === 0}
+                      data-testid="smart-filters-json-export"
+                      onClick={() => {
+                        void handleExportJson();
+                      }}
+                      className={`flex h-[22px] items-center justify-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
+                    >
+                      <Copy className="h-3 w-3 shrink-0" />
+                      <span>JSON 書出</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={disabled || recipeState.recipes.length === 0}
+                      data-testid="smart-filters-json-download"
+                      onClick={handleDownloadJson}
+                      className={`flex h-[22px] items-center justify-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${DISABLED_BTN_CLASS}`}
+                    >
+                      <Download className="h-3 w-3 shrink-0" />
+                      <span>ファイル保存</span>
+                    </button>
+                  </div>
+
+                  <div className="flex items-center gap-1">
+                    <label className="flex min-w-0 flex-1 items-center gap-1 text-[10px] text-[var(--text-secondary)]">
+                      <span className="shrink-0">重複時</span>
+                      <select
+                        disabled={disabled}
+                        value={duplicateMode}
+                        onChange={(e) =>
+                          setDuplicateMode(e.target.value as SmartFilterDuplicateMode)
+                        }
+                        aria-label="重複レシピの取り込み方法"
+                        data-testid="smart-filters-json-duplicate-mode"
+                        className={`h-[22px] min-w-0 flex-1 rounded-[2px] border border-[var(--select-border)] bg-[var(--select-bg)] px-1 text-[10px] text-[var(--select-fg)] focus:border-[var(--accent-focus)] focus:outline-none ${DISABLED_BTN_CLASS}`}
+                      >
+                        <option value="skip">スキップ</option>
+                        <option value="rename">別名追加</option>
+                        <option value="overwrite">上書き</option>
+                      </select>
+                    </label>
+                    <input
+                      ref={fileInputRef}
+                      type="file"
+                      accept=".json,application/json"
+                      className="hidden"
+                      aria-label="レシピ JSON ファイルを選択"
+                      onChange={(e) => {
+                        void handleImportFile(e);
+                      }}
+                    />
+                    <button
+                      type="button"
+                      disabled={disabled}
+                      data-testid="smart-filters-json-file-btn"
+                      onClick={() => fileInputRef.current?.click()}
+                      className={`flex h-[22px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] ${DISABLED_BTN_CLASS}`}
+                    >
+                      <Upload className="h-3 w-3 shrink-0" />
+                      <span>ファイル</span>
+                    </button>
+                  </div>
+
+                  <textarea
+                    disabled={disabled}
+                    value={jsonText}
+                    onChange={(e) => setJsonText(e.target.value)}
+                    rows={4}
+                    placeholder="書き出した JSON をコピー、またはここに貼り付けて取り込み"
+                    aria-label="レシピ共有 JSON テキスト"
+                    data-testid="smart-filters-json-textarea"
+                    className={`w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-1.5 font-mono text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none ${DISABLED_BTN_CLASS}`}
+                  />
+
+                  <button
+                    type="button"
+                    disabled={disabled || jsonText.trim().length === 0}
+                    data-testid="smart-filters-json-import"
+                    onClick={() => handleImportJsonText(jsonText)}
+                    className={`flex h-[24px] w-full items-center justify-center gap-1 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
+                  >
+                    <Upload className="h-3 w-3 shrink-0" />
+                    <span>JSON を取り込み</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
     </section>
   );
 }

@@ -859,6 +859,50 @@ export function resetSmartFilterEntry(stack: SmartFilterStack, filterId: string)
   };
 }
 
+export function setAllSmartFiltersEnabled(
+  stack: SmartFilterStack,
+  enabled: boolean,
+): SmartFilterStack {
+  if (stack.filters.length === 0) return stack;
+  if (stack.filters.every((entry) => entry.enabled === enabled)) return stack;
+  return {
+    ...stack,
+    filters: stack.filters.map((entry) => ({ ...entry, enabled })),
+  };
+}
+
+export function clearSmartFilterStack(stack: SmartFilterStack): SmartFilterStack {
+  if (stack.filters.length === 0) return stack;
+  return {
+    ...stack,
+    filters: [],
+  };
+}
+
+export function cloneSmartFilterStackWithNewIds(stack: SmartFilterStack): SmartFilterStack {
+  return {
+    bypass: Boolean(stack.bypass),
+    filters: stack.filters.map((entry) => cloneSmartFilterEntry(entry)),
+  };
+}
+
+export function applySmartFilterStackMode(
+  current: SmartFilterStack,
+  incoming: SmartFilterStack,
+  mode: "replace" | "append",
+): SmartFilterStack {
+  if (mode === "replace") {
+    return cloneSmartFilterStackWithNewIds(incoming);
+  }
+  if (incoming.filters.length === 0) {
+    return current;
+  }
+  return {
+    ...current,
+    filters: [...current.filters, ...incoming.filters.map((entry) => cloneSmartFilterEntry(entry))],
+  };
+}
+
 export function hasActiveSmartFilters(stack: SmartFilterStack): boolean {
   if (stack.bypass) return false;
   return stack.filters.some((entry) => entry.enabled);
