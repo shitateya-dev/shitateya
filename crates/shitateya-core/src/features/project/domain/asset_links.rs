@@ -230,16 +230,23 @@ pub fn group_asset_references(
     entries: impl IntoIterator<Item = (String, AssetUser)>,
 ) -> Vec<AssetReference> {
     let mut grouped: Vec<AssetReference> = Vec::new();
+    let mut index_by_path: BTreeMap<String, usize> = BTreeMap::new();
     for (path, user) in entries {
-        if path.trim().is_empty() {
+        if path
+            .trim_matches(|ch: char| ch.is_whitespace() || ch == '\u{feff}')
+            .is_empty()
+        {
             continue;
         }
-        match grouped.iter_mut().find(|reference| reference.path == path) {
-            Some(reference) => reference.used_by.push(user),
-            None => grouped.push(AssetReference {
+        if let Some(&idx) = index_by_path.get(&path) {
+            grouped[idx].used_by.push(user);
+        } else {
+            let idx = grouped.len();
+            index_by_path.insert(path.clone(), idx);
+            grouped.push(AssetReference {
                 path,
                 used_by: vec![user],
-            }),
+            });
         }
     }
     grouped
@@ -267,6 +274,11 @@ pub fn normalize_lexically(path: &Path) -> PathBuf {
 
 /// 保存用の記録: プロジェクトのフォルダの中なら `/` 区切りの相対的な場所、外なら元の場所。
 pub fn portable_reference(absolute_path: &str, project_dir: &str) -> String {
+    if has_disallowed_single_line_char(absolute_path)
+        || has_disallowed_single_line_char(project_dir)
+    {
+        return absolute_path.to_string();
+    }
     let path = normalize_lexically(Path::new(absolute_path));
     let dir = normalize_lexically(Path::new(project_dir));
     match path.strip_prefix(&dir) {
@@ -281,7 +293,10 @@ pub fn portable_reference(absolute_path: &str, project_dir: &str) -> String {
 
 /// 記録された場所が相対的な場所か（`/` でも `\` でも区切れる）。
 pub fn is_relative_reference(stored: &str) -> bool {
-    let trimmed = stored.trim();
+    if has_disallowed_single_line_char(stored) {
+        return false;
+    }
+    let trimmed = trim_plain_horizontal_spaces(stored);
     !trimmed.is_empty()
         && !Path::new(trimmed).is_absolute()
         && !trimmed.starts_with('/')
@@ -291,7 +306,7 @@ pub fn is_relative_reference(stored: &str) -> bool {
 
 /// 相対的な記録を、基準のフォルダからの完全な場所へ戻す。
 pub fn resolve_reference(stored: &str, base_dir: &str) -> String {
-    if !is_relative_reference(stored) {
+    if has_disallowed_single_line_char(base_dir) || !is_relative_reference(stored) {
         return stored.to_string();
     }
     let mut joined = PathBuf::from(base_dir);
@@ -303,22 +318,13 @@ pub fn resolve_reference(stored: &str, base_dir: &str) -> String {
 
 /// まとめ先のフォルダ名（`<プロジェクト名>_assets`）。
 pub fn assets_folder_name(project_file_stem: &str) -> String {
-    let stem = project_file_stem.trim();
-    let stem = if stem.is_empty() { "project" } else { stem };
-    format!("{stem}_assets")
+    format!("{}_assets", sanitize_stem(project_file_stem, "project"))
 }
 
 /// 同じ名前のファイルがあるときに試す名前の順（`photo.png`, `photo_2.png`, `photo_3.png`, …）。
-pub fn candidate_file_names(file_name: &str) -> impl Iterator<Item = String> + '_ {
-    let path = Path::new(file_name);
-    let stem = path
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "asset".to_string());
-    let extension = path
-        .extension()
-        .map(|ext| format!(".{}", ext.to_string_lossy()));
-    (1u32..).map(move |n| {
+pub fn candidate_file_names(file_name: &str) -> impl Iterator<Item = String> {
+    let (stem, extension) = sanitize_filename_parts(file_name, "asset");
+    (1u64..).map(move |n| {
         let ext = extension.as_deref().unwrap_or("");
         if n == 1 {
             format!("{stem}{ext}")
@@ -331,16 +337,8 @@ pub fn candidate_file_names(file_name: &str) -> impl Iterator<Item = String> + '
 /// 付随ファイルを持つ 3D モデル（`.gltf` / `.obj`）を衝突時に隔離するサブフォルダ候補名
 /// （`scene`, `scene_2`, `scene_3`, …）。
 pub fn candidate_model_subdir_names(file_name: &str) -> impl Iterator<Item = String> {
-    let raw_stem = Path::new(file_name)
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let stem = if raw_stem.trim().is_empty() || raw_stem == "." || raw_stem == ".." {
-        "model".to_string()
-    } else {
-        raw_stem
-    };
-    (1u32..).map(move |n| {
+    let (stem, _) = sanitize_filename_parts(file_name, "model");
+    (1u64..).map(move |n| {
         if n == 1 {
             stem.clone()
         } else {
@@ -351,16 +349,8 @@ pub fn candidate_model_subdir_names(file_name: &str) -> impl Iterator<Item = Str
 
 /// バンドル内の `.sht` ファイル候補名（`variant.sht`, `variant_2.sht`, …）。
 pub fn candidate_project_file_names(file_name: &str) -> impl Iterator<Item = String> {
-    let raw_stem = Path::new(file_name)
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let stem = if raw_stem.trim().is_empty() || raw_stem == "." || raw_stem == ".." {
-        "project".to_string()
-    } else {
-        raw_stem
-    };
-    (1u32..).map(move |n| {
+    let (stem, _) = sanitize_filename_parts(file_name, "project");
+    (1u64..).map(move |n| {
         if n == 1 {
             format!("{stem}.sht")
         } else {
@@ -371,8 +361,7 @@ pub fn candidate_project_file_names(file_name: &str) -> impl Iterator<Item = Str
 
 /// 複数案バンドル内の各案専用設定マニフェスト名（`<bundled_stem>.settings_manifest.json`）。
 pub fn bundle_settings_manifest_filename(bundled_stem: &str) -> String {
-    let stem = bundled_stem.trim();
-    let stem = if stem.is_empty() { "project" } else { stem };
+    let stem = sanitize_stem(bundled_stem, "project");
     format!("{stem}.{PORTABLE_SETTINGS_MANIFEST_FILENAME}")
 }
 
@@ -387,13 +376,20 @@ pub fn compute_dedup_savings(
     } else {
         (
             saved,
-            (saved as f64 / naive_individual_bytes as f64) * 100.0,
+            ((saved as f64 / naive_individual_bytes as f64) * 100.0).clamp(0.0, 100.0),
         )
     }
 }
 
 /// 文字上（`normalize_lexically`）で `candidate` が `root` と同一またはその配下にあるか判定する。
 pub fn is_path_inside_or_equal(candidate: &Path, root: &Path) -> bool {
+    if candidate
+        .to_str()
+        .is_some_and(has_disallowed_single_line_char)
+        || root.to_str().is_some_and(has_disallowed_single_line_char)
+    {
+        return false;
+    }
     let norm_candidate = normalize_lexically(candidate);
     let norm_root = normalize_lexically(root);
     norm_candidate == norm_root || norm_candidate.starts_with(&norm_root)
@@ -424,13 +420,22 @@ pub fn match_relink_candidate(
     candidates: &[(String, u64)],
     expected_size: Option<u64>,
 ) -> RelinkMatch {
+    if has_disallowed_single_line_char(missing_path) {
+        return RelinkMatch::NotFound;
+    }
     let Some(wanted) = file_name_of(missing_path) else {
         return RelinkMatch::NotFound;
     };
-    let same_name: Vec<&(String, u64)> = candidates
+    let mut same_name: Vec<(String, u64)> = candidates
         .iter()
-        .filter(|(path, _)| file_name_of(path).as_deref() == Some(wanted.as_str()))
+        .filter(|(path, _)| {
+            !has_disallowed_single_line_char(path)
+                && file_name_of(path).as_deref() == Some(wanted.as_str())
+        })
+        .cloned()
         .collect();
+    same_name.sort();
+    same_name.dedup();
     match same_name.as_slice() {
         [] => RelinkMatch::NotFound,
         [(path, size)] => match expected_size {
@@ -446,10 +451,96 @@ pub fn match_relink_candidate(
 }
 
 fn file_name_of(path: &str) -> Option<String> {
+    if has_disallowed_single_line_char(path) {
+        return None;
+    }
     path.rsplit(['/', '\\'])
         .next()
-        .filter(|name| !name.is_empty())
+        .filter(|name| !name.is_empty() && *name != "." && *name != "..")
         .map(str::to_string)
+}
+
+fn is_disallowed_single_line_char(ch: char) -> bool {
+    ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}' | '\u{feff}')
+}
+
+fn is_disallowed_wavefront_line_char(ch: char) -> bool {
+    ch != '\t' && is_disallowed_single_line_char(ch)
+}
+
+fn has_disallowed_single_line_char(s: &str) -> bool {
+    s.chars().any(is_disallowed_single_line_char)
+}
+
+fn trim_plain_horizontal_spaces(s: &str) -> &str {
+    s.trim_matches(|ch: char| ch.is_whitespace() && !is_disallowed_single_line_char(ch))
+}
+
+fn trim_wavefront_horizontal(s: &str) -> &str {
+    s.trim_matches(|ch: char| ch.is_whitespace() && !is_disallowed_wavefront_line_char(ch))
+}
+
+fn trim_wavefront_horizontal_start(s: &str) -> &str {
+    s.trim_start_matches(|ch: char| ch.is_whitespace() && !is_disallowed_wavefront_line_char(ch))
+}
+
+fn strip_single_leading_bom(s: &str) -> &str {
+    s.strip_prefix('\u{feff}').unwrap_or(s)
+}
+
+fn has_uri_scheme_prefix(s: &str) -> bool {
+    (s.len() >= 5 && s.is_char_boundary(5) && s[..5].eq_ignore_ascii_case("data:"))
+        || s.contains("://")
+}
+
+fn sanitize_stem(raw: &str, fallback: &str) -> String {
+    let mut cleaned = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        if is_disallowed_single_line_char(ch) {
+            continue;
+        }
+        if matches!(ch, '/' | '\\') {
+            cleaned.push('_');
+        } else {
+            cleaned.push(ch);
+        }
+    }
+    let trimmed = trim_plain_horizontal_spaces(&cleaned);
+    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
+        fallback.to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn sanitize_filename_parts(file_name: &str, fallback_stem: &str) -> (String, Option<String>) {
+    let mut cleaned = String::with_capacity(file_name.len());
+    for ch in file_name.chars() {
+        if is_disallowed_single_line_char(ch) {
+            continue;
+        }
+        if matches!(ch, '/' | '\\') {
+            cleaned.push('_');
+        } else {
+            cleaned.push(ch);
+        }
+    }
+    let path = Path::new(&cleaned);
+    let raw_stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let trimmed_stem = trim_plain_horizontal_spaces(&raw_stem);
+    let stem = if trimmed_stem.is_empty() || trimmed_stem == "." || trimmed_stem == ".." {
+        fallback_stem.to_string()
+    } else {
+        trimmed_stem.to_string()
+    };
+    let extension = path
+        .extension()
+        .map(|ext| format!(".{}", ext.to_string_lossy()))
+        .filter(|ext| ext.len() > 1);
+    (stem, extension)
 }
 
 fn has_windows_drive_prefix(path: &str) -> bool {
@@ -495,15 +586,21 @@ impl super::ProjectDocument {
     pub fn remap_asset_paths(&mut self, remap: &AssetRemap) -> usize {
         let mut changed = 0;
         for layer in &mut self.layers {
-            if let Some(next) = layer.source_path.as_ref().and_then(|p| remap.get(p)) {
-                layer.source_path = Some(next.clone());
-                changed += 1;
+            if let Some(current) = layer.source_path.as_deref() {
+                if let Some(next) = remap.get(current) {
+                    if next != current {
+                        layer.source_path = Some(next.clone());
+                        changed += 1;
+                    }
+                }
             }
         }
         for asset in &mut self.media_pool {
             if let Some(next) = remap.get(&asset.path) {
-                asset.path = next.clone();
-                changed += 1;
+                if next != &asset.path {
+                    asset.path = next.clone();
+                    changed += 1;
+                }
             }
         }
         changed
@@ -524,7 +621,8 @@ pub fn extract_gltf_companion_uris(bytes: &[u8]) -> Vec<String> {
     let Ok(text) = std::str::from_utf8(bytes) else {
         return Vec::new();
     };
-    let Ok(root) = serde_json::from_str::<serde_json::Value>(text.trim_end_matches('\0')) else {
+    let clean = strip_single_leading_bom(text.trim_end_matches('\0'));
+    let Ok(root) = serde_json::from_str::<serde_json::Value>(clean) else {
         return Vec::new();
     };
     let mut out = Vec::new();
@@ -557,7 +655,8 @@ const MTL_TEXTURE_EXTENSIONS: &[&str] = &[
 ];
 
 fn ends_with_any_ext_ignore_case(value: &str, exts: &[&str]) -> bool {
-    let trimmed = value.trim_end();
+    let trimmed = value
+        .trim_end_matches(|ch: char| ch.is_whitespace() && !is_disallowed_wavefront_line_char(ch));
     exts.iter().any(|ext| {
         trimmed.len() >= ext.len()
             && trimmed.is_char_boundary(trimmed.len() - ext.len())
@@ -568,17 +667,23 @@ fn ends_with_any_ext_ignore_case(value: &str, exts: &[&str]) -> bool {
 /// 値に含まれるファイル名の一部としての `#` を保持しつつ、
 /// 既知の拡張子の後ろに空白付きで続く末尾 `#` コメントのみを除去する。
 fn strip_wavefront_inline_comment<'a>(raw: &'a str, known_exts: &[&str]) -> &'a str {
-    let trimmed = raw.trim();
+    let trimmed = trim_wavefront_horizontal(raw);
     for (idx, ch) in trimmed.char_indices() {
         if ch != '#' {
             continue;
         }
         let before = &trimmed[..idx];
-        if !before.chars().next_back().is_some_and(char::is_whitespace) {
+        if !before
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.is_whitespace() && !is_disallowed_wavefront_line_char(c))
+        {
             continue;
         }
-        let prefix = before.trim_end();
-        let after = trimmed[idx + 1..].trim_end();
+        let prefix = before
+            .trim_end_matches(|c: char| c.is_whitespace() && !is_disallowed_wavefront_line_char(c));
+        let after = trimmed[idx + 1..]
+            .trim_end_matches(|c: char| c.is_whitespace() && !is_disallowed_wavefront_line_char(c));
         if ends_with_any_ext_ignore_case(prefix, known_exts)
             && !ends_with_any_ext_ignore_case(after, known_exts)
         {
@@ -590,13 +695,13 @@ fn strip_wavefront_inline_comment<'a>(raw: &'a str, known_exts: &[&str]) -> &'a 
 
 /// 生スライスの先頭から 1 トークン（空白区切り）を切り出し、`(token, remainder)` を返す。
 fn split_first_token_preserve_rest(input: &str) -> Option<(&str, &str)> {
-    let trimmed = input.trim_start();
+    let trimmed = trim_wavefront_horizontal_start(input);
     if trimmed.is_empty() {
         return None;
     }
     let end = trimmed
         .char_indices()
-        .find(|(_, ch)| ch.is_whitespace())
+        .find(|(_, ch)| ch.is_whitespace() && !is_disallowed_wavefront_line_char(*ch))
         .map_or(trimmed.len(), |(idx, _)| idx);
     Some((&trimmed[..end], &trimmed[end..]))
 }
@@ -604,13 +709,13 @@ fn split_first_token_preserve_rest(input: &str) -> Option<(&str, &str)> {
 /// `.mtl` の `map_*` オプション引数を生スライス上で読み飛ばし、ファイル名先頭以降のスライスを返す。
 /// 連続空白を含むファイル名を潰さないよう `split_whitespace().join(" ")` は使わない。
 fn skip_mtl_map_options(raw_args: &str) -> &str {
-    let mut cursor = raw_args.trim_start();
+    let mut cursor = trim_wavefront_horizontal_start(raw_args);
     while let Some((tok, rest)) = split_first_token_preserve_rest(cursor) {
         match tok {
             "-blendu" | "-blendv" | "-bm" | "-boost" | "-cc" | "-clamp" | "-imfchan"
             | "-texres" => {
                 if let Some((_, after_val)) = split_first_token_preserve_rest(rest) {
-                    cursor = after_val.trim_start();
+                    cursor = trim_wavefront_horizontal_start(after_val);
                 } else {
                     return "";
                 }
@@ -626,7 +731,7 @@ fn skip_mtl_map_options(raw_args: &str) -> &str {
                         return "";
                     }
                 }
-                cursor = next.trim_start();
+                cursor = trim_wavefront_horizontal_start(next);
             }
             "-o" | "-s" | "-t" => {
                 let mut next = rest;
@@ -642,7 +747,7 @@ fn skip_mtl_map_options(raw_args: &str) -> &str {
                         break;
                     }
                 }
-                cursor = next.trim_start();
+                cursor = trim_wavefront_horizontal_start(next);
             }
             _ => break,
         }
@@ -656,13 +761,20 @@ pub fn extract_obj_mtllib_uris(bytes: &[u8]) -> Vec<String> {
         return Vec::new();
     };
     let mut out = Vec::new();
-    for raw_line in text.lines() {
-        let line = raw_line.trim_start();
+    for raw_line in strip_single_leading_bom(text).lines() {
+        if raw_line.chars().any(is_disallowed_wavefront_line_char) {
+            continue;
+        }
+        let line = trim_wavefront_horizontal_start(raw_line);
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
         if let Some(rest) = line.strip_prefix("mtllib") {
-            if rest.chars().next().is_some_and(char::is_whitespace) {
+            if rest
+                .chars()
+                .next()
+                .is_some_and(|ch| ch.is_whitespace() && !is_disallowed_wavefront_line_char(ch))
+            {
                 let cleaned = strip_wavefront_inline_comment(rest, OBJ_MTL_EXTENSIONS);
                 if !cleaned.is_empty() {
                     if let Some(rel) = safe_relative_companion_subpath(cleaned) {
@@ -683,8 +795,11 @@ pub fn extract_mtl_texture_uris(bytes: &[u8]) -> Vec<String> {
         return Vec::new();
     };
     let mut out = Vec::new();
-    for raw_line in text.lines() {
-        let line = raw_line.trim_start();
+    for raw_line in strip_single_leading_bom(text).lines() {
+        if raw_line.chars().any(is_disallowed_wavefront_line_char) {
+            continue;
+        }
+        let line = trim_wavefront_horizontal_start(raw_line);
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
@@ -709,20 +824,25 @@ pub fn extract_mtl_texture_uris(bytes: &[u8]) -> Vec<String> {
 
 /// URI をパーセントデコードし、親フォルダ配下に収まる安全な相対パスへ正規化する。
 pub fn safe_relative_companion_subpath(raw_uri: &str) -> Option<String> {
-    let trimmed = raw_uri.trim();
-    if trimmed.is_empty()
-        || trimmed.contains('\0')
-        || (trimmed.len() >= 5 && trimmed[..5].eq_ignore_ascii_case("data:"))
-        || trimmed.contains("://")
-        || !is_relative_reference(trimmed)
+    if has_disallowed_single_line_char(raw_uri) {
+        return None;
+    }
+    let trimmed = trim_plain_horizontal_spaces(raw_uri);
+    if trimmed.is_empty() || has_uri_scheme_prefix(trimmed) || !is_relative_reference(trimmed) {
+        return None;
+    }
+    let decoded = percent_decode_uri_string(trimmed)?;
+    if has_disallowed_single_line_char(&decoded) {
+        return None;
+    }
+    let decoded_trimmed = trim_plain_horizontal_spaces(&decoded);
+    if decoded_trimmed.is_empty()
+        || has_uri_scheme_prefix(decoded_trimmed)
+        || !is_relative_reference(decoded_trimmed)
     {
         return None;
     }
-    let decoded = percent_decode_uri_string(trimmed);
-    if decoded.contains('\0') {
-        return None;
-    }
-    let normalized = normalize_lexically(Path::new(&decoded.replace('\\', "/")));
+    let normalized = normalize_lexically(Path::new(&decoded_trimmed.replace('\\', "/")));
     let mut segments = Vec::new();
     for comp in normalized.components() {
         match comp {
@@ -734,11 +854,15 @@ pub fn safe_relative_companion_subpath(raw_uri: &str) -> Option<String> {
     if segments.is_empty() {
         None
     } else {
-        Some(segments.join("/"))
+        let joined = segments.join("/");
+        if has_uri_scheme_prefix(&joined) || !is_relative_reference(&joined) {
+            return None;
+        }
+        Some(joined)
     }
 }
 
-fn percent_decode_uri_string(input: &str) -> String {
+fn percent_decode_uri_string(input: &str) -> Option<String> {
     let raw = input.as_bytes();
     let mut out = Vec::with_capacity(raw.len());
     let mut i = 0;
@@ -755,5 +879,5 @@ fn percent_decode_uri_string(input: &str) -> String {
         out.push(raw[i]);
         i += 1;
     }
-    String::from_utf8(out).unwrap_or_else(|_| input.to_string())
+    String::from_utf8(out).ok()
 }
