@@ -894,7 +894,7 @@ impl PreviewCachePlanner {
                 unit: "%".to_string(),
                 before_value: before_hit_ratio * 100.0,
                 after_value: after_hit_ratio * 100.0,
-                budget_limit: safe_metric(budgets.min_cache_hit_ratio_after_edit) * 100.0,
+                budget_limit: safe_metric(budgets.min_cache_hit_ratio_after_edit * 100.0),
                 delta_value: safe_diff(after_hit_ratio, before_hit_ratio) * 100.0,
                 improvement_ratio: safe_diff(after_hit_ratio, before_hit_ratio),
                 within_budget: hit_ratio_within_budget,
@@ -1016,6 +1016,7 @@ pub fn slice_sequence_for_preview_segment(
     let same_track_pairs = plan_same_track_transitions(&transition_inputs);
 
     // 1. Identify overlapping clip IDs (including outgoing clips paired with overlapping transitions).
+    let rate = sequence.rational_fps();
     let mut included_clip_ids: BTreeSet<&str> = BTreeSet::new();
     for entry in &renderable {
         let clip = entry.clip;
@@ -1023,7 +1024,8 @@ pub fn slice_sequence_for_preview_segment(
             .iter()
             .find(|pair| pair.track_id == entry.track.id && pair.outgoing_clip_id == clip.id);
         let visible_end_ms =
-            visual_clip_visible_end_ms(clip.start_ms, clip.duration_ms, outgoing_pair);
+            visual_clip_visible_end_ms(clip.start_ms, clip.duration_ms, outgoing_pair)
+                .max(clip.effective_end_ms_rational(rate));
         if ranges_overlap(clip.start_ms, visible_end_ms, seg_start_ms, clamped_end) {
             included_clip_ids.insert(clip.id.as_str());
         }
@@ -1755,7 +1757,9 @@ fn resample_model3d_spec(
                     .get(idx + 1)
                     .map_or(window_duration_ms, |next| next.time_ms);
                 if knot.hold {
-                    resampled.push(knot.clone());
+                    let mut held = knot.clone();
+                    held.easing = EasingKind::Linear;
+                    resampled.push(held);
                     continue;
                 }
                 let mut cur = knot.clone();

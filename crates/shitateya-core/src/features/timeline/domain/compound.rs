@@ -934,6 +934,7 @@ impl TimelineSequence {
         clip_id: &str,
         new_name: Option<String>,
     ) -> Result<CompoundClipDefinition, TimelineError> {
+        self.validate_compound_clips()?;
         let (track_idx, clip_idx) = self.find_compound_proxy_indices(track_id, clip_id)?;
         let proxy = self.tracks[track_idx].clips[clip_idx].clone();
         let source_compound_id = proxy
@@ -1345,73 +1346,53 @@ impl TimelineSequence {
         };
 
         for cid in &selected_clip_ids {
-            if let Some(v) = self.clip_blend_modes.remove(cid) {
+            if let Some(v) = self.clip_blend_modes.get(cid).copied() {
                 def.clip_blend_modes.insert(cid.clone(), v);
             }
-            if let Some(v) = self.clip_audio_dsp.remove(cid) {
+            if let Some(v) = self.clip_audio_dsp.get(cid).cloned() {
                 def.clip_audio_dsp.insert(cid.clone(), v);
             }
-            if let Some(v) = self.clip_model3d.remove(cid) {
+            if let Some(v) = self.clip_model3d.get(cid).cloned() {
                 def.clip_model3d.insert(cid.clone(), v);
             }
-            if let Some(v) = self.clip_scene_overlays.remove(cid) {
+            if let Some(v) = self.clip_scene_overlays.get(cid).cloned() {
                 def.clip_scene_overlays.insert(cid.clone(), v);
             }
-            if let Some(v) = self.clip_advanced_color.remove(cid) {
+            if let Some(v) = self.clip_advanced_color.get(cid).cloned() {
                 def.clip_advanced_color.insert(cid.clone(), v);
             }
-            if let Some(v) = self.clip_keyers.remove(cid) {
+            if let Some(v) = self.clip_keyers.get(cid).cloned() {
                 def.clip_keyers.insert(cid.clone(), v);
             }
-            if let Some(v) = self.clip_motion_tracking.remove(cid) {
+            if let Some(v) = self.clip_motion_tracking.get(cid).cloned() {
                 def.clip_motion_tracking.insert(cid.clone(), v);
             }
-            if let Some(v) = self.clip_scene_settings.remove(cid) {
+            if let Some(v) = self.clip_scene_settings.get(cid).cloned() {
                 def.clip_scene_settings.insert(cid.clone(), v);
             }
-            if let Some(v) = self.clip_image_sequences.remove(cid) {
+            if let Some(v) = self.clip_image_sequences.get(cid).cloned() {
                 def.clip_image_sequences.insert(cid.clone(), v);
             }
         }
 
-        let mut remaining_splits = Vec::with_capacity(self.audio_split_edits.len());
-        for edit in self.audio_split_edits.drain(..) {
-            if selected_clip_ids.contains(&edit.clip_id) {
-                def.audio_split_edits.push(edit);
-            } else {
-                remaining_splits.push(edit);
-            }
-        }
-        self.audio_split_edits = remaining_splits;
-
-        let mut remaining_ramps = Vec::with_capacity(self.speed_ramps.len());
-        for ramp in self.speed_ramps.drain(..) {
-            if selected_clip_ids.contains(&ramp.clip_id) {
-                def.speed_ramps.push(ramp);
-            } else {
-                remaining_ramps.push(ramp);
-            }
-        }
-        self.speed_ramps = remaining_ramps;
-
-        let mut remaining_styled = Vec::with_capacity(self.styled_transitions.len());
-        for tr in self.styled_transitions.drain(..) {
-            if selected_clip_ids.contains(&tr.clip_id) {
-                def.styled_transitions.push(tr);
-            } else {
-                remaining_styled.push(tr);
-            }
-        }
-        self.styled_transitions = remaining_styled;
-
-        def.validate(&compound_id)?;
-
-        // Remove selected clips from parent tracks and insert the proxy clip on host_track_idx.
-        for track in &mut self.tracks {
-            track
-                .clips
-                .retain(|clip| !selection_keys.contains(&(track.id.clone(), clip.id.clone())));
-        }
+        def.audio_split_edits = self
+            .audio_split_edits
+            .iter()
+            .filter(|edit| selected_clip_ids.contains(&edit.clip_id))
+            .cloned()
+            .collect();
+        def.speed_ramps = self
+            .speed_ramps
+            .iter()
+            .filter(|ramp| selected_clip_ids.contains(&ramp.clip_id))
+            .cloned()
+            .collect();
+        def.styled_transitions = self
+            .styled_transitions
+            .iter()
+            .filter(|tr| selected_clip_ids.contains(&tr.clip_id))
+            .cloned()
+            .collect();
 
         let proxy_clip = TimelineClip {
             id: compound_id.clone(),
@@ -1435,7 +1416,32 @@ impl TimelineSequence {
             duration_frames: None,
             source_in_frame: None,
         };
+        def.validate(&compound_id)?;
         proxy_clip.validate()?;
+
+        // Commit state mutations only after both definition and proxy validations succeed.
+        for cid in &selected_clip_ids {
+            self.clip_blend_modes.remove(cid);
+            self.clip_audio_dsp.remove(cid);
+            self.clip_model3d.remove(cid);
+            self.clip_scene_overlays.remove(cid);
+            self.clip_advanced_color.remove(cid);
+            self.clip_keyers.remove(cid);
+            self.clip_motion_tracking.remove(cid);
+            self.clip_scene_settings.remove(cid);
+            self.clip_image_sequences.remove(cid);
+        }
+        self.audio_split_edits
+            .retain(|edit| !selected_clip_ids.contains(&edit.clip_id));
+        self.speed_ramps
+            .retain(|ramp| !selected_clip_ids.contains(&ramp.clip_id));
+        self.styled_transitions
+            .retain(|tr| !selected_clip_ids.contains(&tr.clip_id));
+        for track in &mut self.tracks {
+            track
+                .clips
+                .retain(|clip| !selection_keys.contains(&(track.id.clone(), clip.id.clone())));
+        }
         self.tracks[host_track_idx].clips.push(proxy_clip);
         self.tracks[host_track_idx].sort_clips();
         self.compound_definitions
@@ -2013,6 +2019,11 @@ impl TimelineSequence {
                                 synth.visible = visible;
                                 synth.muted = muted;
                                 synth.solo = parent_track.solo || nested_track.solo;
+                                synth.volume_db = finite_or(nested_track.volume_db, 0.0)
+                                    .clamp(MIN_AUDIO_GAIN_DB, MAX_AUDIO_GAIN_DB);
+                                synth.gain_db = finite_or(nested_track.gain_db, 0.0)
+                                    .clamp(MIN_AUDIO_GAIN_DB, MAX_AUDIO_GAIN_DB);
+                                synth.pan = finite_or(nested_track.pan, 0.0).clamp(-1.0, 1.0);
                                 synth.clips = expanded_clips;
                                 synth.subtitle_cues.clear();
                                 synth.sort_clips();
@@ -2044,6 +2055,7 @@ impl TimelineSequence {
                                 MIN_AUDIO_GAIN_DB,
                                 MAX_AUDIO_GAIN_DB,
                             );
+                            synth.pan = finite_or(nested_track.pan, 0.0).clamp(-1.0, 1.0);
                             synth.clips = expanded_clips;
                             synth.subtitle_cues.clear();
                             synth.sort_clips();

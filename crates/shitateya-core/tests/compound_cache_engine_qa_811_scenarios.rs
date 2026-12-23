@@ -327,6 +327,19 @@ fn scenario_1_compound_cycles_diamonds_deep_chains_empty_uris_and_rollback() {
         .is_err());
     assert_eq!(seq, before);
 
+    // 2nd-level nesting (A -> B, A != B) rejected by both validate methods.
+    let mut seq_2nd = seq_with_tracks(vec![empty_track("v1", TrackKind::Video)]);
+    let def_a = make_def_pointing_to("comp_a", &["comp_b"]);
+    let def_b = make_def_pointing_to("comp_b", &[]);
+    assert!(def_a.validate("comp_a").is_err());
+    seq_2nd
+        .compound_definitions
+        .insert("comp_a".to_string(), def_a);
+    seq_2nd
+        .compound_definitions
+        .insert("comp_b".to_string(), def_b);
+    assert!(seq_2nd.validate_compound_clips().is_err());
+
     // Pre-corrupted unrelated definition must prevent mutation in place / duplicate / create.
     let mut v1 = empty_track("v1", TrackKind::Video);
     v1.clips.push(base_clip("p_clip", "p.mp4", 0, 1000));
@@ -395,6 +408,52 @@ fn scenario_1_compound_cycles_diamonds_deep_chains_empty_uris_and_rollback() {
         })
         .is_err());
     assert_eq!(seq_corrupt, snap);
+
+    // Rollback when def.validate fails inside create_compound_clip (invalid side-table entry).
+    let mut v_crb = empty_track("v1", TrackKind::Video);
+    v_crb.clips.push(base_clip("crb_clip", "p.mp4", 0, 1000));
+    let mut seq_crb = seq_with_tracks(vec![v_crb]);
+    seq_crb.clip_blend_modes.insert(
+        "crb_clip".to_string(),
+        shitateya_core::features::timeline::domain::TimelineBlendMode::Multiply,
+    );
+    seq_crb.audio_split_edits.push(AudioSplitEdit {
+        clip_id: "crb_clip".to_string(),
+        audio_lead_in_ms: 50,
+        audio_trail_out_ms: 0,
+        detached: false,
+        detached_start_ms: None,
+        detached_duration_ms: None,
+        audio_source_path: None,
+        audio_gain_db: 0.0,
+        fade_in_ms: 0,
+        fade_out_ms: 0,
+        muted: false,
+    });
+    seq_crb.speed_ramps.push(SpeedRampSpec::new(
+        "crb_clip",
+        vec![SpeedRampSegment::new(0, 1000, -1.0)],
+    ));
+    seq_crb.styled_transitions.push(StyledTransitionSpec {
+        clip_id: "crb_clip".to_string(),
+        style: TransitionStyle::CrossDissolve,
+        duration_ms: 200,
+        intensity: 1.0,
+        color_hex: None,
+        angle_deg: None,
+    });
+    let snap_crb = seq_crb.clone();
+    assert!(seq_crb
+        .create_compound_clip(CreateCompoundClipSpec {
+            compound_id: Some("new_crb".to_string()),
+            name: Some("New".to_string()),
+            selections: vec![CompoundClipSelectionRef {
+                track_id: "v1".to_string(),
+                clip_id: "crb_clip".to_string(),
+            }],
+        })
+        .is_err());
+    assert_eq!(seq_crb, snap_crb);
 
     // Rollback on def.validate failure inside insert / upsert / update.
     let mut t_rb = empty_track("v1", TrackKind::Video);
@@ -549,6 +608,18 @@ fn scenario_2_non_finite_and_overflow_sanitization_in_compound_and_slice() {
     assert!((adj_res.saturation - 0.0).abs() < 1e-9);
     assert!((adj_res.temperature - 0.2).abs() < 1e-9);
     assert!((adj_res.tint - (-0.3)).abs() < 1e-9);
+    let exp_ov = compose_clip_adjustment(
+        &ClipColorAdjustment {
+            exposure: 1e308,
+            ..ClipColorAdjustment::default()
+        },
+        &ClipColorAdjustment {
+            exposure: 1e308,
+            ..ClipColorAdjustment::default()
+        },
+    );
+    assert!(exp_ov.validate().is_ok());
+    assert!((exp_ov.exposure - 5.0).abs() < 1e-9);
 
     // 2.3 Non-finite audio gain / volume / track gain (+Inf + -Inf cancellation) on flatten.
     let mut v1 = empty_track("v1", TrackKind::Video);
@@ -736,7 +807,7 @@ fn scenario_3_head_trim_keyframes_decompose_parity_track_merge_and_rational_sync
     );
 
     // 3.2 Decompose parity vs flatten (trim, transform, adjustment, mute, gain, fit_mode, side-tables, nested subtitles & adjustments).
-    let mut c_out = base_clip("c_out", "out.mp4", 0, 500);
+    let c_out = base_clip("c_out", "out.mp4", 0, 500);
     let mut c_in = base_clip("c_in", "in.mp4", 800, 3000);
     c_in.transform = ClipTransform {
         zoom: 1.5,
@@ -751,8 +822,7 @@ fn scenario_3_head_trim_keyframes_decompose_parity_track_merge_and_rational_sync
     c_in.audio_gain_db = -3.0;
     c_in.fit_mode = Some(ClipFitMode::Contain);
     let mut def_dec_v = empty_track("v1", TrackKind::Video);
-    def_dec_v.clips = vec![c_out.clone(), c_in.clone()];
-    c_out.source_in_ms = 0;
+    def_dec_v.clips = vec![c_out, c_in.clone()];
     let mut def_dec_s = empty_track("sub_nested", TrackKind::Subtitle);
     def_dec_s.subtitle_cues = vec![
         make_cue("cue_out", 0, 400, "trimmed out"),
@@ -906,6 +976,13 @@ fn scenario_3_head_trim_keyframes_decompose_parity_track_merge_and_rational_sync
         kind: TransitionKind::Fade,
         duration_ms: 200,
     });
+    ut_child.keyframes.push(KeyframeSpec {
+        id: "ut_kf".to_string(),
+        property: KeyframeProperty::Opacity,
+        time_ms: 200,
+        value: 0.7,
+        easing: EasingKind::Linear,
+    });
     ut_child.sync_ms_from_frames_rational(rate);
     let mut ut_nv = empty_track("v1", TrackKind::Video);
     ut_nv.clips.push(ut_child.clone());
@@ -914,7 +991,7 @@ fn scenario_3_head_trim_keyframes_decompose_parity_track_merge_and_rational_sync
     ut_proxy.start_frame = Some(100);
     ut_proxy.duration_frames = Some(48);
     ut_proxy.sync_ms_from_frames_rational(rate);
-    ut_pv.clips.push(ut_proxy);
+    ut_pv.clips.push(ut_proxy.clone());
     let mut seq_ut = TimelineSequence::default_studio_layout("ut".to_string(), 1280, 720, 24);
     seq_ut.fps_num = Some(rate.num);
     seq_ut.fps_den = Some(rate.den);
@@ -929,6 +1006,12 @@ fn scenario_3_head_trim_keyframes_decompose_parity_track_merge_and_rational_sync
     assert_eq!(ut_restored.start_frame, Some(110));
     assert_eq!(ut_restored.duration_frames, Some(24));
     assert_eq!(ut_restored.source_in_frame, Some(5));
+    assert_eq!(ut_restored.start_ms, rate.frame_to_time_ms(110));
+    assert_eq!(
+        ut_restored.duration_ms,
+        rate.frame_to_time_ms(134) - rate.frame_to_time_ms(110)
+    );
+    assert_eq!(ut_restored.keyframes, ut_child.keyframes);
     assert_eq!(ut_restored.fade_in_ms, 120);
     assert_eq!(ut_restored.fade_out_ms, 150);
     assert_eq!(ut_restored.transition_in, ut_child.transition_in);
@@ -1604,10 +1687,18 @@ fn scenario_4_preview_cache_header_dependencies_invalidation_resampling_and_budg
             },
         ),
         (
+            valid_before.clone(),
+            valid_after.clone(),
+            CacheBudgetThresholds {
+                min_cache_hit_ratio_after_edit: 1.5,
+                ..no_imp_budget.clone()
+            },
+        ),
+        (
             valid_before,
             valid_after,
             CacheBudgetThresholds {
-                min_cache_hit_ratio_after_edit: 1.5,
+                min_cache_hit_ratio_after_edit: 1e308,
                 ..no_imp_budget
             },
         ),
@@ -1621,5 +1712,105 @@ fn scenario_4_preview_cache_header_dependencies_invalidation_resampling_and_budg
         assert_all_verdicts_finite(&rep);
         seen_fails.insert(idx);
     }
-    assert_eq!(seen_fails.len(), 9);
+    assert_eq!(seen_fails.len(), 10);
+
+    // Rational compound_ranges (`includes_compound_clip`), slice rational-end parity,
+    // depth plane on transition-extended outgoing clip, and rational FPS hash invalidation.
+    let rate = RationalFps::FPS_23_976;
+    let mut cr_v = empty_track("v1", TrackKind::Video);
+    let mut cr_proxy = base_clip("cr_p", "compound://cmp_cr", 0, 1900);
+    cr_proxy.start_frame = Some(0);
+    cr_proxy.duration_frames = Some(50); // ~2085ms > 2000ms segment boundary
+    let mut cr_leaf_v = empty_track("v1", TrackKind::Video);
+    cr_leaf_v.clips.push(base_clip("cr_l", "leaf.mp4", 0, 1900));
+    cr_v.clips.push(cr_proxy);
+    cr_v.clips.push(base_clip("cr_tail", "tail.mp4", 2100, 500));
+    let mut seq_cr = TimelineSequence::default_studio_layout("cr".to_string(), 320, 180, 24);
+    seq_cr.fps_num = Some(rate.num);
+    seq_cr.fps_den = Some(rate.den);
+    seq_cr.tracks = vec![cr_v];
+    seq_cr.compound_definitions.insert(
+        "cmp_cr".to_string(),
+        empty_def("cmp_cr", 2100, vec![cr_leaf_v]),
+    );
+    let cr_deps = PreviewCachePlanner::collect_segment_dependencies(&seq_cr, 2000);
+    assert!(cr_deps.len() >= 2 && cr_deps[1].includes_compound_clip);
+
+    // Slice parity for fractional-FPS clip extending past end_ms() into [2000, 4000).
+    let mut sr_v = empty_track("v1", TrackKind::Video);
+    let mut sr_clip = base_clip("sr_c", "sr.mp4", 0, 1900);
+    sr_clip.start_frame = Some(0);
+    sr_clip.duration_frames = Some(50); // ~2085ms > 2000ms
+    sr_v.clips.push(sr_clip);
+    let mut seq_sr = TimelineSequence::default_studio_layout("sr".to_string(), 320, 180, 24);
+    seq_sr.fps_num = Some(rate.num);
+    seq_sr.fps_den = Some(rate.den);
+    seq_sr.tracks = vec![sr_v];
+    let sliced_sr = slice_sequence_for_preview_segment(&seq_sr, 2000, 4000);
+    assert!(
+        sliced_sr.sequence.tracks[0]
+            .clips
+            .iter()
+            .any(|c| c.id == "sr_c"),
+        "slice must include clip whose rational end crosses into segment 1"
+    );
+
+    // Depth plane on transition-extended outgoing clip invalidates segment 1.
+    let mut dtr_v = empty_track("v1", TrackKind::Video);
+    dtr_v.clips.push(base_clip("d_out", "dout.mp4", 0, 1800));
+    let mut d_in = base_clip("d_in", "din.mp4", 1800, 1000);
+    d_in.transition_in = Some(TransitionSpec {
+        kind: TransitionKind::Fade,
+        duration_ms: 800,
+    });
+    dtr_v.clips.push(d_in);
+    let mut seq_dtr = seq_with_tracks(vec![dtr_v]);
+    seq_dtr.depth_camera = Some(DepthCameraSpec {
+        enabled: true,
+        ..DepthCameraSpec::default()
+    });
+    seq_dtr.clip_depth_planes.insert(
+        "d_out".to_string(),
+        ClipDepthPlaneSpec {
+            enabled: true,
+            depth_z: 0.5,
+            ..ClipDepthPlaneSpec::default()
+        },
+    );
+    let mut seq_dtr2 = seq_dtr.clone();
+    seq_dtr2
+        .clip_depth_planes
+        .get_mut("d_out")
+        .expect("d_out plane")
+        .depth_z = 2.0;
+    let p_dtr1 =
+        PreviewCachePlanner::build_plan(&seq_dtr, 320, 180, None, 2000, &BTreeMap::new(), |_| {
+            PreviewCacheSegmentState::Pending
+        });
+    let p_dtr2 =
+        PreviewCachePlanner::build_plan(&seq_dtr2, 320, 180, None, 2000, &BTreeMap::new(), |_| {
+            PreviewCacheSegmentState::Pending
+        });
+    assert_ne!(p_dtr1.segments[0].hash, p_dtr2.segments[0].hash);
+    assert_ne!(p_dtr1.segments[1].hash, p_dtr2.segments[1].hash);
+
+    // Rational fps_num / fps_den change invalidates segment hash.
+    let mut seq_fps_a = TimelineSequence::default_studio_layout("fps".to_string(), 320, 180, 24);
+    let mut fps_v = empty_track("v1", TrackKind::Video);
+    fps_v.clips.push(base_clip("fc", "fc.mp4", 0, 2000));
+    seq_fps_a.tracks = vec![fps_v];
+    seq_fps_a.fps_num = Some(24);
+    seq_fps_a.fps_den = Some(1);
+    let mut seq_fps_b = seq_fps_a.clone();
+    seq_fps_b.fps_num = Some(24_000);
+    seq_fps_b.fps_den = Some(1_001);
+    let pf_a =
+        PreviewCachePlanner::build_plan(&seq_fps_a, 320, 180, None, 2000, &BTreeMap::new(), |_| {
+            PreviewCacheSegmentState::Pending
+        });
+    let pf_b =
+        PreviewCachePlanner::build_plan(&seq_fps_b, 320, 180, None, 2000, &BTreeMap::new(), |_| {
+            PreviewCacheSegmentState::Pending
+        });
+    assert_ne!(pf_a.segments[0].hash, pf_b.segments[0].hash);
 }
