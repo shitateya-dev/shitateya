@@ -246,6 +246,13 @@ fn try_read_validated_svg_file(path: &Path, header: &[u8]) -> Result<Option<Vec<
     Ok(None)
 }
 
+/// Rejects non-`.svg` image files whose bytes are disguised SVG markup (including long XML prologs).
+pub fn reject_disguised_svg_file(path: &Path) -> Result<(), String> {
+    let header = read_header_prefix(path, 1024)?;
+    let _ = try_read_validated_svg_file(path, &header)?;
+    Ok(())
+}
+
 /// Decodes in-memory image bytes (AVIF via Pure-Rust `heifer`, SVG via `resvg`, other formats via `image`).
 pub fn decode_image_bytes(bytes: &[u8]) -> Result<DynamicImage, String> {
     if is_avif_bytes(bytes) {
