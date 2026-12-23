@@ -49,6 +49,7 @@ struct OverlayFifoPaths<'a> {
     depth_camera: Option<&'a Path>,
 }
 static TEMP_AUDIO_COUNTER: AtomicU64 = AtomicU64::new(1);
+const MAX_EXCLUSIVE_SCRATCH_ATTEMPTS: usize = 1024;
 
 /// 合成の出口の後ろの仕上げと、書き出す先（成功するまでは一時ファイル）。
 struct OutputFinish<'a> {
@@ -190,7 +191,7 @@ impl FfmpegVideoExporter {
         let (subtitle_overlays, karaoke_session) =
             if plan.include_subtitles && !plan.subtitle_cues.is_empty() {
                 progress.emit(5, "字幕オーバーレイを生成中...", 0, None);
-                let overlay_dir = create_temp_overlay_dir(&plan.project_id);
+                let overlay_dir = create_temp_overlay_dir(&plan.project_id)?;
                 scratch.overlay_dir = Some(overlay_dir.clone());
                 prepare_subtitle_overlays(plan, &overlay_dir)?
             } else {
@@ -338,7 +339,7 @@ impl FfmpegVideoExporter {
         let mut scratch = SubtitleScratch::default();
         let (subtitle_overlays, karaoke_session) =
             if plan.include_subtitles && !plan.subtitle_cues.is_empty() {
-                let overlay_dir = create_temp_overlay_dir(&plan.project_id);
+                let overlay_dir = create_temp_overlay_dir(&plan.project_id)?;
                 scratch.overlay_dir = Some(overlay_dir.clone());
                 prepare_subtitle_overlays(plan, &overlay_dir)?
             } else {
@@ -1321,14 +1322,29 @@ fn verify_published_output(output_path: &Path) -> Result<u64, TimelineError> {
     }
     Ok(metadata.len())
 }
-fn create_temp_overlay_dir(project_id: &str) -> PathBuf {
-    let seq = TEMP_OVERLAY_COUNTER.fetch_add(1, Ordering::Relaxed);
+fn create_temp_overlay_dir(project_id: &str) -> Result<PathBuf, TimelineError> {
     let pid = std::process::id();
     let safe_id: String = project_id
         .chars()
         .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '_' })
         .collect();
-    std::env::temp_dir().join(format!("shitateya_sub_overlays_{safe_id}_{pid}_{seq}"))
+    let temp_root = std::env::temp_dir();
+    for _ in 0..MAX_EXCLUSIVE_SCRATCH_ATTEMPTS {
+        let seq = TEMP_OVERLAY_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = temp_root.join(format!("shitateya_sub_overlays_{safe_id}_{pid}_{seq}"));
+        match fs::create_dir(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => {
+                return Err(TimelineError::Export(format!(
+                    "字幕オーバーレイ用の一時フォルダを作成できませんでした: {err}"
+                )));
+            }
+        }
+    }
+    Err(TimelineError::Export(
+        "字幕オーバーレイ用の一時フォルダを確保できませんでした".to_string(),
+    ))
 }
 
 #[derive(Default)]
@@ -1344,19 +1360,37 @@ impl Drop for MixedAudioScratch {
     }
 }
 
-fn write_mixed_pcm_temp(project_id: &str, samples: &[f32]) -> Result<PathBuf, TimelineError> {
-    let seq = TEMP_AUDIO_COUNTER.fetch_add(1, Ordering::Relaxed);
+fn reserve_mixed_pcm_temp(project_id: &str) -> Result<(PathBuf, fs::File), TimelineError> {
     let pid = std::process::id();
     let safe_id: String = project_id
         .chars()
         .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '_' })
         .collect();
-    let path = std::env::temp_dir().join(format!("shitateya_audio_mix_{safe_id}_{pid}_{seq}.f32"));
-    let mut file = fs::File::create(&path).map_err(|err| {
-        TimelineError::Export(format!(
-            "音声ミックス一時ファイルを作成できませんでした: {err}"
-        ))
-    })?;
+    let temp_root = std::env::temp_dir();
+    for _ in 0..MAX_EXCLUSIVE_SCRATCH_ATTEMPTS {
+        let seq = TEMP_AUDIO_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let candidate = temp_root.join(format!("shitateya_audio_mix_{safe_id}_{pid}_{seq}.f32"));
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(file) => return Ok((candidate, file)),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => {
+                return Err(TimelineError::Export(format!(
+                    "音声ミックス一時ファイルを作成できませんでした: {err}"
+                )));
+            }
+        }
+    }
+    Err(TimelineError::Export(
+        "音声ミックス一時ファイルを確保できませんでした".to_string(),
+    ))
+}
+
+fn write_mixed_pcm_temp(project_id: &str, samples: &[f32]) -> Result<PathBuf, TimelineError> {
+    let (path, mut file) = reserve_mixed_pcm_temp(project_id)?;
     let mut bytes = Vec::with_capacity(std::mem::size_of_val(samples));
     for &sample in samples {
         bytes.extend_from_slice(&sample.to_le_bytes());
