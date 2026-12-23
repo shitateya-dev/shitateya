@@ -513,11 +513,19 @@ pub struct SubtitleMotion {
     pub opacity: f64,
 }
 
+fn finite_or(value: f64, fallback: f64) -> f64 {
+    if value.is_finite() {
+        value
+    } else {
+        fallback
+    }
+}
+
 impl SubtitleMotion {
     /// Vertical placement in whole pixels, rounded the way FFmpeg's `overlay`
     /// places a picture on a 4:2:0 frame (truncate, then to an even row).
     pub fn overlay_offset_y(&self) -> i64 {
-        (self.offset_y_px.trunc() as i64) & !1
+        (finite_or(self.offset_y_px, 0.0).trunc() as i64) & !1
     }
 }
 
@@ -561,47 +569,83 @@ impl SubtitleMotionPlan {
 
     /// Evaluates the motion `time_ms` into the timeline.
     pub fn at(&self, time_ms: u32) -> SubtitleMotion {
-        let elapsed = (f64::from(time_ms) / 1_000.0 - self.start_sec).clamp(0.0, self.duration_sec);
+        let start_sec = finite_or(self.start_sec, 0.0).max(0.0);
+        let duration_sec = finite_or(self.duration_sec, 0.0).max(0.0);
+        let fade_in_sec = finite_or(self.fade_in_sec, 0.0).max(0.0);
+        let fade_out_sec = finite_or(self.fade_out_sec, 0.0).max(0.0);
+        let elapsed =
+            finite_or(f64::from(time_ms) / 1_000.0 - start_sec, 0.0).clamp(0.0, duration_sec);
         let mut opacity = 1.0_f64;
-        if self.fade_in_sec > 0.0 {
-            opacity *= (elapsed / self.fade_in_sec).clamp(0.0, 1.0);
+        if fade_in_sec > 0.0 {
+            opacity *= finite_or(elapsed / fade_in_sec, 1.0).clamp(0.0, 1.0);
         }
-        if self.fade_out_sec > 0.0 {
-            opacity *= ((self.duration_sec - elapsed) / self.fade_out_sec).clamp(0.0, 1.0);
+        if fade_out_sec > 0.0 {
+            opacity *= finite_or((duration_sec - elapsed) / fade_out_sec, 1.0).clamp(0.0, 1.0);
         }
         let offset_y_px = match self.shift {
             SubtitleShift::Still => 0.0,
             SubtitleShift::SlideUp {
                 distance_px,
-                duration_sec,
-            } => (1.0 - elapsed / duration_sec).max(0.0) * distance_px,
+                duration_sec: shift_dur,
+            } => {
+                if distance_px.is_finite() && shift_dur.is_finite() && shift_dur > 0.0 {
+                    finite_or((1.0 - elapsed / shift_dur).max(0.0) * distance_px, 0.0)
+                } else {
+                    0.0
+                }
+            }
             SubtitleShift::Pop {
                 height_px,
-                duration_sec,
+                duration_sec: shift_dur,
             } => {
-                -((elapsed / duration_sec).clamp(0.0, 1.0) * std::f64::consts::PI).sin() * height_px
+                if height_px.is_finite() && shift_dur.is_finite() && shift_dur > 0.0 {
+                    finite_or(
+                        -((elapsed / shift_dur).clamp(0.0, 1.0) * std::f64::consts::PI).sin()
+                            * height_px,
+                        0.0,
+                    )
+                } else {
+                    0.0
+                }
             }
         };
         SubtitleMotion {
-            offset_y_px,
-            opacity,
+            offset_y_px: finite_or(offset_y_px, 0.0),
+            opacity: finite_or(opacity, 1.0).clamp(0.0, 1.0),
         }
     }
 
     /// FFmpeg `overlay` y expression (in timeline seconds `t`) equivalent to
     /// [`SubtitleMotionPlan::at`]'s vertical offset.
     pub fn ffmpeg_offset_y_expr(&self) -> String {
+        if !self.start_sec.is_finite() {
+            return "0".to_string();
+        }
         let start = self.start_sec;
         match self.shift {
             SubtitleShift::Still => "0".to_string(),
             SubtitleShift::SlideUp {
                 distance_px,
                 duration_sec,
-            } => format!("max(0,1-(t-{start:.3})/{duration_sec:.3})*{distance_px:.4}"),
+            } => {
+                if distance_px.is_finite() && duration_sec.is_finite() && duration_sec > 0.0 {
+                    format!("max(0,1-(t-{start:.3})/{duration_sec:.3})*{distance_px:.4}")
+                } else {
+                    "0".to_string()
+                }
+            }
             SubtitleShift::Pop {
                 height_px,
                 duration_sec,
-            } => format!("-sin(min(1,max(0,(t-{start:.3})/{duration_sec:.3}))*PI)*{height_px:.4}"),
+            } => {
+                if height_px.is_finite() && duration_sec.is_finite() && duration_sec > 0.0 {
+                    format!(
+                        "-sin(min(1,max(0,(t-{start:.3})/{duration_sec:.3}))*PI)*{height_px:.4}"
+                    )
+                } else {
+                    "0".to_string()
+                }
+            }
         }
     }
 
@@ -609,14 +653,16 @@ impl SubtitleMotionPlan {
     /// timestamps start at 0 when the cue starts.
     pub fn ffmpeg_alpha_filters(&self) -> Vec<String> {
         let mut filters = Vec::new();
-        if self.fade_in_sec > 0.0 {
-            filters.push(format!("fade=t=in:st=0:d={:.3}:alpha=1", self.fade_in_sec));
+        let duration_sec = finite_or(self.duration_sec, 0.0).max(0.0);
+        let fade_in_sec = finite_or(self.fade_in_sec, 0.0).max(0.0);
+        let fade_out_sec = finite_or(self.fade_out_sec, 0.0).max(0.0);
+        if fade_in_sec > 0.0 {
+            filters.push(format!("fade=t=in:st=0:d={fade_in_sec:.3}:alpha=1"));
         }
-        if self.fade_out_sec > 0.0 {
+        if fade_out_sec > 0.0 {
             filters.push(format!(
-                "fade=t=out:st={:.3}:d={:.3}:alpha=1",
-                (self.duration_sec - self.fade_out_sec).max(0.0),
-                self.fade_out_sec
+                "fade=t=out:st={:.3}:d={fade_out_sec:.3}:alpha=1",
+                (duration_sec - fade_out_sec).max(0.0)
             ));
         }
         filters
