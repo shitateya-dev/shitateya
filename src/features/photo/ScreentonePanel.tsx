@@ -138,6 +138,10 @@ export function ScreentonePanel({
     [],
   );
 
+  const confirmTargetLayer = confirmDeleteId
+    ? (data.layers.find((l) => l.id === confirmDeleteId) ?? null)
+    : null;
+
   const abortActiveReader = useCallback(() => {
     readerGenRef.current += 1;
     const reader = activeReaderRef.current;
@@ -151,10 +155,22 @@ export function ScreentonePanel({
     }
   }, []);
 
-  // Keep rename draft synced when selected layer name changes
+  // Keep rename draft synced across project switch, layer switch, or external rename (e.g. Undo)
+  const renameSyncKey = `${projectId ?? ""}\0${selectedLayer?.id ?? ""}\0${selectedLayer?.name ?? ""}`;
+  const lastRenameSyncKeyRef = useRef(renameSyncKey);
   useEffect(() => {
-    setRenameDraft(selectedLayer?.name ?? "");
-  }, [selectedLayer?.name]);
+    if (lastRenameSyncKeyRef.current !== renameSyncKey) {
+      lastRenameSyncKeyRef.current = renameSyncKey;
+      setRenameDraft(selectedLayer?.name ?? "");
+    }
+  }, [renameSyncKey, selectedLayer?.name]);
+
+  // Clear orphaned confirmation modal ID if target layer vanished via Undo/reset/import
+  useEffect(() => {
+    if (confirmDeleteId && !confirmTargetLayer) {
+      setConfirmDeleteId(null);
+    }
+  }, [confirmDeleteId, confirmTargetLayer]);
 
   // Reset transient state & abort reads when switching projects or becoming disabled
   useEffect(() => {
@@ -175,13 +191,13 @@ export function ScreentonePanel({
     });
   }, [isLocked, shareOpen]);
 
-  // LIFO Escape: delete confirmation modal (top-most)
+  // LIFO Escape: delete confirmation modal (top-most, cleared when target layer disappears)
   useEffect(() => {
-    if (!confirmDeleteId || isLocked) return;
+    if (!confirmTargetLayer || isLocked) return;
     return registerModalEscapeHandler(() => {
       setConfirmDeleteId(null);
     });
-  }, [confirmDeleteId, isLocked]);
+  }, [confirmTargetLayer, isLocked]);
 
   // Clean up pending FileReader & blob URLs on unmount
   useEffect(() => {
@@ -366,9 +382,6 @@ export function ScreentonePanel({
   const selectedIndex = selectedLayer
     ? data.layers.findIndex((l) => l.id === selectedLayer.id)
     : -1;
-  const confirmTargetLayer = confirmDeleteId
-    ? (data.layers.find((l) => l.id === confirmDeleteId) ?? null)
-    : null;
 
   const showError = feedback?.tone === "error" || (loadCorrupted && !feedback);
   const bannerMessage =

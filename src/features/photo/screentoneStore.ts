@@ -17,6 +17,7 @@ import {
   type ScreentoneProjectData,
   STORAGE_JSON_LIMITS,
   scanRawJsonSafety,
+  scanStorageEnvelopeSafety,
   validateLayerName,
   validateProjectDataObject,
 } from "./screentoneEngine";
@@ -72,6 +73,7 @@ const EMPTY_SNAPSHOT_CORRUPTED: ScreentoneProjectSnapshot = {
 };
 let readOnlyCacheRaw: string | null | undefined;
 let readOnlyCacheStorage: Storage | null = null;
+let readOnlyCacheCorrupted = false;
 let readOnlyCacheMap = new Map<string, ScreentoneProjectSnapshot>();
 
 function resolveProjectKey(projectId: string | null | undefined): string {
@@ -138,47 +140,62 @@ function cloneBucketsMap(
 function parseEnvelopeFromRaw(raw: string | null): {
   readonly parsedBuckets: Map<string, InternalProjectBucket>;
   readonly knownGoodRaw: string | null;
-  readonly corrupted: boolean;
+  readonly envelopeCorrupted: boolean;
 } {
   const out = new Map<string, InternalProjectBucket>();
   if (raw === null) {
-    return { parsedBuckets: out, knownGoodRaw: null, corrupted: false };
+    return { parsedBuckets: out, knownGoodRaw: null, envelopeCorrupted: false };
   }
-  const safety = scanRawJsonSafety(raw, STORAGE_JSON_LIMITS);
-  if (!safety.ok) {
-    return { parsedBuckets: out, knownGoodRaw: null, corrupted: true };
-  }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    return { parsedBuckets: out, knownGoodRaw: null, corrupted: true };
-  }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    return { parsedBuckets: out, knownGoodRaw: null, corrupted: true };
-  }
-  const env = parsed as Record<string, unknown>;
-  if (
-    env.version !== SCREENTONE_VERSION ||
-    !env.projects ||
-    typeof env.projects !== "object" ||
-    Array.isArray(env.projects)
-  ) {
-    return { parsedBuckets: out, knownGoodRaw: null, corrupted: true };
+  const scanRes = scanStorageEnvelopeSafety(raw, STORAGE_JSON_LIMITS);
+  if (!scanRes.ok) {
+    return { parsedBuckets: out, knownGoodRaw: null, envelopeCorrupted: true };
   }
 
-  let anyProjectCorrupted = false;
-  const projects = env.projects as Record<string, unknown>;
   const cleanProjects: Record<string, ScreentoneProjectData> = {};
-  for (const key of Object.keys(projects)) {
-    if (key === "__proto__" || key === "constructor" || key === "prototype") {
-      anyProjectCorrupted = true;
+  let hasAnyCleanProject = false;
+
+  for (const key of scanRes.quarantinedProjectKeys) {
+    const fallbackData = createDefaultProjectData();
+    out.set(key, {
+      data: fallbackData,
+      undoStack: [],
+      redoStack: [],
+      loadCorrupted: true,
+      snapshot: makeSnapshot({
+        data: fallbackData,
+        undoStack: [],
+        redoStack: [],
+        loadCorrupted: true,
+      }),
+    });
+  }
+
+  for (const [key, entryRaw] of scanRes.cleanProjectEntries.entries()) {
+    let parsedEntry: unknown;
+    try {
+      parsedEntry = JSON.parse(entryRaw);
+    } catch {
+      const fallbackData = createDefaultProjectData();
+      out.set(key, {
+        data: fallbackData,
+        undoStack: [],
+        redoStack: [],
+        loadCorrupted: true,
+        snapshot: makeSnapshot({
+          data: fallbackData,
+          undoStack: [],
+          redoStack: [],
+          loadCorrupted: true,
+        }),
+      });
       continue;
     }
-    const res = validateProjectDataObject(projects[key]);
+
+    const res = validateProjectDataObject(parsedEntry);
     if (res.ok && res.value) {
       cleanProjects[key] = res.value;
-      const b: InternalProjectBucket = {
+      hasAnyCleanProject = true;
+      out.set(key, {
         data: cloneProjectData(res.value),
         undoStack: [],
         redoStack: [],
@@ -189,10 +206,8 @@ function parseEnvelopeFromRaw(raw: string | null): {
           redoStack: [],
           loadCorrupted: false,
         }),
-      };
-      out.set(key, b);
+      });
     } else {
-      anyProjectCorrupted = true;
       const fallbackData = createDefaultProjectData();
       out.set(key, {
         data: fallbackData,
@@ -209,13 +224,16 @@ function parseEnvelopeFromRaw(raw: string | null): {
     }
   }
 
-  const knownGood = anyProjectCorrupted
-    ? null
-    : JSON.stringify({ version: SCREENTONE_VERSION, projects: cleanProjects });
+  const knownGood = hasAnyCleanProject
+    ? JSON.stringify({ version: SCREENTONE_VERSION, projects: cleanProjects })
+    : scanRes.quarantinedProjectKeys.size === 0 && out.size === 0
+      ? JSON.stringify({ version: SCREENTONE_VERSION, projects: {} })
+      : null;
+
   return {
     parsedBuckets: out,
-    knownGoodRaw: anyProjectCorrupted ? null : knownGood,
-    corrupted: anyProjectCorrupted,
+    knownGoodRaw: knownGood,
+    envelopeCorrupted: false,
   };
 }
 
@@ -247,7 +265,7 @@ function hydrateFromStorage(storageOverride?: Storage | null): Storage | null {
   const result = parseEnvelopeFromRaw(raw);
   buckets = result.parsedBuckets;
   lastKnownGoodRaw = result.knownGoodRaw;
-  globalCorrupted = result.corrupted;
+  globalCorrupted = result.envelopeCorrupted;
   hydrated = true;
   return storage;
 }
@@ -431,15 +449,16 @@ export function getScreentoneSnapshot(
     readOnlyCacheRaw = raw;
     readOnlyCacheMap = new Map();
     const parsed = parseEnvelopeFromRaw(raw);
+    readOnlyCacheCorrupted = parsed.envelopeCorrupted;
     for (const [k, b] of parsed.parsedBuckets.entries()) {
       readOnlyCacheMap.set(k, b.snapshot);
     }
-    if (parsed.corrupted && readOnlyCacheMap.size === 0) {
-      return EMPTY_SNAPSHOT_CORRUPTED;
-    }
   }
 
-  return readOnlyCacheMap.get(key) ?? EMPTY_SNAPSHOT_NORMAL;
+  return (
+    readOnlyCacheMap.get(key) ??
+    (readOnlyCacheCorrupted ? EMPTY_SNAPSHOT_CORRUPTED : EMPTY_SNAPSHOT_NORMAL)
+  );
 }
 
 export function useScreentoneProjectState(
@@ -825,6 +844,7 @@ export const screentoneActions = {
     globalCorrupted = false;
     readOnlyCacheRaw = undefined;
     readOnlyCacheStorage = null;
+    readOnlyCacheCorrupted = false;
     readOnlyCacheMap = new Map();
     notifyListeners();
   },

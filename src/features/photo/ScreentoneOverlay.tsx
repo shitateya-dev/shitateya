@@ -391,7 +391,7 @@ export function ScreentoneOverlay({
                         stopOpacity={d.endOpacity}
                       />
                     </linearGradient>
-                    <mask id={maskId}>
+                    <mask id={maskId} style={{ maskType: "alpha" }}>
                       <rect x={0} y={0} width={w} height={h} fill={`url(#${gradId})`} />
                     </mask>
                   </>
@@ -410,7 +410,7 @@ export function ScreentoneOverlay({
                         stopOpacity={d.endOpacity}
                       />
                     </radialGradient>
-                    <mask id={maskId}>
+                    <mask id={maskId} style={{ maskType: "alpha" }}>
                       <rect x={0} y={0} width={w} height={h} fill={`url(#${gradId})`} />
                     </mask>
                   </>

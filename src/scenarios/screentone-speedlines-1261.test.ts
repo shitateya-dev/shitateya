@@ -26,6 +26,7 @@ import {
   MAX_LAYER_NAME_LEN,
   MAX_LAYERS_PER_PROJECT,
   MAX_PACK_UTF8_BYTES,
+  MAX_STORAGE_UTF8_BYTES,
   PACK_JSON_LIMITS,
   parseSharePackJson,
   SCREENTONE_BUILTIN_PRESETS,
@@ -33,6 +34,7 @@ import {
   SCREENTONE_STORAGE_KEY,
   STORAGE_JSON_LIMITS,
   scanRawJsonSafety,
+  scanStorageEnvelopeSafety,
   validateLayerName,
 } from "../features/photo/screentoneEngine";
 import { getScreentoneSnapshot, screentoneActions } from "../features/photo/screentoneStore";
@@ -655,10 +657,10 @@ describe("Issue #1261 漫画スクリーントーン＆集中線・流線スタ�
     expect(getScreentoneSnapshot("proj-A", isoMock.storage).data.layers.length).toBe(2);
     expect(getScreentoneSnapshot("proj-B", isoMock.storage).data.layers.length).toBe(1);
 
-    // Aggregate storage limit (> 1 MiB pack cap, < 4 MiB storage cap) + per-project quarantine
+    // Aggregate storage limit (> 10,000 nodes / > 1 MiB pack cap, <= 4 MiB storage cap) + per-project quarantine
+    // 140 projects × 16 layers = ~2,240 layers (~1.1 MiB, > 10,000 JSON nodes)
     const bigProjects: Record<string, unknown> = {};
-    // 10 projects with 16 layers each -> legitimate multi-project setup exceeding single-pack node cap
-    for (let p = 0; p < 10; p += 1) {
+    for (let p = 0; p < 140; p += 1) {
       const layers = [];
       for (let i = 0; i < 16; i += 1) {
         layers.push(
@@ -676,17 +678,51 @@ describe("Issue #1261 漫画スクリーントーン＆集中線・流線スタ�
         layers,
       };
     }
-    // Poison only ONE project
-    bigProjects["corrupt-one"] = { version: 99, enabled: "bad" };
     const bigRaw = JSON.stringify({ version: 1, projects: bigProjects });
-    // Ensure it exceeds single-pack node cap (10,000) or test strict pack vs storage scanner
-    expect(scanRawJsonSafety(bigRaw, STORAGE_JSON_LIMITS).ok).toBe(true);
+    expect(Buffer.byteLength(bigRaw, "utf-8")).toBeGreaterThan(MAX_PACK_UTF8_BYTES);
+    expect(Buffer.byteLength(bigRaw, "utf-8")).toBeLessThanOrEqual(MAX_STORAGE_UTF8_BYTES);
+    expect(scanRawJsonSafety(bigRaw, PACK_JSON_LIMITS).ok).toBe(false);
+    expect(scanStorageEnvelopeSafety(bigRaw, STORAGE_JSON_LIMITS).ok).toBe(true);
+
+    // Over 4 MiB envelope rejected cleanly
+    const tooBigEnvelope = `{"version":1,"projects":{},"pad":"${"x".repeat(MAX_STORAGE_UTF8_BYTES)}"}`;
+    expect(scanStorageEnvelopeSafety(tooBigEnvelope, STORAGE_JSON_LIMITS).ok).toBe(false);
+
+    // Poison ONLY ONE project with schema error AND another with escaped __proto__ pollution key
+    const poisonEnvelope = JSON.stringify({
+      version: 1,
+      projects: {
+        "healthy-A": {
+          version: 1,
+          enabled: true,
+          locked: false,
+          selectedLayerId: "ha-1",
+          layers: [createDefaultLayer("halftone", { id: "ha-1", name: "正常層" })],
+        },
+        "corrupt-schema": { version: 99, enabled: "bad" },
+      },
+    }).replace(
+      '"corrupt-schema":{"version":99,"enabled":"bad"}',
+      '"corrupt-schema":{"version":99,"enabled":"bad"},"corrupt-proto":{"\\u005f_proto__":{}}',
+    );
     const qMock = createMockStorage();
-    qMock.data.set(SCREENTONE_STORAGE_KEY, bigRaw);
+    qMock.data.set(SCREENTONE_STORAGE_KEY, poisonEnvelope);
     screentoneActions.resetMemoryCacheForTests();
-    expect(getScreentoneSnapshot("big-0", qMock.storage).data.layers).toHaveLength(16);
-    expect(getScreentoneSnapshot("big-0", qMock.storage).loadCorrupted).toBe(false);
-    expect(getScreentoneSnapshot("corrupt-one", qMock.storage).loadCorrupted).toBe(true);
+    // Healthy sibling preserved, poisoned projects quarantined, unrelated proj-C NOT tainted!
+    expect(getScreentoneSnapshot("healthy-A", qMock.storage).data.layers).toHaveLength(1);
+    expect(getScreentoneSnapshot("healthy-A", qMock.storage).loadCorrupted).toBe(false);
+    expect(getScreentoneSnapshot("corrupt-schema", qMock.storage).loadCorrupted).toBe(true);
+    expect(getScreentoneSnapshot("corrupt-proto", qMock.storage).loadCorrupted).toBe(true);
+    expect(getScreentoneSnapshot("unrelated-C", qMock.storage).loadCorrupted).toBe(false);
+
+    // Failed write on another project keeps healthy-A recoverable in storage via clean knownGoodRaw!
+    qMock.setFailWriteAfter(0);
+    const failPartialRes = screentoneActions.addLayer("corrupt-schema", "halftone", qMock.storage);
+    expect(failPartialRes.ok).toBe(false);
+    const savedAfterRollback = qMock.data.get(SCREENTONE_STORAGE_KEY);
+    expect(savedAfterRollback).toBeTruthy();
+    expect(savedAfterRollback).toContain("healthy-A");
+    expect(getScreentoneSnapshot("unrelated-C", qMock.storage).loadCorrupted).toBe(false);
 
     // Rollback verification: write exception & read-back mismatch & initial corrupted removeItem & secondary exception
     const rbMock = createMockStorage();
@@ -700,10 +736,11 @@ describe("Issue #1261 漫画スクリーントーン＆集中線・流線スタ�
     expect(rbMock.data.get(SCREENTONE_STORAGE_KEY)).toBe(goodRaw);
     expect(getScreentoneSnapshot("proj-rb", rbMock.storage).data.layers).toHaveLength(1);
 
-    // Initial corrupted storage -> failed save calls removeItem (never restores corrupt raw!)
+    // HIGH-1: consecutive unhydrated reads on corrupted envelope stay loadCorrupted: true BOTH times!
     const initBadMock = createMockStorage();
     initBadMock.data.set(SCREENTONE_STORAGE_KEY, "{bad-json");
     screentoneActions.resetMemoryCacheForTests();
+    expect(getScreentoneSnapshot("proj-x", initBadMock.storage).loadCorrupted).toBe(true);
     expect(getScreentoneSnapshot("proj-x", initBadMock.storage).loadCorrupted).toBe(true);
     initBadMock.setFailWriteAfter(0);
     const badSaveRes = screentoneActions.addLayer("proj-x", "halftone", initBadMock.storage);
@@ -1037,6 +1074,182 @@ describe("Issue #1261 漫画スクリーントーン＆集中線・流線スタ�
       expect(commits[0].center.x).toBeCloseTo(0.8, 3);
       expect(commits[0].center.y).toBeCloseTo(0.5, 3);
       expect(hasActiveModalEscapeHandler()).toBe(false);
+
+      // Drag cancelled on window blur (0 additional commits)
+      await act(async () => {
+        (handle.getProps().onPointerDown as (e: Record<string, unknown>) => void)({
+          button: 0,
+          pointerId: 3,
+          currentTarget: handle,
+          target: handle,
+          preventDefault() {},
+          stopPropagation() {},
+        });
+        fakeWin.dispatch("pointermove", { pointerId: 3, clientX: 200, clientY: 100 });
+        fakeWin.dispatch("blur", {});
+      });
+      expect(commits).toHaveLength(1);
+      expect(cancels).toBe(2);
+
+      // Drag cancelled on unexpected lostpointercapture without pointerup
+      await act(async () => {
+        (handle.getProps().onPointerDown as (e: Record<string, unknown>) => void)({
+          button: 0,
+          pointerId: 4,
+          currentTarget: handle,
+          target: handle,
+          preventDefault() {},
+          stopPropagation() {},
+        });
+        fakeWin.dispatch("pointermove", { pointerId: 4, clientX: 150, clientY: 120 });
+        (handle.getProps().onLostPointerCapture as (e: Record<string, unknown>) => void)({
+          pointerId: 4,
+          currentTarget: handle,
+          target: handle,
+        });
+      });
+      expect(commits).toHaveLength(1);
+      expect(cancels).toBe(3);
+      expect(hasActiveModalEscapeHandler()).toBe(false);
+
+      // MEDIUM-1: rename draft resets on project switch even when both projects have identical default layer names
+      await act(async () => {
+        screentoneActions.resetMemoryCacheForTests();
+      });
+      const draftMock = createMockStorage();
+      screentoneActions.addLayer("same-A", "halftone", draftMock.storage);
+      screentoneActions.addLayer("same-B", "halftone", draftMock.storage);
+      await act(async () => {
+        root.render(
+          createElement(
+            StrictMode,
+            null,
+            createElement(ScreentonePanel, {
+              projectId: "same-A",
+              canvasWidth: 1000,
+              canvasHeight: 500,
+              defaultShareOpen: true,
+              storage: draftMock.storage,
+            }),
+          ),
+        );
+      });
+      await act(async () => {
+        mustFind("screentone-layer-name-input").change("未確定下書きA");
+      });
+      expect(mustFind("screentone-layer-name-input").value).toBe("未確定下書きA");
+
+      // Exact boundary file.size === 1_048_576 allowed + abort on project switch (A -> B)
+      const draftFileInput = mustFind("screentone-import-file-input");
+      await act(async () => {
+        draftFileInput.files = [{ size: MAX_PACK_UTF8_BYTES, name: "exact.json" }];
+        draftFileInput.change("");
+      });
+      const rExact = readers[readers.length - 1];
+      expect(rExact.readCalled).toBe(true);
+
+      // Switch to same-B -> draft resets AND in-flight reader aborts & ignores late onload
+      await act(async () => {
+        root.render(
+          createElement(
+            StrictMode,
+            null,
+            createElement(ScreentonePanel, {
+              projectId: "same-B",
+              canvasWidth: 1000,
+              canvasHeight: 500,
+              defaultShareOpen: true,
+              storage: draftMock.storage,
+            }),
+          ),
+        );
+      });
+      expect(rExact.aborted).toBe(true);
+      await act(async () => {
+        rExact.result = "LATE_SWITCH";
+        rExact.onload?.();
+      });
+      expect(mustFind("screentone-import-textarea").value).not.toBe("LATE_SWITCH");
+      expect(mustFind("screentone-layer-name-input").value).toBe("網点トーン 1");
+
+      // Whitespace-only file triggers non-empty Japanese role="alert"
+      await act(async () => {
+        mustFind("screentone-import-file-input").files = [{ size: 12, name: "ws.json" }];
+        mustFind("screentone-import-file-input").change("");
+      });
+      const rWs = readers[readers.length - 1];
+      await act(async () => {
+        rWs.result = "   \n  ";
+        rWs.onload?.();
+      });
+      const wsAlert = host.queryAll((e) => e.getAttribute("role") === "alert");
+      expect(wsAlert).toHaveLength(1);
+      expect(wsAlert[0].textContent.trim().length).toBeGreaterThan(0);
+
+      // Disabled transition & unmount abort active FileReader
+      await act(async () => {
+        mustFind("screentone-import-file-input").files = [{ size: 20, name: "dis.json" }];
+        mustFind("screentone-import-file-input").change("");
+      });
+      const rDis = readers[readers.length - 1];
+      await act(async () => {
+        root.render(
+          createElement(ScreentonePanel, {
+            projectId: "same-B",
+            canvasWidth: 1000,
+            canvasHeight: 500,
+            disabled: true,
+            defaultShareOpen: true,
+            storage: draftMock.storage,
+          }),
+        );
+      });
+      expect(rDis.aborted).toBe(true);
+      expect(hasActiveModalEscapeHandler()).toBe(false);
+
+      // HIGH-1 UI check: corrupted storage renders single role="alert" under <StrictMode>
+      const corruptUiMock = createMockStorage();
+      corruptUiMock.data.set(SCREENTONE_STORAGE_KEY, "{broken");
+      await act(async () => {
+        screentoneActions.resetMemoryCacheForTests();
+        root.render(
+          createElement(
+            StrictMode,
+            null,
+            createElement(ScreentonePanel, {
+              projectId: "corrupt-ui",
+              canvasWidth: 1000,
+              canvasHeight: 500,
+              storage: corruptUiMock.storage,
+            }),
+          ),
+        );
+      });
+      expect(host.queryAll((e) => e.getAttribute("role") === "alert")).toHaveLength(1);
+
+      // LOW-1: delete confirm modal Escape handler clears when target layer disappears via Undo
+      const undoModalMock = createMockStorage();
+      await act(async () => {
+        screentoneActions.resetMemoryCacheForTests();
+        screentoneActions.addLayer("undo-modal", "halftone", undoModalMock.storage);
+        root.render(
+          createElement(ScreentonePanel, {
+            projectId: "undo-modal",
+            canvasWidth: 1000,
+            canvasHeight: 500,
+            storage: undoModalMock.storage,
+          }),
+        );
+      });
+      await act(async () => {
+        mustFind("screentone-layer-delete-btn").click();
+      });
+      expect(hasActiveModalEscapeHandler()).toBe(true);
+      await act(async () => {
+        screentoneActions.undo("undo-modal", undoModalMock.storage);
+      });
+      expect(host.findTestId("screentone-delete-confirm-modal")).toBeNull();
+      expect(hasActiveModalEscapeHandler()).toBe(false);
     } finally {
       await act(async () => {
         root.unmount();
@@ -1068,5 +1281,15 @@ describe("Issue #1261 漫画スクリーントーン＆集中線・流線スタ�
       expect(src).not.toMatch(/text-\[[0-9]px\]/);
       expect(src).not.toContain("disabled:opacity-");
     }
+
+    // Verify PhotoInspector strictly gates <ScreentonePanel /> by frameScopes/allSectionsMode (not screentoneOpen)
+    const inspectorSrc = fs.readFileSync(
+      path.join(repoRoot, "src/features/inspector/PhotoInspector.tsx"),
+      "utf-8",
+    );
+    expect(inspectorSrc).toContain(
+      'const screentoneVisible = activeCategory === "frameScopes" || allSectionsMode;',
+    );
+    expect(inspectorSrc).toMatch(/\{screentoneVisible\s*&&\s*\(\s*<ScreentonePanel/);
   });
 });

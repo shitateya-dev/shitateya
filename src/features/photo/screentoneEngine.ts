@@ -1321,6 +1321,351 @@ function scanValue(st: ScannerState, depth: number): ValidationResult<null> {
   return { ok: false, error: "JSON構文が不正です（非有限数や未対応トークンの可能性）。" };
 }
 
+export interface StorageEnvelopeScanResult {
+  readonly ok: boolean;
+  readonly error?: string;
+  readonly cleanProjectEntries: ReadonlyMap<string, string>;
+  readonly quarantinedProjectKeys: ReadonlySet<string>;
+}
+
+function scanValueAllowingReport(
+  st: ScannerState,
+  depth: number,
+  issues: { forbiddenOrDup: boolean },
+): ValidationResult<null> {
+  st.nodes += 1;
+  if (st.nodes > st.limits.maxNodes) {
+    return { ok: false, error: `JSON要素数が上限（${st.limits.maxNodes}件）を超えています。` };
+  }
+  skipWs(st);
+  if (st.pos >= st.src.length) {
+    return { ok: false, error: "JSONが途中で終わっています。" };
+  }
+  const ch = st.src[st.pos];
+  if (ch === "{") {
+    const nextDepth = depth + 1;
+    if (nextDepth > st.limits.maxDepth) {
+      return {
+        ok: false,
+        error: `JSONのネスト深さが上限（${st.limits.maxDepth}段）を超えています。`,
+      };
+    }
+    st.pos += 1;
+    skipWs(st);
+    const seenKeys = new Set<string>();
+    if (st.src[st.pos] === "}") {
+      st.pos += 1;
+      return { ok: true, value: null };
+    }
+    while (true) {
+      skipWs(st);
+      const keyRes = scanString(st, false);
+      if (!keyRes.ok || keyRes.value === undefined) return { ok: false, error: keyRes.error };
+      if (FORBIDDEN_KEYS.has(keyRes.value) || seenKeys.has(keyRes.value)) {
+        issues.forbiddenOrDup = true;
+      }
+      seenKeys.add(keyRes.value);
+      skipWs(st);
+      if (st.src[st.pos] !== ":") {
+        return { ok: false, error: "JSONオブジェクトのコロンが不足しています。" };
+      }
+      st.pos += 1;
+      const valRes = scanValueAllowingReport(st, nextDepth, issues);
+      if (!valRes.ok) return valRes;
+      skipWs(st);
+      if (st.src[st.pos] === ",") {
+        st.pos += 1;
+        continue;
+      }
+      if (st.src[st.pos] === "}") {
+        st.pos += 1;
+        return { ok: true, value: null };
+      }
+      return { ok: false, error: "JSONオブジェクト構文が不正です。" };
+    }
+  }
+  if (ch === "[") {
+    const nextDepth = depth + 1;
+    if (nextDepth > st.limits.maxDepth) {
+      return {
+        ok: false,
+        error: `JSONのネスト深さが上限（${st.limits.maxDepth}段）を超えています。`,
+      };
+    }
+    st.pos += 1;
+    skipWs(st);
+    if (st.src[st.pos] === "]") {
+      st.pos += 1;
+      return { ok: true, value: null };
+    }
+    while (true) {
+      const itemRes = scanValueAllowingReport(st, nextDepth, issues);
+      if (!itemRes.ok) return itemRes;
+      skipWs(st);
+      if (st.src[st.pos] === ",") {
+        st.pos += 1;
+        skipWs(st);
+        if (st.src[st.pos] === "]") {
+          return { ok: false, error: "JSON配列末尾の余分なカンマは許可されません。" };
+        }
+        continue;
+      }
+      if (st.src[st.pos] === "]") {
+        st.pos += 1;
+        return { ok: true, value: null };
+      }
+      return { ok: false, error: "JSON配列構文が不正です。" };
+    }
+  }
+  if (ch === '"') {
+    const strRes = scanString(st, false);
+    return strRes.ok ? { ok: true, value: null } : { ok: false, error: strRes.error };
+  }
+  if (ch === "-" || (ch >= "0" && ch <= "9")) {
+    return scanNumber(st);
+  }
+  if (st.src.startsWith("true", st.pos)) {
+    st.pos += 4;
+    return { ok: true, value: null };
+  }
+  if (st.src.startsWith("false", st.pos)) {
+    st.pos += 5;
+    return { ok: true, value: null };
+  }
+  if (st.src.startsWith("null", st.pos)) {
+    st.pos += 4;
+    return { ok: true, value: null };
+  }
+  return { ok: false, error: "JSON構文が不正です（非有限数や未対応トークンの可能性）。" };
+}
+
+/**
+ * Scans a multi-project storage envelope under aggregate limits (4 MiB / 100,000 nodes / depth 16).
+ * Unlike single-pack import, a forbidden or duplicate key inside ONE project entry quarantines
+ * ONLY that project instead of wiping healthy sibling projects.
+ */
+export function scanStorageEnvelopeSafety(
+  rawJson: string,
+  limits: JsonSafetyLimits = STORAGE_JSON_LIMITS,
+): StorageEnvelopeScanResult {
+  const emptyClean = new Map<string, string>();
+  const quarantined = new Set<string>();
+
+  if (typeof rawJson !== "string" || rawJson.trim().length === 0) {
+    return {
+      ok: false,
+      error: "ストレージデータが空です。",
+      cleanProjectEntries: emptyClean,
+      quarantinedProjectKeys: quarantined,
+    };
+  }
+  const byteLen = UTF8_ENCODER.encode(rawJson).byteLength;
+  if (byteLen > limits.maxUtf8Bytes) {
+    return {
+      ok: false,
+      error: "ストレージ容量上限を超えています。",
+      cleanProjectEntries: emptyClean,
+      quarantinedProjectKeys: quarantined,
+    };
+  }
+
+  const st: ScannerState = { src: rawJson, pos: 0, nodes: 1, limits };
+  skipWs(st);
+  if (st.src[st.pos] !== "{") {
+    return {
+      ok: false,
+      error: "ストレージルートが不正です。",
+      cleanProjectEntries: emptyClean,
+      quarantinedProjectKeys: quarantined,
+    };
+  }
+  st.pos += 1;
+  skipWs(st);
+  const rootSeen = new Set<string>();
+  let versionOk = false;
+  let sawProjects = false;
+
+  if (st.src[st.pos] !== "}") {
+    while (true) {
+      skipWs(st);
+      const keyRes = scanString(st, true);
+      if (!keyRes.ok || keyRes.value === undefined) {
+        return {
+          ok: false,
+          error: keyRes.error,
+          cleanProjectEntries: emptyClean,
+          quarantinedProjectKeys: quarantined,
+        };
+      }
+      const rootKey = keyRes.value;
+      if (rootSeen.has(rootKey)) {
+        return {
+          ok: false,
+          error: "ストレージルートに重複キーがあります。",
+          cleanProjectEntries: emptyClean,
+          quarantinedProjectKeys: quarantined,
+        };
+      }
+      rootSeen.add(rootKey);
+      skipWs(st);
+      if (st.src[st.pos] !== ":") {
+        return {
+          ok: false,
+          error: "ストレージ構文が不正です。",
+          cleanProjectEntries: emptyClean,
+          quarantinedProjectKeys: quarantined,
+        };
+      }
+      st.pos += 1;
+      skipWs(st);
+
+      if (rootKey === "version") {
+        const valStart = st.pos;
+        const numRes = scanNumber(st);
+        if (!numRes.ok) {
+          return {
+            ok: false,
+            error: numRes.error,
+            cleanProjectEntries: emptyClean,
+            quarantinedProjectKeys: quarantined,
+          };
+        }
+        st.nodes += 1;
+        versionOk = Number(st.src.slice(valStart, st.pos)) === SCREENTONE_VERSION;
+      } else if (rootKey === "projects") {
+        sawProjects = true;
+        if (st.src[st.pos] !== "{") {
+          return {
+            ok: false,
+            error: "projects フィールドが不正です。",
+            cleanProjectEntries: emptyClean,
+            quarantinedProjectKeys: quarantined,
+          };
+        }
+        st.nodes += 1;
+        if (st.nodes > limits.maxNodes) {
+          return {
+            ok: false,
+            error: "ストレージ要素数上限を超えています。",
+            cleanProjectEntries: emptyClean,
+            quarantinedProjectKeys: quarantined,
+          };
+        }
+        st.pos += 1;
+        skipWs(st);
+        const projSeen = new Set<string>();
+        if (st.src[st.pos] !== "}") {
+          while (true) {
+            skipWs(st);
+            const pKeyRes = scanString(st, false);
+            if (!pKeyRes.ok || pKeyRes.value === undefined) {
+              return {
+                ok: false,
+                error: pKeyRes.error,
+                cleanProjectEntries: emptyClean,
+                quarantinedProjectKeys: quarantined,
+              };
+            }
+            const projKey = pKeyRes.value;
+            skipWs(st);
+            if (st.src[st.pos] !== ":") {
+              return {
+                ok: false,
+                error: "projects 内の構文が不正です。",
+                cleanProjectEntries: emptyClean,
+                quarantinedProjectKeys: quarantined,
+              };
+            }
+            st.pos += 1;
+            skipWs(st);
+            const entryStart = st.pos;
+            const issues = { forbiddenOrDup: false };
+            const entryRes = scanValueAllowingReport(st, 2, issues);
+            if (!entryRes.ok) {
+              return {
+                ok: false,
+                error: entryRes.error,
+                cleanProjectEntries: emptyClean,
+                quarantinedProjectKeys: quarantined,
+              };
+            }
+            const entryRaw = st.src.slice(entryStart, st.pos);
+            if (FORBIDDEN_KEYS.has(projKey) || projSeen.has(projKey) || issues.forbiddenOrDup) {
+              emptyClean.delete(projKey);
+              if (!FORBIDDEN_KEYS.has(projKey)) {
+                quarantined.add(projKey);
+              }
+            } else {
+              emptyClean.set(projKey, entryRaw);
+            }
+            projSeen.add(projKey);
+            skipWs(st);
+            if (st.src[st.pos] === ",") {
+              st.pos += 1;
+              continue;
+            }
+            if (st.src[st.pos] === "}") {
+              st.pos += 1;
+              break;
+            }
+            return {
+              ok: false,
+              error: "projects 末尾構文が不正です。",
+              cleanProjectEntries: emptyClean,
+              quarantinedProjectKeys: quarantined,
+            };
+          }
+        } else {
+          st.pos += 1;
+        }
+      } else {
+        const otherRes = scanValueAllowingReport(st, 1, { forbiddenOrDup: false });
+        if (!otherRes.ok) {
+          return {
+            ok: false,
+            error: otherRes.error,
+            cleanProjectEntries: emptyClean,
+            quarantinedProjectKeys: quarantined,
+          };
+        }
+      }
+
+      skipWs(st);
+      if (st.src[st.pos] === ",") {
+        st.pos += 1;
+        continue;
+      }
+      if (st.src[st.pos] === "}") {
+        st.pos += 1;
+        break;
+      }
+      return {
+        ok: false,
+        error: "ストレージルート末尾構文が不正です。",
+        cleanProjectEntries: emptyClean,
+        quarantinedProjectKeys: quarantined,
+      };
+    }
+  } else {
+    st.pos += 1;
+  }
+
+  skipWs(st);
+  if (st.pos !== st.src.length || !versionOk || !sawProjects) {
+    return {
+      ok: false,
+      error: "ストレージ形式またはバージョンが不正です。",
+      cleanProjectEntries: new Map(),
+      quarantinedProjectKeys: new Set(),
+    };
+  }
+  return {
+    ok: true,
+    cleanProjectEntries: emptyClean,
+    quarantinedProjectKeys: quarantined,
+  };
+}
+
 export function scanRawJsonSafety(
   rawJson: string,
   limits: JsonSafetyLimits,
