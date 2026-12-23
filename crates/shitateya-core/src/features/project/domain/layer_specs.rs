@@ -26,9 +26,51 @@ fn default_unit_scale() -> f64 {
     1.0
 }
 
+const MAX_SHAPE_STROKE_WIDTH: f64 = 500.0;
+const MAX_MODEL3D_COORD: f64 = 1e15;
+const MIN_MODEL3D_CAMERA_DIST: f64 = 1e-5;
+const MIN_MODEL3D_LIGHT_DIR_LEN: f64 = 1e-6;
+
+fn contains_disallowed_control_or_format(raw: &str, allow_multiline_ws: bool) -> bool {
+    raw.chars().any(|ch| {
+        if matches!(ch, '\u{2028}' | '\u{2029}' | '\u{feff}') {
+            return true;
+        }
+        if allow_multiline_ws && matches!(ch, '\n' | '\r' | '\t') {
+            return false;
+        }
+        ch.is_control()
+    })
+}
+
+fn is_blank_or_bom_only(raw: &str) -> bool {
+    raw.chars().all(|ch| ch.is_whitespace() || ch == '\u{feff}')
+}
+
+fn normalize_zero_f64(value: f64) -> f64 {
+    if value == 0.0 {
+        0.0
+    } else {
+        value
+    }
+}
+
+fn normalize_zero_vec3(values: [f64; 3]) -> [f64; 3] {
+    [
+        normalize_zero_f64(values[0]),
+        normalize_zero_f64(values[1]),
+        normalize_zero_f64(values[2]),
+    ]
+}
+
 /// Validates `#RRGGBB` or `#RRGGBBAA` hexadecimal color strings.
 pub fn validate_hex_color(field_name: &str, raw: &str) -> Result<(), ProjectError> {
-    let trimmed = raw.trim();
+    if contains_disallowed_control_or_format(raw, false) {
+        return Err(ProjectError::InvalidSpec(format!(
+            "{field_name} must not contain control or invisible format characters"
+        )));
+    }
+    let trimmed = raw.trim_matches(' ');
     let hex = trimmed.strip_prefix('#').ok_or_else(|| {
         ProjectError::InvalidSpec(format!(
             "{field_name} must start with '#' (got '{trimmed}')"
@@ -88,15 +130,27 @@ impl Default for TextLayerSpec {
 
 impl TextLayerSpec {
     pub fn validate(&self) -> Result<(), ProjectError> {
-        if self.text.trim().is_empty() {
+        if is_blank_or_bom_only(&self.text) {
             return Err(ProjectError::InvalidSpec(
                 "Text layer content must not be empty: specify non-empty 'text' (or use add_text_layer)"
                     .to_string(),
             ));
         }
-        if self.font_family.trim().is_empty() {
+        if contains_disallowed_control_or_format(&self.text, true) {
+            return Err(ProjectError::InvalidSpec(
+                "Text layer content must not contain disallowed control or invisible format characters"
+                    .to_string(),
+            ));
+        }
+        if is_blank_or_bom_only(&self.font_family) {
             return Err(ProjectError::InvalidSpec(
                 "Text layer font_family must not be empty".to_string(),
+            ));
+        }
+        if contains_disallowed_control_or_format(&self.font_family, false) {
+            return Err(ProjectError::InvalidSpec(
+                "Text layer font_family must not contain control or invisible format characters"
+                    .to_string(),
             ));
         }
         if !self.font_size.is_finite() || !(4.0..=1000.0).contains(&self.font_size) {
@@ -149,7 +203,7 @@ impl TextLayerPatch {
             next.font_family = font_family.clone();
         }
         if let Some(font_size) = self.font_size {
-            next.font_size = font_size;
+            next.font_size = normalize_zero_f64(font_size);
         }
         if let Some(ref color_hex) = self.color_hex {
             next.color_hex = color_hex.clone();
@@ -158,13 +212,13 @@ impl TextLayerPatch {
             next.align = align;
         }
         if let Some(line_height) = self.line_height {
-            next.line_height = line_height;
+            next.line_height = normalize_zero_f64(line_height);
         }
         if let Some(ref outline_color_hex) = self.outline_color_hex {
             next.outline_color_hex = outline_color_hex.clone();
         }
         if let Some(outline_width) = self.outline_width {
-            next.outline_width = outline_width;
+            next.outline_width = normalize_zero_f64(outline_width);
         }
         next.validate()?;
         Ok(next)
@@ -234,8 +288,8 @@ impl ShapeLayerSpec {
             return f64::from(h);
         }
         if self.kind == ShapeKind::Line {
-            return if self.stroke_width > 0.0 {
-                self.stroke_width
+            return if self.stroke_width.is_finite() && self.stroke_width > 0.0 {
+                self.stroke_width.min(MAX_SHAPE_STROKE_WIDTH)
             } else {
                 2.0
             };
@@ -255,7 +309,9 @@ impl ShapeLayerSpec {
         if let Some(ref stroke) = self.stroke_hex {
             validate_hex_color("shape_spec.stroke_hex", stroke)?;
         }
-        if !self.stroke_width.is_finite() || !(0.0..=500.0).contains(&self.stroke_width) {
+        if !self.stroke_width.is_finite()
+            || !(0.0..=MAX_SHAPE_STROKE_WIDTH).contains(&self.stroke_width)
+        {
             return Err(ProjectError::InvalidSpec(
                 "Shape layer stroke_width must be finite and within [0.0, 500.0]".to_string(),
             ));
@@ -319,16 +375,30 @@ impl ShapeLayerPatch {
             next.stroke_hex = stroke_hex.clone();
         }
         if let Some(stroke_width) = self.stroke_width {
-            next.stroke_width = stroke_width;
+            next.stroke_width = normalize_zero_f64(stroke_width);
         }
         if let Some(corner_radius) = self.corner_radius {
-            next.corner_radius = corner_radius;
+            next.corner_radius = normalize_zero_f64(corner_radius);
         }
         if let Some(width_px) = self.width_px {
             next.width_px = Some(width_px);
         }
         if let Some(height_px) = self.height_px {
             next.height_px = Some(height_px);
+        }
+        if let Some(x) = self.x {
+            if !x.is_finite() || !(-32_768.0..=32_768.0).contains(&x) {
+                return Err(ProjectError::InvalidSpec(format!(
+                    "Shape layer x must be finite and within [-32768.0, 32768.0] (got {x})"
+                )));
+            }
+        }
+        if let Some(y) = self.y {
+            if !y.is_finite() || !(-32_768.0..=32_768.0).contains(&y) {
+                return Err(ProjectError::InvalidSpec(format!(
+                    "Shape layer y must be finite and within [-32768.0, 32768.0] (got {y})"
+                )));
+            }
         }
         next.validate()?;
         Ok(next)
@@ -511,9 +581,20 @@ pub struct LayerEffectEntry {
 
 impl LayerEffectEntry {
     pub fn validate(&self) -> Result<(), ProjectError> {
-        if self.id.trim().is_empty() {
+        if is_blank_or_bom_only(&self.id) {
             return Err(ProjectError::InvalidSpec(
                 "Layer effect id must not be empty".to_string(),
+            ));
+        }
+        if contains_disallowed_control_or_format(&self.id, false) {
+            return Err(ProjectError::InvalidSpec(
+                "Layer effect id must not contain control or invisible format characters"
+                    .to_string(),
+            ));
+        }
+        if self.id != self.id.trim() {
+            return Err(ProjectError::InvalidSpec(
+                "Layer effect id must not have leading or trailing whitespace".to_string(),
             ));
         }
         self.effect.validate()
@@ -600,7 +681,10 @@ impl Model3dLayerEnvironmentPreset {
     }
 
     pub fn from_str_key(key: &str) -> Option<Self> {
-        match key.trim().to_ascii_lowercase().as_str() {
+        if contains_disallowed_control_or_format(key, false) {
+            return None;
+        }
+        match key.trim_matches(' ').to_ascii_lowercase().as_str() {
             "none" | "off" => Some(Self::None),
             "studio_softbox" | "softbox" => Some(Self::StudioSoftbox),
             "warm_sunset" | "sunset" => Some(Self::WarmSunset),
@@ -692,9 +776,20 @@ impl Model3dLayerSpec {
         for (label, vec) in [
             ("model3d_spec.position", self.position),
             ("model3d_spec.rotation_deg", self.rotation_deg),
-            ("model3d_spec.scale", self.scale),
             ("model3d_spec.camera_position", self.camera_position),
             ("model3d_spec.camera_target", self.camera_target),
+        ] {
+            if !vec
+                .iter()
+                .all(|v| v.is_finite() && v.abs() <= MAX_MODEL3D_COORD)
+            {
+                return Err(ProjectError::InvalidSpec(format!(
+                    "{label} must contain finite numbers within [-{MAX_MODEL3D_COORD:.0e}, {MAX_MODEL3D_COORD:.0e}]"
+                )));
+            }
+        }
+        for (label, vec) in [
+            ("model3d_spec.scale", self.scale),
             ("model3d_spec.key_light_direction", self.key_light_direction),
         ] {
             if !vec.iter().all(|v| v.is_finite()) {
@@ -708,10 +803,22 @@ impl Model3dLayerSpec {
                 "model3d_spec.scale components must be within (0.0, 1000.0]".to_string(),
             ));
         }
+        let dir_len = self.key_light_direction[0]
+            .hypot(self.key_light_direction[1])
+            .hypot(self.key_light_direction[2]);
+        if !dir_len.is_finite()
+            || dir_len <= MIN_MODEL3D_LIGHT_DIR_LEN
+            || dir_len > MAX_MODEL3D_COORD
+        {
+            return Err(ProjectError::InvalidSpec(
+                "model3d_spec.key_light_direction length must be within (1e-6, 1e15]".to_string(),
+            ));
+        }
         let dx = self.camera_target[0] - self.camera_position[0];
         let dy = self.camera_target[1] - self.camera_position[1];
         let dz = self.camera_target[2] - self.camera_position[2];
-        if dx * dx + dy * dy + dz * dz <= 1e-10 {
+        let cam_dist = dx.hypot(dy).hypot(dz);
+        if !cam_dist.is_finite() || cam_dist <= MIN_MODEL3D_CAMERA_DIST {
             return Err(ProjectError::InvalidSpec(
                 "model3d_spec camera_position and camera_target must not coincide".to_string(),
             ));
@@ -722,9 +829,9 @@ impl Model3dLayerSpec {
                 self.camera_fov_y_deg
             )));
         }
-        if !self.camera_roll_deg.is_finite() {
+        if !self.camera_roll_deg.is_finite() || self.camera_roll_deg.abs() > MAX_MODEL3D_COORD {
             return Err(ProjectError::InvalidSpec(
-                "model3d_spec.camera_roll_deg must be finite".to_string(),
+                "model3d_spec.camera_roll_deg must be finite and within [-1e15, 1e15]".to_string(),
             ));
         }
         if !self.ambient_intensity.is_finite() || !(0.0..=10.0).contains(&self.ambient_intensity) {
@@ -829,34 +936,34 @@ impl Model3dLayerPatch {
     pub fn apply_to(&self, current: &Model3dLayerSpec) -> Result<Model3dLayerSpec, ProjectError> {
         let mut next = current.clone();
         if let Some(position) = self.position {
-            next.position = position;
+            next.position = normalize_zero_vec3(position);
         }
         if let Some(rotation_deg) = self.rotation_deg {
-            next.rotation_deg = rotation_deg;
+            next.rotation_deg = normalize_zero_vec3(rotation_deg);
         }
         if let Some(scale) = self.scale {
-            next.scale = scale;
+            next.scale = normalize_zero_vec3(scale);
         }
         if let Some(camera_position) = self.camera_position {
-            next.camera_position = camera_position;
+            next.camera_position = normalize_zero_vec3(camera_position);
         }
         if let Some(camera_target) = self.camera_target {
-            next.camera_target = camera_target;
+            next.camera_target = normalize_zero_vec3(camera_target);
         }
         if let Some(camera_fov_y_deg) = self.camera_fov_y_deg {
-            next.camera_fov_y_deg = camera_fov_y_deg;
+            next.camera_fov_y_deg = normalize_zero_f64(camera_fov_y_deg);
         }
         if let Some(camera_roll_deg) = self.camera_roll_deg {
-            next.camera_roll_deg = camera_roll_deg;
+            next.camera_roll_deg = normalize_zero_f64(camera_roll_deg);
         }
         if let Some(ambient_intensity) = self.ambient_intensity {
-            next.ambient_intensity = ambient_intensity;
+            next.ambient_intensity = normalize_zero_f64(ambient_intensity);
         }
         if let Some(key_light_direction) = self.key_light_direction {
-            next.key_light_direction = key_light_direction;
+            next.key_light_direction = normalize_zero_vec3(key_light_direction);
         }
         if let Some(key_light_intensity) = self.key_light_intensity {
-            next.key_light_intensity = key_light_intensity;
+            next.key_light_intensity = normalize_zero_f64(key_light_intensity);
         }
         if let Some(ref key_light_color_hex) = self.key_light_color_hex {
             next.key_light_color_hex = key_light_color_hex.clone();
@@ -865,10 +972,10 @@ impl Model3dLayerPatch {
             next.base_color_hex = base_color_hex.clone();
         }
         if let Some(metallic) = self.metallic {
-            next.metallic = metallic;
+            next.metallic = normalize_zero_f64(metallic);
         }
         if let Some(roughness) = self.roughness {
-            next.roughness = roughness;
+            next.roughness = normalize_zero_f64(roughness);
         }
         if let Some(supersample) = self.supersample {
             next.supersample = supersample;
@@ -877,19 +984,19 @@ impl Model3dLayerPatch {
             next.environment_preset = environment_preset;
         }
         if let Some(environment_intensity) = self.environment_intensity {
-            next.environment_intensity = environment_intensity;
+            next.environment_intensity = normalize_zero_f64(environment_intensity);
         }
         if let Some(rim_light_intensity) = self.rim_light_intensity {
-            next.rim_light_intensity = rim_light_intensity;
+            next.rim_light_intensity = normalize_zero_f64(rim_light_intensity);
         }
         if let Some(ground_shadow_enabled) = self.ground_shadow_enabled {
             next.ground_shadow_enabled = ground_shadow_enabled;
         }
         if let Some(ground_shadow_opacity) = self.ground_shadow_opacity {
-            next.ground_shadow_opacity = ground_shadow_opacity;
+            next.ground_shadow_opacity = normalize_zero_f64(ground_shadow_opacity);
         }
         if let Some(ground_shadow_softness) = self.ground_shadow_softness {
-            next.ground_shadow_softness = ground_shadow_softness;
+            next.ground_shadow_softness = normalize_zero_f64(ground_shadow_softness);
         }
         next.validate()?;
         Ok(next)
