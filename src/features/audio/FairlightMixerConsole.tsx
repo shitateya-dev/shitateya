@@ -1,11 +1,20 @@
 import {
   ArrowRightLeft,
+  Bookmark,
+  Copy,
+  Download,
+  GitCompare,
   Plus,
   Power,
   Redo2,
   RotateCcw,
+  Search,
+  Share2,
   SlidersVertical,
+  Star,
+  Trash2,
   Undo2,
+  Upload,
   Volume1,
   Volume2,
   VolumeX,
@@ -66,6 +75,51 @@ import {
   updateSidechainDucking,
   updateTrackStrip,
 } from "./fairlightMixerModel";
+import {
+  addMixerScene,
+  applyPayloadToMixerState,
+  buildMixerCsvReport,
+  buildMixerJsonPack,
+  buildMixerMarkdownReport,
+  captureMixerSnapshot,
+  computeMixerAbDiff,
+  createMixerHistory,
+  deleteMixerScene,
+  extractPayloadFromMixerState,
+  filterAndSortMixerScenes,
+  formatMixerSceneSummary,
+  importMixerJsonPack,
+  loadMixerScenes,
+  MAX_MIXER_HISTORY,
+  type MixerAbSnapshot,
+  type MixerExportFormat,
+  type MixerImportPolicy,
+  type MixerScene,
+  pushMixerHistory,
+  redoMixerHistory,
+  saveMixerScenes,
+  toggleFavoriteMixerScene,
+  undoMixerHistory,
+} from "./fairlightMixerScenesStore";
+
+const SCENE_BTN_CLS =
+  "inline-flex h-[20px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100";
+
+const SCENE_BTN_ACTIVE_CLS =
+  "inline-flex h-[20px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--tone-blue-bg)] px-1.5 text-[10px] font-semibold text-[var(--tone-blue-fg)] transition-colors hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100";
+
+function triggerMixerDownload(filename: string, content: string, mime: string): void {
+  if (typeof document === "undefined" || typeof URL === "undefined") return;
+  const blob = new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  document.body.removeChild(anchor);
+  URL.revokeObjectURL(url);
+}
 
 export interface FairlightMixerConsoleProps {
   /** Controlled mixer state; when omitted, internal state initialized from defaults is used */
@@ -152,9 +206,9 @@ export function computeVuLitSegmentCount(
 
 function getLedSegmentZoneColor(segmentIndexFromBottom: number, totalSegments: number): string {
   const ratio = (segmentIndexFromBottom + 1) / totalSegments;
-  if (ratio > 0.9) return "#e05a5a"; // Peak red (-3..0 dBFS)
-  if (ratio > 0.72) return "#d9a441"; // Warn amber (-12..-3 dBFS)
-  return "#3fb97a"; // Nominal green (-60..-12 dBFS)
+  if (ratio > 0.9) return "var(--status-danger)"; // Peak red (-3..0 dBFS)
+  if (ratio > 0.72) return "var(--status-warn)"; // Warn amber (-12..-3 dBFS)
+  return "var(--status-ok)"; // Nominal green (-60..-12 dBFS)
 }
 
 interface StereoLedVuMeterProps {
@@ -245,7 +299,7 @@ function StereoLedVuMeter({
                   data-led-lit={isLit ? "true" : "false"}
                   className="block w-full flex-1 rounded-[0.5px] transition-opacity duration-75"
                   style={{
-                    backgroundColor: isLit ? litColor : "#1b1e24",
+                    backgroundColor: isLit ? litColor : "var(--bg-active)",
                     opacity: isLit ? 1 : 0.72,
                   }}
                 />
@@ -254,7 +308,7 @@ function StereoLedVuMeter({
           </div>
         ))}
       </div>
-      <div className="mt-[2px] flex w-full justify-between px-[1px] text-[8px] font-semibold text-[var(--text-muted)]">
+      <div className="mt-[2px] flex w-full justify-between px-[1px] text-[10px] font-semibold text-[var(--text-secondary)]">
         <span>L</span>
         <span>R</span>
       </div>
@@ -467,23 +521,37 @@ function PanRotaryDial({ stripId, label, pan, onChange }: PanRotaryDialProps) {
         className="flex cursor-ew-resize items-center justify-center rounded-full focus:outline-none focus:ring-1 focus:ring-[var(--accent-focus)]"
       >
         <svg width={36} height={36} viewBox="0 0 36 36" aria-hidden="true">
-          <circle cx={cx} cy={cy} r={r} fill="#14161a" stroke="#343841" strokeWidth={1.6} />
+          <circle
+            cx={cx}
+            cy={cy}
+            r={r}
+            fill="var(--bg-canvas)"
+            stroke="var(--border-default)"
+            strokeWidth={1.6}
+          />
           {clamped !== 0 && (
             <path
               d={`M ${arcStartX.toFixed(2)} ${arcStartY.toFixed(2)} A ${r} ${r} 0 0 ${sweepFlag} ${arcEndX.toFixed(2)} ${arcEndY.toFixed(2)}`}
               fill="none"
-              stroke="#4b8df8"
+              stroke="var(--accent-focus)"
               strokeWidth={2.2}
               strokeLinecap="round"
             />
           )}
-          <circle cx={cx} cy={cy} r={8.5} fill="#25282e" stroke="#3c424d" strokeWidth={1} />
+          <circle
+            cx={cx}
+            cy={cy}
+            r={8.5}
+            fill="var(--bg-surface)"
+            stroke="var(--border-default)"
+            strokeWidth={1}
+          />
           <line
             x1={cx}
             y1={cy}
             x2={px}
             y2={py}
-            stroke={clamped === 0 ? "#9aa0ad" : "#e6e8ec"}
+            stroke={clamped === 0 ? "var(--text-secondary)" : "var(--text-primary)"}
             strokeWidth={1.8}
             strokeLinecap="round"
           />
@@ -679,7 +747,7 @@ function VerticalDbFader({
       {/* dB Scale markings */}
       <div
         aria-hidden="true"
-        className="relative w-[18px] select-none font-timecode text-[8px] text-[var(--text-muted)]"
+        className="relative w-[26px] select-none font-timecode text-[10px] text-[var(--text-secondary)]"
       >
         {FADER_SCALE_TICKS.map((tick) => {
           const topPct = (1 - dbToFaderRatio(tick.db)) * 100;
@@ -731,7 +799,7 @@ function VerticalDbFader({
         {/* Recessed fader rail */}
         <div
           aria-hidden="true"
-          className="pointer-events-none relative my-1.5 w-[4px] overflow-hidden rounded-full bg-[var(--meter-well-bg)] ring-1 ring-[var(--border-default)]"
+          className="pointer-events-none relative my-1.5 w-[4px] overflow-hidden rounded-full bg-[var(--bg-canvas)] ring-1 ring-[var(--border-default)]"
         >
           <div
             className="absolute inset-x-0 bottom-0 rounded-full opacity-75"
@@ -826,9 +894,9 @@ function TrackStripCard({
       data-output-bus={track.outputBus}
       data-effective-muted={evaluated.effectiveMuted ? "true" : "false"}
       data-solo-muted={isSoloMuted ? "true" : "false"}
-      className={`flex w-[108px] shrink-0 flex-col rounded-[3px] border bg-[var(--bg-panel)] transition-colors ${
+      className={`flex w-[120px] shrink-0 flex-col rounded-[3px] border bg-[var(--bg-panel)] transition-colors ${
         selected
-          ? "border-[var(--accent-focus)] shadow-[inset_0_0_0_1px_rgba(75,141,248,0.35)]"
+          ? "border-[var(--accent-focus)] shadow-[inset_0_0_0_1px_var(--accent-focus)]"
           : "border-[var(--border-default)]"
       }`}
     >
@@ -851,7 +919,7 @@ function TrackStripCard({
       {/* Output Bus selector + DSP Bypass */}
       <div className="flex flex-col gap-1 border-b border-[var(--border-subtle)] px-1.5 py-1.5">
         <label className="flex flex-col gap-0.5">
-          <span className="text-[10px] font-semibold tracking-[0.04em] text-[var(--text-muted)]">
+          <span className="text-[10px] font-semibold tracking-[0.04em] text-[var(--text-secondary)]">
             出力先
           </span>
           <select
@@ -888,7 +956,7 @@ function TrackStripCard({
 
       {/* FX Sends (Reverb / Delay) */}
       <div className="flex flex-col gap-1 border-b border-[var(--border-subtle)] px-1.5 py-1.5">
-        <div className="flex items-center justify-between text-[10px] text-[var(--text-muted)]">
+        <div className="flex items-center justify-between text-[10px] text-[var(--text-secondary)]">
           <span>REV</span>
           <span className="font-timecode text-[var(--text-secondary)]">{reverbPct}%</span>
         </div>
@@ -905,7 +973,7 @@ function TrackStripCard({
           )}
           className="st-range h-[10px] w-full"
         />
-        <div className="flex items-center justify-between text-[10px] text-[var(--text-muted)]">
+        <div className="flex items-center justify-between text-[10px] text-[var(--text-secondary)]">
           <span>DLY</span>
           <span className="font-timecode text-[var(--text-secondary)]">{delayPct}%</span>
         </div>
@@ -997,7 +1065,7 @@ function TrackStripCard({
         >
           {formatMixerGainDb(track.gainDb)} dB
         </button>
-        <div className="font-timecode text-[8px] text-[var(--text-muted)]">
+        <div className="font-timecode text-[10px] text-[var(--text-secondary)]">
           PK {formatMeterDb(evaluated.telemetry.truePeakDb)}
         </div>
       </div>
@@ -1053,8 +1121,8 @@ function BusStripCard({
       data-ducking-gr-db={evaluated.duckingGainReductionDb}
       className={`flex shrink-0 flex-col rounded-[3px] border transition-colors ${
         isMaster
-          ? "w-[132px] border-[var(--tone-emerald-border)] bg-[var(--bg-panel)]"
-          : "w-[112px] border-[var(--border-default)] bg-[var(--bg-panel)]"
+          ? "w-[146px] border-[var(--tone-emerald-border)] bg-[var(--bg-panel)]"
+          : "w-[124px] border-[var(--border-default)] bg-[var(--bg-panel)]"
       } ${selected ? "ring-1 ring-[var(--accent-focus)]" : ""}`}
     >
       <div className="h-[3px] w-full rounded-t-[2px]" style={{ backgroundColor: bus.colorHex }} />
@@ -1074,7 +1142,7 @@ function BusStripCard({
 
       {/* Bus role & Sidechain Ducking live badge */}
       <div className="flex flex-col gap-1 border-b border-[var(--border-subtle)] px-1.5 py-1.5">
-        <div className="flex items-center justify-between text-[10px] text-[var(--text-muted)]">
+        <div className="flex items-center justify-between text-[10px] text-[var(--text-secondary)]">
           <span>{bus.labelJa}バス</span>
           <span className="font-timecode text-[10px] text-[var(--text-secondary)]">
             {isMaster ? "OUT 1-2" : "→ MST"}
@@ -1219,7 +1287,7 @@ function BusStripCard({
         {isMaster ? (
           <div
             data-testid="mixer-master-lufs"
-            className="mt-0.5 grid grid-cols-2 gap-x-1 font-timecode text-[8px] text-[var(--text-muted)]"
+            className="mt-0.5 grid grid-cols-2 gap-x-1 font-timecode text-[10px] text-[var(--text-secondary)]"
           >
             <span>M {formatMeterDb(evaluated.telemetry.momentaryLufs)}</span>
             <span>TP {formatMeterDb(evaluated.telemetry.truePeakDb)}</span>
@@ -1227,7 +1295,7 @@ function BusStripCard({
             <span>I {formatMeterDb(evaluated.telemetry.integratedLufs)}</span>
           </div>
         ) : (
-          <div className="font-timecode text-[8px] text-[var(--text-muted)]">
+          <div className="font-timecode text-[10px] text-[var(--text-secondary)]">
             LUFS {formatMeterDb(evaluated.telemetry.momentaryLufs)}
           </div>
         )}
@@ -1293,7 +1361,9 @@ function SidechainDuckingStrip({
     >
       <div
         className="h-[3px] w-full rounded-t-[2px]"
-        style={{ backgroundColor: ducking.enabled ? "#d9a441" : "#3a3f4b" }}
+        style={{
+          backgroundColor: ducking.enabled ? "var(--status-warn)" : "var(--border-default)",
+        }}
       />
 
       {/* Strip Title & ON/OFF Switch */}
@@ -1311,7 +1381,7 @@ function SidechainDuckingStrip({
           className={`rounded-[2px] px-1.5 py-0.5 text-[10px] font-bold transition-colors ${
             ducking.enabled
               ? "bg-[var(--status-warn)] text-[var(--status-warn-on-solid)]"
-              : "border border-[var(--border-default)] bg-[var(--bg-subbar)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              : "border border-[var(--border-default)] bg-[var(--bg-subbar)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
           }`}
         >
           {ducking.enabled ? "ON" : "OFF"}
@@ -1330,7 +1400,7 @@ function SidechainDuckingStrip({
               ? "text-[var(--tone-amber-fg)]"
               : ducking.enabled
                 ? "text-[var(--accent-focus)]"
-                : "text-[var(--text-muted)]"
+                : "text-[var(--text-secondary)]"
           }`}
         >
           {!ducking.enabled
@@ -1443,7 +1513,7 @@ function SidechainDuckingStrip({
 
       {/* Live Attenuation Meter Bar */}
       <div className="mt-auto border-t border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-2 py-1.5">
-        <div className="mb-1 flex items-center justify-between text-[10px] text-[var(--text-muted)]">
+        <div className="mb-1 flex items-center justify-between text-[10px] text-[var(--text-secondary)]">
           <span>減衰メーター</span>
           <span className="font-timecode">
             {ducking.attackMs}/{ducking.releaseMs}ms
@@ -1451,7 +1521,7 @@ function SidechainDuckingStrip({
         </div>
         <div
           data-testid="fairlight-mixer-ducking-gr-meter"
-          className="h-[6px] w-full overflow-hidden rounded-[1px] bg-[var(--meter-well-bg)] ring-1 ring-[var(--border-default)]"
+          className="h-[6px] w-full overflow-hidden rounded-[1px] bg-[var(--bg-canvas)] ring-1 ring-[var(--border-default)]"
         >
           <div
             className="h-full bg-[var(--status-warn)] transition-all duration-75"
@@ -1487,9 +1557,34 @@ export function FairlightMixerConsole({
   const [internalState, setInternalState] = useState<FairlightMixerState>(() =>
     createDefaultFairlightMixerState(),
   );
+  const [internalHistory, setInternalHistory] = useState(() =>
+    createMixerHistory<FairlightMixerState>(state ?? createDefaultFairlightMixerState()),
+  );
   const [internalSelectedId, setInternalSelectedId] = useState<string | null>(null);
   const [internalPeakClearRevision, setInternalPeakClearRevision] = useState(0);
   const rangeDrafts = useStudioRangeSliderDrafts<string>();
+
+  // Scenes, Console-wide A/B Compare & 3-Format Share Drawers
+  const [scenes, setScenes] = useState<MixerScene[]>(() => loadMixerScenes());
+  const [isScenesOpen, setIsScenesOpen] = useState(false);
+  const [sceneNameDraft, setSceneNameDraft] = useState("");
+  const [sceneMemoDraft, setSceneMemoDraft] = useState("");
+  const [sceneSearch, setSceneSearch] = useState("");
+  const [sceneFeedback, setSceneFeedback] = useState<{ text: string; isError: boolean } | null>(
+    null,
+  );
+
+  const [snapshotA, setSnapshotA] = useState<MixerAbSnapshot | null>(null);
+  const [snapshotB, setSnapshotB] = useState<MixerAbSnapshot | null>(null);
+  const [isCompareOpen, setIsCompareOpen] = useState(false);
+
+  const [isShareOpen, setIsShareOpen] = useState(false);
+  const [exportFormat, setExportFormat] = useState<MixerExportFormat>("markdown");
+  const [importPolicy, setImportPolicy] = useState<MixerImportPolicy>("skip");
+  const [shareText, setShareText] = useState("");
+  const [shareFeedback, setShareFeedback] = useState<{ text: string; isError: boolean } | null>(
+    null,
+  );
 
   const effectivePeakClearRevision = externalPeakClearRevision ?? internalPeakClearRevision;
   const handleClearPeaks = () => {
@@ -1504,7 +1599,143 @@ export function FairlightMixerConsole({
     if (!state) {
       setInternalState(next);
     }
+    setInternalHistory((prev) => pushMixerHistory(prev, next, MAX_MIXER_HISTORY));
     onChange?.(next);
+  };
+
+  const handleLocalUndo = () => {
+    setInternalHistory((prev) => {
+      const nextHist = undoMixerHistory(prev);
+      if (nextHist !== prev) {
+        if (!state) setInternalState(nextHist.present);
+        onChange?.(nextHist.present);
+      }
+      return nextHist;
+    });
+  };
+
+  const handleLocalRedo = () => {
+    setInternalHistory((prev) => {
+      const nextHist = redoMixerHistory(prev);
+      if (nextHist !== prev) {
+        if (!state) setInternalState(nextHist.present);
+        onChange?.(nextHist.present);
+      }
+      return nextHist;
+    });
+  };
+
+  const visibleScenes = useMemo(
+    () => filterAndSortMixerScenes(scenes, sceneSearch),
+    [scenes, sceneSearch],
+  );
+  const customSceneCount = useMemo(() => scenes.filter((s) => !s.builtIn).length, [scenes]);
+  const abDiff = useMemo(() => computeMixerAbDiff(snapshotA, snapshotB), [snapshotA, snapshotB]);
+
+  const persistScenes = (next: MixerScene[]) => {
+    setScenes(next);
+    saveMixerScenes(next);
+  };
+
+  const handleSaveScene = () => {
+    const res = addMixerScene(scenes, {
+      name: sceneNameDraft,
+      memo: sceneMemoDraft,
+      payload: extractPayloadFromMixerState(mixerState),
+    });
+    if (res.ok) {
+      persistScenes(res.scenes);
+      setSceneNameDraft("");
+      setSceneMemoDraft("");
+    }
+    setSceneFeedback({ text: res.message, isError: !res.ok });
+  };
+
+  const handleToggleFavoriteScene = (id: string) => {
+    const res = toggleFavoriteMixerScene(scenes, id);
+    if (res.ok) persistScenes(res.scenes);
+    setSceneFeedback({ text: res.message, isError: !res.ok });
+  };
+
+  const handleApplyScene = (scene: MixerScene) => {
+    commitState(applyPayloadToMixerState(mixerState, scene.payload));
+    setSceneFeedback({ text: `シーン「${scene.name}」を呼び出しました。`, isError: false });
+  };
+
+  const handleDeleteScene = (id: string) => {
+    const res = deleteMixerScene(scenes, id);
+    if (res.ok) persistScenes(res.scenes);
+    setSceneFeedback({ text: res.message, isError: !res.ok });
+  };
+
+  const buildShareContent = (fmt: MixerExportFormat) => {
+    const input = { state: mixerState, scenes, snapshotA, snapshotB };
+    if (fmt === "markdown") {
+      return {
+        text: buildMixerMarkdownReport(input),
+        filename: "fairlight-mixer-balance.md",
+        mime: "text/markdown;charset=utf-8",
+        warning: null as string | null,
+      };
+    }
+    if (fmt === "csv") {
+      return {
+        text: buildMixerCsvReport(input),
+        filename: "fairlight-mixer-balance.csv",
+        mime: "text/csv;charset=utf-8",
+        warning: null as string | null,
+      };
+    }
+    const pack = buildMixerJsonPack(input);
+    return {
+      text: pack.json,
+      filename: "fairlight-mixer-scenes.json",
+      mime: "application/json;charset=utf-8",
+      warning: pack.warning,
+    };
+  };
+
+  const handleGenerateExport = (fmt: MixerExportFormat, download: boolean) => {
+    setExportFormat(fmt);
+    const built = buildShareContent(fmt);
+    setShareText(built.text);
+    if (download) {
+      triggerMixerDownload(built.filename, built.text, built.mime);
+    }
+    setShareFeedback({
+      text:
+        built.warning ?? `${fmt.toUpperCase()} を${download ? "書き出しました" : "生成しました"}。`,
+      isError: false,
+    });
+  };
+
+  const handleCopyShare = async () => {
+    const content = shareText || buildShareContent(exportFormat).text;
+    if (!shareText) setShareText(content);
+    try {
+      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(content);
+        setShareFeedback({ text: "クリップボードへコピーしました。", isError: false });
+      } else {
+        setShareFeedback({
+          text: "クリップボード非対応のためテキスト欄からコピーしてください。",
+          isError: true,
+        });
+      }
+    } catch {
+      setShareFeedback({ text: "コピーに失敗しました。手動でコピーしてください。", isError: true });
+    }
+  };
+
+  const handleImportJson = () => {
+    const res = importMixerJsonPack(shareText, scenes, importPolicy);
+    if (res.ok) {
+      persistScenes(res.scenes);
+      const detail = res.warnings.length > 0 ? `（${res.warnings[0]}）` : "";
+      setShareFeedback({ text: `${res.message}${detail}`, isError: false });
+    } else {
+      setShareFeedback({ text: res.message, isError: true });
+    }
   };
 
   const handleSelectStrip = (stripId: string) => {
@@ -1548,7 +1779,7 @@ export function FairlightMixerConsole({
             className={`rounded-[2px] px-1.5 py-0.5 text-[10px] font-semibold ${
               isPlaying
                 ? "border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
-                : "bg-[var(--bg-surface)] text-[var(--text-muted)]"
+                : "bg-[var(--bg-surface)] text-[var(--text-secondary)]"
             }`}
           >
             {isPlaying ? "再生中" : "停止中・無音"}
@@ -1599,7 +1830,7 @@ export function FairlightMixerConsole({
             className={`h-[22px] rounded-[2px] border px-2 text-[10px] font-semibold transition-colors ${
               anySoloActive
                 ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
-                : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)]"
+                : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
             } disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100`}
           >
             Solo解除
@@ -1661,7 +1892,7 @@ export function FairlightMixerConsole({
             className={`h-[22px] rounded-[2px] border px-2 text-[10px] font-semibold transition-colors ${
               anyMuteActive
                 ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
-                : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)]"
+                : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
             } disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100`}
           >
             Mute解除
@@ -1679,11 +1910,411 @@ export function FairlightMixerConsole({
         </div>
       </header>
 
+      {/* Scenes, Console-wide A/B Compare & 3-Format Balance Sheet Toolbar */}
+      <div
+        data-testid="mixer-scenes-ops-bar"
+        className="flex flex-wrap items-center justify-between gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-subbar)] px-3 py-1"
+      >
+        <div className="flex flex-wrap items-center gap-1">
+          {!(onUndo && onRedo) && (
+            <>
+              <button
+                type="button"
+                data-testid="mixer-local-undo-btn"
+                aria-label="ミキサー変更をひとつ戻す"
+                disabled={internalHistory.past.length === 0}
+                onClick={handleLocalUndo}
+                className={SCENE_BTN_CLS}
+              >
+                <Undo2 className="h-2.5 w-2.5 shrink-0" />
+                <span>戻す</span>
+              </button>
+              <button
+                type="button"
+                data-testid="mixer-local-redo-btn"
+                aria-label="ミキサー変更をやり直す"
+                disabled={internalHistory.future.length === 0}
+                onClick={handleLocalRedo}
+                className={SCENE_BTN_CLS}
+              >
+                <Redo2 className="h-2.5 w-2.5 shrink-0" />
+                <span>やり直す</span>
+              </button>
+              <span
+                data-testid="mixer-local-history-count"
+                className="px-1 font-timecode text-[10px] text-[var(--text-secondary)]"
+              >
+                {internalHistory.past.length}/{MAX_MIXER_HISTORY}
+              </span>
+              <span className="mx-0.5 h-3 w-[1px] bg-[var(--border-default)]" aria-hidden="true" />
+            </>
+          )}
+
+          <button
+            type="button"
+            data-testid="mixer-ab-capture-a"
+            onClick={() => {
+              setSnapshotA(captureMixerSnapshot("案A", mixerState));
+              setIsCompareOpen(true);
+            }}
+            className={snapshotA ? SCENE_BTN_ACTIVE_CLS : SCENE_BTN_CLS}
+          >
+            <span>{snapshotA ? "案A更新" : "案A記録"}</span>
+          </button>
+          <button
+            type="button"
+            data-testid="mixer-ab-capture-b"
+            onClick={() => {
+              setSnapshotB(captureMixerSnapshot("案B", mixerState));
+              setIsCompareOpen(true);
+            }}
+            className={snapshotB ? SCENE_BTN_ACTIVE_CLS : SCENE_BTN_CLS}
+          >
+            <span>{snapshotB ? "案B更新" : "案B記録"}</span>
+          </button>
+          <button
+            type="button"
+            data-testid="mixer-ab-compare-toggle"
+            aria-expanded={isCompareOpen}
+            onClick={() => setIsCompareOpen((v) => !v)}
+            className={isCompareOpen ? SCENE_BTN_ACTIVE_CLS : SCENE_BTN_CLS}
+          >
+            <GitCompare className="h-2.5 w-2.5 shrink-0" />
+            <span>比較</span>
+          </button>
+          <span
+            data-testid="mixer-ab-diff-badge"
+            className="whitespace-nowrap rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-[1px] font-timecode text-[10px] text-[var(--text-secondary)]"
+          >
+            {abDiff ? `差分 ${abDiff.changedCount}項目` : "差分 未比較"}
+          </span>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1">
+          <button
+            type="button"
+            data-testid="mixer-scenes-toggle"
+            aria-expanded={isScenesOpen}
+            onClick={() => {
+              setIsScenesOpen((v) => !v);
+              setIsShareOpen(false);
+            }}
+            className={isScenesOpen ? SCENE_BTN_ACTIVE_CLS : SCENE_BTN_CLS}
+          >
+            <Bookmark className="h-2.5 w-2.5 shrink-0" />
+            <span>シーン ({customSceneCount})</span>
+          </button>
+          <button
+            type="button"
+            data-testid="mixer-share-toggle"
+            aria-expanded={isShareOpen}
+            onClick={() => {
+              const next = !isShareOpen;
+              setIsShareOpen(next);
+              setIsScenesOpen(false);
+              if (next && !shareText) {
+                setShareText(buildShareContent(exportFormat).text);
+              }
+            }}
+            className={isShareOpen ? SCENE_BTN_ACTIVE_CLS : SCENE_BTN_CLS}
+          >
+            <Share2 className="h-2.5 w-2.5 shrink-0" />
+            <span>共有</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Collapsible Console-wide A/B Compare Drawer */}
+      {isCompareOpen && (
+        <div
+          data-testid="mixer-ab-compare-drawer"
+          className="grid grid-cols-1 gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-[10px] sm:grid-cols-3"
+        >
+          <div className="flex items-center justify-between gap-2 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1.5">
+            <div className="min-w-0">
+              <div className="font-semibold text-[var(--text-primary)]">案A（全体バランス）</div>
+              <div className="truncate font-timecode text-[var(--text-secondary)]">
+                {snapshotA ? formatMixerSceneSummary(snapshotA.payload) : "未記録"}
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={!snapshotA}
+              onClick={() =>
+                snapshotA && commitState(applyPayloadToMixerState(mixerState, snapshotA.payload))
+              }
+              className={SCENE_BTN_CLS}
+            >
+              呼出
+            </button>
+          </div>
+          <div className="flex items-center justify-between gap-2 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1.5">
+            <div className="min-w-0">
+              <div className="font-semibold text-[var(--text-primary)]">案B（調整後バランス）</div>
+              <div className="truncate font-timecode text-[var(--text-secondary)]">
+                {snapshotB ? formatMixerSceneSummary(snapshotB.payload) : "未記録"}
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={!snapshotB}
+              onClick={() =>
+                snapshotB && commitState(applyPayloadToMixerState(mixerState, snapshotB.payload))
+              }
+              className={SCENE_BTN_CLS}
+            >
+              呼出
+            </button>
+          </div>
+          <div className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1.5">
+            <div className="font-semibold text-[var(--text-primary)]">差分サマリ（A → B）</div>
+            <div className="font-timecode text-[var(--text-secondary)]">
+              {abDiff
+                ? `${abDiff.summary}（計${abDiff.changedCount}項目）`
+                : "案A・B記録で差分表示"}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Collapsible Mix Scenes Drawer */}
+      {isScenesOpen && (
+        <div
+          data-testid="mixer-scenes-drawer"
+          className="space-y-2 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-[10px]"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-1 flex-wrap items-center gap-1.5">
+              <input
+                data-testid="mixer-scene-name-input"
+                type="text"
+                value={sceneNameDraft}
+                onChange={(e) => setSceneNameDraft(e.target.value)}
+                placeholder="シーン名（例：対談BGM控えめ）"
+                className="h-[22px] w-[180px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)] focus:outline-none"
+              />
+              <input
+                data-testid="mixer-scene-memo-input"
+                type="text"
+                value={sceneMemoDraft}
+                onChange={(e) => setSceneMemoDraft(e.target.value)}
+                placeholder="用途メモ（任意）"
+                className="h-[22px] min-w-[140px] flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)] focus:outline-none"
+              />
+              <button
+                type="button"
+                data-testid="mixer-scene-save-btn"
+                onClick={handleSaveScene}
+                className={SCENE_BTN_ACTIVE_CLS}
+              >
+                <Bookmark className="h-2.5 w-2.5 shrink-0" />
+                <span>保存</span>
+              </button>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <div className="relative flex items-center">
+                <Search className="pointer-events-none absolute left-1.5 h-2.5 w-2.5 text-[var(--text-secondary)]" />
+                <input
+                  data-testid="mixer-scene-search-input"
+                  type="text"
+                  value={sceneSearch}
+                  onChange={(e) => setSceneSearch(e.target.value)}
+                  placeholder="名前・メモ検索"
+                  className="h-[22px] w-[135px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] pl-5 pr-2 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)] focus:border-[var(--accent-focus)] focus:outline-none"
+                />
+              </div>
+              <span
+                data-testid="mixer-scene-count"
+                className="whitespace-nowrap font-timecode text-[var(--text-secondary)]"
+              >
+                表示 {visibleScenes.length}/{scenes.length}
+              </span>
+            </div>
+          </div>
+
+          {sceneFeedback && (
+            <div
+              data-testid="mixer-scene-feedback"
+              className={`rounded-[2px] border px-2 py-1 text-[10px] ${
+                sceneFeedback.isError
+                  ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
+                  : "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
+              }`}
+            >
+              {sceneFeedback.text}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2 lg:grid-cols-4">
+            {visibleScenes.map((scene) => (
+              <div
+                key={scene.id}
+                data-testid="mixer-scene-card"
+                data-scene-favorite={scene.favorite ? "true" : "false"}
+                data-scene-builtin={scene.builtIn ? "true" : "false"}
+                className="flex flex-col justify-between gap-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-1.5"
+              >
+                <div className="space-y-0.5">
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="truncate font-semibold text-[var(--text-primary)]">
+                      {scene.favorite ? "★ " : ""}
+                      {scene.name}
+                    </span>
+                    {scene.builtIn && (
+                      <span className="shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 py-[1px] text-[10px] text-[var(--text-secondary)]">
+                        既定
+                      </span>
+                    )}
+                  </div>
+                  {scene.memo && (
+                    <div className="line-clamp-2 text-[var(--text-secondary)]">{scene.memo}</div>
+                  )}
+                  <div className="font-timecode text-[var(--text-secondary)]">
+                    {formatMixerSceneSummary(scene.payload)}
+                  </div>
+                </div>
+                <div className="flex items-center justify-end gap-1 pt-0.5">
+                  <button
+                    type="button"
+                    onClick={() => handleToggleFavoriteScene(scene.id)}
+                    className={SCENE_BTN_CLS}
+                  >
+                    <Star className="h-2.5 w-2.5 shrink-0" />
+                    <span>{scene.favorite ? "解除" : "固定"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleApplyScene(scene)}
+                    className={SCENE_BTN_ACTIVE_CLS}
+                  >
+                    <span>呼出</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={scene.builtIn}
+                    title={scene.builtIn ? "既定シーンは削除できません" : "このシーンを削除"}
+                    onClick={() => handleDeleteScene(scene.id)}
+                    className={SCENE_BTN_CLS}
+                  >
+                    <Trash2 className="h-2.5 w-2.5 shrink-0" />
+                    <span>削除</span>
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Collapsible 3-Format Balance Sheet Share Drawer */}
+      {isShareOpen && (
+        <div
+          data-testid="mixer-share-drawer"
+          className="space-y-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-[10px]"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="font-semibold text-[var(--text-primary)]">
+                バランス表・シーン共有（内部記号非露出）
+              </span>
+              <div className="flex items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-0.5">
+                {(
+                  [
+                    ["markdown", "Markdown"],
+                    ["csv", "CSV"],
+                    ["json", "JSON"],
+                  ] as const
+                ).map(([fmt, label]) => (
+                  <button
+                    key={fmt}
+                    type="button"
+                    data-testid={`mixer-share-fmt-${fmt}`}
+                    aria-pressed={exportFormat === fmt}
+                    onClick={() => handleGenerateExport(fmt, false)}
+                    className={`h-[18px] whitespace-nowrap rounded-[2px] px-1.5 text-[10px] font-medium ${
+                      exportFormat === fmt
+                        ? "bg-[var(--accent-focus)] text-[var(--accent-on-solid)]"
+                        : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <label className="inline-flex items-center gap-1 whitespace-nowrap text-[var(--text-secondary)]">
+                <span>重複時の扱い</span>
+                <select
+                  data-testid="mixer-import-policy-select"
+                  value={importPolicy}
+                  onChange={(e) => setImportPolicy(e.target.value as MixerImportPolicy)}
+                  className="h-[20px] rounded-[2px] border border-[var(--select-border)] bg-[var(--select-bg)] px-1.5 text-[10px] text-[var(--select-fg)] focus:border-[var(--accent-focus)] focus:outline-none"
+                >
+                  <option value="skip">スキップ</option>
+                  <option value="overwrite">上書き</option>
+                  <option value="rename">別名保存</option>
+                </select>
+              </label>
+            </div>
+            <div className="flex flex-wrap items-center gap-1">
+              <button
+                type="button"
+                data-testid="mixer-share-export-btn"
+                onClick={() => handleGenerateExport(exportFormat, true)}
+                className={SCENE_BTN_CLS}
+              >
+                <Download className="h-2.5 w-2.5 shrink-0" />
+                <span>書出</span>
+              </button>
+              <button
+                type="button"
+                data-testid="mixer-share-copy-btn"
+                onClick={handleCopyShare}
+                className={SCENE_BTN_CLS}
+              >
+                <Copy className="h-2.5 w-2.5 shrink-0" />
+                <span>コピー</span>
+              </button>
+              <button
+                type="button"
+                data-testid="mixer-share-import-btn"
+                onClick={handleImportJson}
+                className={SCENE_BTN_ACTIVE_CLS}
+              >
+                <Upload className="h-2.5 w-2.5 shrink-0" />
+                <span>読込</span>
+              </button>
+            </div>
+          </div>
+
+          <textarea
+            data-testid="mixer-share-textarea"
+            rows={4}
+            value={shareText}
+            onChange={(e) => setShareText(e.target.value)}
+            placeholder="バランス表プレビュー、または取り込む JSON シーンパックをここへ貼り付け"
+            className="w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1.5 font-timecode text-[10px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+          />
+
+          {shareFeedback && (
+            <div
+              data-testid="mixer-share-feedback"
+              className={`rounded-[2px] border px-2 py-1 text-[10px] ${
+                shareFeedback.isError
+                  ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
+                  : "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
+              }`}
+            >
+              {shareFeedback.text}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Main Mixer Console Strip Bay */}
       <div className="flex items-stretch gap-3 overflow-x-auto p-2.5">
         {/* Section 1: Audio Track Channel Strips */}
         <div data-testid="fairlight-mixer-tracks-section" className="flex flex-col gap-1.5">
-          <div className="flex items-center justify-between px-0.5 text-[10px] font-semibold tracking-[0.04em] text-[var(--text-muted)]">
+          <div className="flex items-center justify-between px-0.5 text-[10px] font-semibold tracking-[0.04em] text-[var(--text-secondary)]">
             <span>音声トラック</span>
             <span className="font-timecode">
               FX REV {formatMeterDb(evaluation.fxSends.reverbDb)} / DLY{" "}
@@ -1696,7 +2327,7 @@ export function FairlightMixerConsole({
                 data-testid="fairlight-mixer-empty-tracks"
                 className="flex min-h-[260px] w-[240px] flex-col items-center justify-center gap-2.5 rounded-[3px] border border-dashed border-[var(--border-default)] bg-[var(--bg-panel)] px-4 py-5 text-center"
               >
-                <SlidersVertical className="h-5 w-5 text-[var(--text-muted)]" />
+                <SlidersVertical className="h-5 w-5 text-[var(--text-secondary)]" />
                 <div className="space-y-1">
                   <div className="text-[11px] font-semibold text-[var(--text-primary)]">
                     音声トラックがまだありません
@@ -1711,7 +2342,7 @@ export function FairlightMixerConsole({
                       type="button"
                       data-testid="fairlight-mixer-add-audio-track"
                       onClick={() => onAddAudioTrack("audio_ambient")}
-                      className="flex h-[26px] items-center gap-1 rounded-[2px] bg-[var(--accent-focus)] px-3 text-[10px] font-semibold text-[var(--accent-on-solid)] transition-colors hover:brightness-110"
+                      className="flex h-[26px] items-center gap-1 rounded-[2px] bg-[var(--accent-focus)] px-3 text-[10px] font-semibold text-[var(--accent-on-solid)] transition-colors enabled:hover:brightness-110"
                     >
                       <Plus className="h-3 w-3" />
                       <span>音声トラックを追加</span>
@@ -1783,7 +2414,7 @@ export function FairlightMixerConsole({
 
         {/* Section 2: Sub-Bus Strips (Dialogue / BGM / SFX) + Inline Sidechain Ducking Strip */}
         <div data-testid="fairlight-mixer-subbuses-section" className="flex flex-col gap-1.5">
-          <div className="px-0.5 text-[10px] font-semibold tracking-[0.04em] text-[var(--text-muted)]">
+          <div className="px-0.5 text-[10px] font-semibold tracking-[0.04em] text-[var(--text-secondary)]">
             サブバス（声・BGM・効果音）＆自動ダッキング
           </div>
           <div className="flex items-stretch gap-1.5">
