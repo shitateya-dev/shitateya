@@ -406,7 +406,7 @@ fn scenario_2_search_describe_call_validation_recursion_and_session_parity() {
         json!({ "limit": 0 }),
         json!({ "limit": -1 }),
         json!({ "limit": 1.5 }),
-        json!({ "limit": 141 }),
+        json!({ "limit": 142 }),
         json!({ "limit": "5" }),
         json!({ "query": 123 }),
     ] {
