@@ -823,11 +823,11 @@ fn scenario_4_cli_exposure_flags_toolsets_and_env_precedence() {
         assert_eq!(resp["result"]["tools"].as_array().unwrap().len(), 18);
     }
 
-    // --toolset core,video = 3 meta + 7 core + 31 timeline = 41
+    // --toolset core,video = 3 meta + 7 core + 33 timeline = 43
     let (out, lines) = run_mcp_stdio(&["--toolset", "core,video"], &[], &list_req);
     assert_eq!(out.status.code(), Some(0));
     let resp: Value = serde_json::from_str(&lines[0]).unwrap();
-    assert_eq!(resp["result"]["tools"].as_array().unwrap().len(), 41);
+    assert_eq!(resp["result"]["tools"].as_array().unwrap().len(), 43);
 
     // Env fallback + CLI precedence (including invalid env overridden by valid CLI)
     let (env_full_out, env_full_lines) =
