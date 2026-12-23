@@ -464,6 +464,7 @@ fn make_three_depth_scene(dof: DepthOfFieldConfig) -> Scene3D {
         },
         dof,
         duration_sec: 2.0,
+        ..Scene3D::default()
     }
 }
 

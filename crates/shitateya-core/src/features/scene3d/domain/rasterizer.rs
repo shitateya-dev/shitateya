@@ -14,6 +14,9 @@ use crate::features::scene3d::domain::scene::{
     validate_camera, AlphaMode, BackgroundMode, LightingRig, Material3D, RenderSettings, Scene3D,
     Scene3DError,
 };
+use crate::features::scene3d::domain::shadow_map::{
+    PreparedShadowMap, ShadowMapConfig, ShadowObjectInput,
+};
 use crate::features::scene3d::domain::studio_lighting::{
     evaluate_studio_rim_and_fill, sample_studio_environment, sample_studio_environment_irradiance,
     ObjectShadowFootprint, PreparedGroundShadow, StudioEnvPreset,
@@ -210,6 +213,7 @@ struct ClipVertex {
     clip: Vec4,
     world_pos: Vec3,
     world_normal: Vec3,
+    world_tangent: [f32; 4],
     uv: Vec2,
     color: ColorRgba,
 }
@@ -233,6 +237,12 @@ impl ClipVertex {
                 lerp_f64(self.world_pos.z, other.world_pos.z),
             ),
             world_normal: self.world_normal.lerp(other.world_normal, t32),
+            world_tangent: [
+                lerp_f64(self.world_tangent[0], other.world_tangent[0]),
+                lerp_f64(self.world_tangent[1], other.world_tangent[1]),
+                lerp_f64(self.world_tangent[2], other.world_tangent[2]),
+                self.world_tangent[3],
+            ],
             uv: Vec2::new(
                 self.uv.x + (other.uv.x - self.uv.x) * t32,
                 self.uv.y + (other.uv.y - self.uv.y) * t32,
@@ -250,6 +260,7 @@ struct ScreenVertex {
     inv_w: f32,
     world_pos_over_w: Vec3,
     world_normal_over_w: Vec3,
+    world_tangent_over_w: [f32; 4],
     uv_over_w: Vec2,
     color_over_w: [f32; 4],
 }
@@ -261,7 +272,10 @@ struct ResolvedTriangleMaterial<'a> {
     emissive_linear: Vec3,
     base_color_texture: Option<&'a MeshTexture3D>,
     emissive_texture: Option<&'a MeshTexture3D>,
+    normal_texture: Option<&'a MeshTexture3D>,
+    normal_scale: f32,
     apply_vertex_color: bool,
+    receive_shadows: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -394,6 +408,8 @@ struct RenderObjectInput<'a> {
     transform: Transform3D,
     material: Material3D,
     use_mesh_materials: bool,
+    cast_shadows: bool,
+    receive_shadows: bool,
 }
 
 /// Renders a 3D scene at `time_sec` using a pure-Rust software Z-buffer triangle rasterizer.
@@ -439,6 +455,8 @@ pub fn render_scene_frame_with_scratch(
             transform,
             material: obj.material,
             use_mesh_materials: obj.use_mesh_materials,
+            cast_shadows: obj.cast_shadows,
+            receive_shadows: obj.receive_shadows,
         });
     }
 
@@ -449,6 +467,7 @@ pub fn render_scene_frame_with_scratch(
         &camera,
         &scene.lighting,
         scene.dof,
+        Some(scene.shadow_map),
         *settings,
         scratch,
         allow_internal_parallel,
@@ -499,12 +518,15 @@ pub fn render_single_mesh_into(
         transform: params.transform,
         material: params.material,
         use_mesh_materials: params.use_mesh_materials,
+        cast_shadows: false,
+        receive_shadows: false,
     }];
     render_objects_into_rgba(
         &objects,
         params.camera,
         params.lighting,
         params.dof,
+        None,
         params.settings,
         scratch,
         params.allow_internal_parallel,
@@ -520,6 +542,7 @@ fn render_objects_into_rgba(
     camera: &Camera3D,
     lighting_rig: &LightingRig,
     dof: DepthOfFieldConfig,
+    shadow_map_config: Option<ShadowMapConfig>,
     settings: RenderSettings,
     scratch: &mut RasterScratch,
     allow_internal_parallel: bool,
@@ -541,6 +564,43 @@ fn render_objects_into_rgba(
     };
     let eye_world = camera.position;
     let lighting = PreparedLighting::from_rig(lighting_rig);
+
+    let shadow_map: Option<PreparedShadowMap> = shadow_map_config
+        .filter(ShadowMapConfig::is_active)
+        .and_then(|cfg| {
+            // Match `PreparedLighting::from_rig` so `lighting.directional[0]` is always the caster light.
+            let primary_ray = lighting_rig
+                .directional_lights
+                .iter()
+                .find(|l| {
+                    l.enabled
+                        && l.intensity.is_finite()
+                        && l.intensity > 0.0
+                        && l.direction.is_finite()
+                })
+                .map(|l| l.direction)?;
+            let shadow_objs: Vec<ShadowObjectInput<'_>> = objects
+                .iter()
+                .map(|o| {
+                    let fb_alpha_mode = if o.material.base_color.a < 0.99 {
+                        AlphaMode3D::Blend
+                    } else {
+                        AlphaMode3D::Opaque
+                    };
+                    ShadowObjectInput {
+                        mesh: o.mesh,
+                        transform: o.transform,
+                        use_mesh_materials: o.use_mesh_materials,
+                        fallback_double_sided: o.material.double_sided,
+                        fallback_alpha_mode: fb_alpha_mode,
+                        fallback_alpha: o.material.base_color.a,
+                        cast_shadows: o.cast_shadows,
+                        receive_shadows: o.receive_shadows,
+                    }
+                })
+                .collect();
+            PreparedShadowMap::build(&shadow_objs, primary_ray, cfg)
+        });
 
     let mut opaque_tris: Vec<PreparedTriangle<'_>> = Vec::new();
     let mut masked_tris: Vec<PreparedTriangle<'_>> = Vec::new();
@@ -588,7 +648,8 @@ fn render_objects_into_rgba(
         scratch.transformed_verts.reserve(obj.mesh.vertices.len());
         let mut fp_min = Vec3::new(f32::INFINITY, f32::INFINITY, f32::INFINITY);
         let mut fp_max = Vec3::new(f32::NEG_INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
-        for v in &obj.mesh.vertices {
+        let has_mesh_tangents = obj.mesh.tangents.len() == obj.mesh.vertices.len();
+        for (v_idx, v) in obj.mesh.vertices.iter().enumerate() {
             if !v.position.is_finite()
                 || !v.normal.is_finite()
                 || !v.uv.is_finite()
@@ -598,6 +659,7 @@ fn render_objects_into_rgba(
                     clip: Vec4::new(f32::NAN, f32::NAN, f32::NAN, f32::NAN),
                     world_pos: Vec3::ZERO,
                     world_normal: Vec3::UNIT_Z,
+                    world_tangent: [1.0, 0.0, 0.0, 1.0],
                     uv: Vec2::ZERO,
                     color: ColorRgba::WHITE,
                 });
@@ -608,10 +670,32 @@ fn render_objects_into_rgba(
                 fp_min = fp_min.min(world_pos);
                 fp_max = fp_max.max(world_pos);
             }
+            let world_normal = transform_normal(&normal_mat, v.normal);
+            let world_tangent = if has_mesh_tangents {
+                let raw_t = obj.mesh.tangents[v_idx];
+                let tx = model_mat.cols[0][0] * raw_t[0]
+                    + model_mat.cols[1][0] * raw_t[1]
+                    + model_mat.cols[2][0] * raw_t[2];
+                let ty = model_mat.cols[0][1] * raw_t[0]
+                    + model_mat.cols[1][1] * raw_t[1]
+                    + model_mat.cols[2][1] * raw_t[2];
+                let tz = model_mat.cols[0][2] * raw_t[0]
+                    + model_mat.cols[1][2] * raw_t[1]
+                    + model_mat.cols[2][2] * raw_t[2];
+                let dir = Vec3::new(tx, ty, tz).normalize_or(Vec3::UNIT_X);
+                let mut handedness = if raw_t[3] < 0.0 { -1.0_f32 } else { 1.0_f32 };
+                if flip_winding {
+                    handedness = -handedness;
+                }
+                [dir.x, dir.y, dir.z, handedness]
+            } else {
+                [1.0, 0.0, 0.0, 1.0]
+            };
             scratch.transformed_verts.push(ClipVertex {
                 clip: mvp.mul_vec4(Vec4::from_vec3(v.position, 1.0)),
                 world_pos,
-                world_normal: transform_normal(&normal_mat, v.normal),
+                world_normal,
+                world_tangent,
                 uv: v.uv,
                 color: v.color,
             });
@@ -638,14 +722,18 @@ fn render_objects_into_rgba(
             emissive_linear: fallback_mat.emissive.to_linear(),
             base_color_texture: None,
             emissive_texture: None,
+            normal_texture: None,
+            normal_scale: 0.0,
             apply_vertex_color,
+            receive_shadows: obj.receive_shadows,
         };
 
         let resolved_mesh_mats: Vec<ResolvedTriangleMaterial<'_>> = if obj.use_mesh_materials {
             obj.mesh
                 .materials
                 .iter()
-                .map(|mesh_mat| {
+                .enumerate()
+                .map(|(mat_idx, mesh_mat)| {
                     let ef = mesh_mat.emissive_factor;
                     let san_ef = |v: f32| if v.is_finite() && v > 0.0 { v } else { 0.0 };
                     let ef_s = [san_ef(ef[0]), san_ef(ef[1]), san_ef(ef[2])];
@@ -653,6 +741,14 @@ fn render_objects_into_rgba(
                         Vec3::new(ef_s[0], ef_s[1], ef_s[2])
                     } else {
                         mesh_mat.emissive.to_linear()
+                    };
+                    let (normal_texture, normal_scale) = match obj.mesh.material_normal_map(mat_idx)
+                    {
+                        Some(nm) if nm.scale.is_finite() && nm.scale > 0.0 => (
+                            obj.mesh.textures.get(nm.texture_index as usize),
+                            nm.scale.clamp(0.0, 4.0),
+                        ),
+                        _ => (None, 0.0),
                     };
                     ResolvedTriangleMaterial {
                         material: Material3D {
@@ -670,7 +766,10 @@ fn render_objects_into_rgba(
                         emissive_texture: mesh_mat
                             .emissive_texture
                             .and_then(|tex_idx| obj.mesh.textures.get(tex_idx as usize)),
+                        normal_texture,
+                        normal_scale,
                         apply_vertex_color,
+                        receive_shadows: obj.receive_shadows,
                     }
                 })
                 .collect()
@@ -892,6 +991,7 @@ fn render_objects_into_rgba(
             &masked_tris,
             &translucent_tris,
             &lighting,
+            shadow_map.as_ref(),
             bg_ground_shadow,
             eye_world,
             settings,
@@ -925,6 +1025,7 @@ fn render_objects_into_rgba(
         let masked_ref = &masked_tris;
         let translucent_ref = &translucent_tris;
         let lighting_ref = &lighting;
+        let shadow_map_ref = shadow_map.as_ref();
 
         thread::scope(|scope| {
             let mut remaining = active_slice;
@@ -953,6 +1054,7 @@ fn render_objects_into_rgba(
                         masked_ref,
                         translucent_ref,
                         lighting_ref,
+                        shadow_map_ref,
                         bg_ground_shadow,
                         eye_world,
                         settings,
@@ -1008,6 +1110,7 @@ fn render_band_in_strips(
     masked_tris: &[PreparedTriangle<'_>],
     translucent_tris: &[PreparedTriangle<'_>],
     lighting: &PreparedLighting,
+    shadow_map: Option<&PreparedShadowMap>,
     bg_ground_shadow: Option<&PreparedGroundShadow>,
     eye_world: Vec3,
     settings: RenderSettings,
@@ -1101,6 +1204,7 @@ fn render_band_in_strips(
                 tri_id_slice,
                 depth_slice,
                 lighting,
+                shadow_map,
                 bg_ground_shadow,
                 eye_world,
                 settings,
@@ -1137,6 +1241,7 @@ fn render_band_in_strips(
                 opaque_tris,
                 tri_id_slice,
                 lighting,
+                shadow_map,
                 eye_world,
                 ss,
                 tile_ox,
@@ -1154,6 +1259,7 @@ fn render_band_in_strips(
                     tri,
                     false,
                     lighting,
+                    shadow_map,
                     eye_world,
                     tile_ox,
                     tile_rw as usize,
@@ -1172,6 +1278,7 @@ fn render_band_in_strips(
                     tri,
                     true,
                     lighting,
+                    shadow_map,
                     eye_world,
                     tile_ox,
                     tile_rw as usize,
@@ -1350,6 +1457,45 @@ fn rasterize_opaque_depth_id_in_strip(
     }
 }
 
+/// Applies a linear tangent-space normal map perturbation using Gram-Schmidt orthogonalized TBN.
+/// Falls back cleanly to `geom_normal` on degenerate or non-finite samples/tangents.
+#[inline]
+fn perturb_world_normal(
+    geom_normal: Vec3,
+    interp_tangent: Vec3,
+    handedness: f32,
+    normal_tex: &MeshTexture3D,
+    uv: Vec2,
+    normal_scale: f32,
+) -> Vec3 {
+    if !normal_scale.is_finite() || normal_scale <= 0.0 {
+        return geom_normal;
+    }
+    let sample = normal_tex.sample_bilinear(uv);
+    // Normal maps encode linear tangent-space vectors directly in [0, 1] -> [-1, 1] (never sRGB).
+    let nx = (sample.r * 2.0 - 1.0) * normal_scale;
+    let ny = (sample.g * 2.0 - 1.0) * normal_scale;
+    let nz = sample.b * 2.0 - 1.0;
+    // Reject zero/negative/near-zero Z (including quantized mid-byte 128 -> +0.00392) so
+    // degenerate normal maps fall back cleanly to the geometric normal without tilting wildly.
+    if !nx.is_finite() || !ny.is_finite() || !nz.is_finite() || nz <= 0.01 {
+        return geom_normal;
+    }
+    let nt = match Vec3::new(nx, ny, nz).normalize() {
+        Some(v) => v,
+        None => return geom_normal,
+    };
+    let n = geom_normal;
+    let t_ortho = interp_tangent - n * n.dot(interp_tangent);
+    let t = match t_ortho.normalize() {
+        Some(v) => v,
+        None => return geom_normal,
+    };
+    let sign = if handedness < 0.0 { -1.0_f32 } else { 1.0_f32 };
+    let b = n.cross(t) * sign;
+    (t * nt.x + b * nt.y + n * nt.z).normalize_or(geom_normal)
+}
+
 /// Shades an opaque triangle at supersampled coordinate `(sample_x, sample_y)` and returns
 /// sRGB `[0.0, 1.0]` RGB.
 #[inline]
@@ -1358,6 +1504,7 @@ fn shade_opaque_triangle_at(
     sample_x: f32,
     sample_y: f32,
     lighting: &PreparedLighting,
+    shadow_map: Option<&PreparedShadowMap>,
     eye_world: Vec3,
 ) -> Vec3 {
     let a = &tri.a;
@@ -1376,7 +1523,7 @@ fn shade_opaque_triangle_at(
         (a.world_pos_over_w.y * l0 + b.world_pos_over_w.y * l1 + c.world_pos_over_w.y * l2) * w,
         (a.world_pos_over_w.z * l0 + b.world_pos_over_w.z * l1 + c.world_pos_over_w.z * l2) * w,
     );
-    let mut world_normal = Vec3::new(
+    let front_normal = Vec3::new(
         (a.world_normal_over_w.x * l0
             + b.world_normal_over_w.x * l1
             + c.world_normal_over_w.x * l2)
@@ -1391,9 +1538,11 @@ fn shade_opaque_triangle_at(
             * w,
     )
     .normalize_or(Vec3::UNIT_Z);
-    if tri.is_backface {
-        world_normal = -world_normal;
-    }
+    let geom_normal = if tri.is_backface {
+        -front_normal
+    } else {
+        front_normal
+    };
 
     let mut albedo = tri.base_albedo;
     let uv = if tri.has_any_texture {
@@ -1403,6 +1552,39 @@ fn shade_opaque_triangle_at(
         )
     } else {
         Vec2::ZERO
+    };
+    let shading_normal = if let Some(norm_tex) = tri.resolved.normal_texture {
+        let interp_t = Vec3::new(
+            (a.world_tangent_over_w[0] * l0
+                + b.world_tangent_over_w[0] * l1
+                + c.world_tangent_over_w[0] * l2)
+                * w,
+            (a.world_tangent_over_w[1] * l0
+                + b.world_tangent_over_w[1] * l1
+                + c.world_tangent_over_w[1] * l2)
+                * w,
+            (a.world_tangent_over_w[2] * l0
+                + b.world_tangent_over_w[2] * l1
+                + c.world_tangent_over_w[2] * l2)
+                * w,
+        );
+        // Perturb with unflipped front TBN and negate the result on backfaces (glTF 2.0 spec:
+        // negates T, B, and N uniformly on double-sided backfaces).
+        let perturbed = perturb_world_normal(
+            front_normal,
+            interp_t,
+            a.world_tangent_over_w[3],
+            norm_tex,
+            uv,
+            tri.resolved.normal_scale,
+        );
+        if tri.is_backface {
+            -perturbed
+        } else {
+            perturbed
+        }
+    } else {
+        geom_normal
     };
     if let Some(tex) = tri.resolved.base_color_texture {
         let sample = tex.sample_bilinear(uv);
@@ -1430,15 +1612,24 @@ fn shade_opaque_triangle_at(
         tri.resolved.emissive_linear
     };
 
+    let primary_shadow = if tri.resolved.receive_shadows {
+        shadow_map
+            .map(|sm| sm.sample_visibility(world_pos, geom_normal))
+            .unwrap_or(1.0)
+    } else {
+        1.0
+    };
+
     let view_dir = (eye_world - world_pos).normalize_or(Vec3::UNIT_Z);
     shade_prepared_fragment(
         world_pos,
-        world_normal,
+        shading_normal,
         view_dir,
         albedo,
         tri,
         emissive_linear,
         0.0,
+        primary_shadow,
         lighting,
     )
 }
@@ -1479,6 +1670,7 @@ fn resolve_opaque_strip_direct_to_rgba8(
     tri_id_buf: &[u32],
     depth_buf: &[f32],
     lighting: &PreparedLighting,
+    shadow_map: Option<&PreparedShadowMap>,
     bg_ground_shadow: Option<&PreparedGroundShadow>,
     eye_world: Vec3,
     settings: RenderSettings,
@@ -1571,15 +1763,17 @@ fn resolve_opaque_strip_direct_to_rgba8(
 
                 let gx0 = tile_ox + sx as i32;
 
-                // 4x MSAA fast path: all 4 subpixels belong to the same untextured opaque triangle.
+                // 4x MSAA fast path: all 4 subpixels belong to the same untextured, unshadowed opaque triangle.
                 if id00 != EMPTY_TRI_ID && id00 == id10 && id00 == id01 && id00 == id11 {
                     let tri = &opaque_tris[id00 as usize];
-                    if !tri.has_any_texture {
+                    let shadow_active = shadow_map.is_some() && tri.resolved.receive_shadows;
+                    if !tri.has_any_texture && !shadow_active {
                         let rgb = shade_opaque_triangle_at(
                             tri,
                             gx0 as f32 + 1.0,
                             gy0 as f32 + 1.0,
                             lighting,
+                            shadow_map,
                             eye_world,
                         );
                         dst[0] = float_to_u8(rgb.x);
@@ -1591,8 +1785,9 @@ fn resolve_opaque_strip_direct_to_rgba8(
                 }
 
                 // Interior smooth-mesh seam fast path: all 4 subpixels are opaque, depth-continuous,
-                // untextured, and share identical material & smooth facing (no silhouette or crease).
-                if id00 != EMPTY_TRI_ID
+                // untextured, unshadowed, and share identical material & smooth facing (no silhouette or crease).
+                if shadow_map.is_none()
+                    && id00 != EMPTY_TRI_ID
                     && id10 != EMPTY_TRI_ID
                     && id01 != EMPTY_TRI_ID
                     && id11 != EMPTY_TRI_ID
@@ -1647,6 +1842,7 @@ fn resolve_opaque_strip_direct_to_rgba8(
                                     gx0 as f32 + 0.5,
                                     gy0 as f32 + 0.5,
                                     lighting,
+                                    shadow_map,
                                     eye_world,
                                 );
                                 dst[0] = float_to_u8(rgb.x);
@@ -1674,7 +1870,7 @@ fn resolve_opaque_strip_direct_to_rgba8(
                     (bg0, bg1)
                 };
 
-                // Edge, crease, or textured pixel: shade all 4 subpixels accurately.
+                // Edge, crease, shadowed, or textured pixel: shade all 4 subpixels accurately.
                 let c00 = if id00 == EMPTY_TRI_ID {
                     px_bg0
                 } else {
@@ -1683,6 +1879,7 @@ fn resolve_opaque_strip_direct_to_rgba8(
                         gx0 as f32 + 0.5,
                         gy0 as f32 + 0.5,
                         lighting,
+                        shadow_map,
                         eye_world,
                     );
                     [rgb.x, rgb.y, rgb.z, 1.0]
@@ -1695,6 +1892,7 @@ fn resolve_opaque_strip_direct_to_rgba8(
                         gx0 as f32 + 1.5,
                         gy0 as f32 + 0.5,
                         lighting,
+                        shadow_map,
                         eye_world,
                     );
                     [rgb.x, rgb.y, rgb.z, 1.0]
@@ -1707,6 +1905,7 @@ fn resolve_opaque_strip_direct_to_rgba8(
                         gx0 as f32 + 0.5,
                         gy0 as f32 + 1.5,
                         lighting,
+                        shadow_map,
                         eye_world,
                     );
                     [rgb.x, rgb.y, rgb.z, 1.0]
@@ -1719,6 +1918,7 @@ fn resolve_opaque_strip_direct_to_rgba8(
                         gx0 as f32 + 1.5,
                         gy0 as f32 + 1.5,
                         lighting,
+                        shadow_map,
                         eye_world,
                     );
                     [rgb.x, rgb.y, rgb.z, 1.0]
@@ -1787,6 +1987,7 @@ fn resolve_opaque_strip_direct_to_rgba8(
                     gx as f32 + 0.5,
                     gy as f32 + 0.5,
                     lighting,
+                    shadow_map,
                     eye_world,
                 );
                 dst[0] = float_to_u8(rgb.x);
@@ -1804,6 +2005,7 @@ fn resolve_opaque_strip_into_color_buf(
     opaque_tris: &[PreparedTriangle<'_>],
     tri_id_buf: &[u32],
     lighting: &PreparedLighting,
+    shadow_map: Option<&PreparedShadowMap>,
     eye_world: Vec3,
     ss: u32,
     tile_ox: i32,
@@ -1836,12 +2038,14 @@ fn resolve_opaque_strip_into_color_buf(
                 let gx0 = tile_ox + sx as i32;
                 if id00 != EMPTY_TRI_ID && id00 == id10 && id00 == id01 && id00 == id11 {
                     let tri = &opaque_tris[id00 as usize];
-                    if !tri.has_any_texture {
+                    let shadow_active = shadow_map.is_some() && tri.resolved.receive_shadows;
+                    if !tri.has_any_texture && !shadow_active {
                         let rgb = shade_opaque_triangle_at(
                             tri,
                             gx0 as f32 + 1.0,
                             gy0 as f32 + 1.0,
                             lighting,
+                            shadow_map,
                             eye_world,
                         );
                         let px = [rgb.x, rgb.y, rgb.z, 1.0];
@@ -1859,6 +2063,7 @@ fn resolve_opaque_strip_into_color_buf(
                         gx0 as f32 + 0.5,
                         gy0 as f32 + 0.5,
                         lighting,
+                        shadow_map,
                         eye_world,
                     );
                     color_buf[row0 + sx] = [rgb.x, rgb.y, rgb.z, 1.0];
@@ -1869,6 +2074,7 @@ fn resolve_opaque_strip_into_color_buf(
                         gx0 as f32 + 1.5,
                         gy0 as f32 + 0.5,
                         lighting,
+                        shadow_map,
                         eye_world,
                     );
                     color_buf[row0 + sx + 1] = [rgb.x, rgb.y, rgb.z, 1.0];
@@ -1879,6 +2085,7 @@ fn resolve_opaque_strip_into_color_buf(
                         gx0 as f32 + 0.5,
                         gy0 as f32 + 1.5,
                         lighting,
+                        shadow_map,
                         eye_world,
                     );
                     color_buf[row1 + sx] = [rgb.x, rgb.y, rgb.z, 1.0];
@@ -1889,6 +2096,7 @@ fn resolve_opaque_strip_into_color_buf(
                         gx0 as f32 + 1.5,
                         gy0 as f32 + 1.5,
                         lighting,
+                        shadow_map,
                         eye_world,
                     );
                     color_buf[row1 + sx + 1] = [rgb.x, rgb.y, rgb.z, 1.0];
@@ -1910,6 +2118,7 @@ fn resolve_opaque_strip_into_color_buf(
                     gx as f32 + 0.5,
                     gy as f32 + 0.5,
                     lighting,
+                    shadow_map,
                     eye_world,
                 );
                 color_buf[row + lx] = [rgb.x, rgb.y, rgb.z, 1.0];
@@ -2184,6 +2393,12 @@ fn project_to_screen(v: ClipVertex, width: f32, height: f32, w_min: f32) -> Scre
         inv_w,
         world_pos_over_w: v.world_pos * inv_w,
         world_normal_over_w: v.world_normal * inv_w,
+        world_tangent_over_w: [
+            v.world_tangent[0] * inv_w,
+            v.world_tangent[1] * inv_w,
+            v.world_tangent[2] * inv_w,
+            v.world_tangent[3],
+        ],
         uv_over_w: Vec2::new(v.uv.x * inv_w, v.uv.y * inv_w),
         color_over_w: [
             v.color.r * inv_w,
@@ -2210,6 +2425,7 @@ fn prepare_triangle<'a>(
             || !v.inv_w.is_finite()
             || !v.world_pos_over_w.is_finite()
             || !v.world_normal_over_w.is_finite()
+            || v.world_tangent_over_w.iter().any(|c| !c.is_finite())
             || !v.uv_over_w.is_finite()
             || v.color_over_w.iter().any(|c| !c.is_finite())
         {
@@ -2274,8 +2490,10 @@ fn prepare_triangle<'a>(
     let metal_fill_coeff = metallic * 0.45;
     let base_f0 = Vec3::new(0.04, 0.04, 0.04).lerp(base_albedo, metallic);
     let base_ambient_lit = base_albedo.component_mul(lighting.ambient_linear) * ambient_scale;
-    let has_any_texture =
-        resolved.base_color_texture.is_some() || resolved.emissive_texture.is_some();
+    let has_normal_map = resolved.normal_texture.is_some() && resolved.normal_scale > 0.0;
+    let has_any_texture = resolved.base_color_texture.is_some()
+        || resolved.emissive_texture.is_some()
+        || has_normal_map;
     let has_per_pixel_albedo = resolved.base_color_texture.is_some() || resolved.apply_vertex_color;
 
     let dw0_dx = c.sy - b.sy;
@@ -2343,6 +2561,7 @@ fn rasterize_prepared_triangle_in_strip(
     tri: &PreparedTriangle<'_>,
     is_translucent_pass: bool,
     lighting: &PreparedLighting,
+    shadow_map: Option<&PreparedShadowMap>,
     eye_world: Vec3,
     tile_ox: i32,
     tile_rw: usize,
@@ -2438,7 +2657,7 @@ fn rasterize_prepared_triangle_in_strip(
                                             + c.world_pos_over_w.z * l2)
                                             * w,
                                     );
-                                    let mut world_normal = Vec3::new(
+                                    let front_normal = Vec3::new(
                                         (a.world_normal_over_w.x * l0
                                             + b.world_normal_over_w.x * l1
                                             + c.world_normal_over_w.x * l2)
@@ -2453,9 +2672,11 @@ fn rasterize_prepared_triangle_in_strip(
                                             * w,
                                     )
                                     .normalize_or(Vec3::UNIT_Z);
-                                    if tri.is_backface {
-                                        world_normal = -world_normal;
-                                    }
+                                    let world_normal = if tri.is_backface {
+                                        -front_normal
+                                    } else {
+                                        front_normal
+                                    };
 
                                     let uv = if tri.has_any_texture {
                                         Vec2::new(
@@ -2534,11 +2755,54 @@ fn rasterize_prepared_triangle_in_strip(
                                                 tri.resolved.emissive_linear
                                             };
 
+                                        let shading_normal =
+                                            if let Some(norm_tex) = tri.resolved.normal_texture {
+                                                let interp_t = Vec3::new(
+                                                    (a.world_tangent_over_w[0] * l0
+                                                        + b.world_tangent_over_w[0] * l1
+                                                        + c.world_tangent_over_w[0] * l2)
+                                                        * w,
+                                                    (a.world_tangent_over_w[1] * l0
+                                                        + b.world_tangent_over_w[1] * l1
+                                                        + c.world_tangent_over_w[1] * l2)
+                                                        * w,
+                                                    (a.world_tangent_over_w[2] * l0
+                                                        + b.world_tangent_over_w[2] * l1
+                                                        + c.world_tangent_over_w[2] * l2)
+                                                        * w,
+                                                );
+                                                let perturbed = perturb_world_normal(
+                                                    front_normal,
+                                                    interp_t,
+                                                    a.world_tangent_over_w[3],
+                                                    norm_tex,
+                                                    uv,
+                                                    tri.resolved.normal_scale,
+                                                );
+                                                if tri.is_backface {
+                                                    -perturbed
+                                                } else {
+                                                    perturbed
+                                                }
+                                            } else {
+                                                world_normal
+                                            };
+
+                                        let primary_shadow = if tri.resolved.receive_shadows {
+                                            shadow_map
+                                                .map(|sm| {
+                                                    sm.sample_visibility(world_pos, world_normal)
+                                                })
+                                                .unwrap_or(1.0)
+                                        } else {
+                                            1.0
+                                        };
+
                                         let view_dir =
                                             (eye_world - world_pos).normalize_or(Vec3::UNIT_Z);
                                         let fresnel_glass = if compute_fresnel {
                                             let n_dot_v =
-                                                world_normal.dot(view_dir).abs().clamp(0.0, 1.0);
+                                                shading_normal.dot(view_dir).abs().clamp(0.0, 1.0);
                                             let om = 1.0 - n_dot_v;
                                             let om2 = om * om;
                                             0.04 + 0.96 * om2 * om2 * om
@@ -2548,12 +2812,13 @@ fn rasterize_prepared_triangle_in_strip(
 
                                         let shaded_rgb = shade_prepared_fragment(
                                             world_pos,
-                                            world_normal,
+                                            shading_normal,
                                             view_dir,
                                             albedo,
                                             tri,
                                             emissive_linear,
                                             fresnel_glass,
+                                            primary_shadow,
                                             lighting,
                                         );
 
@@ -2618,6 +2883,7 @@ fn shade_prepared_fragment(
     tri: &PreparedTriangle<'_>,
     emissive_linear: Vec3,
     fresnel_glass: f32,
+    primary_shadow: f32,
     lighting: &PreparedLighting,
 ) -> Vec3 {
     let (f0, mut lit_rgb) = if tri.has_per_pixel_albedo {
@@ -2680,9 +2946,13 @@ fn shade_prepared_fragment(
         }
     }
 
-    for light in &lighting.directional {
+    for (light_idx, light) in lighting.directional.iter().enumerate() {
         let n_dot_l = normal.dot(light.light_dir);
         if n_dot_l <= 0.0 {
+            continue;
+        }
+        let shadow_vis = if light_idx == 0 { primary_shadow } else { 1.0 };
+        if shadow_vis <= 0.0 {
             continue;
         }
         lit_rgb = lit_rgb
@@ -2695,7 +2965,7 @@ fn shade_prepared_fragment(
                 albedo,
                 f0,
                 tri,
-            );
+            ) * shadow_vis;
     }
 
     for light in &lighting.point {

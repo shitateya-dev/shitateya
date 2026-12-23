@@ -6,7 +6,8 @@ use crate::features::scene3d::domain::math::{
     linear_to_srgb, srgb_to_linear, transform_normal, ColorRgb, ColorRgba, Mat4, Vec2, Vec3,
 };
 use crate::features::scene3d::domain::mesh::{
-    AlphaMode3D, Mesh3D, MeshMaterial3D, MeshTexture3D, Vertex3D,
+    compute_tangents_from_uv_range, height_map_to_normal_map, is_grayscale_texture, AlphaMode3D,
+    Mesh3D, MeshMaterial3D, MeshTexture3D, NormalMapBinding3D, Vertex3D, MAX_NORMAL_MAP_SCALE,
 };
 use crate::features::scene3d::domain::scene::Scene3DError;
 
@@ -318,12 +319,28 @@ pub fn extract_mtl_map_kd_paths(source: &str) -> BTreeMap<String, String> {
     out
 }
 
-fn parse_mtl_texture_path(rest: &str) -> Option<String> {
+fn parse_mtl_texture_path_and_bm(rest: &str) -> Option<(String, Option<f32>)> {
     let mut cursor = rest.trim_start();
+    let mut bm_scale: Option<f32> = None;
     while let Some((tok, tail)) = split_first_token_preserve_rest(cursor) {
         match tok {
-            "-blendu" | "-blendv" | "-bm" | "-boost" | "-cc" | "-clamp" | "-imfchan"
-            | "-texres" => {
+            "-bm" => {
+                if let Some((val_tok, after_val)) = split_first_token_preserve_rest(tail) {
+                    if let Ok(v) = val_tok.parse::<f32>() {
+                        if v.is_finite() && (0.0..=MAX_NORMAL_MAP_SCALE).contains(&v) {
+                            bm_scale = Some(normalize_zero_f32(v));
+                        } else {
+                            return None;
+                        }
+                    } else {
+                        return None;
+                    }
+                    cursor = after_val.trim_start();
+                } else {
+                    return None;
+                }
+            }
+            "-blendu" | "-blendv" | "-boost" | "-cc" | "-clamp" | "-imfchan" | "-texres" => {
                 if let Some((_, after_val)) = split_first_token_preserve_rest(tail) {
                     cursor = after_val.trim_start();
                 } else {
@@ -363,7 +380,133 @@ fn parse_mtl_texture_path(rest: &str) -> Option<String> {
         }
     }
     let path = strip_wavefront_inline_comment(cursor, MTL_TEXTURE_EXTENSIONS);
-    is_safe_relative_asset_path(path).then(|| path.to_string())
+    is_safe_relative_asset_path(path).then(|| (path.to_string(), bm_scale))
+}
+
+fn parse_mtl_texture_path(rest: &str) -> Option<String> {
+    parse_mtl_texture_path_and_bm(rest).map(|(path, _)| path)
+}
+
+/// Extracts `norm` (explicit tangent-space normal map) and `map_Bump` / `bump` entries
+/// keyed by `newmtl` material name. Returns `(relative_path, scale, is_explicit_norm)`.
+pub fn extract_mtl_normal_map_paths(source: &str) -> BTreeMap<String, (String, f32, bool)> {
+    let mut out = BTreeMap::new();
+    let mut current_name: Option<String> = None;
+
+    for raw_line in strip_utf8_bom(source).lines() {
+        let line = raw_line.trim_start();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Some((tag, rest)) = split_first_token_preserve_rest(line) else {
+            continue;
+        };
+        if tag == "newmtl" {
+            let name = rest
+                .split('#')
+                .next()
+                .unwrap_or("")
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            current_name = (!name.is_empty()).then_some(name);
+        } else if tag.eq_ignore_ascii_case("norm") {
+            if let Some(ref name) = current_name {
+                if let Some((path, bm_opt)) = parse_mtl_texture_path_and_bm(rest) {
+                    out.insert(name.clone(), (path, bm_opt.unwrap_or(1.0), true));
+                }
+            }
+        } else if tag.eq_ignore_ascii_case("map_Bump") || tag.eq_ignore_ascii_case("bump") {
+            if let Some(ref name) = current_name {
+                // Prefer an explicit `norm` declaration when both appear on the same material.
+                if out.get(name).is_some_and(|(_, _, is_norm)| *is_norm) {
+                    continue;
+                }
+                if let Some((path, bm_opt)) = parse_mtl_texture_path_and_bm(rest) {
+                    out.insert(name.clone(), (path, bm_opt.unwrap_or(1.0), false));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Parses an `.mtl` library and decodes `map_Kd` diffuse textures plus `norm` / `map_Bump` /
+/// `bump` normal maps via `load_texture`. Grayscale `map_Bump` / `bump` height maps are
+/// automatically converted to tangent-space RGB normal maps via central differences.
+pub fn parse_mtl_str_with_textures_and_normals<F>(
+    source: &str,
+    mut load_texture: F,
+) -> (
+    BTreeMap<String, MeshMaterial3D>,
+    BTreeMap<String, NormalMapBinding3D>,
+    Vec<MeshTexture3D>,
+)
+where
+    F: FnMut(&str) -> Option<MeshTexture3D>,
+{
+    let mut materials = parse_mtl_str(source);
+    let map_kd_paths = extract_mtl_map_kd_paths(source);
+    let normal_paths = extract_mtl_normal_map_paths(source);
+    let mut normal_bindings: BTreeMap<String, NormalMapBinding3D> = BTreeMap::new();
+    let mut textures: Vec<MeshTexture3D> = Vec::new();
+    let mut loaded_by_key: BTreeMap<(String, bool), u32> = BTreeMap::new();
+
+    for (mat_name, rel_path) in map_kd_paths {
+        let Some(mat) = materials.get_mut(&mat_name) else {
+            continue;
+        };
+        let cache_key = (rel_path.clone(), false);
+        if let Some(&cached_idx) = loaded_by_key.get(&cache_key) {
+            mat.base_color_texture = Some(cached_idx);
+            continue;
+        }
+        if let Some(tex) = load_texture(&rel_path) {
+            if tex.validate().is_ok() {
+                let Ok(idx) = u32::try_from(textures.len()) else {
+                    break;
+                };
+                textures.push(tex);
+                loaded_by_key.insert(cache_key, idx);
+                mat.base_color_texture = Some(idx);
+            }
+        }
+    }
+
+    for (mat_name, (rel_path, scale, is_explicit_norm)) in normal_paths {
+        if !materials.contains_key(&mat_name) {
+            continue;
+        }
+        if !scale.is_finite() || !(0.0..=MAX_NORMAL_MAP_SCALE).contains(&scale) {
+            continue;
+        }
+        let cache_key = (rel_path.clone(), !is_explicit_norm);
+        if let Some(&cached_idx) = loaded_by_key.get(&cache_key) {
+            normal_bindings.insert(mat_name, NormalMapBinding3D::new(cached_idx, scale));
+            continue;
+        }
+        if let Some(raw_tex) = load_texture(&rel_path) {
+            if raw_tex.validate().is_err() {
+                continue;
+            }
+            let final_tex = if !is_explicit_norm && is_grayscale_texture(&raw_tex) {
+                match height_map_to_normal_map(&raw_tex, 2.0) {
+                    Ok(converted) => converted,
+                    Err(_) => continue,
+                }
+            } else {
+                raw_tex
+            };
+            let Ok(idx) = u32::try_from(textures.len()) else {
+                break;
+            };
+            textures.push(final_tex);
+            loaded_by_key.insert(cache_key, idx);
+            normal_bindings.insert(mat_name, NormalMapBinding3D::new(idx, scale));
+        }
+    }
+
+    (materials, normal_bindings, textures)
 }
 
 /// Parses an `.mtl` library and decodes any referenced `map_Kd` diffuse textures via `load_texture`.
@@ -448,6 +591,24 @@ pub fn parse_obj_str_with_materials_and_textures(
     mtl_materials: &BTreeMap<String, MeshMaterial3D>,
     mtl_textures: &[MeshTexture3D],
 ) -> Result<Mesh3D, Scene3DError> {
+    parse_obj_str_with_materials_textures_and_normals(
+        source,
+        default_name,
+        mtl_materials,
+        &BTreeMap::new(),
+        mtl_textures,
+    )
+}
+
+/// Parses a Wavefront `.obj` text document with optional `.mtl` materials, normal map bindings,
+/// and decoded textures. Computes UV-derivative tangents automatically when any normal map is bound.
+pub fn parse_obj_str_with_materials_textures_and_normals(
+    source: &str,
+    default_name: &str,
+    mtl_materials: &BTreeMap<String, MeshMaterial3D>,
+    mtl_normal_maps: &BTreeMap<String, NormalMapBinding3D>,
+    mtl_textures: &[MeshTexture3D],
+) -> Result<Mesh3D, Scene3DError> {
     let mut positions: Vec<Vec3> = Vec::new();
     let mut texcoords: Vec<Vec2> = Vec::new();
     let mut normals: Vec<Vec3> = Vec::new();
@@ -456,6 +617,7 @@ pub fn parse_obj_str_with_materials_and_textures(
     let mut explicit_normal_flags: Vec<bool> = Vec::new();
     let mut indices: Vec<u32> = Vec::new();
     let mut out_materials: Vec<MeshMaterial3D> = Vec::new();
+    let mut out_normal_maps: Vec<Option<NormalMapBinding3D>> = Vec::new();
     let mut out_textures: Vec<MeshTexture3D> = Vec::new();
     let mut remapped_tex: BTreeMap<u32, u32> = BTreeMap::new();
     let mut mat_name_to_idx: BTreeMap<String, u32> = BTreeMap::new();
@@ -514,10 +676,33 @@ pub fn parse_obj_str_with_materials_and_textures(
                             }
                         }
                     }
+                    let mapped_normal = mtl_normal_maps.get(&mat_name).copied().and_then(|nm| {
+                        if !nm.scale.is_finite()
+                            || !(0.0..=MAX_NORMAL_MAP_SCALE).contains(&nm.scale)
+                        {
+                            return None;
+                        }
+                        let src_tex_idx = nm.texture_index;
+                        let new_idx = if let Some(&mapped) = remapped_tex.get(&src_tex_idx) {
+                            mapped
+                        } else {
+                            let tex = mtl_textures.get(src_tex_idx as usize)?;
+                            if tex.validate().is_ok() {
+                                let idx = u32::try_from(out_textures.len()).ok()?;
+                                out_textures.push(tex.clone());
+                                remapped_tex.insert(src_tex_idx, idx);
+                                idx
+                            } else {
+                                return None;
+                            }
+                        };
+                        Some(NormalMapBinding3D::new(new_idx, nm.scale))
+                    });
                     let idx = u32::try_from(out_materials.len()).map_err(|_| {
                         Scene3DError::ParseError("OBJ material count exceeds u32::MAX".to_string())
                     })?;
                     out_materials.push(mat);
+                    out_normal_maps.push(mapped_normal);
                     mat_name_to_idx.insert(mat_name, idx);
                     active_material = Some(idx);
                 } else {
@@ -617,9 +802,14 @@ pub fn parse_obj_str_with_materials_and_textures(
 
     let mut mesh = Mesh3D::new(mesh_name, vertices, indices);
     if !out_materials.is_empty() && triangle_materials.iter().any(Option::is_some) {
+        let has_any_normal_map = out_normal_maps.iter().any(Option::is_some);
         mesh.materials = out_materials;
         mesh.triangle_materials = triangle_materials;
         mesh.textures = out_textures;
+        if has_any_normal_map {
+            mesh.material_normal_maps = out_normal_maps;
+            mesh.compute_tangents_from_uv();
+        }
     }
     mesh.validate()?;
     Ok(mesh)
@@ -1151,6 +1341,8 @@ struct GltfBuffer {
 struct GltfMaterial {
     #[serde(rename = "pbrMetallicRoughness")]
     pbr_metallic_roughness: Option<GltfPbrMetallicRoughness>,
+    #[serde(rename = "normalTexture")]
+    normal_texture: Option<GltfNormalTextureInfo>,
     #[serde(rename = "emissiveFactor")]
     emissive_factor: Option<[f32; 3]>,
     #[serde(rename = "emissiveTexture")]
@@ -1161,6 +1353,12 @@ struct GltfMaterial {
     alpha_mode: Option<String>,
     #[serde(rename = "alphaCutoff")]
     alpha_cutoff: Option<f32>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GltfNormalTextureInfo {
+    index: usize,
+    scale: Option<f32>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1231,6 +1429,8 @@ struct GltfAttributes {
     position: Option<usize>,
     #[serde(rename = "NORMAL")]
     normal: Option<usize>,
+    #[serde(rename = "TANGENT")]
+    tangent: Option<usize>,
     #[serde(rename = "TEXCOORD_0")]
     texcoord_0: Option<usize>,
     #[serde(rename = "COLOR_0")]
@@ -1548,12 +1748,14 @@ where
         }
     }
 
-    // Parse glTF 2.0 PBR materials (including alphaMode, emissiveFactor, and embedded/external textures).
+    // Parse glTF 2.0 PBR materials (including alphaMode, emissiveFactor, normalTexture, and textures).
     let mut out_textures: Vec<MeshTexture3D> = Vec::new();
     let mut decoded_image_to_tex: BTreeMap<usize, u32> = BTreeMap::new();
     let mut out_materials: Vec<MeshMaterial3D> = Vec::with_capacity(doc.materials.len());
+    let mut out_material_normal_maps: Vec<Option<NormalMapBinding3D>> =
+        Vec::with_capacity(doc.materials.len());
 
-    for gltf_mat in &doc.materials {
+    for (mat_idx, gltf_mat) in doc.materials.iter().enumerate() {
         let pbr = gltf_mat.pbr_metallic_roughness.as_ref();
         let base_color = match pbr.and_then(|p| p.base_color_factor) {
             Some([r, g, b, a]) => ColorRgba::new(
@@ -1644,9 +1846,34 @@ where
             Some(tex_idx)
         };
 
+        // Strictly validate glTF normalTexture index & scale before resolving image bytes.
+        let validated_normal_info = if let Some(ref info) = gltf_mat.normal_texture {
+            if info.index >= doc.textures.len() {
+                return Err(Scene3DError::ParseError(format!(
+                    "glTF material #{mat_idx} normalTexture index {} out of bounds (textures={})",
+                    info.index,
+                    doc.textures.len()
+                )));
+            }
+            let scale = info.scale.unwrap_or(1.0);
+            if !scale.is_finite() || !(0.0..=MAX_NORMAL_MAP_SCALE).contains(&scale) {
+                return Err(Scene3DError::ParseError(format!(
+                    "glTF material #{mat_idx} normalTexture scale ({scale}) must be finite and within [0.0, {MAX_NORMAL_MAP_SCALE}]"
+                )));
+            }
+            Some((info.index, normalize_zero_f32(scale)))
+        } else {
+            None
+        };
+
         let base_color_texture =
             resolve_gltf_texture_info(pbr.and_then(|p| p.base_color_texture.as_ref()));
         let emissive_texture = resolve_gltf_texture_info(gltf_mat.emissive_texture.as_ref());
+        let normal_map_binding = validated_normal_info.and_then(|(tex_idx, scale)| {
+            let tex_info = GltfTextureInfo { index: tex_idx };
+            let resolved_idx = resolve_gltf_texture_info(Some(&tex_info))?;
+            Some(NormalMapBinding3D::new(resolved_idx, scale))
+        });
 
         out_materials.push(MeshMaterial3D {
             base_color,
@@ -1659,9 +1886,13 @@ where
             alpha_mode,
             emissive_factor,
         });
+        out_material_normal_maps.push(normal_map_binding);
     }
 
+    let has_any_normal_map = out_material_normal_maps.iter().any(Option::is_some);
+    let mut has_any_explicit_tangent = false;
     let mut out_vertices = Vec::new();
+    let mut out_tangents: Vec<[f32; 4]> = Vec::new();
     let mut out_indices = Vec::new();
     let mut out_triangle_materials: Vec<Option<u32>> = Vec::new();
     let mut has_any_vertex_colors = false;
@@ -1737,6 +1968,21 @@ where
                         )));
                     }
                     Some(norms)
+                }
+                None => None,
+            };
+            let raw_tangents = match prim.attributes.tangent {
+                Some(idx) => {
+                    let tans = read_gltf_vec4_accessor(doc, buffers, idx, "TANGENT")?;
+                    if tans.len() != raw_positions.len() {
+                        return Err(Scene3DError::ParseError(format!(
+                            "glTF TANGENT count ({}) does not match POSITION count ({})",
+                            tans.len(),
+                            raw_positions.len()
+                        )));
+                    }
+                    has_any_explicit_tangent = true;
+                    Some(tans)
                 }
                 None => None,
             };
@@ -1823,6 +2069,33 @@ where
                     .and_then(|cols| cols.get(v_i).copied())
                     .unwrap_or(ColorRgba::WHITE);
                 out_vertices.push(Vertex3D::with_color(world_pos, world_norm, uv, color));
+                let world_tan = match &raw_tangents {
+                    Some(tans) => {
+                        let raw_t = tans[v_i];
+                        let tx = world_mat.cols[0][0] * raw_t[0]
+                            + world_mat.cols[1][0] * raw_t[1]
+                            + world_mat.cols[2][0] * raw_t[2];
+                        let ty = world_mat.cols[0][1] * raw_t[0]
+                            + world_mat.cols[1][1] * raw_t[1]
+                            + world_mat.cols[2][1] * raw_t[2];
+                        let tz = world_mat.cols[0][2] * raw_t[0]
+                            + world_mat.cols[1][2] * raw_t[1]
+                            + world_mat.cols[2][2] * raw_t[2];
+                        let dir = Vec3::new(tx, ty, tz).normalize_or(Vec3::UNIT_X);
+                        let mut handedness = if raw_t[3] < 0.0 { -1.0_f32 } else { 1.0_f32 };
+                        if flip_winding {
+                            handedness = -handedness;
+                        }
+                        [
+                            normalize_zero_f32(dir.x),
+                            normalize_zero_f32(dir.y),
+                            normalize_zero_f32(dir.z),
+                            handedness,
+                        ]
+                    }
+                    None => [1.0, 0.0, 0.0, 1.0],
+                };
+                out_tangents.push(world_tan);
             }
 
             let tri_count = tri_indices.len() / 3;
@@ -1853,6 +2126,14 @@ where
                     base_vertex as usize,
                 );
             }
+            if raw_tangents.is_none() && has_any_normal_map {
+                compute_tangents_from_uv_range(
+                    &out_vertices,
+                    &out_indices[base_index..],
+                    base_vertex as usize,
+                    &mut out_tangents,
+                );
+            }
         }
     }
 
@@ -1871,6 +2152,12 @@ where
         mesh.materials = out_materials;
         mesh.triangle_materials = out_triangle_materials;
         mesh.textures = out_textures;
+        if has_any_normal_map {
+            mesh.material_normal_maps = out_material_normal_maps;
+        }
+    }
+    if has_any_normal_map || has_any_explicit_tangent {
+        mesh.tangents = out_tangents;
     }
     mesh.has_vertex_colors = has_any_vertex_colors;
     mesh.validate()?;
@@ -2255,6 +2542,41 @@ fn read_gltf_vec3_accessor(
             )));
         }
         out.push(Vec3::new(x, y, z));
+    }
+    Ok(out)
+}
+
+fn read_gltf_vec4_accessor(
+    doc: &GltfDocument,
+    buffers: &[&[u8]],
+    accessor_idx: usize,
+    label: &str,
+) -> Result<Vec<[f32; 4]>, Scene3DError> {
+    let acc = doc.accessors.get(accessor_idx).ok_or_else(|| {
+        Scene3DError::ParseError(format!(
+            "glTF {label} accessor index {accessor_idx} out of bounds"
+        ))
+    })?;
+    if acc.component_type != GLTF_COMPONENT_FLOAT {
+        return Err(Scene3DError::ParseError(format!(
+            "glTF {label} accessor {accessor_idx} must use FLOAT (5126), got {}",
+            acc.component_type
+        )));
+    }
+    let (acc, data, stride) = resolve_accessor_slice(doc, buffers, accessor_idx, "VEC4", 4, 4)?;
+    let mut out = Vec::with_capacity(acc.count);
+    for i in 0..acc.count {
+        let base = i * stride;
+        let x = read_f32_le(data, base)?;
+        let y = read_f32_le(data, base + 4)?;
+        let z = read_f32_le(data, base + 8)?;
+        let w = read_f32_le(data, base + 12)?;
+        if !x.is_finite() || !y.is_finite() || !z.is_finite() || !w.is_finite() {
+            return Err(Scene3DError::ParseError(format!(
+                "glTF {label} accessor {accessor_idx} element {i} is non-finite"
+            )));
+        }
+        out.push([x, y, z, w]);
     }
     Ok(out)
 }
