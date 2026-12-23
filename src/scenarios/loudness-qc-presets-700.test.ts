@@ -321,4 +321,48 @@ describe("シナリオ: Audio ラウドネス独自納品規格・測定履歴�
     expect(html).not.toContain("lspec_");
     expect(html).not.toContain("lhist_");
   });
+
+  it("7. 独自納品規格の適用時にメーター上部目標・基準線・クリップ判定・既定ボタン状態がすべて独自規格へ同期する", () => {
+    const storage = createMemoryStorage();
+    const saved = saveCustomLoudnessSpec(
+      {
+        name: "テレビCM納品",
+        targetLufs: -18.0,
+        maxTruePeakDbtp: -1.5,
+        toleranceLu: 0.5,
+        maxLraLu: 10.0,
+      },
+      [],
+      storage,
+    );
+    const customId = saved.spec?.id ?? "";
+    const html = renderToStaticMarkup(
+      createElement(LoudnessMasteringPanel, {
+        chain: createDefaultFairlightChain(),
+        standardId: "youtube",
+        onSelectStandard: () => {},
+        activeMasteringPresetId: null,
+        onApplyMasteringPreset: () => {},
+        abCompareMode: "mastered",
+        onToggleAbCompare: () => {},
+        onAutoNormalize: () => {},
+        liveAnalysis: makeAnalysis({
+          integratedLufs: -18.0,
+          truePeakDbtp: -1.2,
+          isClipping: false,
+        }),
+        storage,
+        initialActiveCustomSpecId: customId,
+      }),
+    );
+
+    // Top meter displays custom target (-18.0 LUFS / -1.5 dBTP) and target marker tooltip matches
+    expect(html).toContain("-18.0 LUFS");
+    expect(html).toContain("天井 -1.5 dBTP");
+    expect(html).toContain('title="目標基準線 -18.0 LUFS"');
+    // Built-in YouTube -14 button is NOT highlighted while custom spec is active
+    expect(html).toMatch(/data-testid="loudness-standard-youtube"[^>]*aria-pressed="false"/);
+    // -1.2 dBTP exceeds custom ceiling -1.5 dBTP -> FAIL status (not pass against YouTube -1.0!)
+    expect(html).toContain("判定: 不合格");
+  });
 });

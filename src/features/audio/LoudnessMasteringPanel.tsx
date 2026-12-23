@@ -78,6 +78,7 @@ export interface LoudnessMasteringPanelProps {
   compact?: boolean;
   className?: string;
   storage?: Storage | null;
+  initialActiveCustomSpecId?: string | null;
 }
 
 const METER_MIN_LUFS = -48;
@@ -177,12 +178,15 @@ export function LoudnessMasteringPanel({
   compact = false,
   className = "",
   storage,
+  initialActiveCustomSpecId,
 }: LoudnessMasteringPanelProps) {
   const [usedProbeFallbackNotice, setUsedProbeFallbackNotice] = useState(false);
   const [customSpecs, setCustomSpecs] = useState<CustomLoudnessSpec[]>(() =>
     loadCustomLoudnessSpecs(storage),
   );
-  const [activeCustomSpecId, setActiveCustomSpecId] = useState<string | null>(null);
+  const [activeCustomSpecId, setActiveCustomSpecId] = useState<string | null>(
+    () => initialActiveCustomSpecId ?? null,
+  );
   const [favoriteIds, setFavoriteIds] = useState<string[]>(() =>
     loadFavoriteLoudnessSpecIds(storage),
   );
@@ -243,7 +247,7 @@ export function LoudnessMasteringPanel({
     if (liveAnalysis) {
       const isClipping =
         Number.isFinite(liveAnalysis.truePeakDbtp) &&
-        liveAnalysis.truePeakDbtp > standard.maxTruePeakDbtp;
+        liveAnalysis.truePeakDbtp > activeTargetSpec.maxTruePeakDbtp;
       return {
         ...liveAnalysis,
         isClipping,
@@ -251,12 +255,12 @@ export function LoudnessMasteringPanel({
     }
 
     if (analysisSamples && analysisSamples.length > 0) {
-      return analyzeLoudness(analysisSamples, sampleRate, standard.maxTruePeakDbtp);
+      return analyzeLoudness(analysisSamples, sampleRate, activeTargetSpec.maxTruePeakDbtp);
     }
 
     if (inputLevelDb !== undefined && Number.isFinite(inputLevelDb) && inputLevelDb > -90) {
       const probe = synthesizeDeterministicProbeBuffer(inputLevelDb, chain, sampleRate, 0.8);
-      return analyzeLoudness(probe, sampleRate, standard.maxTruePeakDbtp);
+      return analyzeLoudness(probe, sampleRate, activeTargetSpec.maxTruePeakDbtp);
     }
 
     return {
@@ -271,10 +275,17 @@ export function LoudnessMasteringPanel({
       sampleRate,
       durationSec: 0,
     };
-  }, [analysisSamples, chain, inputLevelDb, liveAnalysis, sampleRate, standard.maxTruePeakDbtp]);
+  }, [
+    analysisSamples,
+    chain,
+    inputLevelDb,
+    liveAnalysis,
+    sampleRate,
+    activeTargetSpec.maxTruePeakDbtp,
+  ]);
 
   const isMeterActive = !effectiveAnalysis.isSilent;
-  const targetMarkerRatio = lufsToMeterRatio(standard.targetLufs);
+  const targetMarkerRatio = lufsToMeterRatio(activeTargetSpec.targetLufs);
   const momentaryRatio = isMeterActive ? lufsToMeterRatio(effectiveAnalysis.momentaryLufs) : 0;
   const shortTermRatio = isMeterActive ? lufsToMeterRatio(effectiveAnalysis.shortTermLufs) : 0;
   const integratedRatio = isMeterActive ? lufsToMeterRatio(effectiveAnalysis.integratedLufs) : 0;
@@ -563,7 +574,7 @@ export function LoudnessMasteringPanel({
             className="m-0 flex items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-subbar)] p-0.5"
           >
             {LOUDNESS_STANDARDS.map((std) => {
-              const active = std.id === standard.id;
+              const active = !activeCustomSpec && std.id === standard.id;
               return (
                 <button
                   key={std.id}
@@ -571,7 +582,10 @@ export function LoudnessMasteringPanel({
                   data-testid={`loudness-standard-${std.id}`}
                   aria-pressed={active}
                   title={`${std.label}（目標 ${std.targetLufs.toFixed(1)} LUFS / 天井 ${std.maxTruePeakDbtp.toFixed(1)} dBTP）`}
-                  onClick={() => onSelectStandard(std.id)}
+                  onClick={() => {
+                    setActiveCustomSpecId(null);
+                    onSelectStandard(std.id);
+                  }}
                   className={`h-[18px] whitespace-nowrap rounded-[2px] px-1.5 text-[9px] font-semibold transition-colors ${
                     active
                       ? "bg-[var(--accent-focus)] text-[var(--accent-on-solid)]"
@@ -615,9 +629,9 @@ export function LoudnessMasteringPanel({
               <span className="font-timecode text-[var(--text-muted)]">
                 目標{" "}
                 <strong className="text-[var(--accent-focus)]">
-                  {standard.targetLufs.toFixed(1)} LUFS
+                  {activeTargetSpec.targetLufs.toFixed(1)} LUFS
                 </strong>{" "}
-                / 天井 {standard.maxTruePeakDbtp.toFixed(1)} dBTP
+                / 天井 {activeTargetSpec.maxTruePeakDbtp.toFixed(1)} dBTP
               </span>
             </div>
 
@@ -672,7 +686,7 @@ export function LoudnessMasteringPanel({
               <span
                 aria-hidden="true"
                 data-testid="loudness-target-marker"
-                title={`目標基準線 ${standard.targetLufs.toFixed(1)} LUFS`}
+                title={`目標基準線 ${activeTargetSpec.targetLufs.toFixed(1)} LUFS`}
                 className="pointer-events-none absolute -top-[2px] -bottom-[2px] w-[2px] bg-[var(--accent-focus)] shadow-[0_0_6px_rgba(75,141,248,0.85)]"
                 style={{ left: `${(targetMarkerRatio * 100).toFixed(1)}%` }}
               />
@@ -685,7 +699,7 @@ export function LoudnessMasteringPanel({
               className="relative mt-1 h-[10px] select-none font-timecode text-[8px] text-[var(--text-muted)]"
             >
               {METER_SCALE_TICK_POSITIONS.map(({ tick, leftPct, align }) => {
-                const isTargetTick = Math.abs(tick - standard.targetLufs) < 0.6;
+                const isTargetTick = Math.abs(tick - activeTargetSpec.targetLufs) < 0.6;
                 const positionClass =
                   align === "left" ? "left-0" : align === "right" ? "right-0" : "-translate-x-1/2";
                 return (
@@ -877,8 +891,8 @@ export function LoudnessMasteringPanel({
                   data-probe-fallback={!isMeterActive ? "true" : "false"}
                   title={
                     normalizePreview
-                      ? `目標 ${standard.targetLufs.toFixed(1)} LUFS へ ${formatSignedDb(normalizePreview.gainDb)} 自動補正${normalizePreview.ceilingLimited ? "（ピーク天井保護あり）" : ""}`
-                      : `停止中のため基準テスト音で目標 ${standard.targetLufs.toFixed(1)} LUFS へ仮正規化します（実素材の精密調整は「試聴再生」または再生中に実行）`
+                      ? `目標 ${activeTargetSpec.targetLufs.toFixed(1)} LUFS へ ${formatSignedDb(normalizePreview.gainDb)} 自動補正${normalizePreview.ceilingLimited ? "（ピーク天井保護あり）" : ""}`
+                      : `停止中のため基準テスト音で目標 ${activeTargetSpec.targetLufs.toFixed(1)} LUFS へ仮正規化します（実素材の精密調整は「試聴再生」または再生中に実行）`
                   }
                   onClick={handleClickAutoNormalize}
                   className="flex h-[24px] items-center gap-1 rounded-[2px] bg-[var(--accent-focus)] px-2.5 text-[10px] font-semibold text-[var(--accent-on-solid)] transition-all hover:brightness-110"
