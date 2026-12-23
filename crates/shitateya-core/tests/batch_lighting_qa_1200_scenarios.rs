@@ -487,6 +487,109 @@ fn s1_batch_plan_string_hygiene_error_sanitization_and_multiline_allow() {
         "long unknown tool preview must be truncated: {ut_msg}"
     );
 
+    // 81〜128 文字（MAX_ERROR_PREVIEW_CHARS 超）の通常入力でも 80 文字上限で打ち切られること
+    let mid_len_mode = "m".repeat(100);
+    let mid_mode_err = validate_batch_edit_envelope(&json!({
+        "response_mode": mid_len_mode,
+        "steps": [{ "tool": "inspect_project", "arguments": {} }]
+    }))
+    .expect_err("100-char response_mode must fail");
+    let mid_mode_msg = mid_mode_err.to_string();
+    assert!(
+        mid_mode_msg.contains('…'),
+        "100-char mode must truncate: {mid_mode_msg}"
+    );
+    assert!(
+        !mid_mode_msg.contains(&mid_len_mode),
+        "100-char mode must not echo raw: {mid_mode_msg}"
+    );
+
+    let mid_len_key = "k".repeat(100);
+    let mid_key_err = validate_batch_edit_envelope(&json!({
+        mid_len_key.clone(): true,
+        "steps": [{ "tool": "inspect_project", "arguments": {} }]
+    }))
+    .expect_err("100-char unknown key must fail");
+    let mid_key_msg = mid_key_err.to_string();
+    assert!(
+        mid_key_msg.contains('…'),
+        "100-char key must truncate: {mid_key_msg}"
+    );
+    assert!(
+        !mid_key_msg.contains(&mid_len_key),
+        "100-char key must not echo raw: {mid_key_msg}"
+    );
+
+    // ステップ側不明パラメータ: 通常タイポの候補/一覧保持 + 長大/制御文字キー衛生
+    let typo_err = validate_batch_plan(
+        &BatchOperationPlan {
+            project_path: Some("/tmp/a.sht".to_string()),
+            dry_run: true,
+            stop_on_error: true,
+            steps: vec![BatchStepSpec {
+                label: None,
+                tool: "add_timeline_clip".to_string(),
+                arguments: json!({
+                    "track_id": "v1",
+                    "id": "c1",
+                    "name": "Clip",
+                    "source_path": "/tmp/a.mp4",
+                    "duration_m": 1000
+                }),
+            }],
+        },
+        &tools,
+    )
+    .expect_err("step typo key must fail");
+    let typo_msg = typo_err.to_string();
+    assert!(
+        typo_msg.contains("did you mean: duration_ms")
+            && typo_msg.contains("accepted parameters: ["),
+        "short step typo must preserve full suggestion and accepted parameters list: {typo_msg}"
+    );
+    let step_long_bad_key = format!("s_{}\u{2028}\u{feff}{}", "z".repeat(90), "w".repeat(30));
+    let step_bad_key_err = validate_batch_plan(
+        &BatchOperationPlan {
+            project_path: Some("/tmp/a.sht".to_string()),
+            dry_run: true,
+            stop_on_error: true,
+            steps: vec![BatchStepSpec {
+                label: None,
+                tool: "inspect_project".to_string(),
+                arguments: json!({ step_long_bad_key: 1 }),
+            }],
+        },
+        &tools,
+    )
+    .expect_err("step long bad key must fail");
+    let sbk_msg = step_bad_key_err.to_string();
+    assert_no_disallowed_chars("step bad key error", &sbk_msg);
+    assert!(
+        sbk_msg.contains('…'),
+        "step long key must truncate: {sbk_msg}"
+    );
+    assert!(
+        sbk_msg.contains("accepted parameters: [project_path]"),
+        "accepted list preserved: {sbk_msg}"
+    );
+
+    // ステップ側 project_path の前後非 ASCII 空白拒否（トップレベルと一貫）
+    let step_outer_ws_err = validate_batch_plan(
+        &BatchOperationPlan {
+            project_path: Some("/tmp/shared.sht".to_string()),
+            dry_run: true,
+            stop_on_error: true,
+            steps: vec![BatchStepSpec {
+                label: None,
+                tool: "inspect_project".to_string(),
+                arguments: json!({ "project_path": "\u{3000}/tmp/override.sht" }),
+            }],
+        },
+        &tools,
+    )
+    .expect_err("step project_path with outer non-ASCII whitespace must fail");
+    assert_no_disallowed_chars("step outer ws error", &step_outer_ws_err.to_string());
+
     // 同一ツールの連続・同名ラベルは過剰拒否しない
     validate_batch_plan(
         &BatchOperationPlan {
@@ -650,6 +753,16 @@ fn s1_batch_plan_string_hygiene_error_sanitization_and_multiline_allow() {
     let blank_bom_label =
         summarize_step_result(1, Some("\u{feff}   \n\t"), "inspect_project", &json!({}));
     assert_eq!(blank_bom_label.label, None);
+
+    let compact_id = summarize_step_result(
+        2,
+        None,
+        "inspect_project",
+        &json!({ "project_id": format!("proj\n\u{2028}\u{feff}\x7f{}", "a".repeat(200)) }),
+    );
+    assert_no_disallowed_chars("compact id summary", &compact_id.summary);
+    assert!(compact_id.summary.chars().count() <= 160);
+    assert!(compact_id.summary.ends_with("..."));
 }
 
 /// シナリオ 2: 巨大整数の厳密比較・整数値エラー表示・-0.0 正規化・固定ベースライン一致
@@ -668,6 +781,9 @@ fn s2_batch_plan_huge_integers_negative_zero_and_baseline_parity() {
                 "max_flt": { "type": "integer", "minimum": 0.0, "maximum": 9007199254740992.0 },
                 "min_int": { "type": "integer", "minimum": 9007199254740993_u64 },
                 "neg_num": { "type": "number", "minimum": -9007199254740992_i64 },
+                "neg_int": { "type": "integer", "minimum": 0 },
+                "nan_min": { "type": "number", "minimum": f64::NAN },
+                "inf_max": { "type": "number", "maximum": f64::INFINITY },
                 "broken_range": { "type": "number", "minimum": 10.0, "maximum": 5.0 },
                 "count": { "type": "integer", "minimum": 0 },
                 "gain": { "type": "number" },
@@ -683,6 +799,9 @@ fn s2_batch_plan_huge_integers_negative_zero_and_baseline_parity() {
         ("max_flt", json!(9007199254740993_u64), "9007199254740993"),
         ("min_int", json!(9007199254740992_u64), "9007199254740992"),
         ("neg_num", json!(-9007199254740993_i64), "-9007199254740993"),
+        ("neg_int", json!(-9007199254740993_i64), "-9007199254740993"),
+        ("nan_min", json!(1.0), "minimum"),
+        ("inf_max", json!(1.0), "maximum"),
         ("broken_range", json!(7.0), "broken_range"),
     ] {
         let mut args = serde_json::Map::new();
@@ -885,7 +1004,31 @@ fn s3_studio_lighting_preset_hygiene_and_numeric_safety() {
             "none rim with -0.0",
             evaluate_studio_rim_and_fill(preset, Vec3::UNIT_Y, 0.2, -0.0),
         );
+        assert_eq!(
+            evaluate_studio_rim_and_fill(preset, Vec3::UNIT_Y, 0.2, -0.0),
+            Vec3::ZERO
+        );
+        assert_eq!(
+            evaluate_studio_rim_and_fill(preset, Vec3::UNIT_Y, 0.2, f32::NAN),
+            Vec3::ZERO
+        );
+        assert_eq!(
+            evaluate_studio_rim_and_fill(preset, Vec3::UNIT_Y, 0.2, f32::INFINITY),
+            Vec3::ZERO
+        );
+        assert_eq!(
+            evaluate_studio_rim_and_fill(preset, Vec3::new(f32::NAN, 1.0, 0.0), 0.2, 0.8),
+            Vec3::ZERO
+        );
     }
+    assert_eq!(
+        sample_studio_environment(StudioEnvPreset::None, Vec3::new(-0.0, -0.0, -0.0), -0.0),
+        Vec3::ZERO
+    );
+    assert_eq!(
+        sample_studio_environment_irradiance(StudioEnvPreset::None, Vec3::new(-0.0, -0.0, -0.0)),
+        Vec3::ZERO
+    );
 
     let (h, energy) = compute_studio_lighting_baseline_hash();
     assert!(
@@ -1038,6 +1181,24 @@ fn s4_ground_shadow_degenerate_camera_overflow_and_baseline_parity() {
     assert_eq!(overflow_sh.screen_max_y, 64);
 
     // -0.0 成分のフットプリント・極端座標・5,000 件スモーク
+    let extreme_xz_fp = [ObjectShadowFootprint {
+        min: Vec3::new(-f32::MAX, 0.0, -f32::MAX),
+        max: Vec3::new(f32::MAX, 1.0, f32::MAX),
+    }];
+    assert!(
+        PreparedGroundShadow::build(
+            &extreme_xz_fp,
+            Vec3::new(0.0, -1.0, -0.2),
+            0.7,
+            0.4,
+            &base_cam,
+            vp_ok,
+            64,
+            64,
+        )
+        .is_none(),
+        "extreme ±f32::MAX X/Z footprint must not panic or produce invalid casters"
+    );
     let neg_zero_fp = [ObjectShadowFootprint {
         min: Vec3::new(-0.0, -0.0, -0.0),
         max: Vec3::new(1.0, 1.0, 1.0),

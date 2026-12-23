@@ -8,14 +8,13 @@ use super::error_hints::{
     format_missing_id_hint, format_out_of_range_hint, format_unknown_parameter_hint,
     suggest_candidates,
 };
-use super::{validate_tool_unknown_keys, AgentBridgeError, McpToolDescriptor};
+use super::{accepted_tool_keys, validate_tool_unknown_keys, AgentBridgeError, McpToolDescriptor};
 
 /// Upper bound on steps allowed in a single `batch_edit` MCP call.
 pub const MAX_BATCH_STEPS: usize = 64;
 
 const MAX_COMPACT_SUMMARY_CHARS: usize = 160;
 const MAX_ERROR_PREVIEW_CHARS: usize = 80;
-const MAX_SUGGEST_INPUT_CHARS: usize = 128;
 
 fn is_disallowed_control_or_format(ch: char) -> bool {
     ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}' | '\u{feff}')
@@ -109,7 +108,7 @@ fn format_safe_unknown_parameter_hint(
     accepted_keys: &[&str],
 ) -> String {
     if unknown_key.chars().any(is_disallowed_control_or_format)
-        || unknown_key.chars().count() > MAX_SUGGEST_INPUT_CHARS
+        || unknown_key.chars().count() > MAX_ERROR_PREVIEW_CHARS
     {
         let mut sorted: Vec<&str> = accepted_keys.to_vec();
         sorted.sort_unstable();
@@ -558,7 +557,7 @@ pub fn validate_batch_edit_envelope(
         None | Some(Value::Null) => BatchResponseMode::Full,
         Some(Value::String(raw)) => BatchResponseMode::parse_key(raw).ok_or_else(|| {
             if raw.chars().any(is_disallowed_control_or_format)
-                || raw.chars().count() > MAX_SUGGEST_INPUT_CHARS
+                || raw.chars().count() > MAX_ERROR_PREVIEW_CHARS
             {
                 AgentBridgeError::InvalidRequest(format!(
                     "response_mode '{}' が見つかりません。現在選べる一覧: [full, compact]",
@@ -831,7 +830,7 @@ fn validate_single_step(
 
     let Some(descriptor) = available_tools.iter().find(|t| t.name == tool_name) else {
         let preview = sanitize_error_preview(tool_name);
-        let hint = if tool_name.chars().count() > MAX_SUGGEST_INPUT_CHARS {
+        let hint = if tool_name.chars().count() > MAX_ERROR_PREVIEW_CHARS {
             String::new()
         } else {
             let names: Vec<&str> = available_tools.iter().map(|t| t.name.as_str()).collect();
@@ -884,13 +883,32 @@ fn validate_single_step(
 
     let mut step_issues = Vec::new();
 
-    if let Err(AgentBridgeError::InvalidRequest(msg)) =
-        validate_tool_unknown_keys(descriptor, &resolved_args)
-    {
-        step_issues.push(format!(
-            "Step {index} ({tool_name}): {}",
-            sanitize_error_preview(&msg)
-        ));
+    let accepted = accepted_tool_keys(descriptor);
+    let mut incoming_keys: Vec<&str> = resolved_args.keys().map(String::as_str).collect();
+    incoming_keys.sort_unstable();
+    let unknown_key = incoming_keys
+        .into_iter()
+        .find(|key| !accepted.iter().any(|allowed| allowed == key));
+    if let Some(bad_key) = unknown_key {
+        if bad_key.chars().any(is_disallowed_control_or_format)
+            || bad_key.chars().count() > MAX_ERROR_PREVIEW_CHARS
+        {
+            let schema_keys: Vec<&str> = properties
+                .map(|props| props.keys().map(String::as_str).collect())
+                .unwrap_or_default();
+            step_issues.push(format!(
+                "Step {index} ({tool_name}): {}",
+                format_safe_unknown_parameter_hint(
+                    &format!("tool '{tool_name}'"),
+                    bad_key,
+                    &schema_keys,
+                )
+            ));
+        } else if let Err(AgentBridgeError::InvalidRequest(msg)) =
+            validate_tool_unknown_keys(descriptor, &resolved_args)
+        {
+            step_issues.push(format!("Step {index} ({tool_name}): {msg}"));
+        }
     }
 
     for field in &required_fields {
@@ -984,7 +1002,7 @@ fn validate_string_value(field: &str, s: &str) -> Option<String> {
             sanitize_error_preview(s)
         ));
     }
-    if is_blank_or_format(s) {
+    if is_blank_or_format(s) || (field == "project_path" && has_non_ascii_outer_whitespace(s)) {
         return Some(format!(
             "parameter '{field}' must be a non-empty string, got \"{}\"",
             sanitize_error_preview(s)
@@ -1040,6 +1058,16 @@ fn validate_value_against_property(
     }
 
     if let Some(actual_num) = value.as_number() {
+        for bound_key in ["minimum", "maximum"] {
+            if let Some(bound_val) = prop_schema.get(bound_key) {
+                if bound_val.as_number().is_none() {
+                    return Some(format!(
+                        "parameter '{field}' has invalid schema {bound_key} bound: {}",
+                        sanitize_json_value_preview(bound_val)
+                    ));
+                }
+            }
+        }
         let min_num = prop_schema.get("minimum").and_then(Value::as_number);
         let max_num = prop_schema.get("maximum").and_then(Value::as_number);
         if let (Some(min), Some(max)) = (min_num, max_num) {
