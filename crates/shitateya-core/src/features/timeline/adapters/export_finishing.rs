@@ -296,6 +296,21 @@ fn parse_loudnorm_json(stderr: &str) -> Option<LoudnessMeasurement> {
     })
 }
 
+/// ebur128 の標準エラー出力にある `Summary:` 以降から統合ラウドネスと真のピークを読む。
+/// 非数値や無限大などの非有限値は測定不能（`None`）として拒否する。
+pub fn parse_ebur128_summary(stderr: &str) -> Option<OutputLoudness> {
+    let summary = &stderr[stderr.rfind("Summary:")?..];
+    let read = |label: &str| -> Option<f64> {
+        let rest = &summary[summary.find(label)? + label.len()..];
+        let value = rest.split_whitespace().next()?.parse::<f64>().ok()?;
+        value.is_finite().then_some(value)
+    };
+    Some(OutputLoudness {
+        integrated_lufs: read("I:")?,
+        true_peak_dbtp: read("Peak:")?,
+    })
+}
+
 /// 書き出したファイルの音を ebur128（真のピーク付き）で測る。測れなければ理由を返す。
 fn measure_output_loudness(ffmpeg: &Path, media: &Path) -> Result<OutputLoudness, String> {
     let output = Command::new(ffmpeg)
@@ -308,16 +323,8 @@ fn measure_output_loudness(ffmpeg: &Path, media: &Path) -> Result<OutputLoudness
     if !output.status.success() {
         return Err(last_lines(&stderr, 3));
     }
-    let unreadable = || format!("測定結果を読めませんでした ({})", last_lines(&stderr, 3));
-    let summary = &stderr[stderr.rfind("Summary:").ok_or_else(unreadable)?..];
-    let read = |label: &str| -> Option<f64> {
-        let rest = &summary[summary.find(label)? + label.len()..];
-        rest.split_whitespace().next()?.parse::<f64>().ok()
-    };
-    Ok(OutputLoudness {
-        integrated_lufs: read("I:").ok_or_else(unreadable)?,
-        true_peak_dbtp: read("Peak:").ok_or_else(unreadable)?,
-    })
+    parse_ebur128_summary(&stderr)
+        .ok_or_else(|| format!("測定結果を読めませんでした ({})", last_lines(&stderr, 3)))
 }
 
 /// 出力先と同じフォルダに置く一時ファイル。出力先へ置くまで、どの失敗経路でも消す。
