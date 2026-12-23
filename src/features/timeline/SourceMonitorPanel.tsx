@@ -284,6 +284,7 @@ export function SourceMonitorPanel({ studio, compactDual = false }: SourceMonito
   const videoRef = useRef<HTMLVideoElement>(null);
   const scrubBarRef = useRef<HTMLDivElement>(null);
   const scrubTargetElRef = useRef<HTMLElement | null>(null);
+  const lastScrubMoveEventRef = useRef<Event | null>(null);
   const mountedRef = useRef<boolean>(true);
   const copyReqSeqRef = useRef<number>(0);
   const focusedEscapeCleanupRef = useRef<(() => void) | null>(null);
@@ -329,31 +330,46 @@ export function SourceMonitorPanel({ studio, compactDual = false }: SourceMonito
       hasChanged: (origin, draft) => origin.originMs !== draft.nextMs,
       onCommit: (draft, origin) => {
         scrubTargetElRef.current = null;
-        if (getSourceMonitorStoreSnapshot().source.assetId !== origin.assetId) return;
+        lastScrubMoveEventRef.current = null;
+        const latest = getSourceMonitorStoreSnapshot().source;
+        if (latest.assetId !== origin.assetId || latest.durationMs <= 0) {
+          if (latest.assetId === origin.assetId) {
+            sourceMonitorStoreActions.setPlayheadMs(origin.originMs);
+          }
+          return;
+        }
         sourceMonitorStoreActions.setPlayheadMs(draft.nextMs);
       },
       onCancel: (origin) => {
         scrubTargetElRef.current = null;
+        lastScrubMoveEventRef.current = null;
         if (getSourceMonitorStoreSnapshot().source.assetId !== origin.assetId) return;
         sourceMonitorStoreActions.setPlayheadMs(origin.originMs);
       },
       onRestore: (origin) => {
         scrubTargetElRef.current = null;
+        lastScrubMoveEventRef.current = null;
         if (getSourceMonitorStoreSnapshot().source.assetId !== origin.assetId) return;
         sourceMonitorStoreActions.setPlayheadMs(origin.originMs);
       },
       onWindowPointerMove: (event, session) => {
+        if (event === lastScrubMoveEventRef.current) return;
         const latest = getSourceMonitorStoreSnapshot().source;
-        if (
-          !latest.assetId ||
-          latest.durationMs <= 0 ||
-          latest.assetId !== session.origin.assetId
-        ) {
+        if (latest.assetId !== session.origin.assetId || latest.durationMs <= 0) {
           scrubControllerRef.current?.cancel(event.pointerId);
           return;
         }
-        const liveRect = scrubTargetElRef.current?.getBoundingClientRect();
-        const rect = liveRect && liveRect.width > 0 ? liveRect : session.draft.rect;
+        const liveEl = scrubTargetElRef.current;
+        if (liveEl) {
+          const liveRect = liveEl.getBoundingClientRect();
+          if (!liveRect || liveRect.width <= 0) return;
+          const ratio = Math.max(0, Math.min(1, (event.clientX - liveRect.left) / liveRect.width));
+          const nextMs = Math.round(ratio * latest.durationMs);
+          scrubControllerRef.current?.update(event.pointerId, { nextMs, rect: liveRect });
+          sourceMonitorStoreActions.setPlayheadMs(nextMs);
+          return;
+        }
+        const rect = session.draft.rect;
         if (rect.width <= 0) return;
         const ratio = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
         const nextMs = Math.round(ratio * latest.durationMs);
@@ -422,6 +438,9 @@ export function SourceMonitorPanel({ studio, compactDual = false }: SourceMonito
   useEffect(() => {
     if (source.durationMs <= 0) {
       releaseFocusedEscape();
+      scrubControllerRef.current?.cancel();
+      scrubTargetElRef.current = null;
+      lastScrubMoveEventRef.current = null;
       setBookmarksOpen(false);
       setShareOpen(false);
     }
@@ -879,14 +898,30 @@ export function SourceMonitorPanel({ studio, compactDual = false }: SourceMonito
       const controller = scrubControllerRef.current;
       const active = controller?.getActive();
       if (!controller || !active || active.pointerId !== event.pointerId) return;
-      const latest = sourceRef.current;
-      if (latest.assetId !== active.origin.assetId || latest.durationMs <= 0) {
+      const latest = getSourceMonitorStoreSnapshot().source;
+      if (latest.assetId !== active.origin.assetId) {
         scrubTargetElRef.current = null;
+        lastScrubMoveEventRef.current = null;
         controller.dispose();
         return;
       }
-      const liveRect = scrubTargetElRef.current?.getBoundingClientRect();
-      const rect = liveRect && liveRect.width > 0 ? liveRect : active.draft.rect;
+      if (latest.durationMs <= 0) {
+        lastScrubMoveEventRef.current = event.nativeEvent;
+        controller.cancel(event.pointerId);
+        return;
+      }
+      lastScrubMoveEventRef.current = event.nativeEvent;
+      const liveEl = scrubTargetElRef.current;
+      if (liveEl) {
+        const liveRect = liveEl.getBoundingClientRect();
+        if (!liveRect || liveRect.width <= 0) return;
+        const ratio = Math.max(0, Math.min(1, (event.clientX - liveRect.left) / liveRect.width));
+        const nextMs = Math.round(ratio * latest.durationMs);
+        controller.update(event.pointerId, { nextMs, rect: liveRect });
+        sourceMonitorStoreActions.setPlayheadMs(nextMs);
+        return;
+      }
+      const rect = active.draft.rect;
       const nextMs = computeScrubMsFromClientX(event.clientX, rect);
       if (nextMs === null) return;
       controller.update(event.pointerId, { nextMs, rect });

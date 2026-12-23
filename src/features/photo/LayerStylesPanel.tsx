@@ -261,8 +261,12 @@ export function LayerStylesPanel({
   const prevDisabledRef = useRef(disabled);
   const layerNameRef = useRef(layerName);
   const disabledRef = useRef(disabled);
+  const customPresetsRef = useRef(customPresets);
+  const duplicateModeRef = useRef(duplicateMode);
   layerNameRef.current = layerName;
   disabledRef.current = disabled;
+  customPresetsRef.current = customPresets;
+  duplicateModeRef.current = duplicateMode;
 
   const releaseFocusedEscape = useCallback(() => {
     const cleanup = focusedEscapeCleanupRef.current;
@@ -602,12 +606,14 @@ export function LayerStylesPanel({
   };
 
   const applyImportJson = (raw: string) => {
-    const res = importCustomLayerStylesJson(raw, customPresets, duplicateMode);
+    if (disabledRef.current) return;
+    const currentCustoms = customPresetsRef.current;
+    const res = importCustomLayerStylesJson(raw, currentCustoms, duplicateModeRef.current);
     if (!res.ok) {
       setOpNotice({ tone: "error", message: res.error ?? "読み込めませんでした。" });
       return;
     }
-    const next = [...res.imported, ...customPresets];
+    const next = [...res.imported, ...currentCustoms];
     persistCustomLayerStyles(next, storage);
     setCustomPresets(next);
     const notes = [`${res.imported.length} 件を読み込みました`];
@@ -1682,7 +1688,7 @@ export function LayerStylesPanel({
         data-testid="layer-styles-json-share"
         className="space-y-1 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2"
       >
-        <div className="flex items-center justify-between gap-1 text-[10px] font-semibold text-[var(--text-secondary)]">
+        <div className="flex flex-wrap items-center justify-between gap-1 text-[10px] font-semibold text-[var(--text-secondary)]">
           <span>自作スタイルパック JSON 共有</span>
           <select
             disabled={disabled}

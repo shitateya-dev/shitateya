@@ -291,7 +291,7 @@ export function LiquifyPanel({
       : null,
   );
 
-  const intensityDrafts = useStudioRangeSliderDrafts();
+  const intensityDrafts = useStudioRangeSliderDrafts<string | undefined>();
   const { cancelActive: cancelIntensityDrag } = intensityDrafts;
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -305,7 +305,6 @@ export function LiquifyPanel({
   const prevLayerNameRef = useRef<string | undefined>(layerName);
   const layerNameRef = useRef<string | undefined>(layerName);
   const controlsDisabledRef = useRef<boolean>(disabled || !safeConfig.enabled);
-  const intensityDragOriginLayerRef = useRef<string | undefined>(layerName);
   const focusedEscapeCleanupRef = useRef<(() => void) | null>(null);
   const selfMutationPendingRef = useRef<boolean>(false);
   const prevConfigRef = useRef<LiquifyConfig>(safeConfig);
@@ -589,6 +588,12 @@ export function LiquifyPanel({
     }
   }, [cancelIntensityDrag, controlsDisabled, releaseFocusedEscape]);
 
+  useEffect(() => {
+    if (disabled) {
+      releaseFocusedEscape();
+    }
+  }, [disabled, releaseFocusedEscape]);
+
   const handlePadPointerDown = (e: PointerEvent<HTMLDivElement>) => {
     const controller = dragControllerRef.current;
     if (controlsDisabled || !isPrimaryPointerEvent(e) || !controller || controller.isActive()) {
@@ -806,6 +811,7 @@ export function LiquifyPanel({
   };
 
   const handleDeleteCustomPreset = (preset: LiquifyCustomPreset) => {
+    if (disabled) return;
     persistPresets(deleteLiquifyPreset(customPresets, preset.id));
     setFeedback({ tone: "ok", text: `レシピ「${preset.name}」を削除しました。` });
   };
@@ -818,6 +824,7 @@ export function LiquifyPanel({
   };
 
   const handleImportJson = () => {
+    if (disabled) return;
     const res = importLiquifyPresetsJson(customPresets, shareJson, duplicatePolicy);
     setFeedback({ tone: res.ok ? "ok" : "warn", text: res.message });
     if (!res.ok) return;
@@ -1239,32 +1246,20 @@ export function LiquifyPanel({
               intensity: clampLiquifyIntensity(v),
             })
           }
-          rangeBindings={(() => {
-            const baseBindings = intensityDrafts.bindRange(
-              "liquify.intensity",
-              safeConfig.intensity,
-              undefined,
-              (val) => {
-                if (
-                  controlsDisabledRef.current ||
-                  layerNameRef.current !== intensityDragOriginLayerRef.current
-                ) {
-                  return;
-                }
-                emitConfigWithHistory({
-                  ...safeConfigRef.current,
-                  intensity: clampLiquifyIntensity(val),
-                });
-              },
-            );
-            return {
-              ...baseBindings,
-              onPointerDown: (e) => {
-                intensityDragOriginLayerRef.current = layerNameRef.current;
-                baseBindings.onPointerDown(e);
-              },
-            };
-          })()}
+          rangeBindings={intensityDrafts.bindRange(
+            "liquify.intensity",
+            safeConfig.intensity,
+            layerName,
+            (val, _origin, originLayerName) => {
+              if (controlsDisabledRef.current || layerNameRef.current !== originLayerName) {
+                return;
+              }
+              emitConfigWithHistory({
+                ...safeConfigRef.current,
+                intensity: clampLiquifyIntensity(val),
+              });
+            },
+          )}
         />
 
         <label className="flex cursor-pointer items-center justify-between gap-2 pt-0.5 text-[10px] text-[var(--text-secondary)]">
