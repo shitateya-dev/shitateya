@@ -10,7 +10,11 @@ import {
   RotateCw,
   ShieldCheck,
 } from "lucide-react";
-import { type PointerEvent, useRef } from "react";
+import { type PointerEvent, useEffect, useRef, useState } from "react";
+import {
+  createStudioDragSessionController,
+  useStudioRangeSliderDrafts,
+} from "../../app/studioCanvasPointerGuards";
 import {
   CROP_ASPECT_PRESETS,
   CROP_GUIDE_OVERLAYS,
@@ -19,6 +23,7 @@ import {
   type CropStraightenConfig,
   computeEffectiveCropOutputDimensions,
   hasActiveCropStraighten,
+  isIdentityCropStraightenConfig,
   resetCropStraightenConfig,
   rotateCrop90,
   STRAIGHTEN_MAX_DEG,
@@ -139,18 +144,98 @@ export function CropStraightenPanel({
   onApply,
   onReset,
 }: CropStraightenPanelProps) {
-  const dragStateRef = useRef<{
+  const sliderDrafts = useStudioRangeSliderDrafts();
+  const [dragPreviewConfig, setDragPreviewConfig] = useState<CropStraightenConfig | null>(null);
+  const latestPropsRef = useRef({ config, canvasWidth, canvasHeight, onChange });
+  latestPropsRef.current = { config, canvasWidth, canvasHeight, onChange };
+
+  const dragOriginMetaRef = useRef<{
     startClientX: number;
     startClientY: number;
     startRectX: number;
     startRectY: number;
+    rectWidth: number;
+    rectHeight: number;
     stageWidth: number;
     stageHeight: number;
   } | null>(null);
 
-  const effective = computeEffectiveCropOutputDimensions(canvasWidth, canvasHeight, config);
-  const isActive = hasActiveCropStraighten(config);
+  const cropDragControllerRef = useRef(
+    createStudioDragSessionController<CropStraightenConfig, CropStraightenConfig>({
+      hasChanged: (origin, draft) =>
+        Math.abs(origin.rect.x - draft.rect.x) > 1e-6 ||
+        Math.abs(origin.rect.y - draft.rect.y) > 1e-6 ||
+        Math.abs(origin.rect.width - draft.rect.width) > 1e-6 ||
+        Math.abs(origin.rect.height - draft.rect.height) > 1e-6,
+      onCommit: (draft) => {
+        dragOriginMetaRef.current = null;
+        setDragPreviewConfig(null);
+        latestPropsRef.current.onChange(draft);
+      },
+      onRestore: () => {
+        dragOriginMetaRef.current = null;
+        setDragPreviewConfig(null);
+      },
+      onCancel: () => {
+        dragOriginMetaRef.current = null;
+        setDragPreviewConfig(null);
+      },
+      onWindowPointerMove: (event, session) => {
+        const meta = dragOriginMetaRef.current;
+        if (!meta) return;
+        const { canvasWidth: cw, canvasHeight: ch } = latestPropsRef.current;
+        const dxNorm = (event.clientX - meta.startClientX) / Math.max(1, meta.stageWidth);
+        const dyNorm = (event.clientY - meta.startClientY) / Math.max(1, meta.stageHeight);
+        const nextCfg = updateCropRect(
+          session.origin,
+          {
+            x: meta.startRectX + dxNorm,
+            y: meta.startRectY + dyNorm,
+            width: meta.rectWidth,
+            height: meta.rectHeight,
+          },
+          cw,
+          ch,
+        );
+        cropDragControllerRef.current.update(event.pointerId, nextCfg);
+        setDragPreviewConfig(nextCfg);
+      },
+    }),
+  );
+
+  useEffect(() => {
+    const ctrl = cropDragControllerRef.current;
+    return () => {
+      ctrl.dispose();
+    };
+  }, []);
+
   const controlsDisabled = disabled || !config.enabled;
+
+  useEffect(() => {
+    if (controlsDisabled && cropDragControllerRef.current.isActive()) {
+      cropDragControllerRef.current.cancel();
+    }
+  }, [controlsDisabled]);
+
+  const draftStraightenDeg = sliderDrafts.getValue("straightenDeg", config.straightenDeg);
+  const displayConfig = dragPreviewConfig
+    ? dragPreviewConfig
+    : Math.abs(draftStraightenDeg - config.straightenDeg) > 1e-6
+      ? setStraightenAngle(config, draftStraightenDeg, canvasWidth, canvasHeight)
+      : config;
+
+  const effective = computeEffectiveCropOutputDimensions(canvasWidth, canvasHeight, displayConfig);
+  const isActive = hasActiveCropStraighten(config);
+  const isIdentity = isIdentityCropStraightenConfig(config);
+
+  const straightenBinding = controlsDisabled
+    ? undefined
+    : sliderDrafts.bindRange("straightenDeg", config.straightenDeg, undefined, (nextDeg) => {
+        if (Math.abs(nextDeg - config.straightenDeg) > 1e-6) {
+          onChange(setStraightenAngle(config, nextDeg, canvasWidth, canvasHeight));
+        }
+      });
 
   // Compute preview stage box dimensions (max 210x120 px keeping oriented aspect ratio)
   const previewMaxW = 212;
@@ -172,7 +257,7 @@ export function CropStraightenPanel({
   const cropHeightPct = effective.effectiveRect.height * 100;
 
   const angleRatio =
-    (config.straightenDeg - STRAIGHTEN_MIN_DEG) / (STRAIGHTEN_MAX_DEG - STRAIGHTEN_MIN_DEG);
+    (displayConfig.straightenDeg - STRAIGHTEN_MIN_DEG) / (STRAIGHTEN_MAX_DEG - STRAIGHTEN_MIN_DEG);
   const angleFillLeftPct = Math.min(50, angleRatio * 100);
   const angleFillWidthPct = Math.abs(angleRatio * 100 - 50);
   const inscribedCoveragePct = Math.round(
@@ -187,7 +272,17 @@ export function CropStraightenPanel({
 
   const handleSelectPreset = (preset: CropAspectPresetId) => {
     if (controlsDisabled) return;
-    onChange(selectCropAspectPreset(config, preset, canvasWidth, canvasHeight));
+    const next = selectCropAspectPreset(config, preset, canvasWidth, canvasHeight);
+    if (
+      next.aspectPreset === config.aspectPreset &&
+      Math.abs(next.rect.x - config.rect.x) < 1e-6 &&
+      Math.abs(next.rect.y - config.rect.y) < 1e-6 &&
+      Math.abs(next.rect.width - config.rect.width) < 1e-6 &&
+      Math.abs(next.rect.height - config.rect.height) < 1e-6
+    ) {
+      return;
+    }
+    onChange(next);
   };
 
   const handleSwapOrientation = () => {
@@ -195,13 +290,8 @@ export function CropStraightenPanel({
     onChange(swapCropOrientation(config, canvasWidth, canvasHeight));
   };
 
-  const handleStraightenChange = (angleDeg: number) => {
-    if (controlsDisabled) return;
-    onChange(setStraightenAngle(config, angleDeg, canvasWidth, canvasHeight));
-  };
-
   const handleStraightenReset = () => {
-    if (controlsDisabled) return;
+    if (controlsDisabled || Math.abs(config.straightenDeg) < 1e-6) return;
     onChange(setStraightenAngle(config, 0, canvasWidth, canvasHeight));
   };
 
@@ -228,12 +318,12 @@ export function CropStraightenPanel({
   };
 
   const handleGuideChange = (overlay: CropGuideOverlay) => {
-    if (controlsDisabled) return;
+    if (controlsDisabled || overlay === config.guideOverlay) return;
     onChange(setCropGuideOverlay(config, overlay));
   };
 
   const handleReset = () => {
-    if (disabled) return;
+    if (disabled || (isIdentity && !onReset)) return;
     if (onReset) {
       onReset();
       return;
@@ -242,50 +332,61 @@ export function CropStraightenPanel({
   };
 
   const handleApply = () => {
-    if (controlsDisabled) return;
+    if (controlsDisabled || !isActive) return;
     onApply?.(config);
   };
 
   const handlePreviewPointerDown = (e: PointerEvent<HTMLDivElement>) => {
     if (controlsDisabled) return;
-    e.currentTarget.setPointerCapture(e.pointerId);
-    dragStateRef.current = {
+    const originCfg = { ...config, rect: { ...effective.effectiveRect } };
+    const started = cropDragControllerRef.current.begin({
+      pointerId: e.pointerId,
+      button: e.button,
+      origin: originCfg,
+      initialDraft: originCfg,
+      target: e.currentTarget,
+    });
+    if (!started) return;
+    dragOriginMetaRef.current = {
       startClientX: e.clientX,
       startClientY: e.clientY,
       startRectX: effective.effectiveRect.x,
       startRectY: effective.effectiveRect.y,
+      rectWidth: effective.effectiveRect.width,
+      rectHeight: effective.effectiveRect.height,
       stageWidth: stageW,
       stageHeight: stageH,
     };
+    setDragPreviewConfig(originCfg);
   };
 
   const handlePreviewPointerMove = (e: PointerEvent<HTMLDivElement>) => {
-    if (!dragStateRef.current || controlsDisabled) return;
-    const dxNorm =
-      (e.clientX - dragStateRef.current.startClientX) / dragStateRef.current.stageWidth;
-    const dyNorm =
-      (e.clientY - dragStateRef.current.startClientY) / dragStateRef.current.stageHeight;
-    onChange(
-      updateCropRect(
-        config,
-        {
-          x: dragStateRef.current.startRectX + dxNorm,
-          y: dragStateRef.current.startRectY + dyNorm,
-          width: effective.effectiveRect.width,
-          height: effective.effectiveRect.height,
-        },
-        canvasWidth,
-        canvasHeight,
-      ),
+    const active = cropDragControllerRef.current.getActive();
+    const meta = dragOriginMetaRef.current;
+    if (!active || !meta || active.pointerId !== e.pointerId || controlsDisabled) return;
+    const dxNorm = (e.clientX - meta.startClientX) / Math.max(1, meta.stageWidth);
+    const dyNorm = (e.clientY - meta.startClientY) / Math.max(1, meta.stageHeight);
+    const nextCfg = updateCropRect(
+      active.origin,
+      {
+        x: meta.startRectX + dxNorm,
+        y: meta.startRectY + dyNorm,
+        width: meta.rectWidth,
+        height: meta.rectHeight,
+      },
+      canvasWidth,
+      canvasHeight,
     );
+    cropDragControllerRef.current.update(e.pointerId, nextCfg);
+    setDragPreviewConfig(nextCfg);
   };
 
   const handlePreviewPointerUp = (e: PointerEvent<HTMLDivElement>) => {
-    if (!dragStateRef.current) return;
-    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-      e.currentTarget.releasePointerCapture(e.pointerId);
-    }
-    dragStateRef.current = null;
+    cropDragControllerRef.current.commit(e.pointerId);
+  };
+
+  const handlePreviewPointerCancel = (e: PointerEvent<HTMLDivElement>) => {
+    cropDragControllerRef.current.cancel(e.pointerId);
   };
 
   return (
@@ -373,7 +474,7 @@ export function CropStraightenPanel({
             <div
               data-testid="crop-preview-surface"
               style={{
-                transform: `rotate(${config.enabled ? config.straightenDeg : 0}deg) scaleX(${config.enabled && config.flipHorizontal ? -1 : 1}) scaleY(${config.enabled && config.flipVertical ? -1 : 1})`,
+                transform: `rotate(${config.enabled ? displayConfig.straightenDeg : 0}deg) scaleX(${config.enabled && config.flipHorizontal ? -1 : 1}) scaleY(${config.enabled && config.flipVertical ? -1 : 1})`,
               }}
               className="pointer-events-none absolute inset-0 bg-[linear-gradient(135deg,#2c3440_0%,#394352_48%,#252c36_100%)]"
             >
@@ -388,6 +489,8 @@ export function CropStraightenPanel({
               onPointerDown={handlePreviewPointerDown}
               onPointerMove={handlePreviewPointerMove}
               onPointerUp={handlePreviewPointerUp}
+              onPointerCancel={handlePreviewPointerCancel}
+              onLostPointerCapture={handlePreviewPointerCancel}
               style={{
                 left: `${cropLeftPct}%`,
                 top: `${cropTopPct}%`,
@@ -426,7 +529,7 @@ export function CropStraightenPanel({
               比率 {formatAspectBadge(config)}
             </span>
             <span className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 py-0">
-              傾き {formatStraightenDeg(config.straightenDeg)}
+              傾き {formatStraightenDeg(displayConfig.straightenDeg)}
             </span>
             {rotationDegrees !== 0 && (
               <span className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 py-0">
@@ -529,7 +632,7 @@ export function CropStraightenPanel({
               title="ダブルクリックで 0.0° へリセット"
               className="min-w-[46px] cursor-pointer rounded-[2px] border border-transparent bg-[var(--bg-panel)] px-1 py-0 text-right font-mono text-[10px] text-[var(--text-primary)] tabular-nums disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
-              {formatStraightenDeg(config.straightenDeg)}
+              {formatStraightenDeg(displayConfig.straightenDeg)}
             </button>
             <button
               type="button"
@@ -586,9 +689,10 @@ export function CropStraightenPanel({
               min={STRAIGHTEN_MIN_DEG}
               max={STRAIGHTEN_MAX_DEG}
               step={0.1}
-              value={config.straightenDeg}
+              value={displayConfig.straightenDeg}
               disabled={controlsDisabled}
-              onChange={(e) => handleStraightenChange(Number.parseFloat(e.target.value))}
+              {...straightenBinding}
+              onChange={(e) => straightenBinding?.onChange(e)}
               onDoubleClick={handleStraightenReset}
               className="st-range absolute inset-0 h-full w-full cursor-pointer disabled:cursor-not-allowed disabled:opacity-100"
             />
@@ -683,7 +787,7 @@ export function CropStraightenPanel({
       <div className="grid grid-cols-2 gap-1">
         <button
           type="button"
-          disabled={controlsDisabled}
+          disabled={controlsDisabled || !isActive}
           data-testid="crop-apply-button"
           onClick={handleApply}
           title="現在の切り抜き・傾き補正を確定"
@@ -694,7 +798,7 @@ export function CropStraightenPanel({
         </button>
         <button
           type="button"
-          disabled={disabled}
+          disabled={disabled || isIdentity}
           data-testid="crop-reset-button"
           onClick={handleReset}
           title="切り抜き・傾き・回転・反転をすべて初期状態へ戻す"

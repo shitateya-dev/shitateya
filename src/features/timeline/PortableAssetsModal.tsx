@@ -1,5 +1,10 @@
 import { AlertTriangle, CheckCircle2, FolderArchive, Link2, Settings2, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import {
+  blurFocusedTextEntryInModal,
+  createDualBackdropCloseGuard,
+} from "../../app/modalFocusGuards";
+import { isImeComposingKeyEvent } from "../../app/pointerImeGuards";
 import { registerModalEscapeHandler } from "../../app/useStudioShortcuts";
 import {
   type PortableMissingAssetItem,
@@ -10,6 +15,7 @@ import {
 export interface PortableAssetsModalProps {
   open: boolean;
   onClose: () => void;
+  busy?: boolean;
 }
 
 const USAGE_KIND_LABEL_JA: Record<PortableMissingAssetItem["usages"][number]["kind"], string> = {
@@ -19,16 +25,49 @@ const USAGE_KIND_LABEL_JA: Record<PortableMissingAssetItem["usages"][number]["ki
   audio_split_edit: "別音声",
 };
 
-export function PortableAssetsModal({ open, onClose }: PortableAssetsModalProps) {
+export function PortableAssetsModal({ open, onClose, busy = false }: PortableAssetsModalProps) {
   const assets = usePortableAssetsState();
   const [draftTargetByKey, setDraftTargetByKey] = useState<Record<string, string>>({});
   const [feedback, setFeedback] = useState<string | null>(null);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+  const busyRef = useRef(busy);
+  busyRef.current = busy;
+  const relinkingRef = useRef(false);
+  const backdropMouseDownRef = useRef(false);
+
+  const backdropGuardRef = useRef(
+    createDualBackdropCloseGuard({
+      isBusy: () => busyRef.current || relinkingRef.current,
+      onClose: () => {
+        if (!busyRef.current && !relinkingRef.current) onCloseRef.current();
+      },
+      onInvalidateMouseRef: () => {
+        backdropMouseDownRef.current = false;
+      },
+    }),
+  );
 
   useEffect(() => {
-    if (!open) return;
-    return registerModalEscapeHandler(() => onCloseRef.current());
+    const guard = backdropGuardRef.current;
+    return () => {
+      guard.reset();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!open) {
+      setFeedback(null);
+      setDraftTargetByKey({});
+      backdropGuardRef.current.reset();
+      return;
+    }
+    return registerModalEscapeHandler(() => {
+      if (busyRef.current || relinkingRef.current) return;
+      if (blurFocusedTextEntryInModal(dialogRef.current)) return;
+      onCloseRef.current();
+    });
   }, [open]);
 
   if (!open) return null;
@@ -37,17 +76,23 @@ export function PortableAssetsModal({ open, onClose }: PortableAssetsModalProps)
   const restoredItems = assets.missingItems.filter((item) => item.relinkedTo !== null);
 
   const handleRelink = (item: PortableMissingAssetItem) => {
-    const candidate = draftTargetByKey[item.key] ?? "";
-    const res = portableAssetsActions.relinkItem(item.key, candidate);
-    if (!res.ok) {
-      setFeedback(res.error ?? "つなぎ直しに失敗しました");
-    } else {
-      setFeedback(null);
-      setDraftTargetByKey((prev) => {
-        const next = { ...prev };
-        delete next[item.key];
-        return next;
-      });
+    if (busyRef.current || relinkingRef.current) return;
+    relinkingRef.current = true;
+    try {
+      const candidate = draftTargetByKey[item.key] ?? "";
+      const res = portableAssetsActions.relinkItem(item.key, candidate);
+      if (!res.ok) {
+        setFeedback(res.error ?? "つなぎ直しに失敗しました");
+      } else {
+        setFeedback(null);
+        setDraftTargetByKey((prev) => {
+          const next = { ...prev };
+          delete next[item.key];
+          return next;
+        });
+      }
+    } finally {
+      relinkingRef.current = false;
     }
   };
 
@@ -57,17 +102,48 @@ export function PortableAssetsModal({ open, onClose }: PortableAssetsModalProps)
       aria-modal="true"
       aria-label="素材収集・不足確認"
       data-testid="portable-assets-modal"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-3 sm:p-4"
+      onPointerDown={(event) => {
+        backdropGuardRef.current.pointerDown({
+          pointerId: event.pointerId,
+          button: event.button,
+          isBackdropTarget: event.target === event.currentTarget,
+        });
+      }}
+      onPointerUp={(event) => {
+        backdropGuardRef.current.pointerUp({
+          pointerId: event.pointerId,
+          button: event.button,
+          isBackdropTarget: event.target === event.currentTarget,
+        });
+      }}
+      onPointerCancel={(event) => {
+        backdropGuardRef.current.pointerCancel(event.pointerId);
+      }}
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget) {
-          onClose();
-        }
+        const isBackdrop = event.target === event.currentTarget;
+        backdropMouseDownRef.current =
+          event.button === 0 && isBackdrop && !busyRef.current && !relinkingRef.current;
+        backdropGuardRef.current.mouseDown({
+          button: event.button,
+          isBackdropTarget: isBackdrop,
+        });
+      }}
+      onMouseUp={(event) => {
+        backdropMouseDownRef.current = false;
+        backdropGuardRef.current.mouseUp({
+          button: event.button,
+          isBackdropTarget: event.target === event.currentTarget,
+        });
       }}
     >
-      <div className="flex max-h-[88vh] w-full max-w-[780px] flex-col overflow-hidden rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] shadow-2xl">
+      <div
+        ref={dialogRef}
+        className="flex max-h-[88vh] w-full max-w-[780px] flex-col overflow-hidden rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] shadow-2xl"
+      >
         {/* Header */}
-        <div className="flex items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-4 py-2.5">
-          <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-4 py-2.5">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
             <FolderArchive className="h-4 w-4 text-[var(--accent-focus)]" />
             <h2 className="text-[13px] font-semibold text-[var(--text-primary)]">
               素材収集・不足確認
@@ -92,10 +168,13 @@ export function PortableAssetsModal({ open, onClose }: PortableAssetsModalProps)
           </div>
           <button
             type="button"
-            onClick={onClose}
+            disabled={busy}
+            onClick={() => {
+              if (!busy && !relinkingRef.current) onClose();
+            }}
             aria-label="閉じる"
             data-testid="portable-assets-close-btn"
-            className="rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            className="rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
             <X className="h-3.5 w-3.5" />
           </button>
@@ -233,7 +312,15 @@ export function PortableAssetsModal({ open, onClose }: PortableAssetsModalProps)
                     <div className="flex flex-wrap items-center gap-1.5 pt-1">
                       <input
                         type="text"
+                        disabled={busy}
                         value={draftTargetByKey[item.key] ?? ""}
+                        onKeyDown={(e) => {
+                          if (isImeComposingKeyEvent(e)) return;
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            handleRelink(item);
+                          }
+                        }}
                         onChange={(e) =>
                           setDraftTargetByKey((prev) => ({
                             ...prev,
@@ -243,13 +330,14 @@ export function PortableAssetsModal({ open, onClose }: PortableAssetsModalProps)
                         placeholder="正しい素材ファイル名または場所を入力"
                         aria-label={`${item.displayName} のつなぎ直し先`}
                         data-testid="portable-relink-input"
-                        className="min-w-[200px] flex-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1 text-[11px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
+                        className="w-full min-w-0 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-1 text-[11px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 sm:min-w-[200px] sm:flex-1"
                       />
                       <button
                         type="button"
+                        disabled={busy}
                         data-testid="portable-relink-btn"
                         onClick={() => handleRelink(item)}
-                        className="inline-flex items-center gap-1 rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-2.5 py-1 text-[11px] font-semibold text-[var(--accent-on-solid)] hover:opacity-90"
+                        className="inline-flex items-center gap-1 rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-2.5 py-1 text-[11px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                       >
                         <Link2 className="h-3.5 w-3.5" />
                         <span>一括でつなぎ直す</span>

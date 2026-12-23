@@ -1,4 +1,6 @@
 import { Eye, EyeOff, Grid, Move, RotateCcw, Scan, SplitSquareHorizontal } from "lucide-react";
+import { isImeComposingKeyEvent } from "../../app/pointerImeGuards";
+import { useStudioRangeSliderDrafts } from "../../app/studioCanvasPointerGuards";
 import {
   applyPerspectiveWarpPreset,
   hasActivePerspectiveWarp,
@@ -40,23 +42,60 @@ function formatSignedKeystone(value: number): string {
 
 interface PerspectiveKeystoneSliderProps {
   testId: string;
+  draftKey: string;
   label: string;
   value: number;
   disabled: boolean;
+  sliderDrafts: ReturnType<typeof useStudioRangeSliderDrafts<undefined>>;
   onChange: (value: number) => void;
+}
+
+function areWarpConfigsCoreEqual(a: PerspectiveWarpConfig, b: PerspectiveWarpConfig): boolean {
+  if (
+    a.enabled !== b.enabled ||
+    a.bypassed !== b.bypassed ||
+    a.interpolation !== b.interpolation ||
+    a.presetId !== b.presetId ||
+    Math.abs(a.verticalKeystone - b.verticalKeystone) > 1e-6 ||
+    Math.abs(a.horizontalKeystone - b.horizontalKeystone) > 1e-6
+  ) {
+    return false;
+  }
+  return a.corners.every(
+    (pt, i) => Math.abs(pt.x - b.corners[i].x) < 1e-6 && Math.abs(pt.y - b.corners[i].y) < 1e-6,
+  );
 }
 
 function PerspectiveKeystoneSlider({
   testId,
+  draftKey,
   label,
   value,
   disabled,
+  sliderDrafts,
   onChange,
 }: PerspectiveKeystoneSliderProps) {
+  const displayValue = sliderDrafts.getValue(draftKey, value);
   const span = PERSPECTIVE_KEYSTONE_MAX - PERSPECTIVE_KEYSTONE_MIN;
-  const ratio = Math.max(0, Math.min(1, (value - PERSPECTIVE_KEYSTONE_MIN) / Math.max(1e-6, span)));
+  const ratio = Math.max(
+    0,
+    Math.min(1, (displayValue - PERSPECTIVE_KEYSTONE_MIN) / Math.max(1e-6, span)),
+  );
   const fillLeftPct = Math.min(50, ratio * 100);
   const fillWidthPct = Math.abs(ratio * 100 - 50);
+
+  const binding = disabled
+    ? undefined
+    : sliderDrafts.bindRange(draftKey, value, undefined, (nextVal) => {
+        if (Math.abs(nextVal - value) > 1e-6) {
+          onChange(nextVal);
+        }
+      });
+
+  const handleResetZero = () => {
+    if (disabled || Math.abs(value) < 1e-6) return;
+    onChange(0);
+  };
 
   return (
     <div className="space-y-0.5">
@@ -66,11 +105,11 @@ function PerspectiveKeystoneSlider({
           type="button"
           disabled={disabled}
           data-testid={`${testId}-value`}
-          onDoubleClick={() => onChange(0)}
+          onDoubleClick={handleResetZero}
           title="ダブルクリックで 0 に戻す"
           className="min-w-[42px] shrink-0 cursor-pointer rounded-[2px] border border-transparent bg-[var(--bg-panel)] px-1 py-0 text-right font-mono text-[10px] text-[var(--text-primary)] tabular-nums disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
         >
-          {formatSignedKeystone(value)}
+          {formatSignedKeystone(displayValue)}
         </button>
       </div>
       <div className="relative flex h-4 items-center">
@@ -93,10 +132,11 @@ function PerspectiveKeystoneSlider({
           min={PERSPECTIVE_KEYSTONE_MIN}
           max={PERSPECTIVE_KEYSTONE_MAX}
           step={1}
-          value={value}
+          value={displayValue}
           disabled={disabled}
-          onChange={(e) => onChange(Number.parseFloat(e.target.value))}
-          onDoubleClick={() => onChange(0)}
+          {...binding}
+          onChange={(e) => binding?.onChange(e)}
+          onDoubleClick={handleResetZero}
           className="st-range absolute inset-0 h-full w-full disabled:cursor-not-allowed disabled:opacity-100"
         />
       </div>
@@ -119,6 +159,7 @@ export function PerspectiveWarpPanel({
   const isActive = hasActivePerspectiveWarp(config);
   const isIdentity = isIdentityPerspectiveWarpConfig(config);
   const controlsDisabled = disabled || !config.enabled;
+  const sliderDrafts = useStudioRangeSliderDrafts();
 
   const statusText = config.bypassed
     ? "比較中"
@@ -136,7 +177,9 @@ export function PerspectiveWarpPanel({
       onReset();
       return;
     }
-    onChange(applyPerspectiveWarpPreset(presetId, config));
+    const next = applyPerspectiveWarpPreset(presetId, config);
+    if (areWarpConfigsCoreEqual(config, next)) return;
+    onChange(next);
   };
 
   const handleReset = () => {
@@ -152,7 +195,11 @@ export function PerspectiveWarpPanel({
     if (controlsDisabled) return;
     const parsed = Number.parseFloat(raw);
     if (!Number.isFinite(parsed)) return;
-    onChange(updatePerspectiveWarpCorner(config, cornerIndex, { [axis]: parsed }));
+    const next = updatePerspectiveWarpCorner(config, cornerIndex, { [axis]: parsed });
+    if (Math.abs(next.corners[cornerIndex][axis] - config.corners[cornerIndex][axis]) < 1e-9) {
+      return;
+    }
+    onChange(next);
   };
 
   return (
@@ -285,18 +332,22 @@ export function PerspectiveWarpPanel({
         <div className="text-[10px] font-semibold text-[var(--text-muted)]">台形補正スライダー</div>
         <PerspectiveKeystoneSlider
           testId="perspective-warp-vertical-keystone-slider"
+          draftKey="verticalKeystone"
           label="縦の台形補正（あおり）"
           value={config.verticalKeystone}
           disabled={controlsDisabled}
+          sliderDrafts={sliderDrafts}
           onChange={(verticalKeystone) =>
             onChange(updatePerspectiveWarpKeystone(config, { verticalKeystone }))
           }
         />
         <PerspectiveKeystoneSlider
           testId="perspective-warp-horizontal-keystone-slider"
+          draftKey="horizontalKeystone"
           label="横の台形補正"
           value={config.horizontalKeystone}
           disabled={controlsDisabled}
+          sliderDrafts={sliderDrafts}
           onChange={(horizontalKeystone) =>
             onChange(updatePerspectiveWarpKeystone(config, { horizontalKeystone }))
           }
@@ -312,13 +363,15 @@ export function PerspectiveWarpPanel({
             aria-label="補間方式"
             disabled={controlsDisabled}
             value={config.interpolation}
-            onChange={(e) =>
+            onChange={(e) => {
+              const nextMode = e.target.value as PerspectiveInterpolationMode;
+              if (nextMode === config.interpolation) return;
               onChange({
                 ...config,
-                interpolation: e.target.value as PerspectiveInterpolationMode,
-              })
-            }
-            className="h-[22px] min-w-[132px] rounded-[2px] border px-1.5 text-[10px] font-medium disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                interpolation: nextMode,
+              });
+            }}
+            className="h-[22px] min-w-[132px] rounded-[2px] border border-[var(--select-border)] px-1.5 text-[10px] font-medium disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
             <option value="bicubic">バイキュービック（高精細）</option>
             <option value="bilinear">バイリニア（高速）</option>
@@ -336,12 +389,13 @@ export function PerspectiveWarpPanel({
             aria-label="3×3 透視グリッドを表示"
             disabled={controlsDisabled}
             checked={config.showGridOverlay}
-            onChange={(e) =>
+            onChange={(e) => {
+              if (e.target.checked === config.showGridOverlay) return;
               onChange({
                 ...config,
                 showGridOverlay: e.target.checked,
-              })
-            }
+              });
+            }}
             className="h-3.5 w-3.5 shrink-0 accent-[var(--accent-focus)] disabled:cursor-not-allowed disabled:opacity-100"
           />
         </label>
@@ -382,6 +436,14 @@ export function PerspectiveWarpPanel({
                     step={0.01}
                     value={pt.x}
                     disabled={controlsDisabled}
+                    onKeyDown={(e) => {
+                      if (isImeComposingKeyEvent(e)) return;
+                      if (e.key === "Escape" || e.key === "Enter") {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        e.currentTarget.blur();
+                      }
+                    }}
                     onChange={(e) => handleCornerInput(corner.index, "x", e.target.value)}
                     className="w-full min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 py-0 text-right text-[10px] text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                   />
@@ -397,6 +459,14 @@ export function PerspectiveWarpPanel({
                     step={0.01}
                     value={pt.y}
                     disabled={controlsDisabled}
+                    onKeyDown={(e) => {
+                      if (isImeComposingKeyEvent(e)) return;
+                      if (e.key === "Escape" || e.key === "Enter") {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        e.currentTarget.blur();
+                      }
+                    }}
                     onChange={(e) => handleCornerInput(corner.index, "y", e.target.value)}
                     className="w-full min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 py-0 text-right text-[10px] text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                   />

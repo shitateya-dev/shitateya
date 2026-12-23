@@ -18,7 +18,13 @@ import {
   X,
   XCircle,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  blurFocusedTextEntryInModal,
+  createDualBackdropCloseGuard,
+} from "../../app/modalFocusGuards";
+import { isImeComposingKeyEvent } from "../../app/pointerImeGuards";
+import { useStudioRangeSliderDrafts } from "../../app/studioCanvasPointerGuards";
 import { registerModalEscapeHandler } from "../../app/useStudioShortcuts";
 import {
   buildInbetweenEvaluationReport,
@@ -34,6 +40,7 @@ import {
   verifySceneInvariants,
 } from "./inbetweenEvalEngine";
 import {
+  getInbetweenEvalState,
   inbetweenEvalActions,
   resolveProjectInbetweenEval,
   useInbetweenEvalState,
@@ -198,18 +205,18 @@ export function InbetweenFrameCanvasSvg({
                     strokeDasharray="4 2"
                   />
                   <rect
-                    x={Math.min(242, Math.max(4, rx))}
-                    y={Math.max(20, ry - 15)}
-                    width="64"
-                    height="14"
+                    x={Math.min(244, Math.max(4, rx))}
+                    y={Math.max(20, ry - 17)}
+                    width="72"
+                    height="16"
                     rx="2"
                     fill={strokeColor}
                   />
                   <text
-                    x={Math.min(242, Math.max(4, rx)) + 5}
-                    y={Math.max(20, ry - 15) + 10}
+                    x={Math.min(244, Math.max(4, rx)) + 6}
+                    y={Math.max(20, ry - 17) + 11.5}
                     fill="#ffffff"
-                    fontSize="8.5"
+                    fontSize="10"
                     fontWeight="700"
                   >
                     {tagText}
@@ -341,11 +348,66 @@ export function InbetweenEvalStudioModal({
   useEffect(() => {
     onCloseRef.current = onClose;
   }, [onClose]);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const mountedRef = useRef(true);
+  const openRef = useRef(open);
+  openRef.current = open;
+  const scopeEpochRef = useRef(0);
+  const copyTimerRef = useRef<number | null>(null);
   const backdropMouseDownRef = useRef(false);
+  const sliderDrafts = useStudioRangeSliderDrafts<number | undefined>();
+
+  const clearCopyTimer = useCallback(() => {
+    if (copyTimerRef.current !== null && typeof window !== "undefined") {
+      window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+  }, []);
+
+  const backdropGuardRef = useRef(
+    createDualBackdropCloseGuard({
+      isBusy: () => false,
+      onClose: () => {
+        inbetweenEvalActions.setPlaying(false);
+        onCloseRef.current();
+      },
+      onInvalidateMouseRef: () => {
+        backdropMouseDownRef.current = false;
+      },
+    }),
+  );
+
+  useEffect(() => {
+    mountedRef.current = true;
+    const guard = backdropGuardRef.current;
+    return () => {
+      mountedRef.current = false;
+      scopeEpochRef.current += 1;
+      clearCopyTimer();
+      guard.reset();
+      if (openRef.current && getInbetweenEvalState().playing) {
+        inbetweenEvalActions.setPlaying(false);
+      }
+    };
+  }, [clearCopyTimer]);
+
+  const activeScopeKey = `${open ? "open" : "closed"}:${projectId ?? ""}`;
+  useEffect(() => {
+    if (!activeScopeKey) return;
+    scopeEpochRef.current += 1;
+    clearCopyTimer();
+    setCopiedReport(false);
+    sliderDrafts.cancelActive();
+    backdropGuardRef.current.reset();
+    if (!open && getInbetweenEvalState().playing) {
+      inbetweenEvalActions.setPlaying(false);
+    }
+  }, [activeScopeKey, open, clearCopyTimer, sliderDrafts]);
 
   useEffect(() => {
     if (!open) return;
     return registerModalEscapeHandler(() => {
+      if (blurFocusedTextEntryInModal(dialogRef.current)) return;
       inbetweenEvalActions.setPlaying(false);
       onCloseRef.current();
     });
@@ -366,13 +428,51 @@ export function InbetweenEvalStudioModal({
   const candidate = currentFrame.candidate;
   const isProtectedFrame = currentFrame.role === "key" || currentFrame.role === "hold";
 
+  const splitDisplayPercent = Math.round(
+    sliderDrafts.getValue("splitPercent", projectState.splitPercent),
+  );
+  const splitBinding = sliderDrafts.bindRange(
+    "splitPercent",
+    projectState.splitPercent,
+    undefined,
+    (nextVal) => inbetweenEvalActions.setSplitPercent(nextVal, projectId),
+  );
+  const contourCommittedPct = Math.round(
+    (candidate?.manualAdjustment.contourCorrection ?? 0) * 100,
+  );
+  const contourDisplayPct = Math.round(
+    sliderDrafts.getValue(`contour:${currentFrame.frameIndex}`, contourCommittedPct),
+  );
+  const contourBinding = sliderDrafts.bindRange(
+    `contour:${currentFrame.frameIndex}`,
+    contourCommittedPct,
+    currentFrame.frameIndex,
+    (nextPct, _origin, frameIdx) => {
+      if (frameIdx === undefined) return;
+      inbetweenEvalActions.editCandidateFrame(
+        frameIdx,
+        { contourCorrection: nextPct / 100 },
+        projectId,
+      );
+    },
+  );
+
   const handleCopyReport = async () => {
+    const epoch = scopeEpochRef.current;
+    clearCopyTimer();
     try {
       await navigator.clipboard.writeText(fullReport.formattedMarkdownJa);
+      if (!mountedRef.current || !openRef.current || scopeEpochRef.current !== epoch) return;
       setCopiedReport(true);
-      window.setTimeout(() => setCopiedReport(false), 1800);
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
+        if (!mountedRef.current || !openRef.current || scopeEpochRef.current !== epoch) return;
+        setCopiedReport(false);
+      }, 1800);
     } catch {
-      setCopiedReport(false);
+      if (mountedRef.current && openRef.current && scopeEpochRef.current === epoch) {
+        setCopiedReport(false);
+      }
     }
   };
 
@@ -382,21 +482,51 @@ export function InbetweenEvalStudioModal({
       role="dialog"
       aria-modal="true"
       aria-label="中割り補間・輪郭/隠れ不整合 評価スタジオ"
+      onPointerDown={(e) => {
+        backdropGuardRef.current.pointerDown({
+          pointerId: e.pointerId,
+          button: e.button,
+          isBackdropTarget: e.target === e.currentTarget,
+        });
+      }}
+      onPointerUp={(e) => {
+        backdropGuardRef.current.pointerUp({
+          pointerId: e.pointerId,
+          button: e.button,
+          isBackdropTarget: e.target === e.currentTarget,
+        });
+      }}
+      onPointerCancel={(e) => {
+        backdropGuardRef.current.pointerCancel(e.pointerId);
+      }}
       onMouseDown={(e) => {
         backdropMouseDownRef.current = e.button === 0 && e.target === e.currentTarget;
+        backdropGuardRef.current.mouseDown({
+          button: e.button,
+          isBackdropTarget: e.target === e.currentTarget,
+        });
       }}
       onMouseUp={(e) => {
-        const shouldClose =
-          backdropMouseDownRef.current && e.button === 0 && e.target === e.currentTarget;
+        const startedOnBackdrop = backdropMouseDownRef.current;
         backdropMouseDownRef.current = false;
-        if (shouldClose) {
-          inbetweenEvalActions.setPlaying(false);
-          onCloseRef.current();
+        if (startedOnBackdrop && e.button === 0 && e.target === e.currentTarget) {
+          backdropGuardRef.current.mouseUp({
+            button: e.button,
+            isBackdropTarget: e.target === e.currentTarget,
+          });
+        } else {
+          backdropGuardRef.current.mouseUp({
+            button: e.button,
+            isBackdropTarget: false,
+          });
         }
       }}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-3 backdrop-blur-[1px]"
     >
-      <div className="flex max-h-[90vh] w-[95vw] max-w-[1180px] flex-col overflow-hidden rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] shadow-2xl">
+      <div
+        ref={dialogRef}
+        className="flex max-h-[90vh] w-[95vw] max-w-[1180px] flex-col overflow-hidden rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] shadow-2xl"
+      >
         {/* ヘッダー */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-3.5 py-2">
           <div className="flex min-w-0 items-center gap-2">
@@ -484,7 +614,7 @@ export function InbetweenEvalStudioModal({
                 className={
                   invariants.costumeMismatchCount === 0
                     ? "text-[var(--status-ok)]"
-                    : "text-[var(--status-danger)]"
+                    : "text-[var(--btn-danger-fg)]"
                 }
               >
                 {invariants.costumeMismatchCount}件
@@ -584,7 +714,10 @@ export function InbetweenEvalStudioModal({
 
             {/* 比較ビューポート */}
             {projectState.compareMode === "side_by_side" ? (
-              <div data-testid="inbetween-side-by-side-stage" className="grid grid-cols-2 gap-2">
+              <div
+                data-testid="inbetween-side-by-side-stage"
+                className="grid grid-cols-1 gap-2 sm:grid-cols-2"
+              >
                 <InbetweenFrameCanvasSvg
                   strokes={comparison.handDrawnStrokes}
                   showAnomalies={false}
@@ -614,24 +747,24 @@ export function InbetweenEvalStudioModal({
                   candidateStrokes={comparison.candidateStrokes}
                   anomalies={comparison.activeAnomalies}
                   showAnomalies={projectState.showAnomalyOverlay}
-                  splitPercent={projectState.splitPercent}
+                  splitPercent={splitDisplayPercent}
                   frameSummaryJa={`コマ ${currentFrame.frameNumber}（${currentFrame.displayLabelJa}）・${projectState.fps}fps`}
                 />
                 <label className="flex items-center gap-2 text-[10.5px] text-[var(--text-secondary)]">
                   <span className="shrink-0">ワイプ位置</span>
                   <input
                     type="range"
+                    data-testid="inbetween-split-slider"
                     min={10}
                     max={90}
                     step={5}
-                    value={projectState.splitPercent}
-                    onChange={(e) =>
-                      inbetweenEvalActions.setSplitPercent(Number(e.target.value), projectId)
-                    }
+                    value={splitDisplayPercent}
+                    {...splitBinding}
+                    onChange={(e) => splitBinding.onChange(e)}
                     className="w-full accent-[var(--accent-focus)]"
                   />
                   <span className="w-9 shrink-0 text-right font-mono tabular-nums">
-                    {projectState.splitPercent}%
+                    {splitDisplayPercent}%
                   </span>
                 </label>
               </div>
@@ -724,9 +857,7 @@ export function InbetweenEvalStudioModal({
                         inbetweenEvalActions.setCurrentFrameIndex(slot.frameIndex, projectId)
                       }
                       className={`relative flex flex-col items-center justify-center rounded-[3px] border px-1 py-1 text-center transition-all ${roleTone} ${
-                        isSelected
-                          ? "ring-2 ring-[var(--accent-focus)]"
-                          : "opacity-90 hover:opacity-100"
+                        isSelected ? "ring-2 ring-[var(--accent-focus)]" : "hover:brightness-105"
                       }`}
                     >
                       <span className="font-mono text-[10px] font-semibold tabular-nums">
@@ -887,9 +1018,7 @@ export function InbetweenEvalStudioModal({
                         <label className="flex flex-col gap-1 text-[10px] text-[var(--text-secondary)]">
                           <span className="flex justify-between">
                             <span>輪郭カーブ補正（頬・鼻筋の立体復元）</span>
-                            <span className="font-mono tabular-nums">
-                              {Math.round(candidate.manualAdjustment.contourCorrection * 100)}%
-                            </span>
+                            <span className="font-mono tabular-nums">{contourDisplayPct}%</span>
                           </span>
                           <input
                             type="range"
@@ -897,14 +1026,9 @@ export function InbetweenEvalStudioModal({
                             min={0}
                             max={100}
                             step={10}
-                            value={Math.round(candidate.manualAdjustment.contourCorrection * 100)}
-                            onChange={(e) =>
-                              inbetweenEvalActions.editCandidateFrame(
-                                currentFrame.frameIndex,
-                                { contourCorrection: Number(e.target.value) / 100 },
-                                projectId,
-                              )
-                            }
+                            value={contourDisplayPct}
+                            {...contourBinding}
+                            onChange={(e) => contourBinding.onChange(e)}
                             className="w-full accent-[var(--accent-focus)]"
                           />
                         </label>
@@ -1015,7 +1139,7 @@ export function InbetweenEvalStudioModal({
                           >
                             <span className="flex items-center gap-1.5 text-[11px] font-semibold">
                               <span
-                                className="h-2.5 w-2.5 rounded-full border border-white/40"
+                                className="h-2.5 w-2.5 rounded-full border border-[var(--border-default)]"
                                 style={{ backgroundColor: preset.accentColorHex }}
                               />
                               <span>{preset.shortLabelJa}</span>
@@ -1080,12 +1204,18 @@ export function InbetweenEvalStudioModal({
                       min={0}
                       step={0.5}
                       value={activeScene.timing.reviewMinutes}
-                      onChange={(e) =>
-                        inbetweenEvalActions.updateTimingRecord(
-                          { reviewMinutes: Number(e.target.value) },
-                          projectId,
-                        )
-                      }
+                      onKeyDown={(e) => {
+                        if (isImeComposingKeyEvent(e)) return;
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          e.currentTarget.blur();
+                        }
+                      }}
+                      onChange={(e) => {
+                        const v = Number.parseFloat(e.target.value);
+                        if (!Number.isFinite(v) || v === activeScene.timing.reviewMinutes) return;
+                        inbetweenEvalActions.updateTimingRecord({ reviewMinutes: v }, projectId);
+                      }}
                       className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--text-primary)]"
                     />
                   </label>
@@ -1096,12 +1226,18 @@ export function InbetweenEvalStudioModal({
                       min={0}
                       step={0.5}
                       value={activeScene.timing.repairMinutes}
-                      onChange={(e) =>
-                        inbetweenEvalActions.updateTimingRecord(
-                          { repairMinutes: Number(e.target.value) },
-                          projectId,
-                        )
-                      }
+                      onKeyDown={(e) => {
+                        if (isImeComposingKeyEvent(e)) return;
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          e.currentTarget.blur();
+                        }
+                      }}
+                      onChange={(e) => {
+                        const v = Number.parseFloat(e.target.value);
+                        if (!Number.isFinite(v) || v === activeScene.timing.repairMinutes) return;
+                        inbetweenEvalActions.updateTimingRecord({ repairMinutes: v }, projectId);
+                      }}
                       className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--text-primary)]"
                     />
                   </label>
@@ -1112,12 +1248,20 @@ export function InbetweenEvalStudioModal({
                       min={1}
                       step={1}
                       value={activeScene.timing.handDrawnMinutes}
-                      onChange={(e) =>
-                        inbetweenEvalActions.updateTimingRecord(
-                          { handDrawnMinutes: Number(e.target.value) },
-                          projectId,
-                        )
-                      }
+                      onKeyDown={(e) => {
+                        if (isImeComposingKeyEvent(e)) return;
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          e.currentTarget.blur();
+                        }
+                      }}
+                      onChange={(e) => {
+                        const v = Number.parseFloat(e.target.value);
+                        if (!Number.isFinite(v) || v === activeScene.timing.handDrawnMinutes) {
+                          return;
+                        }
+                        inbetweenEvalActions.updateTimingRecord({ handDrawnMinutes: v }, projectId);
+                      }}
                       className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--text-primary)]"
                     />
                   </label>

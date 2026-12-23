@@ -9,6 +9,11 @@ import {
   X,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  blurFocusedTextEntryInModal,
+  createDualBackdropCloseGuard,
+} from "../../app/modalFocusGuards";
+import { isImeComposingKeyEvent } from "../../app/pointerImeGuards";
 import { registerModalEscapeHandler } from "../../app/useStudioShortcuts";
 import type { StudioStateController } from "../../app/useStudioState";
 import type { LayerTransformDto, ProjectSnapshotDto_Serialize } from "../../generated/bindings";
@@ -121,6 +126,20 @@ export interface CanvasSizeModalProps {
   initialRelativeMode?: boolean;
 }
 
+export function isCanvasSizeChangeNoop(params: {
+  readonly plan: CanvasResizePlan;
+  readonly savedFillMode: CanvasExtensionFillMode;
+  readonly savedFillHex: string;
+}): boolean {
+  if (!params.plan.isUnchanged) return false;
+  if (params.plan.fillMode !== params.savedFillMode) return false;
+  if (params.plan.fillMode !== "solid") return true;
+  return (
+    normalizeCanvasFillHex(params.plan.fillHex, DEFAULT_CANVAS_FILL_HEX) ===
+    normalizeCanvasFillHex(params.savedFillHex, DEFAULT_CANVAS_FILL_HEX)
+  );
+}
+
 function renderAnchorCellGlyph(cell: AnchorGridArrowState) {
   if (cell.isAnchor) {
     return (
@@ -193,6 +212,13 @@ export function CanvasSizeModal({
   const [fillMode, setFillMode] = useState<CanvasExtensionFillMode>(defaultFillMode);
   const [fillHex, setFillHex] = useState<string>(defaultFillHex);
   const [busy, setBusy] = useState<boolean>(false);
+  const [applyError, setApplyError] = useState<string | null>(null);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const mountedRef = useRef(true);
+  const openRef = useRef(open);
+  openRef.current = open;
+  const scopeEpochRef = useRef(0);
+  const applyRunIdRef = useRef(0);
   const backdropMouseDownRef = useRef(false);
   const [customPresets, setCustomPresets] = useState<CustomCanvasSizePreset[]>(() =>
     loadCustomCanvasPresets(),
@@ -201,7 +227,24 @@ export function CanvasSizeModal({
   const [customPresetError, setCustomPresetError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!open) return;
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      scopeEpochRef.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
+    scopeEpochRef.current += 1;
+    busyRef.current = false;
+    setBusy(false);
+    setApplyError(null);
+    backdropGuardRef.current.reset();
+    if (!open) {
+      setCustomPresetName("");
+      setCustomPresetError(null);
+      return;
+    }
     const saved = resolveProjectCanvasExtensionFill(getPhotoProState(), project?.id);
     setRelativeMode(initialRelativeMode);
     setTargetWidth(currentWidth);
@@ -219,6 +262,7 @@ export function CanvasSizeModal({
       ),
     );
     setCustomPresets(loadCustomCanvasPresets());
+    setCustomPresetName("");
     setCustomPresetError(null);
   }, [
     open,
@@ -236,13 +280,33 @@ export function CanvasSizeModal({
   const busyRef = useRef(busy);
   busyRef.current = busy;
 
+  const backdropGuardRef = useRef(
+    createDualBackdropCloseGuard({
+      isBusy: () => busyRef.current,
+      onClose: () => {
+        if (!busyRef.current) onCloseRef.current();
+      },
+      onInvalidateMouseRef: () => {
+        backdropMouseDownRef.current = false;
+      },
+    }),
+  );
+
   useEffect(() => {
     if (!open) return;
     return registerModalEscapeHandler(() => {
       if (busyRef.current) return;
+      if (blurFocusedTextEntryInModal(dialogRef.current)) return;
       onCloseRef.current();
     });
   }, [open]);
+
+  useEffect(() => {
+    const guard = backdropGuardRef.current;
+    return () => {
+      guard.reset();
+    };
+  }, []);
 
   const plan = useMemo(
     () =>
@@ -281,6 +345,17 @@ export function CanvasSizeModal({
     () => findMatchingCanvasSizePreset(plan.targetWidth, plan.targetHeight),
     [plan.targetWidth, plan.targetHeight],
   );
+
+  const savedFillMode: CanvasExtensionFillMode = existingFillConfig?.mode ?? "solid";
+  const savedFillHex = normalizeCanvasFillHex(
+    existingFillConfig?.fillHex ?? project?.canvas.backgroundHex,
+    DEFAULT_CANVAS_FILL_HEX,
+  );
+  const isNoopApply = isCanvasSizeChangeNoop({
+    plan,
+    savedFillMode,
+    savedFillHex,
+  });
 
   if (!open) {
     return null;
@@ -390,17 +465,39 @@ export function CanvasSizeModal({
   };
 
   const handleApply = async () => {
-    if (busy) return;
+    if (busyRef.current || isNoopApply) return;
+    const epoch = scopeEpochRef.current;
+    const runId = applyRunIdRef.current + 1;
+    applyRunIdRef.current = runId;
+    const isCurrent = () =>
+      mountedRef.current &&
+      openRef.current &&
+      scopeEpochRef.current === epoch &&
+      applyRunIdRef.current === runId;
+
+    busyRef.current = true;
     setBusy(true);
+    setApplyError(null);
     try {
       if (onApply) {
         await onApply(plan);
       } else {
         await executeApplyCanvasResize(studio, project, plan, { onSetLayerTransform });
       }
-      onClose();
+      if (isCurrent()) {
+        onCloseRef.current();
+      }
+    } catch (err) {
+      if (isCurrent()) {
+        setApplyError(
+          err instanceof Error ? err.message : "キャンバスサイズの適用に失敗しました。",
+        );
+      }
     } finally {
-      setBusy(false);
+      if (isCurrent()) {
+        busyRef.current = false;
+        setBusy(false);
+      }
     }
   };
 
@@ -431,9 +528,30 @@ export function CanvasSizeModal({
       aria-modal="true"
       aria-label="キャンバスサイズ・余白変更"
       data-testid="canvas-size-modal"
+      onPointerDown={(event) => {
+        backdropGuardRef.current.pointerDown({
+          pointerId: event.pointerId,
+          button: event.button,
+          isBackdropTarget: event.target === event.currentTarget,
+        });
+      }}
+      onPointerUp={(event) => {
+        backdropGuardRef.current.pointerUp({
+          pointerId: event.pointerId,
+          button: event.button,
+          isBackdropTarget: event.target === event.currentTarget,
+        });
+      }}
+      onPointerCancel={(event) => {
+        backdropGuardRef.current.pointerCancel(event.pointerId);
+      }}
       onMouseDown={(event) => {
         backdropMouseDownRef.current =
           event.button === 0 && event.target === event.currentTarget && !busy;
+        backdropGuardRef.current.mouseDown({
+          button: event.button,
+          isBackdropTarget: event.target === event.currentTarget,
+        });
       }}
       onMouseUp={(event) => {
         const startedOnBackdrop = backdropMouseDownRef.current;
@@ -444,16 +562,30 @@ export function CanvasSizeModal({
           event.target === event.currentTarget &&
           !busy
         ) {
-          onClose();
+          backdropGuardRef.current.mouseUp({
+            button: event.button,
+            isBackdropTarget: event.target === event.currentTarget,
+          });
+        } else {
+          backdropGuardRef.current.mouseUp({
+            button: event.button,
+            isBackdropTarget: false,
+          });
         }
       }}
     >
-      <div className="relative z-10 flex max-h-[calc(100vh-24px)] w-full max-w-[640px] flex-col rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-[12px] shadow-2xl">
+      <div
+        ref={dialogRef}
+        className="relative z-10 flex max-h-[calc(100vh-24px)] w-full max-w-[640px] flex-col overflow-hidden rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] text-[12px] shadow-2xl"
+      >
         {/* Header */}
-        <div className="flex shrink-0 items-center justify-between border-b border-[var(--border-default)] px-3.5 py-2">
-          <div className="flex items-center gap-2 font-semibold text-[var(--text-primary)]">
-            <Maximize2 className="h-3.5 w-3.5 text-[var(--accent-focus)]" strokeWidth={1.8} />
-            <span>キャンバスサイズ・余白変更</span>
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-1.5 border-b border-[var(--border-default)] px-3.5 py-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-2 font-semibold text-[var(--text-primary)]">
+            <Maximize2
+              className="h-3.5 w-3.5 shrink-0 text-[var(--accent-focus)]"
+              strokeWidth={1.8}
+            />
+            <span className="truncate">キャンバスサイズ・余白変更</span>
             <span className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] font-normal text-[var(--text-secondary)] tabular-nums">
               現在 {currentWidth}×{currentHeight} px (
               {formatCanvasAspectRatio(currentWidth, currentHeight)})
@@ -491,11 +623,12 @@ export function CanvasSizeModal({
                   <button
                     key={preset.id}
                     type="button"
+                    disabled={busy}
                     data-testid={`canvas-size-preset-${preset.id}`}
                     data-canvas-preset={preset.id}
                     aria-pressed={selected}
                     onClick={() => handleSelectPreset(preset)}
-                    className={`flex items-center justify-between gap-1.5 whitespace-nowrap rounded-[3px] border px-2 py-1.5 text-left transition-colors ${
+                    className={`flex items-center justify-between gap-1.5 whitespace-nowrap rounded-[3px] border px-2 py-1.5 text-left transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                       selected
                         ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                         : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -525,9 +658,10 @@ export function CanvasSizeModal({
                     <button
                       key={pct}
                       type="button"
+                      disabled={busy}
                       data-testid={`canvas-size-scale-${pct}`}
                       onClick={() => handleApplyScaleShortcut(pct)}
-                      className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10px] font-medium text-[var(--text-primary)] tabular-nums hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)]"
+                      className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10px] font-medium text-[var(--text-primary)] tabular-nums hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                     >
                       {pct}%
                     </button>
@@ -537,6 +671,7 @@ export function CanvasSizeModal({
                 <div className="flex min-w-0 flex-1 items-center justify-end gap-1 sm:max-w-[280px]">
                   <input
                     type="text"
+                    disabled={busy}
                     aria-label="カスタムプリセット名"
                     data-testid="canvas-size-custom-name-input"
                     value={customPresetName}
@@ -545,19 +680,21 @@ export function CanvasSizeModal({
                       if (customPresetError) setCustomPresetError(null);
                     }}
                     onKeyDown={(e) => {
+                      if (isImeComposingKeyEvent(e)) return;
                       if (e.key === "Enter") {
                         e.preventDefault();
-                        handleSaveCustomPreset();
+                        if (!busy) handleSaveCustomPreset();
                       }
                     }}
                     placeholder="現在サイズを保存（例: 記事見出し）"
-                    className="h-[22px] min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--accent-focus)]"
+                    className="h-[22px] min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                   />
                   <button
                     type="button"
+                    disabled={busy}
                     data-testid="canvas-size-custom-save-btn"
                     onClick={handleSaveCustomPreset}
-                    className="inline-flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                    className="inline-flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                   >
                     <BookmarkPlus className="h-3 w-3 text-[var(--accent-focus)]" />
                     <span>保存</span>
@@ -621,10 +758,11 @@ export function CanvasSizeModal({
               >
                 <button
                   type="button"
+                  disabled={busy}
                   data-testid="canvas-size-mode-absolute"
                   aria-pressed={!relativeMode}
                   onClick={() => handleSwitchMode(false)}
-                  className={`whitespace-nowrap rounded-[2px] px-2 py-0.5 text-[10px] font-medium ${
+                  className={`whitespace-nowrap rounded-[2px] px-2 py-0.5 text-[10px] font-medium disabled:cursor-not-allowed disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                     !relativeMode
                       ? "bg-[var(--accent-tint)] text-[var(--text-primary)]"
                       : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
@@ -634,10 +772,11 @@ export function CanvasSizeModal({
                 </button>
                 <button
                   type="button"
+                  disabled={busy}
                   data-testid="canvas-size-mode-relative"
                   aria-pressed={relativeMode}
                   onClick={() => handleSwitchMode(true)}
-                  className={`whitespace-nowrap rounded-[2px] px-2 py-0.5 text-[10px] font-medium ${
+                  className={`whitespace-nowrap rounded-[2px] px-2 py-0.5 text-[10px] font-medium disabled:cursor-not-allowed disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                     relativeMode
                       ? "bg-[var(--accent-tint)] text-[var(--text-primary)]"
                       : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
@@ -652,7 +791,7 @@ export function CanvasSizeModal({
                   type="button"
                   data-testid="canvas-size-aspect-lock"
                   aria-pressed={aspectLocked}
-                  disabled={relativeMode}
+                  disabled={busy || relativeMode}
                   onClick={handleToggleAspectLock}
                   className={`inline-flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[3px] border px-2 text-[10px] font-medium disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                     aspectLocked
@@ -670,9 +809,10 @@ export function CanvasSizeModal({
 
                 <button
                   type="button"
+                  disabled={busy}
                   data-testid="canvas-size-swap"
                   onClick={handleSwapDimensions}
-                  className="inline-flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  className="inline-flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                 >
                   <ArrowLeftRight className="h-3 w-3" />
                   <span>縦横入替</span>
@@ -680,76 +820,108 @@ export function CanvasSizeModal({
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               {relativeMode ? (
                 <>
-                  <label className="flex items-center justify-between gap-2 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1">
+                  <label className="flex min-w-0 items-center justify-between gap-2 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1">
                     <span className="whitespace-nowrap text-[10px] text-[var(--text-secondary)]">
                       幅の増減 (±px)
                     </span>
                     <input
                       type="number"
+                      disabled={busy}
                       aria-label="幅の増減"
                       data-testid="canvas-size-delta-width"
                       min={-(currentWidth - MIN_CANVAS_SIZE_PX)}
                       max={MAX_CANVAS_SIZE_PX - currentWidth}
                       value={deltaW}
+                      onKeyDown={(e) => {
+                        if (isImeComposingKeyEvent(e)) return;
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          e.currentTarget.blur();
+                        }
+                      }}
                       onChange={(e) => {
                         const v = Number(e.target.value);
                         if (Number.isFinite(v)) setDeltaW(Math.round(v));
                       }}
-                      className="w-20 bg-transparent text-right text-[11px] font-medium text-[var(--text-primary)] tabular-nums outline-none"
+                      className="w-20 min-w-0 bg-transparent text-right text-[11px] font-medium text-[var(--text-primary)] tabular-nums outline-none disabled:cursor-not-allowed disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                     />
                   </label>
-                  <label className="flex items-center justify-between gap-2 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1">
+                  <label className="flex min-w-0 items-center justify-between gap-2 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1">
                     <span className="whitespace-nowrap text-[10px] text-[var(--text-secondary)]">
                       高さの増減 (±px)
                     </span>
                     <input
                       type="number"
+                      disabled={busy}
                       aria-label="高さの増減"
                       data-testid="canvas-size-delta-height"
                       min={-(currentHeight - MIN_CANVAS_SIZE_PX)}
                       max={MAX_CANVAS_SIZE_PX - currentHeight}
                       value={deltaH}
+                      onKeyDown={(e) => {
+                        if (isImeComposingKeyEvent(e)) return;
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          e.currentTarget.blur();
+                        }
+                      }}
                       onChange={(e) => {
                         const v = Number(e.target.value);
                         if (Number.isFinite(v)) setDeltaH(Math.round(v));
                       }}
-                      className="w-20 bg-transparent text-right text-[11px] font-medium text-[var(--text-primary)] tabular-nums outline-none"
+                      className="w-20 min-w-0 bg-transparent text-right text-[11px] font-medium text-[var(--text-primary)] tabular-nums outline-none disabled:cursor-not-allowed disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                     />
                   </label>
                 </>
               ) : (
                 <>
-                  <label className="flex items-center justify-between gap-2 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1">
+                  <label className="flex min-w-0 items-center justify-between gap-2 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1">
                     <span className="whitespace-nowrap text-[10px] text-[var(--text-secondary)]">
                       幅 (px)
                     </span>
                     <input
                       type="number"
+                      disabled={busy}
                       aria-label="キャンバス幅"
                       data-testid="canvas-size-width-input"
                       min={MIN_CANVAS_SIZE_PX}
                       max={MAX_CANVAS_SIZE_PX}
                       value={targetWidth}
+                      onKeyDown={(e) => {
+                        if (isImeComposingKeyEvent(e)) return;
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          e.currentTarget.blur();
+                        }
+                      }}
                       onChange={(e) => handleAbsoluteWidthChange(Number(e.target.value))}
-                      className="w-20 bg-transparent text-right text-[11px] font-medium text-[var(--text-primary)] tabular-nums outline-none"
+                      className="w-20 min-w-0 bg-transparent text-right text-[11px] font-medium text-[var(--text-primary)] tabular-nums outline-none disabled:cursor-not-allowed disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                     />
                   </label>
-                  <label className="flex items-center justify-between gap-2 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1">
+                  <label className="flex min-w-0 items-center justify-between gap-2 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1">
                     <span className="whitespace-nowrap text-[10px] text-[var(--text-secondary)]">
                       高さ (px)
                     </span>
                     <input
                       type="number"
+                      disabled={busy}
                       aria-label="キャンバス高さ"
                       data-testid="canvas-size-height-input"
                       min={MIN_CANVAS_SIZE_PX}
                       max={MAX_CANVAS_SIZE_PX}
                       value={targetHeight}
+                      onKeyDown={(e) => {
+                        if (isImeComposingKeyEvent(e)) return;
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          e.currentTarget.blur();
+                        }
+                      }}
                       onChange={(e) => handleAbsoluteHeightChange(Number(e.target.value))}
-                      className="w-20 bg-transparent text-right text-[11px] font-medium text-[var(--text-primary)] tabular-nums outline-none"
+                      className="w-20 min-w-0 bg-transparent text-right text-[11px] font-medium text-[var(--text-primary)] tabular-nums outline-none disabled:cursor-not-allowed disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                     />
                   </label>
                 </>
@@ -781,13 +953,14 @@ export function CanvasSizeModal({
                   <button
                     key={cell.id}
                     type="button"
+                    disabled={busy}
                     data-testid={`canvas-anchor-${cell.id}`}
                     data-canvas-anchor={cell.id}
                     aria-label={`基準位置: ${cell.label}`}
                     aria-pressed={cell.isAnchor}
                     title={`基準位置: ${cell.label}`}
                     onClick={() => setAnchor(cell.id)}
-                    className={`flex h-[36px] items-center justify-center rounded-[3px] border transition-colors ${
+                    className={`flex h-[36px] items-center justify-center rounded-[3px] border transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                       cell.isAnchor
                         ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                         : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -975,7 +1148,7 @@ export function CanvasSizeModal({
             </div>
 
             <fieldset
-              className="m-0 grid grid-cols-3 gap-1.5 border-0 p-0"
+              className="m-0 grid grid-cols-1 gap-1.5 border-0 p-0 sm:grid-cols-3"
               aria-label="余白の埋め方"
             >
               {CANVAS_FILL_MODE_OPTIONS.map((option) => {
@@ -984,11 +1157,12 @@ export function CanvasSizeModal({
                   <button
                     key={option.id}
                     type="button"
+                    disabled={busy}
                     data-testid={`canvas-fill-${option.id}`}
                     data-canvas-fill={option.id}
                     aria-pressed={selected}
                     onClick={() => setFillMode(option.id)}
-                    className={`flex flex-col items-start rounded-[3px] border px-2 py-1.5 text-left transition-colors ${
+                    className={`flex flex-col items-start rounded-[3px] border px-2 py-1.5 text-left transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                       selected
                         ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                         : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
@@ -1005,14 +1179,25 @@ export function CanvasSizeModal({
               })}
             </fieldset>
           </div>
+          {applyError && (
+            <div
+              role="alert"
+              data-testid="canvas-size-apply-error"
+              className="rounded-[3px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-2.5 py-1.5 text-[11px] text-[var(--btn-danger-fg)]"
+            >
+              {applyError}
+            </div>
+          )}
         </div>
 
         {/* Footer */}
-        <div className="flex shrink-0 items-center justify-between gap-2 border-t border-[var(--border-default)] px-3.5 py-2">
-          <span className="text-[10px] text-[var(--text-muted)] tabular-nums">
-            {unlockedLayerCount > 0
-              ? `既存レイヤー ${unlockedLayerCount} 件を基準位置に合わせてオフセット`
-              : "キャンバス解像度と背景設定を更新"}
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--border-default)] px-3.5 py-2">
+          <span className="min-w-0 text-[10px] text-[var(--text-muted)] tabular-nums">
+            {isNoopApply
+              ? "現在の設定と同じため変更はありません"
+              : unlockedLayerCount > 0
+                ? `既存レイヤー ${unlockedLayerCount} 件を基準位置に合わせてオフセット`
+                : "キャンバス解像度と背景設定を更新"}
           </span>
           <div className="flex items-center gap-2">
             <button
@@ -1028,7 +1213,7 @@ export function CanvasSizeModal({
             <button
               type="button"
               data-testid="canvas-size-apply-button"
-              disabled={busy}
+              disabled={busy || isNoopApply}
               onClick={() => void handleApply()}
               className="whitespace-nowrap rounded-[3px] border border-transparent bg-[var(--accent-focus)] px-3.5 py-1 text-[11px] font-medium text-[var(--accent-on-solid)] enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             >
