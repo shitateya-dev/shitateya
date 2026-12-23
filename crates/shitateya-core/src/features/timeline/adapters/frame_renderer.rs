@@ -266,6 +266,7 @@ impl RealTimelineFrameRenderer {
                         spec,
                         depth_cam,
                         behind_particles,
+                        model3d_renderer,
                         &mut active_clip_ids,
                     )?;
                 }

@@ -16,13 +16,15 @@ use std::thread::{self, JoinHandle};
 use image::RgbaImage;
 
 use super::particle_renderer::render_particle_layers_frame_rgba;
+use crate::features::timeline::application::ports::TimelineModel3dRendererPort;
 use crate::features::timeline::domain::{
     apply_clip_color_pipeline_rgba, apply_clip_keyer_rgba_scaled, compute_depth_coc_px,
     compute_plane_depths_at_pose, film_grain_frame_seed, is_model3d_path,
     map_clip_output_to_source_sec, ClipAdvancedColorSpec, ClipColorAdjustment, ClipDepthPlaneSpec,
     ClipFitMode, ClipKeyerSpec, ClipTransform, CustomLutEntry, DepthCameraBasis, DepthCameraSpec,
-    DepthPlaneGeometry, KeyframeProperty, ParticleLayer, ParticleLayerDepth, TimelineError,
-    TimelineFrameSpec, TimelineRenderPlan, TimelineSequence, VideoLayerPlan, DEPTH_CAMERA_NEAR,
+    DepthPlaneGeometry, KeyframeProperty, Model3dClipSpec, ParticleLayer, ParticleLayerDepth,
+    RationalFps, TimelineError, TimelineFrameSpec, TimelineRenderPlan, VideoLayerPlan,
+    DEPTH_CAMERA_NEAR,
 };
 use crate::media_binaries::{resolve_media_binary, MediaBinary};
 
@@ -35,6 +37,8 @@ pub struct DepthStagePlaneInput<'a> {
     pub source_path: &'a str,
     pub is_still_image: bool,
     pub source_time_sec: f64,
+    pub model3d: Option<&'a Model3dClipSpec>,
+    pub model3d_local_ms: f64,
     pub transform: &'a ClipTransform,
     pub adjustment: &'a ClipColorAdjustment,
     pub fit_mode: ClipFitMode,
@@ -57,6 +61,7 @@ pub fn composite_depth_camera_stage_onto_canvas(
     spec: &TimelineFrameSpec,
     depth_camera: &DepthCameraSpec,
     behind_particles: Option<DepthBehindParticles<'_>>,
+    model3d_renderer: Option<&dyn TimelineModel3dRendererPort>,
     active_clip_ids: &mut Vec<String>,
 ) -> Result<(), TimelineError> {
     let mut planes = Vec::new();
@@ -76,6 +81,8 @@ pub fn composite_depth_camera_stage_onto_canvas(
             source_path: &layer.source_path,
             is_still_image: layer.is_still_image,
             source_time_sec,
+            model3d: layer.model3d.as_ref(),
+            model3d_local_ms: f64::from(layer.local_time_ms),
             transform: &layer.transform,
             adjustment: &layer.adjustment,
             fit_mode: layer.fit_mode,
@@ -100,6 +107,7 @@ pub fn composite_depth_camera_stage_onto_canvas(
         spec.preview_scale,
         &spec.custom_luts,
         frame_seed,
+        model3d_renderer,
         &mut image_cache,
     )? {
         composite_straight_rgba_over(canvas, &rendered);
@@ -141,6 +149,7 @@ pub fn render_depth_camera_stage_rgba(
     preview_scale: f64,
     custom_luts: &BTreeMap<String, CustomLutEntry>,
     frame_seed: i32,
+    model3d_renderer: Option<&dyn TimelineModel3dRendererPort>,
     image_cache: &mut HashMap<String, Arc<RgbaImage>>,
 ) -> Result<Option<RgbaImage>, TimelineError> {
     if !camera.enabled || width == 0 || height == 0 {
@@ -257,8 +266,16 @@ pub fn render_depth_camera_stage_rgba(
             continue;
         }
 
-        let Some(src_img) =
-            load_plane_source_rgba(item.input, safe_scale, custom_luts, frame_seed, image_cache)
+        let Some(src_img) = load_plane_source_rgba(
+            item.input,
+            width,
+            height,
+            safe_scale,
+            custom_luts,
+            frame_seed,
+            model3d_renderer,
+            image_cache,
+        )?
         else {
             continue;
         };
@@ -635,30 +652,57 @@ fn gaussian_blur_premul_variable_depth(
     out
 }
 
+#[allow(clippy::too_many_arguments)]
 fn load_plane_source_rgba(
     plane: &DepthStagePlaneInput<'_>,
+    stage_width: u32,
+    stage_height: u32,
     preview_scale: f64,
     custom_luts: &BTreeMap<String, CustomLutEntry>,
     frame_seed: i32,
+    model3d_renderer: Option<&dyn TimelineModel3dRendererPort>,
     image_cache: &mut HashMap<String, Arc<RgbaImage>>,
-) -> Option<Arc<RgbaImage>> {
-    if is_model3d_path(plane.source_path) {
-        return None;
-    }
-
-    let base_img: Arc<RgbaImage> = if plane.is_still_image {
+) -> Result<Option<Arc<RgbaImage>>, TimelineError> {
+    let base_img: Arc<RgbaImage> = if plane.model3d.is_some() || is_model3d_path(plane.source_path)
+    {
+        let Some(renderer) = model3d_renderer else {
+            return Ok(None);
+        };
+        let default_spec = Model3dClipSpec::default();
+        let spec = plane.model3d.unwrap_or(&default_spec);
+        let rgba = renderer.render_model3d_frame_rgba(
+            plane.source_path,
+            spec,
+            plane.model3d_local_ms,
+            stage_width,
+            stage_height,
+        )?;
+        let expected_len = (stage_width as usize) * (stage_height as usize) * 4;
+        let actual_len = rgba.len();
+        let img = RgbaImage::from_raw(stage_width, stage_height, rgba).ok_or_else(|| {
+            TimelineError::Preview(format!(
+                "奥行きステージの 3D 描画バッファ長が不正です: expected={expected_len}, actual={actual_len} ({stage_width}x{stage_height})"
+            ))
+        })?;
+        Arc::new(img)
+    } else if plane.is_still_image {
         if let Some(cached) = image_cache.get(plane.source_path) {
             Arc::clone(cached)
         } else {
-            let loaded = Arc::new(image::open(plane.source_path).ok()?.to_rgba8());
+            let Ok(decoded) = image::open(plane.source_path) else {
+                return Ok(None);
+            };
+            let loaded = Arc::new(decoded.to_rgba8());
             image_cache.insert(plane.source_path.to_string(), Arc::clone(&loaded));
             loaded
         }
     } else {
-        Arc::new(extract_video_frame_rgba_for_depth(
-            plane.source_path,
-            plane.source_time_sec,
-        )?)
+        let Some(frame) =
+            extract_video_frame_rgba_for_depth(plane.source_path, plane.source_time_sec)
+        else {
+            return Ok(None);
+        };
+        Arc::new(frame)
     };
 
     let needs_crop = plane.transform.crop_x > 1e-4
@@ -672,7 +716,7 @@ fn load_plane_source_rgba(
     let needs_keyer = plane.keyer.is_some_and(ClipKeyerSpec::is_active);
 
     if !needs_crop && !needs_color && !needs_keyer {
-        return Some(base_img);
+        return Ok(Some(base_img));
     }
 
     let mut working = if needs_crop {
@@ -716,7 +760,7 @@ fn load_plane_source_rgba(
         );
     }
 
-    Some(Arc::new(working))
+    Ok(Some(Arc::new(working)))
 }
 
 fn extract_video_frame_rgba_for_depth(
@@ -818,14 +862,19 @@ pub(crate) struct DepthCameraFifoSession {
     width: u32,
     height: u32,
     fps: u32,
+    rational_fps: RationalFps,
     scale: f64,
+    model3d_renderer: Option<Arc<dyn TimelineModel3dRendererPort>>,
     cancel: Arc<AtomicBool>,
     handle: Option<JoinHandle<Result<(), String>>>,
 }
 
 #[cfg(unix)]
 impl DepthCameraFifoSession {
-    pub(crate) fn prepare(plan: &TimelineRenderPlan) -> Result<Option<Self>, TimelineError> {
+    pub(crate) fn prepare(
+        plan: &TimelineRenderPlan,
+        model3d_renderer: Option<Arc<dyn TimelineModel3dRendererPort>>,
+    ) -> Result<Option<Self>, TimelineError> {
         if !plan.has_active_depth_camera() {
             return Ok(None);
         }
@@ -841,16 +890,26 @@ impl DepthCameraFifoSession {
         if depth_layers.is_empty() {
             return Ok(None);
         }
+        if depth_layers.iter().any(VideoLayerPlan::is_model3d) && model3d_renderer.is_none() {
+            return Err(TimelineError::Export(
+                "3D モデルクリップを含む多層カメラ書き出しには 3D レンダラーの接続が必要です"
+                    .to_string(),
+            ));
+        }
 
         let fps = plan.fps.max(1);
+        let rational_fps = plan.rational_fps();
         let max_layer_end_frame = plan
             .video_layers
             .iter()
-            .filter_map(|layer| layer.effective_frame_range(fps).map(|(_, ef)| ef))
+            .filter_map(|layer| {
+                layer
+                    .effective_frame_range_rational(rational_fps)
+                    .map(|(_, ef)| ef)
+            })
             .max()
             .unwrap_or(0);
-        let dur_frames =
-            TimelineSequence::frame_count_for_duration_ms(plan.total_duration_ms.max(1_000), fps);
+        let dur_frames = rational_fps.duration_ms_to_frame_count(plan.total_duration_ms.max(1_000));
         let behind_end_frame = if plan.composites_behind_particles_in_depth_stage() {
             crate::features::timeline::domain::particles_active_frame_span(
                 &plan.particle_layers,
@@ -897,7 +956,9 @@ impl DepthCameraFifoSession {
             width: plan.width,
             height: plan.height,
             fps,
+            rational_fps,
             scale: plan.depth_camera_scale,
+            model3d_renderer,
             cancel: Arc::new(AtomicBool::new(false)),
             handle: None,
         }))
@@ -917,7 +978,9 @@ impl DepthCameraFifoSession {
         let width = self.width;
         let height = self.height;
         let fps = self.fps;
+        let rational_fps = self.rational_fps;
         let scale = self.scale;
+        let model3d_renderer = self.model3d_renderer.clone();
         let cancel = Arc::clone(&self.cancel);
         let handle = thread::spawn(move || {
             feed_depth_camera_to_fifo(
@@ -930,7 +993,9 @@ impl DepthCameraFifoSession {
                 width,
                 height,
                 fps,
+                rational_fps,
                 scale,
+                model3d_renderer,
                 &cancel,
             )
         });
@@ -1009,7 +1074,9 @@ fn feed_depth_camera_to_fifo(
     width: u32,
     height: u32,
     fps: u32,
+    rational_fps: RationalFps,
     scale: f64,
+    model3d_renderer: Option<Arc<dyn TimelineModel3dRendererPort>>,
     cancel: &AtomicBool,
 ) -> Result<(), String> {
     let frame_bytes = (width as usize) * (height as usize) * 4;
@@ -1027,22 +1094,32 @@ fn feed_depth_camera_to_fifo(
         if cancel.load(Ordering::SeqCst) {
             return Ok(());
         }
-        let time_ms = TimelineSequence::time_ms_for_frame_index(frame_idx, fps);
+        let time_ms = rational_fps.frame_to_time_ms(frame_idx);
         let frame_seed = film_grain_frame_seed(time_ms, fps);
 
         // 各有効レイヤーの時刻・変換を評価して単一描画器へ渡す。
-        let mut active_transforms: Vec<(usize, ClipTransform, f64)> = Vec::new();
+        let mut active_transforms: Vec<(usize, ClipTransform, f64, f64)> = Vec::new();
         for (idx, layer) in depth_layers.iter().enumerate() {
-            let is_active = if let Some((sf, ef)) = layer.effective_frame_range(fps) {
-                frame_idx >= sf && frame_idx < ef
-            } else {
-                let end_ms = layer.start_ms.saturating_add(layer.duration_ms);
-                time_ms >= layer.start_ms && time_ms < end_ms
-            };
+            let (is_active, local_ms) =
+                if let Some((sf, ef)) = layer.effective_frame_range_rational(rational_fps) {
+                    if frame_idx < sf || frame_idx >= ef {
+                        (false, 0u32)
+                    } else {
+                        (
+                            true,
+                            rational_fps.frame_to_time_ms(frame_idx.saturating_sub(sf)),
+                        )
+                    }
+                } else {
+                    let end_ms = layer.start_ms.saturating_add(layer.duration_ms);
+                    (
+                        time_ms >= layer.start_ms && time_ms < end_ms,
+                        time_ms.saturating_sub(layer.start_ms),
+                    )
+                };
             if !is_active {
                 continue;
             }
-            let local_ms = time_ms.saturating_sub(layer.start_ms);
             let mut tr = layer.transform.clone();
             if let Some(op) =
                 evaluate_layer_keyframe_scalar(layer, KeyframeProperty::Opacity, local_ms, fps)
@@ -1078,12 +1155,12 @@ fn feed_depth_camera_to_fifo(
                 };
                 map_clip_output_to_source_sec(&dummy_clip, layer.speed_ramp.as_ref(), local_sec)
             };
-            active_transforms.push((idx, tr, source_time_sec));
+            active_transforms.push((idx, tr, source_time_sec, f64::from(local_ms)));
         }
 
         let planes: Vec<DepthStagePlaneInput<'_>> = active_transforms
             .iter()
-            .filter_map(|(idx, tr, src_sec)| {
+            .filter_map(|(idx, tr, src_sec, model3d_local_ms)| {
                 let layer = &depth_layers[*idx];
                 let depth_plane = layer.depth_plane.as_ref()?;
                 Some(DepthStagePlaneInput {
@@ -1092,6 +1169,8 @@ fn feed_depth_camera_to_fifo(
                     source_path: &layer.source_path,
                     is_still_image: layer.is_still_image,
                     source_time_sec: *src_sec,
+                    model3d: layer.model3d.as_ref(),
+                    model3d_local_ms: *model3d_local_ms,
                     transform: tr,
                     adjustment: &layer.adjustment,
                     fit_mode: layer.fit_mode,
@@ -1119,6 +1198,7 @@ fn feed_depth_camera_to_fifo(
             scale,
             custom_luts,
             frame_seed,
+            model3d_renderer.as_deref(),
             &mut image_cache,
         ) {
             Ok(Some(img)) => writer.write_all(img.as_raw()),

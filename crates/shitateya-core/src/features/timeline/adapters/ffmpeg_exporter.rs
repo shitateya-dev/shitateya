@@ -587,7 +587,7 @@ impl FfmpegVideoExporter {
                 "-video_size".to_string(),
                 format!("{}x{}", plan.width, plan.height),
                 "-framerate".to_string(),
-                plan.fps.to_string(),
+                fps_rate.clone(),
                 "-i".to_string(),
                 fifo_path.to_string_lossy().to_string(),
             ]);
@@ -981,7 +981,7 @@ fn run_export_ffmpeg(
                 ffmpeg_path,
                 plan,
                 &raw_stream_layers,
-                model3d_renderer,
+                model3d_renderer.clone(),
             )?)
         } else {
             None
@@ -1023,7 +1023,8 @@ fn run_export_ffmpeg(
         } else {
             None
         };
-        let mut depth_camera_session = DepthCameraFifoSession::prepare(plan)?;
+        let mut depth_camera_session =
+            DepthCameraFifoSession::prepare(plan, model3d_renderer.clone())?;
         if video_session.is_some()
             || karaoke_session.is_some()
             || trim_path_session.is_some()
