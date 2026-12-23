@@ -250,7 +250,13 @@ fn check_clip_unsupported_features(
     clip: &TimelineClip,
 ) -> Result<(), AudioDspError> {
     let dsp = sequence.clip_audio_dsp(&clip.id);
-    if !dsp.is_default() {
+    let dsp_active = dsp.has_stateful_dsp()
+        || dsp.has_pitch_shift()
+        || !dsp.volume_keyframes.is_empty()
+        || !dsp.pan_keyframes.is_empty()
+        || dsp.crossfade_in_ms > 0
+        || dsp.crossfade_out_ms > 0;
+    if dsp_active {
         return Err(AudioDspError::InvalidConfig(format!(
             "clip '{}' has active ClipAudioDspSpec (EQ/compressor/NR/reverb/echo/pitch/keyframes/crossfade); pure-Rust stem export rejects active clip DSP instead of silently bypassing it",
             clip.id
@@ -483,11 +489,16 @@ impl ShitateyaApp {
                     }
                     continue;
                 }
+                all_input_paths.push(PathBuf::from(src));
+                // Keep inactive track clips out of StemExportFlow's read/total_frames loop
+                // so muted/hidden/non-solo non-WAV or missing assets never abort export.
+                if !track_active {
+                    continue;
+                }
                 let optional_audio = track.kind == TrackKind::Video;
-                if track_active && !is_wav_path(src) {
+                if !is_wav_path(src) {
                     pending_non_wav_decode.push((clip.id.clone(), src.to_string(), optional_audio));
                 }
-                all_input_paths.push(PathBuf::from(src));
                 clips.push(StemClipInput {
                     clip_id: clip.id.clone(),
                     label: clip.name.clone(),
@@ -502,10 +513,7 @@ impl ShitateyaApp {
                 });
             }
 
-            if clips.is_empty() && !track.kind.is_audio() {
-                continue;
-            }
-            if clips.is_empty() {
+            if clips.is_empty() && !track.solo {
                 continue;
             }
 
@@ -549,13 +557,6 @@ impl ShitateyaApp {
             if track.kind != TrackKind::Video || clip.muted {
                 continue;
             }
-            let excluded_by_solo =
-                any_solo && cfg.solo_policy == StemSoloPolicy::RespectSolo && !track.solo;
-            let excluded_by_video_state = !edit.detached && !is_visual_track_renderable(track);
-            let split_active = !excluded_by_solo && !excluded_by_video_state;
-            if split_active {
-                check_clip_unsupported_features(sequence, clip)?;
-            }
             let source_path = edit
                 .audio_source_path
                 .as_deref()
@@ -567,6 +568,15 @@ impl ShitateyaApp {
             {
                 continue;
             }
+            all_input_paths.push(PathBuf::from(source_path));
+            let excluded_by_solo =
+                any_solo && cfg.solo_policy == StemSoloPolicy::RespectSolo && !track.solo;
+            let excluded_by_video_state = !edit.detached && !is_visual_track_renderable(track);
+            let split_active = !excluded_by_solo && !excluded_by_video_state;
+            if !split_active {
+                continue;
+            }
+            check_clip_unsupported_features(sequence, clip)?;
             let combined_gain_db = clip.effective_audio_gain_db() + edit.audio_gain_db;
             if !combined_gain_db.is_finite() || combined_gain_db > 48.0 {
                 return Err(AudioDspError::InvalidConfig(format!(
@@ -580,20 +590,17 @@ impl ShitateyaApp {
                 continue;
             }
             let split_clip_id = format!("{}_split_audio", clip.id);
-            if split_active && !is_wav_path(source_path) {
+            if !is_wav_path(source_path) {
                 pending_non_wav_decode.push((
                     split_clip_id.clone(),
                     source_path.to_string(),
                     false,
                 ));
             }
-            all_input_paths.push(PathBuf::from(source_path));
             if track.solo {
                 split_track_has_solo = true;
             }
-            if split_active {
-                active_dialogue_exists = true;
-            }
+            active_dialogue_exists = true;
             split_clips.push(StemClipInput {
                 clip_id: split_clip_id,
                 label: clip.name.clone(),
@@ -749,7 +756,7 @@ impl ShitateyaApp {
         // 5. Ensure at least one active track exists before invoking FFmpeg.
         if !stem_tracks
             .iter()
-            .any(|t| is_track_active(t, any_solo, cfg.solo_policy))
+            .any(|t| is_track_active(t, any_solo, cfg.solo_policy) && !t.clips.is_empty())
         {
             return Err(AudioDspError::InvalidConfig(
                 "all tracks are excluded by mute, fader cutoff, or solo policy".to_string(),
@@ -793,10 +800,21 @@ impl ShitateyaApp {
                     .clips
                     .retain(|c| !skipped_silent_video_clips.contains(&c.clip_id));
             }
-            stem_tracks.retain(|t| !t.clips.is_empty());
-            if stem_tracks.is_empty() {
+            // Retain solo tracks even when empty so RespectSolo never revives non-solo tracks.
+            stem_tracks.retain(|t| !t.clips.is_empty() || t.solo);
+            if !stem_tracks.iter().any(|t| !t.clips.is_empty()) {
                 return Err(AudioDspError::InvalidConfig(
                     "no clips with audio streams remain after skipping silent video clips"
+                        .to_string(),
+                )
+                .into());
+            }
+            if !stem_tracks
+                .iter()
+                .any(|t| is_track_active(t, any_solo, cfg.solo_policy) && !t.clips.is_empty())
+            {
+                return Err(AudioDspError::InvalidConfig(
+                    "no active tracks with audio streams remain after skipping silent video clips"
                         .to_string(),
                 )
                 .into());

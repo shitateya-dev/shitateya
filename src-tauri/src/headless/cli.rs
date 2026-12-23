@@ -1081,6 +1081,10 @@ fn run_cli_export_audio_stems(
                     eprintln!("Error: --json does not take a value.\n{usage}");
                     return 2;
                 }
+                if json_output {
+                    eprintln!("Error: duplicate --json option.\n{usage}");
+                    return 2;
+                }
                 json_output = true;
                 idx += 1;
             }

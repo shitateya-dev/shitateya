@@ -1008,3 +1008,871 @@ fn s3_mcp_discovery_full_toolset_audio_and_strict_rejections() {
 
     let _ = fs::remove_dir_all(&fx.dir);
 }
+
+#[test]
+fn s4_audit_regressions_split_inactive_nonwav_dsp_solo_and_cli() {
+    let dir = temp_test_dir("s4_audit");
+    let voice_wav = dir.join("voice.wav");
+    let bgm_wav = dir.join("bgm.wav");
+    let bgm2_wav = dir.join("bgm2.wav");
+    write_sine_wav(&voice_wav, 48_000, 1.0, 440.0, 0.25);
+    write_sine_wav(&bgm_wav, 48_000, 1.0, 220.0, 0.20);
+    write_sine_wav(&bgm2_wav, 48_000, 1.0, 277.18, 0.20);
+
+    // 1. Disabled ClipAudioDspSpec (enabled: false with non-default slider) MUST PASS;
+    //    inactive muted track with non-WAV (.mp3) MUST NOT fail on WAV-only FFmpeg-free run!
+    let app = ShitateyaApp::with_in_memory_presets();
+    let snap = app
+        .create_project("Audit1".to_string(), default_canvas(), "test")
+        .unwrap();
+    let pid = snap.document.id.clone();
+    let seq = app.get_timeline(&pid).unwrap();
+    let dlg_tid = seq
+        .tracks
+        .iter()
+        .find(|t| t.kind == TrackKind::AudioAmbient)
+        .unwrap()
+        .id
+        .clone();
+    let bgm_tid = seq
+        .tracks
+        .iter()
+        .find(|t| t.kind == TrackKind::AudioBgm)
+        .unwrap()
+        .id
+        .clone();
+    let inactive_mp3_tid = "track_muted_mp3".to_string();
+    app.add_timeline_track(
+        &pid,
+        inactive_mp3_tid.clone(),
+        "BGM Alt".to_string(),
+        TrackKind::AudioBgm,
+        "test",
+    )
+    .unwrap();
+    app.set_track_state(
+        &pid,
+        &inactive_mp3_tid,
+        TrackStatePatch {
+            muted: Some(true),
+            solo: None,
+            visible: None,
+            volume_db: None,
+        },
+        "test",
+    )
+    .unwrap();
+    let fake_mp3 = dir.join("muted_alt.mp3");
+    fs::write(&fake_mp3, b"not decoded because muted").unwrap();
+    app.add_timeline_clip(
+        &pid,
+        &dlg_tid,
+        make_clip("c_dlg_ok", "voice", &voice_wav, 0, 1_000),
+        ClipPlacementMode::Exact,
+        "test",
+    )
+    .unwrap();
+    app.add_timeline_clip(
+        &pid,
+        &bgm_tid,
+        make_clip("c_bgm_ok", "bgm", &bgm_wav, 0, 1_000),
+        ClipPlacementMode::Exact,
+        "test",
+    )
+    .unwrap();
+    // Muted clip inside active track must be excluded.
+    let mut muted_clip = make_clip("c_muted", "muted", &bgm2_wav, 0, 1_000);
+    muted_clip.muted = true;
+    app.add_timeline_clip(&pid, &bgm_tid, muted_clip, ClipPlacementMode::Exact, "test")
+        .unwrap();
+    app.add_timeline_clip(
+        &pid,
+        &inactive_mp3_tid,
+        make_clip("c_mp3_muted", "alt_bgm", &fake_mp3, 0, 1_000),
+        ClipPlacementMode::Exact,
+        "test",
+    )
+    .unwrap();
+    // Disabled EQ with non-default gain passes cleanly.
+    app.set_clip_audio_dsp(
+        &pid,
+        "c_dlg_ok",
+        ClipAudioDspSpec {
+            eq: AudioEqSpec {
+                enabled: false,
+                mid_gain_db: 5.0,
+                ..AudioEqSpec::default()
+            },
+            ..ClipAudioDspSpec::default()
+        },
+        "test",
+    )
+    .unwrap();
+
+    let proj_path = dir.join("audit1.sht");
+    save_project_bundle(&app, &pid, &proj_path.to_string_lossy()).unwrap();
+
+    let out_text = dir.join("out_text");
+    let text_res = run_cmd(
+        &[
+            "export-audio-stems",
+            "--project",
+            proj_path.to_str().unwrap(),
+            "--output-dir",
+            out_text.to_str().unwrap(),
+            "--stems",
+            "dialogue,bgm,full_mix",
+            "--no-normalize",
+            "--no-limiter",
+        ],
+        &[
+            ("SHITATEYA_FFMPEG_PATH", "/nonexistent/ffmpeg"),
+            ("SHITATEYA_FFPROBE_PATH", "/nonexistent/ffprobe"),
+        ],
+    );
+    assert_eq!(
+        text_res.status.code(),
+        Some(0),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&text_res.stdout),
+        String::from_utf8_lossy(&text_res.stderr)
+    );
+    let stdout_text = String::from_utf8_lossy(&text_res.stdout);
+    assert!(stdout_text.contains("Exported 3 WAV stem(s)"));
+    assert!(stdout_text.contains("overall_pass=true"));
+    assert!(stdout_text.contains("checksheet:"));
+
+    // 2. Duplicate --json returns exit code 2, --help returns exit code 0.
+    let dup_json = run_cmd(
+        &[
+            "export-audio-stems",
+            "--project",
+            proj_path.to_str().unwrap(),
+            "--output-dir",
+            dir.join("never").to_str().unwrap(),
+            "--json",
+            "--json",
+        ],
+        &[],
+    );
+    assert_eq!(dup_json.status.code(), Some(2));
+    let help_res = run_cmd(&["export-audio-stems", "--help"], &[]);
+    assert_eq!(help_res.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&help_res.stdout).contains("--output-dir"));
+
+    // 3. RespectSolo producing empty_after_solo still exits 0 with overall_pass=false.
+    app.set_track_state(
+        &pid,
+        &dlg_tid,
+        TrackStatePatch {
+            muted: None,
+            solo: Some(true),
+            visible: None,
+            volume_db: None,
+        },
+        "test",
+    )
+    .unwrap();
+    save_project_bundle(&app, &pid, &proj_path.to_string_lossy()).unwrap();
+    let out_solo = dir.join("out_solo");
+    let solo_res = run_cmd(
+        &[
+            "export-audio-stems",
+            "--project",
+            proj_path.to_str().unwrap(),
+            "--output-dir",
+            out_solo.to_str().unwrap(),
+            "--stems",
+            "dialogue,bgm",
+            "--solo-policy",
+            "respect",
+            "--json",
+        ],
+        &[],
+    );
+    assert_eq!(solo_res.status.code(), Some(0));
+    let solo_json: Value = serde_json::from_slice(&solo_res.stdout).unwrap();
+    assert_eq!(solo_json["checksheet"]["overall_pass"], false);
+    assert!(solo_json["checksheet"]["stems"][1]["failure_reasons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r == "empty_after_solo"));
+
+    // 4. AudioSplitEdit: attached (detached=false) respects parent video visibility/mute;
+    //    detached=true survives hidden parent; RespectSolo isolates solo vs non-solo video tracks;
+    //    combined gain > +48.0 dB rejected!
+    let app_sp = ShitateyaApp::with_in_memory_presets();
+    let snap_sp = app_sp
+        .create_project("SplitAudit".to_string(), default_canvas(), "test")
+        .unwrap();
+    let pid_sp = snap_sp.document.id;
+    let seq_sp = app_sp.get_timeline(&pid_sp).unwrap();
+    let v1 = seq_sp
+        .tracks
+        .iter()
+        .find(|t| t.kind == TrackKind::Video)
+        .unwrap()
+        .id
+        .clone();
+    let v2 = "track_v2".to_string();
+    app_sp
+        .add_timeline_track(
+            &pid_sp,
+            v2.clone(),
+            "V2".to_string(),
+            TrackKind::Video,
+            "test",
+        )
+        .unwrap();
+    app_sp
+        .add_timeline_clip(
+            &pid_sp,
+            &v1,
+            make_clip("c_v1", "v1_clip", &voice_wav, 0, 1_000),
+            ClipPlacementMode::Exact,
+            "test",
+        )
+        .unwrap();
+    app_sp
+        .add_timeline_clip(
+            &pid_sp,
+            &v2,
+            make_clip("c_v2", "v2_clip", &bgm_wav, 0, 1_000),
+            ClipPlacementMode::Exact,
+            "test",
+        )
+        .unwrap();
+    // Hide V1: attached split edit on V1 must be excluded!
+    app_sp
+        .set_track_state(
+            &pid_sp,
+            &v1,
+            TrackStatePatch {
+                muted: None,
+                solo: None,
+                visible: Some(false),
+                volume_db: None,
+            },
+            "test",
+        )
+        .unwrap();
+    app_sp
+        .set_audio_split_edit(
+            &pid_sp,
+            AudioSplitEdit {
+                clip_id: "c_v1".to_string(),
+                audio_lead_in_ms: 0,
+                audio_trail_out_ms: 0,
+                detached: false,
+                detached_start_ms: None,
+                detached_duration_ms: None,
+                audio_source_path: Some(voice_wav.to_string_lossy().to_string()),
+                audio_gain_db: 0.0,
+                fade_in_ms: 0,
+                fade_out_ms: 0,
+                muted: false,
+            },
+            "test",
+        )
+        .unwrap();
+    // V2 muted split edit must also be excluded -> no audible clips left!
+    app_sp
+        .set_audio_split_edit(
+            &pid_sp,
+            AudioSplitEdit {
+                clip_id: "c_v2".to_string(),
+                audio_lead_in_ms: 0,
+                audio_trail_out_ms: 0,
+                detached: false,
+                detached_start_ms: None,
+                detached_duration_ms: None,
+                audio_source_path: Some(bgm_wav.to_string_lossy().to_string()),
+                audio_gain_db: 0.0,
+                fade_in_ms: 0,
+                fade_out_ms: 0,
+                muted: true,
+            },
+            "test",
+        )
+        .unwrap();
+    let hidden_out = dir.join("should_not_exist_hidden_split");
+    let hidden_err = app_sp
+        .export_audio_stems(
+            &pid_sp,
+            &ProjectStemExportOptions {
+                output_dir: hidden_out.clone(),
+                roles: Some(vec![StemRole::Dialogue]),
+                ..ProjectStemExportOptions::default()
+            },
+        )
+        .unwrap_err();
+    assert!(!hidden_out.exists(), "unexpected ok/dir: {hidden_err}");
+
+    // Flip V1 split edit to detached=true -> survives hidden V1!
+    app_sp
+        .set_audio_split_edit(
+            &pid_sp,
+            AudioSplitEdit {
+                clip_id: "c_v1".to_string(),
+                audio_lead_in_ms: 0,
+                audio_trail_out_ms: 0,
+                detached: true,
+                detached_start_ms: Some(0),
+                detached_duration_ms: Some(1_000),
+                audio_source_path: Some(voice_wav.to_string_lossy().to_string()),
+                audio_gain_db: 0.0,
+                fade_in_ms: 0,
+                fade_out_ms: 0,
+                muted: false,
+            },
+            "test",
+        )
+        .unwrap();
+    let det_out = dir.join("out_detached_ok");
+    let det_ok = app_sp
+        .export_audio_stems(
+            &pid_sp,
+            &ProjectStemExportOptions {
+                output_dir: det_out,
+                roles: Some(vec![StemRole::Dialogue]),
+                normalize_enabled: Some(false),
+                limiter_enabled: Some(false),
+                ..ProjectStemExportOptions::default()
+            },
+        )
+        .expect("detached split survives hidden parent");
+    assert_eq!(det_ok.rendered_wav_count, 1);
+
+    // Unmute V2 split (solo=false) while V1 has solo=true -> RespectSolo must exclude V2 split!
+    app_sp
+        .set_track_state(
+            &pid_sp,
+            &v1,
+            TrackStatePatch {
+                muted: None,
+                solo: Some(true),
+                visible: None,
+                volume_db: None,
+            },
+            "test",
+        )
+        .unwrap();
+    app_sp
+        .set_audio_split_edit(
+            &pid_sp,
+            AudioSplitEdit {
+                clip_id: "c_v2".to_string(),
+                audio_lead_in_ms: 0,
+                audio_trail_out_ms: 0,
+                detached: true,
+                detached_start_ms: Some(0),
+                detached_duration_ms: Some(1_000),
+                audio_source_path: Some(bgm_wav.to_string_lossy().to_string()),
+                audio_gain_db: 0.0,
+                fade_in_ms: 0,
+                fade_out_ms: 0,
+                muted: false,
+            },
+            "test",
+        )
+        .unwrap();
+    let solo_sp_out = dir.join("out_split_solo");
+    let solo_sp_res = app_sp
+        .export_audio_stems(
+            &pid_sp,
+            &ProjectStemExportOptions {
+                output_dir: solo_sp_out,
+                roles: Some(vec![StemRole::Dialogue]),
+                solo_policy: Some(StemSoloPolicy::RespectSolo),
+                normalize_enabled: Some(false),
+                limiter_enabled: Some(false),
+                ..ProjectStemExportOptions::default()
+            },
+        )
+        .expect("solo split export");
+    let solo_sp_pcm = decode_wav_pcm(
+        &fs::read(&solo_sp_res.written_wav_paths[0]).unwrap(),
+        64 * 1024 * 1024,
+    )
+    .unwrap();
+    let v1_ref_pcm = decode_wav_pcm(&fs::read(&voice_wav).unwrap(), 64 * 1024 * 1024).unwrap();
+    let max_diff = solo_sp_pcm
+        .samples
+        .iter()
+        .zip(v1_ref_pcm.samples.iter())
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0_f32, f32::max);
+    assert!(
+        max_diff < 1e-4,
+        "V2 non-solo split leaked into V1 solo export: max_diff={max_diff}"
+    );
+
+    // Combined AudioSplitEdit gain > +48.0 dB (volume_db=24 + audio_gain_db=24 + edit=1 = 49 dB) -> rejected!
+    let app_over = ShitateyaApp::with_in_memory_presets();
+    let snap_over = app_over
+        .create_project("Over48".to_string(), default_canvas(), "test")
+        .unwrap();
+    let pid_over = snap_over.document.id;
+    let v_over = app_over
+        .get_timeline(&pid_over)
+        .unwrap()
+        .tracks
+        .iter()
+        .find(|t| t.kind == TrackKind::Video)
+        .unwrap()
+        .id
+        .clone();
+    let mut over_clip = make_clip("c_over", "over", &voice_wav, 0, 1_000);
+    over_clip.volume_db = 24.0;
+    over_clip.audio_gain_db = 24.0;
+    app_over
+        .add_timeline_clip(
+            &pid_over,
+            &v_over,
+            over_clip,
+            ClipPlacementMode::Exact,
+            "test",
+        )
+        .unwrap();
+    app_over
+        .set_audio_split_edit(
+            &pid_over,
+            AudioSplitEdit {
+                clip_id: "c_over".to_string(),
+                audio_lead_in_ms: 0,
+                audio_trail_out_ms: 0,
+                detached: true,
+                detached_start_ms: Some(0),
+                detached_duration_ms: Some(1_000),
+                audio_source_path: Some(voice_wav.to_string_lossy().to_string()),
+                audio_gain_db: 1.0,
+                fade_in_ms: 0,
+                fade_out_ms: 0,
+                muted: false,
+            },
+            "test",
+        )
+        .unwrap();
+    let over_out = dir.join("should_not_exist_over48");
+    let over_err = app_over
+        .export_audio_stems(
+            &pid_over,
+            &ProjectStemExportOptions {
+                output_dir: over_out.clone(),
+                ..ProjectStemExportOptions::default()
+            },
+        )
+        .unwrap_err();
+    assert!(over_err.to_string().contains("48.0"), "err={over_err}");
+    assert!(!over_out.exists());
+
+    // 5. Multiple active BGM tracks with subset ducking warning (`ducking_bus_wide`)
+    //    + non-dialogue trigger warning (`non_dialogue_ducking_trigger`).
+    let app_w = ShitateyaApp::with_in_memory_presets();
+    let snap_w = app_w
+        .create_project("WarnTest".to_string(), default_canvas(), "test")
+        .unwrap();
+    let pid_w = snap_w.document.id;
+    let seq_w = app_w.get_timeline(&pid_w).unwrap();
+    let b1 = seq_w
+        .tracks
+        .iter()
+        .find(|t| t.kind == TrackKind::AudioBgm)
+        .unwrap()
+        .id
+        .clone();
+    let b2 = "track_b2".to_string();
+    let sfx_t = "track_sfx_trig".to_string();
+    app_w
+        .add_timeline_track(
+            &pid_w,
+            b2.clone(),
+            "BGM 2".to_string(),
+            TrackKind::AudioBgm,
+            "test",
+        )
+        .unwrap();
+    app_w
+        .add_timeline_track(
+            &pid_w,
+            sfx_t.clone(),
+            "SFX".to_string(),
+            TrackKind::AudioSfx,
+            "test",
+        )
+        .unwrap();
+    app_w
+        .add_timeline_clip(
+            &pid_w,
+            &b1,
+            make_clip("cb1", "b1", &bgm_wav, 0, 1_000),
+            ClipPlacementMode::Exact,
+            "test",
+        )
+        .unwrap();
+    app_w
+        .add_timeline_clip(
+            &pid_w,
+            &b2,
+            make_clip("cb2", "b2", &bgm2_wav, 0, 1_000),
+            ClipPlacementMode::Exact,
+            "test",
+        )
+        .unwrap();
+    app_w
+        .add_timeline_clip(
+            &pid_w,
+            &sfx_t,
+            make_clip("cs1", "s1", &voice_wav, 0, 500),
+            ClipPlacementMode::Exact,
+            "test",
+        )
+        .unwrap();
+    app_w
+        .upsert_ducking_rule(
+            &pid_w,
+            DuckingRule {
+                id: "duck_sfx_b1".to_string(),
+                trigger_track_id: sfx_t,
+                target_track_id: b1,
+                attenuation_db: -6.0,
+                attack_ms: 0,
+                release_ms: 0,
+                enabled: true,
+            },
+            "test",
+        )
+        .unwrap();
+    let warn_res = app_w
+        .export_audio_stems(
+            &pid_w,
+            &ProjectStemExportOptions {
+                output_dir: dir.join("out_warn"),
+                roles: Some(vec![StemRole::Bgm, StemRole::Sfx]),
+                normalize_enabled: Some(false),
+                limiter_enabled: Some(false),
+                ..ProjectStemExportOptions::default()
+            },
+        )
+        .expect("warn export");
+    assert!(warn_res
+        .checksheet
+        .global_warnings
+        .iter()
+        .any(|w| w.contains("ducking_bus_wide")));
+    assert!(warn_res
+        .checksheet
+        .global_warnings
+        .iter()
+        .any(|w| w.contains("non_dialogue_ducking_trigger")));
+
+    // 6. Track-level VoiceCleanupSpec rejected; output_dir symlink / regular file rejected.
+    let app_tvc = ShitateyaApp::with_in_memory_presets();
+    let snap_tvc = app_tvc
+        .create_project("TrackVC".to_string(), default_canvas(), "test")
+        .unwrap();
+    let pid_tvc = snap_tvc.document.id;
+    let dlg_tvc = app_tvc
+        .get_timeline(&pid_tvc)
+        .unwrap()
+        .tracks
+        .iter()
+        .find(|t| t.kind == TrackKind::AudioAmbient)
+        .unwrap()
+        .id
+        .clone();
+    app_tvc
+        .add_timeline_clip(
+            &pid_tvc,
+            &dlg_tvc,
+            make_clip("ctvc", "v", &voice_wav, 0, 1_000),
+            ClipPlacementMode::Exact,
+            "test",
+        )
+        .unwrap();
+    app_tvc
+        .set_track_voice_cleanup(
+            &pid_tvc,
+            &dlg_tvc,
+            Some(VoiceCleanupSpec::from_preset("interview_indoor").unwrap()),
+            "test",
+        )
+        .unwrap();
+    let tvc_out = dir.join("should_not_exist_tvc");
+    assert!(app_tvc
+        .export_audio_stems(
+            &pid_tvc,
+            &ProjectStemExportOptions {
+                output_dir: tvc_out.clone(),
+                ..ProjectStemExportOptions::default()
+            },
+        )
+        .is_err());
+    assert!(!tvc_out.exists());
+
+    // Non-unity speed rejected.
+    let app_spd = ShitateyaApp::with_in_memory_presets();
+    let snap_spd = app_spd
+        .create_project("SpeedReject".to_string(), default_canvas(), "test")
+        .unwrap();
+    let pid_spd = snap_spd.document.id;
+    let dlg_spd = app_spd
+        .get_timeline(&pid_spd)
+        .unwrap()
+        .tracks
+        .iter()
+        .find(|t| t.kind == TrackKind::AudioAmbient)
+        .unwrap()
+        .id
+        .clone();
+    let mut fast_clip = make_clip("cspd", "fast", &voice_wav, 0, 1_000);
+    fast_clip
+        .effects
+        .push(shitateya_core::features::timeline::domain::EffectSpec {
+            id: "ef_spd".to_string(),
+            kind: shitateya_core::features::timeline::domain::EffectKind::Speed,
+            intensity: 1.5,
+            secondary: None,
+            enabled: true,
+            color_hex: None,
+        });
+    app_spd
+        .add_timeline_clip(
+            &pid_spd,
+            &dlg_spd,
+            fast_clip,
+            ClipPlacementMode::Exact,
+            "test",
+        )
+        .unwrap();
+    let spd_out = dir.join("should_not_exist_spd");
+    let spd_err = app_spd
+        .export_audio_stems(
+            &pid_spd,
+            &ProjectStemExportOptions {
+                output_dir: spd_out.clone(),
+                ..ProjectStemExportOptions::default()
+            },
+        )
+        .unwrap_err();
+    assert!(spd_err.to_string().contains("speed"), "err={spd_err}");
+    assert!(!spd_out.exists());
+
+    // output_dir pointing to regular file rejected.
+    let reg_file = dir.join("not_a_dir");
+    fs::write(&reg_file, b"hello").unwrap();
+    assert!(app
+        .export_audio_stems(
+            &pid,
+            &ProjectStemExportOptions {
+                output_dir: reg_file.clone(),
+                ..ProjectStemExportOptions::default()
+            },
+        )
+        .is_err());
+    assert_eq!(fs::read(&reg_file).unwrap(), b"hello");
+
+    // output_dir symlink rejected on Unix.
+    #[cfg(unix)]
+    {
+        let real_dir = dir.join("real_out");
+        fs::create_dir_all(&real_dir).unwrap();
+        let sym_dir = dir.join("sym_out");
+        std::os::unix::fs::symlink(&real_dir, &sym_dir).unwrap();
+        assert!(app
+            .export_audio_stems(
+                &pid,
+                &ProjectStemExportOptions {
+                    output_dir: sym_dir,
+                    ..ProjectStemExportOptions::default()
+                },
+            )
+            .is_err());
+        assert!(fs::read_dir(&real_dir).unwrap().next().is_none());
+    }
+
+    // 7. Solo silent video track + non-solo WAV under RespectSolo MUST fail (never revive non-solo).
+    if Command::new("ffmpeg")
+        .arg("-version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+    {
+        let silent_mp4 = dir.join("silent.mp4");
+        let gen = Command::new("ffmpeg")
+            .args([
+                "-y",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=black:s=64x64:d=0.5",
+                "-an",
+                silent_mp4.to_str().unwrap(),
+            ])
+            .output()
+            .expect("ffmpeg silent mp4");
+        if gen.status.success() {
+            let app_sv = ShitateyaApp::with_in_memory_presets();
+            let snap_sv = app_sv
+                .create_project("SilentSolo".to_string(), default_canvas(), "test")
+                .unwrap();
+            let pid_sv = snap_sv.document.id;
+            let seq_sv = app_sv.get_timeline(&pid_sv).unwrap();
+            let v_sv = seq_sv
+                .tracks
+                .iter()
+                .find(|t| t.kind == TrackKind::Video)
+                .unwrap()
+                .id
+                .clone();
+            let b_sv = seq_sv
+                .tracks
+                .iter()
+                .find(|t| t.kind == TrackKind::AudioBgm)
+                .unwrap()
+                .id
+                .clone();
+            app_sv
+                .add_timeline_clip(
+                    &pid_sv,
+                    &v_sv,
+                    make_clip("csv", "silent", &silent_mp4, 0, 500),
+                    ClipPlacementMode::Exact,
+                    "test",
+                )
+                .unwrap();
+            app_sv
+                .add_timeline_clip(
+                    &pid_sv,
+                    &b_sv,
+                    make_clip("cbsv", "bgm", &bgm_wav, 0, 1_000),
+                    ClipPlacementMode::Exact,
+                    "test",
+                )
+                .unwrap();
+            app_sv
+                .set_track_state(
+                    &pid_sv,
+                    &v_sv,
+                    TrackStatePatch {
+                        muted: None,
+                        solo: Some(true),
+                        visible: None,
+                        volume_db: None,
+                    },
+                    "test",
+                )
+                .unwrap();
+            let sv_out = dir.join("should_not_exist_sv");
+            assert!(
+                app_sv
+                    .export_audio_stems(
+                        &pid_sv,
+                        &ProjectStemExportOptions {
+                            output_dir: sv_out.clone(),
+                            solo_policy: Some(StemSoloPolicy::RespectSolo),
+                            ..ProjectStemExportOptions::default()
+                        },
+                    )
+                    .is_err(),
+                "solo silent video must NOT revive non-solo BGM under RespectSolo"
+            );
+            assert!(!sv_out.exists());
+        }
+
+        // Corrupt .mp4 MUST fail (never treated as silent video).
+        let corrupt_mp4 = dir.join("corrupt.mp4");
+        fs::write(&corrupt_mp4, b"not a valid mp4 container").unwrap();
+        let app_bad = ShitateyaApp::with_in_memory_presets();
+        let snap_bad = app_bad
+            .create_project("CorruptVid".to_string(), default_canvas(), "test")
+            .unwrap();
+        let pid_bad = snap_bad.document.id;
+        let v_bad = app_bad
+            .get_timeline(&pid_bad)
+            .unwrap()
+            .tracks
+            .iter()
+            .find(|t| t.kind == TrackKind::Video)
+            .unwrap()
+            .id
+            .clone();
+        app_bad
+            .add_timeline_clip(
+                &pid_bad,
+                &v_bad,
+                make_clip("cbad", "corrupt", &corrupt_mp4, 0, 500),
+                ClipPlacementMode::Exact,
+                "test",
+            )
+            .unwrap();
+        let bad_out = dir.join("should_not_exist_corrupt");
+        assert!(app_bad
+            .export_audio_stems(
+                &pid_bad,
+                &ProjectStemExportOptions {
+                    output_dir: bad_out.clone(),
+                    ..ProjectStemExportOptions::default()
+                },
+            )
+            .is_err());
+        assert!(!bad_out.exists());
+
+        // Real non-WAV (.flac) audio decodes and exports cleanly!
+        let flac_path = dir.join("tone.flac");
+        let gen_flac = Command::new("ffmpeg")
+            .args([
+                "-y",
+                "-loglevel",
+                "error",
+                "-i",
+                voice_wav.to_str().unwrap(),
+                flac_path.to_str().unwrap(),
+            ])
+            .output()
+            .expect("ffmpeg flac");
+        if gen_flac.status.success() {
+            let app_fl = ShitateyaApp::with_in_memory_presets();
+            let snap_fl = app_fl
+                .create_project("FlacTest".to_string(), default_canvas(), "test")
+                .unwrap();
+            let pid_fl = snap_fl.document.id;
+            let t_fl = app_fl
+                .get_timeline(&pid_fl)
+                .unwrap()
+                .tracks
+                .iter()
+                .find(|t| t.kind == TrackKind::AudioAmbient)
+                .unwrap()
+                .id
+                .clone();
+            app_fl
+                .add_timeline_clip(
+                    &pid_fl,
+                    &t_fl,
+                    make_clip("cfl", "flac", &flac_path, 0, 1_000),
+                    ClipPlacementMode::Exact,
+                    "test",
+                )
+                .unwrap();
+            let fl_res = app_fl
+                .export_audio_stems(
+                    &pid_fl,
+                    &ProjectStemExportOptions {
+                        output_dir: dir.join("out_flac"),
+                        roles: Some(vec![StemRole::Dialogue]),
+                        normalize_enabled: Some(false),
+                        limiter_enabled: Some(false),
+                        ..ProjectStemExportOptions::default()
+                    },
+                )
+                .expect("non-WAV FLAC export");
+            assert_eq!(fl_res.rendered_wav_count, 1);
+            assert!(fl_res.checksheet.overall_pass);
+        }
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}
