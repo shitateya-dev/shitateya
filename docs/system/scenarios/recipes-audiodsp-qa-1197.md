@@ -56,12 +56,13 @@
    - `sample_arguments` 内のオブジェクトキーは空・前後/語中 ASCII 空白・非 ASCII 空白・制御文字・`\u{2028}`・`\u{2029}`・`\u{feff}` を拒否すること。
    - 文字列値は制御文字・`\u{2028}`・`\u{2029}`・`\u{feff}` を拒否すること（ただし複数行 SRT 形式が必要な **トップレベル** `"srt"` キーに限り `\n`・`\r` を許可し、ネスト内の `"srt"` や `\0`・`\x07`・`\u{2028}`・`\u{2029}`・`\u{feff}` は拒否する）。
    - `serde_json = "1"`（`arbitrary_precision` 無効）では `Number` に `NaN`/`±Inf` を保持できず `json!(f64::NAN)` 等が `Value::Null` に静かに変換されるため、数値に対しては `num.as_f64().is_none_or(|v| !v.is_finite())` および負のゼロ `-0.0`（`v.to_bits() == (-0.0_f64).to_bits()`）を拒否し、加えて以下の既知数値キーに対する型違反（`null`・文字列・真偽値・配列・オブジェクト、および整数キーに対する小数・負数）と範囲外値をネスト（`style` 等）含めて拒否すること:
-     - 整数キー `width` / `height`: `1..=16_384`（同一オブジェクトに両方ある場合は `checked_mul` で画素数 `<= 16_384 * 8_640` も検証）
+     - 整数キー `width` / `height`: 既定は `1..=16_384`（同一オブジェクトに両方ある場合は `checked_mul` で画素数 `<= 16_384 * 8_640` も検証）。ただし実在ツールの契約に合わせ、`add_layer_effect` かつ `type == "stroke"` の `width` は有限非 `-0.0` 実数 `[0.0, 256.0]`、`set_selection`（ネスト `selection` オブジェクト含む）の `width` / `height` は有限非 `-0.0` 実数 `(0.0, 16_384.0]` を許容し、範囲外・非有限・`-0.0`・型違反は拒否する。
      - 整数キー `fps`: `1..=240`
      - 整数キー `duration_ms` / `default_image_duration_ms`: `1..=86_400_000`
      - 整数キー `start_ms` / `end_ms` / `time_ms` / `source_in_ms`: `0..=86_400_000`（同一オブジェクトに `start_ms` と `end_ms` がある場合は `end_ms > start_ms`）
      - 実数キー `font_size`: `(0.0, 2_000.0]`
-     - 実数キー `opacity` / `background_opacity` / `intensity`: `[0.0, 1.0]`
+     - 実数キー `opacity` / `background_opacity`: `[0.0, 1.0]`
+     - 実数キー `intensity`: 既定は `[0.0, 1.0]`。ただし `add_clip_effect` では同一オブジェクトの `kind` に応じて `EffectSpec::validate` と同じ正当範囲（`border`: `[0.0, 128.0]`、`gaussian_blur`: `[0.0, 50.0]`、`speed`: `[0.1, 8.0]`、`chroma_key`: `[0.01, 1.0]`、その他: `[0.0, 1.0]`）を許容し、範囲外・非有限・`-0.0`・型違反は拒否する。
      - 実数キー `offset_x` / `offset_y` / `pan_x` / `pan_y`: `[-16_384.0, 16_384.0]`
      - 実数キー `scale_x` / `scale_y` / `zoom`: `(0.0, 100.0]`
 3. **カタログ重複 ID 検証（`validate_editing_recipes_catalog`）と通常 5 レシピ出力一致**:

@@ -327,7 +327,7 @@ fn scenario_2_recipe_validation_bounds_arguments_and_baseline_parity() {
     // -0.0 拒否 & NaN -> Value::Null 型違反拒否 & 既知数値範囲
     let neg_zero = Value::Number(Number::from_f64(-0.0).expect("-0.0 representable"));
     let mut bad_nz = minimal_valid_recipe();
-    bad_nz.steps[0].sample_arguments = json!({ "offset_x": neg_zero });
+    bad_nz.steps[0].sample_arguments = json!({ "offset_x": neg_zero.clone() });
     assert_invalid_request(bad_nz.validate(), "negative zero arg");
 
     let mut bad_nan_null = minimal_valid_recipe();
@@ -362,6 +362,115 @@ fn scenario_2_recipe_validation_bounds_arguments_and_baseline_parity() {
         let mut bad = minimal_valid_recipe();
         bad.steps[0].sample_arguments = bad_num_args.clone();
         assert_invalid_request(bad.validate(), &format!("bad numeric args {bad_num_args}"));
+    }
+
+    // 実在ツールの種別別正当範囲（add_clip_effect / add_layer_effect stroke / set_selection）
+    for (tool, ok_args) in [
+        (
+            "add_clip_effect",
+            json!({ "kind": "border", "intensity": 8.0 }),
+        ),
+        (
+            "add_clip_effect",
+            json!({ "kind": "border", "intensity": 128.0 }),
+        ),
+        (
+            "add_clip_effect",
+            json!({ "kind": "gaussian_blur", "intensity": 50.0 }),
+        ),
+        (
+            "add_clip_effect",
+            json!({ "kind": "speed", "intensity": 8.0 }),
+        ),
+        (
+            "add_clip_effect",
+            json!({ "kind": "speed", "intensity": 0.1 }),
+        ),
+        (
+            "add_clip_effect",
+            json!({ "kind": "chroma_key", "intensity": 0.01 }),
+        ),
+        (
+            "add_layer_effect",
+            json!({ "type": "stroke", "width": 2.5, "color_hex": "#ffffff", "opacity": 1.0 }),
+        ),
+        (
+            "add_layer_effect",
+            json!({ "type": "stroke", "width": 0.0, "color_hex": "#000000", "opacity": 0.5 }),
+        ),
+        ("set_selection", json!({ "width": 480.5, "height": 320.0 })),
+        (
+            "set_selection",
+            json!({ "selection": { "width": 128.25, "height": 64.5 } }),
+        ),
+    ] {
+        let mut ok_recipe = minimal_valid_recipe();
+        ok_recipe.steps[0].tool = tool.to_string();
+        ok_recipe.steps[0].sample_arguments = ok_args.clone();
+        assert!(
+            ok_recipe.validate().is_ok(),
+            "valid tool args for {tool} rejected: {ok_args}"
+        );
+    }
+
+    for (tool, bad_args) in [
+        (
+            "add_clip_effect",
+            json!({ "kind": "border", "intensity": 128.1 }),
+        ),
+        (
+            "add_clip_effect",
+            json!({ "kind": "gaussian_blur", "intensity": 50.1 }),
+        ),
+        (
+            "add_clip_effect",
+            json!({ "kind": "speed", "intensity": 0.09 }),
+        ),
+        (
+            "add_clip_effect",
+            json!({ "kind": "speed", "intensity": 8.1 }),
+        ),
+        (
+            "add_clip_effect",
+            json!({ "kind": "chroma_key", "intensity": 0.005 }),
+        ),
+        (
+            "add_clip_effect",
+            json!({ "kind": "vignette", "intensity": 1.1 }),
+        ),
+        (
+            "add_layer_effect",
+            json!({ "type": "stroke", "width": 256.1 }),
+        ),
+        (
+            "add_layer_effect",
+            json!({ "type": "stroke", "width": -0.5 }),
+        ),
+        (
+            "add_layer_effect",
+            json!({ "type": "stroke", "width": neg_zero.clone() }),
+        ),
+        ("set_selection", json!({ "width": 0.0, "height": 100.0 })),
+        (
+            "set_selection",
+            json!({ "width": 16_384.5, "height": 100.0 }),
+        ),
+        (
+            "set_selection",
+            json!({ "selection": { "width": 100.0, "height": -1.0 } }),
+        ),
+        (
+            "set_selection",
+            json!({ "width": f64::NAN, "height": 100.0 }),
+        ),
+    ] {
+        let mut bad_recipe = minimal_valid_recipe();
+        bad_recipe.steps[0].tool = tool.to_string();
+        bad_recipe.steps[0].sample_arguments = bad_args.clone();
+        assert_invalid_request(
+            bad_recipe.validate(),
+            &format!("out-of-range tool args for {tool}: {bad_args}"),
+        );
     }
 
     // 2.3 カタログ重複 ID 拒否 & 標準 5 レシピ完全一致検証

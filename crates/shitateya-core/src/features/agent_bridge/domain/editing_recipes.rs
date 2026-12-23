@@ -169,8 +169,48 @@ fn require_f64_arg(
     Ok(v)
 }
 
-fn validate_known_arg_field(field: &str, key: &str, val: &Value) -> Result<(), AgentBridgeError> {
+/// Maximum stroke width accepted by `add_layer_effect` (`type: "stroke"`).
+const MAX_STROKE_EFFECT_WIDTH: f64 = 256.0;
+
+fn validate_clip_effect_intensity(
+    field: &str,
+    val: &Value,
+    kind: Option<&str>,
+) -> Result<(), AgentBridgeError> {
+    let (min, max) = match kind {
+        Some("border") => (0.0, 128.0),
+        Some("gaussian_blur") => (0.0, 50.0),
+        Some("speed") => (0.1, 8.0),
+        Some("chroma_key") => (0.01, 1.0),
+        _ => (0.0, 1.0),
+    };
+    let _ = require_f64_arg(field, val, min, max, false)?;
+    Ok(())
+}
+
+fn validate_known_arg_field(
+    field: &str,
+    key: &str,
+    val: &Value,
+    tool: &str,
+    parent: &Map<String, Value>,
+) -> Result<(), AgentBridgeError> {
+    let is_stroke_effect =
+        tool == "add_layer_effect" && parent.get("type").and_then(Value::as_str) == Some("stroke");
+    let is_selection_tool = tool == "set_selection";
     match key {
+        "width" if is_stroke_effect => {
+            let _ = require_f64_arg(field, val, 0.0, MAX_STROKE_EFFECT_WIDTH, false)?;
+        }
+        "width" | "height" if is_selection_tool => {
+            let _ = require_f64_arg(
+                field,
+                val,
+                0.0,
+                f64::from(MAX_RECIPE_CANVAS_DIMENSION),
+                true,
+            )?;
+        }
         "width" | "height" => {
             let _ = require_u64_arg(field, val, 1, u64::from(MAX_RECIPE_CANVAS_DIMENSION))?;
         }
@@ -186,7 +226,13 @@ fn validate_known_arg_field(field: &str, key: &str, val: &Value) -> Result<(), A
         "font_size" => {
             let _ = require_f64_arg(field, val, 0.0, MAX_RECIPE_FONT_SIZE, true)?;
         }
-        "opacity" | "background_opacity" | "intensity" => {
+        "opacity" | "background_opacity" => {
+            let _ = require_f64_arg(field, val, 0.0, 1.0, false)?;
+        }
+        "intensity" if tool == "add_clip_effect" => {
+            validate_clip_effect_intensity(field, val, parent.get("kind").and_then(Value::as_str))?;
+        }
+        "intensity" => {
             let _ = require_f64_arg(field, val, 0.0, 1.0, false)?;
         }
         "offset_x" | "offset_y" | "pan_x" | "pan_y" => {
@@ -209,6 +255,7 @@ fn validate_known_arg_field(field: &str, key: &str, val: &Value) -> Result<(), A
 fn validate_json_object(
     field: &str,
     map: &Map<String, Value>,
+    tool: &str,
     is_top_level: bool,
 ) -> Result<(), AgentBridgeError> {
     let mut keys: Vec<&String> = map.keys().collect();
@@ -217,26 +264,34 @@ fn validate_json_object(
         let child_field = format!("{field}.{key}");
         validate_identifier(&child_field, key)?;
         let val = &map[key];
-        validate_known_arg_field(&child_field, key, val)?;
-        validate_json_value(&child_field, val, is_top_level && key == "srt")?;
+        validate_known_arg_field(&child_field, key, val, tool, map)?;
+        validate_json_value(&child_field, val, tool, is_top_level && key == "srt")?;
     }
 
-    if let (Some(w_val), Some(h_val)) = (map.get("width"), map.get("height")) {
-        let w = u32::try_from(require_u64_arg(
-            &format!("{field}.width"),
-            w_val,
-            1,
-            u64::from(MAX_RECIPE_CANVAS_DIMENSION),
-        )?)
-        .map_err(|_| AgentBridgeError::InvalidRequest(format!("{field}.width overflows u32")))?;
-        let h = u32::try_from(require_u64_arg(
-            &format!("{field}.height"),
-            h_val,
-            1,
-            u64::from(MAX_RECIPE_CANVAS_DIMENSION),
-        )?)
-        .map_err(|_| AgentBridgeError::InvalidRequest(format!("{field}.height overflows u32")))?;
-        validate_canvas_dimensions(field, w, h)?;
+    let is_stroke_effect =
+        tool == "add_layer_effect" && map.get("type").and_then(Value::as_str) == Some("stroke");
+    if tool != "set_selection" && !is_stroke_effect {
+        if let (Some(w_val), Some(h_val)) = (map.get("width"), map.get("height")) {
+            let w = u32::try_from(require_u64_arg(
+                &format!("{field}.width"),
+                w_val,
+                1,
+                u64::from(MAX_RECIPE_CANVAS_DIMENSION),
+            )?)
+            .map_err(|_| {
+                AgentBridgeError::InvalidRequest(format!("{field}.width overflows u32"))
+            })?;
+            let h = u32::try_from(require_u64_arg(
+                &format!("{field}.height"),
+                h_val,
+                1,
+                u64::from(MAX_RECIPE_CANVAS_DIMENSION),
+            )?)
+            .map_err(|_| {
+                AgentBridgeError::InvalidRequest(format!("{field}.height overflows u32"))
+            })?;
+            validate_canvas_dimensions(field, w, h)?;
+        }
     }
 
     if let (Some(start_val), Some(end_val)) = (map.get("start_ms"), map.get("end_ms")) {
@@ -259,6 +314,7 @@ fn validate_json_object(
 fn validate_json_value(
     field: &str,
     val: &Value,
+    tool: &str,
     allow_newlines: bool,
 ) -> Result<(), AgentBridgeError> {
     match val {
@@ -270,11 +326,11 @@ fn validate_json_value(
         Value::String(s) => validate_arg_string(field, s, allow_newlines),
         Value::Array(items) => {
             for (idx, item) in items.iter().enumerate() {
-                validate_json_value(&format!("{field}[{idx}]"), item, false)?;
+                validate_json_value(&format!("{field}[{idx}]"), item, tool, false)?;
             }
             Ok(())
         }
-        Value::Object(map) => validate_json_object(field, map, false),
+        Value::Object(map) => validate_json_object(field, map, tool, false),
     }
 }
 
@@ -400,7 +456,7 @@ impl EditingRecipe {
                     "{label}.sample_arguments must be a JSON object"
                 )));
             };
-            validate_json_object(&format!("{label}.sample_arguments"), args, true)?;
+            validate_json_object(&format!("{label}.sample_arguments"), args, &step.tool, true)?;
         }
 
         Ok(())
