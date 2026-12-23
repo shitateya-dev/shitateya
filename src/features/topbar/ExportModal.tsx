@@ -261,11 +261,11 @@ function formatMbps(kbps: number): string {
 function complianceBadgeStyle(status: ComplianceStatus): string {
   switch (status) {
     case "pass":
-      return "border-[var(--status-ok)]/40 bg-[var(--status-ok)]/10 text-[var(--status-ok)]";
+      return "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]";
     case "warn":
-      return "border-[var(--status-warn)]/40 bg-[var(--status-warn)]/10 text-[var(--status-warn)]";
+      return "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]";
     case "fail":
-      return "border-[var(--status-danger)]/40 bg-[var(--status-danger)]/10 text-[var(--status-danger)]";
+      return "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]";
   }
 }
 
@@ -1248,7 +1248,7 @@ export function ExportModal({
                     <Layers className="h-3.5 w-3.5" />
                     PSD (レイヤー保持)
                   </span>
-                  <span className="tabular-nums text-[10px] opacity-80">
+                  <span className="tabular-nums text-[10px]">
                     {studio.project.layers.length} レイヤー
                   </span>
                 </button>
@@ -1867,7 +1867,7 @@ export function ExportModal({
                 />
               </div>
               {displayedProgress.errorMessage && !activeExportDiagnostic && (
-                <p className="whitespace-pre-wrap break-words text-[10px] text-[var(--status-danger)]">
+                <p className="whitespace-pre-wrap break-words text-[10px] text-[var(--btn-danger-fg)]">
                   {displayedProgress.errorMessage}
                 </p>
               )}
@@ -1877,7 +1877,7 @@ export function ExportModal({
                     type="button"
                     data-testid="export-progress-cancel"
                     onClick={handleCancelRunningExport}
-                    className="rounded-[3px] border border-[var(--status-danger)]/50 bg-[var(--status-danger)]/10 px-2.5 py-0.5 text-[10px] font-medium text-[var(--status-danger)] hover:bg-[var(--status-danger)]/20"
+                    className="rounded-[3px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-2.5 py-0.5 text-[10px] font-medium text-[var(--btn-danger-fg)] hover:bg-[var(--btn-danger-bg-hover)]"
                   >
                     書き出しを中止
                   </button>
@@ -1984,11 +1984,11 @@ export function ExportModal({
                   <span className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[var(--text-secondary)]">
                     待機中 {queueTotals.queuedCount}
                   </span>
-                  <span className="rounded-[2px] border border-[var(--status-ok)]/40 bg-[var(--status-ok)]/10 px-1.5 py-0.5 text-[var(--status-ok)]">
+                  <span className="rounded-[2px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-1.5 py-0.5 text-[var(--tone-emerald-fg)]">
                     完了 {queueTotals.completedCount}
                   </span>
                   {queueTotals.failedCount > 0 && (
-                    <span className="rounded-[2px] border border-[var(--status-danger)]/50 bg-[var(--status-danger)]/10 px-1.5 py-0.5 text-[var(--status-danger)]">
+                    <span className="rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-1.5 py-0.5 text-[var(--btn-danger-fg)]">
                       失敗 {queueTotals.failedCount}
                     </span>
                   )}
@@ -2106,7 +2106,7 @@ export function ExportModal({
                     type="button"
                     data-testid="render-queue-cancel-btn"
                     onClick={handleCancelRenderQueue}
-                    className="inline-flex items-center gap-1 rounded-[3px] border border-[var(--status-danger)]/60 bg-[var(--status-danger)]/15 px-3 py-1 text-[11px] font-semibold text-[var(--status-danger)] hover:bg-[var(--status-danger)]/25"
+                    className="inline-flex items-center gap-1 rounded-[3px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-3 py-1 text-[11px] font-semibold text-[var(--btn-danger-fg)] hover:bg-[var(--btn-danger-bg-hover)]"
                   >
                     <Square className="h-3 w-3" />
                     <span>書き出し中止</span>

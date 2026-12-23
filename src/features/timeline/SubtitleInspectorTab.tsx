@@ -357,7 +357,7 @@ export function SpeechAutoCapSection({
           <span className="truncate">音声から自動字幕配置（台本整列・無音検出）</span>
         </span>
         {speechCount > 0 && (
-          <span className="shrink-0 rounded-[2px] bg-[var(--accent-tint)] px-1.5 py-0.5 text-[9px] font-medium text-[var(--accent-focus)] tabular-nums">
+          <span className="shrink-0 rounded-[2px] bg-[var(--accent-tint)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--tone-blue-fg)] tabular-nums">
             発話 {speechCount}
           </span>
         )}
@@ -373,7 +373,7 @@ export function SpeechAutoCapSection({
             <span className="flex items-center justify-between text-[10px] text-[var(--text-secondary)]">
               <span>台本・文字起こしテキスト</span>
               {previewCues.length > 0 && (
-                <span className="text-[9px] text-[var(--text-muted)] tabular-nums">
+                <span className="text-[10px] text-[var(--text-muted)] tabular-nums">
                   分割予定 {previewCues.length} 件
                 </span>
               )}
@@ -394,7 +394,7 @@ export function SpeechAutoCapSection({
           {/* Sensitivity & line-wrap controls */}
           <div className="grid grid-cols-3 gap-1.5 text-[10px]">
             <label className="space-y-0.5">
-              <span className="block text-[9px] text-[var(--text-secondary)]">しきい値 (dB)</span>
+              <span className="block text-[10px] text-[var(--text-secondary)]">しきい値 (dB)</span>
               <input
                 type="number"
                 step={1}
@@ -411,7 +411,7 @@ export function SpeechAutoCapSection({
               />
             </label>
             <label className="space-y-0.5">
-              <span className="block text-[9px] text-[var(--text-secondary)]">最小無音 (ms)</span>
+              <span className="block text-[10px] text-[var(--text-secondary)]">最小無音 (ms)</span>
               <input
                 type="number"
                 step={20}
@@ -428,7 +428,7 @@ export function SpeechAutoCapSection({
               />
             </label>
             <label className="space-y-0.5">
-              <span className="block text-[9px] text-[var(--text-secondary)]">1行最大文字数</span>
+              <span className="block text-[10px] text-[var(--text-secondary)]">1行最大文字数</span>
               <input
                 type="number"
                 step={1}
@@ -452,7 +452,7 @@ export function SpeechAutoCapSection({
             disabled={busy}
             data-testid="speech-autocap-analyze-btn"
             onClick={onTriggerAudioSelect}
-            className="flex h-[24px] w-full items-center justify-center gap-1.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] disabled:opacity-40"
+            className="flex h-[24px] w-full items-center justify-center gap-1.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
             <AudioWaveform className="h-3 w-3 text-[var(--tone-blue-fg)]" />
             <span>音声ファイルから発話区間を解析</span>
@@ -465,7 +465,7 @@ export function SpeechAutoCapSection({
           >
             {speechAnalysis ? (
               <>
-                <div className="flex flex-wrap items-center justify-between gap-1 text-[9px]">
+                <div className="flex flex-wrap items-center justify-between gap-1 text-[10px]">
                   <span className="text-[var(--text-secondary)] tabular-nums">
                     {analyzedFileName ? `${analyzedFileName} · ` : ""}
                     発話区間 {speechCount} 件 / 無音 {silenceCount} 件
@@ -512,7 +512,7 @@ export function SpeechAutoCapSection({
                 )}
               </>
             ) : (
-              <p className="text-[9px] text-[var(--text-muted)]">
+              <p className="text-[10px] text-[var(--text-muted)]">
                 音声未読込のため、タイムライン尺（{(fallbackDurationMs / 1000).toFixed(1)}
                 秒）へ均等整列します。音声ファイルを選ぶと発話タイミング・無音カット試算を反映できます。
               </p>
@@ -523,7 +523,7 @@ export function SpeechAutoCapSection({
                 {previewCues.slice(0, 4).map((cue) => (
                   <div
                     key={cue.id}
-                    className="flex items-baseline justify-between gap-1.5 text-[9px]"
+                    className="flex items-baseline justify-between gap-1.5 text-[10px]"
                   >
                     <span className="shrink-0 text-[var(--status-warn)] tabular-nums">
                       {formatRulerLabel(cue.startMs)}–{formatRulerLabel(cue.endMs)}
@@ -534,7 +534,7 @@ export function SpeechAutoCapSection({
                   </div>
                 ))}
                 {previewCues.length > 4 && (
-                  <div className="text-right text-[9px] text-[var(--text-muted)]">
+                  <div className="text-right text-[10px] text-[var(--text-muted)]">
                     ほか {previewCues.length - 4} 件
                   </div>
                 )}
@@ -546,7 +546,7 @@ export function SpeechAutoCapSection({
             <div
               role="status"
               data-testid="speech-autocap-status"
-              className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1 text-[9px] text-[var(--accent-focus)]"
+              className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1 text-[10px] text-[var(--accent-focus)]"
             >
               {statusMessage}
             </div>
@@ -558,7 +558,7 @@ export function SpeechAutoCapSection({
             disabled={!canGenerate || busy}
             data-testid="speech-autocap-generate-btn"
             onClick={onGenerate}
-            className="flex h-[26px] w-full items-center justify-center gap-1.5 rounded-[2px] bg-[var(--accent-focus)] px-2 text-[10px] font-medium text-[var(--accent-on-solid)] hover:brightness-110 disabled:opacity-40"
+            className="flex h-[26px] w-full items-center justify-center gap-1.5 rounded-[2px] border border-transparent bg-[var(--accent-focus)] px-2 text-[10px] font-medium text-[var(--accent-on-solid)] hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
             <Wand2 className="h-3 w-3" />
             <span>字幕を一括生成してタイムラインへ配置</span>
@@ -1552,7 +1552,7 @@ export function SubtitleInspectorTab({
                     studio.setSelectedSubtitleCueId(titleInsertFeedback.cueId);
                     setActiveView("editor");
                   }}
-                  className="shrink-0 rounded-[2px] border border-[var(--accent-focus)]/70 bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[9px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                  className="shrink-0 rounded-[2px] border border-[var(--accent-focus)]/70 bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                 >
                   字幕編集で確認
                 </button>
@@ -1602,7 +1602,7 @@ export function SubtitleInspectorTab({
                 <span className="font-semibold">
                   汎用字幕 (Subtitle)
                   {cues.length > 0 && (
-                    <span className="ml-1 text-[9px] font-normal text-[var(--text-muted)]">
+                    <span className="ml-1 text-[10px] font-normal text-[var(--text-muted)]">
                       ({cues.length}件)
                     </span>
                   )}
@@ -1650,7 +1650,7 @@ export function SubtitleInspectorTab({
                   {subtitleTrack?.defaultSubtitleStyle && (
                     <span
                       data-testid="subtitle-track-default-badge"
-                      className="rounded-[2px] border border-[var(--accent-focus)]/40 bg-[var(--accent-tint)] px-1.5 py-0 text-[9px] text-[var(--text-primary)]"
+                      className="rounded-[2px] border border-[var(--accent-focus)]/40 bg-[var(--accent-tint)] px-1.5 py-0 text-[10px] text-[var(--text-primary)]"
                     >
                       {subtitleTrack.defaultSubtitleStyle.fontFamily}{" "}
                       {subtitleTrack.defaultSubtitleStyle.fontSize}px
@@ -1676,12 +1676,12 @@ export function SubtitleInspectorTab({
                     data-testid="subtitle-track-default-apply-btn"
                     disabled={!projectId || batchBusy}
                     onClick={() => void handleApplyTrackDefaultPreset()}
-                    className="h-[22px] shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-semibold text-[var(--text-primary)] hover:brightness-110 disabled:opacity-45"
+                    className="h-[22px] shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-semibold text-[var(--text-primary)] hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                   >
                     既定に設定
                   </button>
                 </div>
-                <label className="flex items-center gap-1.5 text-[9px] text-[var(--text-secondary)]">
+                <label className="flex items-center gap-1.5 text-[10px] text-[var(--text-secondary)]">
                   <input
                     type="checkbox"
                     data-testid="subtitle-track-default-existing-checkbox"
@@ -1715,7 +1715,7 @@ export function SubtitleInspectorTab({
                   <FolderOpen className="h-3.5 w-3.5 shrink-0 text-[var(--accent-focus)]" />
                   <span className="truncate">字幕ファイル読込（.srt / .vtt / .ass）</span>
                 </button>
-                <label className="flex shrink-0 cursor-pointer items-center gap-1 text-[9px] text-[var(--text-muted)]">
+                <label className="flex shrink-0 cursor-pointer items-center gap-1 text-[10px] text-[var(--text-muted)]">
                   <input
                     type="checkbox"
                     checked={replaceOnImport}
@@ -1785,7 +1785,7 @@ export function SubtitleInspectorTab({
                     onClick={() =>
                       void handleImportSubtitleText(srtBuffer, undefined, replaceOnImport)
                     }
-                    className="h-[22px] rounded-[2px] bg-[var(--accent-focus)] px-2 text-[10px] font-medium text-[var(--accent-on-solid)] hover:brightness-110 disabled:opacity-40"
+                    className="h-[22px] rounded-[2px] border border-transparent bg-[var(--accent-focus)] px-2 text-[10px] font-medium text-[var(--accent-on-solid)] hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                   >
                     SRT を読み込む
                   </button>
@@ -1841,12 +1841,12 @@ export function SubtitleInspectorTab({
                   {karaokeBadge.label && (
                     <span
                       data-testid="karaoke-subtitle-summary-badge"
-                      className="max-w-[96px] truncate whitespace-nowrap rounded-[2px] bg-[var(--accent-tint)] px-1.5 py-0.5 text-[9px] font-medium text-[var(--accent-focus)]"
+                      className="max-w-[96px] truncate whitespace-nowrap rounded-[2px] bg-[var(--accent-tint)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--tone-blue-fg)]"
                     >
                       {karaokeBadge.label}
                     </span>
                   )}
-                  <span className="whitespace-nowrap text-[9px] text-[var(--text-muted)]">
+                  <span className="whitespace-nowrap text-[10px] text-[var(--text-muted)]">
                     {karaokeBadge.active ? "有効" : "標準"}
                   </span>
                 </span>
@@ -1882,7 +1882,7 @@ export function SubtitleInspectorTab({
                   <span>全字幕の時間オフセット調整（±ms）</span>
                 </span>
                 {overlapCount > 0 && (
-                  <span className="rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1.5 py-0.5 text-[9px] text-[var(--tone-amber-fg)] tabular-nums">
+                  <span className="rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1.5 py-0.5 text-[10px] text-[var(--tone-amber-fg)] tabular-nums">
                     重なり {overlapCount} 件
                   </span>
                 )}
@@ -1905,7 +1905,7 @@ export function SubtitleInspectorTab({
                     const delta = Number.parseInt(offsetInputMs, 10);
                     if (!Number.isNaN(delta)) void handleShiftAllTiming(delta);
                   }}
-                  className="h-[22px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] disabled:opacity-40"
+                  className="h-[22px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                 >
                   オフセット適用
                 </button>
@@ -1918,7 +1918,7 @@ export function SubtitleInspectorTab({
                     type="button"
                     disabled={cues.length === 0 || batchBusy}
                     onClick={() => void handleShiftAllTiming(delta)}
-                    className="h-[20px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] text-[9px] text-[var(--text-secondary)] tabular-nums hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                    className="h-[20px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] text-[10px] text-[var(--text-secondary)] tabular-nums hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                   >
                     {delta > 0 ? `+${delta}ms` : `${delta}ms`}
                   </button>
@@ -1929,7 +1929,7 @@ export function SubtitleInspectorTab({
                 type="button"
                 disabled={cues.length < 2 || batchBusy}
                 onClick={() => void handleResolveOverlaps()}
-                className="flex h-[24px] w-full items-center justify-center gap-1.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] disabled:opacity-40"
+                className="flex h-[24px] w-full items-center justify-center gap-1.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 <Sparkles className="h-3 w-3 text-[var(--status-warn)]" />
                 <span>重なり字幕を自動整理</span>
@@ -1954,7 +1954,7 @@ export function SubtitleInspectorTab({
                 </span>
                 <span
                   data-testid="subtitle-qc-summary-badge"
-                  className={`rounded-[2px] border px-1.5 py-0.5 text-[9px] font-semibold tabular-nums ${
+                  className={`rounded-[2px] border px-1.5 py-0.5 text-[10px] font-semibold tabular-nums ${
                     qcReport.counts.totalIssueCues > 0
                       ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
                       : "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
@@ -1967,7 +1967,7 @@ export function SubtitleInspectorTab({
               </div>
 
               {qcReport.counts.totalIssueCues > 0 && (
-                <div className="flex flex-wrap gap-1 text-[9px] tabular-nums">
+                <div className="flex flex-wrap gap-1 text-[10px] tabular-nums">
                   {qcReport.counts.cpsExceeded > 0 && (
                     <span className="rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-1.5 py-0.5 text-[var(--tone-amber-fg)]">
                       速すぎ {qcReport.counts.cpsExceeded}
@@ -2010,7 +2010,7 @@ export function SubtitleInspectorTab({
                   data-testid="subtitle-qc-next-btn"
                   disabled={qcReport.counts.totalIssueCues === 0}
                   onClick={handleJumpToNextQcIssue}
-                  className="h-[22px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] disabled:opacity-40"
+                  className="h-[22px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                 >
                   次の問題へ
                 </button>
@@ -2018,14 +2018,14 @@ export function SubtitleInspectorTab({
                   type="button"
                   aria-expanded={qcSettingsOpen}
                   onClick={() => setQcSettingsOpen((prev) => !prev)}
-                  className="ml-auto h-[22px] rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 text-[9px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                  className="ml-auto h-[22px] rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 text-[10px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                 >
                   基準調整
                 </button>
               </div>
 
               {qcSettingsOpen && (
-                <div className="grid grid-cols-3 gap-1 border-t border-[var(--border-subtle)] pt-1.5 text-[9px]">
+                <div className="grid grid-cols-3 gap-1 border-t border-[var(--border-subtle)] pt-1.5 text-[10px]">
                   <label className="space-y-0.5">
                     <span className="block text-[var(--text-muted)]">上限(字/秒)</span>
                     <input
@@ -2085,7 +2085,7 @@ export function SubtitleInspectorTab({
                 </span>
                 <span
                   data-testid="subtitle-search-count"
-                  className="text-[9px] text-[var(--text-secondary)] tabular-nums"
+                  className="text-[10px] text-[var(--text-secondary)] tabular-nums"
                 >
                   {searchSummary.query
                     ? `一致 ${searchSummary.matchedCueCount} 件 / ${searchSummary.totalMatches} 箇所`
@@ -2125,7 +2125,7 @@ export function SubtitleInspectorTab({
                   data-testid="subtitle-search-filter-btn"
                   aria-pressed={filterSearchOnly}
                   onClick={() => setFilterSearchOnly((prev) => !prev)}
-                  className={`h-[24px] shrink-0 rounded-[2px] border px-1.5 text-[9.5px] font-medium ${
+                  className={`h-[24px] shrink-0 rounded-[2px] border px-1.5 text-[10px] font-medium ${
                     filterSearchOnly
                       ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                       : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)]"
@@ -2138,7 +2138,7 @@ export function SubtitleInspectorTab({
                   data-testid="subtitle-search-next-btn"
                   disabled={searchSummary.matchedCueCount === 0}
                   onClick={handleJumpToNextSearchMatch}
-                  className="h-[24px] shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[9.5px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] disabled:opacity-40"
+                  className="h-[24px] shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                 >
                   次へ
                 </button>
@@ -2162,7 +2162,7 @@ export function SubtitleInspectorTab({
                   data-testid="subtitle-replace-one-btn"
                   disabled={!searchSummary.query || !selectedCue || batchBusy}
                   onClick={() => void handleReplaceSelectedCue()}
-                  className="inline-flex h-[24px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[9.5px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] disabled:opacity-40"
+                  className="inline-flex h-[24px] shrink-0 items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                 >
                   <Replace className="h-3 w-3" />
                   <span>1件置換</span>
@@ -2174,7 +2174,7 @@ export function SubtitleInspectorTab({
                     !searchSummary.query || searchSummary.matchedCueCount === 0 || batchBusy
                   }
                   onClick={() => void handleReplaceAllCues()}
-                  className="inline-flex h-[24px] shrink-0 items-center gap-1 rounded-[2px] bg-[var(--accent-focus)] px-2 text-[9.5px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110 disabled:opacity-40"
+                  className="inline-flex h-[24px] shrink-0 items-center gap-1 rounded-[2px] border border-transparent bg-[var(--accent-focus)] px-2 text-[10px] font-semibold text-[var(--accent-on-solid)] hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                 >
                   <span>すべて置換</span>
                 </button>
@@ -2184,7 +2184,7 @@ export function SubtitleInspectorTab({
                 <p
                   role="status"
                   data-testid="subtitle-batch-status"
-                  className={`m-0 text-[9.5px] leading-snug ${
+                  className={`m-0 text-[10px] leading-snug ${
                     batchEditNotice.tone === "warn"
                       ? "text-[var(--status-warn)]"
                       : "text-[var(--status-ok)]"
@@ -2228,13 +2228,13 @@ export function SubtitleInspectorTab({
                         }}
                         className="min-w-0 flex-1 text-left"
                       >
-                        <div className="flex flex-wrap items-center gap-1 text-[9px] tabular-nums">
+                        <div className="flex flex-wrap items-center gap-1 text-[10px] tabular-nums">
                           <span className="text-[var(--status-warn)]">
                             {formatRulerLabel(cue.startMs)} – {formatRulerLabel(cue.endMs)} ·{" "}
                             {cue.style.position}
                           </span>
                           {matchCount > 0 && (
-                            <span className="rounded-[2px] border border-[var(--tone-blue-border)] bg-[var(--bg-surface)] px-1 text-[8.5px] font-semibold text-[var(--tone-blue-fg)]">
+                            <span className="rounded-[2px] border border-[var(--tone-blue-border)] bg-[var(--bg-surface)] px-1 text-[10px] font-semibold text-[var(--tone-blue-fg)]">
                               一致 {matchCount}
                             </span>
                           )}
@@ -2242,7 +2242,7 @@ export function SubtitleInspectorTab({
                             <span
                               key={`${issue.code}-${issue.detailJa}`}
                               title={issue.detailJa}
-                              className={`rounded-[2px] border px-1 text-[8.5px] font-semibold ${
+                              className={`rounded-[2px] border px-1 text-[10px] font-semibold ${
                                 issue.code === "overlap" || issue.code === "too_short"
                                   ? "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]"
                                   : "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
@@ -2284,7 +2284,7 @@ export function SubtitleInspectorTab({
                       disabled={batchBusy}
                       onClick={() => void handleSplitSelectedCue()}
                       title="再生位置（区間内）または本文の中央・句読点で 2 件に分割"
-                      className="inline-flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] disabled:opacity-40"
+                      className="inline-flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                     >
                       <Scissors className="h-3 w-3 shrink-0" />
                       <span>分割</span>
@@ -2295,7 +2295,7 @@ export function SubtitleInspectorTab({
                       disabled={!nextAdjacentCue || batchBusy}
                       onClick={() => void handleMergeSelectedWithNext()}
                       title="直後の字幕と 1 件に結合"
-                      className="inline-flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] disabled:opacity-40"
+                      className="inline-flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                     >
                       <Merge className="h-3 w-3 shrink-0" />
                       <span>次と結合</span>
@@ -2305,7 +2305,7 @@ export function SubtitleInspectorTab({
                       disabled={cues.length === 0 || batchBusy}
                       onClick={() => void handleApplyStyleToAll()}
                       title="現在の書体・サイズ・色・縁取り・背景帯・配置・アニメーションを全字幕へ統一適用"
-                      className="flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] bg-[var(--accent-focus)] px-2 text-[10px] font-medium text-[var(--accent-on-solid)] hover:brightness-110 disabled:opacity-40"
+                      className="flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-transparent bg-[var(--accent-focus)] px-2 text-[10px] font-medium text-[var(--accent-on-solid)] hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                     >
                       <Paintbrush className="h-3 w-3 shrink-0" />
                       <span>このスタイルを全字幕へ一括適用</span>
@@ -2434,7 +2434,7 @@ export function SubtitleInspectorTab({
                       <span className="font-medium text-[var(--text-primary)]">
                         文字送り完了時間 (ms)
                       </span>
-                      <span className="font-mono text-[9px] text-[var(--text-muted)] tabular-nums">
+                      <span className="font-mono text-[10px] text-[var(--text-muted)] tabular-nums">
                         字幕尺 {selectedCueDurationMs}ms
                       </span>
                     </div>
@@ -2453,7 +2453,7 @@ export function SubtitleInspectorTab({
                         type="button"
                         data-testid="subtitle-typewriter-auto-btn"
                         onClick={() => handleTypewriterRevealDraftChange("")}
-                        className="h-[24px] shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[9px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)]"
+                        className="h-[24px] shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)]"
                       >
                         自動 (60%)
                       </button>
@@ -2466,7 +2466,7 @@ export function SubtitleInspectorTab({
                             key={ratio}
                             type="button"
                             onClick={() => handleTypewriterRevealDraftChange(String(targetMs))}
-                            className="h-[20px] rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[9px] text-[var(--text-secondary)] tabular-nums hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)]"
+                            className="h-[20px] rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[10px] text-[var(--text-secondary)] tabular-nums hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)]"
                           >
                             {Math.round(ratio * 100)}% ({(targetMs / 1000).toFixed(1)}s)
                           </button>
@@ -2476,7 +2476,7 @@ export function SubtitleInspectorTab({
                     {selectedTypewriterPreview && (
                       <div
                         data-testid="subtitle-typewriter-schedule-summary"
-                        className="rounded-[2px] bg-[var(--bg-canvas)] px-1.5 py-1 text-[9px] leading-snug text-[var(--text-secondary)] tabular-nums"
+                        className="rounded-[2px] bg-[var(--bg-canvas)] px-1.5 py-1 text-[10px] leading-snug text-[var(--text-secondary)] tabular-nums"
                       >
                         <div>
                           全 {selectedTypewriterPreview.totalGraphemes} 文字 · 完了時点{" "}
@@ -2497,7 +2497,7 @@ export function SubtitleInspectorTab({
                   <div
                     role="alert"
                     data-testid="subtitle-animation-validation-warning"
-                    className="space-y-1 rounded-[2px] border border-[var(--status-danger)]/60 bg-[var(--status-danger)]/10 px-2 py-1.5 text-[9px] leading-snug text-[var(--status-danger)]"
+                    className="space-y-1 rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-2 py-1.5 text-[10px] leading-snug text-[var(--btn-danger-fg)]"
                   >
                     <p>{activeAnimationWarningMessage}</p>
                     {selectedCue.style.animation === "typewriter" &&
@@ -2508,7 +2508,7 @@ export function SubtitleInspectorTab({
                           onClick={() =>
                             handleTypewriterRevealDraftChange(String(selectedCueDurationMs))
                           }
-                          className="rounded-[2px] border border-[var(--status-danger)]/50 bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[9px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)]"
+                          className="rounded-[2px] border border-[var(--status-danger)]/50 bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)]"
                         >
                           字幕尺（{selectedCueDurationMs}ms）に合わせる
                         </button>

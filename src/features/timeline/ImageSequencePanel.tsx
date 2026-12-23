@@ -226,7 +226,7 @@ export function ImageSequencePanel({
         </span>
         <span
           data-testid="image-sequence-badge"
-          className={`shrink-0 whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[9px] font-medium tabular-nums ${
+          className={`shrink-0 whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium tabular-nums ${
             activeSequence && activeSequence.missingIndices.length > 0
               ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
               : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-muted)]"
@@ -289,14 +289,14 @@ export function ImageSequencePanel({
             <div
               role="alert"
               data-testid="image-sequence-error"
-              className="rounded-[2px] border border-[var(--status-danger)]/50 bg-[var(--status-danger)]/10 px-2 py-1 text-[9.5px] text-[var(--status-danger)]"
+              className="rounded-[2px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-2 py-1 text-[10px] text-[var(--btn-danger-fg)]"
             >
               {lastError}
             </div>
           )}
 
           {!activeSequence ? (
-            <p className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 px-2 py-2 text-[9.5px] text-[var(--text-muted)]">
+            <p className="rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 px-2 py-2 text-[10px] text-[var(--text-muted)]">
               番号付きの透過PNG群を読み込むと、自然数値順（1, 2, …,
               10）で並べ、欠番を詰めずに透過と描画位置を保ってタイムラインへ配置します。
             </p>
@@ -313,7 +313,7 @@ export function ImageSequencePanel({
                     data-testid="image-sequence-clear-btn"
                     title="読み込み済みの連番を解除してやり直す"
                     onClick={handleClearSequence}
-                    className="flex shrink-0 items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[9px] text-[var(--text-secondary)] hover:border-[var(--status-danger)] hover:text-[var(--status-danger)]"
+                    className="flex shrink-0 items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)] hover:border-[var(--status-danger)] hover:text-[var(--status-danger)]"
                   >
                     <Trash2 className="h-2.5 w-2.5" />
                     <span>連番解除</span>
@@ -321,7 +321,7 @@ export function ImageSequencePanel({
                 </div>
                 <div
                   data-testid="image-sequence-span-summary"
-                  className="mt-0.5 text-[9.5px] text-[var(--text-secondary)] tabular-nums"
+                  className="mt-0.5 text-[10px] text-[var(--text-secondary)] tabular-nums"
                 >
                   #{activeSequence.startNumber}〜#{activeSequence.endNumber}（全
                   {activeSequence.totalSlots}コマ / {fps}fps）
@@ -335,7 +335,7 @@ export function ImageSequencePanel({
                     </span>
                   )}
                 </div>
-                <div className="mt-0.5 text-[9px] text-[var(--text-muted)] tabular-nums">
+                <div className="mt-0.5 text-[10px] text-[var(--text-muted)] tabular-nums">
                   実在 {activeSequence.frames.length} 枚 · 透過・位置保持モード
                 </div>
               </div>
@@ -347,7 +347,7 @@ export function ImageSequencePanel({
                   className="space-y-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2"
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-[9.5px] font-medium text-[var(--text-secondary)]">
+                    <span className="text-[10px] font-medium text-[var(--text-secondary)]">
                       コマ打ち
                     </span>
                     <div className="flex items-center gap-1">
@@ -365,7 +365,7 @@ export function ImageSequencePanel({
                                 holdFrames: hold,
                               });
                             }}
-                            className={`rounded-[2px] border px-1.5 py-0.5 text-[9px] font-medium tabular-nums transition-colors ${
+                            className={`rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium tabular-nums transition-colors ${
                               active
                                 ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                                 : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)]"
@@ -388,7 +388,7 @@ export function ImageSequencePanel({
                           reverse: !timingSummary.reverse,
                         });
                       }}
-                      className={`flex items-center gap-1 rounded-[2px] border px-1.5 py-0.5 text-[9px] font-medium transition-colors ${
+                      className={`flex items-center gap-1 rounded-[2px] border px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
                         timingSummary.reverse
                           ? "border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] text-[var(--tone-cyan-fg)]"
                           : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)]"
@@ -397,7 +397,7 @@ export function ImageSequencePanel({
                       <Repeat className="h-2.5 w-2.5" />
                       <span>逆再生 {timingSummary.reverse ? "オン" : "オフ"}</span>
                     </button>
-                    <label className="flex items-center gap-1 text-[9px] text-[var(--text-secondary)]">
+                    <label className="flex items-center gap-1 text-[10px] text-[var(--text-secondary)]">
                       <span>ループ</span>
                       <input
                         type="number"
@@ -411,7 +411,7 @@ export function ImageSequencePanel({
                             loopCount: Number.parseInt(e.target.value, 10) || 1,
                           });
                         }}
-                        className="h-[22px] w-12 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 text-right font-timecode text-[9.5px] text-[var(--text-primary)] tabular-nums outline-none focus:border-[var(--accent-focus)]"
+                        className="h-[22px] w-12 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 text-right font-timecode text-[10px] text-[var(--text-primary)] tabular-nums outline-none focus:border-[var(--accent-focus)]"
                       />
                       <span>回</span>
                     </label>
@@ -425,7 +425,7 @@ export function ImageSequencePanel({
                   data-testid="image-sequence-preview-card"
                   className="space-y-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2"
                 >
-                  <div className="flex items-center justify-between gap-2 text-[9px]">
+                  <div className="flex items-center justify-between gap-2 text-[10px]">
                     <span className="font-medium text-[var(--text-secondary)]">連番プレビュー</span>
                     <span
                       data-testid="image-sequence-preview-counter"
@@ -449,7 +449,7 @@ export function ImageSequencePanel({
                   >
                     <span
                       data-testid="image-sequence-preview-status"
-                      className={`rounded-[2px] px-1.5 py-0.5 text-[9.5px] font-semibold ${
+                      className={`rounded-[2px] px-1.5 py-0.5 text-[10px] font-semibold ${
                         activePlaybackFrame.slot.isMissingSlot
                           ? "border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
                           : "border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
@@ -463,7 +463,7 @@ export function ImageSequencePanel({
                             ? `欠番 #${activePlaybackFrame.slot.number}（直前 #${activePlaybackFrame.slot.heldFromNumber} で補完）`
                             : `欠番 #${activePlaybackFrame.slot.number}（指定画像で補完）`}
                     </span>
-                    <span className="mt-0.5 max-w-full truncate text-[9px] text-[var(--text-secondary)]">
+                    <span className="mt-0.5 max-w-full truncate text-[10px] text-[var(--text-secondary)]">
                       {activePlaybackFrame.slot.kind === "blank"
                         ? "透明のまま表示"
                         : extractBaseName(activePlaybackFrame.slot.path)}
@@ -485,7 +485,7 @@ export function ImageSequencePanel({
                       data-testid="image-sequence-step-prev-btn"
                       title="1コマ戻す"
                       onClick={() => handleStepPreview(-1)}
-                      className="flex h-[22px] items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[9px] text-[var(--text-primary)] hover:border-[var(--accent-focus)]"
+                      className="flex h-[22px] items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[10px] text-[var(--text-primary)] hover:border-[var(--accent-focus)]"
                     >
                       <ChevronLeft className="h-3 w-3" />
                     </button>
@@ -495,7 +495,7 @@ export function ImageSequencePanel({
                       aria-pressed={previewPlaying}
                       title={previewPlaying ? "プレビューを停止" : "連番をプレビュー再生"}
                       onClick={() => setPreviewPlaying((v) => !v)}
-                      className={`flex h-[22px] items-center justify-center gap-0.5 rounded-[2px] border text-[9px] font-medium ${
+                      className={`flex h-[22px] items-center justify-center gap-0.5 rounded-[2px] border text-[10px] font-medium ${
                         previewPlaying
                           ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                           : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:border-[var(--accent-focus)]"
@@ -512,7 +512,7 @@ export function ImageSequencePanel({
                       data-testid="image-sequence-step-next-btn"
                       title="1コマ進める"
                       onClick={() => handleStepPreview(1)}
-                      className="flex h-[22px] items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[9px] text-[var(--text-primary)] hover:border-[var(--accent-focus)]"
+                      className="flex h-[22px] items-center justify-center rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] text-[10px] text-[var(--text-primary)] hover:border-[var(--accent-focus)]"
                     >
                       <ChevronRight className="h-3 w-3" />
                     </button>
@@ -534,14 +534,14 @@ export function ImageSequencePanel({
               {activeSequence.missingIndices.length > 0 && (
                 <div
                   data-testid="image-sequence-missing-banner"
-                  className="flex items-start gap-1.5 rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-2 py-1.5 text-[9.5px] text-[var(--tone-amber-fg)]"
+                  className="flex items-start gap-1.5 rounded-[2px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-2 py-1.5 text-[10px] text-[var(--tone-amber-fg)]"
                 >
                   <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                   <div className="min-w-0">
                     <div className="font-semibold">
                       欠番を検知: {activeSequence.missingIndices.map((n) => `#${n}`).join(", ")}
                     </div>
-                    <div className="text-[9px] opacity-90">
+                    <div className="text-[10px]">
                       無断で詰めずに総尺 {activeSequence.totalSlots}{" "}
                       コマを保っています。扱いを選んでください。
                     </div>
@@ -551,7 +551,7 @@ export function ImageSequencePanel({
 
               {/* Gap Policy Selector */}
               <div className="space-y-1">
-                <div className="text-[9.5px] font-medium text-[var(--text-secondary)]">
+                <div className="text-[10px] font-medium text-[var(--text-secondary)]">
                   欠番の扱い
                 </div>
                 <div className="grid grid-cols-3 gap-1">
@@ -565,7 +565,7 @@ export function ImageSequencePanel({
                         aria-pressed={selected}
                         title={opt.hint}
                         onClick={() => handleSelectGapPolicy(opt.value)}
-                        className={`rounded-[2px] border px-1.5 py-1 text-center text-[9.5px] font-medium transition-colors ${
+                        className={`rounded-[2px] border px-1.5 py-1 text-center text-[10px] font-medium transition-colors ${
                           selected
                             ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                             : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)]"
@@ -595,13 +595,13 @@ export function ImageSequencePanel({
                         }
                       }}
                       placeholder="例: gap_placeholder.png"
-                      className="h-[22px] min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[9.5px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
+                      className="h-[22px] min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
                     />
                     <button
                       type="button"
                       data-testid="gap-substitute-pick-btn"
                       onClick={() => substituteFileRef.current?.click()}
-                      className="h-[22px] shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[9px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)]"
+                      className="h-[22px] shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)]"
                     >
                       選択
                     </button>
@@ -611,9 +611,9 @@ export function ImageSequencePanel({
 
               {/* Numeric Frame List + Single-Frame Replacement */}
               <div className="space-y-1">
-                <div className="flex items-center justify-between text-[9.5px] text-[var(--text-secondary)]">
+                <div className="flex items-center justify-between text-[10px] text-[var(--text-secondary)]">
                   <span className="font-medium">連番コマ一覧（数値順・1枚差替）</span>
-                  <span className="text-[9px] text-[var(--text-muted)]">他コマ位置不変</span>
+                  <span className="text-[10px] text-[var(--text-muted)]">他コマ位置不変</span>
                 </div>
                 <div
                   data-testid="image-sequence-slot-list"
@@ -636,7 +636,7 @@ export function ImageSequencePanel({
                         key={slot.number}
                         data-testid={`sequence-slot-${slot.number}`}
                         data-slot-kind={slot.kind}
-                        className={`flex items-center gap-1.5 rounded-[2px] border px-1.5 py-1 text-[9.5px] ${
+                        className={`flex items-center gap-1.5 rounded-[2px] border px-1.5 py-1 text-[10px] ${
                           slot.isMissingSlot
                             ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)]/50"
                             : "border-[var(--border-subtle)] bg-[var(--bg-surface)]"
@@ -646,7 +646,7 @@ export function ImageSequencePanel({
                           #{slot.number}
                         </span>
                         <span
-                          className={`shrink-0 rounded-[2px] px-1 py-0.5 text-[8.5px] font-medium ${
+                          className={`shrink-0 rounded-[2px] px-1 py-0.5 text-[10px] font-medium ${
                             slot.isMissingSlot
                               ? "bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
                               : "bg-[var(--bg-panel)] text-[var(--text-secondary)]"
@@ -665,7 +665,7 @@ export function ImageSequencePanel({
                             setReplacingFrameNumber(slot.number);
                             replaceFileRef.current?.click();
                           }}
-                          className="flex h-5 shrink-0 items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[8.5px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)]"
+                          className="flex h-5 shrink-0 items-center gap-0.5 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)]"
                         >
                           <RefreshCw className="h-2.5 w-2.5" />
                           <span>差替</span>
@@ -678,12 +678,12 @@ export function ImageSequencePanel({
 
               {/* Transparent PNG Sequence Export */}
               <div className="space-y-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2">
-                <div className="text-[9.5px] font-semibold text-[var(--text-primary)]">
+                <div className="text-[10px] font-semibold text-[var(--text-primary)]">
                   透過PNG連番として書き戻し
                 </div>
                 <div className="grid grid-cols-2 gap-1.5">
                   <label className="space-y-0.5">
-                    <span className="block text-[9px] text-[var(--text-muted)]">
+                    <span className="block text-[10px] text-[var(--text-muted)]">
                       ファイル接頭辞
                     </span>
                     <input
@@ -691,16 +691,16 @@ export function ImageSequencePanel({
                       data-testid="png-seq-export-prefix-input"
                       value={exportPrefixDraft}
                       onChange={(e) => setExportPrefixDraft(e.target.value)}
-                      className="h-[22px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[9.5px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
+                      className="h-[22px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
                     />
                   </label>
                   <label className="space-y-0.5">
-                    <span className="block text-[9px] text-[var(--text-muted)]">ゼロ埋め桁数</span>
+                    <span className="block text-[10px] text-[var(--text-muted)]">ゼロ埋め桁数</span>
                     <select
                       data-testid="png-seq-export-pad-select"
                       value={exportPadWidth}
                       onChange={(e) => setExportPadWidth(Number.parseInt(e.target.value, 10))}
-                      className="h-[22px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[9.5px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
+                      className="h-[22px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
                     >
                       <option value={0}>なし（1, 2, 10）</option>
                       <option value={3}>3桁（001）</option>
@@ -709,7 +709,7 @@ export function ImageSequencePanel({
                   </label>
                 </div>
                 <label className="block space-y-0.5">
-                  <span className="block text-[9px] text-[var(--text-muted)]">
+                  <span className="block text-[10px] text-[var(--text-muted)]">
                     書き出し先フォルダ
                   </span>
                   <input
@@ -717,10 +717,10 @@ export function ImageSequencePanel({
                     data-testid="png-seq-export-dir-input"
                     value={exportDirDraft}
                     onChange={(e) => setExportDirDraft(e.target.value)}
-                    className="h-[22px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[9.5px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
+                    className="h-[22px] w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
                   />
                 </label>
-                <label className="flex items-center justify-between gap-2 text-[9.5px] text-[var(--text-secondary)]">
+                <label className="flex items-center justify-between gap-2 text-[10px] text-[var(--text-secondary)]">
                   <span>背景を外して透過PNG連番で書き出す</span>
                   <input
                     type="checkbox"

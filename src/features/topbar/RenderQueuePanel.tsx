@@ -180,24 +180,25 @@ function statusBadgeMeta(status: RenderJobStatus): {
       return {
         label: "書き出し中",
         className:
-          "border-[var(--accent-focus)]/60 bg-[var(--accent-tint)] text-[var(--accent-focus)]",
+          "border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]",
       };
     case "completed":
       return {
         label: "完了",
-        className: "border-[var(--status-ok)]/50 bg-[var(--status-ok)]/15 text-[var(--status-ok)]",
+        className:
+          "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]",
       };
     case "failed":
       return {
         label: "失敗",
         className:
-          "border-[var(--status-danger)]/60 bg-[var(--status-danger)]/15 text-[var(--status-danger)]",
+          "border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] text-[var(--btn-danger-fg)]",
       };
     case "cancelled":
       return {
         label: "中止",
         className:
-          "border-[var(--status-warn)]/50 bg-[var(--status-warn)]/15 text-[var(--status-warn)]",
+          "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]",
       };
   }
 }
@@ -530,7 +531,7 @@ export function RenderQueuePanel({
                       data-testid={`render-queue-remove-${job.id}`}
                       disabled={isJobRunning}
                       onClick={() => actions.removeJob(job.id)}
-                      className="flex h-5 w-5 items-center justify-center rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:border-[var(--status-danger)]/50 hover:bg-[var(--status-danger)]/15 hover:text-[var(--status-danger)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                      className="flex h-5 w-5 items-center justify-center rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:border-[var(--btn-danger-border)] hover:bg-[var(--btn-danger-bg)] hover:text-[var(--btn-danger-fg)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
                     >
                       <Trash2 className="h-3 w-3" />
                     </button>
@@ -713,7 +714,7 @@ export function RenderQueuePanel({
                       type="button"
                       data-testid="render-queue-cancel-btn"
                       onClick={onCancelBatch}
-                      className="inline-flex items-center gap-1 rounded-[3px] border border-[var(--status-danger)]/60 bg-[var(--status-danger)]/15 px-2.5 py-1 text-[10px] font-semibold text-[var(--status-danger)] hover:bg-[var(--status-danger)]/25"
+                      className="inline-flex items-center gap-1 rounded-[3px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-2.5 py-1 text-[10px] font-semibold text-[var(--btn-danger-fg)] hover:bg-[var(--btn-danger-bg-hover)]"
                     >
                       <Square className="h-3 w-3" />
                       <span>中止</span>
