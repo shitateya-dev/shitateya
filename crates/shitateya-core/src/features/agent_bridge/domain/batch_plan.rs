@@ -3,7 +3,8 @@ use serde_json::{json, Map, Value};
 
 use super::catalog_discovery::is_discovery_meta_tool;
 use super::error_hints::{
-    format_missing_id_hint, format_unknown_parameter_hint, suggest_candidates,
+    format_missing_id_hint, format_out_of_range_hint, format_unknown_parameter_hint,
+    suggest_candidates,
 };
 use super::{validate_tool_unknown_keys, AgentBridgeError, McpToolDescriptor};
 
@@ -367,6 +368,12 @@ pub fn validate_batch_edit_envelope(
                 json_type_label(steps_val)
             )));
         };
+        if arr.len() > MAX_BATCH_STEPS {
+            return Err(AgentBridgeError::InvalidRequest(format!(
+                "Batch plan exceeds maximum allowed steps ({MAX_BATCH_STEPS}): got {}",
+                arr.len()
+            )));
+        }
         const ALLOWED_STEP_KEYS: &[&str] = &["arguments", "label", "tool"];
         for (idx, step) in arr.iter().enumerate() {
             let Some(step_obj) = step.as_object() else {
@@ -529,11 +536,12 @@ fn validate_single_step(
     let accepts_project_path = required_fields.iter().any(|field| field == "project_path")
         || properties.is_some_and(|props| props.contains_key("project_path"));
     if accepts_project_path {
-        let missing_project_path = resolved_args
-            .get("project_path")
-            .and_then(Value::as_str)
-            .is_none_or(|value| value.trim().is_empty());
-        if missing_project_path {
+        let should_inherit_project_path = match resolved_args.get("project_path") {
+            None | Some(Value::Null) => true,
+            Some(Value::String(value)) => value.trim().is_empty(),
+            Some(_) => false,
+        };
+        if should_inherit_project_path {
             if let Some(default_path) = shared_project_path {
                 resolved_args.insert(
                     "project_path".to_string(),
@@ -653,25 +661,62 @@ fn validate_value_against_property(
         }
     }
 
+    if let Some(actual) = value.as_f64() {
+        let min_bound = prop_schema.get("minimum").and_then(Value::as_f64);
+        let max_bound = prop_schema.get("maximum").and_then(Value::as_f64);
+        let below_min = min_bound.is_some_and(|min| actual < min);
+        let above_max = max_bound.is_some_and(|max| actual > max);
+        if below_min || above_max {
+            let msg = match (min_bound, max_bound) {
+                (Some(min), Some(max)) => format_out_of_range_hint(field, actual, min, max, None),
+                (Some(min), None) => {
+                    format!("parameter '{field}' must be >= {min}, got {actual}")
+                }
+                (None, Some(max)) => {
+                    format!("parameter '{field}' must be <= {max}, got {actual}")
+                }
+                (None, None) => unreachable!("checked above"),
+            };
+            return Some(msg);
+        }
+    }
+
     if let Some(arr) = value.as_array() {
+        if let Some(min_items) = prop_schema.get("minItems").and_then(Value::as_u64) {
+            if (arr.len() as u64) < min_items {
+                return Some(format!(
+                    "parameter '{field}' must contain at least {min_items} item(s), got {}",
+                    arr.len()
+                ));
+            }
+        }
+        if let Some(max_items) = prop_schema.get("maxItems").and_then(Value::as_u64) {
+            if (arr.len() as u64) > max_items {
+                return Some(format!(
+                    "parameter '{field}' must contain at most {max_items} item(s), got {}",
+                    arr.len()
+                ));
+            }
+        }
+
         let item_type = prop_schema
             .get("items")
             .and_then(|items| items.get("type"))
             .and_then(Value::as_str);
-        if item_type == Some("string") {
+        if let Some(expected_item_type) = item_type {
             for (idx, item) in arr.iter().enumerate() {
-                if !item.is_string() {
+                let (valid, expected_label) = match expected_item_type {
+                    "string" => (item.is_string(), "a string"),
+                    "number" => (item.as_f64().is_some_and(f64::is_finite), "a finite number"),
+                    "integer" => (item.as_u64().is_some(), "a non-negative integer"),
+                    "boolean" => (item.is_boolean(), "a boolean"),
+                    "object" => (item.is_object(), "an object"),
+                    "array" => (item.is_array(), "an array"),
+                    _ => (true, expected_item_type),
+                };
+                if !valid {
                     return Some(format!(
-                        "parameter '{field}[{idx}]' must be a string, got {} {item}",
-                        json_type_label(item)
-                    ));
-                }
-            }
-        } else if item_type == Some("number") {
-            for (idx, item) in arr.iter().enumerate() {
-                if !item.as_f64().is_some_and(f64::is_finite) {
-                    return Some(format!(
-                        "parameter '{field}[{idx}]' must be a finite number, got {} {item}",
+                        "parameter '{field}[{idx}]' must be {expected_label}, got {} {item}",
                         json_type_label(item)
                     ));
                 }
