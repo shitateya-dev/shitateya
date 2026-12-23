@@ -14,7 +14,7 @@
 - `photo-inspector-header` および `photo-inspector-scroll-area` の構造（`photo-inspector-subtabs-260.test.ts` の検査対象）を維持する。
 - `savedSelectionsVisible` は `activeCategory === "effects" || allSectionsMode || savedSelectionsOpen` で切り替え、別カテゴリへ移動しセクションが閉じているときは非表示とする。
 - `project === null` のときは保存・読み込み・加工・管理・JSON 取込を `disabled` とし、`selectedLayer === null` のときは「レイヤーマスクへ適用」のみ `disabled` として明確な案内を表示する。
-- 選択チャンネルの実体は正確な 8bit アルファマスク（0..255）として損失なく表現し、永続化・JSON 共有時は可逆 RLE 圧縮（`alphaMaskRle`）で保持する。最大対応寸法は一辺 `2048px`、総画素数 `1,048,576px`（1MP）までとし、超過は安全に拒否する。
+- 選択チャンネルの実体は正確な 8bit アルファマスク（0..255）として損失なく表現し、永続化・JSON 共有時は可逆 RLE 圧縮（`alphaMaskRle`）で保持する。最大対応寸法は一辺 `4096px`、総画素数 `8,294,400px`（4K UHD、既定 `1920x1080` を完全網羅）までとし、超過は安全に拒否する。
 - 永続化はフロントエンドの `projectId` 別 `localStorage`（読み戻し検証・失敗時ロールバック付き）で完結させ、後続 PR で Rust `.sht` 永続化・MCP 連携へ拡張できるドメイン構造にする。
 - 本変更はフロントエンド完結であり、Rust ビルドや Tauri IPC 契約の変更は行わない。
 
@@ -96,7 +96,7 @@
    - ネスト深さ `16`（許可）と `17`（拒否）
    - 総ノード数 `10,000`（許可）と `10,001`（拒否）
    - 生 JSON 文字列のキー位置に `__proto__` / `constructor` / `prototype` または制御文字（`\u0000`〜`\u001f`）を含む JSON
-   - `alphaMask` 長さ不一致（`decoded.length !== width * height`）、巨大寸法乗算（`width * height > 1_048_576`）、`bounds` 範囲外、非有限数値、パック内同名重複
+   - `alphaMask` 長さ不一致（`decoded.length !== width * height`）、巨大寸法乗算（`width * height > 8_294_400`）、`bounds` 範囲外、非有限数値、パック内同名重複
    - 空配列または全件スキーマ違反で有効エントリが **0 件** になった JSON（明確に拒否）
    - 既存一覧と全件重複時に重複ポリシー `skip` を選んだ場合（エラーではなく成功扱い・`skipped > 0` 表示）
 3. **期待結果**:
