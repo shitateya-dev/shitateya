@@ -1520,14 +1520,15 @@ pub(crate) fn collect_audio_tracks(
         });
     }
 
+    let any_solo = sequence
+        .tracks
+        .iter()
+        .any(|t| (t.kind.is_audio() || t.kind == TrackKind::Video) && t.solo);
+
     // Embedded audio from video clips placed on video tracks (treated as dialogue /
     // production sound: included in FullMix & VoiceOnly, excluded in MusicOnly).
     // Clips with an explicit AudioSplitEdit are handled below so they are never doubled.
     if mix_preset != AudioMixPreset::MusicOnly {
-        let any_solo = sequence
-            .tracks
-            .iter()
-            .any(|t| (t.kind.is_audio() || t.kind == TrackKind::Video) && t.solo);
         for track in &sequence.tracks {
             if !is_visual_track_renderable(track) || (any_solo && !track.solo) {
                 continue;
@@ -1604,9 +1605,13 @@ pub(crate) fn collect_audio_tracks(
                 continue;
             }
             // Clip mute silences all of that clip's sound, detached split audio included.
+            // Solo filters both attached and detached split audio by the linked video track.
             // Detached audio has left the video track, so only an attached split follows
-            // the video track's mute.
-            if clip.muted || (!edit.detached && track.muted) {
+            // the video track's visibility and mute state.
+            if clip.muted
+                || (any_solo && !track.solo)
+                || (!edit.detached && !is_visual_track_renderable(track))
+            {
                 continue;
             }
             let source_path = edit
