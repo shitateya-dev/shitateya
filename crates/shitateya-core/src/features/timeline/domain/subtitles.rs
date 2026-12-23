@@ -371,16 +371,25 @@ pub fn import_cues_from_srt(raw_srt: &str) -> Result<Vec<SubtitleCue>, TimelineE
     let mut cues = Vec::new();
     let mut seq_num = 1usize;
 
-    for block in normalized.split("\n\n") {
-        let lines: Vec<&str> = block
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty())
-            .collect();
-        if lines.is_empty() {
-            continue;
+    // Split on any blank or whitespace-only line (including spaces, tabs, full-width spaces)
+    // so cues separated by non-empty blank lines never merge into one subtitle.
+    let mut blocks: Vec<Vec<&str>> = Vec::new();
+    let mut current: Vec<&str> = Vec::new();
+    for raw_line in normalized.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() {
+            if !current.is_empty() {
+                blocks.push(std::mem::take(&mut current));
+            }
+        } else {
+            current.push(trimmed);
         }
+    }
+    if !current.is_empty() {
+        blocks.push(current);
+    }
 
+    for lines in blocks {
         let (time_line_idx, time_line) = if lines[0].contains("-->") {
             (0usize, lines[0])
         } else if lines.len() >= 2 && lines[1].contains("-->") {
@@ -838,9 +847,19 @@ fn parse_srt_timestamp(raw: &str) -> Result<u32, TimelineError> {
     let seconds: u32 = parts[2]
         .parse()
         .map_err(|_| TimelineError::InvalidSpec(format!("Invalid SRT seconds in '{raw}'")))?;
-    let millis: u32 = ms_str
+    if ms_str.is_empty() || ms_str.len() > 3 || !ms_str.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(TimelineError::InvalidSpec(format!(
+            "Invalid SRT millis in '{raw}'"
+        )));
+    }
+    let millis_raw: u32 = ms_str
         .parse()
         .map_err(|_| TimelineError::InvalidSpec(format!("Invalid SRT millis in '{raw}'")))?;
+    let millis = match ms_str.len() {
+        1 => millis_raw * 100,
+        2 => millis_raw * 10,
+        _ => millis_raw,
+    };
     if minutes >= 60 || seconds >= 60 || millis >= 1_000 {
         return Err(TimelineError::InvalidSpec(format!(
             "Out-of-range SRT timestamp: '{raw}'"
