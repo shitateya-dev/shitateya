@@ -85,7 +85,7 @@ impl ClipTrackMatteSpec {
                 "トラックマットの型にする素材を選択してください".to_string(),
             ));
         }
-        if matte_id == owner_clip_id {
+        if matte_id == owner_clip_id.trim() {
             return Err(TimelineError::InvalidSpec(
                 "クリップ自身を自分のトラックマット源に指定することはできません".to_string(),
             ));
@@ -133,7 +133,7 @@ pub fn validate_sequence_track_matte(
 
     // 循環参照（A -> B -> A など）を検出して拒否する。
     let mut visited = BTreeSet::new();
-    visited.insert(owner_clip_id.to_string());
+    visited.insert(owner_clip_id.trim().to_string());
     let mut cursor = matte_id.to_string();
     while !cursor.is_empty() {
         if !visited.insert(cursor.clone()) {
@@ -193,7 +193,11 @@ pub fn raw_matte_channel_value(rgba: [u8; 4], mode: TrackMatteMode) -> f32 {
 /// マット強度 `raw`（`0.0..=1.0`）に通常／反転を適用した最終透過係数（`0.0..=1.0`）を返す。
 #[inline]
 pub fn matte_factor_from_channel(raw: f32, mode: TrackMatteMode) -> f32 {
-    let clamped = raw.clamp(0.0, 1.0);
+    let clamped = if raw.is_nan() {
+        0.0
+    } else {
+        raw.clamp(0.0, 1.0)
+    };
     if mode.is_inverted() {
         1.0 - clamped
     } else {
