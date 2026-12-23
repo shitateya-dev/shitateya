@@ -526,6 +526,21 @@ export function inferAspectPresetFromCanvas(width: number, height: number): Proj
   return "landscape_16_9";
 }
 
+const SVG_VECTOR_PATH_RE = /\.svg(?:$|[?#])/i;
+const SVGZ_PATH_RE = /\.svgz(?:$|[?#])/i;
+
+/** Returns `true` when `path` references an uncompressed `.svg` vector file (case-insensitive, excludes `.svgz`). */
+export function isSvgVectorPath(path: string | null | undefined): boolean {
+  if (!path) return false;
+  return SVG_VECTOR_PATH_RE.test(path.trim());
+}
+
+/** Returns `true` when `path` references a gzip-compressed `.svgz` file (case-insensitive). */
+export function isSvgzPath(path: string | null | undefined): boolean {
+  if (!path) return false;
+  return SVGZ_PATH_RE.test(path.trim());
+}
+
 export function formatTrackDisplayName(track: TimelineTrackDto_Serialize, compact = false): string {
   if (track.kind === "subtitle") {
     const match = /(\d+)$/.exec(track.id);

@@ -31,6 +31,7 @@ import {
 } from "react";
 import {
   BUILTIN_TRANSITION_PRESETS,
+  isSvgVectorPath,
   type MediaAssetKind,
   type MediaPoolItem,
 } from "../../app/studioTypes";
@@ -597,7 +598,7 @@ export function MediaPool({
         ref={fileInputRef}
         type="file"
         multiple
-        accept="image/*,video/*,audio/*,.psd,.obj,.glb,.gltf,.stl"
+        accept="image/*,video/*,audio/*,.svg,.psd,.obj,.glb,.gltf,.stl"
         className="hidden"
         onChange={handleFileInputChange}
       />
@@ -975,6 +976,15 @@ export function MediaPool({
                         >
                           {MEDIA_KIND_BADGE_META[displayKind].label}
                         </span>
+                        {displayKind === "photo" && isSvgVectorPath(item.sourcePath) && (
+                          <span
+                            data-testid={`media-svg-badge-${item.id}`}
+                            title="SVG ベクター（拡大・縮小しても劣化せず非破壊再描画）"
+                            className="shrink-0 rounded-[2px] border border-[var(--tone-cyan-border)] bg-[var(--tone-cyan-bg)] px-1 py-[0.5px] text-[10px] font-semibold leading-tight text-[var(--tone-cyan-fg)]"
+                          >
+                            SVG
+                          </span>
+                        )}
                         <span className="truncate text-[11px] font-medium text-[var(--text-primary)]">
                           {item.name}
                         </span>

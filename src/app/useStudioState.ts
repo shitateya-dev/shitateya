@@ -3384,7 +3384,7 @@ export function useStudioState(
   const addMediaAssetsViaDialog = useCallback(async () => {
     if (!project) return;
     const picked = await client.pickMultipleFilePaths({
-      title: "メディアを追加（写真・動画・音声・PSD・3D）",
+      title: "メディアを追加（写真・SVG・動画・音声・PSD・3D）",
       dialogKind: "media_import",
       filters: [
         {
@@ -3395,6 +3395,7 @@ export function useStudioState(
             "jpeg",
             "webp",
             "avif",
+            "svg",
             "bmp",
             "tif",
             "tiff",
@@ -3471,6 +3472,14 @@ export function useStudioState(
     async (file: File) => {
       if (!project) return;
       const sourcePath = `local://${file.name}`;
+      const mediaRes = await runAction(() =>
+        client.addMediaAssets({ projectId: project.id, paths: [sourcePath] }),
+      );
+      if (!mediaRes) {
+        return;
+      }
+      setProject(mediaRes.project);
+
       if (typeof FileReader !== "undefined") {
         const reader = new FileReader();
         reader.onload = () => {
@@ -3479,13 +3488,6 @@ export function useStudioState(
           }
         };
         reader.readAsDataURL(file);
-      }
-
-      const mediaRes = await runAction(() =>
-        client.addMediaAssets({ projectId: project.id, paths: [sourcePath] }),
-      );
-      if (mediaRes) {
-        setProject(mediaRes.project);
       }
 
       const updated = await runAction(
@@ -3623,14 +3625,20 @@ export function useStudioState(
   const addImageViaDialog = useCallback(async () => {
     if (!project) return;
     const picked = await client.pickFilePath({
-      title: "画像を追加",
-      filters: [{ name: "Images", extensions: ["png", "jpg", "jpeg", "webp"] }],
+      title: "画像を追加（PNG / JPEG / WebP / SVG）",
+      filters: [{ name: "Images", extensions: ["png", "jpg", "jpeg", "webp", "svg"] }],
       defaultName: "imported_photo.png",
       dialogKind: "media_import",
     });
     if (!picked) return;
     const name = picked.split(/[\\/]/).pop() || "Image Layer";
-    await client.addMediaAssets({ projectId: project.id, paths: [picked] }).catch(() => {});
+    const mediaRes = await runAction(() =>
+      client.addMediaAssets({ projectId: project.id, paths: [picked] }),
+    );
+    if (!mediaRes) {
+      return;
+    }
+    setProject(mediaRes.project);
     const updated = await runAction(
       () =>
         client.addLayer({

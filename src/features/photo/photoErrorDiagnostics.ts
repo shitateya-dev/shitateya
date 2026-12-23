@@ -26,8 +26,8 @@ export interface ExtractedBackendError {
 }
 
 const IMAGE_FILE_PATH_RE =
-  /(?:[A-Za-z]:\\|\/|local:\/\/)[^\s'""「」()（）]+?\.(?:png|jpe?g|webp|psd|gif|bmp|tiff?|avif)/i;
-const QUOTED_PATH_RE = /['"「]([^'"」]+\.(?:png|jpe?g|webp|psd|gif|bmp|tiff?|avif))['"」]/i;
+  /(?:[A-Za-z]:\\|\/|local:\/\/)[^\s'""「」()（）]+?\.(?:png|jpe?g|webp|psd|gif|bmp|tiff?|avif|svgz?)/i;
+const QUOTED_PATH_RE = /['"「]([^'"」]+\.(?:png|jpe?g|webp|psd|gif|bmp|tiff?|avif|svgz?))['"」]/i;
 const SINGLE_QUOTED_TARGET_RE = /['"]([^'"]+)['"]/;
 const SEARCHED_LOCATION_RE = /探した場所:\s*([^）)]+)/;
 const FONT_FAMILY_RE =
@@ -278,6 +278,9 @@ function isCorruptOrMissingAssetError(
     lower.includes("unsupported image") ||
     lower.includes("decoding error") ||
     lower.includes("psd") ||
+    lower.includes("svg") ||
+    lower.includes("svgz") ||
+    message.includes("ベクター") ||
     message.includes("壊れた画像") ||
     message.includes("画像ファイル") ||
     message.includes("画像を読み込め") ||

@@ -414,7 +414,7 @@ export function TopBar({
       <input
         ref={imageInputRef}
         type="file"
-        accept="image/png,image/jpeg,image/webp"
+        accept="image/png,image/jpeg,image/webp,image/svg+xml,.svg"
         className="hidden"
         onChange={onImageFileChange}
       />
