@@ -69,11 +69,14 @@ pub fn compute_eq_frequency_response(
         .map(|frequency_hz| {
             let mut total_db = 0.0;
             for biquad in &active_biquads {
-                total_db += biquad.magnitude_db_at(frequency_hz, sr);
+                let mag_db = biquad.magnitude_db_at(frequency_hz, sr);
+                if mag_db.is_finite() {
+                    total_db += mag_db;
+                }
             }
             FrequencyResponsePoint {
                 frequency_hz,
-                magnitude_db: total_db,
+                magnitude_db: if total_db.is_finite() { total_db } else { 0.0 },
             }
         })
         .collect()
@@ -90,8 +93,20 @@ struct BiquadCoeffs {
 
 impl BiquadCoeffs {
     fn from_eq_band(band: &EqBand, sample_rate: f64) -> Option<Self> {
+        if !sample_rate.is_finite()
+            || sample_rate <= 0.0
+            || !band.frequency_hz.is_finite()
+            || !band.gain_db.is_finite()
+            || !band.q.is_finite()
+        {
+            return None;
+        }
         let nyquist = sample_rate * 0.5;
-        if band.frequency_hz <= 0.0 || band.frequency_hz >= nyquist || band.q <= 0.0 {
+        if band.frequency_hz <= 0.0
+            || band.frequency_hz >= nyquist
+            || band.q < 1e-6
+            || band.gain_db.abs() > 240.0
+        {
             return None;
         }
         let w0 = 2.0 * PI * band.frequency_hz / sample_rate;
@@ -99,6 +114,9 @@ impl BiquadCoeffs {
         let sin_w0 = w0.sin();
         let alpha = sin_w0 / (2.0 * band.q);
         let a = 10.0_f64.powf(band.gain_db / 40.0);
+        if !alpha.is_finite() || !a.is_finite() || a <= 1e-9 {
+            return None;
+        }
 
         let (b0, b1, b2, a0, a1, a2) = match band.band_type {
             EqBandType::HighPass => (
@@ -141,20 +159,34 @@ impl BiquadCoeffs {
             }
         };
 
-        if a0.abs() < 1e-12 {
+        if !a0.is_finite() || a0.abs() < 1e-12 {
             return None;
         }
-        Some(Self {
+        let coeffs = Self {
             b0: b0 / a0,
             b1: b1 / a0,
             b2: b2 / a0,
             a1: a1 / a0,
             a2: a2 / a0,
-        })
+        };
+        (coeffs.b0.is_finite()
+            && coeffs.b1.is_finite()
+            && coeffs.b2.is_finite()
+            && coeffs.a1.is_finite()
+            && coeffs.a2.is_finite())
+        .then_some(coeffs)
     }
 
     fn magnitude_db_at(&self, frequency_hz: f64, sample_rate: f64) -> f64 {
-        let w = 2.0 * PI * frequency_hz / sample_rate;
+        if !frequency_hz.is_finite()
+            || frequency_hz < 0.0
+            || !sample_rate.is_finite()
+            || sample_rate <= 0.0
+        {
+            return 0.0;
+        }
+        let clamped_freq = frequency_hz.min(sample_rate * 0.5);
+        let w = 2.0 * PI * clamped_freq / sample_rate;
         let phi = (w * 0.5).sin().powi(2);
 
         let num = (self.b0 + self.b1 + self.b2).powi(2)
@@ -164,10 +196,15 @@ impl BiquadCoeffs {
             - 4.0 * (self.a1 + 4.0 * self.a2 + self.a1 * self.a2) * phi
             + 16.0 * self.a2 * phi * phi;
 
-        if den <= 1e-18 || num <= 1e-18 {
+        if !num.is_finite() || !den.is_finite() || den <= 1e-18 || num <= 1e-18 {
             return -120.0;
         }
-        10.0 * (num / den).max(1e-12).log10()
+        let db = 10.0 * (num / den).max(1e-12).log10();
+        if db.is_finite() {
+            db
+        } else {
+            0.0
+        }
     }
 }
 
@@ -295,8 +332,12 @@ fn compute_welch_spectrum(
         let mut re = vec![0.0_f64; FFT_SIZE];
         let mut im = vec![0.0_f64; FFT_SIZE];
         let available = (mono.len() - offset).min(FFT_SIZE);
-        for i in 0..available {
-            re[i] = mono[offset + i] * window[i];
+        for ((dst, &sample), &w) in re
+            .iter_mut()
+            .zip(mono[offset..offset + available].iter())
+            .zip(window.iter())
+        {
+            *dst = sample * w;
         }
         fft_in_place(&mut re, &mut im);
 
@@ -356,7 +397,7 @@ fn compute_welch_spectrum(
     let mut peak_bin = min_bin;
     let mut peak_power = 0.0_f64;
     for (bin, &power) in avg_power.iter().enumerate().take(HALF).skip(min_bin) {
-        if power > peak_power {
+        if power.is_finite() && power > peak_power {
             peak_power = power;
             peak_bin = bin;
         }

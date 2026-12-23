@@ -1,11 +1,13 @@
 use std::fs;
 use std::path::Path;
+use std::process::Stdio;
 
 use crate::features::audio_dsp::application::ports::{
     AudioAnalysisReport, AudioAnalysisWindow, AudioProcessRequest, AudioProcessorPort,
 };
 use crate::features::audio_dsp::domain::{
-    analyze_pcm_signal, AudioDspError, DEFAULT_SAMPLE_RATE_HZ,
+    analyze_pcm_signal, AudioDspError, DEFAULT_SAMPLE_RATE_HZ, MAX_SAMPLE_RATE_HZ,
+    MIN_SAMPLE_RATE_HZ,
 };
 use crate::media_binaries::{is_media_binary_available, media_command, MediaBinary};
 
@@ -26,6 +28,7 @@ impl FfmpegAudioProcessor {
             return (DEFAULT_SAMPLE_RATE_HZ, 2);
         };
         let output = cmd
+            .stdin(Stdio::null())
             .args([
                 "-v",
                 "error",
@@ -64,6 +67,13 @@ impl FfmpegAudioProcessor {
 
 impl AudioProcessorPort for FfmpegAudioProcessor {
     fn process_audio(&self, request: &AudioProcessRequest) -> Result<(), AudioDspError> {
+        if !(MIN_SAMPLE_RATE_HZ..=MAX_SAMPLE_RATE_HZ).contains(&request.sample_rate_hz) {
+            return Err(AudioDspError::InvalidConfig(format!(
+                "sample_rate_hz ({}) must be within {MIN_SAMPLE_RATE_HZ}..={MAX_SAMPLE_RATE_HZ}",
+                request.sample_rate_hz
+            )));
+        }
+
         let input = Path::new(&request.input_path);
         if !input.is_file() {
             return Err(AudioDspError::InvalidConfig(format!(
@@ -87,7 +97,8 @@ impl AudioProcessorPort for FfmpegAudioProcessor {
         let mut cmd = media_command(MediaBinary::Ffmpeg)
             .map_err(|err| AudioDspError::EngineUnavailable(err.to_string()))?;
 
-        cmd.args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
+        cmd.stdin(Stdio::null())
+            .args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
             .arg(input)
             .arg("-vn");
 
@@ -120,6 +131,10 @@ impl AudioProcessorPort for FfmpegAudioProcessor {
         input_path: &str,
         window: Option<AudioAnalysisWindow>,
     ) -> Result<AudioAnalysisReport, AudioDspError> {
+        if let Some(win) = window {
+            win.validate()?;
+        }
+
         let input = Path::new(input_path);
         if !input.is_file() {
             return Err(AudioDspError::InvalidConfig(format!(
@@ -132,7 +147,8 @@ impl AudioProcessorPort for FfmpegAudioProcessor {
         let mut cmd = media_command(MediaBinary::Ffmpeg)
             .map_err(|err| AudioDspError::EngineUnavailable(err.to_string()))?;
 
-        cmd.args(["-hide_banner", "-loglevel", "error", "-i"])
+        cmd.stdin(Stdio::null())
+            .args(["-hide_banner", "-loglevel", "error", "-i"])
             .arg(input)
             .arg("-vn");
 

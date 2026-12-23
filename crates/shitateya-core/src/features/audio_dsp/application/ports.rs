@@ -18,6 +18,33 @@ pub struct AudioAnalysisWindow {
     pub end_sec: Option<f64>,
 }
 
+impl AudioAnalysisWindow {
+    pub fn validate(self) -> Result<(), AudioDspError> {
+        if let Some(start) = self.start_sec {
+            if !start.is_finite() || start < 0.0 {
+                return Err(AudioDspError::InvalidConfig(format!(
+                    "analysis window start_sec ({start}) must be finite and >= 0"
+                )));
+            }
+        }
+        if let Some(end) = self.end_sec {
+            if !end.is_finite() || end <= 0.0 {
+                return Err(AudioDspError::InvalidConfig(format!(
+                    "analysis window end_sec ({end}) must be finite and > 0"
+                )));
+            }
+        }
+        if let (Some(start), Some(end)) = (self.start_sec, self.end_sec) {
+            if end <= start {
+                return Err(AudioDspError::InvalidConfig(format!(
+                    "analysis window end_sec ({end}) must be greater than start_sec ({start})"
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Real measured loudness, stereo balance, and frequency-band energy report.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AudioAnalysisReport {
