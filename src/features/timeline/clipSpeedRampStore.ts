@@ -455,22 +455,32 @@ export const clipSpeedRampActions = {
     config: SpeedRampConfig,
     sourceDurationMs?: number,
   ): ClipSpeedRampState {
+    const existing = storeSnapshot.byClipId[clipId];
+    const resolvedSourceMs =
+      sourceDurationMs !== undefined
+        ? sanitizeSourceDurationMs(sourceDurationMs)
+        : (existing?.baseSourceDurationMs ?? 1000);
+    const normalized = normalizeSpeedRampConfig(config, resolvedSourceMs);
+    if (!existing) {
+      const defaultCfg = createDefaultSpeedRampConfig();
+      if (areSpeedRampConfigsEqual(defaultCfg, normalized)) {
+        return createDefaultClipSpeedRampState(clipId, resolvedSourceMs);
+      }
+    } else if (
+      existing.baseSourceDurationMs === resolvedSourceMs &&
+      areSpeedRampConfigsEqual(existing.config, normalized)
+    ) {
+      return existing;
+    }
     return updateClipEntry(
       clipId,
       sourceDurationMs,
-      (current) => {
-        const resolvedSourceMs =
-          sourceDurationMs !== undefined
-            ? sanitizeSourceDurationMs(sourceDurationMs)
-            : current.baseSourceDurationMs;
-        const normalized = normalizeSpeedRampConfig(config, resolvedSourceMs);
-        return {
-          ...current,
-          baseSourceDurationMs: resolvedSourceMs,
-          config: normalized,
-          applied: false,
-        };
-      },
+      (current) => ({
+        ...current,
+        baseSourceDurationMs: resolvedSourceMs,
+        config: normalized,
+        applied: false,
+      }),
       { recordHistory: true },
     );
   },
@@ -553,6 +563,13 @@ export const clipSpeedRampActions = {
     interpolation: FrameInterpolationMode,
     sourceDurationMs?: number,
   ): ClipSpeedRampState {
+    const existing = storeSnapshot.byClipId[clipId];
+    if (existing && existing.config.interpolation === interpolation) {
+      const sameDuration =
+        sourceDurationMs === undefined ||
+        sanitizeSourceDurationMs(sourceDurationMs) === existing.baseSourceDurationMs;
+      if (sameDuration) return existing;
+    }
     return updateClipEntry(
       clipId,
       sourceDurationMs,
@@ -702,6 +719,19 @@ export const clipSpeedRampActions = {
     const resolvedRetimedMs = sanitizeSourceDurationMs(retimedDurationMs);
     const normalized = normalizeSpeedRampConfig(config, resolvedSourceMs);
     const effectiveSpeed = Number(clampSpeed(resolvedSourceMs / resolvedRetimedMs).toFixed(3));
+    const nextRetimed = applied ? resolvedRetimedMs : null;
+    const nextEffective = applied ? effectiveSpeed : 1.0;
+    const existing = storeSnapshot.byClipId[clipId];
+    if (
+      existing &&
+      existing.baseSourceDurationMs === resolvedSourceMs &&
+      existing.applied === applied &&
+      existing.lastAppliedRetimedDurationMs === nextRetimed &&
+      Math.abs(existing.lastEffectiveSpeed - nextEffective) < 1e-6 &&
+      areSpeedRampConfigsEqual(existing.config, normalized)
+    ) {
+      return existing;
+    }
     return updateClipEntry(
       clipId,
       resolvedSourceMs,
@@ -710,8 +740,8 @@ export const clipSpeedRampActions = {
         config: normalized,
         baseSourceDurationMs: resolvedSourceMs,
         applied,
-        lastAppliedRetimedDurationMs: applied ? resolvedRetimedMs : null,
-        lastEffectiveSpeed: applied ? effectiveSpeed : 1.0,
+        lastAppliedRetimedDurationMs: nextRetimed,
+        lastEffectiveSpeed: nextEffective,
       }),
       { recordHistory: false },
     );

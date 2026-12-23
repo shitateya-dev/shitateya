@@ -154,8 +154,12 @@ function updateProject(
   notice?: BoneDeformEvalStoreState["lastNotice"],
 ): BoneDeformProjectState {
   const scope = normalizeBoneDeformProjectScope(projectId);
-  const prev = state.byProject[scope] ?? createDefaultBoneDeformProjectState();
+  const existing = state.byProject[scope];
+  const prev = existing ?? createDefaultBoneDeformProjectState();
   const next = updater(prev);
+  if (next === prev && notice === undefined) {
+    return prev;
+  }
   const nextByProject = {
     ...state.byProject,
     [scope]: next,
@@ -215,16 +219,22 @@ export const boneDeformEvalActions = {
   },
 
   setActiveMethod(method: BoneDeformMethod, projectId?: string | null): void {
-    updateProject(projectId, (prev) => ({ ...prev, activeMethod: method }));
+    updateProject(projectId, (prev) =>
+      prev.activeMethod === method ? prev : { ...prev, activeMethod: method },
+    );
   },
 
   setCompareViewMode(mode: BoneCompareViewMode, projectId?: string | null): void {
-    updateProject(projectId, (prev) => ({ ...prev, compareViewMode: mode }));
+    updateProject(projectId, (prev) =>
+      prev.compareViewMode === mode ? prev : { ...prev, compareViewMode: mode },
+    );
   },
 
   setSplitPercent(splitPercent: number, projectId?: string | null): void {
     const clamped = Math.max(10, Math.min(90, Math.round(splitPercent)));
-    updateProject(projectId, (prev) => ({ ...prev, splitPercent: clamped }));
+    updateProject(projectId, (prev) =>
+      prev.splitPercent === clamped ? prev : { ...prev, splitPercent: clamped },
+    );
   },
 
   setOverlayOptions(
@@ -235,12 +245,24 @@ export const boneDeformEvalActions = {
     }>,
     projectId?: string | null,
   ): void {
-    updateProject(projectId, (prev) => ({
-      ...prev,
-      showBoneOverlay: patch.showBoneOverlay ?? prev.showBoneOverlay,
-      showMeshGrid: patch.showMeshGrid ?? prev.showMeshGrid,
-      showDefectOverlay: patch.showDefectOverlay ?? prev.showDefectOverlay,
-    }));
+    updateProject(projectId, (prev) => {
+      const nextBone = patch.showBoneOverlay ?? prev.showBoneOverlay;
+      const nextMesh = patch.showMeshGrid ?? prev.showMeshGrid;
+      const nextDefect = patch.showDefectOverlay ?? prev.showDefectOverlay;
+      if (
+        nextBone === prev.showBoneOverlay &&
+        nextMesh === prev.showMeshGrid &&
+        nextDefect === prev.showDefectOverlay
+      ) {
+        return prev;
+      }
+      return {
+        ...prev,
+        showBoneOverlay: nextBone,
+        showMeshGrid: nextMesh,
+        showDefectOverlay: nextDefect,
+      };
+    });
   },
 
   setLiveAngles(patch: Partial<JointAngles>, projectId?: string | null): void {
@@ -250,6 +272,13 @@ export const boneDeformEvalActions = {
         elbowDeg: patch.elbowDeg ?? prev.liveAngles.elbowDeg,
         wristDeg: patch.wristDeg ?? prev.liveAngles.wristDeg,
       });
+      if (
+        nextAngles.shoulderDeg === prev.liveAngles.shoulderDeg &&
+        nextAngles.elbowDeg === prev.liveAngles.elbowDeg &&
+        nextAngles.wristDeg === prev.liveAngles.wristDeg
+      ) {
+        return prev;
+      }
       return {
         ...prev,
         liveAngles: nextAngles,
@@ -355,6 +384,9 @@ export const boneDeformEvalActions = {
       emit();
       return result;
     }
+    if (result.state === prev) {
+      return result;
+    }
     updateProject(projectId, () => result.state, {
       tone: "success",
       messageJa: result.messageJa,
@@ -400,6 +432,9 @@ export const boneDeformEvalActions = {
       emit();
       return result;
     }
+    if (result.state === prev) {
+      return result;
+    }
     updateProject(projectId, () => result.state, {
       tone: "success",
       messageJa: result.messageJa,
@@ -408,18 +443,22 @@ export const boneDeformEvalActions = {
   },
 
   setSimulationReuseCount(count: number | null, projectId?: string | null): void {
-    updateProject(projectId, (prev) => ({
-      ...prev,
-      simulationReuseCount: count === null ? null : Math.max(1, Math.min(20, Math.round(count))),
-    }));
+    const normalized = count === null ? null : Math.max(1, Math.min(20, Math.round(count)));
+    updateProject(projectId, (prev) =>
+      prev.simulationReuseCount === normalized
+        ? prev
+        : { ...prev, simulationReuseCount: normalized },
+    );
   },
 
   updateManualHandworkMinutes(minutes: number, projectId?: string | null): void {
     if (!Number.isFinite(minutes)) return;
-    updateProject(projectId, (prev) => ({
-      ...prev,
-      manualHandworkMinutesPerScene: Math.max(1, Math.round(minutes * 10) / 10),
-    }));
+    const normalized = Math.max(1, Math.round(minutes * 10) / 10);
+    updateProject(projectId, (prev) =>
+      prev.manualHandworkMinutesPerScene === normalized
+        ? prev
+        : { ...prev, manualHandworkMinutesPerScene: normalized },
+    );
   },
 
   updateMethodTiming(

@@ -26,6 +26,13 @@ import {
   X,
 } from "lucide-react";
 import { type ChangeEvent, type PointerEvent, useEffect, useMemo, useRef, useState } from "react";
+import {
+  createStudioDragSessionController,
+  isImeComposingStudioKey,
+  isPrimaryPointerEvent,
+  type StudioDragSessionController,
+  useStudioRangeSliderDrafts,
+} from "../../app/studioCanvasPointerGuards";
 import { formatTimecode } from "../../app/timecode";
 import {
   buildCutReviewSummaryMarkdown,
@@ -184,15 +191,33 @@ export function CutReviewComparePanel({
   const [draftMarkupKind, setDraftMarkupKind] = useState<CutAnnotationMarkupKind>("pin");
   const [draftPin, setDraftPin] = useState<{ x: number; y: number }>({ x: 0.5, y: 0.42 });
   const [draftMarkup, setDraftMarkup] = useState<CutAnnotationMarkup | undefined>(undefined);
-  const [dragOrigin, setDragOrigin] = useState<{
-    x: number;
-    y: number;
-    versionId: string;
-  } | null>(null);
   const [draftTargetVersionId, setDraftTargetVersionId] = useState<string>("");
   const [draftLocalFrame, setDraftLocalFrame] = useState<number>(0);
   const [draftAssignee, setDraftAssignee] = useState<string>("作画・佐藤");
   const [draftInstruction, setDraftInstruction] = useState<string>("");
+  const copyTimerRef = useRef<number | null>(null);
+  const splitSliderDrafts = useStudioRangeSliderDrafts();
+  const { cancelActive: cancelSplitSliderDrag } = splitSliderDrafts;
+  const displaySplitPercent = splitSliderDrafts.getValue("cut.splitPercent", splitPercent);
+  const activeStageElementRef = useRef<HTMLElement | null>(null);
+  const lastMoveEventRef = useRef<Event | null>(null);
+  const draftMarkupKindRef = useRef(draftMarkupKind);
+  draftMarkupKindRef.current = draftMarkupKind;
+  const stageDragRef = useRef<StudioDragSessionController<
+    {
+      pin: { x: number; y: number };
+      markup: CutAnnotationMarkup | undefined;
+      targetVersionId: string;
+      localFrame: number;
+    },
+    {
+      startX: number;
+      startY: number;
+      versionId: string;
+      pin: { x: number; y: number };
+      markup: CutAnnotationMarkup | undefined;
+    }
+  > | null>(null);
 
   // Inline annotation edit & reply thread UI state
   const [editingAnnotationId, setEditingAnnotationId] = useState<string | null>(null);
@@ -313,80 +338,239 @@ export function CutReviewComparePanel({
     [annotations],
   );
 
-  const readNormalizedPointer = (event: PointerEvent<HTMLElement>) => {
-    const rect = event.currentTarget.getBoundingClientRect();
+  // カット切替・比較モード・比較版変更時は進行中ドラッグを安全に復元・破棄する
+  const versionIdsKey = versions.map((v) => v.versionId).join(",");
+  const prevDragScopeRef = useRef({
+    cutId: selectedCut?.cutId ?? null,
+    compareMode,
+    leftVersionId,
+    rightVersionId,
+    flipShowingSide,
+    versionIdsKey,
+  });
+  useEffect(() => {
+    const prev = prevDragScopeRef.current;
+    const nextCutId = selectedCut?.cutId ?? null;
+    if (
+      prev.cutId !== nextCutId ||
+      prev.compareMode !== compareMode ||
+      prev.leftVersionId !== leftVersionId ||
+      prev.rightVersionId !== rightVersionId ||
+      prev.flipShowingSide !== flipShowingSide ||
+      prev.versionIdsKey !== versionIdsKey
+    ) {
+      prevDragScopeRef.current = {
+        cutId: nextCutId,
+        compareMode,
+        leftVersionId,
+        rightVersionId,
+        flipShowingSide,
+        versionIdsKey,
+      };
+      stageDragRef.current?.cancel();
+      cancelSplitSliderDrag();
+    }
+  }, [
+    cancelSplitSliderDrag,
+    compareMode,
+    flipShowingSide,
+    leftVersionId,
+    rightVersionId,
+    selectedCut?.cutId,
+    versionIdsKey,
+  ]);
+
+  useEffect(() => {
+    return () => {
+      stageDragRef.current?.dispose();
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
+  const readNormalizedFromRect = (clientX: number, clientY: number, el: HTMLElement | null) => {
+    if (!el) return null;
+    const rect = el.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return null;
     const x =
-      Math.round(Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width)) * 1000) / 1000;
+      Math.round(Math.max(0, Math.min(1, (clientX - rect.left) / rect.width)) * 1000) / 1000;
     const y =
-      Math.round(Math.max(0, Math.min(1, (event.clientY - rect.top) / rect.height)) * 1000) / 1000;
+      Math.round(Math.max(0, Math.min(1, (clientY - rect.top) / rect.height)) * 1000) / 1000;
     return { x, y };
   };
+
+  const applyDragGeometry = (
+    pointerId: number,
+    pos: { x: number; y: number },
+    startX: number,
+    startY: number,
+    versionId: string,
+  ) => {
+    const kind = draftMarkupKindRef.current;
+    if (kind === "box") {
+      const minX = Math.min(startX, pos.x);
+      const minY = Math.min(startY, pos.y);
+      const w = Math.abs(pos.x - startX);
+      const h = Math.abs(pos.y - startY);
+      const nextMarkup = normalizeAnnotationMarkup({ kind: "box", x: minX, y: minY, w, h });
+      const nextPin = { x: minX, y: minY };
+      stageDragRef.current?.update(pointerId, {
+        startX,
+        startY,
+        versionId,
+        pin: nextPin,
+        markup: nextMarkup,
+      });
+      setDraftMarkup(nextMarkup);
+      setDraftPin(nextPin);
+    } else if (kind === "arrow") {
+      const nextMarkup = normalizeAnnotationMarkup({
+        kind: "arrow",
+        fromX: startX,
+        fromY: startY,
+        toX: pos.x,
+        toY: pos.y,
+      });
+      const nextPin = { x: startX, y: startY };
+      stageDragRef.current?.update(pointerId, {
+        startX,
+        startY,
+        versionId,
+        pin: nextPin,
+        markup: nextMarkup,
+      });
+      setDraftMarkup(nextMarkup);
+      setDraftPin(nextPin);
+    }
+  };
+
+  if (!stageDragRef.current) {
+    stageDragRef.current = createStudioDragSessionController({
+      hasChanged: () => true,
+      onWindowPointerMove: (event, session) => {
+        if (event === lastMoveEventRef.current) return;
+        const pos = readNormalizedFromRect(
+          event.clientX,
+          event.clientY,
+          activeStageElementRef.current,
+        );
+        if (!pos) return;
+        applyDragGeometry(
+          event.pointerId,
+          pos,
+          session.draft.startX,
+          session.draft.startY,
+          session.draft.versionId,
+        );
+      },
+      onCommit: (draft) => {
+        activeStageElementRef.current = null;
+        setDraftPin(draft.pin);
+        setDraftMarkup(draft.markup);
+      },
+      onCancel: (origin) => {
+        activeStageElementRef.current = null;
+        setDraftPin(origin.pin);
+        setDraftMarkup(origin.markup);
+        setDraftTargetVersionId(origin.targetVersionId);
+        setDraftLocalFrame(origin.localFrame);
+      },
+      onRestore: () => {
+        activeStageElementRef.current = null;
+      },
+    });
+  }
 
   const handleStagePointerDown = (
     event: PointerEvent<HTMLElement>,
     targetVersion: CutVersionTake | null,
   ) => {
-    const pos = readNormalizedPointer(event);
+    if (!isPrimaryPointerEvent(event) || stageDragRef.current?.isActive()) return;
+    const pos = readNormalizedFromRect(event.clientX, event.clientY, event.currentTarget);
     if (!pos || !targetVersion) return;
-    setDraftTargetVersionId(targetVersion.versionId);
-    setDraftLocalFrame(currentLocalFrame);
-    setDraftPin(pos);
 
     if (draftMarkupKind === "pin") {
+      setDraftTargetVersionId(targetVersion.versionId);
+      setDraftLocalFrame(currentLocalFrame);
+      setDraftPin(pos);
       setDraftMarkup(undefined);
-      setDragOrigin(null);
       return;
     }
 
-    setDragOrigin({ x: pos.x, y: pos.y, versionId: targetVersion.versionId });
-    if (draftMarkupKind === "box") {
-      setDraftMarkup(
-        normalizeAnnotationMarkup({ kind: "box", x: pos.x, y: pos.y, w: 0.14, h: 0.12 }),
-      );
-    } else if (draftMarkupKind === "arrow") {
-      setDraftMarkup(
-        normalizeAnnotationMarkup({
-          kind: "arrow",
-          fromX: pos.x,
-          fromY: pos.y,
-          toX: pos.x + 0.12,
-          toY: pos.y - 0.08,
-        }),
-      );
+    const originSnapshot = {
+      pin: { ...draftPin },
+      markup: draftMarkup,
+      targetVersionId: draftTargetVersionId,
+      localFrame: draftLocalFrame,
+    };
+    const initialMarkup =
+      draftMarkupKind === "box"
+        ? normalizeAnnotationMarkup({ kind: "box", x: pos.x, y: pos.y, w: 0.14, h: 0.12 })
+        : normalizeAnnotationMarkup({
+            kind: "arrow",
+            fromX: pos.x,
+            fromY: pos.y,
+            toX: pos.x + 0.12,
+            toY: pos.y - 0.08,
+          });
+    const controller = stageDragRef.current;
+    if (!controller) return;
+    activeStageElementRef.current = event.currentTarget;
+    const started = controller.begin({
+      pointerId: event.pointerId,
+      button: event.button,
+      origin: originSnapshot,
+      initialDraft: {
+        startX: pos.x,
+        startY: pos.y,
+        versionId: targetVersion.versionId,
+        pin: pos,
+        markup: initialMarkup,
+      },
+      target: event.currentTarget,
+    });
+    if (!started) {
+      activeStageElementRef.current = null;
+      return;
     }
+    setDraftTargetVersionId(targetVersion.versionId);
+    setDraftLocalFrame(currentLocalFrame);
+    setDraftPin(pos);
+    setDraftMarkup(initialMarkup);
   };
 
   const handleStagePointerMove = (
     event: PointerEvent<HTMLElement>,
     targetVersion: CutVersionTake | null,
   ) => {
-    if (!dragOrigin || !targetVersion || dragOrigin.versionId !== targetVersion.versionId) return;
-    const pos = readNormalizedPointer(event);
-    if (!pos) return;
-    if (draftMarkupKind === "box") {
-      const minX = Math.min(dragOrigin.x, pos.x);
-      const minY = Math.min(dragOrigin.y, pos.y);
-      const w = Math.abs(pos.x - dragOrigin.x);
-      const h = Math.abs(pos.y - dragOrigin.y);
-      setDraftMarkup(normalizeAnnotationMarkup({ kind: "box", x: minX, y: minY, w, h }));
-      setDraftPin({ x: minX, y: minY });
-    } else if (draftMarkupKind === "arrow") {
-      setDraftMarkup(
-        normalizeAnnotationMarkup({
-          kind: "arrow",
-          fromX: dragOrigin.x,
-          fromY: dragOrigin.y,
-          toX: pos.x,
-          toY: pos.y,
-        }),
-      );
-      setDraftPin({ x: dragOrigin.x, y: dragOrigin.y });
+    const active = stageDragRef.current?.getActive();
+    if (
+      !active ||
+      active.pointerId !== event.pointerId ||
+      !targetVersion ||
+      active.draft.versionId !== targetVersion.versionId
+    ) {
+      return;
     }
+    const pos = readNormalizedFromRect(event.clientX, event.clientY, event.currentTarget);
+    if (!pos) return;
+    lastMoveEventRef.current = event.nativeEvent;
+    applyDragGeometry(
+      event.pointerId,
+      pos,
+      active.draft.startX,
+      active.draft.startY,
+      active.draft.versionId,
+    );
   };
 
-  const handleStagePointerUp = () => {
-    setDragOrigin(null);
+  const handleStagePointerUp = (event: PointerEvent<HTMLElement>) => {
+    stageDragRef.current?.commit(event.pointerId);
+  };
+
+  const handleStagePointerCancel = (event: PointerEvent<HTMLElement>) => {
+    stageDragRef.current?.cancel(event.pointerId);
   };
 
   const handleSubmitAnnotation = () => {
@@ -466,7 +650,13 @@ export function CutReviewComparePanel({
     try {
       await navigator.clipboard.writeText(text);
       setCopiedSummary(true);
-      window.setTimeout(() => setCopiedSummary(false), 1800);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
+        setCopiedSummary(false);
+      }, 1800);
     } catch {
       setCopiedSummary(false);
     }
@@ -1074,6 +1264,8 @@ export function CutReviewComparePanel({
                             onPointerDown={(e) => handleStagePointerDown(e, ver)}
                             onPointerMove={(e) => handleStagePointerMove(e, ver)}
                             onPointerUp={handleStagePointerUp}
+                            onPointerCancel={handleStagePointerCancel}
+                            onLostPointerCapture={handleStagePointerCancel}
                             className="absolute inset-0 z-0 cursor-crosshair bg-transparent"
                           />
                           {renderVersionAnnotationsOverlay(ver)}
@@ -1142,15 +1334,20 @@ export function CutReviewComparePanel({
                 </div>
                 <div className="flex items-center gap-1.5">
                   <span className="tabular-nums text-[var(--text-secondary)]">
-                    分割 {splitPercent}%
+                    分割 {displaySplitPercent}%
                   </span>
                   <input
                     type="range"
                     aria-label="スプリット比較の分割位置"
                     min={5}
                     max={95}
-                    value={splitPercent}
-                    onChange={(e) => setSplitPercent(Number(e.target.value))}
+                    value={displaySplitPercent}
+                    {...splitSliderDrafts.bindRange(
+                      "cut.splitPercent",
+                      splitPercent,
+                      undefined,
+                      (val) => setSplitPercent(val),
+                    )}
                     className="w-[100px] accent-[var(--accent-focus)]"
                   />
                 </div>
@@ -1170,7 +1367,7 @@ export function CutReviewComparePanel({
                     {/* 左側クリップ層（比較A画像） */}
                     <div
                       className="pointer-events-none absolute inset-0"
-                      style={{ clipPath: `inset(0 ${100 - splitPercent}% 0 0)` }}
+                      style={{ clipPath: `inset(0 ${100 - displaySplitPercent}% 0 0)` }}
                     >
                       <img
                         src={leftVersion.mediaUrl}
@@ -1187,13 +1384,15 @@ export function CutReviewComparePanel({
                       onPointerDown={(e) => handleStagePointerDown(e, rightVersion)}
                       onPointerMove={(e) => handleStagePointerMove(e, rightVersion)}
                       onPointerUp={handleStagePointerUp}
+                      onPointerCancel={handleStagePointerCancel}
+                      onLostPointerCapture={handleStagePointerCancel}
                       className="absolute inset-0 z-0 cursor-crosshair bg-transparent"
                     />
 
                     {/* 右版注釈オーバーレイ（右領域へクリップ） */}
                     <div
                       className="pointer-events-none absolute inset-0 z-10"
-                      style={{ clipPath: `inset(0 0 0 ${splitPercent}%)` }}
+                      style={{ clipPath: `inset(0 0 0 ${displaySplitPercent}%)` }}
                     >
                       {renderVersionAnnotationsOverlay(rightVersion, true)}
                     </div>
@@ -1201,13 +1400,13 @@ export function CutReviewComparePanel({
                     {/* 左版注釈オーバーレイ（左領域へクリップ） */}
                     <div
                       className="pointer-events-none absolute inset-0 z-10"
-                      style={{ clipPath: `inset(0 ${100 - splitPercent}% 0 0)` }}
+                      style={{ clipPath: `inset(0 ${100 - displaySplitPercent}% 0 0)` }}
                     >
                       {renderVersionAnnotationsOverlay(leftVersion, false)}
                     </div>
 
                     <div
-                      style={{ left: `${splitPercent}%` }}
+                      style={{ left: `${displaySplitPercent}%` }}
                       className="pointer-events-none absolute inset-y-0 z-20 w-[2px] bg-[var(--accent-focus)] shadow"
                     />
                     <span className="pointer-events-none absolute left-2 top-2 z-20 rounded-[2px] bg-black/75 px-1.5 py-0.5 text-[10px] font-semibold text-white">
@@ -1305,6 +1504,8 @@ export function CutReviewComparePanel({
                       onPointerDown={(e) => handleStagePointerDown(e, flipVersion)}
                       onPointerMove={(e) => handleStagePointerMove(e, flipVersion)}
                       onPointerUp={handleStagePointerUp}
+                      onPointerCancel={handleStagePointerCancel}
+                      onLostPointerCapture={handleStagePointerCancel}
                       className="absolute inset-0 z-0 cursor-crosshair bg-transparent"
                     />
                     {renderVersionAnnotationsOverlay(flipVersion, true)}
@@ -1659,6 +1860,7 @@ export function CutReviewComparePanel({
                         value={editingInstructionDraft}
                         onChange={(e) => setEditingInstructionDraft(e.target.value)}
                         onKeyDown={(e) => {
+                          if (isImeComposingStudioKey(e)) return;
                           if (e.key === "Enter" && editingInstructionDraft.trim()) {
                             onEditAnnotationInstruction?.(
                               ann.annotationId,
@@ -1666,6 +1868,7 @@ export function CutReviewComparePanel({
                             );
                             setEditingAnnotationId(null);
                           } else if (e.key === "Escape") {
+                            e.stopPropagation();
                             setEditingAnnotationId(null);
                           }
                         }}
@@ -1736,6 +1939,7 @@ export function CutReviewComparePanel({
                         value={replyBodyDraft}
                         onChange={(e) => setReplyBodyDraft(e.target.value)}
                         onKeyDown={(e) => {
+                          if (isImeComposingStudioKey(e)) return;
                           if (e.key === "Enter" && replyBodyDraft.trim()) {
                             onAddAnnotationReply(
                               ann.annotationId,
@@ -1928,6 +2132,7 @@ export function CutReviewComparePanel({
               value={draftInstruction}
               onChange={(e) => setDraftInstruction(e.target.value)}
               onKeyDown={(e) => {
+                if (isImeComposingStudioKey(e)) return;
                 if (e.key === "Enter" && !e.shiftKey) {
                   e.preventDefault();
                   handleSubmitAnnotation();

@@ -80,14 +80,24 @@ export function getTrackMatteState(): TrackMatteStoreState {
   return state;
 }
 
+export function subscribeTrackMatte(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
 export function useTrackMatteState(): TrackMatteStoreState {
-  return useSyncExternalStore(
-    (listener) => {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
-    },
-    () => state,
-    () => state,
+  return useSyncExternalStore(subscribeTrackMatte, getTrackMatteState, getTrackMatteState);
+}
+
+function areSpecsEqual(a: ClipTrackMatteSpec, b: ClipTrackMatteSpec): boolean {
+  return (
+    a.matteClipId === b.matteClipId &&
+    a.mode === b.mode &&
+    a.hideMatteSource === b.hideMatteSource &&
+    Math.abs(a.featherPx - b.featherPx) < 1e-6 &&
+    a.enabled === b.enabled
   );
 }
 
@@ -113,15 +123,24 @@ export const trackMatteStoreActions = {
   },
 
   openStudioModal(fillClipId?: string | null): void {
+    const nextFill = fillClipId ?? state.selectedFillClipId;
+    if (
+      state.studioModalOpen &&
+      nextFill === state.selectedFillClipId &&
+      state.lastError === null
+    ) {
+      return;
+    }
     setState({
       ...state,
       studioModalOpen: true,
-      selectedFillClipId: fillClipId ?? state.selectedFillClipId,
+      selectedFillClipId: nextFill,
       lastError: null,
     });
   },
 
   closeStudioModal(): void {
+    if (!state.studioModalOpen && state.lastError === null) return;
     setState({
       ...state,
       studioModalOpen: false,
@@ -130,6 +149,7 @@ export const trackMatteStoreActions = {
   },
 
   selectFillClip(clipId: string | null): void {
+    if (state.selectedFillClipId === clipId && state.lastError === null) return;
     setState({
       ...state,
       selectedFillClipId: clipId,
@@ -138,6 +158,7 @@ export const trackMatteStoreActions = {
   },
 
   setPreviewViewMode(viewMode: TrackMattePreviewViewMode): void {
+    if (state.previewViewMode === viewMode) return;
     setState({
       ...state,
       previewViewMode: viewMode,
@@ -149,14 +170,25 @@ export const trackMatteStoreActions = {
     featherPx?: number;
     hideMatteSource?: boolean;
   }): void {
+    const nextMode = patch.mode ?? state.demoMode;
+    const nextFeather =
+      patch.featherPx !== undefined
+        ? Math.max(0, Math.min(MAX_TRACK_MATTE_FEATHER_PX, patch.featherPx))
+        : state.demoFeatherPx;
+    const nextHide = patch.hideMatteSource ?? state.demoHideMatteSource;
+    if (
+      nextMode === state.demoMode &&
+      Math.abs(nextFeather - state.demoFeatherPx) < 1e-6 &&
+      nextHide === state.demoHideMatteSource &&
+      state.lastError === null
+    ) {
+      return;
+    }
     setState({
       ...state,
-      demoMode: patch.mode ?? state.demoMode,
-      demoFeatherPx:
-        patch.featherPx !== undefined
-          ? Math.max(0, Math.min(MAX_TRACK_MATTE_FEATHER_PX, patch.featherPx))
-          : state.demoFeatherPx,
-      demoHideMatteSource: patch.hideMatteSource ?? state.demoHideMatteSource,
+      demoMode: nextMode,
+      demoFeatherPx: nextFeather,
+      demoHideMatteSource: nextHide,
       lastError: null,
     });
   },
@@ -167,6 +199,12 @@ export const trackMatteStoreActions = {
     timeline?: TimelineSnapshotDto_Serialize | null,
   ): boolean {
     if (!spec) {
+      if (!Object.hasOwn(state.clipMattes, clipId)) {
+        if (state.lastError !== null) {
+          setState({ ...state, lastError: null });
+        }
+        return true;
+      }
       const nextMattes = { ...state.clipMattes };
       delete nextMattes[clipId];
       setState({
@@ -194,6 +232,10 @@ export const trackMatteStoreActions = {
       featherPx: Math.max(0, Math.min(MAX_TRACK_MATTE_FEATHER_PX, spec.featherPx)),
       enabled: spec.enabled,
     };
+    const existing = state.clipMattes[clipId];
+    if (existing && areSpecsEqual(existing, normalized) && state.lastError === null) {
+      return true;
+    }
     setState({
       ...state,
       clipMattes: {

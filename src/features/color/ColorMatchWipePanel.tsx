@@ -21,6 +21,12 @@ import {
 } from "react";
 import { PrecisionSlider } from "../../app/PrecisionSlider";
 import {
+  attachActiveDragWindowGuards,
+  createStudioDragSessionController,
+  isPrimaryPointerEvent,
+  type StudioDragSessionController,
+} from "../../app/studioCanvasPointerGuards";
+import {
   analyzeShotColorStats,
   applyShotColorMatchToRgbaBuffer,
   applyWhiteBalanceToRgbaBuffer,
@@ -321,11 +327,21 @@ export function ColorMatchWipePanel({
 }: ColorMatchWipePanelProps) {
   const [eyedropperArmed, setEyedropperArmed] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
-  const [draggingWipe, setDraggingWipe] = useState(false);
+  const [draftWipePct, setDraftWipePct] = useState<number | null>(null);
 
   const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const previewStageRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const configRef = useRef(config);
+  const onChangeRef = useRef(onChange);
+  const lastMoveEventRef = useRef<Event | null>(null);
+  configRef.current = config;
+  onChangeRef.current = onChange;
+
+  const wipeDragRef = useRef<StudioDragSessionController<
+    { wipeEnabled: boolean; wipePositionPct: number },
+    { wipePositionPct: number }
+  > | null>(null);
 
   const builtinReferences = useMemo(() => getBuiltinReferenceShots(), []);
   const defaultPlate = useMemo(
@@ -337,6 +353,8 @@ export function ColorMatchWipePanel({
   const wbStrengthPct = Math.round(clampUnit(config.whiteBalanceStrength) * 100);
   const matchStrengthPct = Math.round(clampUnit(config.matchStrength) * 100);
   const wipePct = clampPct(config.wipePositionPct);
+  const displayWipePct = draftWipePct ?? wipePct;
+  const displayWipeEnabled = draftWipePct !== null ? true : config.wipeEnabled;
   const effectiveCompareMode: WipeCompareMode =
     config.wipeCompareMode === "reference-current" && config.referenceShot
       ? "reference-current"
@@ -369,13 +387,13 @@ export function ColorMatchWipePanel({
       leftOrBefore = resizeRgbaNearest(config.referenceShot.previewRgba, width, height);
     }
 
-    const composited = config.wipeEnabled
+    const composited = displayWipeEnabled
       ? compositeSplitScreenWipe(
           leftOrBefore,
           gradedBuffer,
           width,
           height,
-          wipePct,
+          displayWipePct,
           config.wipeOrientation,
         )
       : gradedBuffer;
@@ -386,12 +404,38 @@ export function ColorMatchWipePanel({
   }, [
     activePlate,
     gradedBuffer,
-    config.wipeEnabled,
+    displayWipeEnabled,
     config.wipeOrientation,
     config.referenceShot,
     effectiveCompareMode,
-    wipePct,
+    displayWipePct,
   ]);
+
+  // スポイト待機中は非変換中 Escape / window blur / disabled で安全に解除する
+  useEffect(() => {
+    if (disabled && eyedropperArmed) {
+      setEyedropperArmed(false);
+      return;
+    }
+    if (!eyedropperArmed) return;
+    return attachActiveDragWindowGuards({
+      preemptModalEscape: false,
+      onEscapeCancel: () => setEyedropperArmed(false),
+      onBlurCancel: () => setEyedropperArmed(false),
+    });
+  }, [disabled, eyedropperArmed]);
+
+  useEffect(() => {
+    if (disabled) {
+      wipeDragRef.current?.cancel();
+    }
+  }, [disabled]);
+
+  useEffect(() => {
+    return () => {
+      wipeDragRef.current?.dispose();
+    };
+  }, []);
 
   const handleRunGrayWorld = () => {
     if (disabled) return;
@@ -512,26 +556,49 @@ export function ColorMatchWipePanel({
     onReset?.();
   };
 
-  const updateWipeFromPointer = (clientX: number, clientY: number) => {
+  const computeWipePctFromPointer = (clientX: number, clientY: number): number | null => {
     const stage = previewStageRef.current;
-    if (!stage) return;
+    if (!stage) return null;
     const rect = stage.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return;
+    if (rect.width <= 0 || rect.height <= 0) return null;
 
     const ratio =
-      config.wipeOrientation === "vertical"
+      configRef.current.wipeOrientation === "vertical"
         ? (clientX - rect.left) / rect.width
         : (clientY - rect.top) / rect.height;
-    onChange(
-      updateWipeSettingsInConfig(config, {
-        wipeEnabled: true,
-        wipePositionPct: Math.round(Math.max(0, Math.min(1, ratio)) * 100),
-      }),
-    );
+    return clampPct(Math.round(Math.max(0, Math.min(1, ratio)) * 100));
   };
 
+  if (!wipeDragRef.current) {
+    wipeDragRef.current = createStudioDragSessionController({
+      hasChanged: (origin, draft) => draft.wipePositionPct !== origin.wipePositionPct,
+      onWindowPointerMove: (event) => {
+        if (event === lastMoveEventRef.current) return;
+        const nextPct = computeWipePctFromPointer(event.clientX, event.clientY);
+        if (nextPct === null) return;
+        wipeDragRef.current?.update(event.pointerId, { wipePositionPct: nextPct });
+        setDraftWipePct(nextPct);
+      },
+      onCommit: (draft) => {
+        setDraftWipePct(null);
+        onChangeRef.current(
+          updateWipeSettingsInConfig(configRef.current, {
+            wipeEnabled: true,
+            wipePositionPct: draft.wipePositionPct,
+          }),
+        );
+      },
+      onCancel: () => {
+        setDraftWipePct(null);
+      },
+      onRestore: () => {
+        setDraftWipePct(null);
+      },
+    });
+  }
+
   const handleStagePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (disabled) return;
+    if (disabled || !isPrimaryPointerEvent(event)) return;
     const stage = previewStageRef.current;
     if (!stage) return;
 
@@ -554,22 +621,37 @@ export function ColorMatchWipePanel({
       return;
     }
 
-    event.currentTarget.setPointerCapture(event.pointerId);
-    setDraggingWipe(true);
-    updateWipeFromPointer(event.clientX, event.clientY);
+    const controller = wipeDragRef.current;
+    if (!controller || controller.isActive()) return;
+    const nextPct = computeWipePctFromPointer(event.clientX, event.clientY) ?? wipePct;
+    const started = controller.begin({
+      pointerId: event.pointerId,
+      button: event.button,
+      origin: { wipeEnabled: config.wipeEnabled, wipePositionPct: wipePct },
+      initialDraft: { wipePositionPct: nextPct },
+      target: event.currentTarget,
+    });
+    if (!started) return;
+    setDraftWipePct(nextPct);
   };
 
   const handleStagePointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (!draggingWipe || disabled) return;
-    updateWipeFromPointer(event.clientX, event.clientY);
+    const controller = wipeDragRef.current;
+    const active = controller?.getActive();
+    if (!controller || !active || active.pointerId !== event.pointerId || disabled) return;
+    lastMoveEventRef.current = event.nativeEvent;
+    const nextPct = computeWipePctFromPointer(event.clientX, event.clientY);
+    if (nextPct === null) return;
+    controller.update(event.pointerId, { wipePositionPct: nextPct });
+    setDraftWipePct(nextPct);
   };
 
   const handleStagePointerUp = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (!draggingWipe) return;
-    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
-      event.currentTarget.releasePointerCapture(event.pointerId);
-    }
-    setDraggingWipe(false);
+    wipeDragRef.current?.commit(event.pointerId);
+  };
+
+  const handleStagePointerCancel = (event: ReactPointerEvent<HTMLDivElement>) => {
+    wipeDragRef.current?.cancel(event.pointerId);
   };
 
   const firstSideLabel = effectiveCompareMode === "reference-current" ? "基準カット" : "補正前";
@@ -641,7 +723,7 @@ export function ColorMatchWipePanel({
             ) : (
               <EyeOff className="h-2.5 w-2.5" strokeWidth={1.8} />
             )}
-            {config.wipeEnabled ? `ワイプ ${wipePct}%` : "ワイプ OFF"}
+            {displayWipeEnabled ? `ワイプ ${displayWipePct}%` : "ワイプ OFF"}
           </button>
         </div>
 
@@ -652,6 +734,8 @@ export function ColorMatchWipePanel({
           onPointerDown={handleStagePointerDown}
           onPointerMove={handleStagePointerMove}
           onPointerUp={handleStagePointerUp}
+          onPointerCancel={handleStagePointerCancel}
+          onLostPointerCapture={handleStagePointerCancel}
           title={
             eyedropperArmed
               ? "画像内の白い被写体をクリックしてホワイトバランスを取得"
@@ -675,15 +759,15 @@ export function ColorMatchWipePanel({
           />
 
           {/* Crisp Split Divider Overlay */}
-          {config.wipeEnabled && (
+          {displayWipeEnabled && (
             <div
               data-testid="wipe-divider-overlay"
               data-orientation={config.wipeOrientation}
               aria-hidden="true"
               style={
                 config.wipeOrientation === "vertical"
-                  ? { left: `${wipePct}%` }
-                  : { top: `${wipePct}%` }
+                  ? { left: `${displayWipePct}%` }
+                  : { top: `${displayWipePct}%` }
               }
               className={
                 config.wipeOrientation === "vertical"
