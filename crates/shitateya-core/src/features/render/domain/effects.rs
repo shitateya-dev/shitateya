@@ -162,9 +162,11 @@ impl AlphaMaskSpec {
                 }
                 let dx = end_x - start_x;
                 let dy = end_y - start_y;
-                if dx * dx + dy * dy <= 1e-12 {
+                let len = dx.hypot(dy);
+                if !dx.is_finite() || !dy.is_finite() || !len.is_finite() || len <= 1e-6 {
                     return Err(RenderError::InvalidRequest(
-                        "LinearGradient start and end points must be distinct".to_string(),
+                        "LinearGradient start and end points must be distinct and finite in range"
+                            .to_string(),
                     ));
                 }
                 Ok(())
@@ -329,6 +331,11 @@ pub fn apply_gaussian_blur(canvas: &mut LinearCanvas, radius: f64) -> Result<(),
     let count = w
         .checked_mul(h)
         .ok_or_else(|| RenderError::InvalidRequest("GaussianBlur buffer overflow".to_string()))?;
+    count
+        .checked_mul(std::mem::size_of::<[f32; 4]>())
+        .ok_or_else(|| {
+            RenderError::InvalidRequest("GaussianBlur byte buffer overflow".to_string())
+        })?;
     let kernel = build_gaussian_kernel(radius as f32);
     let half = (kernel.len() - 1) / 2;
 
@@ -429,6 +436,11 @@ pub fn apply_drop_shadow(
     let count = (w as usize)
         .checked_mul(h as usize)
         .ok_or_else(|| RenderError::InvalidRequest("DropShadow buffer overflow".to_string()))?;
+    count
+        .checked_mul(std::mem::size_of::<f32>())
+        .ok_or_else(|| {
+            RenderError::InvalidRequest("DropShadow byte buffer overflow".to_string())
+        })?;
     let src_pixels = canvas.pixels();
     let ox = offset_x as f32;
     let oy = offset_y as f32;
@@ -505,6 +517,11 @@ pub fn apply_stroke_border(
     let padded_count = pw
         .checked_mul(ph)
         .ok_or_else(|| RenderError::InvalidRequest("StrokeBorder buffer overflow".to_string()))?;
+    padded_count
+        .checked_mul(std::mem::size_of::<f64>())
+        .ok_or_else(|| {
+            RenderError::InvalidRequest("StrokeBorder byte buffer overflow".to_string())
+        })?;
     const DIST_INF: f64 = 1e12;
 
     // Padded grid: 1px outer ring is outside (0.0), interior pixels with alpha <= 0.05 are outside (0.0).
@@ -558,6 +575,7 @@ pub fn apply_stroke_border(
                 }
                 continue;
             }
+            px.a = clamp_unit(px.a);
             let dist = grid[edt_row + x].sqrt() as f32;
             let coverage = clamp_unit(width_f + 1.0 - dist);
             if coverage <= 1e-6 {
@@ -618,6 +636,10 @@ pub fn apply_rounded_mask_in_transform(
             }
             let (lx, ly) =
                 transform.inverse_map_point(x as f32 + 0.5, dy, w, h, local_width, local_height);
+            if !lx.is_finite() || !ly.is_finite() {
+                *px = LinearRgba::TRANSPARENT;
+                continue;
+            }
             let dx_center = lx - hx;
             let dy_center = ly - hy;
             let qx = dx_center.abs() - inner_x;
@@ -626,6 +648,10 @@ pub fn apply_rounded_mask_in_transform(
             let out_y = qy.max(0.0);
             let out_len = out_x.hypot(out_y);
             let sdf = out_len + qx.max(qy).min(0.0) - r;
+            if !sdf.is_finite() {
+                *px = LinearRgba::TRANSPARENT;
+                continue;
+            }
             let sign_x = if dx_center >= 0.0 { 1.0 } else { -1.0 };
             let sign_y = if dy_center >= 0.0 { 1.0 } else { -1.0 };
             let (nx, ny) = if out_len > 1e-6 {
@@ -703,12 +729,8 @@ fn evaluate_mask_factor(mask: &AlphaMaskSpec, nx: f32, ny: f32) -> f32 {
             feather,
             invert,
         } => {
-            let cx = *x + *width * 0.5;
-            let cy = *y + *height * 0.5;
-            let hx = *width * 0.5;
-            let hy = *height * 0.5;
-            let dx = (nx64 - cx).abs() - hx;
-            let dy = (ny64 - cy).abs() - hy;
+            let dx = (*x - nx64).max((nx64 - *x) - *width);
+            let dy = (*y - ny64).max((ny64 - *y) - *height);
             let dist = dx.max(0.0).hypot(dy.max(0.0)) + dx.max(dy).min(0.0);
             let val = if !dist.is_finite() {
                 0.0
@@ -720,7 +742,7 @@ fn evaluate_mask_factor(mask: &AlphaMaskSpec, nx: f32, ny: f32) -> f32 {
                 }
             } else {
                 let f = *feather;
-                let t = ((dist - (-f * 0.5)) / f).clamp(0.0, 1.0);
+                let t = (dist / f + 0.5).clamp(0.0, 1.0);
                 (1.0 - t * t * (3.0 - 2.0 * t)) as f32
             };
             (val, *invert)
@@ -763,8 +785,7 @@ fn evaluate_mask_factor(mask: &AlphaMaskSpec, nx: f32, ny: f32) -> f32 {
             } else {
                 let ux = vx / len;
                 let uy = vy / len;
-                let proj = (nx64 - *start_x) * ux + (ny64 - *start_y) * uy;
-                let t_raw = proj / len;
+                let t_raw = ((nx64 - *start_x) / len) * ux + ((ny64 - *start_y) / len) * uy;
                 let t = if t_raw.is_nan() {
                     0.0
                 } else {
@@ -780,14 +801,16 @@ fn evaluate_mask_factor(mask: &AlphaMaskSpec, nx: f32, ny: f32) -> f32 {
             luma8,
             invert,
         } => {
-            let sx = (nx * *width as f32 - 0.5).clamp(0.0, (*width - 1) as f32);
-            let sy = (ny * *height as f32 - 0.5).clamp(0.0, (*height - 1) as f32);
-            let x0 = sx.floor() as u32;
-            let y0 = sy.floor() as u32;
+            let max_x = (*width - 1) as f64;
+            let max_y = (*height - 1) as f64;
+            let sx = (nx64 * f64::from(*width) - 0.5).clamp(0.0, max_x);
+            let sy = (ny64 * f64::from(*height) - 0.5).clamp(0.0, max_y);
+            let x0 = (sx.floor() as u32).min(*width - 1);
+            let y0 = (sy.floor() as u32).min(*height - 1);
             let x1 = (x0 + 1).min(*width - 1);
             let y1 = (y0 + 1).min(*height - 1);
-            let tx = sx - x0 as f32;
-            let ty = sy - y0 as f32;
+            let tx = (sx - f64::from(x0)) as f32;
+            let ty = (sy - f64::from(y0)) as f32;
 
             let l00 = f32::from(luma8[(y0 as usize) * (*width as usize) + (x0 as usize)]) / 255.0;
             let l10 = f32::from(luma8[(y0 as usize) * (*width as usize) + (x1 as usize)]) / 255.0;
@@ -801,15 +824,15 @@ fn evaluate_mask_factor(mask: &AlphaMaskSpec, nx: f32, ny: f32) -> f32 {
 
     let out = if invert { 1.0 - raw } else { raw };
     if out.is_finite() {
-        out.clamp(0.0, 1.0)
+        clamp_unit(out)
     } else {
-        1.0
+        0.0
     }
 }
 
 #[inline]
 fn clamp_unit(v: f32) -> f32 {
-    if v.is_nan() {
+    if v.is_nan() || v == 0.0 {
         0.0
     } else {
         v.clamp(0.0, 1.0)
@@ -819,7 +842,11 @@ fn clamp_unit(v: f32) -> f32 {
 #[inline]
 fn sanitize_nonneg(v: f32) -> f32 {
     if v.is_finite() {
-        v.max(0.0)
+        if v <= 0.0 {
+            0.0
+        } else {
+            v
+        }
     } else if v.is_infinite() && v.is_sign_positive() {
         1.0
     } else {
@@ -834,6 +861,9 @@ fn build_gaussian_kernel(sigma: f32) -> Vec<f32> {
     let half = (sigma * 3.0).ceil().max(1.0) as usize;
     let size = half * 2 + 1;
     let inv_two_sigma_sq = 1.0 / (2.0 * sigma * sigma);
+    if !inv_two_sigma_sq.is_finite() {
+        return vec![1.0];
+    }
     let mut weights = Vec::with_capacity(size);
     let mut sum = 0.0_f32;
     for i in 0..size {
@@ -857,7 +887,10 @@ fn blur_scalar_channel(channel: &mut [f32], w: usize, h: usize, sigma: f32) {
     }
     let kernel = build_gaussian_kernel(sigma);
     let half = (kernel.len() - 1) / 2;
-    let mut horizontal = vec![0.0_f32; w * h];
+    let Some(count) = w.checked_mul(h) else {
+        return;
+    };
+    let mut horizontal = vec![0.0_f32; count];
 
     for y in 0..h {
         let row = y * w;
@@ -991,5 +1024,32 @@ fn edt_1d(f: &[f64], out: &mut [f64]) {
         }
         let dx = qf - v[env] as f64;
         *slot = dx * dx + f[v[env]];
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn luminance_buffer_f32_boundary_and_tiny_gaussian_kernel_stay_safe() {
+        let width: u32 = 16_777_220;
+        let mut luma8 = vec![0u8; width as usize];
+        luma8[(width - 1) as usize] = 255;
+        let mask = AlphaMaskSpec::LuminanceBuffer {
+            width,
+            height: 1,
+            luma8,
+            invert: false,
+        };
+        let edge = evaluate_mask_factor(&mask, 1.0, 0.5);
+        assert!(edge.is_finite());
+        assert!((edge - 1.0).abs() < 1e-6);
+
+        let kernel = build_gaussian_kernel(1e-25);
+        assert_eq!(kernel, vec![1.0]);
+
+        assert_eq!(clamp_unit(-0.0).to_bits(), 0.0_f32.to_bits());
+        assert_eq!(sanitize_nonneg(-0.0).to_bits(), 0.0_f32.to_bits());
     }
 }
