@@ -719,10 +719,7 @@ fn has_valid_cube_domain(lut: &ParsedCubeLut) -> bool {
             return false;
         }
     }
-    if !lut.data[..entries].iter().all(|v| v.is_finite()) {
-        return false;
-    }
-    true
+    lut.data[..entries].iter().all(|v| v.is_finite())
 }
 
 #[inline]
