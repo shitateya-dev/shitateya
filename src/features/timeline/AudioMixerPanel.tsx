@@ -1,12 +1,14 @@
 import { SlidersVertical, Volume2, VolumeX } from "lucide-react";
-import { type PointerEvent, useEffect, useMemo, useRef } from "react";
+import { type PointerEvent, useEffect, useMemo, useRef, useState } from "react";
 import {
   attachActiveDragAbortListeners,
   isImeComposingKeyEvent,
   matchesActivePointerId,
+  normalizeNumericDraftText,
   releasePointerCaptureSafely,
   trySetPointerCapture,
 } from "../../app/pointerImeGuards";
+import { useStudioRangeSliderDrafts } from "../../app/studioCanvasPointerGuards";
 import { formatTrackDisplayName } from "../../app/studioTypes";
 import { isTrackExcludedByMixPreset } from "../../app/timecode";
 import type { StudioStateController } from "../../app/useStudioState";
@@ -98,6 +100,20 @@ export async function persistClipAudioMix(
   } catch {
     return null;
   }
+}
+
+const STRICT_DECIMAL_RE = /^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$/;
+
+export function parseStrictFadeMsDraft(raw: string, maxMs: number): number | null {
+  const normalized = normalizeNumericDraftText(raw);
+  if (normalized.length === 0) return null;
+  if (!STRICT_DECIMAL_RE.test(normalized)) return null;
+  const parsed = Number(normalized);
+  if (!Number.isFinite(parsed)) return null;
+  const safeMax = Number.isFinite(maxMs) ? Math.max(0, Math.round(maxMs)) : MAX_FADE_MS;
+  const rounded = Math.round(parsed);
+  const clamped = Math.max(0, Math.min(safeMax, rounded));
+  return Object.is(clamped, -0) ? 0 : clamped;
 }
 
 export interface AudioMixerPanelProps {
@@ -222,6 +238,12 @@ function VerticalFader({ label, valueDb, disabled, onChange, onCommit }: Vertica
 
   useEffect(() => () => cancelDragRef.current(), []);
 
+  useEffect(() => {
+    if (disabled) {
+      cancelDragRef.current();
+    }
+  }, [disabled]);
+
   const handlePointerDown = (e: PointerEvent<HTMLDivElement>) => {
     if (disabled || e.button !== 0 || draggingRef.current) return;
     startDbRef.current = valueDb;
@@ -266,7 +288,7 @@ function VerticalFader({ label, valueDb, disabled, onChange, onCommit }: Vertica
   };
 
   const handleReset = () => {
-    if (disabled) return;
+    if (disabled || Math.abs(valueDb) <= 1e-4) return;
     latestDbRef.current = 0;
     onChange(0);
     onCommit?.(0);
@@ -293,14 +315,17 @@ function VerticalFader({ label, valueDb, disabled, onChange, onCommit }: Vertica
         if (e.key === "ArrowUp") {
           e.preventDefault();
           const next = faderRatioToDb(Math.min(1, ratio + 0.03));
+          if (Math.abs(next - valueDb) <= 1e-4) return;
           onChange(next);
           onCommit?.(next);
         } else if (e.key === "ArrowDown") {
           e.preventDefault();
           const next = faderRatioToDb(Math.max(0, ratio - 0.03));
+          if (Math.abs(next - valueDb) <= 1e-4) return;
           onChange(next);
           onCommit?.(next);
         } else if (e.key === "0") {
+          if (e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
           handleReset();
         }
       }}
@@ -336,6 +361,39 @@ export function AudioMixerPanel({ studio, compact = false }: AudioMixerPanelProp
   const mixerState = useAudioMixerState();
   const liveEngineMeter = useLiveEngineAudioMeter();
   const timeline = studio.timeline;
+  const projectId = studio.project?.id ?? timeline?.projectId ?? null;
+  const panDrafts = useStudioRangeSliderDrafts();
+  const mountedRef = useRef(true);
+  const projectIdRef = useRef<string | null>(projectId);
+  projectIdRef.current = projectId;
+  const trackMixGenRef = useRef<Map<string, number>>(new Map());
+  const clipFadeGenRef = useRef<Map<string, number>>(new Map());
+  const [mixerError, setMixerError] = useState<string | null>(null);
+  const [fadeInDraft, setFadeInDraft] = useState<string | null>(null);
+  const [fadeOutDraft, setFadeOutDraft] = useState<string | null>(null);
+  const skipNextFadeInBlurRef = useRef(false);
+  const skipNextFadeOutBlurRef = useRef(false);
+  const prevProjectIdRef = useRef<string | null>(projectId);
+  const prevClipIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevProjectIdRef.current !== projectId) {
+      prevProjectIdRef.current = projectId;
+      trackMixGenRef.current.clear();
+      clipFadeGenRef.current.clear();
+      panDrafts.cancelActive(undefined, false);
+      setFadeInDraft(null);
+      setFadeOutDraft(null);
+      setMixerError(null);
+    }
+  }, [panDrafts, projectId]);
 
   const audioTracks = useMemo(() => {
     if (!timeline) return [];
@@ -391,19 +449,57 @@ export function AudioMixerPanel({ studio, compact = false }: AudioMixerPanelProp
     return null;
   }, [audioTracks, studio.playheadMs, studio.selectedClipId, studio.selectedTrackId, timeline]);
 
+  const targetClipId = targetAudioClip?.clip.id ?? null;
+  useEffect(() => {
+    if (prevClipIdRef.current !== targetClipId) {
+      prevClipIdRef.current = targetClipId;
+      skipNextFadeInBlurRef.current = false;
+      skipNextFadeOutBlurRef.current = false;
+      setFadeInDraft(null);
+      setFadeOutDraft(null);
+    }
+  }, [targetClipId]);
+
   if (!timeline) return null;
+
+  const expectsBackendResult = Boolean(
+    studio.project && (studio.clientMode === "tauri" || studio.setTrackAudioMix),
+  );
+  const expectsClipFadeResult = Boolean(
+    studio.project && (studio.clientMode === "tauri" || studio.setClipAudioMix),
+  );
 
   const commitTrackAudioMix = (
     track: TimelineTrackDto_Serialize,
     targetEffectiveDb: number,
     pan: number,
   ) => {
+    const originProjectId = projectIdRef.current;
+    const nextGen = (trackMixGenRef.current.get(track.id) ?? 0) + 1;
+    trackMixGenRef.current.set(track.id, nextGen);
     const baseVolumeDb =
       typeof track.volumeDb === "number" && Number.isFinite(track.volumeDb) ? track.volumeDb : 0;
     const gainDbToPersist = Math.max(-60, Math.min(24, targetEffectiveDb - baseVolumeDb));
-    void persistTrackAudioMix(studio, track.id, gainDbToPersist, pan).finally(() => {
-      clearMixerTrackOverride(track.id);
-    });
+    void persistTrackAudioMix(studio, track.id, gainDbToPersist, pan)
+      .then((res) => {
+        if (projectIdRef.current !== originProjectId || !mountedRef.current) return;
+        if (trackMixGenRef.current.get(track.id) !== nextGen) return;
+        if (res === null && expectsBackendResult) {
+          setMixerError("音量・パンの保存に失敗しました。時間をおいて再度お試しください。");
+        } else {
+          setMixerError(null);
+        }
+      })
+      .catch(() => {
+        if (projectIdRef.current !== originProjectId || !mountedRef.current) return;
+        if (trackMixGenRef.current.get(track.id) !== nextGen) return;
+        setMixerError("音量・パンの保存に失敗しました。時間をおいて再度お試しください。");
+      })
+      .finally(() => {
+        if (projectIdRef.current !== originProjectId) return;
+        if (trackMixGenRef.current.get(track.id) !== nextGen) return;
+        clearMixerTrackOverride(track.id);
+      });
   };
 
   const commitClipAudioFade = (
@@ -412,9 +508,29 @@ export function AudioMixerPanel({ studio, compact = false }: AudioMixerPanelProp
     fadeInMs: number,
     fadeOutMs: number,
   ) => {
-    void persistClipAudioMix(studio, clipId, audioGainDb, fadeInMs, fadeOutMs).finally(() => {
-      clearClipAudioFadeOverride(clipId);
-    });
+    const originProjectId = projectIdRef.current;
+    const nextGen = (clipFadeGenRef.current.get(clipId) ?? 0) + 1;
+    clipFadeGenRef.current.set(clipId, nextGen);
+    void persistClipAudioMix(studio, clipId, audioGainDb, fadeInMs, fadeOutMs)
+      .then((res) => {
+        if (projectIdRef.current !== originProjectId || !mountedRef.current) return;
+        if (clipFadeGenRef.current.get(clipId) !== nextGen) return;
+        if (res === null && expectsClipFadeResult) {
+          setMixerError("フェード設定の保存に失敗しました。");
+        } else {
+          setMixerError(null);
+        }
+      })
+      .catch(() => {
+        if (projectIdRef.current !== originProjectId || !mountedRef.current) return;
+        if (clipFadeGenRef.current.get(clipId) !== nextGen) return;
+        setMixerError("フェード設定の保存に失敗しました。");
+      })
+      .finally(() => {
+        if (projectIdRef.current !== originProjectId) return;
+        if (clipFadeGenRef.current.get(clipId) !== nextGen) return;
+        clearClipAudioFadeOverride(clipId);
+      });
   };
 
   const activeFade = targetAudioClip
@@ -427,6 +543,32 @@ export function AudioMixerPanel({ studio, compact = false }: AudioMixerPanelProp
   const maxClipFadeMs = targetAudioClip
     ? Math.min(MAX_FADE_MS, Math.max(0, targetAudioClip.clip.durationMs))
     : MAX_FADE_MS;
+
+  const commitFadeDraft = (side: "in" | "out", rawValue: string) => {
+    if (!targetAudioClip) return;
+    const parsed = parseStrictFadeMsDraft(rawValue, maxClipFadeMs);
+    if (side === "in") {
+      setFadeInDraft(null);
+      if (parsed === null || parsed === activeFade.fadeInMs) return;
+      setClipAudioFade(targetAudioClip.clip.id, { fadeInMs: parsed }, maxClipFadeMs);
+      commitClipAudioFade(
+        targetAudioClip.clip.id,
+        targetAudioClip.clip.audioGainDb ?? targetAudioClip.clip.volumeDb ?? 0,
+        parsed,
+        activeFade.fadeOutMs,
+      );
+    } else {
+      setFadeOutDraft(null);
+      if (parsed === null || parsed === activeFade.fadeOutMs) return;
+      setClipAudioFade(targetAudioClip.clip.id, { fadeOutMs: parsed }, maxClipFadeMs);
+      commitClipAudioFade(
+        targetAudioClip.clip.id,
+        targetAudioClip.clip.audioGainDb ?? targetAudioClip.clip.volumeDb ?? 0,
+        activeFade.fadeInMs,
+        parsed,
+      );
+    }
+  };
 
   return (
     <aside
@@ -458,6 +600,13 @@ export function AudioMixerPanel({ studio, compact = false }: AudioMixerPanelProp
             const shortName = displayName.replace(/^A\d+\s*/, "");
             const volumeDb = resolveEffectiveTrackVolumeDb(track, mixerState);
             const pan = resolveEffectiveTrackPan(track.id, mixerState, track.pan);
+            const displayPan = panDrafts.getValue(track.id, pan);
+            const panBinding = panDrafts.bindRange(track.id, pan, undefined, (nextPan) => {
+              if (!Number.isFinite(nextPan)) return;
+              const clampedPan = Math.max(-1, Math.min(1, nextPan));
+              setMixerTrackPan(track.id, clampedPan);
+              commitTrackAudioMix(track, volumeDb, clampedPan);
+            });
             const reading = meterSnapshot.tracks[track.id];
             const excludedByPreset = isTrackExcludedByMixPreset(track, timeline.activeMixPreset);
             const isSilent = track.muted || excludedByPreset || (reading && !reading.audible);
@@ -520,7 +669,7 @@ export function AudioMixerPanel({ studio, compact = false }: AudioMixerPanelProp
                           : "text-[var(--text-secondary)]"
                       }
                     >
-                      {formatPanLabel(pan)}
+                      {formatPanLabel(displayPan)}
                     </span>
                   </div>
                   <input
@@ -528,18 +677,21 @@ export function AudioMixerPanel({ studio, compact = false }: AudioMixerPanelProp
                     min={-1}
                     max={1}
                     step={0.05}
-                    value={pan}
+                    value={displayPan}
                     aria-label={`${displayName} パン`}
-                    onChange={(e) => {
-                      const nextPan = Number.parseFloat(e.target.value);
-                      setMixerTrackPan(track.id, nextPan);
-                      commitTrackAudioMix(track, volumeDb, nextPan);
-                    }}
+                    onPointerDown={panBinding.onPointerDown}
+                    onChange={panBinding.onChange}
+                    onPointerUp={panBinding.onPointerUp}
+                    onPointerCancel={panBinding.onPointerCancel}
+                    onLostPointerCapture={panBinding.onLostPointerCapture}
+                    onKeyDown={panBinding.onKeyDown}
                     onDoubleClick={() => {
+                      panDrafts.cancelActive(undefined, false);
+                      if (Math.abs(pan) <= 1e-4) return;
                       setMixerTrackPan(track.id, 0);
                       commitTrackAudioMix(track, volumeDb, 0);
                     }}
-                    title={`${displayName} パン (${formatPanLabel(pan)}) · ダブルクリックで中央`}
+                    title={`${displayName} パン (${formatPanLabel(displayPan)}) · ダブルクリックで中央`}
                     className="st-range h-2.5 w-full"
                   />
                 </div>
@@ -683,9 +835,19 @@ export function AudioMixerPanel({ studio, compact = false }: AudioMixerPanelProp
         </div>
       </div>
 
+      {mixerError && (
+        <div
+          role="alert"
+          data-testid="audio-mixer-error"
+          className="shrink-0 border-t border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-2 py-1 text-[10px] text-[var(--btn-danger-fg)]"
+        >
+          {mixerError}
+        </div>
+      )}
+
       {/* Selected Audio Clip Fade-In / Fade-Out (ms) Control Bar */}
-      <div className="flex shrink-0 items-center justify-between gap-2 border-t border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1.5 text-[10px]">
-        <div className="min-w-0 flex-1">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1.5 text-[10px]">
+        <div className="min-w-[84px] flex-1">
           <div className="text-[10px] text-[var(--text-muted)]">クリップフェード</div>
           <div
             className="truncate text-[10px] font-medium text-[var(--text-primary)]"
@@ -699,27 +861,46 @@ export function AudioMixerPanel({ studio, compact = false }: AudioMixerPanelProp
           <label className="flex items-center gap-1">
             <span className="text-[10px] text-[var(--text-secondary)]">IN</span>
             <input
-              type="number"
-              min={0}
-              max={maxClipFadeMs}
-              step={50}
-              disabled={!targetAudioClip}
+              type="text"
+              inputMode="numeric"
               aria-label="選択オーディオクリップのフェードイン (ms)"
-              value={activeFade.fadeInMs}
+              disabled={!targetAudioClip}
+              value={fadeInDraft ?? String(activeFade.fadeInMs)}
               onChange={(e) => {
                 if (!targetAudioClip) return;
-                const parsed = Number.parseInt(e.target.value, 10);
-                const nextFadeIn = Math.max(
-                  0,
-                  Math.min(maxClipFadeMs, Number.isNaN(parsed) ? 0 : parsed),
-                );
-                setClipAudioFade(targetAudioClip.clip.id, { fadeInMs: nextFadeIn }, maxClipFadeMs);
-                commitClipAudioFade(
-                  targetAudioClip.clip.id,
-                  targetAudioClip.clip.audioGainDb ?? targetAudioClip.clip.volumeDb ?? 0,
-                  nextFadeIn,
-                  activeFade.fadeOutMs,
-                );
+                setFadeInDraft(e.target.value);
+              }}
+              onBlur={(e) => {
+                if (skipNextFadeInBlurRef.current) {
+                  skipNextFadeInBlurRef.current = false;
+                  return;
+                }
+                if (fadeInDraft === null) return;
+                commitFadeDraft("in", e.currentTarget.value);
+              }}
+              onKeyDown={(e) => {
+                if (isImeComposingKeyEvent(e)) return;
+                if (e.key === "Escape") {
+                  if (e.repeat) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    return;
+                  }
+                  e.preventDefault();
+                  e.stopPropagation();
+                  skipNextFadeInBlurRef.current = true;
+                  setFadeInDraft(null);
+                  e.currentTarget.blur();
+                } else if (e.key === "Enter") {
+                  if (e.repeat) {
+                    e.preventDefault();
+                    return;
+                  }
+                  e.preventDefault();
+                  skipNextFadeInBlurRef.current = true;
+                  commitFadeDraft("in", e.currentTarget.value);
+                  e.currentTarget.blur();
+                }
               }}
               className="w-[54px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 py-0.5 text-right font-timecode text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             />
@@ -729,31 +910,46 @@ export function AudioMixerPanel({ studio, compact = false }: AudioMixerPanelProp
           <label className="flex items-center gap-1">
             <span className="text-[10px] text-[var(--text-secondary)]">OUT</span>
             <input
-              type="number"
-              min={0}
-              max={maxClipFadeMs}
-              step={50}
-              disabled={!targetAudioClip}
+              type="text"
+              inputMode="numeric"
               aria-label="選択オーディオクリップのフェードアウト (ms)"
-              value={activeFade.fadeOutMs}
+              disabled={!targetAudioClip}
+              value={fadeOutDraft ?? String(activeFade.fadeOutMs)}
               onChange={(e) => {
                 if (!targetAudioClip) return;
-                const parsed = Number.parseInt(e.target.value, 10);
-                const nextFadeOut = Math.max(
-                  0,
-                  Math.min(maxClipFadeMs, Number.isNaN(parsed) ? 0 : parsed),
-                );
-                setClipAudioFade(
-                  targetAudioClip.clip.id,
-                  { fadeOutMs: nextFadeOut },
-                  maxClipFadeMs,
-                );
-                commitClipAudioFade(
-                  targetAudioClip.clip.id,
-                  targetAudioClip.clip.audioGainDb ?? targetAudioClip.clip.volumeDb ?? 0,
-                  activeFade.fadeInMs,
-                  nextFadeOut,
-                );
+                setFadeOutDraft(e.target.value);
+              }}
+              onBlur={(e) => {
+                if (skipNextFadeOutBlurRef.current) {
+                  skipNextFadeOutBlurRef.current = false;
+                  return;
+                }
+                if (fadeOutDraft === null) return;
+                commitFadeDraft("out", e.currentTarget.value);
+              }}
+              onKeyDown={(e) => {
+                if (isImeComposingKeyEvent(e)) return;
+                if (e.key === "Escape") {
+                  if (e.repeat) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    return;
+                  }
+                  e.preventDefault();
+                  e.stopPropagation();
+                  skipNextFadeOutBlurRef.current = true;
+                  setFadeOutDraft(null);
+                  e.currentTarget.blur();
+                } else if (e.key === "Enter") {
+                  if (e.repeat) {
+                    e.preventDefault();
+                    return;
+                  }
+                  e.preventDefault();
+                  skipNextFadeOutBlurRef.current = true;
+                  commitFadeDraft("out", e.currentTarget.value);
+                  e.currentTarget.blur();
+                }
               }}
               className="w-[54px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 py-0.5 text-right font-timecode text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
             />

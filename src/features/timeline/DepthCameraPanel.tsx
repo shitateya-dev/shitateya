@@ -49,6 +49,13 @@ export function DepthCameraPanel({ studio, selectedClip }: DepthCameraPanelProps
     ],
   );
 
+  const safeFocusDistanceLabel = Number.isFinite(evaluated.focusDistance)
+    ? evaluated.focusDistance.toFixed(1)
+    : "—";
+  const selectedDepthZ = selectedPlane?.depthZ;
+  const hasFiniteSelectedDepth =
+    typeof selectedDepthZ === "number" && Number.isFinite(selectedDepthZ);
+
   return (
     <section
       data-testid="pro-depth-camera-section"
@@ -57,6 +64,7 @@ export function DepthCameraPanel({ studio, selectedClip }: DepthCameraPanelProps
       <button
         type="button"
         data-testid="depth-camera-section-toggle"
+        aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
         className="flex w-full items-center justify-between gap-2 bg-[var(--bg-surface)] px-2.5 py-2 text-left text-[11px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
       >
@@ -71,7 +79,7 @@ export function DepthCameraPanel({ studio, selectedClip }: DepthCameraPanelProps
         </span>
         <span
           data-testid="depth-camera-status-badge"
-          className={`shrink-0 whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[9px] font-semibold tabular-nums ${
+          className={`shrink-0 whitespace-nowrap rounded-[2px] border px-1.5 py-0.5 text-[10px] font-semibold tabular-nums ${
             depthState.camera.enabled
               ? "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
               : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)]"
@@ -83,58 +91,74 @@ export function DepthCameraPanel({ studio, selectedClip }: DepthCameraPanelProps
 
       {open && (
         <div className="space-y-2 bg-[var(--bg-panel)] px-2.5 py-2.5 text-[10.5px]">
-          <div className="flex items-center justify-between gap-2 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5">
-            <label className="flex cursor-pointer items-center gap-1.5 font-medium text-[var(--text-primary)]">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5">
+            <label className="flex min-w-0 cursor-pointer items-center gap-1.5 font-medium text-[var(--text-primary)]">
               <input
                 type="checkbox"
                 data-testid="depth-camera-enable-checkbox"
                 checked={depthState.camera.enabled}
                 onChange={(e) => depthCameraStoreActions.setEnabled(e.target.checked)}
               />
-              <span>多層カメラを有効にする</span>
+              <span className="truncate">多層カメラを有効にする</span>
             </label>
-            <span className="flex items-center gap-1 text-[9.5px] text-[var(--text-secondary)] tabular-nums">
-              <Focus className="h-3 w-3 text-[var(--status-ok)]" />
-              <span>距離 {evaluated.focusDistance.toFixed(1)}</span>
+            <span className="flex shrink-0 items-center gap-1 text-[10px] text-[var(--text-secondary)] tabular-nums">
+              <Focus className="h-3 w-3 shrink-0 text-[var(--status-ok)]" />
+              <span>距離 {safeFocusDistanceLabel}</span>
             </span>
           </div>
 
           {selectedClip ? (
             <div className="space-y-1.5 rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2">
-              <div className="flex items-center justify-between gap-1 text-[10px]">
-                <span className="truncate font-medium text-[var(--text-primary)]">
+              <div className="flex flex-wrap items-center justify-between gap-1 text-[10px]">
+                <span className="min-w-0 truncate font-medium text-[var(--text-primary)]">
                   {selectedClip.name.trim() || "選択中の素材"}
                 </span>
-                <span className="shrink-0 text-[9.5px] text-[var(--text-secondary)] tabular-nums">
-                  {selectedPlane?.enabled
-                    ? `${formatDepthRoleLabel(selectedPlane.depthZ)} (Z=${selectedPlane.depthZ.toFixed(1)})`
-                    : "平面合成"}
+                <span className="shrink-0 text-[10px] text-[var(--text-secondary)] tabular-nums">
+                  {selectedPlane?.enabled && hasFiniteSelectedDepth
+                    ? `${formatDepthRoleLabel(selectedDepthZ)} (Z=${selectedDepthZ.toFixed(1)})`
+                    : selectedPlane?.enabled
+                      ? "奥行き未定"
+                      : "平面合成"}
                 </span>
               </div>
               <div className="grid grid-cols-3 gap-1">
-                {DEPTH_PLANE_ROLE_PRESETS.map((preset) => (
-                  <button
-                    key={preset.id}
-                    type="button"
-                    data-testid={`depth-quick-${preset.id}`}
-                    onClick={() => {
-                      depthCameraStoreActions.setClipPlane(selectedClip.id, {
-                        enabled: true,
-                        depthZ: preset.depthZ,
-                      });
-                      if (!depthState.camera.enabled) {
-                        depthCameraStoreActions.setEnabled(true);
-                      }
-                    }}
-                    className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-1 text-[9.5px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)]"
-                  >
-                    {preset.id === "foreground"
-                      ? "前景"
-                      : preset.id === "subject"
-                        ? "人物"
-                        : "背景"}
-                  </button>
-                ))}
+                {DEPTH_PLANE_ROLE_PRESETS.map((preset) => {
+                  const isActive =
+                    Boolean(selectedPlane?.enabled) &&
+                    hasFiniteSelectedDepth &&
+                    Math.abs(selectedDepthZ - preset.depthZ) < 0.05;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      data-testid={`depth-quick-${preset.id}`}
+                      aria-pressed={isActive}
+                      onClick={() => {
+                        if (isActive && depthState.camera.enabled) {
+                          return;
+                        }
+                        depthCameraStoreActions.setClipPlane(selectedClip.id, {
+                          enabled: true,
+                          depthZ: preset.depthZ,
+                        });
+                        if (!depthState.camera.enabled) {
+                          depthCameraStoreActions.setEnabled(true);
+                        }
+                      }}
+                      className={`min-h-[26px] rounded-[2px] border px-1.5 py-1 text-[10px] font-medium transition-colors ${
+                        isActive
+                          ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] font-semibold text-[var(--text-primary)]"
+                          : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:border-[var(--accent-focus)] hover:bg-[var(--bg-hover)]"
+                      }`}
+                    >
+                      {preset.id === "foreground"
+                        ? "前景"
+                        : preset.id === "subject"
+                          ? "人物"
+                          : "背景"}
+                    </button>
+                  );
+                })}
               </div>
             </div>
           ) : (

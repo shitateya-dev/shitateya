@@ -1,6 +1,7 @@
 import { Check, Layers, RotateCcw, Sparkles, Wand2 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { PrecisionSlider } from "../../app/PrecisionSlider";
+import { useStudioRangeSliderDrafts } from "../../app/studioCanvasPointerGuards";
 import { DEFAULT_SUBTITLE_STYLE } from "../../app/studioTypes";
 import type { SubtitleCueDto, SubtitleStyleDto } from "../../generated/bindings";
 import {
@@ -34,14 +35,15 @@ function resolveFontFamilyCss(fontFamily: string): string {
   return fontFamily === "Sans" ? '"Noto Sans JP", "Inter", system-ui, sans-serif' : fontFamily;
 }
 
-function isDarkHexColor(hex: string): boolean {
-  const clean = hex.replace("#", "").trim();
-  if (clean.length !== 6 && clean.length !== 3) return false;
+export function isDarkHexColor(hex: string): boolean {
+  const clean = hex.trim().replace(/^#/, "");
+  if (!/^(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(clean)) return false;
   const full =
     clean.length === 3 ? clean[0] + clean[0] + clean[1] + clean[1] + clean[2] + clean[2] : clean;
   const r = Number.parseInt(full.slice(0, 2), 16);
   const g = Number.parseInt(full.slice(2, 4), 16);
   const b = Number.parseInt(full.slice(4, 6), 16);
+  if (!Number.isFinite(r) || !Number.isFinite(g) || !Number.isFinite(b)) return false;
   return 0.2126 * r + 0.7152 * g + 0.0722 * b < 70;
 }
 
@@ -255,6 +257,24 @@ export function KaraokeSubtitlePanel({
   onReset,
 }: KaraokeSubtitlePanelProps) {
   const [manualPreviewPct, setManualPreviewPct] = useState<number | null>(null);
+  const scrubberDrafts = useStudioRangeSliderDrafts();
+  const prevCueIdRef = useRef<string | null>(selectedCue?.id ?? null);
+
+  useEffect(() => {
+    const currentId = selectedCue?.id ?? null;
+    if (prevCueIdRef.current !== currentId) {
+      prevCueIdRef.current = currentId;
+      scrubberDrafts.cancelActive(undefined, false);
+      setManualPreviewPct(null);
+    }
+  }, [scrubberDrafts, selectedCue?.id]);
+
+  useEffect(() => {
+    if (busy) {
+      scrubberDrafts.cancelActive(undefined, false);
+    }
+  }, [busy, scrubberDrafts]);
+
   const activePreset = useMemo(
     () => KARAOKE_STYLE_PRESETS.find((item) => item.id === config.presetId) ?? null,
     [config.presetId],
@@ -278,7 +298,22 @@ export function KaraokeSubtitlePanel({
     playheadMs >= previewCue.startMs && playheadMs <= previewCue.endMs
       ? Math.round(((playheadMs - previewCue.startMs) / cueDurationMs) * 100)
       : 48;
-  const effectivePreviewPct = manualPreviewPct ?? liveProgressPct;
+  const committedPreviewPct = manualPreviewPct ?? liveProgressPct;
+  const effectivePreviewPct = Math.max(
+    0,
+    Math.min(100, Math.round(scrubberDrafts.getValue("karaoke-preview", committedPreviewPct))),
+  );
+  const previewScrubberBinding = scrubberDrafts.bindRange(
+    "karaoke-preview",
+    committedPreviewPct,
+    undefined,
+    (nextVal) => {
+      if (busy) return;
+      if (Number.isFinite(nextVal)) {
+        setManualPreviewPct(Math.max(0, Math.min(100, Math.round(nextVal))));
+      }
+    },
+  );
   const previewPlayheadMs =
     previewCue.startMs + Math.round((effectivePreviewPct / 100) * cueDurationMs);
 
@@ -304,7 +339,7 @@ export function KaraokeSubtitlePanel({
       <div className="space-y-1">
         <div className="flex items-center justify-between gap-1 text-[10px] text-[var(--text-secondary)]">
           <span className="flex items-center gap-1 whitespace-nowrap font-semibold">
-            <Sparkles className="h-3 w-3 shrink-0 text-[#f5b942]" />
+            <Sparkles className="h-3 w-3 shrink-0 text-[var(--tone-amber-fg)]" />
             <span>テロップ装飾プリセット（6種）</span>
           </span>
           {activePreset && (
@@ -329,6 +364,8 @@ export function KaraokeSubtitlePanel({
                 aria-pressed={selected}
                 title={preset.description}
                 onClick={() => {
+                  if (busy) return;
+                  scrubberDrafts.cancelActive(undefined, false);
                   setManualPreviewPct(null);
                   onSelectPreset(preset.id);
                 }}
@@ -373,7 +410,11 @@ export function KaraokeSubtitlePanel({
                 data-testid={`karaoke-mode-${option.id}`}
                 aria-pressed={selected}
                 title={option.description}
-                onClick={() => onPatchConfig({ karaokeMode: option.id as KaraokeMode })}
+                onClick={() => {
+                  if (busy) return;
+                  if (config.karaokeMode === option.id) return;
+                  onPatchConfig({ karaokeMode: option.id as KaraokeMode });
+                }}
                 className={`flex h-[24px] items-center justify-center whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100 ${
                   selected
                     ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
@@ -408,11 +449,20 @@ export function KaraokeSubtitlePanel({
             min={0}
             max={100}
             step={1}
+            disabled={busy}
             aria-label="カラオケプレビュー進行位置"
             data-testid="karaoke-preview-scrubber"
             value={effectivePreviewPct}
-            onChange={(e) => setManualPreviewPct(Number.parseInt(e.target.value, 10))}
-            className="h-1.5 min-w-0 flex-1 cursor-pointer accent-[var(--accent-focus)]"
+            onPointerDown={busy ? undefined : previewScrubberBinding.onPointerDown}
+            onChange={busy ? undefined : previewScrubberBinding.onChange}
+            onPointerUp={previewScrubberBinding.onPointerUp}
+            onPointerCancel={previewScrubberBinding.onPointerCancel}
+            onLostPointerCapture={previewScrubberBinding.onLostPointerCapture}
+            onKeyDown={(e) => {
+              if (busy) return;
+              previewScrubberBinding.onKeyDown(e);
+            }}
+            className="h-1.5 min-w-0 flex-1 cursor-pointer accent-[var(--accent-focus)] disabled:cursor-not-allowed disabled:opacity-100"
           />
         </label>
       </div>
@@ -426,11 +476,15 @@ export function KaraokeSubtitlePanel({
             </span>
             <input
               type="color"
+              disabled={busy}
               aria-label="カラオケ強調文字色"
               data-testid="karaoke-highlight-color"
               value={config.activeHighlightColor}
-              onChange={(e) => onPatchConfig({ activeHighlightColor: e.target.value })}
-              className="h-6 w-full cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-0.5"
+              onChange={(e) => {
+                if (busy) return;
+                onPatchConfig({ activeHighlightColor: e.target.value });
+              }}
+              className="h-6 w-full cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-0.5 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:opacity-100"
             />
           </label>
           <label className="flex flex-col gap-0.5">
@@ -439,11 +493,15 @@ export function KaraokeSubtitlePanel({
             </span>
             <input
               type="color"
+              disabled={busy}
               aria-label="カラオケ強調背景帯色"
               data-testid="karaoke-pill-color"
               value={config.activePillColor}
-              onChange={(e) => onPatchConfig({ activePillColor: e.target.value })}
-              className="h-6 w-full cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-0.5"
+              onChange={(e) => {
+                if (busy) return;
+                onPatchConfig({ activePillColor: e.target.value });
+              }}
+              className="h-6 w-full cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-0.5 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:opacity-100"
             />
           </label>
           <label className="flex flex-col gap-0.5">
@@ -452,11 +510,15 @@ export function KaraokeSubtitlePanel({
             </span>
             <input
               type="color"
+              disabled={busy}
               aria-label="カラオケ進行済み文字色"
               data-testid="karaoke-passed-color"
               value={config.passedColor}
-              onChange={(e) => onPatchConfig({ passedColor: e.target.value })}
-              className="h-6 w-full cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-0.5"
+              onChange={(e) => {
+                if (busy) return;
+                onPatchConfig({ passedColor: e.target.value });
+              }}
+              className="h-6 w-full cursor-pointer rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-0.5 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:opacity-100"
             />
           </label>
         </div>
@@ -470,7 +532,11 @@ export function KaraokeSubtitlePanel({
           defaultValue={85}
           precision={0}
           unit="%"
-          onChange={(pct) => onPatchConfig({ activePillOpacity: pct / 100 })}
+          disabled={busy}
+          onChange={(pct) => {
+            if (busy) return;
+            onPatchConfig({ activePillOpacity: pct / 100 });
+          }}
         />
 
         <PrecisionSlider
@@ -482,7 +548,11 @@ export function KaraokeSubtitlePanel({
           defaultValue={62}
           precision={0}
           unit="%"
-          onChange={(pct) => onPatchConfig({ unreachedOpacity: pct / 100 })}
+          disabled={busy}
+          onChange={(pct) => {
+            if (busy) return;
+            onPatchConfig({ unreachedOpacity: pct / 100 });
+          }}
         />
 
         <PrecisionSlider
@@ -494,7 +564,11 @@ export function KaraokeSubtitlePanel({
           defaultValue={105}
           precision={0}
           unit="%"
-          onChange={(pct) => onPatchConfig({ activeScale: pct / 100 })}
+          disabled={busy}
+          onChange={(pct) => {
+            if (busy) return;
+            onPatchConfig({ activeScale: pct / 100 });
+          }}
         />
       </div>
 
@@ -547,23 +621,29 @@ export function KaraokeSubtitlePanel({
 
       {/* Single / Batch Apply & Reset Actions */}
       <div className="space-y-1">
-        <div className="grid grid-cols-2 gap-1">
+        <div className="flex flex-wrap gap-1">
           <button
             type="button"
             disabled={busy || !selectedCue}
             data-testid="karaoke-apply-selected-btn"
-            onClick={onApplyToSelected}
-            className="flex h-[24px] items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+            onClick={() => {
+              if (busy || !selectedCue) return;
+              onApplyToSelected();
+            }}
+            className="flex h-[24px] min-w-[116px] flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-focus)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
-            <Check className="h-3 w-3 shrink-0 text-[#34d399]" />
+            <Check className="h-3 w-3 shrink-0 text-[var(--tone-emerald-fg)]" />
             <span>選択中の字幕へ適用</span>
           </button>
           <button
             type="button"
             disabled={busy || cueCount === 0}
             data-testid="karaoke-apply-all-btn"
-            onClick={onApplyToAll}
-            className="flex h-[24px] items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-transparent bg-[var(--accent-focus)] px-1.5 text-[10px] font-medium text-[var(--accent-on-solid)] hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+            onClick={() => {
+              if (busy || cueCount === 0) return;
+              onApplyToAll();
+            }}
+            className="flex h-[24px] min-w-[116px] flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-transparent bg-[var(--accent-focus)] px-1.5 text-[10px] font-medium text-[var(--accent-on-solid)] hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
           >
             <Layers className="h-3 w-3 shrink-0" />
             <span>全字幕へ一括適用</span>
@@ -574,7 +654,10 @@ export function KaraokeSubtitlePanel({
           type="button"
           disabled={busy || !isActive}
           data-testid="karaoke-reset-btn"
-          onClick={onReset}
+          onClick={() => {
+            if (busy || !isActive) return;
+            onReset();
+          }}
           className="flex h-[22px] w-full items-center justify-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-[10px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent-focus)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
         >
           <RotateCcw className="h-2.5 w-2.5 shrink-0" />
