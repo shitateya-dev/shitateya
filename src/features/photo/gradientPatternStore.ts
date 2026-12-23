@@ -2,14 +2,20 @@ import { useSyncExternalStore } from "react";
 import {
   applyGradientPreset,
   applyPatternPreset,
+  type CustomGradientPreset,
   createDefaultLayerGradientPatternConfig,
   type GradientFillSpec,
   type GradientPresetId,
   hasActiveGradientPattern,
+  importCustomGradientsJson,
   type LayerGradientPatternConfig,
+  MAX_CUSTOM_GRADIENT_PRESETS,
   normalizeLayerGradientPatternConfig,
   type PatternFillSpec,
   type PatternPresetId,
+  removeCustomGradientPresetById,
+  sanitizeCustomGradientPreset,
+  validateAndCreateCustomGradientPreset,
 } from "./gradientPatternEngine";
 
 export const PHOTO_GRADIENT_PATTERN_STORAGE_KEY = "shitateya.photo.gradientPattern.v1";
@@ -19,6 +25,7 @@ export interface GradientPatternStoreState {
     Record<string, Readonly<Record<string, LayerGradientPatternConfig>>>
   >;
   readonly unscoped: Readonly<Record<string, LayerGradientPatternConfig>>;
+  readonly customPresets: readonly CustomGradientPreset[];
 }
 
 const DEFAULT_LAYER_CONFIG: LayerGradientPatternConfig = Object.freeze(
@@ -31,6 +38,7 @@ function createEmptyStoreState(): GradientPatternStoreState {
   return {
     byProject: {},
     unscoped: {},
+    customPresets: [],
   };
 }
 
@@ -80,7 +88,21 @@ function readPersistedState(): GradientPatternStoreState {
       }
     }
 
-    return { byProject, unscoped };
+    const customPresets: CustomGradientPreset[] = [];
+    if (Array.isArray(record.customPresets)) {
+      const seenNames = new Set<string>();
+      for (let i = 0; i < record.customPresets.length; i += 1) {
+        const sanitized = sanitizeCustomGradientPreset(record.customPresets[i], i + 1);
+        if (!sanitized) continue;
+        const lower = sanitized.name.trim().toLowerCase();
+        if (seenNames.has(lower)) continue;
+        seenNames.add(lower);
+        customPresets.push(sanitized);
+        if (customPresets.length >= MAX_CUSTOM_GRADIENT_PRESETS) break;
+      }
+    }
+
+    return { byProject, unscoped, customPresets };
   } catch {
     return createEmptyStoreState();
   }
@@ -95,6 +117,7 @@ function persistState(state: GradientPatternStoreState): void {
       JSON.stringify({
         byProject: state.byProject,
         unscoped: state.unscoped,
+        customPresets: state.customPresets,
       }),
     );
   } catch {
@@ -335,6 +358,58 @@ export const gradientPatternActions = {
       });
     }
     return DEFAULT_LAYER_CONFIG;
+  },
+
+  saveCustomGradientPreset(
+    rawName: string,
+    spec: GradientFillSpec,
+  ): { ok: true; preset: CustomGradientPreset } | { ok: false; error: string } {
+    const result = validateAndCreateCustomGradientPreset(rawName, spec, currentState.customPresets);
+    if (!result.ok) {
+      return result;
+    }
+    emit({
+      ...currentState,
+      customPresets: [result.preset, ...currentState.customPresets].slice(
+        0,
+        MAX_CUSTOM_GRADIENT_PRESETS,
+      ),
+    });
+    return result;
+  },
+
+  deleteCustomGradientPreset(id: string): GradientPatternStoreState {
+    const next = removeCustomGradientPresetById(currentState.customPresets, id);
+    if (next.length === currentState.customPresets.length) {
+      return currentState;
+    }
+    return emit({
+      ...currentState,
+      customPresets: next,
+    });
+  },
+
+  importCustomGradientPresets(
+    rawJson: string,
+  ):
+    | { ok: true; addedCount: number; skippedDuplicateCount: number; invalidCount: number }
+    | { ok: false; error: string } {
+    const result = importCustomGradientsJson(rawJson, currentState.customPresets);
+    if (!result.ok) {
+      return result;
+    }
+    if (result.addedCount > 0) {
+      emit({
+        ...currentState,
+        customPresets: result.presets,
+      });
+    }
+    return {
+      ok: true,
+      addedCount: result.addedCount,
+      skippedDuplicateCount: result.skippedDuplicateCount,
+      invalidCount: result.invalidCount,
+    };
   },
 
   hydrateFromStorage(): GradientPatternStoreState {

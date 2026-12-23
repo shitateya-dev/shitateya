@@ -632,6 +632,238 @@ export function detectActivePatternPreset(spec: PatternFillSpec): PatternPresetI
   return matched ? matched.id : null;
 }
 
+// ---------------------------------------------------------------------------
+// カスタムグラデーションプリセット保存・削除・JSON 共有（Issue #671）
+// ---------------------------------------------------------------------------
+
+export interface CustomGradientPreset {
+  readonly id: string;
+  readonly name: string;
+  readonly createdAt: string;
+  readonly spec: Omit<GradientFillSpec, "enabled">;
+}
+
+export const MAX_CUSTOM_GRADIENT_PRESETS = 32;
+
+const BUILTIN_GRADIENT_LABELS = new Set<string>(
+  GRADIENT_FILL_PRESETS.map((preset) => preset.label.trim().toLowerCase()),
+);
+
+let customGradientIdSeq = 1;
+
+function stripGradientEnabled(spec: GradientFillSpec): Omit<GradientFillSpec, "enabled"> {
+  const normalized = normalizeGradientFillSpec(spec);
+  return {
+    kind: normalized.kind,
+    angleDeg: normalized.angleDeg,
+    scalePercent: normalized.scalePercent,
+    centerX: normalized.centerX,
+    centerY: normalized.centerY,
+    opacity: normalized.opacity,
+    blendMode: normalized.blendMode,
+    reverse: normalized.reverse,
+    stops: normalized.stops.map((stop) => ({ ...stop })),
+  };
+}
+
+export function sanitizeCustomGradientPreset(
+  raw: unknown,
+  fallbackIndex: number,
+): CustomGradientPreset | null {
+  if (!raw || typeof raw !== "object") return null;
+  const rec = raw as Record<string, unknown>;
+  if (typeof rec.name !== "string") return null;
+  const name = rec.name.trim().slice(0, 40);
+  if (!name) return null;
+  if (!rec.spec || typeof rec.spec !== "object") return null;
+  const specObj = rec.spec as Record<string, unknown>;
+  if (!Array.isArray(specObj.stops) || specObj.stops.length < 2) return null;
+  const id =
+    typeof rec.id === "string" && rec.id.trim().length > 0
+      ? rec.id.trim()
+      : `grad_custom_${fallbackIndex}`;
+  const createdAt =
+    typeof rec.createdAt === "string" && rec.createdAt.trim().length > 0
+      ? rec.createdAt
+      : new Date(0).toISOString();
+  return {
+    id,
+    name,
+    createdAt,
+    spec: stripGradientEnabled(normalizeGradientFillSpec(rec.spec)),
+  };
+}
+
+export function validateAndCreateCustomGradientPreset(
+  rawName: string,
+  spec: GradientFillSpec,
+  existing: readonly CustomGradientPreset[],
+): { ok: true; preset: CustomGradientPreset } | { ok: false; error: string } {
+  const name = rawName.trim().slice(0, 40);
+  if (!name) {
+    return { ok: false, error: "プリセット名を入力してください" };
+  }
+  const lower = name.toLowerCase();
+  if (BUILTIN_GRADIENT_LABELS.has(lower)) {
+    return { ok: false, error: `「${name}」は定番プリセット名のため使用できません` };
+  }
+  if (existing.some((item) => item.name.trim().toLowerCase() === lower)) {
+    return { ok: false, error: `「${name}」は既に登録されています` };
+  }
+  if (existing.length >= MAX_CUSTOM_GRADIENT_PRESETS) {
+    return {
+      ok: false,
+      error: `カスタムプリセットは最大 ${MAX_CUSTOM_GRADIENT_PRESETS} 件まで保存できます`,
+    };
+  }
+  const preset: CustomGradientPreset = {
+    id: `grad_custom_${Date.now().toString(36)}_${customGradientIdSeq++}`,
+    name,
+    createdAt: new Date().toISOString(),
+    spec: stripGradientEnabled(spec),
+  };
+  return { ok: true, preset };
+}
+
+export function applyCustomGradientPreset(
+  preset: CustomGradientPreset,
+  current?: LayerGradientPatternConfig,
+): LayerGradientPatternConfig {
+  const base = current ?? createDefaultLayerGradientPatternConfig();
+  return {
+    ...base,
+    activeTab: "gradient",
+    gradient: {
+      enabled: true,
+      kind: preset.spec.kind,
+      angleDeg: preset.spec.angleDeg,
+      scalePercent: preset.spec.scalePercent,
+      centerX: preset.spec.centerX,
+      centerY: preset.spec.centerY,
+      opacity: preset.spec.opacity,
+      blendMode: preset.spec.blendMode,
+      reverse: preset.spec.reverse,
+      stops: preset.spec.stops.map((stop) => ({ ...stop })),
+    },
+  };
+}
+
+export function removeCustomGradientPresetById(
+  presets: readonly CustomGradientPreset[],
+  id: string,
+): CustomGradientPreset[] {
+  return presets.filter((item) => item.id !== id);
+}
+
+export function exportCustomGradientsJson(presets: readonly CustomGradientPreset[]): string {
+  return JSON.stringify(
+    {
+      version: 1,
+      presets: presets.map((preset) => ({
+        name: preset.name,
+        spec: {
+          kind: preset.spec.kind,
+          angleDeg: preset.spec.angleDeg,
+          scalePercent: preset.spec.scalePercent,
+          centerX: preset.spec.centerX,
+          centerY: preset.spec.centerY,
+          opacity: preset.spec.opacity,
+          blendMode: preset.spec.blendMode,
+          reverse: preset.spec.reverse,
+          stops: preset.spec.stops.map((stop) => ({
+            offset: stop.offset,
+            color: stop.color,
+            opacity: stop.opacity,
+          })),
+        },
+      })),
+    },
+    null,
+    2,
+  );
+}
+
+export function importCustomGradientsJson(
+  rawJson: string,
+  existing: readonly CustomGradientPreset[],
+):
+  | {
+      ok: true;
+      presets: CustomGradientPreset[];
+      addedCount: number;
+      skippedDuplicateCount: number;
+      invalidCount: number;
+    }
+  | { ok: false; error: string } {
+  const trimmed = rawJson.trim();
+  if (!trimmed) {
+    return { ok: false, error: "JSON テキストが空です" };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return { ok: false, error: "JSON の構文が正しくありません" };
+  }
+
+  let list: unknown[] | null = null;
+  if (Array.isArray(parsed)) {
+    list = parsed;
+  } else if (parsed && typeof parsed === "object") {
+    const rec = parsed as Record<string, unknown>;
+    if (Array.isArray(rec.presets)) {
+      list = rec.presets;
+    }
+  }
+  if (!list) {
+    return {
+      ok: false,
+      error: "JSON は配列または presets 配列を含むオブジェクトにしてください",
+    };
+  }
+
+  const next = [...existing];
+  const seenNames = new Set<string>(existing.map((item) => item.name.trim().toLowerCase()));
+  let addedCount = 0;
+  let skippedDuplicateCount = 0;
+  let invalidCount = 0;
+
+  for (let i = 0; i < list.length; i += 1) {
+    const sanitized = sanitizeCustomGradientPreset(list[i], i + 1);
+    if (!sanitized) {
+      invalidCount += 1;
+      continue;
+    }
+    const lower = sanitized.name.trim().toLowerCase();
+    if (seenNames.has(lower) || BUILTIN_GRADIENT_LABELS.has(lower)) {
+      skippedDuplicateCount += 1;
+      continue;
+    }
+    if (next.length >= MAX_CUSTOM_GRADIENT_PRESETS) {
+      skippedDuplicateCount += 1;
+      continue;
+    }
+    seenNames.add(lower);
+    next.push({
+      ...sanitized,
+      id: `grad_custom_${Date.now().toString(36)}_${customGradientIdSeq++}`,
+    });
+    addedCount += 1;
+  }
+
+  if (addedCount === 0 && skippedDuplicateCount === 0) {
+    return { ok: false, error: "有効なカスタムグラデーションが見つかりませんでした" };
+  }
+
+  return {
+    ok: true,
+    presets: next,
+    addedCount,
+    skippedDuplicateCount,
+    invalidCount,
+  };
+}
+
 export function addGradientStop(spec: GradientFillSpec): GradientFillSpec {
   if (spec.stops.length >= 5) return spec;
   const sorted = [...spec.stops].sort((a, b) => a.offset - b.offset);

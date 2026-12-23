@@ -1,4 +1,17 @@
-import { ArrowLeftRight, ChevronRight, Palette, Plus, Sparkles, Trash2, Wand2 } from "lucide-react";
+import {
+  ArrowLeftRight,
+  ChevronRight,
+  Copy,
+  Download,
+  Palette,
+  Plus,
+  Search,
+  Sparkles,
+  Star,
+  Trash2,
+  Upload,
+  Wand2,
+} from "lucide-react";
 import { useMemo, useState } from "react";
 import type { StudioStateController } from "../../app/useStudioState";
 import type { LayerDto_Serialize, ProjectSnapshotDto_Serialize } from "../../generated/bindings";
@@ -6,12 +19,20 @@ import {
   BUILTIN_COLOR_PALETTES,
   type BuiltinColorPaletteId,
   type ContrastReadabilityTone,
+  type ExternalPaletteFormat,
   evaluateContrastReadability,
+  exportPaletteToCss,
+  exportPaletteToGpl,
+  exportPaletteToJson,
   extractDominantPaletteFromRgba,
+  filterAndSortSwatches,
   findBuiltinPalette,
   generateColorHarmonies,
   hexToRgb,
   normalizeSwatchHex,
+  parseExternalPalette,
+  SWATCH_SORT_OPTIONS,
+  type SwatchSortOrder,
   suggestReadableForeground,
 } from "./colorSwatchesEngine";
 import {
@@ -259,6 +280,14 @@ export function ColorSwatchesPanel({
   const store = useColorSwatchesState();
   const [isOpen, setIsOpen] = useState(initialOpen);
   const [brandNameDraft, setBrandNameDraft] = useState("");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [ioOpen, setIoOpen] = useState(false);
+  const [ioFormat, setIoFormat] = useState<ExternalPaletteFormat | "auto">("auto");
+  const [ioText, setIoText] = useState("");
+  const [ioFeedback, setIoFeedback] = useState<{
+    readonly tone: "ok" | "warn";
+    readonly text: string;
+  } | null>(null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
 
   const layerId = layer?.id ?? null;
@@ -297,6 +326,43 @@ export function ColorSwatchesPanel({
   const activeBuiltinPalette = useMemo(
     () => findBuiltinPalette(store.selectedBuiltinPaletteId),
     [store.selectedBuiltinPaletteId],
+  );
+  const favoriteHexSet = useMemo(() => new Set(store.favoriteHexes), [store.favoriteHexes]);
+  const visibleBuiltinSwatches = useMemo(
+    () =>
+      filterAndSortSwatches(activeBuiltinPalette.swatches, {
+        query: searchQuery,
+        sortBy: store.sortOrder,
+        favoriteHexSet,
+        favoritesOnly: store.favoritesOnly,
+      }),
+    [
+      activeBuiltinPalette.swatches,
+      searchQuery,
+      store.sortOrder,
+      favoriteHexSet,
+      store.favoritesOnly,
+    ],
+  );
+  const visibleCustomSwatches = useMemo(
+    () =>
+      filterAndSortSwatches(store.customSwatches, {
+        query: searchQuery,
+        sortBy: store.sortOrder,
+        favoriteHexSet,
+        favoritesOnly: store.favoritesOnly,
+      }),
+    [store.customSwatches, searchQuery, store.sortOrder, favoriteHexSet, store.favoritesOnly],
+  );
+  const visibleExtractedSwatches = useMemo(
+    () =>
+      filterAndSortSwatches(store.extractedPalette, {
+        query: searchQuery,
+        sortBy: store.sortOrder,
+        favoriteHexSet,
+        favoritesOnly: store.favoritesOnly,
+      }),
+    [store.extractedPalette, searchQuery, store.sortOrder, favoriteHexSet, store.favoritesOnly],
   );
   const harmonies = useMemo(
     () => generateColorHarmonies(store.activeColorHex),
@@ -357,6 +423,81 @@ export function ColorSwatchesPanel({
   const handleApplyRecommendedForeground = () => {
     const targetForText = selectedTarget === "contrast_bg" ? defaultTarget : selectedTarget;
     applySwatch(readableSuggestion.bestHex, targetForText);
+  };
+
+  const resolveExportSource = (): {
+    readonly name: string;
+    readonly items: readonly { readonly name: string; readonly hex: string }[];
+  } => {
+    if (store.activeTab === "brand" && store.customSwatches.length > 0) {
+      return { name: "ブランドカラーパレット", items: store.customSwatches };
+    }
+    if (store.activeTab === "extracted" && store.extractedPalette.length > 0) {
+      return { name: "抽出パレット", items: store.extractedPalette };
+    }
+    return { name: activeBuiltinPalette.label, items: activeBuiltinPalette.swatches };
+  };
+
+  const handleExportPalette = (format: "css" | "json" | "gpl") => {
+    const { name, items } = resolveExportSource();
+    if (items.length === 0) {
+      setIoFeedback({ tone: "warn", text: "書き出せる色がありません" });
+      return;
+    }
+    const output =
+      format === "css"
+        ? exportPaletteToCss(items)
+        : format === "json"
+          ? exportPaletteToJson(items, name)
+          : exportPaletteToGpl(items, name);
+    setIoText(output);
+    const label = format === "css" ? "CSS 変数" : format === "json" ? "JSON" : "GIMP (.gpl)";
+    setIoFeedback({
+      tone: "ok",
+      text: `${name} ${items.length} 色を ${label} 形式で書き出しました`,
+    });
+  };
+
+  const handleCopyIoText = async () => {
+    if (!ioText.trim()) {
+      setIoFeedback({ tone: "warn", text: "コピーするテキストがありません" });
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(ioText);
+      setIoFeedback({ tone: "ok", text: "クリップボードへコピーしました" });
+    } catch {
+      setIoFeedback({ tone: "ok", text: "出力欄のテキストを選択してコピーしてください" });
+    }
+  };
+
+  const handleImportPalette = () => {
+    const parsed = parseExternalPalette(ioText, ioFormat);
+    if (!parsed.ok) {
+      const detail = parsed.invalidCount > 0 ? `（無効 ${parsed.invalidCount} 件）` : "";
+      setIoFeedback({
+        tone: "warn",
+        text: `${parsed.error ?? "取り込みに失敗しました"}${detail}`,
+      });
+      return;
+    }
+    const { addedCount, skippedDuplicateCount } = colorSwatchesActions.importCustomSwatches(
+      parsed.entries,
+    );
+    const totalDup = parsed.duplicateInInputCount + skippedDuplicateCount;
+    const formatLabel =
+      parsed.format === "css"
+        ? "CSS 変数"
+        : parsed.format === "json"
+          ? "JSON"
+          : parsed.format === "gpl"
+            ? "GIMP (.gpl)"
+            : "HEX";
+    setIoFeedback({
+      tone: addedCount > 0 ? "ok" : "warn",
+      text: `${formatLabel}: 追加 ${addedCount} 件 / 重複スキップ ${totalDup} 件 / 無効 ${parsed.invalidCount} 件`,
+    });
+    setStatusNotice(`外部パレットから ${addedCount} 色を取り込みました`);
   };
 
   const tabItems: readonly { id: ColorSwatchesTabId; label: string }[] = [
@@ -470,6 +611,59 @@ export function ColorSwatchesPanel({
           })}
         </div>
 
+        {/* 検索・並び替え・お気に入り絞り込み */}
+        <div data-testid="color-swatches-toolbar" className="flex min-w-0 items-center gap-1">
+          <label className="relative flex min-w-0 flex-1 items-center">
+            <Search
+              aria-hidden="true"
+              className="pointer-events-none absolute left-1.5 h-3 w-3 text-[var(--text-muted)]"
+            />
+            <input
+              type="search"
+              aria-label="スウォッチ検索"
+              data-testid="color-swatches-search-input"
+              value={searchQuery}
+              onChange={(event) => setSearchQuery(event.target.value)}
+              placeholder="色名・HEX 検索"
+              className="h-[22px] w-full min-w-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] pl-5 pr-1.5 text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
+            />
+          </label>
+          <select
+            aria-label="スウォッチ並び替え"
+            data-testid="color-swatches-sort-select"
+            value={store.sortOrder}
+            onChange={(event) =>
+              colorSwatchesActions.setSortOrder(event.target.value as SwatchSortOrder)
+            }
+            className="h-[22px] shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1 text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
+          >
+            {SWATCH_SORT_OPTIONS.map((opt) => (
+              <option key={opt.id} value={opt.id}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            data-testid="color-swatches-favorites-only-toggle"
+            aria-pressed={store.favoritesOnly}
+            aria-label="お気に入りのみ表示"
+            title="お気に入りのみ絞り込み"
+            onClick={() => colorSwatchesActions.setFavoritesOnly(!store.favoritesOnly)}
+            className={`flex h-[22px] shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] font-medium transition-colors ${
+              store.favoritesOnly
+                ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
+                : "border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            <Star
+              className="h-2.5 w-2.5 shrink-0"
+              fill={store.favoritesOnly ? "currentColor" : "none"}
+            />
+            <span>お気に入り</span>
+          </button>
+        </div>
+
         {/* タブ 1: 定番パレット */}
         {store.activeTab === "builtin" && (
           <div data-testid="color-swatches-builtin-view" className="space-y-1.5">
@@ -496,36 +690,66 @@ export function ColorSwatchesPanel({
             <p className="text-[10px] leading-snug text-[var(--text-muted)]">
               {activeBuiltinPalette.description}
             </p>
-            <div className="grid grid-cols-4 gap-1">
-              {activeBuiltinPalette.swatches.map((swatch, idx) => {
-                const isActive = store.activeColorHex === swatch.hex;
-                return (
-                  <button
-                    key={swatch.hex}
-                    type="button"
-                    data-testid={`color-swatch-builtin-${activeBuiltinPalette.id}-${idx}`}
-                    data-swatch-hex={swatch.hex}
-                    title={`${swatch.name} (${swatch.hex}) を適用`}
-                    aria-label={`${swatch.name} ${swatch.hex}`}
-                    onClick={() => applySwatch(swatch.hex)}
-                    className={`flex min-w-0 flex-col items-stretch rounded-[2px] border p-0.5 text-left transition-colors ${
-                      isActive
-                        ? "border-[var(--accent-focus)] bg-[var(--accent-tint)]"
-                        : "border-[var(--border-default)] bg-[var(--bg-surface)] hover:border-[var(--text-secondary)]"
-                    }`}
-                  >
-                    <span
-                      aria-hidden="true"
-                      className="block h-5 w-full rounded-[1px] border border-[var(--border-default)]"
-                      style={{ backgroundColor: swatch.hex }}
-                    />
-                    <span className="mt-0.5 truncate text-[10px] leading-tight text-[var(--text-secondary)]">
-                      {swatch.name}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
+            {visibleBuiltinSwatches.length === 0 ? (
+              <div
+                data-testid="color-swatches-empty-search"
+                className="rounded-[2px] border border-dashed border-[var(--border-subtle)] px-2 py-2 text-center text-[10px] text-[var(--text-muted)]"
+              >
+                条件に一致する色が見つかりませんでした
+              </div>
+            ) : (
+              <div className="grid grid-cols-4 gap-1">
+                {visibleBuiltinSwatches.map((swatch, idx) => {
+                  const hexUpper = normalizeSwatchHex(swatch.hex, "#000000");
+                  const isActive = store.activeColorHex === hexUpper;
+                  const isFav = favoriteHexSet.has(hexUpper);
+                  return (
+                    <div
+                      key={swatch.hex}
+                      className={`relative flex min-w-0 flex-col rounded-[2px] border p-0.5 transition-colors ${
+                        isActive
+                          ? "border-[var(--accent-focus)] bg-[var(--accent-tint)]"
+                          : "border-[var(--border-default)] bg-[var(--bg-surface)] hover:border-[var(--text-secondary)]"
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        data-testid={`color-swatch-builtin-${activeBuiltinPalette.id}-${idx}`}
+                        data-swatch-hex={swatch.hex}
+                        title={`${swatch.name} (${swatch.hex}) を適用`}
+                        aria-label={`${swatch.name} ${swatch.hex}`}
+                        onClick={() => applySwatch(swatch.hex)}
+                        className="flex min-w-0 flex-col items-stretch text-left"
+                      >
+                        <span
+                          aria-hidden="true"
+                          className="block h-5 w-full rounded-[1px] border border-[var(--border-default)]"
+                          style={{ backgroundColor: swatch.hex }}
+                        />
+                        <span className="mt-0.5 truncate pr-3 text-[10px] leading-tight text-[var(--text-secondary)]">
+                          {swatch.name}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        data-testid={`color-swatch-fav-${hexUpper.slice(1)}`}
+                        aria-pressed={isFav}
+                        aria-label={`${swatch.name}をお気に入り${isFav ? "解除" : "登録"}`}
+                        title={isFav ? "お気に入り解除" : "お気に入り登録"}
+                        onClick={() => colorSwatchesActions.toggleFavoriteHex(hexUpper)}
+                        className={`absolute right-0.5 bottom-0.5 flex h-3.5 w-3.5 items-center justify-center rounded-[2px] ${
+                          isFav
+                            ? "text-[var(--tone-amber-fg)]"
+                            : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                        }`}
+                      >
+                        <Star className="h-2.5 w-2.5" fill={isFav ? "currentColor" : "none"} />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         )}
 
@@ -556,50 +780,76 @@ export function ColorSwatchesPanel({
 
             {store.customSwatches.length === 0 ? (
               <div className="rounded-[2px] border border-dashed border-[var(--border-subtle)] px-2 py-2 text-center text-[10px] text-[var(--text-muted)]">
-                「+ 今の色を保存」でブランド定番色を永続登録できます
+                「+ 今の色を保存」または下の外部パレット取込でブランド定番色を永続登録できます
+              </div>
+            ) : visibleCustomSwatches.length === 0 ? (
+              <div
+                data-testid="color-swatches-empty-search"
+                className="rounded-[2px] border border-dashed border-[var(--border-subtle)] px-2 py-2 text-center text-[10px] text-[var(--text-muted)]"
+              >
+                条件に一致するブランド色が見つかりませんでした
               </div>
             ) : (
               <div className="grid grid-cols-2 gap-1">
-                {store.customSwatches.map((swatch) => (
-                  <div
-                    key={swatch.id}
-                    data-testid={`color-swatch-brand-card-${swatch.id}`}
-                    className="flex min-w-0 items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-1"
-                  >
-                    <button
-                      type="button"
-                      data-testid={`color-swatch-brand-apply-${swatch.id}`}
-                      data-swatch-hex={swatch.hex}
-                      title={`${swatch.name} (${swatch.hex}) を適用`}
-                      onClick={() => applySwatch(swatch.hex)}
-                      className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                {visibleCustomSwatches.map((swatch) => {
+                  const hexUpper = normalizeSwatchHex(swatch.hex, "#000000");
+                  const isFav = favoriteHexSet.has(hexUpper);
+                  return (
+                    <div
+                      key={swatch.id}
+                      data-testid={`color-swatch-brand-card-${swatch.id}`}
+                      className="flex min-w-0 items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-1"
                     >
-                      <span
-                        aria-hidden="true"
-                        className="h-4 w-4 shrink-0 rounded-[2px] border border-[var(--border-default)]"
-                        style={{ backgroundColor: swatch.hex }}
-                      />
-                      <span className="min-w-0 flex-1">
-                        <span className="block truncate text-[10px] font-medium text-[var(--text-primary)]">
-                          {swatch.name}
+                      <button
+                        type="button"
+                        data-testid={`color-swatch-brand-apply-${swatch.id}`}
+                        data-swatch-hex={swatch.hex}
+                        title={`${swatch.name} (${swatch.hex}) を適用`}
+                        onClick={() => applySwatch(swatch.hex)}
+                        className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                      >
+                        <span
+                          aria-hidden="true"
+                          className="h-4 w-4 shrink-0 rounded-[2px] border border-[var(--border-default)]"
+                          style={{ backgroundColor: swatch.hex }}
+                        />
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate text-[10px] font-medium text-[var(--text-primary)]">
+                            {swatch.name}
+                          </span>
+                          <span className="block font-mono text-[10px] text-[var(--text-muted)]">
+                            {swatch.hex}
+                          </span>
                         </span>
-                        <span className="block font-mono text-[10px] text-[var(--text-muted)]">
-                          {swatch.hex}
-                        </span>
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      data-testid={`color-swatch-brand-delete-${swatch.id}`}
-                      aria-label={`${swatch.name}を削除`}
-                      title="ブランド色を削除"
-                      onClick={() => colorSwatchesActions.removeCustomSwatch(swatch.id)}
-                      className="flex h-4 w-4 shrink-0 items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:bg-[var(--btn-danger-bg)] hover:text-[var(--btn-danger-fg)]"
-                    >
-                      <Trash2 className="h-2.5 w-2.5" />
-                    </button>
-                  </div>
-                ))}
+                      </button>
+                      <button
+                        type="button"
+                        data-testid={`color-swatch-fav-${hexUpper.slice(1)}`}
+                        aria-pressed={isFav}
+                        aria-label={`${swatch.name}をお気に入り${isFav ? "解除" : "登録"}`}
+                        title={isFav ? "お気に入り解除" : "お気に入り登録"}
+                        onClick={() => colorSwatchesActions.toggleFavoriteHex(hexUpper)}
+                        className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-[2px] ${
+                          isFav
+                            ? "text-[var(--tone-amber-fg)]"
+                            : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                        }`}
+                      >
+                        <Star className="h-2.5 w-2.5" fill={isFav ? "currentColor" : "none"} />
+                      </button>
+                      <button
+                        type="button"
+                        data-testid={`color-swatch-brand-delete-${swatch.id}`}
+                        aria-label={`${swatch.name}を削除`}
+                        title="ブランド色を削除"
+                        onClick={() => colorSwatchesActions.removeCustomSwatch(swatch.id)}
+                        className="flex h-4 w-4 shrink-0 items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:bg-[var(--btn-danger-bg)] hover:text-[var(--btn-danger-fg)]"
+                      >
+                        <Trash2 className="h-2.5 w-2.5" />
+                      </button>
+                    </div>
+                  );
+                })}
               </div>
             )}
           </div>
@@ -641,41 +891,162 @@ export function ColorSwatchesPanel({
                     抽出元: {store.extractedSourceLabel}
                   </div>
                 )}
-                <div className="grid grid-cols-3 gap-1">
-                  {store.extractedPalette.map((swatch, idx) => (
-                    <button
-                      key={swatch.hex}
-                      type="button"
-                      data-testid={`color-swatch-extracted-${idx}`}
-                      data-swatch-hex={swatch.hex}
-                      title={`${swatch.name} ${swatch.hex} (${swatch.percent}%) を適用`}
-                      onClick={() => applySwatch(swatch.hex)}
-                      className={`flex min-w-0 flex-col rounded-[2px] border p-1 text-left transition-colors ${
-                        store.activeColorHex === swatch.hex
-                          ? "border-[var(--accent-focus)] bg-[var(--accent-tint)]"
-                          : "border-[var(--border-default)] bg-[var(--bg-surface)] hover:border-[var(--text-secondary)]"
-                      }`}
-                    >
-                      <span
-                        aria-hidden="true"
-                        className="block h-5 w-full rounded-[1px] border border-[var(--border-default)]"
-                        style={{ backgroundColor: swatch.hex }}
-                      />
-                      <span className="mt-0.5 flex items-center justify-between gap-0.5 text-[10px]">
-                        <span className="truncate font-mono text-[var(--text-primary)]">
-                          {swatch.hex}
+                {visibleExtractedSwatches.length === 0 ? (
+                  <div
+                    data-testid="color-swatches-empty-search"
+                    className="rounded-[2px] border border-dashed border-[var(--border-subtle)] px-2 py-2 text-center text-[10px] text-[var(--text-muted)]"
+                  >
+                    条件に一致する抽出色が見つかりませんでした
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-3 gap-1">
+                    {visibleExtractedSwatches.map((swatch, idx) => (
+                      <button
+                        key={swatch.hex}
+                        type="button"
+                        data-testid={`color-swatch-extracted-${idx}`}
+                        data-swatch-hex={swatch.hex}
+                        title={`${swatch.name} ${swatch.hex} (${swatch.percent}%) を適用`}
+                        onClick={() => applySwatch(swatch.hex)}
+                        className={`flex min-w-0 flex-col rounded-[2px] border p-1 text-left transition-colors ${
+                          store.activeColorHex === swatch.hex
+                            ? "border-[var(--accent-focus)] bg-[var(--accent-tint)]"
+                            : "border-[var(--border-default)] bg-[var(--bg-surface)] hover:border-[var(--text-secondary)]"
+                        }`}
+                      >
+                        <span
+                          aria-hidden="true"
+                          className="block h-5 w-full rounded-[1px] border border-[var(--border-default)]"
+                          style={{ backgroundColor: swatch.hex }}
+                        />
+                        <span className="mt-0.5 flex items-center justify-between gap-0.5 text-[10px]">
+                          <span className="truncate font-mono text-[var(--text-primary)]">
+                            {swatch.hex}
+                          </span>
+                          <span className="shrink-0 tabular-nums text-[var(--text-muted)]">
+                            {swatch.percent}%
+                          </span>
                         </span>
-                        <span className="shrink-0 tabular-nums text-[var(--text-muted)]">
-                          {swatch.percent}%
-                        </span>
-                      </span>
-                    </button>
-                  ))}
-                </div>
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
           </div>
         )}
+
+        {/* 外部パレット入出力（HEX / CSS 変数 / JSON / GIMP .gpl） */}
+        <div
+          data-testid="color-swatches-io-section"
+          className="space-y-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5"
+        >
+          <button
+            type="button"
+            data-testid="color-swatches-io-toggle"
+            aria-expanded={ioOpen}
+            onClick={() => setIoOpen((prev) => !prev)}
+            className="flex w-full items-center justify-between gap-1 text-left text-[10px] font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+          >
+            <span className="flex items-center gap-1 whitespace-nowrap">
+              <Download className="h-3 w-3 shrink-0 text-[var(--accent-focus)]" />
+              <span>パレット入出力（取込 / 書出）</span>
+            </span>
+            <span className="text-[10px] font-normal text-[var(--text-muted)]">
+              {ioOpen ? "閉じる" : "HEX・CSS・JSON・GPL"}
+            </span>
+          </button>
+
+          {ioOpen && (
+            <div data-testid="color-swatches-io-panel" className="space-y-1.5 pt-0.5">
+              <div className="flex flex-wrap items-center gap-1">
+                <button
+                  type="button"
+                  data-testid="color-swatches-export-css"
+                  onClick={() => handleExportPalette("css")}
+                  className="h-[20px] shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                >
+                  CSS 書出
+                </button>
+                <button
+                  type="button"
+                  data-testid="color-swatches-export-json"
+                  onClick={() => handleExportPalette("json")}
+                  className="h-[20px] shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                >
+                  JSON 書出
+                </button>
+                <button
+                  type="button"
+                  data-testid="color-swatches-export-gpl"
+                  onClick={() => handleExportPalette("gpl")}
+                  className="h-[20px] shrink-0 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                >
+                  GPL 書出
+                </button>
+                <button
+                  type="button"
+                  data-testid="color-swatches-io-copy"
+                  onClick={() => void handleCopyIoText()}
+                  className="ml-auto flex h-[20px] shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                >
+                  <Copy className="h-2.5 w-2.5" />
+                  <span>コピー</span>
+                </button>
+              </div>
+
+              <textarea
+                aria-label="外部パレットテキスト"
+                data-testid="color-swatches-io-textarea"
+                rows={4}
+                value={ioText}
+                onChange={(event) => setIoText(event.target.value)}
+                placeholder={"#1E3A5F, #C83E2B\nまたは CSS 変数 / JSON / GIMP Palette"}
+                className="w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-1.5 font-mono text-[10px] leading-snug text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
+              />
+
+              <div className="flex items-center gap-1">
+                <select
+                  aria-label="取り込み形式"
+                  data-testid="color-swatches-io-format-select"
+                  value={ioFormat}
+                  onChange={(event) =>
+                    setIoFormat(event.target.value as ExternalPaletteFormat | "auto")
+                  }
+                  className="h-[22px] min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
+                >
+                  <option value="auto">自動判定</option>
+                  <option value="hex">HEX 一覧</option>
+                  <option value="css">CSS 変数</option>
+                  <option value="json">JSON</option>
+                  <option value="gpl">GIMP (.gpl)</option>
+                </select>
+                <button
+                  type="button"
+                  data-testid="color-swatches-io-import-btn"
+                  onClick={handleImportPalette}
+                  className="flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:brightness-110"
+                >
+                  <Upload className="h-2.5 w-2.5" />
+                  <span>一括取り込み</span>
+                </button>
+              </div>
+
+              {ioFeedback && (
+                <div
+                  data-testid="color-swatches-io-feedback"
+                  className={`rounded-[2px] border px-1.5 py-1 text-[10px] leading-snug ${
+                    ioFeedback.tone === "ok"
+                      ? "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
+                      : "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                  }`}
+                >
+                  {ioFeedback.text}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
 
         {/* 最近適用した色 */}
         {store.recentColors.length > 0 && (

@@ -1,6 +1,8 @@
-import { Eye, EyeOff, Plus, RotateCcw, Trash2 } from "lucide-react";
+import { Copy, Download, Eye, EyeOff, Plus, RotateCcw, Trash2, Upload } from "lucide-react";
+import { useState } from "react";
 import {
   addGradientStop,
+  applyCustomGradientPreset,
   applyGradientPreset,
   applyPatternPreset,
   buildGradientPreviewCss,
@@ -8,6 +10,7 @@ import {
   createDefaultLayerGradientPatternConfig,
   detectActiveGradientPreset,
   detectActivePatternPreset,
+  exportCustomGradientsJson,
   GRADIENT_FILL_KINDS,
   GRADIENT_FILL_PRESETS,
   GRADIENT_PATTERN_BLEND_MODES,
@@ -25,6 +28,7 @@ import {
   removeGradientStop,
   updateGradientStop,
 } from "./gradientPatternEngine";
+import { gradientPatternActions, useGradientPatternState } from "./gradientPatternStore";
 
 export interface GradientPatternPanelProps {
   config: LayerGradientPatternConfig;
@@ -46,6 +50,15 @@ export function GradientPatternPanel({
   onChange,
   onReset,
 }: GradientPatternPanelProps) {
+  const storeState = useGradientPatternState();
+  const [customNameDraft, setCustomNameDraft] = useState("");
+  const [customJsonOpen, setCustomJsonOpen] = useState(false);
+  const [customJsonText, setCustomJsonText] = useState("");
+  const [customFeedback, setCustomFeedback] = useState<{
+    readonly tone: "ok" | "warn";
+    readonly text: string;
+  } | null>(null);
+
   const { activeTab, gradient, pattern } = config;
   const gradientActive = hasActiveGradientFill(gradient);
   const patternActive = hasActivePatternFill(pattern);
@@ -102,6 +115,58 @@ export function GradientPatternPanel({
   const handlePatternPreset = (presetId: PatternPresetId) => {
     if (disabled) return;
     onChange(applyPatternPreset(presetId, config));
+  };
+
+  const handleSaveCustomGradient = () => {
+    if (disabled) return;
+    const result = gradientPatternActions.saveCustomGradientPreset(customNameDraft, gradient);
+    if (!result.ok) {
+      setCustomFeedback({ tone: "warn", text: result.error });
+      return;
+    }
+    setCustomNameDraft("");
+    setCustomFeedback({
+      tone: "ok",
+      text: `「${result.preset.name}」を保存しました`,
+    });
+  };
+
+  const handleExportCustomGradientsJson = () => {
+    if (storeState.customPresets.length === 0) {
+      setCustomFeedback({ tone: "warn", text: "書き出すカスタムプリセットがありません" });
+      return;
+    }
+    setCustomJsonText(exportCustomGradientsJson(storeState.customPresets));
+    setCustomJsonOpen(true);
+    setCustomFeedback({
+      tone: "ok",
+      text: `カスタムプリセット ${storeState.customPresets.length} 件を JSON として書き出しました`,
+    });
+  };
+
+  const handleCopyCustomGradientsJson = async () => {
+    if (!customJsonText.trim()) {
+      setCustomFeedback({ tone: "warn", text: "コピーする JSON がありません" });
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(customJsonText);
+      setCustomFeedback({ tone: "ok", text: "JSON をクリップボードへコピーしました" });
+    } catch {
+      setCustomFeedback({ tone: "ok", text: "入力欄の JSON を選択してコピーしてください" });
+    }
+  };
+
+  const handleImportCustomGradientsJson = () => {
+    const result = gradientPatternActions.importCustomGradientPresets(customJsonText);
+    if (!result.ok) {
+      setCustomFeedback({ tone: "warn", text: result.error });
+      return;
+    }
+    setCustomFeedback({
+      tone: result.addedCount > 0 ? "ok" : "warn",
+      text: `追加 ${result.addedCount} 件 / 重複スキップ ${result.skippedDuplicateCount} 件 / 無効 ${result.invalidCount} 件`,
+    });
   };
 
   const updateGradient = (patch: Partial<typeof gradient>) => {
@@ -269,7 +334,7 @@ export function GradientPatternPanel({
                   >
                     <span
                       aria-hidden="true"
-                      className="h-3.5 w-5 shrink-0 rounded-[2px] border border-white/15"
+                      className="h-3.5 w-5 shrink-0 rounded-[2px] border border-[var(--border-default)]"
                       style={{ backgroundImage: buildGradientPreviewCss(preset.spec) }}
                     />
                     <span className="truncate">{preset.label}</span>
@@ -277,6 +342,154 @@ export function GradientPatternPanel({
                 );
               })}
             </div>
+          </div>
+
+          {/* カスタムグラデーション保存・適用・削除・JSON 共有 */}
+          <div
+            data-testid="gradient-custom-presets-section"
+            className="space-y-1.5 rounded-[2px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-1.5"
+          >
+            <div className="flex items-center justify-between gap-1">
+              <span className="text-[10px] font-semibold text-[var(--text-secondary)]">
+                カスタムプリセット（{storeState.customPresets.length} 件）
+              </span>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  data-testid="gradient-custom-json-toggle"
+                  aria-expanded={customJsonOpen}
+                  onClick={() => setCustomJsonOpen((prev) => !prev)}
+                  className="h-[20px] whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                >
+                  JSON 共有
+                </button>
+                <button
+                  type="button"
+                  data-testid="gradient-custom-export-btn"
+                  onClick={handleExportCustomGradientsJson}
+                  className="flex h-[20px] items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                >
+                  <Download className="h-2.5 w-2.5" />
+                  <span>書出</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1">
+              <input
+                type="text"
+                disabled={disabled}
+                aria-label="カスタムグラデーション名"
+                data-testid="gradient-custom-name-input"
+                value={customNameDraft}
+                onChange={(event) => setCustomNameDraft(event.target.value)}
+                placeholder="例: 夕暮れブランド帯"
+                maxLength={40}
+                className="h-[22px] min-w-0 flex-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)] disabled:opacity-45"
+              />
+              <button
+                type="button"
+                disabled={disabled}
+                data-testid="gradient-custom-save-btn"
+                onClick={handleSaveCustomGradient}
+                className="flex h-[22px] shrink-0 items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-1.5 text-[10px] font-medium text-[var(--text-primary)] hover:brightness-110 disabled:opacity-45"
+              >
+                <Plus className="h-2.5 w-2.5" />
+                <span>保存</span>
+              </button>
+            </div>
+
+            {customFeedback && (
+              <div
+                data-testid="gradient-custom-feedback"
+                className={`rounded-[2px] border px-1.5 py-1 text-[10px] leading-snug ${
+                  customFeedback.tone === "ok"
+                    ? "border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] text-[var(--tone-emerald-fg)]"
+                    : "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                }`}
+              >
+                {customFeedback.text}
+              </div>
+            )}
+
+            {storeState.customPresets.length > 0 && (
+              <div data-testid="gradient-custom-list" className="grid grid-cols-1 gap-1">
+                {storeState.customPresets.map((preset) => (
+                  <div
+                    key={preset.id}
+                    data-testid="gradient-custom-item"
+                    className="flex min-w-0 items-center gap-1 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-1"
+                  >
+                    <button
+                      type="button"
+                      disabled={disabled}
+                      data-testid="gradient-custom-apply-btn"
+                      onClick={() => onChange(applyCustomGradientPreset(preset, config))}
+                      className="flex min-w-0 flex-1 items-center gap-1.5 text-left disabled:opacity-45"
+                    >
+                      <span
+                        aria-hidden="true"
+                        className="h-3.5 w-6 shrink-0 rounded-[2px] border border-[var(--border-default)]"
+                        style={{ backgroundImage: buildGradientPreviewCss(preset.spec) }}
+                      />
+                      <span className="truncate text-[10px] font-medium text-[var(--text-primary)]">
+                        {preset.name}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="gradient-custom-delete-btn"
+                      aria-label={`${preset.name}を削除`}
+                      title="カスタムプリセットを削除"
+                      onClick={() => {
+                        gradientPatternActions.deleteCustomGradientPreset(preset.id);
+                        setCustomFeedback({
+                          tone: "ok",
+                          text: `「${preset.name}」を削除しました`,
+                        });
+                      }}
+                      className="flex h-4 w-4 shrink-0 items-center justify-center rounded-[2px] text-[var(--text-muted)] hover:bg-[var(--btn-danger-bg)] hover:text-[var(--btn-danger-fg)]"
+                    >
+                      <Trash2 className="h-2.5 w-2.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {customJsonOpen && (
+              <div data-testid="gradient-custom-json-panel" className="space-y-1">
+                <textarea
+                  aria-label="カスタムグラデーション JSON"
+                  data-testid="gradient-custom-json-textarea"
+                  rows={4}
+                  value={customJsonText}
+                  onChange={(event) => setCustomJsonText(event.target.value)}
+                  placeholder='{"version": 1, "presets": [...]}'
+                  className="w-full rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-1.5 font-mono text-[10px] leading-snug text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
+                />
+                <div className="flex items-center justify-end gap-1">
+                  <button
+                    type="button"
+                    data-testid="gradient-custom-copy-btn"
+                    onClick={() => void handleCopyCustomGradientsJson()}
+                    className="flex h-[20px] items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  >
+                    <Copy className="h-2.5 w-2.5" />
+                    <span>コピー</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="gradient-custom-import-btn"
+                    onClick={handleImportCustomGradientsJson}
+                    className="flex h-[20px] items-center gap-0.5 whitespace-nowrap rounded-[2px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:brightness-110"
+                  >
+                    <Upload className="h-2.5 w-2.5" />
+                    <span>JSON を読み込む</span>
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
 
           {/* 形状選択：線形 / 放射 / 角度 */}
@@ -584,7 +797,7 @@ export function GradientPatternPanel({
                   >
                     <span
                       aria-hidden="true"
-                      className="h-3.5 w-5 shrink-0 rounded-[2px] border border-white/15"
+                      className="h-3.5 w-5 shrink-0 rounded-[2px] border border-[var(--border-default)]"
                       style={swatchCss}
                     />
                     <span className="truncate">{preset.label}</span>
