@@ -245,6 +245,8 @@ export function XdtsTimesheetStudioModal({
   const importFileGenRef = useRef(0);
   const pendingBlobUrlsRef = useRef<Map<string, number>>(new Map());
   const escapeRepeatActiveRef = useRef(false);
+  const escapeKeyHeldRef = useRef(false);
+  const discardedRef = useRef(false);
   const searchQueryRef = useRef(searchQuery);
   searchQueryRef.current = searchQuery;
   const shareOpenRef = useRef(shareOpen);
@@ -362,6 +364,8 @@ export function XdtsTimesheetStudioModal({
       }
       setCopiedExport(false);
       escapeRepeatActiveRef.current = false;
+      escapeKeyHeldRef.current = false;
+      discardedRef.current = false;
     }
   }, [open]);
 
@@ -401,6 +405,7 @@ export function XdtsTimesheetStudioModal({
     setSearchQuery("");
     setFilterMode("all");
     setShareFeedback(null);
+    discardedRef.current = false;
     return true;
   };
 
@@ -420,17 +425,19 @@ export function XdtsTimesheetStudioModal({
     const onKeyUp = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         escapeRepeatActiveRef.current = false;
+        escapeKeyHeldRef.current = false;
       }
     };
     const onBlur = () => {
       escapeRepeatActiveRef.current = false;
+      escapeKeyHeldRef.current = false;
     };
     window.addEventListener("keydown", onCaptureKeyDown, true);
-    window.addEventListener("keyup", onKeyUp);
+    window.addEventListener("keyup", onKeyUp, true);
     window.addEventListener("blur", onBlur);
     return () => {
       window.removeEventListener("keydown", onCaptureKeyDown, true);
-      window.removeEventListener("keyup", onKeyUp);
+      window.removeEventListener("keyup", onKeyUp, true);
       window.removeEventListener("blur", onBlur);
     };
   }, [open]);
@@ -438,7 +445,8 @@ export function XdtsTimesheetStudioModal({
   useEffect(() => {
     if (!open) return;
     return registerModalEscapeHandler(() => {
-      if (escapeRepeatActiveRef.current) return;
+      if (escapeRepeatActiveRef.current || escapeKeyHeldRef.current) return;
+      escapeKeyHeldRef.current = true;
       const active = typeof document !== "undefined" ? document.activeElement : null;
       if (active && active === searchInputRef.current && searchQueryRef.current.trim().length > 0) {
         setSearchQuery("");
@@ -458,7 +466,7 @@ export function XdtsTimesheetStudioModal({
   }, [open]);
 
   useEffect(() => {
-    if (!open || original) return;
+    if (!open || original || discardedRef.current) return;
     const restored = bootstrapXdtsState(initialText, storage);
     if (restored) {
       setRawText(restored.rawText);
@@ -697,6 +705,7 @@ export function XdtsTimesheetStudioModal({
   };
 
   const handleDiscard = () => {
+    discardedRef.current = true;
     loadFileGenRef.current += 1;
     importFileGenRef.current += 1;
     copyGenRef.current += 1;
@@ -920,7 +929,7 @@ export function XdtsTimesheetStudioModal({
             <h2 className="m-0 truncate whitespace-nowrap text-[13px] font-semibold">
               タイムシートスタジオ
             </h2>
-            <span className="hidden truncate text-[10.5px] text-[var(--text-secondary)] md:inline">
+            <span className="hidden truncate text-[11px] text-[var(--text-secondary)] md:inline">
               外部の作画環境（XDTS）と絵の出し方・間を見比べて往復します
             </span>
           </div>
@@ -930,7 +939,7 @@ export function XdtsTimesheetStudioModal({
                 type="button"
                 data-testid="xdts-discard-btn"
                 onClick={handleDiscard}
-                className="h-[26px] whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                className="h-[26px] whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
               >
                 別のファイルを読み込む
               </button>
@@ -965,7 +974,7 @@ export function XdtsTimesheetStudioModal({
                   setPasteText(e.target.value);
                 }}
                 placeholder={'exchangeDigitalTimeSheet Save Data\n{"timeTables":[...]}'}
-                className="w-full resize-none rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-2 font-mono text-[10.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
+                className="w-full resize-none rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-2 font-mono text-[11px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
               />
               {loadError && (
                 <p
@@ -1018,7 +1027,7 @@ export function XdtsTimesheetStudioModal({
           <div className="flex min-h-0 flex-1 flex-col overflow-y-auto md:flex-row md:overflow-hidden">
             {/* Time sheet grid */}
             <section className="flex min-h-[260px] min-w-0 flex-1 flex-col overflow-hidden border-b border-[var(--border-default)] md:min-h-0 md:border-r md:border-b-0">
-              <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-[10.5px]">
+              <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5 text-[11px]">
                 <span
                   data-testid="xdts-total-frames"
                   className="rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 font-semibold tabular-nums"
@@ -1229,7 +1238,7 @@ export function XdtsTimesheetStudioModal({
                 <div className="text-[11px] font-semibold">切替位置の編集</div>
                 {selectedTrack && selectedSegment ? (
                   <>
-                    <p className="m-0 text-[10.5px] text-[var(--text-secondary)]">
+                    <p className="m-0 text-[11px] text-[var(--text-secondary)]">
                       「{selectedTrack.label}」列の絵 {selectedSegment.cell ?? "（空白）"}{" "}
                       は、現在コマ {frameLabel(selectedSegment.startFrame)} から{" "}
                       {selectedSegment.length} コマ続きます
@@ -1276,14 +1285,14 @@ export function XdtsTimesheetStudioModal({
                         type="button"
                         data-testid="xdts-move-apply"
                         onClick={handleMoveInputSubmit}
-                        className="h-[26px] min-w-[96px] flex-1 rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-2 text-[10.5px] font-semibold text-[var(--accent-on-solid)] enabled:hover:ring-1 enabled:hover:ring-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
+                        className="h-[26px] min-w-[96px] flex-1 rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-2 text-[11px] font-semibold text-[var(--accent-on-solid)] enabled:hover:ring-1 enabled:hover:ring-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
                       >
                         この位置へ移動
                       </button>
                     </div>
                   </>
                 ) : (
-                  <p className="m-0 text-[10.5px] text-[var(--text-muted)]">
+                  <p className="m-0 text-[11px] text-[var(--text-muted)]">
                     左の表で、絵が切り替わるコマ（番号が書かれたセル）をクリックしてください。
                   </p>
                 )}
@@ -1291,7 +1300,7 @@ export function XdtsTimesheetStudioModal({
                   <p
                     role={notice.tone === "warn" ? "alert" : "status"}
                     data-testid="xdts-notice"
-                    className={`m-0 text-[10.5px] leading-snug ${
+                    className={`m-0 text-[11px] leading-snug ${
                       notice.tone === "warn"
                         ? "text-[var(--status-warn)]"
                         : "text-[var(--status-ok)]"
@@ -1306,7 +1315,7 @@ export function XdtsTimesheetStudioModal({
               <div className="space-y-1 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2.5">
                 <div className="text-[11px] font-semibold">各列の切替（開始・長さ・絵）</div>
                 {table.cellTracks.map((track) => (
-                  <div key={track.trackNo} className="text-[10.5px]">
+                  <div key={track.trackNo} className="text-[11px]">
                     <div className="font-medium text-[var(--text-secondary)]">
                       {trackRoleLabel(track.role) !== track.label
                         ? `${track.label}（${trackRoleLabel(track.role)}）`
@@ -1333,7 +1342,7 @@ export function XdtsTimesheetStudioModal({
                 {table.cellTracks.map((track) => {
                   const spec = specByLabel[track.label];
                   return (
-                    <label key={track.trackNo} className="flex items-center gap-1.5 text-[10.5px]">
+                    <label key={track.trackNo} className="flex items-center gap-1.5 text-[11px]">
                       <span className="w-[44px] shrink-0 text-[var(--text-secondary)]">
                         {track.label}
                       </span>
@@ -1349,7 +1358,7 @@ export function XdtsTimesheetStudioModal({
                           }))
                         }
                         placeholder="用意済みの絵（例: 1-12, 15）"
-                        className="h-[24px] min-w-0 flex-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[10.5px] outline-none placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)]"
+                        className="h-[24px] min-w-0 flex-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-[11px] outline-none placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)]"
                       />
                       {!spec && (
                         <span className="shrink-0 text-[10px] text-[var(--text-muted)]">
@@ -1380,16 +1389,13 @@ export function XdtsTimesheetStudioModal({
                   <p
                     role="status"
                     data-testid="xdts-missing-none"
-                    className="m-0 flex items-center gap-1 text-[10.5px] text-[var(--status-ok)]"
+                    className="m-0 flex items-center gap-1 text-[11px] text-[var(--status-ok)]"
                   >
                     <CheckCircle2 className="h-3 w-3 shrink-0" />
                     <span>確認した列に不足している絵はありません</span>
                   </p>
                 ) : missing.length === 0 ? null : (
-                  <ul
-                    data-testid="xdts-missing-list"
-                    className="m-0 space-y-0.5 pl-0 text-[10.5px]"
-                  >
+                  <ul data-testid="xdts-missing-list" className="m-0 space-y-0.5 pl-0 text-[11px]">
                     {(() => {
                       const nextKey = makeDeduplicatedKeyFactory();
                       return missing.map((m) => (
@@ -1416,14 +1422,14 @@ export function XdtsTimesheetStudioModal({
               >
                 <div className="text-[11px] font-semibold">引き継げない指示</div>
                 {current.unsupported.length === 0 ? (
-                  <p className="m-0 flex items-center gap-1 text-[10.5px] text-[var(--status-ok)]">
+                  <p className="m-0 flex items-center gap-1 text-[11px] text-[var(--status-ok)]">
                     <CheckCircle2 className="h-3 w-3 shrink-0" />
                     <span>引き継げない指示はありません</span>
                   </p>
                 ) : (
                   <ul
                     data-testid="xdts-unsupported-list"
-                    className="m-0 space-y-0.5 pl-0 text-[10.5px]"
+                    className="m-0 space-y-0.5 pl-0 text-[11px]"
                   >
                     {(() => {
                       const nextKey = makeDeduplicatedKeyFactory();
@@ -1445,7 +1451,7 @@ export function XdtsTimesheetStudioModal({
               {diff && (
                 <div
                   data-testid="xdts-diff-summary"
-                  className="space-y-1 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2.5 text-[10.5px]"
+                  className="space-y-1 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] p-2.5 text-[11px]"
                 >
                   <div className="text-[11px] font-semibold">変更内容の確認</div>
                   {edits.length === 0 ? (
@@ -1665,7 +1671,7 @@ export function XdtsTimesheetStudioModal({
                   type="button"
                   data-testid="xdts-export-btn"
                   onClick={handleExport}
-                  className="inline-flex min-h-[32px] items-center justify-center gap-1.5 rounded-[4px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-3 py-1.5 text-center text-[11.5px] leading-snug font-semibold text-[var(--accent-on-solid)] enabled:hover:ring-1 enabled:hover:ring-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
+                  className="inline-flex min-h-[32px] items-center justify-center gap-1.5 rounded-[4px] border border-[var(--accent-focus)] bg-[var(--accent-focus)] px-3 py-1.5 text-center text-[12px] leading-snug font-semibold text-[var(--accent-on-solid)] enabled:hover:ring-1 enabled:hover:ring-[var(--text-primary)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
                 >
                   <Download className="h-3.5 w-3.5 shrink-0" />
                   <span>XDTS として書き戻し（別ファイルで保存）</span>
@@ -1676,7 +1682,7 @@ export function XdtsTimesheetStudioModal({
                     data-testid="xdts-undo-last-btn"
                     disabled={edits.length === 0}
                     onClick={handleUndoLastEdit}
-                    className="inline-flex h-[28px] flex-1 items-center justify-center gap-1 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10.5px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--bg-active)] disabled:text-[var(--text-secondary)] disabled:opacity-100"
+                    className="inline-flex h-[28px] flex-1 items-center justify-center gap-1 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[11px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--bg-active)] disabled:text-[var(--text-secondary)] disabled:opacity-100"
                   >
                     <RotateCcw className="h-3 w-3" />
                     <span>直前を戻す</span>
@@ -1686,7 +1692,7 @@ export function XdtsTimesheetStudioModal({
                     data-testid="xdts-redo-btn"
                     disabled={redoStack.length === 0}
                     onClick={handleRedoEdit}
-                    className="inline-flex h-[28px] flex-1 items-center justify-center gap-1 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10.5px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--bg-active)] disabled:text-[var(--text-secondary)] disabled:opacity-100"
+                    className="inline-flex h-[28px] flex-1 items-center justify-center gap-1 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[11px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--bg-active)] disabled:text-[var(--text-secondary)] disabled:opacity-100"
                   >
                     <Redo2 className="h-3 w-3" />
                     <span>やり直す</span>
@@ -1697,7 +1703,7 @@ export function XdtsTimesheetStudioModal({
                   data-testid="xdts-reset-edits-btn"
                   disabled={edits.length === 0}
                   onClick={handleResetEdits}
-                  className="inline-flex h-[26px] items-center justify-center gap-1 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10.5px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--bg-active)] disabled:text-[var(--text-secondary)] disabled:opacity-100"
+                  className="inline-flex h-[26px] items-center justify-center gap-1 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[11px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--bg-active)] disabled:text-[var(--text-secondary)] disabled:opacity-100"
                 >
                   <RotateCcw className="h-3 w-3" />
                   <span>すべて取り消す</span>

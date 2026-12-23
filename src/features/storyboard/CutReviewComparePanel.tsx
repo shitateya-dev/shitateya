@@ -847,6 +847,13 @@ export function CutReviewComparePanel({
       });
       return;
     }
+    if (plan.actions.length > 0 && !mutated) {
+      setExchangeFeedback({
+        kind: "error",
+        text: "取り込み先の修正指示を反映できませんでした（入力内容や対象カットをご確認ください）。",
+      });
+      return;
+    }
     setExchangeFeedback({ kind: "ok", text: `取込完了: ${plan.summary}` });
   };
 
@@ -1002,6 +1009,7 @@ export function CutReviewComparePanel({
         setDraftMarkup(origin.markup);
         setDraftTargetVersionId(origin.targetVersionId);
         setDraftLocalFrame(origin.localFrame);
+        setDraftLocalFrameText(String(origin.localFrame));
       },
       onRestore: () => {
         activeStageElementRef.current = null;
@@ -1020,6 +1028,7 @@ export function CutReviewComparePanel({
     if (draftMarkupKind === "pin") {
       setDraftTargetVersionId(targetVersion.versionId);
       setDraftLocalFrame(currentLocalFrame);
+      setDraftLocalFrameText(String(currentLocalFrame));
       setDraftPin(pos);
       setDraftMarkup(undefined);
       return;
@@ -1063,6 +1072,7 @@ export function CutReviewComparePanel({
     }
     setDraftTargetVersionId(targetVersion.versionId);
     setDraftLocalFrame(currentLocalFrame);
+    setDraftLocalFrameText(String(currentLocalFrame));
     setDraftPin(pos);
     setDraftMarkup(initialMarkup);
   };
@@ -1447,7 +1457,7 @@ export function CutReviewComparePanel({
           data-testid={`review-image-fallback-${paneScope}`}
           role="img"
           aria-label={`${alt} の画像を読み込めませんでした`}
-          className="flex h-full w-full flex-col items-center justify-center gap-1 bg-[var(--bg-surface)] p-3 text-center text-[10.5px] text-[var(--text-secondary)]"
+          className="flex h-full w-full flex-col items-center justify-center gap-1 bg-[var(--bg-surface)] p-3 text-center text-[11px] text-[var(--text-secondary)]"
         >
           <AlertTriangle className="h-4 w-4 shrink-0 text-[var(--status-warn)]" />
           <span className="font-semibold text-[var(--text-primary)]">

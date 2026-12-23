@@ -321,6 +321,9 @@ class TestElement extends TestNode {
   getAttribute(k: string): string | null {
     return this.attributes.has(k) ? (this.attributes.get(k) ?? null) : null;
   }
+  getAttributeNames(): string[] {
+    return Array.from(this.attributes.keys());
+  }
   hasAttribute(k: string): boolean {
     return this.attributes.has(k);
   }
@@ -511,13 +514,27 @@ function dispatchClick(el: TestElement) {
 }
 
 function dispatchKeyDown(el: TestElement, init: Record<string, unknown>) {
-  const ev = new TestEvent("keydown", init);
+  const ev = new TestEvent("keydown", { bubbles: true, cancelable: true, ...init });
+  ev.target = el;
+  ev.currentTarget = el;
   const props = getReactProps(el);
   if (props.onKeyDown) {
     props.onKeyDown(ev);
-    return;
+    if (ev.propagationStopped) return ev;
   }
+  const win = el.ownerDocument?.defaultView;
+  if (win) {
+    win.dispatchEvent(ev);
+  }
+  return ev;
+}
+
+function dispatchPointer(el: TestElement, type: string, init: Record<string, unknown> = {}) {
+  const ev = new TestEvent(type, { bubbles: true, cancelable: true, ...init });
+  ev.target = el;
+  ev.currentTarget = el;
   el.dispatchEvent(ev);
+  return ev;
 }
 
 function dispatchFileChange(el: TestElement, file: File) {
@@ -730,9 +747,13 @@ describe("Issue #1154: タイムシート編集画面・カット版比較レビ
     expect(xdtsSrc).not.toContain("bg-black");
     expect(xdtsSrc).not.toContain("maxLength");
     expect(xdtsSrc).not.toMatch(/(?<![a-z]:)hover:brightness-\d+/);
+    expect(xdtsSrc).not.toMatch(/text-\[\d+\.\d+px\]/);
+    expect(xdtsSrc).not.toMatch(/text-\[[0-9]px\]/);
     expect(reviewSrc).not.toContain("bg-black");
     expect(reviewSrc).not.toContain("text-white");
     expect(reviewSrc).not.toContain("maxLength");
+    expect(reviewSrc).not.toMatch(/text-\[\d+\.\d+px\]/);
+    expect(reviewSrc).not.toMatch(/text-\[[0-9]px\]/);
     expect(reviewSrc).not.toMatch(/window\.addEventListener\(\s*["']keydown["']/);
 
     // タイムシートモーダルが document.body 直下へポータル描画され z-[90] を持つこと
@@ -783,6 +804,48 @@ describe("Issue #1154: タイムシート編集画面・カット版比較レビ
     renderNode(createElement(CutReviewComparePanel, { ...props, cuts: updatedCuts }));
     expect(doc.queryByTestId("review-image-fallback-left")).toBeNull();
     expect(leftPane?.querySelectorAll((el) => el.tagName === "IMG").length).toBe(1);
+
+    // split（split-left / split-right）と flip の破損フォールバック分離と URL 変更時リセット
+    act(() => {
+      dispatchClick(doc.queryByTestId("compare-mode-split-btn") as TestElement);
+    });
+    const splitWrap = doc.queryByTestId("cut-review-compare-split");
+    const splitImgs = splitWrap?.querySelectorAll((el) => el.tagName === "IMG") ?? [];
+    expect(splitImgs.length).toBe(2);
+    act(() => {
+      splitImgs[1].dispatchEvent(new TestEvent("error", { bubbles: false }));
+    });
+    expect(doc.queryByTestId("review-image-fallback-split-left")).not.toBeNull();
+    expect(doc.queryByTestId("review-image-fallback-split-right")).toBeNull();
+
+    const updatedCuts2 = updatedCuts.map((cut) =>
+      cut.cutId !== c1.cutId
+        ? cut
+        : {
+            ...cut,
+            versions: cut.versions.map((v, i) =>
+              i === 0 ? { ...v, mediaUrl: "data:image/svg+xml,<svg data-v='2'/>" } : v,
+            ),
+          },
+    );
+    renderNode(createElement(CutReviewComparePanel, { ...props, cuts: updatedCuts2 }));
+    expect(doc.queryByTestId("review-image-fallback-split-left")).toBeNull();
+
+    // flip モード破損フォールバック＆別版切替リセット
+    act(() => {
+      dispatchClick(doc.queryByTestId("compare-mode-flip-btn") as TestElement);
+    });
+    const flipWrap = doc.queryByTestId("cut-review-compare-flip");
+    const flipImg = flipWrap?.querySelectorAll((el) => el.tagName === "IMG")[0];
+    expect(flipImg).toBeDefined();
+    act(() => {
+      flipImg?.dispatchEvent(new TestEvent("error", { bubbles: false }));
+    });
+    expect(doc.queryByTestId("review-image-fallback-flip")).not.toBeNull();
+    act(() => {
+      dispatchClick(doc.queryByTestId("cut-review-flip-toggle-btn") as TestElement);
+    });
+    expect(doc.queryByTestId("review-image-fallback-flip")).toBeNull();
   });
 
   it("シナリオ 2: 5 MB UTF-8 境界（日本語マルチバイト含む）、FileReader 異常系、無効のみ取込時の savedPacks 非汚染、role='alert' 排他と訂正解除", async () => {
@@ -839,6 +902,24 @@ describe("Issue #1154: タイムシート編集画面・カット版比較レビ
       dispatchClick(loadBtn);
     });
     expect(doc.queryByTestId("xdts-load-error")?.textContent).toContain("上限（5 MB）");
+
+    // 5 MB UTF-8 ちょうど（5,242,880 バイト）の有効 XDTS はサイズ超過せず読み込み成功する
+    const sampleXdts = buildSampleXdtsText();
+    const padLen = FIVE_MB - new TextEncoder().encode(sampleXdts).byteLength;
+    expect(padLen).toBeGreaterThan(0);
+    const exactValidXdts = `${sampleXdts}${" ".repeat(padLen)}`;
+    expect(new TextEncoder().encode(exactValidXdts).byteLength).toBe(FIVE_MB);
+    act(() => {
+      setReactInputValue(loadTa, exactValidXdts);
+    });
+    act(() => {
+      dispatchClick(loadBtn);
+    });
+    expect(doc.queryByTestId("xdts-load-error")).toBeNull();
+    expect(doc.queryByTestId("xdts-grid")).not.toBeNull();
+    act(() => {
+      dispatchClick(doc.queryByTestId("xdts-discard-btn") as TestElement);
+    });
 
     // FileReader 事前サイズ超過 & onerror & onabort & 非文字列結果
     const fileInput = doc.queryByTestId("xdts-file-input") as TestElement;
@@ -945,9 +1026,169 @@ describe("Issue #1154: タイムシート編集画面・カット版比較レビ
     });
     expect(doc.queryByTestId("xdts-share-feedback")?.getAttribute("role")).toBe("alert");
     expect(storage.getItem(XDTS_SAVED_PACKS_STORAGE_KEY)).toBeNull();
+
+    // タイムシート検索欄: 制御文字 & 120 文字超過警告 + 下書き保持
+    const xdtsSearch = doc.queryByTestId("xdts-search-input") as TestElement;
+    act(() => {
+      setReactInputValue(xdtsSearch, "目\u0007");
+    });
+    expect(doc.queryByTestId("xdts-search-error")?.getAttribute("role")).toBe("alert");
+    expect(xdtsSearch.value).toBe("目\u0007");
+    const longSearch = "あ".repeat(121);
+    act(() => {
+      setReactInputValue(xdtsSearch, longSearch);
+    });
+    expect(doc.queryByTestId("xdts-search-error")?.textContent).toContain("120 文字以内");
+    expect(xdtsSearch.value).toBe(longSearch);
+    act(() => {
+      setReactInputValue(xdtsSearch, "");
+    });
+    expect(doc.queryByTestId("xdts-search-error")).toBeNull();
+
+    // 共有 JSON FileReader 異常系（onerror / onabort / 非文字列結果 / 5 MB 超過）
+    const importFileInput = doc.queryByTestId("xdts-import-file-input") as TestElement;
+    await act(async () => {
+      dispatchFileChange(
+        importFileInput,
+        makeFakeFile("huge.json", FIVE_MB + 1, "application/json"),
+      );
+    });
+    expect(doc.queryByTestId("xdts-share-feedback")?.getAttribute("role")).toBe("alert");
+    expect(doc.queryByTestId("xdts-share-feedback")?.textContent).toContain("上限（5 MB）");
+
+    await act(async () => {
+      dispatchFileChange(importFileInput, makeFakeFile("err.json", 50, "application/json"));
+    });
+    await act(async () => {
+      MockFileReader.instances[MockFileReader.instances.length - 1]?.triggerError();
+    });
+    expect(doc.queryByTestId("xdts-share-feedback")?.textContent).toContain("エラー");
+
+    await act(async () => {
+      dispatchFileChange(importFileInput, makeFakeFile("abort.json", 50, "application/json"));
+    });
+    await act(async () => {
+      MockFileReader.instances[MockFileReader.instances.length - 1]?.triggerAbort();
+    });
+    expect(doc.queryByTestId("xdts-share-feedback")?.textContent).toContain("中断");
+
+    await act(async () => {
+      dispatchFileChange(importFileInput, makeFakeFile("bin.json", 50, "application/json"));
+    });
+    await act(async () => {
+      MockFileReader.instances[MockFileReader.instances.length - 1]?.triggerLoad(
+        new ArrayBuffer(4),
+      );
+    });
+    expect(doc.queryByTestId("xdts-share-feedback")?.textContent).toContain("文字列");
+
+    // 比較画面: 共有 JSON の 5 MB 超過・制御文字拒否 + 全件 null 時 role="alert"（無言成功防止）
+    const reviewPropsAllNull = makeReviewProps({ onAddAnnotation: vi.fn(() => null) });
+    renderNode(createElement(CutReviewComparePanel, reviewPropsAllNull));
+    act(() => {
+      dispatchClick(doc.queryByTestId("review-exchange-toggle-btn") as TestElement);
+    });
+    const exTa = doc.queryByTestId("review-exchange-textarea") as TestElement;
+    act(() => {
+      setReactInputValue(exTa, "x\u0007y");
+    });
+    act(() => {
+      dispatchClick(doc.queryByTestId("review-import-json-btn") as TestElement);
+    });
+    expect(doc.queryByTestId("review-exchange-feedback")?.getAttribute("role")).toBe("alert");
+    expect(doc.queryByTestId("review-exchange-feedback")?.textContent).toContain("制御文字");
+
+    act(() => {
+      setReactInputValue(exTa, "a".repeat(FIVE_MB + 1));
+    });
+    act(() => {
+      dispatchClick(doc.queryByTestId("review-import-json-btn") as TestElement);
+    });
+    expect(doc.queryByTestId("review-exchange-feedback")?.textContent).toContain("上限（5 MB）");
+
+    act(() => {
+      setReactInputValue(
+        exTa,
+        JSON.stringify({
+          schema: "shitateya.cutReviewAnnotations.v1",
+          fps: 30,
+          annotations: [
+            {
+              cutCode: reviewPropsAllNull.cuts[0].cutCode,
+              versionLabel: "v1",
+              localFrameIndex: 0,
+              pinX: 0.5,
+              pinY: 0.5,
+              assignee: "作画",
+              status: "open",
+              instruction: "新規反映失敗テスト",
+              replies: [],
+            },
+          ],
+        }),
+      );
+    });
+    act(() => {
+      dispatchClick(doc.queryByTestId("review-import-json-btn") as TestElement);
+    });
+    expect(doc.queryByTestId("review-exchange-feedback")?.getAttribute("role")).toBe("alert");
+    expect(doc.queryByTestId("review-exchange-feedback")?.textContent).not.toContain("取込完了");
+
+    // 新版画像ファイル読込: 非画像 MIME / 空 MIME 不正拡張子 / 5 MB 超過 / FileReader 異常系 / 正常添付後の無効ファイルで保持 / 画像解除
+    act(() => {
+      dispatchClick(doc.queryByTestId("cut-review-open-new-version-btn") as TestElement);
+    });
+    const imgInput = doc.queryByTestId("new-version-file-input") as TestElement;
+    await act(async () => {
+      dispatchFileChange(imgInput, makeFakeFile("notes.txt", 100, "text/plain"));
+    });
+    expect(doc.queryByTestId("new-version-error")?.getAttribute("role")).toBe("alert");
+    await act(async () => {
+      dispatchFileChange(imgInput, makeFakeFile("unknown.bin", 100, ""));
+    });
+    expect(doc.queryByTestId("new-version-error")?.getAttribute("role")).toBe("alert");
+    await act(async () => {
+      dispatchFileChange(imgInput, makeFakeFile("huge.png", FIVE_MB + 1, "image/png"));
+    });
+    expect(doc.queryByTestId("new-version-error")?.textContent).toContain("上限（5 MB）");
+    await act(async () => {
+      dispatchFileChange(imgInput, makeFakeFile("ok.png", 200, "image/png"));
+    });
+    await act(async () => {
+      MockFileReader.instances[MockFileReader.instances.length - 1]?.triggerLoad(
+        "data:image/png;base64,AAAA",
+      );
+    });
+    expect(doc.queryByTestId("new-version-error")).toBeNull();
+    expect(doc.queryByTestId("new-version-file-clear-btn")).not.toBeNull();
+    await act(async () => {
+      dispatchFileChange(imgInput, makeFakeFile("broken.png", 100, "image/png"));
+    });
+    await act(async () => {
+      MockFileReader.instances[MockFileReader.instances.length - 1]?.triggerError();
+    });
+    expect(doc.queryByTestId("new-version-error")?.getAttribute("role")).toBe("alert");
+    expect(doc.queryByTestId("new-version-file-clear-btn")).not.toBeNull();
+    act(() => {
+      dispatchClick(doc.queryByTestId("new-version-file-clear-btn") as TestElement);
+    });
+    expect(doc.queryByTestId("new-version-file-clear-btn")).toBeNull();
   });
 
   it("シナリオ 3: IME（isComposing / keyCode 229）・repeat 保護、Escape LIFO、背景クリック厳密ガード、比較画面の各検証・下書き分離", () => {
+    // 実アプリと同じく useStudioShortcuts が先に window capture 登録して stopImmediatePropagation() する順序を再現
+    const appPriorityEscape = (ev: unknown) => {
+      const k = ev as TestEvent;
+      if (k.key !== "Escape") return;
+      if (k.isComposing || k.keyCode === 229) return;
+      if (k.target instanceof TestElement && k.target.tagName === "SELECT") return;
+      if (invokeTopModalEscapeHandler()) {
+        k.preventDefault();
+        k.stopImmediatePropagation();
+      }
+    };
+    win.addEventListener("keydown", appPriorityEscape, true);
+
     const onClose = vi.fn();
     renderNode(
       createElement(XdtsTimesheetStudioModal, {
@@ -960,6 +1201,7 @@ describe("Issue #1154: タイムシート編集画面・カット版比較レビ
 
     const searchInput = doc.queryByTestId("xdts-search-input") as TestElement;
     const shareDrawer = doc.queryByTestId("xdts-share-drawer") as TestElement;
+    const policySelect = doc.queryByTestId("xdts-import-policy") as TestElement;
     act(() => {
       setReactInputValue(searchInput, "目");
       shareDrawer.open = true;
@@ -967,38 +1209,56 @@ describe("Issue #1154: タイムシート編集画面・カット版比較レビ
     });
     searchInput.focus();
 
-    // repeat: true の Escape では一切閉じない・消えない
+    // IME 変換中（isComposing / keyCode 229）Escape は何も起きない
     act(() => {
-      win.dispatchEvent(new TestEvent("keydown", { key: "Escape", repeat: true }));
-      invokeTopModalEscapeHandler();
+      dispatchKeyDown(searchInput, { key: "Escape", isComposing: true });
+      dispatchKeyDown(searchInput, { key: "Escape", keyCode: 229 });
     });
     expect(searchInput.value).toBe("目");
     expect(onClose).not.toHaveBeenCalled();
 
-    // keyup で repeat 解除後: 1回目 = 検索クリア、2回目 = フォーカス解除、3回目 = 共有ドロワー閉鎖、4回目 = モーダル閉鎖
+    // <select> フォーカス時はネイティブ操作を妨げずモーダルも閉じない
+    policySelect.focus();
     act(() => {
-      win.dispatchEvent(new TestEvent("keyup", { key: "Escape" }));
-      win.dispatchEvent(new TestEvent("keydown", { key: "Escape", repeat: false }));
-      invokeTopModalEscapeHandler();
+      dispatchKeyDown(policySelect, { key: "Escape" });
+    });
+    expect(shareDrawer.open).toBe(true);
+    expect(onClose).not.toHaveBeenCalled();
+
+    // 1回目 Escape（検索欄フォーカス中かつ検索語あり）-> 検索クリア、続けて repeat: true は escapeKeyHeldRef で抑止される
+    searchInput.focus();
+    act(() => {
+      dispatchKeyDown(searchInput, { key: "Escape", repeat: false });
+      dispatchKeyDown(searchInput, { key: "Escape", repeat: true });
+      dispatchKeyDown(searchInput, { key: "Escape", repeat: true });
     });
     expect(searchInput.value).toBe("");
+    expect(doc.activeElement === searchInput).toBe(true);
+    expect(shareDrawer.open).toBe(true);
     expect(onClose).not.toHaveBeenCalled();
 
+    // keyup 後に 2回目 = フォーカス解除、3回目 = 共有ドロワー閉鎖、4回目 = モーダル閉鎖
     act(() => {
-      invokeTopModalEscapeHandler();
+      win.dispatchEvent(new TestEvent("keyup", { key: "Escape" }));
+      dispatchKeyDown(searchInput, { key: "Escape" });
     });
-    expect(doc.activeElement).not.toBe(searchInput);
+    expect(doc.activeElement !== searchInput).toBe(true);
+    expect(shareDrawer.open).toBe(true);
     expect(onClose).not.toHaveBeenCalled();
 
     act(() => {
-      invokeTopModalEscapeHandler();
+      win.dispatchEvent(new TestEvent("keyup", { key: "Escape" }));
+      dispatchKeyDown(doc.body, { key: "Escape" });
     });
+    expect(shareDrawer.open).toBe(false);
     expect(onClose).not.toHaveBeenCalled();
 
     act(() => {
-      invokeTopModalEscapeHandler();
+      win.dispatchEvent(new TestEvent("keyup", { key: "Escape" }));
+      dispatchKeyDown(doc.body, { key: "Escape" });
     });
     expect(onClose).toHaveBeenCalledTimes(1);
+    win.removeEventListener("keydown", appPriorityEscape, true);
 
     // 背景クリック厳密ガード（内側押下→背景解放・右クリック・pointercancel・window blur・別 pointerId は不閉鎖、直後の正常クリックで閉じる）
     onClose.mockClear();
@@ -1041,31 +1301,79 @@ describe("Issue #1154: タイムシート編集画面・カット版比較レビ
     });
     expect(onClose).toHaveBeenCalledTimes(1);
 
-    // 比較画面: コマ番号入力・空白のみ新版登録・IME/repeat・別指示返信切替の下書きクリア
+    // 比較画面: 再生位置変更後のステージクリックで draftLocalFrameText が同期され最新コマ番号で登録される
     const onAdd = vi.fn(() => null);
-    renderNode(createElement(CutReviewComparePanel, makeReviewProps({ onAddAnnotation: onAdd })));
+    const onRegisterVer = vi.fn(() => null);
+    const reviewProps = makeReviewProps({
+      playheadMs: 1_000, // 30fps -> 30f
+      onAddAnnotation: onAdd,
+      onRegisterCutVersion: onRegisterVer,
+    });
+    renderNode(createElement(CutReviewComparePanel, reviewProps));
     const frameInput = doc.queryByTestId("annotation-form-frame-input") as TestElement;
+    expect(frameInput.getAttribute("max")).toBe("119");
     const instInput = doc.queryByTestId("annotation-form-instruction-input") as TestElement;
+
     act(() => {
-      setReactInputValue(frameInput, "999");
+      setReactInputValue(frameInput, "12.5");
       setReactInputValue(instInput, "指示テスト");
     });
-    act(() => {
-      // IME 変換中 Enter は発火しない
-      dispatchKeyDown(instInput, { key: "Enter", isComposing: true });
-      dispatchKeyDown(instInput, { key: "Enter", keyCode: 229 });
-      dispatchKeyDown(instInput, { key: "Enter", repeat: true });
-    });
-    expect(doc.queryByTestId("annotation-form-error")).toBeNull();
-    expect(onAdd).not.toHaveBeenCalled();
     act(() => {
       dispatchClick(doc.queryByTestId("annotation-form-submit-btn") as TestElement);
     });
     expect(doc.queryByTestId("annotation-form-error")?.getAttribute("role")).toBe("alert");
-    expect(frameInput.value).toBe("999");
-    expect(instInput.value).toBe("指示テスト");
+    expect(frameInput.value).toBe("12.5");
 
-    // 新版登録: 完全空文字は任意許容、空白のみは拒否
+    const stageBtn = doc
+      .queryByTestId("cut-review-compare-left")
+      ?.querySelectorAll(
+        (el) => el.getAttribute("aria-label")?.includes("修正箇所を指定") ?? false,
+      )[0];
+    expect(stageBtn !== undefined).toBe(true);
+    act(() => {
+      if (stageBtn) {
+        dispatchPointer(stageBtn, "pointerdown", {
+          pointerId: 1,
+          button: 0,
+          clientX: 100,
+          clientY: 100,
+        });
+      }
+    });
+    expect(frameInput.value).toBe("30");
+    act(() => {
+      dispatchClick(doc.queryByTestId("annotation-form-submit-btn") as TestElement);
+    });
+    expect(onAdd).toHaveBeenCalledWith(expect.objectContaining({ localFrameIndex: 30 }));
+
+    // IME / repeat Enter 抑止
+    onAdd.mockClear();
+    act(() => {
+      setReactInputValue(instInput, "IMEテスト");
+    });
+    act(() => {
+      dispatchKeyDown(instInput, { key: "Enter", isComposing: true });
+      dispatchKeyDown(instInput, { key: "Enter", keyCode: 229 });
+      dispatchKeyDown(instInput, { key: "Enter", repeat: true });
+    });
+    expect(onAdd).not.toHaveBeenCalled();
+
+    // 比較画面検索欄: Escape クリア（IME/repeat は無視）
+    const reviewSearch = doc.queryByTestId("review-search-input") as TestElement;
+    act(() => {
+      setReactInputValue(reviewSearch, "目線");
+    });
+    act(() => {
+      dispatchKeyDown(reviewSearch, { key: "Escape", isComposing: true });
+      dispatchKeyDown(reviewSearch, { key: "Escape", repeat: true });
+    });
+    expect(reviewSearch.value).toBe("目線");
+    act(() => {
+      dispatchKeyDown(reviewSearch, { key: "Escape" });
+    });
+    expect(reviewSearch.value).toBe("");
+
+    // 新版登録: 空白のみは拒否、完全空文字 "" は既定値で正常登録
     act(() => {
       dispatchClick(doc.queryByTestId("cut-review-open-new-version-btn") as TestElement);
     });
@@ -1078,6 +1386,33 @@ describe("Issue #1154: タイムシート編集画面・カット版比較レビ
     });
     expect(doc.queryByTestId("new-version-error")?.getAttribute("role")).toBe("alert");
     expect(titleInput.value).toBe("   ");
+    expect(onRegisterVer).not.toHaveBeenCalled();
+
+    act(() => {
+      setReactInputValue(titleInput, "");
+    });
+    act(() => {
+      dispatchClick(doc.queryByTestId("new-version-submit-btn") as TestElement);
+    });
+    // onRegisterVer が null の場合はエラー通知を出し、1 回呼ばれていること
+    expect(onRegisterVer).toHaveBeenCalledTimes(1);
+    expect(doc.queryByTestId("new-version-error")?.getAttribute("role")).toBe("alert");
+
+    // インライン編集 Escape は元文面を維持して閉じる
+    act(() => {
+      dispatchClick(doc.queryByTestId("annotation-edit-btn-ann_qa_1") as TestElement);
+    });
+    const editInput = doc.queryByTestId("annotation-edit-input-ann_qa_1") as TestElement;
+    act(() => {
+      setReactInputValue(editInput, "途中編集");
+    });
+    act(() => {
+      dispatchKeyDown(editInput, { key: "Escape" });
+    });
+    expect(doc.queryByTestId("annotation-edit-input-ann_qa_1")).toBeNull();
+    expect(doc.queryByTestId("review-annotation-card-ann_qa_1")?.textContent).toContain(
+      "目線を調整してください",
+    );
 
     // 返信欄切替で下書きが別指示へ残留しない
     act(() => {
@@ -1180,7 +1515,85 @@ describe("Issue #1154: タイムシート編集画面・カット版比較レビ
     expect(doc.queryByTestId("xdts-notice")?.textContent).toContain("失敗");
     vi.stubGlobal("URL", fakeUrl);
 
-    // 5) 2 回連続作成後にタイマー発火前のアンマウントで両方が 1 回ずつ解放されること
+    // 5) link.click() 例外時も一時 URL が 1 回だけ解放され role="alert" が出ること
+    const origCreateEl = doc.createElement.bind(doc);
+    const throwingCreateEl = (tag: string) => {
+      const el = origCreateEl(tag);
+      if (tag.toLowerCase() === "a") {
+        el.click = () => {
+          throw new Error("download blocked");
+        };
+      }
+      return el;
+    };
+    doc.createElement = throwingCreateEl;
+    act(() => {
+      dispatchClick(doc.queryByTestId("xdts-export-download-btn") as TestElement);
+    });
+    doc.createElement = origCreateEl;
+    expect(doc.queryByTestId("xdts-share-feedback")?.getAttribute("role")).toBe("alert");
+    expect(revokedUrls).toEqual(["blob:qa-1", "blob:qa-2", "blob:qa-3"]);
+
+    // 6) ファイル読込遅延競合 (A 遅延 -> B 先行 -> A 後着で B の結果が保持される)
+    act(() => {
+      dispatchClick(doc.queryByTestId("xdts-discard-btn") as TestElement);
+    });
+    const loadInput = doc.queryByTestId("xdts-file-input") as TestElement;
+    const beforeReaders = MockFileReader.instances.length;
+    await act(async () => {
+      dispatchFileChange(loadInput, makeFakeFile("A.xdts", 100));
+      dispatchFileChange(loadInput, makeFakeFile("B.xdts", 100));
+    });
+    const readerA = MockFileReader.instances[beforeReaders];
+    const readerB = MockFileReader.instances[beforeReaders + 1];
+    await act(async () => {
+      readerB.triggerLoad(buildSampleXdtsText());
+    });
+    expect(doc.queryByTestId("xdts-grid")).not.toBeNull();
+    await act(async () => {
+      readerA.triggerLoad("broken-stale-A");
+    });
+    expect(doc.queryByTestId("xdts-load-error")).toBeNull();
+    expect(doc.queryByTestId("xdts-grid")).not.toBeNull();
+
+    // 7) 比較画面クリップボード 3 障害 + 世代分離
+    vi.stubGlobal("navigator", {});
+    renderNode(createElement(CutReviewComparePanel, makeReviewProps()));
+    await act(async () => {
+      dispatchClick(doc.queryByTestId("review-copy-summary-btn") as TestElement);
+    });
+    expect(doc.queryByTestId("review-exchange-feedback")?.getAttribute("role")).toBe("alert");
+
+    const r1 = makeDeferred<void>();
+    const r2 = makeDeferred<void>();
+    vi.stubGlobal("navigator", {
+      clipboard: {
+        writeText: vi.fn().mockReturnValueOnce(r1.promise).mockReturnValueOnce(r2.promise),
+      },
+    });
+    await act(async () => {
+      dispatchClick(doc.queryByTestId("review-copy-summary-btn") as TestElement);
+      dispatchClick(doc.queryByTestId("review-copy-summary-btn") as TestElement);
+    });
+    await act(async () => {
+      r2.resolve(undefined);
+    });
+    expect(doc.queryByTestId("review-exchange-feedback")?.getAttribute("role")).toBe("status");
+    await act(async () => {
+      r1.reject(new Error("stale review copy"));
+    });
+    expect(doc.queryByTestId("review-exchange-feedback")?.getAttribute("role")).toBe("status");
+
+    // 8) 2 回連続作成後にタイマー発火前のアンマウントで両方が 1 回ずつ解放されること
+    vi.stubGlobal("URL", fakeUrl);
+    renderNode(
+      createElement(XdtsTimesheetStudioModal, {
+        open: true,
+        onClose: () => {},
+        storage,
+        initialText: buildSampleXdtsText(),
+      }),
+    );
     act(() => {
       dispatchClick(doc.queryByTestId("xdts-export-download-btn") as TestElement);
       dispatchClick(doc.queryByTestId("xdts-export-btn") as TestElement);
@@ -1190,7 +1603,7 @@ describe("Issue #1154: タイムシート編集画面・カット版比較レビ
     act(() => {
       activeRoot?.unmount();
     });
-    expect(revokedUrls).toEqual(["blob:qa-1", "blob:qa-2", "blob:qa-3", "blob:qa-4"]);
+    expect(revokedUrls).toEqual(["blob:qa-1", "blob:qa-2", "blob:qa-3", "blob:qa-4", "blob:qa-5"]);
   });
 
   it("シナリオ 5: 同一版比較の SVG marker ID 一意性、selfMutationPendingRef 両方向整合、重複 replyId / savedPacks キー非衝突", () => {
@@ -1242,6 +1655,25 @@ describe("Issue #1154: タイムシート編集画面・カット版比較レビ
     for (const line of lines) {
       const refId = line.getAttribute("marker-end")?.replace(/^url\(#|\)$/g, "") ?? "";
       expect(markerIds).toContain(refId);
+    }
+
+    // split モード同一版比較でも SVG marker ID 重複ゼロ・markerEnd 一致
+    act(() => {
+      dispatchClick(doc.queryByTestId("compare-mode-split-btn") as TestElement);
+    });
+    const splitMarkers = doc.body.querySelectorAll((el) => el.tagName === "MARKER");
+    const splitMarkerIds = splitMarkers
+      .map((m) => m.getAttribute("id"))
+      .filter((v): v is string => Boolean(v));
+    expect(splitMarkerIds.length).toBeGreaterThanOrEqual(8);
+    expect(new Set(splitMarkerIds).size).toBe(splitMarkerIds.length);
+    const splitLines = doc.body.querySelectorAll(
+      (el) => el.tagName === "LINE" && Boolean(el.getAttribute("marker-end")),
+    );
+    expect(splitLines.length).toBe(2);
+    for (const line of splitLines) {
+      const refId = line.getAttribute("marker-end")?.replace(/^url\(#|\)$/g, "") ?? "";
+      expect(splitMarkerIds).toContain(refId);
     }
 
     // 3) selfMutationPendingRef 両方向:
@@ -1300,6 +1732,97 @@ describe("Issue #1154: タイムシート編集画面・カット版比較レビ
       createElement(CutReviewComparePanel, {
         ...props,
         onEditAnnotationInstruction: onEditFail,
+        annotations: [props.annotations[1]],
+      }),
+    );
+    expect(doc.queryByTestId("review-undo-btn")?.disabled).toBe(true);
+
+    // 4) JSON 一括取込（複数件が 1 レンダー反映）後の外部差し替えでも selfMutationPendingRef が残留しない
+    const batchAdd = vi.fn((input) => ({
+      ...props.annotations[0],
+      annotationId: `ann_batch_${input.localFrameIndex}`,
+      localFrameIndex: input.localFrameIndex,
+      instruction: input.instruction,
+    }));
+    renderNode(
+      createElement(CutReviewComparePanel, {
+        ...props,
+        onAddAnnotation: batchAdd,
+        onRemoveAnnotation: vi.fn(),
+      }),
+    );
+    act(() => {
+      dispatchClick(doc.queryByTestId("review-exchange-toggle-btn") as TestElement);
+    });
+    const exTa = doc.queryByTestId("review-exchange-textarea") as TestElement;
+    act(() => {
+      setReactInputValue(
+        exTa,
+        JSON.stringify({
+          schema: "shitateya.cutReviewAnnotations.v1",
+          fps: 30,
+          annotations: [
+            {
+              cutCode: props.cuts[0].cutCode,
+              versionLabel: "v1",
+              localFrameIndex: 1,
+              pinX: 0.2,
+              pinY: 0.2,
+              assignee: "作画",
+              status: "open",
+              instruction: "一括1",
+              replies: [],
+            },
+            {
+              cutCode: props.cuts[0].cutCode,
+              versionLabel: "v1",
+              localFrameIndex: 2,
+              pinX: 0.3,
+              pinY: 0.3,
+              assignee: "作画",
+              status: "open",
+              instruction: "一括2",
+              replies: [],
+            },
+          ],
+        }),
+      );
+    });
+    act(() => {
+      dispatchClick(doc.queryByTestId("review-import-json-btn") as TestElement);
+    });
+    expect(batchAdd).toHaveBeenCalledTimes(2);
+    const nextAnns = [...props.annotations, { ...props.annotations[0], annotationId: "ann_b1" }];
+    renderNode(
+      createElement(CutReviewComparePanel, {
+        ...props,
+        onAddAnnotation: batchAdd,
+        annotations: nextAnns,
+      }),
+    );
+    act(() => {
+      setReactInputValue(
+        doc.queryByTestId("annotation-form-instruction-input") as TestElement,
+        "追加1",
+      );
+    });
+    act(() => {
+      dispatchClick(doc.queryByTestId("annotation-form-submit-btn") as TestElement);
+    });
+    expect(doc.queryByTestId("review-undo-btn")?.disabled).toBe(false);
+    const afterSelf = [...nextAnns, { ...props.annotations[0], annotationId: "ann_b2" }];
+    renderNode(
+      createElement(CutReviewComparePanel, {
+        ...props,
+        onAddAnnotation: batchAdd,
+        annotations: afterSelf,
+      }),
+    );
+    expect(doc.queryByTestId("review-undo-btn")?.disabled).toBe(false);
+    renderNode(
+      createElement(CutReviewComparePanel, {
+        ...props,
+        onAddAnnotation: batchAdd,
         annotations: [props.annotations[1]],
       }),
     );
