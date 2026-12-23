@@ -194,9 +194,12 @@ impl VoiceCleanupSpec {
     }
 
     pub fn validate(&self) -> Result<(), TimelineError> {
-        if self.preset_id.trim().is_empty() || self.preset_id.chars().count() > 64 {
+        if self.preset_id.trim().is_empty()
+            || self.preset_id.chars().count() > 64
+            || has_forbidden_control_chars(&self.preset_id)
+        {
             return Err(TimelineError::InvalidSpec(
-                "voice_cleanup.preset_id must be non-empty and at most 64 characters".to_string(),
+                "voice_cleanup.preset_id must be non-empty, at most 64 characters, and free of control characters".to_string(),
             ));
         }
         if !self.voice_isolation_pct.is_finite()
@@ -271,11 +274,11 @@ pub fn build_voice_cleanup_filter_stages(
     let mut stages = Vec::with_capacity(9);
 
     // 1. Wind / Rumble 2nd-order Butterworth High-Pass Filter (Q = 1/sqrt(2))
-    let rumble_hz = f64::from(spec.rumble_cut_hz);
+    let rumble_hz = f64::from(clamp_rumble_cut_hz(spec.rumble_cut_hz));
     if spec.rumble_cut_hz > 0 && rumble_hz < max_safe_freq {
         stages.push(VoiceCleanupFilterStage {
             kind: VoiceCleanupBiquadKind::HighPass,
-            frequency_hz: rumble_hz,
+            frequency_hz: normalize_zero_f64(rumble_hz),
             q: FRAC_1_SQRT_2,
             gain_db: 0.0,
         });
@@ -288,7 +291,7 @@ pub fn build_voice_cleanup_filter_stages(
             if freq < max_safe_freq {
                 stages.push(VoiceCleanupFilterStage {
                     kind: VoiceCleanupBiquadKind::Notch,
-                    frequency_hz: freq,
+                    frequency_hz: normalize_zero_f64(freq),
                     q,
                     gain_db: 0.0,
                 });
@@ -301,21 +304,21 @@ pub fn build_voice_cleanup_filter_stages(
     if iso > 0.001 {
         stages.push(VoiceCleanupFilterStage {
             kind: VoiceCleanupBiquadKind::LowShelf,
-            frequency_hz: 210.0_f64.min(max_safe_freq),
+            frequency_hz: normalize_zero_f64(210.0_f64.min(max_safe_freq)),
             q: FRAC_1_SQRT_2,
-            gain_db: (-8.0 * iso * 100.0).round() / 100.0,
+            gain_db: normalize_zero_f64((-8.0 * iso * 100.0).round() / 100.0),
         });
         stages.push(VoiceCleanupFilterStage {
             kind: VoiceCleanupBiquadKind::Peaking,
-            frequency_hz: 1_850.0_f64.min(max_safe_freq),
+            frequency_hz: normalize_zero_f64(1_850.0_f64.min(max_safe_freq)),
             q: 1.0,
-            gain_db: (2.2 * iso * 100.0).round() / 100.0,
+            gain_db: normalize_zero_f64((2.2 * iso * 100.0).round() / 100.0),
         });
         stages.push(VoiceCleanupFilterStage {
             kind: VoiceCleanupBiquadKind::HighShelf,
-            frequency_hz: 5_200.0_f64.min(max_safe_freq),
+            frequency_hz: normalize_zero_f64(5_200.0_f64.min(max_safe_freq)),
             q: FRAC_1_SQRT_2,
-            gain_db: (-9.0 * iso * 100.0).round() / 100.0,
+            gain_db: normalize_zero_f64((-9.0 * iso * 100.0).round() / 100.0),
         });
     }
 
@@ -324,9 +327,13 @@ pub fn build_voice_cleanup_filter_stages(
     if de_esser_reduction_db > 0.05 {
         stages.push(VoiceCleanupFilterStage {
             kind: VoiceCleanupBiquadKind::Peaking,
-            frequency_hz: f64::from(spec.de_esser_freq_hz).min(max_safe_freq),
+            frequency_hz: normalize_zero_f64(
+                f64::from(clamp_de_esser_freq_hz(spec.de_esser_freq_hz)).min(max_safe_freq),
+            ),
             q: 3.6,
-            gain_db: -de_esser_reduction_db.clamp(0.0, MAX_DEESSER_REDUCTION_DB),
+            gain_db: normalize_zero_f64(
+                -de_esser_reduction_db.clamp(0.0, MAX_DEESSER_REDUCTION_DB),
+            ),
         });
     }
 
@@ -335,9 +342,9 @@ pub fn build_voice_cleanup_filter_stages(
     if clarity_boost_db > 0.05 {
         stages.push(VoiceCleanupFilterStage {
             kind: VoiceCleanupBiquadKind::Peaking,
-            frequency_hz: 2_800.0_f64.min(max_safe_freq),
+            frequency_hz: normalize_zero_f64(2_800.0_f64.min(max_safe_freq)),
             q: 1.35,
-            gain_db: clarity_boost_db.clamp(0.0, MAX_CLARITY_BOOST_DB),
+            gain_db: normalize_zero_f64(clarity_boost_db.clamp(0.0, MAX_CLARITY_BOOST_DB)),
         });
     }
 
@@ -354,7 +361,8 @@ pub fn build_voice_cleanup_ffmpeg_filters(spec: &VoiceCleanupSpec) -> Vec<String
     let mut filters = Vec::new();
 
     if spec.rumble_cut_hz > 0 {
-        filters.push(format!("highpass=f={}:poles=2", spec.rumble_cut_hz));
+        let clamped_rumble = clamp_rumble_cut_hz(spec.rumble_cut_hz);
+        filters.push(format!("highpass=f={clamped_rumble}:poles=2"));
     }
 
     if let Some(f0) = spec.hum_removal_mode.fundamental_hz() {
@@ -376,11 +384,10 @@ pub fn build_voice_cleanup_ffmpeg_filters(spec: &VoiceCleanupSpec) -> Vec<String
 
     let de_esser_reduction_db = finite_or(spec.de_esser_reduction_db, 0.0);
     if de_esser_reduction_db > 0.05 {
-        let gain_db = -de_esser_reduction_db.clamp(0.0, MAX_DEESSER_REDUCTION_DB);
-        filters.push(format!(
-            "equalizer=f={}:t=q:w=3.6:g={gain_db:.2}",
-            spec.de_esser_freq_hz
-        ));
+        let gain_db =
+            normalize_zero_f64(-de_esser_reduction_db.clamp(0.0, MAX_DEESSER_REDUCTION_DB));
+        let freq_hz = clamp_de_esser_freq_hz(spec.de_esser_freq_hz);
+        filters.push(format!("equalizer=f={freq_hz}:t=q:w=3.6:g={gain_db:.2}"));
     }
 
     let clarity_boost_db = finite_or(spec.clarity_boost_db, 0.0);
@@ -506,29 +513,61 @@ impl StereoVoiceBiquad {
 
     #[inline]
     fn process_stereo(&mut self, l: f64, r: f64) -> (f64, f64) {
+        const MAX_INPUT_MAG: f64 = 1.0e6;
+        const MAX_STATE_MAG: f64 = f32::MAX as f64;
+        let l_spike = l.is_finite() && l.abs() > MAX_INPUT_MAG;
+        let r_spike = r.is_finite() && r.abs() > MAX_INPUT_MAG;
         let l = sanitize_sample(l);
         let r = sanitize_sample(r);
 
-        let raw_out_l = self.b0 * l + self.z1_l;
-        let out_l = if raw_out_l.is_finite() {
-            self.z1_l = flush_denormal(self.b1 * l - self.a1 * raw_out_l + self.z2_l);
-            self.z2_l = flush_denormal(self.b2 * l - self.a2 * raw_out_l);
-            raw_out_l
-        } else {
+        let out_l = if l_spike {
             self.z1_l = 0.0;
             self.z2_l = 0.0;
             0.0
+        } else {
+            let raw_out_l = self.b0 * l + self.z1_l;
+            let next_z1_l = self.b1 * l - self.a1 * raw_out_l + self.z2_l;
+            let next_z2_l = self.b2 * l - self.a2 * raw_out_l;
+            if raw_out_l.is_finite()
+                && next_z1_l.is_finite()
+                && next_z2_l.is_finite()
+                && raw_out_l.abs() <= MAX_STATE_MAG
+                && next_z1_l.abs() <= MAX_STATE_MAG
+                && next_z2_l.abs() <= MAX_STATE_MAG
+            {
+                self.z1_l = flush_denormal(next_z1_l);
+                self.z2_l = flush_denormal(next_z2_l);
+                normalize_zero_f64(raw_out_l)
+            } else {
+                self.z1_l = 0.0;
+                self.z2_l = 0.0;
+                0.0
+            }
         };
 
-        let raw_out_r = self.b0 * r + self.z1_r;
-        let out_r = if raw_out_r.is_finite() {
-            self.z1_r = flush_denormal(self.b1 * r - self.a1 * raw_out_r + self.z2_r);
-            self.z2_r = flush_denormal(self.b2 * r - self.a2 * raw_out_r);
-            raw_out_r
-        } else {
+        let out_r = if r_spike {
             self.z1_r = 0.0;
             self.z2_r = 0.0;
             0.0
+        } else {
+            let raw_out_r = self.b0 * r + self.z1_r;
+            let next_z1_r = self.b1 * r - self.a1 * raw_out_r + self.z2_r;
+            let next_z2_r = self.b2 * r - self.a2 * raw_out_r;
+            if raw_out_r.is_finite()
+                && next_z1_r.is_finite()
+                && next_z2_r.is_finite()
+                && raw_out_r.abs() <= MAX_STATE_MAG
+                && next_z1_r.abs() <= MAX_STATE_MAG
+                && next_z2_r.abs() <= MAX_STATE_MAG
+            {
+                self.z1_r = flush_denormal(next_z1_r);
+                self.z2_r = flush_denormal(next_z2_r);
+                normalize_zero_f64(raw_out_r)
+            } else {
+                self.z1_r = 0.0;
+                self.z2_r = 0.0;
+                0.0
+            }
         };
 
         (out_l, out_r)
@@ -536,11 +575,50 @@ impl StereoVoiceBiquad {
 }
 
 #[inline]
+fn normalize_zero_f64(v: f64) -> f64 {
+    if v == 0.0 {
+        0.0
+    } else {
+        v
+    }
+}
+
+#[inline]
+fn normalize_zero_f32(v: f32) -> f32 {
+    if v == 0.0 {
+        0.0
+    } else {
+        v
+    }
+}
+
+#[inline]
+fn has_forbidden_control_chars(value: &str) -> bool {
+    value
+        .chars()
+        .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}' | '\u{feff}'))
+}
+
+#[inline]
+fn clamp_rumble_cut_hz(hz: u32) -> u32 {
+    if hz == 0 {
+        0
+    } else {
+        hz.clamp(MIN_RUMBLE_CUT_HZ, MAX_RUMBLE_CUT_HZ)
+    }
+}
+
+#[inline]
+fn clamp_de_esser_freq_hz(hz: u32) -> u32 {
+    hz.clamp(MIN_DEESSER_FREQ_HZ, MAX_DEESSER_FREQ_HZ)
+}
+
+#[inline]
 fn finite_or(value: f64, fallback: f64) -> f64 {
     if value.is_finite() {
-        value
+        normalize_zero_f64(value)
     } else {
-        fallback
+        normalize_zero_f64(fallback)
     }
 }
 
@@ -553,7 +631,7 @@ fn sanitize_sample(v: f64) -> f64 {
 fn sanitize_f32_sample(v: f64) -> f32 {
     let f = v as f32;
     if f.is_finite() {
-        f
+        normalize_zero_f32(f)
     } else {
         0.0
     }
@@ -564,7 +642,7 @@ fn flush_denormal(v: f64) -> f64 {
     if !v.is_finite() || v.abs() < 1e-24 {
         0.0
     } else {
-        v
+        normalize_zero_f64(v)
     }
 }
 
@@ -605,10 +683,14 @@ impl VoiceCleanupProcessor {
         if self.biquads.is_empty() {
             return;
         }
-        for pair in interleaved_stereo.as_chunks_mut::<2>().0 {
+        let (pairs, remainder) = interleaved_stereo.as_chunks_mut::<2>();
+        for pair in pairs {
             let (out_l, out_r) = self.process_stereo_frame(f64::from(pair[0]), f64::from(pair[1]));
             pair[0] = sanitize_f32_sample(out_l);
             pair[1] = sanitize_f32_sample(out_r);
+        }
+        for tail in remainder {
+            *tail = sanitize_f32_sample(f64::from(*tail));
         }
     }
 }
@@ -620,11 +702,14 @@ pub fn encode_stereo_f32_pcm_to_wav_i16_bytes(samples: &[f32], sample_rate: u32)
     let bits_per_sample: u16 = 16;
     let frame_count = samples.len() / usize::from(channels);
     let sample_count = frame_count * usize::from(channels);
-    let data_bytes = (sample_count * 2) as u32;
-    let byte_rate = sample_rate
-        .saturating_mul(u32::from(channels))
-        .saturating_mul(u32::from(bits_per_sample / 8));
+    let data_bytes = u32::try_from(sample_count.saturating_mul(2)).unwrap_or(u32::MAX);
     let block_align = channels * (bits_per_sample / 8);
+    let safe_sample_rate = if sample_rate == 0 {
+        48_000
+    } else {
+        sample_rate.min(u32::MAX / u32::from(block_align))
+    };
+    let byte_rate = safe_sample_rate * u32::from(block_align);
     let riff_size = 36_u32.saturating_add(data_bytes);
 
     let mut out = Vec::with_capacity(44 + data_bytes as usize);
@@ -635,7 +720,7 @@ pub fn encode_stereo_f32_pcm_to_wav_i16_bytes(samples: &[f32], sample_rate: u32)
     out.extend_from_slice(&16_u32.to_le_bytes());
     out.extend_from_slice(&1_u16.to_le_bytes()); // PCM
     out.extend_from_slice(&channels.to_le_bytes());
-    out.extend_from_slice(&sample_rate.to_le_bytes());
+    out.extend_from_slice(&safe_sample_rate.to_le_bytes());
     out.extend_from_slice(&byte_rate.to_le_bytes());
     out.extend_from_slice(&block_align.to_le_bytes());
     out.extend_from_slice(&bits_per_sample.to_le_bytes());
