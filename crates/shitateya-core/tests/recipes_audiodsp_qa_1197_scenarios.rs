@@ -21,8 +21,8 @@ use shitateya_core::features::audio_dsp::domain::{
 // 変更前（origin/main）で実測採取した 64-bit FNV-1a 期待ハッシュ値
 const BASELINE_RECIPES_FNV1A: u64 = 0xd61d_ccee_f92e_d293;
 const BASELINE_FILTER_PLANS_FNV1A: u64 = 0x2f5e_4b71_6f5c_89b4;
-const BASELINE_EQ_RESP_FNV1A: u64 = 0xb81e_cf49_9a76_62b3;
-const BASELINE_PCM_FNV1A: u64 = 0x0fd0_ea6d_e069_9986;
+const BASELINE_EQ_RESP_FNV1A: u64 = 0xe093_8a1b_e6b3_8759;
+const BASELINE_PCM_FNV1A: u64 = 0x564e_80f2_4aaa_4a64;
 const BASELINE_AUTO_FNV1A: u64 = 0x77dc_e532_b23b_96f2;
 
 fn fnv1a_update(hash: &mut u64, bytes: &[u8]) {
@@ -38,11 +38,22 @@ fn fnv1a_bytes(bytes: &[u8]) -> u64 {
     h
 }
 
-fn hash_opt_f64(hash: &mut u64, opt: Option<f64>) {
+fn hash_quantized_f64(hash: &mut u64, value: f64) {
+    assert!(value.is_finite(), "baseline value must be finite: {value}");
+    let scaled = value * 100_000.0;
+    let rounded = scaled.round();
+    assert!(
+        (scaled - rounded).abs() < 0.499,
+        "baseline value {value} sits too close to a 1e-5 rounding midpoint"
+    );
+    fnv1a_update(hash, &(rounded as i64).to_le_bytes());
+}
+
+fn hash_opt_quantized_f64(hash: &mut u64, opt: Option<f64>) {
     match opt {
         Some(v) => {
             fnv1a_update(hash, &[1]);
-            fnv1a_update(hash, &v.to_bits().to_le_bytes());
+            hash_quantized_f64(hash, v);
         }
         None => fnv1a_update(hash, &[0]),
     }
@@ -854,10 +865,13 @@ fn scenario_4_automation_safety_pcm_limits_and_baseline_parity() {
         let preset = presets.iter().find(|p| p.id == target).expect("preset");
         let resp = compute_eq_frequency_response(&preset.chain.eq, 48_000, &grid);
         for pt in resp {
-            fnv1a_update(&mut eq_hash, &pt.magnitude_db.to_bits().to_le_bytes());
+            hash_quantized_f64(&mut eq_hash, pt.magnitude_db);
         }
     }
-    assert_eq!(eq_hash, BASELINE_EQ_RESP_FNV1A, "EQ response drifted");
+    assert_eq!(
+        eq_hash, BASELINE_EQ_RESP_FNV1A,
+        "EQ response drifted (got {eq_hash:#018x})"
+    );
 
     let frames = 4_800usize;
     let mut pcm = Vec::with_capacity(frames * 2);
@@ -868,19 +882,19 @@ fn scenario_4_automation_safety_pcm_limits_and_baseline_parity() {
     }
     let analysis = analyze_pcm_signal(&pcm, 48_000, 2);
     let mut pcm_hash = 0xcbf2_9ce4_8422_2325_u64;
-    fnv1a_update(
-        &mut pcm_hash,
-        &analysis.duration_sec.to_bits().to_le_bytes(),
-    );
-    fnv1a_update(&mut pcm_hash, &analysis.rms_db.to_bits().to_le_bytes());
-    fnv1a_update(&mut pcm_hash, &analysis.peak_db.to_bits().to_le_bytes());
-    hash_opt_f64(&mut pcm_hash, analysis.left_rms_db);
-    hash_opt_f64(&mut pcm_hash, analysis.right_rms_db);
-    hash_opt_f64(&mut pcm_hash, analysis.dominant_frequency_hz);
+    hash_quantized_f64(&mut pcm_hash, analysis.duration_sec);
+    hash_quantized_f64(&mut pcm_hash, analysis.rms_db);
+    hash_quantized_f64(&mut pcm_hash, analysis.peak_db);
+    hash_opt_quantized_f64(&mut pcm_hash, analysis.left_rms_db);
+    hash_opt_quantized_f64(&mut pcm_hash, analysis.right_rms_db);
+    hash_opt_quantized_f64(&mut pcm_hash, analysis.dominant_frequency_hz);
     for band in &analysis.spectrum_bands {
-        fnv1a_update(&mut pcm_hash, &band.energy_db.to_bits().to_le_bytes());
+        hash_quantized_f64(&mut pcm_hash, band.energy_db);
     }
-    assert_eq!(pcm_hash, BASELINE_PCM_FNV1A, "PCM analysis drifted");
+    assert_eq!(
+        pcm_hash, BASELINE_PCM_FNV1A,
+        "PCM analysis drifted (got {pcm_hash:#018x})"
+    );
 
     let curve = AutomationCurve::new(vec![
         AutomationPoint {

@@ -104,8 +104,8 @@
    - `linear_to_db` が `[-120.0, 120.0]` dB に単調クランプされることを外部観測で確認する。超巨大有限サンプル `[1e20_f32; 4096]` および `[f32::MAX; 4096]` を `analyze_pcm_signal` に渡した際、`rms_db`・`peak_db`・`left_rms_db`・`right_rms_db` がすべて有限かつ `<= 120.0` dB に収まること（変更前は `400.0` / `770.68` dB へ天井超過）。なお `spectrum_bands[].energy_db` は上記スコープ外残リスクとして本アサーション対象外とする。
    - 空バッファ `&[]`、`sample_rate_hz = 0`、`channels = 0`、`channels = usize::MAX`、端数チャンネル長（ステレオで `4097` サンプル）、`[-0.0_f32; 4096]`、`NaN`/`±Inf`/`-0.0`/正常値の混在入力で、パニック・非有限値・`[-120.0, 120.0]` 外の `rms_db` / `peak_db` / `left_rms_db` / `right_rms_db` が発生しないこと。
 3. **通常音声処理・解析出力の完全一致（再現可能なベースライン照合）**:
-   すべてのハッシュは 64-bit FNV-1a（初期値 `0xcbf2_9ce4_8422_2325`、素数 `0x0100_0000_01b3`）を用い、変更前（`origin/main`）で採取した期待ハッシュ hex 定数と照合する。
+   すべてのハッシュは 64-bit FNV-1a（初期値 `0xcbf2_9ce4_8422_2325`、素数 `0x0100_0000_01b3`）を用い、変更前（`origin/main`）で採取した期待ハッシュ hex 定数と照合する。なお `sin`/`cos`/`powf`/`log10` を含む超越関数出力は macOS arm64 と Ubuntu x86_64 の `libm` 間で 1 ULP（約 `1e-15`）の差異が生じるため、`1e-5` 単位（`(v * 100_000.0).round() as i64` のリトルエンディアン 8 バイト列）へ量子化してクロスプラットフォーム再現性と `1e-5` 以上のドリフト検知を両立させる。
    - 内蔵全 6 プリセット（`builtin_audio_dsp_presets()`）の `build_ffmpeg_audio_filter_chain()` 結果（`serde_json::to_string` UTF-8 バイト列）。
-   - `VoiceClarity` および `Podcast` プリセットの `compute_eq_frequency_response()`（48 kHz・`standard_log_frequency_grid(64)`）の `magnitude_db.to_bits().to_le_bytes()` 列。
-   - 固定 440 Hz ステレオ正弦波（`4_800` フレーム・`48_000` Hz・`v = (0.4 * sin(2π * 440.0 * i / 48_000.0)) as f32` を L/R 同一格納）に対する `analyze_pcm_signal()` の `duration_sec`・`rms_db`・`peak_db`・`left_rms_db`・`right_rms_db`・`dominant_frequency_hz` および各 `spectrum_bands[].energy_db` の `f64::to_bits().to_le_bytes()` 列。
+   - `VoiceClarity` および `Podcast` プリセットの `compute_eq_frequency_response()`（48 kHz・`standard_log_frequency_grid(64)`）の `magnitude_db` を `1e-5` 量子化（`(v * 100_000.0).round() as i64`）した列。
+   - 固定 440 Hz ステレオ正弦波（`4_800` フレーム・`48_000` Hz・`v = (0.4 * sin(2π * 440.0 * i / 48_000.0)) as f32` を L/R 同一格納）に対する `analyze_pcm_signal()` の `duration_sec`・`rms_db`・`peak_db`・`left_rms_db`・`right_rms_db`・`dominant_frequency_hz` および各 `spectrum_bands[].energy_db` を `1e-5` 量子化（`Option` は `Some(1)`/`None(0)` タグ付き）した列。
    - 固定多点 `AutomationCurve`（`[(0, -12.0), (500, -3.0), (1500, 0.0), (3000, -6.0)]`）を `[0, 250, 500, 1000, 1500, 2250, 3000, 4000]` ms で評価した結果の `f64::to_bits().to_le_bytes()` 列。
