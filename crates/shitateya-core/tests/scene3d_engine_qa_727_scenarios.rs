@@ -96,12 +96,11 @@ fn base64_encode(input: &[u8]) -> String {
 }
 
 fn assert_mat4_finite(m: &Mat4, label: &str) {
-    for c in 0..4 {
-        for r in 0..4 {
+    for (c, col) in m.cols.iter().enumerate() {
+        for (r, val) in col.iter().enumerate() {
             assert!(
-                m.cols[c][r].is_finite(),
-                "{label}: mat[{c}][{r}] = {} is not finite",
-                m.cols[c][r]
+                val.is_finite(),
+                "{label}: mat[{c}][{r}] = {val} is not finite",
             );
         }
     }
