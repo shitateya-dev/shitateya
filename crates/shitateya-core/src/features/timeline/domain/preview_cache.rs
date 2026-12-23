@@ -124,7 +124,9 @@ pub fn parse_mp4_box_header(header: &[u8], remaining_bytes: u64) -> Option<([u8;
     }
     let size32 = u32::from_be_bytes([header[0], header[1], header[2], header[3]]);
     let fourcc = [header[4], header[5], header[6], header[7]];
-    if !fourcc.iter().all(|b| b.is_ascii_graphic() || *b == b' ') {
+    if !fourcc.iter().all(|b| b.is_ascii_graphic() || *b == b' ')
+        || fourcc.iter().all(|b| *b == b' ')
+    {
         return None;
     }
     let total_size = match size32 {
@@ -200,7 +202,8 @@ impl CacheMetricsSample {
         if self.total_segment_count == 0 {
             0.0
         } else {
-            f64::from(self.cached_segment_hits) / f64::from(self.total_segment_count)
+            f64::from(self.cached_segment_hits.min(self.total_segment_count))
+                / f64::from(self.total_segment_count)
         }
     }
 }
@@ -378,6 +381,8 @@ fn make_even_dimension(px: u32) -> u32 {
     let clamped = px.max(64);
     if clamped.is_multiple_of(2) {
         clamped
+    } else if clamped == u32::MAX {
+        clamped - 1
     } else {
         clamped.saturating_add(1)
     }
@@ -470,6 +475,7 @@ impl PreviewCachePlanner {
             .map(|t| t.id.as_str())
             .collect();
 
+        let safe_project_id = is_safe_cache_identifier(&sequence.project_id);
         let mut segments = Vec::with_capacity(windows.len());
         let mut ready_count = 0_u32;
 
@@ -489,11 +495,13 @@ impl PreviewCachePlanner {
                 fingerprints,
             );
             let state = resolve_state(&hash);
-            if state == PreviewCacheSegmentState::Ready {
+            let media_url = (state == PreviewCacheSegmentState::Ready
+                && safe_project_id
+                && is_safe_cache_identifier(&hash))
+            .then(|| build_preview_cache_media_url(&sequence.project_id, &hash));
+            if media_url.is_some() {
                 ready_count = ready_count.saturating_add(1);
             }
-            let media_url = (state == PreviewCacheSegmentState::Ready)
-                .then(|| build_preview_cache_media_url(&sequence.project_id, &hash));
             segments.push(PreviewCacheSegmentStatus {
                 index,
                 start_ms,
@@ -838,10 +846,14 @@ impl PreviewCachePlanner {
 
         let before_hit_ratio = safe_metric(before.cache_hit_ratio());
         let after_hit_ratio = safe_metric(after.cache_hit_ratio());
+        let before_hits_valid = before.cached_segment_hits <= before.total_segment_count;
+        let after_hits_valid = after.cached_segment_hits <= after.total_segment_count;
         let min_hit_valid = budgets.min_cache_hit_ratio_after_edit.is_finite()
             && (0.0..=1.0).contains(&budgets.min_cache_hit_ratio_after_edit);
-        let hit_ratio_within_budget =
-            min_hit_valid && after_hit_ratio >= budgets.min_cache_hit_ratio_after_edit;
+        let hit_ratio_within_budget = before_hits_valid
+            && after_hits_valid
+            && min_hit_valid
+            && after_hit_ratio >= budgets.min_cache_hit_ratio_after_edit;
 
         let verdicts = vec![
             CacheMetricVerdict {
@@ -958,7 +970,9 @@ pub fn collect_visual_source_paths(sequence: &TimelineSequence) -> Vec<String> {
         }
         if let Some(seq_spec) = sequence.clip_image_sequence(&entry.clip.id) {
             for path in seq_spec.all_referenced_paths() {
-                unique.insert(path.to_string());
+                if !path.trim().is_empty() {
+                    unique.insert(path.to_string());
+                }
             }
         }
         if let Some(matte) = sequence.clip_track_matte(&entry.clip.id) {
@@ -1129,13 +1143,17 @@ pub fn slice_sequence_for_preview_segment(
                         Some(resample_model3d_spec(spec3d, head_cut_ms, target_dur_ms));
                 }
 
-                if !is_still_image_path(&sliced_clip.source_path) && sliced_model3d.is_none() {
-                    let raw_speed = sliced_clip.effective_speed();
-                    let speed = if raw_speed.is_finite() {
-                        raw_speed.clamp(0.1, 8.0)
-                    } else {
-                        1.0
-                    };
+                let has_image_sequence = sequence.clip_image_sequence(&clip.id).is_some();
+                let can_advance_source = (!is_still_image_path(&sliced_clip.source_path)
+                    || has_image_sequence)
+                    && sliced_model3d.is_none();
+                let raw_speed = sliced_clip.effective_speed();
+                let speed = if raw_speed.is_finite() {
+                    raw_speed.clamp(0.1, 8.0)
+                } else {
+                    1.0
+                };
+                if can_advance_source {
                     let source_advance = (f64::from(head_cut_ms) * speed).round().max(0.0) as u32;
                     sliced_clip.source_in_ms =
                         sliced_clip.source_in_ms.saturating_add(source_advance);
@@ -1145,14 +1163,23 @@ pub fn slice_sequence_for_preview_segment(
                 if sliced_clip.has_frame_timing() {
                     let rate = sequence.rational_fps();
                     let seg_sf = rate.time_ms_to_frame(seg_start_ms);
-                    let orig_end_f = clip
-                        .effective_frame_range_rational(rate)
-                        .map_or(seg_sf + 1, |(_, ef)| ef);
+                    let orig_range = clip.effective_frame_range_rational(rate);
+                    let orig_sf = orig_range.map_or(seg_sf, |(sf, _)| sf);
+                    let orig_end_f = orig_range.map_or(seg_sf.saturating_add(1), |(_, ef)| ef);
                     let rem_frames = orig_end_f.saturating_sub(seg_sf).max(1);
                     let target_frames = rate
                         .duration_ms_to_frame_count(target_dur_ms)
                         .min(rem_frames)
                         .max(1);
+                    if can_advance_source {
+                        if let Some(orig_sif) = clip.source_in_frame {
+                            let head_frames = seg_sf.saturating_sub(orig_sf);
+                            let src_adv_frames =
+                                ((head_frames as f64) * speed).round().max(0.0) as u64;
+                            sliced_clip.source_in_frame =
+                                Some(orig_sif.saturating_add(src_adv_frames));
+                        }
+                    }
                     sliced_clip.start_frame = Some(seg_sf);
                     sliced_clip.duration_frames = Some(target_frames);
                 }
@@ -1611,10 +1638,12 @@ fn resample_clip_keyframes(
             }
 
             let mut last_in_window: Option<&KeyframeSpec> = None;
+            let mut last_in_window_out_idx: Option<usize> = None;
             for kf in &prop_kfs {
                 if kf.time_ms >= window_start_local_ms && kf.time_ms <= window_end_local_ms {
                     let mut shifted = (*kf).clone();
                     shifted.time_ms = kf.time_ms.saturating_sub(window_start_local_ms);
+                    last_in_window_out_idx = Some(out.len());
                     out.push(shifted);
                     last_in_window = Some(kf);
                 }
@@ -1628,6 +1657,24 @@ fn resample_clip_keyframes(
                         let tail_easing =
                             resolve_segment_easing(tail_start.easing, next_after.easing);
                         if tail_easing != EasingKind::Hold {
+                            if let Some(tail_idx) = last_in_window_out_idx {
+                                out[tail_idx].easing = EasingKind::Linear;
+                            }
+                            let mut t_abs =
+                                tail_start.time_ms.saturating_add(KEYFRAME_RESAMPLE_STEP_MS);
+                            while t_abs < window_end_local_ms {
+                                if let Some(val) = clip.evaluate_property(prop, t_abs) {
+                                    out.push(KeyframeSpec {
+                                        id: format!("seg_kf_{prop_code}_{sample_idx}"),
+                                        property: prop,
+                                        time_ms: t_abs.saturating_sub(window_start_local_ms),
+                                        value: val,
+                                        easing: EasingKind::Linear,
+                                    });
+                                    sample_idx = sample_idx.saturating_add(1);
+                                }
+                                t_abs = t_abs.saturating_add(KEYFRAME_RESAMPLE_STEP_MS);
+                            }
                             if let Some(end_val) = clip.evaluate_property(prop, window_end_local_ms)
                             {
                                 out.push(KeyframeSpec {
