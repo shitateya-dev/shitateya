@@ -14,8 +14,21 @@ jobs:
   check:
     name: Check (Ubuntu)
     runs-on: ubuntu-latest
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@v4
+
+      - name: Free unused runner SDK disk space
+        run: |
+          sudo rm -rf \
+            /usr/share/dotnet \
+            /opt/ghc \
+            /usr/local/lib/android \
+            /usr/local/share/boost \
+            /opt/hostedtoolcache/CodeQL
+          df -h
 
       - name: Install Linux Tauri dependencies
         run: |
@@ -63,3 +76,7 @@ jobs:
 
       - name: Verify generated IPC bindings are up to date
         run: just check-bindings
+
+      - name: Report remaining runner disk space
+        if: always()
+        run: df -h
