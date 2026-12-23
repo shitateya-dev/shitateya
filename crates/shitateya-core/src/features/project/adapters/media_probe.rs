@@ -5,18 +5,21 @@ use std::path::Path;
 use std::process::Command;
 
 use image::imageops::FilterType;
-use image::{DynamicImage, ImageFormat, ImageReader, Rgba, RgbaImage};
+use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
 use psd::Psd;
 use serde_json::Value;
 
 use crate::features::project::application::ports::MediaProbePort;
 use crate::features::project::domain::{MediaAssetKind, ProbedMediaMetadata, ProjectError};
 use crate::media_binaries::{media_command, resolve_media_binary, MediaBinary};
+use crate::shared::image_io::{decode_image_file, inspect_image_file_metadata};
 
 const DEFAULT_STILL_DURATION_MS: u32 = 3_000;
 const WAVEFORM_BUCKET_COUNT: usize = 64;
 
-const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff", "gif"];
+const IMAGE_EXTENSIONS: &[&str] = &[
+    "png", "jpg", "jpeg", "webp", "avif", "bmp", "tif", "tiff", "gif",
+];
 const VIDEO_EXTENSIONS: &[&str] = &["mp4", "mov", "mkv", "webm", "avi", "m4v", "ts", "mts"];
 const AUDIO_EXTENSIONS: &[&str] = &["mp3", "wav", "flac", "m4a", "aac", "ogg", "opus", "aiff"];
 const MODEL3D_EXTENSIONS: &[&str] = &["glb", "gltf", "obj", "stl"];
@@ -61,6 +64,7 @@ impl MediaProbePort for HostMediaProbeAdapter {
                 fps: None,
                 waveform_peaks: Vec::new(),
                 file_size_bytes,
+                has_alpha: None,
             });
         }
 
@@ -85,13 +89,15 @@ impl MediaProbePort for HostMediaProbeAdapter {
                 fps: None,
                 waveform_peaks: Vec::new(),
                 file_size_bytes,
+                has_alpha: None,
             });
         }
 
         if IMAGE_EXTENSIONS.contains(&ext.as_str()) {
-            let (width, height) = inspect_image_dimensions_safe(target).map_err(|err| {
-                ProjectError::MediaProbe(format!("Failed to inspect image '{path}': {err}"))
-            })?;
+            let (width, height, has_alpha) =
+                inspect_image_metadata_safe(target).map_err(|err| {
+                    ProjectError::MediaProbe(format!("Failed to inspect image '{path}': {err}"))
+                })?;
             return Ok(ProbedMediaMetadata {
                 name,
                 path: path.to_string(),
@@ -102,6 +108,7 @@ impl MediaProbePort for HostMediaProbeAdapter {
                 fps: None,
                 waveform_peaks: Vec::new(),
                 file_size_bytes,
+                has_alpha: Some(has_alpha),
             });
         }
 
@@ -119,6 +126,7 @@ impl MediaProbePort for HostMediaProbeAdapter {
                 fps: None,
                 waveform_peaks,
                 file_size_bytes,
+                has_alpha: None,
             });
         }
 
@@ -140,11 +148,12 @@ impl MediaProbePort for HostMediaProbeAdapter {
                 fps: probed.as_ref().and_then(|info| info.fps),
                 waveform_peaks,
                 file_size_bytes,
+                has_alpha: None,
             });
         }
 
         // Unknown extension fallback: try image dimensions, then ffprobe.
-        if let Ok((width, height)) = inspect_image_dimensions_safe(target) {
+        if let Ok((width, height, has_alpha)) = inspect_image_metadata_safe(target) {
             return Ok(ProbedMediaMetadata {
                 name,
                 path: path.to_string(),
@@ -155,6 +164,7 @@ impl MediaProbePort for HostMediaProbeAdapter {
                 fps: None,
                 waveform_peaks: Vec::new(),
                 file_size_bytes,
+                has_alpha: Some(has_alpha),
             });
         }
         if let Some(info) = probe_with_ffprobe(path) {
@@ -178,6 +188,7 @@ impl MediaProbePort for HostMediaProbeAdapter {
                 fps: info.fps,
                 waveform_peaks,
                 file_size_bytes,
+                has_alpha: None,
             });
         }
 
@@ -449,26 +460,12 @@ fn extract_video_thumbnail_image(path: &str) -> Result<DynamicImage, ProjectErro
         .map_err(|err| ProjectError::MediaProbe(format!("Decode video thumb failed: {err}")))
 }
 
-fn inspect_image_dimensions_safe(target: &Path) -> Result<(u32, u32), String> {
-    panic::catch_unwind(AssertUnwindSafe(|| {
-        let reader = ImageReader::open(target)
-            .map_err(|err| err.to_string())?
-            .with_guessed_format()
-            .map_err(|err| err.to_string())?;
-        reader.into_dimensions().map_err(|err| err.to_string())
-    }))
-    .map_err(|_| "image header decoder panicked".to_string())?
+fn inspect_image_metadata_safe(target: &Path) -> Result<(u32, u32, bool), String> {
+    inspect_image_file_metadata(target)
 }
 
 fn decode_image_safe(target: &Path) -> Result<DynamicImage, String> {
-    panic::catch_unwind(AssertUnwindSafe(|| {
-        let reader = ImageReader::open(target)
-            .map_err(|err| err.to_string())?
-            .with_guessed_format()
-            .map_err(|err| err.to_string())?;
-        reader.decode().map_err(|err| err.to_string())
-    }))
-    .map_err(|_| "image decoder panicked".to_string())?
+    decode_image_file(target)
 }
 
 fn validate_model3d_file(target: &Path, ext: &str) -> Result<(), ProjectError> {

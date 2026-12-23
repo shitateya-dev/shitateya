@@ -18,7 +18,10 @@ use shitateya_core::features::project::domain::asset_links::{
     AssetMove, AssetRelinkRequest, MultiProjectBundleRequest,
 };
 use shitateya_core::features::project::domain::{normalize_project_save_path, CanvasSpec};
-use shitateya_core::features::render::domain::ImageExportFormat;
+use shitateya_core::features::render::domain::{
+    CompareCropRect, ExportCandidateSpec, ExportComparisonRequest, ImageExportFormat,
+    ImageExportOptions,
+};
 use shitateya_core::features::timeline::domain::export_encoding::MAX_CRF;
 use shitateya_core::features::timeline::domain::{
     EncoderSpeed, ExportQuality, FrameRateMode, LoudnessPreset, VideoEncodingSettings,
@@ -65,6 +68,9 @@ pub(super) fn try_execute(
         "undo_project" => executor.tool_undo_or_redo(project_path, true),
         "redo_project" => executor.tool_undo_or_redo(project_path, false),
         "export_image" => executor.tool_export_image(project_path, args),
+        "compare_image_export_candidates" => {
+            executor.tool_compare_image_export_candidates(project_path, args)
+        }
         "export_psd" => executor.tool_export_psd(project_path, args),
         "export_video" => executor.tool_export_video(project_path, args),
         "list_missing_assets" => executor.tool_list_missing_assets(project_path),
@@ -210,10 +216,167 @@ impl ShitateyaMcpExecutor<'_> {
             Some(fmt) => parse_image_format(fmt)?,
             None => infer_image_format(output_path),
         };
+        let quality = match strict_unsigned(args, "quality")? {
+            Some(q) => {
+                let q = u8::try_from(q).map_err(|_| {
+                    AgentBridgeError::InvalidRequest(format!(
+                        "quality must be an integer within 1..=100 (got {q})"
+                    ))
+                })?;
+                if !(1..=100).contains(&q) {
+                    return Err(AgentBridgeError::InvalidRequest(format!(
+                        "quality must be an integer within 1..=100 (got {q})"
+                    )));
+                }
+                Some(q)
+            }
+            None => None,
+        };
+        let speed = match strict_unsigned(args, "speed")? {
+            Some(s) => {
+                let s = u8::try_from(s).map_err(|_| {
+                    AgentBridgeError::InvalidRequest(format!(
+                        "speed must be an integer within 1..=10 (got {s})"
+                    ))
+                })?;
+                if !(1..=10).contains(&s) {
+                    return Err(AgentBridgeError::InvalidRequest(format!(
+                        "speed must be an integer within 1..=10 (got {s})"
+                    )));
+                }
+                Some(s)
+            }
+            None => None,
+        };
+        let options = ImageExportOptions {
+            quality,
+            speed,
+            ..ImageExportOptions::default()
+        };
         let project_id = self.ensure_loaded(project_path)?;
         let result = self
             .app
-            .export_project_image(&project_id, output_path, format)
+            .export_project_image_with_options(&project_id, output_path, format, &options)
+            .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
+        serde_json::to_value(result).map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))
+    }
+
+    fn tool_compare_image_export_candidates(
+        &self,
+        project_path: &str,
+        args: &Map<String, Value>,
+    ) -> Result<Value, AgentBridgeError> {
+        let target_max_bytes = strict_unsigned(args, "target_max_bytes")?;
+        let require_alpha = opt_bool(args, "require_alpha")?;
+        let include_preview_base64 = opt_bool(args, "include_preview_base64")?.unwrap_or(true);
+        let out_dir = opt_str(args, "out_dir")?.map(str::to_string);
+
+        let crop = match args.get("crop") {
+            None | Some(Value::Null) => None,
+            Some(Value::Object(obj)) => {
+                let x = strict_unsigned(obj, "x")?.ok_or_else(|| {
+                    AgentBridgeError::InvalidRequest("crop.x is required".to_string())
+                })?;
+                let y = strict_unsigned(obj, "y")?.ok_or_else(|| {
+                    AgentBridgeError::InvalidRequest("crop.y is required".to_string())
+                })?;
+                let width = strict_unsigned(obj, "width")?.ok_or_else(|| {
+                    AgentBridgeError::InvalidRequest("crop.width is required".to_string())
+                })?;
+                let height = strict_unsigned(obj, "height")?.ok_or_else(|| {
+                    AgentBridgeError::InvalidRequest("crop.height is required".to_string())
+                })?;
+                Some(CompareCropRect {
+                    x: u32::try_from(x).map_err(|_| {
+                        AgentBridgeError::InvalidRequest("crop.x exceeds u32".to_string())
+                    })?,
+                    y: u32::try_from(y).map_err(|_| {
+                        AgentBridgeError::InvalidRequest("crop.y exceeds u32".to_string())
+                    })?,
+                    width: u32::try_from(width).map_err(|_| {
+                        AgentBridgeError::InvalidRequest("crop.width exceeds u32".to_string())
+                    })?,
+                    height: u32::try_from(height).map_err(|_| {
+                        AgentBridgeError::InvalidRequest("crop.height exceeds u32".to_string())
+                    })?,
+                })
+            }
+            Some(other) => {
+                return Err(AgentBridgeError::InvalidRequest(format!(
+                    "crop must be an object (got {})",
+                    json_type_name(other)
+                )));
+            }
+        };
+
+        let candidates = match opt_array(args, "candidates")? {
+            None => None,
+            Some(items) => {
+                let mut parsed = Vec::with_capacity(items.len());
+                for (i, item) in items.iter().enumerate() {
+                    let obj = item.as_object().ok_or_else(|| {
+                        AgentBridgeError::InvalidRequest(format!(
+                            "candidates[{i}] must be an object"
+                        ))
+                    })?;
+                    let fmt_str = required_str(obj, "format")?;
+                    let format = parse_image_format(fmt_str)?;
+                    let label = opt_str(obj, "label")?.map(str::to_string);
+                    let quality = match strict_unsigned(obj, "quality")? {
+                        Some(q) => {
+                            let q = u8::try_from(q).map_err(|_| {
+                                AgentBridgeError::InvalidRequest(format!(
+                                    "candidates[{i}].quality must be within 1..=100"
+                                ))
+                            })?;
+                            if !(1..=100).contains(&q) {
+                                return Err(AgentBridgeError::InvalidRequest(format!(
+                                    "candidates[{i}].quality must be within 1..=100 (got {q})"
+                                )));
+                            }
+                            Some(q)
+                        }
+                        None => None,
+                    };
+                    let speed = match strict_unsigned(obj, "speed")? {
+                        Some(s) => {
+                            let s = u8::try_from(s).map_err(|_| {
+                                AgentBridgeError::InvalidRequest(format!(
+                                    "candidates[{i}].speed must be within 1..=10"
+                                ))
+                            })?;
+                            if !(1..=10).contains(&s) {
+                                return Err(AgentBridgeError::InvalidRequest(format!(
+                                    "candidates[{i}].speed must be within 1..=10 (got {s})"
+                                )));
+                            }
+                            Some(s)
+                        }
+                        None => None,
+                    };
+                    parsed.push(ExportCandidateSpec {
+                        label,
+                        format,
+                        quality,
+                        speed,
+                    });
+                }
+                Some(parsed)
+            }
+        };
+
+        let request = ExportComparisonRequest {
+            candidates,
+            target_max_bytes,
+            crop,
+            require_alpha,
+            include_preview_base64,
+            out_dir,
+        };
+        let project_id = self.ensure_loaded(project_path)?;
+        let result = self
+            .app
+            .compare_project_export_candidates(&project_id, &request)
             .map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))?;
         serde_json::to_value(result).map_err(|err| AgentBridgeError::SyncFailure(err.to_string()))
     }
@@ -747,6 +910,7 @@ fn parse_image_format(key: &str) -> Result<ImageExportFormat, AgentBridgeError> 
         "png" => Ok(ImageExportFormat::Png),
         "jpg" | "jpeg" => Ok(ImageExportFormat::Jpeg),
         "webp" => Ok(ImageExportFormat::Webp),
+        "avif" => Ok(ImageExportFormat::Avif),
         other => Err(AgentBridgeError::InvalidRequest(format!(
             "Invalid image format '{other}'"
         ))),
@@ -762,6 +926,7 @@ fn infer_image_format(output_path: &str) -> ImageExportFormat {
     {
         Some("jpg" | "jpeg") => ImageExportFormat::Jpeg,
         Some("webp") => ImageExportFormat::Webp,
+        Some("avif") => ImageExportFormat::Avif,
         _ => ImageExportFormat::Png,
     }
 }

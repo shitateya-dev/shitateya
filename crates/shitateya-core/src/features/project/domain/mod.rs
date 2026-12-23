@@ -138,6 +138,8 @@ pub struct ProbedMediaMetadata {
     #[serde(default)]
     pub waveform_peaks: Vec<f64>,
     pub file_size_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub has_alpha: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

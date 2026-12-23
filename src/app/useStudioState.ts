@@ -3206,6 +3206,7 @@ export function useStudioState(
             "jpg",
             "jpeg",
             "webp",
+            "avif",
             "bmp",
             "tif",
             "tiff",

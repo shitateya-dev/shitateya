@@ -907,14 +907,55 @@ pub fn default_mcp_tools() -> Vec<McpToolDescriptor> {
         ),
         tool(
             "export_image",
-            "Render the current Photo composite and write PNG, JPEG, or WebP output to disk",
+            "Render the current Photo composite and write PNG, JPEG, WebP, or AVIF output to disk (honoring quality 1..=100 for JPEG/AVIF and speed 1..=10 for AVIF; WebP is lossless)",
             json!({
                 "type": "object",
                 "required": ["project_path", "output_path"],
                 "properties": {
                     "project_path": { "type": "string" },
                     "output_path": { "type": "string" },
-                    "format": { "type": "string", "enum": ["png", "jpeg", "webp"], "default": "png" }
+                    "format": { "type": "string", "enum": ["png", "jpeg", "webp", "avif"], "default": "png" },
+                    "quality": { "type": "integer", "minimum": 1, "maximum": 100, "description": "Compression quality (JPEG default 90, AVIF default 80; ignored by lossless PNG/WebP)" },
+                    "speed": { "type": "integer", "minimum": 1, "maximum": 10, "description": "AVIF encoder speed (1=slowest/best, 10=fastest, default 6; ignored by PNG/WebP/JPEG)" }
+                }
+            }),
+        ),
+        tool(
+            "compare_image_export_candidates",
+            "Render the Photo composite once, round-trip encode+decode multiple format/quality candidates (default: PNG lossless, WebP lossless, JPEG q=85, AVIF q=60/75/85), and return byte sizes, savings vs PNG, PSNR (dB), 8x8 local SSIM, max pixel error, pixel-based alpha retention/loss warnings, optional crop preview PNGs, and recommended candidate index",
+            json!({
+                "type": "object",
+                "required": ["project_path"],
+                "properties": {
+                    "project_path": { "type": "string" },
+                    "candidates": {
+                        "type": "array",
+                        "description": "Optional custom candidates (defaults to PNG lossless, WebP lossless, JPEG q=85, AVIF q=60/75/85)",
+                        "items": {
+                            "type": "object",
+                            "required": ["format"],
+                            "properties": {
+                                "label": { "type": "string" },
+                                "format": { "type": "string", "enum": ["png", "jpeg", "webp", "avif"] },
+                                "quality": { "type": "integer", "minimum": 1, "maximum": 100 },
+                                "speed": { "type": "integer", "minimum": 1, "maximum": 10 }
+                            }
+                        }
+                    },
+                    "target_max_bytes": { "type": "integer", "minimum": 0, "description": "Optional maximum byte budget for recommendation filtering" },
+                    "crop": {
+                        "type": "object",
+                        "required": ["x", "y", "width", "height"],
+                        "properties": {
+                            "x": { "type": "integer", "minimum": 0 },
+                            "y": { "type": "integer", "minimum": 0 },
+                            "width": { "type": "integer", "minimum": 1 },
+                            "height": { "type": "integer", "minimum": 1 }
+                        }
+                    },
+                    "require_alpha": { "type": "boolean", "description": "When omitted, automatically preserves alpha if the compared source region contains transparency" },
+                    "include_preview_base64": { "type": "boolean", "default": true },
+                    "out_dir": { "type": "string", "description": "Optional directory where candidate files and decoded preview PNGs are written atomically" }
                 }
             }),
         ),

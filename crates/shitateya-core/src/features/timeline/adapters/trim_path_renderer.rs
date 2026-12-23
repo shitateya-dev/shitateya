@@ -370,7 +370,7 @@ fn load_cached_marker_pixmap<'a>(
     cache: &'a mut HashMap<String, Pixmap>,
 ) -> Result<&'a Pixmap, TimelineError> {
     if !cache.contains_key(path_str) {
-        let img = image::open(path_str)
+        let img = crate::shared::image_io::decode_image_file(std::path::Path::new(path_str))
             .map_err(|err| {
                 TimelineError::Preview(format!(
                     "先端印の画像ファイル '{path_str}' を読み込めませんでした: {err}"

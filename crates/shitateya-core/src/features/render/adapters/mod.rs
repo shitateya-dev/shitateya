@@ -1,12 +1,11 @@
 use std::fs::{self, OpenOptions};
 use std::io::{self, Cursor, Write};
-use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
-use image::{DynamicImage, ImageFormat, ImageReader, Rgb, RgbImage, RgbaImage};
+use image::{DynamicImage, ImageFormat, Rgb, RgbImage, RgbaImage};
 
 mod composite_cache;
 mod system_fonts;
@@ -14,6 +13,10 @@ mod system_fonts;
 use crate::features::render::application::ports::{ImageRendererPort, LoadedPreviewLayer};
 
 use crate::features::render::domain::{DecodedLayerImage, ImageExportFormat, RenderError};
+use crate::shared::image_io::{
+    decode_image_bytes as decode_shared_image_bytes, decode_image_file as decode_shared_image_file,
+    encode_avif_rgba8, DEFAULT_AVIF_QUALITY, DEFAULT_AVIF_SPEED,
+};
 pub use composite_cache::InMemoryCompositeFrameCache;
 pub use system_fonts::{resolve_photo_text_font, SystemFontTextRasterizer};
 
@@ -78,7 +81,8 @@ fn reserve_temp_render_path(target: &Path) -> Result<(TempOutputFileGuard, fs::F
     )))
 }
 
-/// Real raster I/O and encoding adapter backed by the `image` crate (PNG / JPEG / WebP / GIF / BMP / TIFF).
+/// Real raster I/O and encoding adapter backed by `image` and Pure-Rust `zenavif`
+/// (PNG / JPEG / WebP / AVIF / GIF / BMP / TIFF).
 #[derive(Default)]
 pub struct LinearF32ImageRenderer;
 
@@ -115,19 +119,7 @@ impl ImageRendererPort for LinearF32ImageRenderer {
             return Ok(None);
         }
 
-        let decoded = panic::catch_unwind(AssertUnwindSafe(|| {
-            let reader = ImageReader::open(path)
-                .map_err(|err| format!("open failed: {err}"))?
-                .with_guessed_format()
-                .map_err(|err| format!("format detection failed: {err}"))?;
-            reader.decode().map_err(|err| err.to_string())
-        }))
-        .map_err(|_| {
-            RenderError::Backend(format!(
-                "画像ファイル（{source_path}）の読み込み中に予期しないエラーが発生しました"
-            ))
-        })?
-        .map_err(|err| {
+        let decoded = decode_shared_image_file(path).map_err(|err| {
             RenderError::Backend(format!(
                 "画像ファイル（{source_path}）を読み込めませんでした: {err}"
             ))
@@ -168,7 +160,7 @@ impl ImageRendererPort for LinearF32ImageRenderer {
     }
 
     fn decode_image_bytes(&self, bytes: &[u8]) -> Result<DecodedLayerImage, RenderError> {
-        let decoded = image::load_from_memory(bytes).map_err(|err| {
+        let decoded = decode_shared_image_bytes(bytes).map_err(|err| {
             RenderError::Backend(format!("Failed to decode in-memory layer image: {err}"))
         })?;
         let rgba = decoded.to_rgba8();
@@ -197,6 +189,27 @@ impl ImageRendererPort for LinearF32ImageRenderer {
         rgba8: &[u8],
         format: ImageExportFormat,
         quality: Option<u8>,
+        target_dimensions: Option<(u32, u32)>,
+    ) -> Result<Vec<u8>, RenderError> {
+        self.encode_image_with_quality_and_speed(
+            width,
+            height,
+            rgba8,
+            format,
+            quality,
+            None,
+            target_dimensions,
+        )
+    }
+
+    fn encode_image_with_quality_and_speed(
+        &self,
+        width: u32,
+        height: u32,
+        rgba8: &[u8],
+        format: ImageExportFormat,
+        quality: Option<u8>,
+        speed: Option<u8>,
         target_dimensions: Option<(u32, u32)>,
     ) -> Result<Vec<u8>, RenderError> {
         let rgba_image = RgbaImage::from_raw(width, height, rgba8.to_vec()).ok_or_else(|| {
@@ -236,10 +249,20 @@ impl ImageRendererPort for LinearF32ImageRenderer {
             }
             ImageExportFormat::Webp => {
                 let dynamic = resize_rgba_if_needed(rgba_image, width, height, target_dimensions);
-                // `image-webp` encodes WebP cleanly without external runtime dependencies.
+                // `image-webp` encodes lossless WebP cleanly without external runtime dependencies.
                 dynamic
                     .write_to(&mut cursor, ImageFormat::WebP)
                     .map_err(|err| RenderError::Backend(format!("WebP encode failed: {err}")))?;
+            }
+            ImageExportFormat::Avif => {
+                let dynamic = resize_rgba_if_needed(rgba_image, width, height, target_dimensions);
+                let resized = dynamic.to_rgba8();
+                let (rw, rh) = resized.dimensions();
+                let avif_quality = quality.unwrap_or(DEFAULT_AVIF_QUALITY);
+                let avif_speed = speed.unwrap_or(DEFAULT_AVIF_SPEED);
+                let bytes = encode_avif_rgba8(rw, rh, resized.as_raw(), avif_quality, avif_speed)
+                    .map_err(RenderError::Backend)?;
+                return Ok(bytes);
             }
         }
 

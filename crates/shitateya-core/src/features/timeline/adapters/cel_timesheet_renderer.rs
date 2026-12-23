@@ -103,12 +103,13 @@ pub fn composite_cel_timesheet_frame_rgba(
     let hits = sheet.evaluate_frame(frame_index)?;
     let mut canvas = RgbaImage::from_pixel(width, height, image::Rgba([0, 0, 0, 255]));
     for hit in hits {
-        let loaded = image::open(&hit.asset_path).map_err(|err| {
-            TimelineError::InvalidSpec(format!(
-                "Failed to decode cel image '{}': {err}",
-                hit.asset_path
-            ))
-        })?;
+        let loaded = crate::shared::image_io::decode_image_file(Path::new(&hit.asset_path))
+            .map_err(|err| {
+                TimelineError::InvalidSpec(format!(
+                    "Failed to decode cel image '{}': {err}",
+                    hit.asset_path
+                ))
+            })?;
         let rgba = if loaded.width() == width && loaded.height() == height {
             loaded.to_rgba8()
         } else {

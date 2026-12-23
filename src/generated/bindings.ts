@@ -65,6 +65,7 @@ export const commands = {
 	getPreviewMeta: (projectId: string, options?: InvokeOptions) => __TAURI_INVOKE<PreviewMetaDto>("get_preview_meta", { projectId }, options),
 	getPhotoHistogram: (projectId: string, options?: InvokeOptions) => __TAURI_INVOKE<PhotoHistogramDto>("get_photo_histogram", { projectId }, options),
 	exportImage: (input: ExportImageInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ExportImageResultDto>("export_image", { input }, options),
+	compareImageExportCandidates: (input: CompareImageExportCandidatesInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<ExportComparisonResultDto_Serialize>("compare_image_export_candidates", { input }, options),
 	exportPsd: (input: ExportPsdInput, options?: InvokeOptions) => __TAURI_INVOKE<ExportPsdResultDto>("export_psd", { input }, options),
 	listPresets: (options?: InvokeOptions) => __TAURI_INVOKE<CreativePresetDto_Serialize[]>("list_presets", undefined, options),
 	searchPresets: (input: SearchPresetsInput_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<CreativePresetDto_Serialize[]>("search_presets", { input }, options),
@@ -1405,6 +1406,35 @@ export type ColorWheelsSpecDto = {
 	gain: ColorWheelOffsetDto,
 };
 
+export type CompareCropRectDto = {
+	x: number,
+	y: number,
+	width: number,
+	height: number,
+};
+
+export type CompareImageExportCandidatesInput = CompareImageExportCandidatesInput_Serialize | CompareImageExportCandidatesInput_Deserialize;
+
+export type CompareImageExportCandidatesInput_Deserialize = {
+	projectId: string,
+	candidates?: ExportCandidateSpecDto_Deserialize[] | null,
+	targetMaxBytes?: number | null,
+	crop?: CompareCropRectDto | null,
+	requireAlpha?: boolean | null,
+	includePreviewBase64?: boolean | null,
+	outDir?: string | null,
+};
+
+export type CompareImageExportCandidatesInput_Serialize = {
+	projectId: string,
+	candidates?: ExportCandidateSpecDto_Serialize[] | null,
+	targetMaxBytes?: number | null,
+	crop?: CompareCropRectDto | null,
+	requireAlpha?: boolean | null,
+	includePreviewBase64?: boolean | null,
+	outDir?: string | null,
+};
+
 export type CompoundClipDefinitionDto = CompoundClipDefinitionDto_Serialize | CompoundClipDefinitionDto_Deserialize;
 
 export type CompoundClipDefinitionDto_Deserialize = {
@@ -1932,6 +1962,94 @@ export type ExcludedAssetEntryDto = {
 	usedByProjects: string[],
 };
 
+export type ExportCandidateMetricsDto = ExportCandidateMetricsDto_Serialize | ExportCandidateMetricsDto_Deserialize;
+
+export type ExportCandidateMetricsDto_Deserialize = {
+	index: number,
+	label: string,
+	format: ImageExportFormatDto,
+	quality?: number | null,
+	speed?: number | null,
+	qualityApplied: boolean,
+	speedApplied: boolean,
+	byteSize: number | null,
+	savingsVsPngPercent: number | null,
+	withinTargetBudget: boolean,
+	psnrDb: number | null,
+	ssim: number | null,
+	maxPixelError: number,
+	sourceHasAlpha: boolean,
+	alphaMatchRate: number | null,
+	alphaLost: boolean,
+	previewPngBase64?: string | null,
+	outputPath?: string | null,
+	previewOutputPath?: string | null,
+};
+
+export type ExportCandidateMetricsDto_Serialize = {
+	index: number,
+	label: string,
+	format: ImageExportFormatDto,
+	quality?: number | null,
+	speed?: number | null,
+	qualityApplied: boolean,
+	speedApplied: boolean,
+	byteSize: number | null,
+	savingsVsPngPercent: number | null,
+	withinTargetBudget: boolean,
+	psnrDb: number | null,
+	ssim: number | null,
+	maxPixelError: number,
+	sourceHasAlpha: boolean,
+	alphaMatchRate: number | null,
+	alphaLost: boolean,
+	previewPngBase64?: string | null,
+	outputPath?: string | null,
+	previewOutputPath?: string | null,
+};
+
+export type ExportCandidateSpecDto = ExportCandidateSpecDto_Serialize | ExportCandidateSpecDto_Deserialize;
+
+export type ExportCandidateSpecDto_Deserialize = {
+	label?: string | null,
+	format: ImageExportFormatDto,
+	quality?: number | null,
+	speed?: number | null,
+};
+
+export type ExportCandidateSpecDto_Serialize = {
+	label?: string | null,
+	format: ImageExportFormatDto,
+	quality?: number | null,
+	speed?: number | null,
+};
+
+export type ExportComparisonResultDto = ExportComparisonResultDto_Serialize | ExportComparisonResultDto_Deserialize;
+
+export type ExportComparisonResultDto_Deserialize = {
+	width: number,
+	height: number,
+	comparedRegion: CompareCropRectDto,
+	sourceHasAlpha: boolean,
+	requireAlphaEffective: boolean,
+	targetMaxBytes?: number | null,
+	baselinePngBytes: number | null,
+	recommendedIndex?: number | null,
+	candidates: ExportCandidateMetricsDto_Deserialize[],
+};
+
+export type ExportComparisonResultDto_Serialize = {
+	width: number,
+	height: number,
+	comparedRegion: CompareCropRectDto,
+	sourceHasAlpha: boolean,
+	requireAlphaEffective: boolean,
+	targetMaxBytes?: number | null,
+	baselinePngBytes: number | null,
+	recommendedIndex?: number | null,
+	candidates: ExportCandidateMetricsDto_Serialize[],
+};
+
 export type ExportImageInput = ExportImageInput_Serialize | ExportImageInput_Deserialize;
 
 export type ExportImageInput_Deserialize = {
@@ -1939,6 +2057,7 @@ export type ExportImageInput_Deserialize = {
 	outputPath: string,
 	format: ImageExportFormatDto,
 	quality?: number | null,
+	speed?: number | null,
 	scale?: number | null,
 	outputWidth?: number | null,
 	outputHeight?: number | null,
@@ -1949,6 +2068,7 @@ export type ExportImageInput_Serialize = {
 	outputPath: string,
 	format: ImageExportFormatDto,
 	quality?: number | null,
+	speed?: number | null,
 	scale?: number | null,
 	outputWidth?: number | null,
 	outputHeight?: number | null,
@@ -2304,7 +2424,7 @@ export type HslQualifierSpecDto = {
 
 export type HumRemovalModeDto = "off" | "50hz_east_jp" | "60hz_west_jp";
 
-export type ImageExportFormatDto = "png" | "jpeg" | "webp";
+export type ImageExportFormatDto = "png" | "jpeg" | "webp" | "avif";
 
 export type ImageSequenceClipSpecDto = ImageSequenceClipSpecDto_Serialize | ImageSequenceClipSpecDto_Deserialize;
 

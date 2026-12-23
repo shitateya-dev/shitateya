@@ -823,7 +823,7 @@ function getTrackPalette(
     const ext = clip?.sourcePath.split(".").pop()?.toLowerCase() ?? "";
     const isPhoto =
       clip?.name.toLowerCase().startsWith("photo:") ||
-      ["png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff", "psd"].includes(ext);
+      ["png", "jpg", "jpeg", "webp", "avif", "bmp", "tif", "tiff", "psd"].includes(ext);
     if (isPhoto) {
       return {
         bg: "var(--track-photo-bg)",

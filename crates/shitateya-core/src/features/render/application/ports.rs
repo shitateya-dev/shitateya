@@ -52,10 +52,10 @@ pub trait ImageRendererPort: Send + Sync {
             }))
     }
 
-    /// Decodes in-memory encoded image bytes (PNG, JPEG, WebP) into sRGB RGBA8 pixels.
+    /// Decodes in-memory encoded image bytes (PNG, JPEG, WebP, AVIF) into sRGB RGBA8 pixels.
     fn decode_image_bytes(&self, bytes: &[u8]) -> Result<DecodedLayerImage, RenderError>;
 
-    /// Encodes sRGB RGBA8 pixels into PNG, JPEG, or WebP bytes.
+    /// Encodes sRGB RGBA8 pixels into PNG, JPEG, WebP, or AVIF bytes.
     fn encode_image(
         &self,
         width: u32,
@@ -77,6 +77,23 @@ pub trait ImageRendererPort: Send + Sync {
     ) -> Result<Vec<u8>, RenderError> {
         let _ = (quality, target_dimensions);
         self.encode_image(width, height, rgba8, format)
+    }
+
+    /// Encodes sRGB RGBA8 pixels with optional quality (`1..=100`), encoder speed (`1..=10`,
+    /// honored by AVIF), and target output dimensions.
+    #[allow(clippy::too_many_arguments)]
+    fn encode_image_with_quality_and_speed(
+        &self,
+        width: u32,
+        height: u32,
+        rgba8: &[u8],
+        format: ImageExportFormat,
+        quality: Option<u8>,
+        speed: Option<u8>,
+        target_dimensions: Option<(u32, u32)>,
+    ) -> Result<Vec<u8>, RenderError> {
+        let _ = speed;
+        self.encode_image_with_options(width, height, rgba8, format, quality, target_dimensions)
     }
 
     /// Persists encoded image bytes to `output_path`, creating parent directories as needed.

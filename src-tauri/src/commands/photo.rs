@@ -10,7 +10,8 @@ use shitateya_core::features::project::domain::{
     TextLayerPatch, TextLayerSpec, WorkspaceMode,
 };
 use shitateya_core::features::render::domain::{
-    ImageExportFormat, ImageExportOptions, RgbHistogram,
+    CompareCropRect, ExportCandidateSpec, ExportComparisonRequest, ImageExportFormat,
+    ImageExportOptions, RgbHistogram,
 };
 use shitateya_core::features::timeline::domain::RationalFps;
 use tauri::State;
@@ -24,20 +25,22 @@ use crate::contracts::{
     AssetUserKindDto, BlendModeDto, BrushPointDto, BrushStrokeModeDto, BundleMissingAssetDto,
     BundleProjectsInput, BundledProjectEntryDto, CanvasSelectionDto, CanvasSpecDto,
     CheckFontResolutionInput, ClearLayerBrushStrokesInput, ClearSelectionInput, ColorAdjustmentDto,
-    ColorWheelOffsetDto, ColorWheelsSpecDto, CreateProjectInput, CropRectDto, CurveControlPointDto,
-    DuplicateLayerInput, ExcludedAssetEntryDto, ExportImageInput, ExportImageResultDto,
-    ExportPsdInput, ExportPsdResultDto, ExtractBundleProjectInput, ExtractedBundleProjectReportDto,
-    FontResolutionDiagnosticDto, FontTargetKindDto, HslAdjustmentDto, HslBandAdjustmentDto,
-    ImageExportFormatDto, ImportPsdInput, LayerBrushStrokeDto, LayerDto, LayerEffectEntryDto,
-    LayerEffectKindDto, LayerKindDto, LayerTransformDto, LevelsAdjustmentDto, LevelsChannelDto,
-    MediaAssetDto, MediaAssetKindDto, Model3dLayerSpecDto, MultiProjectBundleReportDto,
-    OpenProjectInput, PhotoHistogramDto, PreviewMetaDto, ProjectSnapshotDto, ProjectToneCurveDto,
-    RemoveLayerEffectInput, RemoveLayerInput, RemoveMediaAssetInput, RenameLayerInput,
-    ReorderLayersInput, SamplePhotoPixelInput, SampledPixelDto, SaveProjectInput,
-    SelectionShapeDto, SetColorWheelsInput, SetLayerLockedInput, SetLayerTransformInput,
-    SetSelectionInput, SetToneCurveInput, SetWorkspaceInput, ShapeKindDto, ShapeLayerSpecDto,
-    TextAlignDto, TextLayerSpecDto, UpdateLayerInput, UpdateProjectSettingsInput,
-    UpdateProjectSettingsResultDto, UpdateShapeLayerInput, UpdateTextLayerInput, WorkspaceModeDto,
+    ColorWheelOffsetDto, ColorWheelsSpecDto, CompareCropRectDto, CompareImageExportCandidatesInput,
+    CreateProjectInput, CropRectDto, CurveControlPointDto, DuplicateLayerInput,
+    ExcludedAssetEntryDto, ExportCandidateMetricsDto, ExportComparisonResultDto, ExportImageInput,
+    ExportImageResultDto, ExportPsdInput, ExportPsdResultDto, ExtractBundleProjectInput,
+    ExtractedBundleProjectReportDto, FontResolutionDiagnosticDto, FontTargetKindDto,
+    HslAdjustmentDto, HslBandAdjustmentDto, ImageExportFormatDto, ImportPsdInput,
+    LayerBrushStrokeDto, LayerDto, LayerEffectEntryDto, LayerEffectKindDto, LayerKindDto,
+    LayerTransformDto, LevelsAdjustmentDto, LevelsChannelDto, MediaAssetDto, MediaAssetKindDto,
+    Model3dLayerSpecDto, MultiProjectBundleReportDto, OpenProjectInput, PhotoHistogramDto,
+    PreviewMetaDto, ProjectSnapshotDto, ProjectToneCurveDto, RemoveLayerEffectInput,
+    RemoveLayerInput, RemoveMediaAssetInput, RenameLayerInput, ReorderLayersInput,
+    SamplePhotoPixelInput, SampledPixelDto, SaveProjectInput, SelectionShapeDto,
+    SetColorWheelsInput, SetLayerLockedInput, SetLayerTransformInput, SetSelectionInput,
+    SetToneCurveInput, SetWorkspaceInput, ShapeKindDto, ShapeLayerSpecDto, TextAlignDto,
+    TextLayerSpecDto, UpdateLayerInput, UpdateProjectSettingsInput, UpdateProjectSettingsResultDto,
+    UpdateShapeLayerInput, UpdateTextLayerInput, WorkspaceModeDto,
 };
 use shitateya_core::features::project::domain::asset_links::{
     AssetMove, AssetReference, AssetUser, AssetUserKind, BundleMissingAsset, BundledProjectEntry,
@@ -690,13 +693,10 @@ pub async fn export_image(
 ) -> Result<ExportImageResultDto, AppError> {
     let core = Arc::clone(&state.core);
     run_blocking(move || {
-        let format = match input.format {
-            ImageExportFormatDto::Png => ImageExportFormat::Png,
-            ImageExportFormatDto::Jpeg => ImageExportFormat::Jpeg,
-            ImageExportFormatDto::Webp => ImageExportFormat::Webp,
-        };
+        let format = to_image_export_format(input.format);
         let options = ImageExportOptions {
             quality: input.quality,
+            speed: input.speed,
             scale: input.scale,
             output_width: input.output_width,
             output_height: input.output_height,
@@ -716,6 +716,110 @@ pub async fn export_image(
         })
     })
     .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn compare_image_export_candidates(
+    state: State<'_, AppState>,
+    input: CompareImageExportCandidatesInput,
+) -> Result<ExportComparisonResultDto, AppError> {
+    let core = Arc::clone(&state.core);
+    run_blocking(move || {
+        let target_max_bytes = match input.target_max_bytes {
+            Some(v) if !v.is_finite() || v < 0.0 || v.fract() != 0.0 || v > u64::MAX as f64 => {
+                return Err(AppError::InvalidInput(
+                    "targetMaxBytes must be a non-negative integer".to_string(),
+                ));
+            }
+            Some(v) => Some(v as u64),
+            None => None,
+        };
+        let candidates = input.candidates.map(|list| {
+            list.into_iter()
+                .map(|c| ExportCandidateSpec {
+                    label: c.label,
+                    format: to_image_export_format(c.format),
+                    quality: c.quality,
+                    speed: c.speed,
+                })
+                .collect()
+        });
+        let crop = input.crop.map(|c| CompareCropRect {
+            x: c.x,
+            y: c.y,
+            width: c.width,
+            height: c.height,
+        });
+        let request = ExportComparisonRequest {
+            candidates,
+            target_max_bytes,
+            crop,
+            require_alpha: input.require_alpha,
+            include_preview_base64: input.include_preview_base64.unwrap_or(true),
+            out_dir: input.out_dir,
+        };
+        let result = core.compare_project_export_candidates(&input.project_id, &request)?;
+        Ok(ExportComparisonResultDto {
+            width: result.width,
+            height: result.height,
+            compared_region: CompareCropRectDto {
+                x: result.compared_region.x,
+                y: result.compared_region.y,
+                width: result.compared_region.width,
+                height: result.compared_region.height,
+            },
+            source_has_alpha: result.source_has_alpha,
+            require_alpha_effective: result.require_alpha_effective,
+            target_max_bytes: result.target_max_bytes.map(|b| b as f64),
+            baseline_png_bytes: result.baseline_png_bytes as f64,
+            recommended_index: result.recommended_index.and_then(|i| u32::try_from(i).ok()),
+            candidates: result
+                .candidates
+                .into_iter()
+                .map(|c| ExportCandidateMetricsDto {
+                    index: u32::try_from(c.index).unwrap_or(u32::MAX),
+                    label: c.label,
+                    format: to_image_export_format_dto(c.format),
+                    quality: c.quality,
+                    speed: c.speed,
+                    quality_applied: c.quality_applied,
+                    speed_applied: c.speed_applied,
+                    byte_size: c.byte_size as f64,
+                    savings_vs_png_percent: c.savings_vs_png_percent,
+                    within_target_budget: c.within_target_budget,
+                    psnr_db: c.psnr_db,
+                    ssim: c.ssim,
+                    max_pixel_error: c.max_pixel_error,
+                    source_has_alpha: c.source_has_alpha,
+                    alpha_match_rate: c.alpha_match_rate,
+                    alpha_lost: c.alpha_lost,
+                    preview_png_base64: c.preview_png_base64,
+                    output_path: c.output_path,
+                    preview_output_path: c.preview_output_path,
+                })
+                .collect(),
+        })
+    })
+    .await
+}
+
+fn to_image_export_format(dto: ImageExportFormatDto) -> ImageExportFormat {
+    match dto {
+        ImageExportFormatDto::Png => ImageExportFormat::Png,
+        ImageExportFormatDto::Jpeg => ImageExportFormat::Jpeg,
+        ImageExportFormatDto::Webp => ImageExportFormat::Webp,
+        ImageExportFormatDto::Avif => ImageExportFormat::Avif,
+    }
+}
+
+fn to_image_export_format_dto(format: ImageExportFormat) -> ImageExportFormatDto {
+    match format {
+        ImageExportFormat::Png => ImageExportFormatDto::Png,
+        ImageExportFormat::Jpeg => ImageExportFormatDto::Jpeg,
+        ImageExportFormat::Webp => ImageExportFormatDto::Webp,
+        ImageExportFormat::Avif => ImageExportFormatDto::Avif,
+    }
 }
 
 #[tauri::command]

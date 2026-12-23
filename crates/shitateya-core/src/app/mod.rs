@@ -74,13 +74,13 @@ use crate::features::render::adapters::{
 use crate::features::render::application::flows::RenderFlows;
 use crate::features::render::domain::{
     build_channel_lut, BrushPoint, BrushStrokeSpec, BrushTarget, CurvePoint, DecodedLayerImage,
-    ImageExportFormat, ImageExportOptions, ImageExportResult, LayerEffectSpec, LayerTransformSpec,
-    Model3dLayerRenderSpec, Model3dRenderEnvPreset, ProLayerSpec, PsdExportResult,
-    RenderAdjustment, RenderCropBounds, RenderError, RenderHslAdjustment, RenderHslBandAdjustment,
-    RenderLevelsAdjustment, RenderLevelsChannel, RenderedPreview, RetouchLayerSpec,
-    RetouchRenderRequest, RgbHistogram, SelectionShape as RenderSelectionShape, SelectionSpec,
-    ShapeKindSpec, ShapeRenderSpec, TextAlignSpec, TextRenderSpec, ToneCurveSpec,
-    VectorContentSpec, VectorLayerSpec,
+    ExportComparisonRequest, ExportComparisonResult, ImageExportFormat, ImageExportOptions,
+    ImageExportResult, LayerEffectSpec, LayerTransformSpec, Model3dLayerRenderSpec,
+    Model3dRenderEnvPreset, ProLayerSpec, PsdExportResult, RenderAdjustment, RenderCropBounds,
+    RenderError, RenderHslAdjustment, RenderHslBandAdjustment, RenderLevelsAdjustment,
+    RenderLevelsChannel, RenderedPreview, RetouchLayerSpec, RetouchRenderRequest, RgbHistogram,
+    SelectionShape as RenderSelectionShape, SelectionSpec, ShapeKindSpec, ShapeRenderSpec,
+    TextAlignSpec, TextRenderSpec, ToneCurveSpec, VectorContentSpec, VectorLayerSpec,
 };
 use crate::features::timeline::adapters::{
     export_timeline_png_sequence as export_timeline_png_sequence_adapter,
@@ -1410,6 +1410,20 @@ impl ShitateyaApp {
             options,
         )?;
         Ok(exported.export)
+    }
+
+    /// Evaluates the Photo scene once and compares multiple export candidates (size, PSNR,
+    /// 8x8 local SSIM, max pixel error, alpha retention/loss, crop preview PNG, and recommendation).
+    pub fn compare_project_export_candidates(
+        &self,
+        project_id: &str,
+        compare_request: &ExportComparisonRequest,
+    ) -> Result<ExportComparisonResult, CoreError> {
+        let snapshot = self.project_flows().get_project(project_id)?;
+        let request = to_retouch_render_request(&snapshot.document);
+        Ok(self
+            .render_flows()
+            .compare_retouch_export_candidates(&request, compare_request)?)
     }
 
     pub fn export_project_psd(
