@@ -131,11 +131,11 @@ fn scenario_1_3_parallel_overlap_matches_additive_delta_and_differs_from_serial(
     for y in 0..h {
         for x in 0..w {
             let o = ((y * w + x) * 4) as usize;
-            let in_pw = (2..6).contains(&x) && (2..6).contains(&y);
             let is_green = x >= 4;
-            let rgb = match (in_pw, is_green) {
-                (_, true) => [40, 170, 50],
-                (_, false) => [100, 100, 100],
+            let rgb = if is_green {
+                [40, 170, 50]
+            } else {
+                [100, 100, 100]
             };
             base[o] = rgb[0];
             base[o + 1] = rgb[1];
@@ -411,6 +411,26 @@ fn scenario_2_2_power_window_non_finite_rotation_and_extreme_geometry() {
     apply_power_window_rgba(&mut safe_buf, w, h, &bad_spec, false);
     assert_eq!(safe_buf, base, "all-non-finite grade leaves pixels intact");
 
+    // Active finite grade WITH non-finite/zero/negative geometry must bypass early-return,
+    // sanitize parameters cleanly, preserve alpha, and apply local grading (never wipe to black).
+    let mut active_bad_geom = bad_spec;
+    active_bad_geom.grade = PowerWindowGrade {
+        exposure: 1.0,
+        ..PowerWindowGrade::default()
+    };
+    let mut geom_buf = base.clone();
+    apply_power_window_rgba(&mut geom_buf, w, h, &active_bad_geom, false);
+    assert_ne!(geom_buf, base, "active grade must still execute");
+    for px in geom_buf.as_chunks::<4>().0 {
+        assert_eq!(px[3], 255);
+        assert!(px[0] >= 110, "positive exposure must not darken or crush");
+    }
+    let center_o = (((h / 2) * w + (w / 2)) * 4) as usize;
+    assert!(
+        geom_buf[center_o] > 150,
+        "center pixel must be brightened with clamped radius/feather"
+    );
+
     // Zero and huge dimensions with short buffer finish immediately without panic/hang
     let short = [100_u8, 120, 140, 255].repeat(4);
     let active_pw = PowerWindowSpec {
@@ -507,6 +527,31 @@ fn scenario_2_3_hsl_qualifier_inverted_ranges_non_finite_and_huge_dims() {
     let mut buf = base.clone();
     apply_hsl_qualifier_rgba(&mut buf, 3, 1, &bad_spec, false);
     assert_eq!(buf, base);
+
+    // Active finite grade WITH non-finite selector params and overflowing dims must bypass
+    // early-return, exercise checked_mul + parameter sanitization, and preserve alpha.
+    let mut active_bad_hsl = bad_spec;
+    active_bad_hsl.grade = HslQualifierGrade {
+        hue_shift_deg: 60.0,
+        ..HslQualifierGrade::default()
+    };
+    for (bw, bh) in [(0_u32, 3_u32), (3, 0), (u32::MAX, u32::MAX)] {
+        let mut oob_buf = base.clone();
+        apply_hsl_qualifier_rgba(&mut oob_buf, bw, bh, &active_bad_hsl, false);
+        assert_eq!(
+            oob_buf, base,
+            "active HSL must stay untouched for {bw}x{bh}"
+        );
+    }
+    let mut san_buf = base.clone();
+    apply_hsl_qualifier_rgba(&mut san_buf, 3, 1, &active_bad_hsl, false);
+    for px in san_buf.as_chunks::<4>().0 {
+        assert_eq!(px[3], 255);
+        assert!(
+            px[0] > 0 || px[1] > 0 || px[2] > 0,
+            "must not crush to black"
+        );
+    }
 }
 
 #[test]
@@ -576,6 +621,17 @@ fn scenario_2_4_color_curves_non_finite_points_and_odd_buffer() {
     apply_color_curves_rgba(&mut out, &extreme_curves);
     assert_eq!(&out[16..], &tail, "odd tail preserved");
     assert_eq!(out[15], 190, "alpha preserved");
+    assert_ne!(
+        &out[..16],
+        &base[..16],
+        "extreme finite curves must execute"
+    );
+    for px in out[..16].as_chunks::<4>().0 {
+        assert!(
+            px[0] > 0 || px[1] > 0 || px[2] > 0,
+            "must not crush to black"
+        );
+    }
 }
 
 #[test]
@@ -628,6 +684,23 @@ fn scenario_2_5_film_look_overflow_non_finite_and_negative_bloom_drift() {
     let mut bad_buf = base.clone();
     apply_film_look_rgba(&mut bad_buf, w, h, &bad_look, 7);
     assert_eq!(bad_buf, base);
+
+    // Active finite strengths WITH non-finite secondary params must bypass early-return,
+    // run Stage 1/2 blur + grain safely, preserve transparent pixel + alpha, and be deterministic.
+    let mut active_bad_look = bad_look;
+    active_bad_look.halation_strength = 0.8;
+    active_bad_look.bloom_strength = 0.8;
+    active_bad_look.grain_amount = 0.4;
+    let mut active_a = base.clone();
+    let mut active_b = base.clone();
+    apply_film_look_rgba(&mut active_a, w, h, &active_bad_look, 7);
+    apply_film_look_rgba(&mut active_b, w, h, &active_bad_look, 7);
+    assert_eq!(active_a, active_b, "must be deterministic");
+    assert_ne!(active_a, base, "active strengths must execute");
+    assert_eq!(&active_a[0..4], &base[0..4], "transparent pixel untouched");
+    for px in active_a.as_chunks::<4>().0 {
+        assert_eq!(px[3], if px == &base[0..4] { 0 } else { 255 });
+    }
 
     // Negative f32 box-blur drift regression (Red -> Green):
     // Construct a wide image (512x32) with a bright white stripe next to a dark base,

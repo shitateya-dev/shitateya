@@ -1321,39 +1321,41 @@ pub fn apply_clip_color_pipeline_rgba(
 
     match (topology, active_pw, active_hsl) {
         (ColorNodeTopology::Parallel, Some(pw), Some(hsl)) => {
-            let Some(total_px) = (width as usize).checked_mul(height as usize) else {
-                return;
-            };
-            if total_px.checked_mul(4).is_none() {
-                return;
-            }
-            let valid_px = total_px.min(rgba.len() / 4);
-            if valid_px == 0 {
-                return;
-            }
-            let valid_bytes = valid_px * 4;
-            let base_rgba = rgba[..valid_bytes].to_vec();
-            let mut branch_a = base_rgba.clone();
-            let mut branch_b = base_rgba.clone();
-            apply_power_window_rgba(&mut branch_a, width, height, pw, include_preview_overlays);
-            apply_hsl_qualifier_rgba(&mut branch_b, width, height, hsl, include_preview_overlays);
-            for (((dst_px, base_px), a_px), b_px) in rgba[..valid_bytes]
-                .as_chunks_mut::<4>()
-                .0
-                .iter_mut()
-                .zip(base_rgba.as_chunks::<4>().0.iter())
-                .zip(branch_a.as_chunks::<4>().0.iter())
-                .zip(branch_b.as_chunks::<4>().0.iter())
-            {
-                if dst_px[3] == 0 {
-                    continue;
-                }
-                for ch in 0..3 {
-                    let base_v = i32::from(base_px[ch]);
-                    let a_v = i32::from(a_px[ch]);
-                    let b_v = i32::from(b_px[ch]);
-                    let mixed = (base_v + (a_v - base_v) + (b_v - base_v)).clamp(0, 255);
-                    dst_px[ch] = mixed as u8;
+            let valid_px = (width as usize)
+                .checked_mul(height as usize)
+                .filter(|total_px| total_px.checked_mul(4).is_some())
+                .map_or(0, |total_px| total_px.min(rgba.len() / 4));
+            if valid_px > 0 {
+                let valid_bytes = valid_px * 4;
+                let base_rgba = rgba[..valid_bytes].to_vec();
+                let mut branch_a = base_rgba.clone();
+                let mut branch_b = base_rgba.clone();
+                apply_power_window_rgba(&mut branch_a, width, height, pw, include_preview_overlays);
+                apply_hsl_qualifier_rgba(
+                    &mut branch_b,
+                    width,
+                    height,
+                    hsl,
+                    include_preview_overlays,
+                );
+                for (((dst_px, base_px), a_px), b_px) in rgba[..valid_bytes]
+                    .as_chunks_mut::<4>()
+                    .0
+                    .iter_mut()
+                    .zip(base_rgba.as_chunks::<4>().0.iter())
+                    .zip(branch_a.as_chunks::<4>().0.iter())
+                    .zip(branch_b.as_chunks::<4>().0.iter())
+                {
+                    if dst_px[3] == 0 {
+                        continue;
+                    }
+                    for ch in 0..3 {
+                        let base_v = i32::from(base_px[ch]);
+                        let a_v = i32::from(a_px[ch]);
+                        let b_v = i32::from(b_px[ch]);
+                        let mixed = (base_v + (a_v - base_v) + (b_v - base_v)).clamp(0, 255);
+                        dst_px[ch] = mixed as u8;
+                    }
                 }
             }
         }
