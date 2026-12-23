@@ -8,9 +8,12 @@ const MODEL3D_EXTENSIONS: &[&str] = &["glb", "gltf", "obj", "stl"];
 
 /// Returns `true` when `path` points to a supported 3D model file (`.glb`, `.gltf`, `.obj`, or `.stl`).
 pub fn is_model3d_path(path: &str) -> bool {
-    path.rsplit('.')
-        .next()
-        .is_some_and(|ext| MODEL3D_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()))
+    let trimmed = path.trim();
+    let file_name = trimmed.rsplit(['/', '\\']).next().unwrap_or(trimmed);
+    let Some((stem, ext)) = file_name.rsplit_once('.') else {
+        return false;
+    };
+    !stem.is_empty() && MODEL3D_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str())
 }
 
 fn default_scale() -> [f64; 3] {
