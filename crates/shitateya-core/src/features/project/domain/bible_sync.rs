@@ -178,24 +178,97 @@ fn default_version_one() -> u32 {
     1
 }
 
+fn has_invalid_single_line_char(text: &str) -> bool {
+    text.chars()
+        .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}' | '\u{feff}'))
+}
+
+fn has_invalid_multiline_char(text: &str) -> bool {
+    text.chars().any(|c| {
+        (c.is_control() && !matches!(c, '\n' | '\r' | '\t')) || matches!(c, '\u{2028}' | '\u{2029}')
+    })
+}
+
+fn validate_single_line_field(field: &str, value: &str) -> Result<(), ProjectError> {
+    if has_invalid_single_line_char(value) {
+        return Err(ProjectError::InvalidSpec(format!(
+            "{field} に使用できない制御文字・行区切り文字・BOM が含まれています"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_multiline_field(field: &str, value: &str) -> Result<(), ProjectError> {
+    if has_invalid_multiline_char(value) {
+        return Err(ProjectError::InvalidSpec(format!(
+            "{field} に使用できない制御文字または行区切り文字が含まれています"
+        )));
+    }
+    Ok(())
+}
+
+fn normalize_optional_non_empty(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|s| !s.is_empty())
+}
+
+fn validate_proposal_payload_hygiene(
+    payload: &BibleProposalPayload,
+    require_valid_title: bool,
+) -> Result<(), ProjectError> {
+    if let Some(ref title) = payload.title {
+        validate_single_line_field("title", title)?;
+        if require_valid_title && title.trim().is_empty() {
+            return Err(ProjectError::InvalidSpec(
+                "名称（title）は空白のみにできません".to_string(),
+            ));
+        }
+    }
+    if let Some(ref tag) = payload.disambiguation_tag {
+        validate_single_line_field("disambiguation_tag", tag)?;
+    }
+    if let Some(ref summary) = payload.summary {
+        validate_multiline_field("summary", summary)?;
+    }
+    if let Some(ref rules) = payload.rules {
+        for rule in rules {
+            validate_multiline_field("rules", rule)?;
+        }
+    }
+    if let Some(ref details) = payload.details {
+        validate_multiline_field("details", details)?;
+    }
+    if let Some(ref casting_value) = payload.casting_value {
+        validate_single_line_field("casting_value", casting_value)?;
+    }
+    Ok(())
+}
+
 impl BibleEntrySnapshot {
     pub fn recompute_hash(&mut self) {
         self.revision_hash = compute_entry_revision_hash(self);
     }
 
     pub fn is_visible_to_project(&self, active_scope: &BibleScopeMetadata) -> bool {
-        if self.owner_project_id == active_scope.project_id {
+        let owner_pid = self.owner_project_id.trim();
+        let active_pid = active_scope.project_id.trim();
+        if !owner_pid.is_empty() && !active_pid.is_empty() && owner_pid == active_pid {
             return true;
         }
         if self.scope != BibleEntryScope::Series {
             return false;
         }
-        let shared_matches = match (&self.shared_scope_id, &active_scope.shared_scope_id) {
-            (Some(a), Some(b)) if !a.trim().is_empty() && !b.trim().is_empty() => a == b,
+        let shared_matches = match (
+            normalize_optional_non_empty(self.shared_scope_id.as_deref()),
+            normalize_optional_non_empty(active_scope.shared_scope_id.as_deref()),
+        ) {
+            (Some(a), Some(b)) => a == b,
             _ => false,
         };
-        let series_matches = match (&self.owner_series_id, &active_scope.series_id) {
-            (Some(a), Some(b)) if !a.trim().is_empty() && !b.trim().is_empty() => a == b,
+        let series_matches = match (
+            normalize_optional_non_empty(self.owner_series_id.as_deref()),
+            normalize_optional_non_empty(active_scope.series_id.as_deref()),
+        ) {
+            (Some(a), Some(b)) => a == b,
             _ => false,
         };
         shared_matches || series_matches
@@ -470,17 +543,98 @@ impl ProjectBibleDocument {
                 "Bible scope project_id must not be empty".to_string(),
             ));
         }
+        validate_single_line_field("scope.project_id", &self.scope.project_id)?;
+        if let Some(ref sid) = self.scope.series_id {
+            validate_single_line_field("scope.series_id", sid)?;
+        }
+        if let Some(ref sid) = self.scope.shared_scope_id {
+            validate_single_line_field("scope.shared_scope_id", sid)?;
+        }
+        if let Some(ref eid) = self.scope.episode_id {
+            validate_single_line_field("scope.episode_id", eid)?;
+        }
+
         let mut seen_entries = BTreeSet::new();
         for entry in &self.entries {
-            if entry.entry_id.trim().is_empty() || entry.title.trim().is_empty() {
+            let trimmed_entry_id = entry.entry_id.trim();
+            if trimmed_entry_id.is_empty() || entry.title.trim().is_empty() {
                 return Err(ProjectError::InvalidSpec(
                     "Bible entry id and title must not be empty".to_string(),
                 ));
             }
-            if !seen_entries.insert(entry.entry_id.as_str()) {
+            validate_single_line_field("entry.entry_id", &entry.entry_id)?;
+            validate_single_line_field("entry.owner_project_id", &entry.owner_project_id)?;
+            if let Some(ref sid) = entry.owner_series_id {
+                validate_single_line_field("entry.owner_series_id", sid)?;
+            }
+            if let Some(ref sid) = entry.shared_scope_id {
+                validate_single_line_field("entry.shared_scope_id", sid)?;
+            }
+            validate_single_line_field("entry.title", &entry.title)?;
+            validate_single_line_field("entry.disambiguation_tag", &entry.disambiguation_tag)?;
+            validate_multiline_field("entry.summary", &entry.summary)?;
+            validate_multiline_field("entry.details", &entry.details)?;
+            for rule in &entry.rules {
+                validate_multiline_field("entry.rules", rule)?;
+            }
+            if entry.current_version_number == 0 {
+                return Err(ProjectError::InvalidSpec(format!(
+                    "Bible entry '{}' current_version_number must be >= 1",
+                    trimmed_entry_id
+                )));
+            }
+            if !seen_entries.insert(trimmed_entry_id) {
                 return Err(ProjectError::InvalidSpec(format!(
                     "Duplicate bible entry id: {}",
                     entry.entry_id
+                )));
+            }
+        }
+
+        let mut seen_revisions = BTreeSet::new();
+        for rev in &self.revisions {
+            let trimmed_vid = rev.version_id.trim();
+            if trimmed_vid.is_empty() || rev.entry_id.trim().is_empty() {
+                return Err(ProjectError::InvalidSpec(
+                    "Bible revision version_id and entry_id must not be empty".to_string(),
+                ));
+            }
+            if rev.version_number == 0 {
+                return Err(ProjectError::InvalidSpec(format!(
+                    "Bible revision '{}' version_number must be >= 1",
+                    trimmed_vid
+                )));
+            }
+            validate_single_line_field("revision.version_id", &rev.version_id)?;
+            validate_single_line_field("revision.entry_id", &rev.entry_id)?;
+            validate_single_line_field("revision.title", &rev.title)?;
+            validate_single_line_field("revision.disambiguation_tag", &rev.disambiguation_tag)?;
+            validate_multiline_field("revision.summary", &rev.summary)?;
+            validate_multiline_field("revision.details", &rev.details)?;
+            for rule in &rev.rules {
+                validate_multiline_field("revision.rules", rule)?;
+            }
+            if !seen_revisions.insert(trimmed_vid) {
+                return Err(ProjectError::InvalidSpec(format!(
+                    "Duplicate bible revision version_id: {}",
+                    rev.version_id
+                )));
+            }
+        }
+
+        let mut seen_proposals = BTreeSet::new();
+        for proposal in &self.proposals {
+            let trimmed_pid = proposal.proposal_id.trim();
+            if trimmed_pid.is_empty() {
+                return Err(ProjectError::InvalidSpec(
+                    "Bible proposal_id must not be empty".to_string(),
+                ));
+            }
+            validate_single_line_field("proposal.proposal_id", &proposal.proposal_id)?;
+            if !seen_proposals.insert(trimmed_pid) {
+                return Err(ProjectError::InvalidSpec(format!(
+                    "Duplicate bible proposal id: {}",
+                    proposal.proposal_id
                 )));
             }
         }
@@ -625,39 +779,55 @@ fn fnv1a_hex(parts: &[&str]) -> String {
 }
 
 pub fn compute_entry_revision_hash(entry: &BibleEntrySnapshot) -> String {
-    let rules_joined = entry.rules.join("\n");
     let vis = match entry.visibility {
         BibleVisibility::Public => "public",
         BibleVisibility::Internal => "internal",
         BibleVisibility::Restricted => "restricted",
     };
     let ver = entry.current_version_number.to_string();
-    fnv1a_hex(&[
-        &entry.entry_id,
-        &entry.title,
-        &entry.disambiguation_tag,
-        &entry.summary,
-        &rules_joined,
-        &entry.details,
-        vis,
-        &ver,
-    ])
+    // Preserve exact legacy hash when rules contain no newlines; otherwise append a
+    // domain tag and hash each rule separately so `0xff` separator count strictly exceeds 8
+    // and `["a\nb"]` can never collide with `["a", "b"]`.
+    if entry.rules.iter().any(|r| r.contains('\n')) {
+        let mut parts: Vec<&str> = Vec::with_capacity(8 + entry.rules.len());
+        parts.extend([
+            entry.entry_id.as_str(),
+            entry.title.as_str(),
+            entry.disambiguation_tag.as_str(),
+            entry.summary.as_str(),
+            "__rules_v2__",
+        ]);
+        for rule in &entry.rules {
+            parts.push(rule.as_str());
+        }
+        parts.extend([entry.details.as_str(), vis, ver.as_str()]);
+        fnv1a_hex(&parts)
+    } else {
+        let rules_joined = entry.rules.join("\n");
+        fnv1a_hex(&[
+            &entry.entry_id,
+            &entry.title,
+            &entry.disambiguation_tag,
+            &entry.summary,
+            &rules_joined,
+            &entry.details,
+            vis,
+            &ver,
+        ])
+    }
 }
 
 pub fn compute_proposal_idempotency_key(req: &ProposeBibleChangeRequest) -> String {
-    if let Some(ref explicit) = req.idempotency_key {
-        let trimmed = explicit.trim();
-        if !trimmed.is_empty() {
-            return trimmed.to_string();
-        }
+    if let Some(trimmed) = normalize_optional_non_empty(req.idempotency_key.as_deref()) {
+        return trimmed.to_string();
     }
     let op = format!("{:?}", req.operation);
-    let target = req.target_entry_id.as_deref().unwrap_or("");
+    let target = req.target_entry_id.as_deref().map(str::trim).unwrap_or("");
     let scope_k = req
         .target_scope_kind
         .map(|k| format!("{k:?}"))
         .unwrap_or_default();
-    let scope_id = req.target_scope_id.as_deref().unwrap_or("");
+    let scope_id = req.target_scope_id.as_deref().map(str::trim).unwrap_or("");
     let payload_json = serde_json::to_string(&req.payload).unwrap_or_default();
     format!(
         "idem_{}",
@@ -672,22 +842,32 @@ fn find_effective_adoption<'a>(
     scene_id: Option<&str>,
     cut_id: Option<&str>,
 ) -> Option<&'a BibleAdoptionSnapshot> {
+    let target_entry_id = entry_id.trim();
     let lookup = [
-        (BibleAdoptionScopeKind::Cut, cut_id),
-        (BibleAdoptionScopeKind::Scene, scene_id),
-        (BibleAdoptionScopeKind::Episode, episode_id),
+        (
+            BibleAdoptionScopeKind::Cut,
+            normalize_optional_non_empty(cut_id),
+        ),
+        (
+            BibleAdoptionScopeKind::Scene,
+            normalize_optional_non_empty(scene_id),
+        ),
+        (
+            BibleAdoptionScopeKind::Episode,
+            normalize_optional_non_empty(episode_id),
+        ),
         (
             BibleAdoptionScopeKind::Project,
-            Some(bible.scope.project_id.as_str()),
+            normalize_optional_non_empty(Some(bible.scope.project_id.as_str())),
         ),
     ];
     for (kind, id_opt) in lookup {
         if let Some(sid) = id_opt {
-            if let Some(found) = bible
-                .adoptions
-                .iter()
-                .find(|a| a.entry_id == entry_id && a.scope_kind == kind && a.scope_id == sid)
-            {
+            if let Some(found) = bible.adoptions.iter().find(|a| {
+                a.entry_id.trim() == target_entry_id
+                    && a.scope_kind == kind
+                    && a.scope_id.trim() == sid
+            }) {
                 return Some(found);
             }
         }
@@ -756,12 +936,10 @@ pub fn resolve_effective_bible_context(
     bible: &ProjectBibleDocument,
     query: &BibleContextQuery,
 ) -> ResolvedBibleContext {
-    let episode_id = query
-        .episode_id
-        .as_deref()
-        .or(bible.scope.episode_id.as_deref());
-    let scene_id = query.scene_id.as_deref();
-    let cut_id = query.cut_id.as_deref();
+    let episode_id = normalize_optional_non_empty(query.episode_id.as_deref())
+        .or_else(|| normalize_optional_non_empty(bible.scope.episode_id.as_deref()));
+    let scene_id = normalize_optional_non_empty(query.scene_id.as_deref());
+    let cut_id = normalize_optional_non_empty(query.cut_id.as_deref());
 
     let mut entries = Vec::new();
     let mut filtered_out_count = 0_usize;
@@ -796,7 +974,7 @@ pub fn resolve_effective_bible_context(
         entries.push(resolved);
     }
 
-    let visible_entry_ids: BTreeSet<&str> = entries.iter().map(|e| e.entry_id.as_str()).collect();
+    let visible_entry_ids: BTreeSet<&str> = entries.iter().map(|e| e.entry_id.trim()).collect();
 
     let all_slots = [
         BibleCastingSlot::Character,
@@ -818,23 +996,24 @@ pub fn resolve_effective_bible_context(
                 BibleCastingScopeLevel::Cut => cut_id,
                 BibleCastingScopeLevel::Scene => scene_id,
                 BibleCastingScopeLevel::Episode => episode_id,
-                BibleCastingScopeLevel::Project => Some(bible.scope.project_id.as_str()),
-                BibleCastingScopeLevel::Series => bible
-                    .scope
-                    .shared_scope_id
-                    .as_deref()
-                    .or(bible.scope.series_id.as_deref()),
+                BibleCastingScopeLevel::Project => {
+                    normalize_optional_non_empty(Some(bible.scope.project_id.as_str()))
+                }
+                BibleCastingScopeLevel::Series => {
+                    normalize_optional_non_empty(bible.scope.shared_scope_id.as_deref())
+                        .or_else(|| normalize_optional_non_empty(bible.scope.series_id.as_deref()))
+                }
             };
             let Some(sid) = scope_id_opt else {
                 continue;
             };
             if let Some(ov) = bible.casting_overrides.iter().find(|o| {
                 o.scope_kind == level
-                    && o.scope_id == sid
+                    && o.scope_id.trim() == sid
                     && o.slot == slot
                     && o.entry_id
                         .as_deref()
-                        .is_none_or(|eid| visible_entry_ids.contains(eid))
+                        .is_none_or(|eid| visible_entry_ids.contains(eid.trim()))
             }) {
                 resolved = Some(ov);
                 break;
@@ -970,18 +1149,18 @@ fn resolve_adoption_scope_id(
     adopt_kind: BibleAdoptionScopeKind,
     explicit_scope_id: Option<&str>,
 ) -> String {
-    if let Some(sid) = explicit_scope_id.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(sid) = normalize_optional_non_empty(explicit_scope_id) {
         return sid.to_string();
     }
     match adopt_kind {
-        BibleAdoptionScopeKind::Episode => bible
-            .scope
-            .episode_id
-            .clone()
-            .unwrap_or_else(|| bible.scope.project_id.clone()),
+        BibleAdoptionScopeKind::Episode => {
+            normalize_optional_non_empty(bible.scope.episode_id.as_deref())
+                .unwrap_or_else(|| bible.scope.project_id.trim())
+                .to_string()
+        }
         BibleAdoptionScopeKind::Project
         | BibleAdoptionScopeKind::Scene
-        | BibleAdoptionScopeKind::Cut => bible.scope.project_id.clone(),
+        | BibleAdoptionScopeKind::Cut => bible.scope.project_id.trim().to_string(),
     }
 }
 
@@ -990,24 +1169,66 @@ fn resolve_target_scope_id(
     scope_level: BibleCastingScopeLevel,
     explicit_scope_id: Option<&str>,
 ) -> String {
-    if let Some(sid) = explicit_scope_id.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(sid) = normalize_optional_non_empty(explicit_scope_id) {
         return sid.to_string();
     }
     match scope_level {
-        BibleCastingScopeLevel::Episode => bible
-            .scope
-            .episode_id
-            .clone()
-            .unwrap_or_else(|| bible.scope.project_id.clone()),
-        BibleCastingScopeLevel::Series => bible
-            .scope
-            .shared_scope_id
-            .clone()
-            .or_else(|| bible.scope.series_id.clone())
-            .unwrap_or_else(|| bible.scope.project_id.clone()),
+        BibleCastingScopeLevel::Episode => {
+            normalize_optional_non_empty(bible.scope.episode_id.as_deref())
+                .unwrap_or_else(|| bible.scope.project_id.trim())
+                .to_string()
+        }
+        BibleCastingScopeLevel::Series => {
+            normalize_optional_non_empty(bible.scope.shared_scope_id.as_deref())
+                .or_else(|| normalize_optional_non_empty(bible.scope.series_id.as_deref()))
+                .unwrap_or_else(|| bible.scope.project_id.trim())
+                .to_string()
+        }
         BibleCastingScopeLevel::Project
         | BibleCastingScopeLevel::Scene
-        | BibleCastingScopeLevel::Cut => bible.scope.project_id.clone(),
+        | BibleCastingScopeLevel::Cut => bible.scope.project_id.trim().to_string(),
+    }
+}
+
+fn allocate_next_proposal_id(bible: &mut ProjectBibleDocument) -> Result<String, ProjectError> {
+    let mut seq = bible.next_proposal_seq.max(1);
+    loop {
+        let candidate = format!("prop_{seq}");
+        let exists = bible
+            .proposals
+            .iter()
+            .any(|p| p.proposal_id.trim() == candidate);
+        if !exists {
+            bible.next_proposal_seq = seq.saturating_add(1);
+            return Ok(candidate);
+        }
+        seq = seq.checked_add(1).ok_or_else(|| {
+            ProjectError::InvalidSpec(
+                "変更提案識別子の採番上限に到達したため新規作成できません".to_string(),
+            )
+        })?;
+    }
+}
+
+fn allocate_next_entry_id(bible: &mut ProjectBibleDocument) -> Result<String, ProjectError> {
+    let mut seq = bible.next_entry_seq.max(1);
+    loop {
+        let candidate = format!("entry_{seq}");
+        let rev_candidate = format!("{candidate}_v1");
+        let exists = bible.entries.iter().any(|e| e.entry_id.trim() == candidate)
+            || bible
+                .revisions
+                .iter()
+                .any(|r| r.version_id.trim() == rev_candidate || r.entry_id.trim() == candidate);
+        if !exists {
+            bible.next_entry_seq = seq.saturating_add(1);
+            return Ok(candidate);
+        }
+        seq = seq.checked_add(1).ok_or_else(|| {
+            ProjectError::InvalidSpec(
+                "設定資料識別子の採番上限に到達したため新規作成できません".to_string(),
+            )
+        })?;
     }
 }
 
@@ -1025,7 +1246,7 @@ fn validate_adoption_version_exists(
         || bible
             .revisions
             .iter()
-            .any(|r| r.entry_id == entry.entry_id && r.version_number == target_ver);
+            .any(|r| r.entry_id.trim() == entry.entry_id.trim() && r.version_number == target_ver);
     if !exists {
         return Err(ProjectError::InvalidSpec(format!(
             "対象設定 '{}' に版 v{target_ver} は存在しません",
@@ -1038,16 +1259,59 @@ fn validate_adoption_version_exists(
 fn parse_revision_version_suffix(version_id: &str) -> Option<u32> {
     version_id
         .rsplit_once("_v")
+        .filter(|(_, num)| !num.is_empty() && num.bytes().all(|b| b.is_ascii_digit()))
         .and_then(|(_, num)| num.parse::<u32>().ok())
+        .filter(|&ver| ver > 0)
 }
 
 pub fn propose_bible_change(
     bible: &mut ProjectBibleDocument,
-    req: ProposeBibleChangeRequest,
+    mut req: ProposeBibleChangeRequest,
 ) -> Result<ProposeBibleChangeOutcome, ProjectError> {
+    if let Some(ref key) = req.idempotency_key {
+        validate_single_line_field("idempotency_key", key)?;
+    }
+    if let Some(ref tid) = req.target_entry_id {
+        validate_single_line_field("target_entry_id", tid)?;
+        let trimmed = tid.trim();
+        if trimmed.is_empty() {
+            return Err(ProjectError::InvalidSpec(
+                "target_entry_id は空白のみにできません".to_string(),
+            ));
+        }
+        req.target_entry_id = Some(trimmed.to_string());
+    }
+    if let Some(ref sid) = req.target_scope_id {
+        validate_single_line_field("target_scope_id", sid)?;
+        req.target_scope_id = normalize_optional_non_empty(Some(sid.as_str())).map(str::to_string);
+    }
+    if let Some(ref bh) = req.base_revision_hash {
+        validate_single_line_field("base_revision_hash", bh)?;
+        let trimmed = bh.trim();
+        if trimmed.is_empty() {
+            return Err(ProjectError::InvalidSpec(
+                "base_revision_hash は空白のみにできません".to_string(),
+            ));
+        }
+        req.base_revision_hash = Some(trimmed.to_string());
+    }
+    validate_multiline_field("reason", &req.reason)?;
+    validate_multiline_field("source_label", &req.source_label)?;
+    validate_multiline_field("now_iso", &req.now_iso)?;
+    validate_proposal_payload_hygiene(
+        &req.payload,
+        matches!(
+            req.operation,
+            BibleProposalOperation::CreateEntry | BibleProposalOperation::UpdateEntry
+        ),
+    )?;
+    if let Some(ref mut title) = req.payload.title {
+        *title = title.trim().to_string();
+    }
+
     let idem_key = compute_proposal_idempotency_key(&req);
     if let Some(existing) = bible.proposals.iter().find(|p| {
-        p.idempotency_key == idem_key
+        p.idempotency_key.trim() == idem_key
             && matches!(
                 p.status,
                 BibleProposalStatus::Pending
@@ -1103,7 +1367,7 @@ pub fn propose_bible_change(
             let entry = bible
                 .entries
                 .iter()
-                .find(|e| e.entry_id == target_id)
+                .find(|e| e.entry_id.trim() == target_id)
                 .ok_or_else(|| {
                     ProjectError::InvalidSpec(format!("対象の設定が見つかりません: {target_id}"))
                 })?;
@@ -1136,7 +1400,7 @@ pub fn propose_bible_change(
             let entry = bible
                 .entries
                 .iter()
-                .find(|e| e.entry_id == target_id)
+                .find(|e| e.entry_id.trim() == target_id)
                 .ok_or_else(|| {
                     ProjectError::InvalidSpec(format!("対象の設定が見つかりません: {target_id}"))
                 })?;
@@ -1158,7 +1422,9 @@ pub fn propose_bible_change(
             let scope_id =
                 resolve_adoption_scope_id(bible, adopt_kind, req.target_scope_id.as_deref());
             let prev = bible.adoptions.iter().find(|a| {
-                a.entry_id == target_id && a.scope_kind == adopt_kind && a.scope_id == scope_id
+                a.entry_id.trim() == target_id
+                    && a.scope_kind == adopt_kind
+                    && a.scope_id.trim() == scope_id
             });
             let before_str = prev
                 .map(|a| format!("v{}", a.adopted_version_number))
@@ -1175,7 +1441,7 @@ pub fn propose_bible_change(
                 let entry = bible
                     .entries
                     .iter()
-                    .find(|e| e.entry_id == *target_id)
+                    .find(|e| e.entry_id.trim() == target_id.as_str())
                     .ok_or_else(|| {
                         ProjectError::InvalidSpec(format!(
                             "対象の設定が見つかりません: {target_id}"
@@ -1192,7 +1458,18 @@ pub fn propose_bible_change(
             })?;
             let mode = req.payload.casting_mode.unwrap_or(BibleCastingMode::Set);
             let after_val = match mode {
-                BibleCastingMode::Set => req.payload.casting_value.clone().unwrap_or_default(),
+                BibleCastingMode::Set => req
+                    .payload
+                    .casting_value
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        ProjectError::InvalidSpec(
+                            "場面例外（上書き指定）には casting_value が必要です".to_string(),
+                        )
+                    })?
+                    .to_string(),
                 BibleCastingMode::Exclude => "（意図的に除外）".to_string(),
             };
             diff_fields.push(BibleFieldDiff {
@@ -1204,8 +1481,7 @@ pub fn propose_bible_change(
         }
     }
 
-    let proposal_id = format!("prop_{}", bible.next_proposal_seq);
-    bible.next_proposal_seq = bible.next_proposal_seq.saturating_add(1);
+    let proposal_id = allocate_next_proposal_id(bible)?;
     let proposal = BibleChangeProposal {
         proposal_id,
         idempotency_key: idem_key,
@@ -1242,12 +1518,21 @@ pub fn decide_bible_proposal(
     bible: &mut ProjectBibleDocument,
     req: DecideBibleProposalRequest,
 ) -> Result<BibleChangeProposal, ProjectError> {
+    validate_single_line_field("proposal_id", &req.proposal_id)?;
+    validate_multiline_field("note", &req.note)?;
+    validate_multiline_field("now_iso", &req.now_iso)?;
+    let target_proposal_id = req.proposal_id.trim();
+    if target_proposal_id.is_empty() {
+        return Err(ProjectError::InvalidSpec(
+            "proposal_id は空白のみにできません".to_string(),
+        ));
+    }
     let idx = bible
         .proposals
         .iter()
-        .position(|p| p.proposal_id == req.proposal_id)
+        .position(|p| p.proposal_id.trim() == target_proposal_id)
         .ok_or_else(|| {
-            ProjectError::InvalidSpec(format!("変更提案が見つかりません: {}", req.proposal_id))
+            ProjectError::InvalidSpec(format!("変更提案が見つかりません: {target_proposal_id}"))
         })?;
 
     let current_status = bible.proposals[idx].status;
@@ -1281,14 +1566,21 @@ pub fn decide_bible_proposal(
                 let tid = bible.proposals[idx]
                     .target_entry_id
                     .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
                     .ok_or_else(|| ProjectError::InvalidSpec("対象設定がありません".to_string()))?;
                 let entry = bible
                     .entries
                     .iter()
-                    .find(|e| e.entry_id == tid)
+                    .find(|e| e.entry_id.trim() == tid)
                     .ok_or_else(|| {
                         ProjectError::InvalidSpec(format!("対象の設定が見つかりません: {tid}"))
                     })?;
+                if !entry.is_visible_to_project(&bible.scope) {
+                    return Err(ProjectError::InvalidSpec(
+                        "別作品の設定資料は再確認（競合解消）の対象にできません".to_string(),
+                    ));
+                }
                 (
                     Some(compute_entry_revision_hash(entry)),
                     compute_diff_for_entry(entry, &bible.proposals[idx].payload),
@@ -1323,17 +1615,68 @@ pub fn decide_bible_proposal(
             }
 
             let op = bible.proposals[idx].operation;
-            let payload = bible.proposals[idx].payload.clone();
-            let target_entry_id = bible.proposals[idx].target_entry_id.clone();
+            let mut payload = bible.proposals[idx].payload.clone();
+            let target_entry_id = match bible.proposals[idx].target_entry_id.as_deref() {
+                Some(raw) => {
+                    validate_single_line_field("target_entry_id", raw)?;
+                    let trimmed = raw.trim();
+                    if trimmed.is_empty() {
+                        return Err(ProjectError::InvalidSpec(
+                            "target_entry_id は空白のみにできません".to_string(),
+                        ));
+                    }
+                    Some(trimmed.to_string())
+                }
+                None => None,
+            };
             let target_scope_kind = bible.proposals[idx].target_scope_kind;
-            let target_scope_id = bible.proposals[idx].target_scope_id.clone();
-            let base_hash = bible.proposals[idx].base_revision_hash.clone();
+            let target_scope_id = match bible.proposals[idx].target_scope_id.as_deref() {
+                Some(raw) => {
+                    validate_single_line_field("target_scope_id", raw)?;
+                    normalize_optional_non_empty(Some(raw)).map(str::to_string)
+                }
+                None => None,
+            };
+            let base_hash = match bible.proposals[idx].base_revision_hash.as_deref() {
+                Some(raw) => {
+                    validate_single_line_field("base_revision_hash", raw)?;
+                    let trimmed = raw.trim();
+                    if trimmed.is_empty() {
+                        return Err(ProjectError::InvalidSpec(
+                            "base_revision_hash は空白のみにできません".to_string(),
+                        ));
+                    }
+                    Some(trimmed.to_string())
+                }
+                None => None,
+            };
             let reason = bible.proposals[idx].reason.clone();
+            validate_multiline_field("reason", &reason)?;
+            validate_proposal_payload_hygiene(
+                &payload,
+                matches!(
+                    op,
+                    BibleProposalOperation::CreateEntry | BibleProposalOperation::UpdateEntry
+                ),
+            )?;
+            if let Some(ref mut title) = payload.title {
+                *title = title.trim().to_string();
+            }
 
             let undo_snapshot = match op {
                 BibleProposalOperation::CreateEntry => {
-                    let entry_id = format!("entry_{}", bible.next_entry_seq);
-                    bible.next_entry_seq = bible.next_entry_seq.saturating_add(1);
+                    let title = payload
+                        .title
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(|| {
+                            ProjectError::InvalidSpec(
+                                "新規登録提案には名称（title）が必要です".to_string(),
+                            )
+                        })?
+                        .to_string();
+                    let entry_id = allocate_next_entry_id(bible)?;
                     let mut created = BibleEntrySnapshot {
                         entry_id: entry_id.clone(),
                         kind: payload.kind.unwrap_or(BibleEntryKind::Custom),
@@ -1341,7 +1684,7 @@ pub fn decide_bible_proposal(
                         owner_project_id: bible.scope.project_id.clone(),
                         owner_series_id: bible.scope.series_id.clone(),
                         shared_scope_id: bible.scope.shared_scope_id.clone(),
-                        title: payload.title.clone().unwrap_or_default(),
+                        title,
                         disambiguation_tag: payload.disambiguation_tag.clone().unwrap_or_default(),
                         summary: payload.summary.clone().unwrap_or_default(),
                         rules: payload.rules.clone().unwrap_or_default(),
@@ -1390,7 +1733,7 @@ pub fn decide_bible_proposal(
                     let e_idx = bible
                         .entries
                         .iter()
-                        .position(|e| e.entry_id == tid)
+                        .position(|e| e.entry_id.trim() == tid)
                         .ok_or_else(|| {
                             ProjectError::InvalidSpec(format!("対象の設定が見つかりません: {tid}"))
                         })?;
@@ -1414,7 +1757,15 @@ pub fn decide_bible_proposal(
                         }
                     }
                     let previous_entry = bible.entries[e_idx].clone();
-                    let next_ver = previous_entry.current_version_number.saturating_add(1);
+                    let next_ver = previous_entry
+                        .current_version_number
+                        .checked_add(1)
+                        .ok_or_else(|| {
+                            ProjectError::InvalidSpec(
+                                "設定資料の版番号が上限に到達しているため更新できません"
+                                    .to_string(),
+                            )
+                        })?;
                     let entry = &mut bible.entries[e_idx];
                     if let Some(v) = payload.title {
                         entry.title = v;
@@ -1475,7 +1826,7 @@ pub fn decide_bible_proposal(
                     let entry = bible
                         .entries
                         .iter()
-                        .find(|e| e.entry_id == tid)
+                        .find(|e| e.entry_id.trim() == tid)
                         .ok_or_else(|| {
                             ProjectError::InvalidSpec(format!("対象の設定が見つかりません: {tid}"))
                         })?;
@@ -1494,7 +1845,9 @@ pub fn decide_bible_proposal(
                         resolve_adoption_scope_id(bible, adopt_kind, target_scope_id.as_deref());
 
                     let existing_pos = bible.adoptions.iter().position(|a| {
-                        a.entry_id == tid && a.scope_kind == adopt_kind && a.scope_id == scope_id
+                        a.entry_id.trim() == tid
+                            && a.scope_kind == adopt_kind
+                            && a.scope_id.trim() == scope_id
                     });
                     let previous_adoption = existing_pos.map(|i| bible.adoptions[i].clone());
                     if previous_adoption.as_ref().is_some_and(|a| a.pinned) && !req.allow_unpin {
@@ -1538,7 +1891,7 @@ pub fn decide_bible_proposal(
                         let entry = bible
                             .entries
                             .iter()
-                            .find(|e| e.entry_id == *tid)
+                            .find(|e| e.entry_id.trim() == tid.as_str())
                             .ok_or_else(|| {
                                 ProjectError::InvalidSpec(format!(
                                     "対象の設定が見つかりません: {tid}"
@@ -1554,11 +1907,26 @@ pub fn decide_bible_proposal(
                         ProjectError::InvalidSpec("場面例外の項目がありません".to_string())
                     })?;
                     let mode = payload.casting_mode.unwrap_or(BibleCastingMode::Set);
+                    let value = match mode {
+                        BibleCastingMode::Set => payload
+                            .casting_value
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .ok_or_else(|| {
+                                ProjectError::InvalidSpec(
+                                    "場面例外（上書き指定）には casting_value が必要です"
+                                        .to_string(),
+                                )
+                            })?
+                            .to_string(),
+                        BibleCastingMode::Exclude => payload.casting_value.unwrap_or_default(),
+                    };
                     let level = target_scope_kind.unwrap_or(BibleCastingScopeLevel::Cut);
                     let scope_id =
                         resolve_target_scope_id(bible, level, target_scope_id.as_deref());
                     let existing_pos = bible.casting_overrides.iter().position(|o| {
-                        o.scope_kind == level && o.scope_id == scope_id && o.slot == slot
+                        o.scope_kind == level && o.scope_id.trim() == scope_id && o.slot == slot
                     });
                     let previous_override =
                         existing_pos.map(|i| bible.casting_overrides[i].clone());
@@ -1567,7 +1935,7 @@ pub fn decide_bible_proposal(
                         scope_id: scope_id.clone(),
                         slot,
                         mode,
-                        value: payload.casting_value.unwrap_or_default(),
+                        value,
                         reason,
                         entry_id: target_entry_id,
                     };
@@ -1668,6 +2036,12 @@ pub fn decide_bible_proposal(
                             .as_deref()
                             .and_then(parse_revision_version_suffix)
                     });
+                    if expected_ver.is_none() && snap.applied_entry_hash.is_none() {
+                        return Err(ProjectError::InvalidSpec(
+                            "取り消し用の適用版番号およびハッシュを確認できないため、安全のため取り消しを停止しました"
+                                .to_string(),
+                        ));
+                    }
                     if let Some(ver) = expected_ver {
                         if live.current_version_number != ver {
                             return Err(ProjectError::InvalidSpec(
@@ -1777,25 +2151,33 @@ pub fn preview_bible_external_send(
     bible: &ProjectBibleDocument,
     req: &ExternalSendPreviewRequest,
 ) -> Result<ExternalSendPreviewResult, ProjectError> {
-    if req.selected_entry_ids.is_empty() {
+    let selected: BTreeSet<&str> = req
+        .selected_entry_ids
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if selected.is_empty() {
         return Err(ProjectError::InvalidSpec(
             "外部送信の対象が 0 件です。送信する項目を 1 件以上明示選択してください。".to_string(),
         ));
     }
 
-    let episode_id = req
-        .episode_id
-        .as_deref()
-        .or(bible.scope.episode_id.as_deref());
-    let scene_id = req.scene_id.as_deref();
-    let cut_id = req.cut_id.as_deref();
-    let selected: BTreeSet<&str> = req.selected_entry_ids.iter().map(String::as_str).collect();
+    let episode_id = normalize_optional_non_empty(req.episode_id.as_deref())
+        .or_else(|| normalize_optional_non_empty(bible.scope.episode_id.as_deref()));
+    let scene_id = normalize_optional_non_empty(req.scene_id.as_deref());
+    let cut_id = normalize_optional_non_empty(req.cut_id.as_deref());
 
     let mut outgoing_entries = Vec::new();
     let mut excluded_items = Vec::new();
+    let mut matched_selected_ids: BTreeSet<&str> = BTreeSet::new();
 
     for entry in &bible.entries {
-        let is_selected = selected.contains(entry.entry_id.as_str());
+        let trimmed_entry_id = entry.entry_id.trim();
+        let is_selected = selected.contains(trimmed_entry_id);
+        if is_selected {
+            matched_selected_ids.insert(trimmed_entry_id);
+        }
         if !entry.is_visible_to_project(&bible.scope) {
             excluded_items.push(ExternalSendExcludedItem {
                 entry_id: entry.entry_id.clone(),
@@ -1830,6 +2212,16 @@ pub fn preview_bible_external_send(
             continue;
         }
         outgoing_entries.push(resolved);
+    }
+
+    for selected_id in selected {
+        if !matched_selected_ids.contains(selected_id) {
+            excluded_items.push(ExternalSendExcludedItem {
+                entry_id: selected_id.to_string(),
+                reason: "not_found".to_string(),
+                label_ja: "該当する設定資料が見つかりません".to_string(),
+            });
+        }
     }
 
     Ok(ExternalSendPreviewResult {
