@@ -4,11 +4,14 @@ import {
   CheckCircle2,
   Columns2,
   Copy,
+  Download,
   FileText,
+  FileUp,
   Layers,
   Lock,
   Pause,
   Play,
+  Redo2,
   RotateCcw,
   Save,
   ShieldCheck,
@@ -16,9 +19,12 @@ import {
   SlidersHorizontal,
   SplitSquareHorizontal,
   Square,
+  Star,
+  Undo2,
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   blurFocusedTextEntryInModal,
   createDualBackdropCloseGuard,
@@ -41,6 +47,27 @@ import {
   type JointAngles,
   type Point2D,
 } from "./boneDeformEvalEngine";
+import {
+  type BoneEvalAbPair,
+  type BoneEvalHistoryStack,
+  type BoneEvalImportPolicy,
+  type BoneEvalShareFormat,
+  captureBoneHistorySnapshot,
+  captureComparisonSnapshot,
+  countAbDifferences,
+  createEmptyAbPair,
+  createEmptyBoneHistory,
+  exportBoneEvalByFormat,
+  filterAndSortSavedPoses,
+  loadFavoritePoseNamesByProject,
+  normalizeFavoriteScope,
+  parseBoneEvalImportJson,
+  pushBoneHistory,
+  redoBoneHistory,
+  saveFavoritePoseNamesByProject,
+  toggleFavoritePoseName,
+  undoBoneHistory,
+} from "./boneDeformEvalExport";
 import {
   boneDeformEvalActions,
   getBoneDeformEvalState,
@@ -523,6 +550,24 @@ export function BoneDeformEvalStudioModal({
   const [manualHandworkDraft, setManualHandworkDraft] = useState<string>(() =>
     String(projectState.manualHandworkMinutesPerScene),
   );
+  const projectScopeKey = normalizeFavoriteScope(projectId);
+  const [abByProject, setAbByProject] = useState<Record<string, BoneEvalAbPair>>({});
+  const [historyByProject, setHistoryByProject] = useState<Record<string, BoneEvalHistoryStack>>(
+    {},
+  );
+  const [favoritesByProject, setFavoritesByProject] = useState<Record<string, string[]>>(() =>
+    loadFavoritePoseNamesByProject(),
+  );
+  const [poseSearch, setPoseSearch] = useState("");
+  const [showShareDrawer, setShowShareDrawer] = useState(false);
+  const [shareFormat, setShareFormat] = useState<BoneEvalShareFormat>("markdown");
+  const [importPolicy, setImportPolicy] = useState<BoneEvalImportPolicy>("skip");
+  const [importDraft, setImportDraft] = useState("");
+  const [shareNotice, setShareNotice] = useState<string | null>(null);
+  const [shareError, setShareError] = useState<string | null>(null);
+  const importFileInputRef = useRef<HTMLInputElement | null>(null);
+  const showShareDrawerRef = useRef(showShareDrawer);
+  showShareDrawerRef.current = showShareDrawer;
   const skipManualBlurCommitRef = useRef(false);
   const copyTimerRef = useRef<number | null>(null);
   const copyReqIdRef = useRef(0);
@@ -624,6 +669,38 @@ export function BoneDeformEvalStudioModal({
 
   const report = useMemo(() => buildBoneEvaluationReport(projectState), [projectState]);
   const displayReuseCount = sliderDrafts.getValue("eval.reuseCount", report.effectiveReuseCount);
+
+  const currentAbPair = abByProject[projectScopeKey] ?? createEmptyAbPair();
+  const currentHistory = historyByProject[projectScopeKey] ?? createEmptyBoneHistory();
+  const currentFavoriteNames = useMemo(
+    () => favoritesByProject[projectScopeKey] ?? [],
+    [favoritesByProject, projectScopeKey],
+  );
+  const currentComparisonSnap = useMemo(
+    () => captureComparisonSnapshot(projectState),
+    [projectState],
+  );
+  const abDiffCount = useMemo(() => {
+    const otherSlot = currentAbPair.activeSlot === "A" ? currentAbPair.slotB : currentAbPair.slotA;
+    if (!otherSlot) return 0;
+    return countAbDifferences(currentComparisonSnap, otherSlot);
+  }, [currentAbPair, currentComparisonSnap]);
+
+  const filteredSortedPoses = useMemo(
+    () => filterAndSortSavedPoses(projectState.savedPoses, currentFavoriteNames, poseSearch),
+    [projectState.savedPoses, currentFavoriteNames, poseSearch],
+  );
+
+  const shareExportText = useMemo(
+    () =>
+      showShareDrawer
+        ? exportBoneEvalByFormat(shareFormat, projectState, currentFavoriteNames)
+        : "",
+    [showShareDrawer, shareFormat, projectState, currentFavoriteNames],
+  );
+
+  const canUndoBone = currentHistory.past.length > 0;
+  const canRedoBone = currentHistory.future.length > 0;
 
   const onCloseRef = useRef(onClose);
   useEffect(() => {
@@ -729,6 +806,12 @@ export function BoneDeformEvalStudioModal({
       return;
     }
     if (blurFocusedTextEntryInModal(dialogRef.current)) return;
+    if (showShareDrawerRef.current) {
+      setShowShareDrawer(false);
+      setShareNotice(null);
+      setShareError(null);
+      return;
+    }
     boneDeformEvalActions.setPlayingMotionLoop(false);
     onCloseRef.current();
   };
@@ -846,6 +929,203 @@ export function BoneDeformEvalStudioModal({
     }
   };
 
+  const recordHistoryBeforeChange = () => {
+    const snap = captureBoneHistorySnapshot(projectState);
+    setHistoryByProject((prev) => ({
+      ...prev,
+      [projectScopeKey]: pushBoneHistory(prev[projectScopeKey] ?? createEmptyBoneHistory(), snap),
+    }));
+  };
+
+  const applyHistorySnapshot = (snap: {
+    readonly liveAngles: JointAngles;
+    readonly sceneIndex: number;
+    readonly sceneAngles: JointAngles;
+    readonly sceneSleeveCorrection: number;
+    readonly sceneLocalNoteJa: string;
+  }) => {
+    boneDeformEvalActions.setLiveAngles(snap.liveAngles, projectId);
+    boneDeformEvalActions.editScenePose(
+      snap.sceneIndex,
+      {
+        angles: snap.sceneAngles,
+        sleeveCorrection: snap.sceneSleeveCorrection,
+        localNoteJa: snap.sceneLocalNoteJa,
+      },
+      projectId,
+    );
+  };
+
+  const handleUndoBone = () => {
+    if (!canUndoBone) return;
+    const currentSnap = captureBoneHistorySnapshot(projectState);
+    const res = undoBoneHistory(currentHistory, currentSnap);
+    if (!res.snapshot) return;
+    setHistoryByProject((prev) => ({ ...prev, [projectScopeKey]: res.stack }));
+    applyHistorySnapshot(res.snapshot);
+  };
+
+  const handleRedoBone = () => {
+    if (!canRedoBone) return;
+    const currentSnap = captureBoneHistorySnapshot(projectState);
+    const res = redoBoneHistory(currentHistory, currentSnap);
+    if (!res.snapshot) return;
+    setHistoryByProject((prev) => ({ ...prev, [projectScopeKey]: res.stack }));
+    applyHistorySnapshot(res.snapshot);
+  };
+
+  const handleSwitchAbSlot = (targetSlot: "A" | "B") => {
+    if (currentAbPair.activeSlot === targetSlot) return;
+    const liveSnap = captureComparisonSnapshot(projectState);
+    const updatedPair: BoneEvalAbPair =
+      currentAbPair.activeSlot === "A"
+        ? {
+            slotA: liveSnap,
+            slotB: currentAbPair.slotB ?? liveSnap,
+            activeSlot: targetSlot,
+          }
+        : {
+            slotA: currentAbPair.slotA ?? liveSnap,
+            slotB: liveSnap,
+            activeSlot: targetSlot,
+          };
+    setAbByProject((prev) => ({ ...prev, [projectScopeKey]: updatedPair }));
+    const destination = targetSlot === "A" ? updatedPair.slotA : updatedPair.slotB;
+    if (destination) {
+      recordHistoryBeforeChange();
+      boneDeformEvalActions.setLiveAngles(destination.liveAngles, projectId);
+      boneDeformEvalActions.editScenePose(
+        destination.sceneIndex,
+        {
+          angles: { elbowDeg: destination.sceneElbowDeg },
+          sleeveCorrection: destination.sceneSleeveCorrection,
+        },
+        projectId,
+      );
+    }
+  };
+
+  const handleTogglePoseFavorite = (poseNameJa: string) => {
+    setFavoritesByProject((prev) => {
+      const nextList = toggleFavoritePoseName(prev[projectScopeKey] ?? [], poseNameJa);
+      const nextMap = { ...prev, [projectScopeKey]: nextList };
+      saveFavoritePoseNamesByProject(nextMap);
+      return nextMap;
+    });
+  };
+
+  const handleCopyShareExport = async () => {
+    setShareError(null);
+    try {
+      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(shareExportText);
+        setShareNotice("クリップボードへコピーしました。");
+      } else {
+        setShareNotice("プレビュー欄から手動でコピーしてください。");
+      }
+    } catch {
+      setShareError("クリップボードへのコピーに失敗しました。");
+    }
+  };
+
+  const handleDownloadShareExport = () => {
+    setShareError(null);
+    try {
+      const ext = shareFormat === "markdown" ? "md" : shareFormat === "csv" ? "csv" : "json";
+      const mime =
+        shareFormat === "markdown"
+          ? "text/markdown;charset=utf-8"
+          : shareFormat === "csv"
+            ? "text/csv;charset=utf-8"
+            : "application/json;charset=utf-8";
+      const blob = new Blob([shareExportText], { type: mime });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `bone-deform-eval.${ext}`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      setShareNotice(`bone-deform-eval.${ext} を保存しました。`);
+    } catch {
+      setShareError("ファイルの保存に失敗しました。");
+    }
+  };
+
+  const handleApplyJsonImport = () => {
+    setShareError(null);
+    setShareNotice(null);
+    const res = parseBoneEvalImportJson(projectState.savedPoses, importDraft, importPolicy);
+    if (!res.ok) {
+      setShareError(res.error ?? "共有 JSON を読み込めませんでした。");
+      return;
+    }
+    const addedFavorites: string[] = [];
+    for (const pose of res.posesToAdd) {
+      const saveRes = boneDeformEvalActions.saveCurrentPose(
+        pose.nameJa,
+        pose.noteJa,
+        projectId,
+        pose.angles,
+      );
+      if (saveRes.ok && pose.favorite) {
+        addedFavorites.push(pose.nameJa);
+      }
+    }
+    if (addedFavorites.length > 0) {
+      setFavoritesByProject((prev) => {
+        let nextList = prev[projectScopeKey] ?? [];
+        for (const name of addedFavorites) {
+          if (!nextList.some((item) => item.toLowerCase() === name.toLowerCase())) {
+            nextList = [name, ...nextList];
+          }
+        }
+        const nextMap = { ...prev, [projectScopeKey]: nextList };
+        saveFavoritePoseNamesByProject(nextMap);
+        return nextMap;
+      });
+    }
+    if (res.scenesNormalized.length > 0) {
+      recordHistoryBeforeChange();
+      for (const s of res.scenesNormalized) {
+        const idx = projectState.scenes.findIndex((item) => item.titleJa === s.titleJa);
+        if (idx >= 0) {
+          boneDeformEvalActions.editScenePose(
+            idx,
+            { angles: s.angles, sleeveCorrection: s.sleeveCorrection },
+            projectId,
+          );
+        }
+      }
+    }
+    const parts = [
+      `追加 ${res.addedCount}`,
+      `別名 ${res.renamedCount}`,
+      `見送り ${res.skippedCount}`,
+    ];
+    if (res.protectedLockedCount > 0) {
+      parts.push(`不変保護 ${res.protectedLockedCount}`);
+    }
+    if (res.sanitizedCount > 0) {
+      parts.push(`補正 ${res.sanitizedCount}`);
+    }
+    setShareNotice(`取り込み完了（${parts.join(" / ")}）`);
+    setImportDraft("");
+  };
+
+  const handlePickImportFile = async (file: File | null) => {
+    if (!file) return;
+    setShareError(null);
+    try {
+      const text = await file.text();
+      setImportDraft(text);
+      setShareNotice("共有ファイルを読み込み欄へ反映しました。「読込」で確定します。");
+    } catch {
+      setShareError("ファイルの読み込みに失敗しました。");
+    }
+  };
+
   const jointSliders: ReadonlyArray<{
     key: keyof JointAngles;
     labelJa: string;
@@ -857,7 +1137,7 @@ export function BoneDeformEvalStudioModal({
     { key: "wristDeg", labelJa: "手首の角度", min: -60, max: 45 },
   ];
 
-  return (
+  const modalNode = (
     <div
       data-testid="bone-deform-eval-studio-modal"
       role="dialog"
@@ -916,10 +1196,52 @@ export function BoneDeformEvalStudioModal({
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              data-testid="bone-undo-btn"
+              disabled={!canUndoBone}
+              onClick={handleUndoBone}
+              title="直前の調整操作を取り消し"
+              aria-label="評価調整を取り消し"
+              className="flex h-[26px] shrink-0 items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
+            >
+              <Undo2 className="h-3 w-3" />
+              <span>戻す</span>
+            </button>
+            <button
+              type="button"
+              data-testid="bone-redo-btn"
+              disabled={!canRedoBone}
+              onClick={handleRedoBone}
+              title="取り消した調整操作をやり直し"
+              aria-label="評価調整をやり直し"
+              className="flex h-[26px] shrink-0 items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
+            >
+              <Redo2 className="h-3 w-3" />
+              <span>進む</span>
+            </button>
+            <button
+              type="button"
+              data-testid="bone-share-toggle-btn"
+              aria-expanded={showShareDrawer}
+              onClick={() => {
+                setShowShareDrawer((prev) => !prev);
+                setShareNotice(null);
+                setShareError(null);
+              }}
+              className={`flex h-[26px] shrink-0 items-center gap-1 rounded-[3px] border px-2 text-[10px] font-medium ${
+                showShareDrawer
+                  ? "border-[var(--accent-focus)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
+                  : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              }`}
+            >
+              <Download className="h-3 w-3" />
+              <span>台帳・共有</span>
+            </button>
             <span
               data-testid="bone-local-safe-badge"
-              className="inline-flex items-center gap-1 rounded-[3px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-2 py-0.5 text-[10px] font-medium text-[var(--tone-emerald-fg)]"
+              className="hidden items-center gap-1 rounded-[3px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-2 py-0.5 text-[10px] font-medium text-[var(--tone-emerald-fg)] xl:inline-flex"
             >
               <ShieldCheck className="h-3 w-3 shrink-0" />
               <span>ローカル完結・元絵保護（外部送信 0 件）</span>
@@ -954,6 +1276,7 @@ export function BoneDeformEvalStudioModal({
                   data-testid={`bone-motion-preset-${preset.id}`}
                   onClick={() => {
                     if (projectState.activeMotionPreset === preset.id) return;
+                    recordHistoryBeforeChange();
                     boneDeformEvalActions.applyMotionPreset(preset.id, projectId);
                   }}
                   className={`rounded-[3px] border px-2.5 py-1 text-[10.5px] font-semibold transition-colors ${
@@ -1100,6 +1423,161 @@ export function BoneDeformEvalStudioModal({
           </div>
         )}
 
+        {/* 開閉式 3 形式共有・JSON 安全取込引き出し */}
+        {showShareDrawer && (
+          <div
+            data-testid="bone-share-drawer"
+            className="w-full min-w-0 max-w-full shrink-0 space-y-1.5 overflow-hidden border-b border-[var(--border-default)] bg-[var(--bg-subbar)] px-3.5 py-2"
+          >
+            <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+              <div className="flex shrink-0 items-center gap-1">
+                {(
+                  [
+                    { id: "markdown", label: "Markdown" },
+                    { id: "csv", label: "CSV" },
+                    { id: "json", label: "JSON" },
+                  ] as const
+                ).map((fmt) => (
+                  <button
+                    key={fmt.id}
+                    type="button"
+                    data-testid={`bone-export-format-${fmt.id}`}
+                    onClick={() => setShareFormat(fmt.id)}
+                    className={`h-[24px] shrink-0 rounded-[3px] border px-2 text-[10px] font-medium ${
+                      shareFormat === fmt.id
+                        ? "border-[var(--accent-focus)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
+                        : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                    }`}
+                  >
+                    {fmt.label}
+                  </button>
+                ))}
+              </div>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  data-testid="bone-export-copy-btn"
+                  onClick={() => void handleCopyShareExport()}
+                  className="flex h-[24px] shrink-0 items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                >
+                  <Copy className="h-3 w-3" />
+                  <span>コピー</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="bone-export-download-btn"
+                  onClick={handleDownloadShareExport}
+                  className="flex h-[24px] shrink-0 items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                >
+                  <Download className="h-3 w-3" />
+                  <span>保存</span>
+                </button>
+                <button
+                  type="button"
+                  aria-label="台帳・共有パネルを閉じる"
+                  onClick={() => setShowShareDrawer(false)}
+                  className="flex h-[24px] w-[24px] shrink-0 items-center justify-center rounded-[3px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </div>
+            </div>
+
+            <pre
+              data-testid="bone-export-preview"
+              className="m-0 max-h-[84px] w-full min-w-0 max-w-full overflow-auto break-all whitespace-pre-wrap rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 font-mono text-[10px] leading-relaxed text-[var(--text-secondary)]"
+            >
+              {shareExportText}
+            </pre>
+
+            <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+              <div className="flex shrink-0 items-center gap-1.5">
+                <label
+                  htmlFor="bone-import-policy"
+                  className="shrink-0 text-[10px] font-medium text-[var(--text-secondary)]"
+                >
+                  重複時
+                </label>
+                <select
+                  id="bone-import-policy"
+                  data-testid="bone-import-policy"
+                  value={importPolicy}
+                  onChange={(e) => setImportPolicy(e.target.value as BoneEvalImportPolicy)}
+                  className="h-[24px] rounded-[3px] border border-[var(--select-border)] bg-[var(--select-bg)] px-1.5 text-[10px] text-[var(--select-fg)] outline-none focus:border-[var(--accent-focus)]"
+                >
+                  <option value="skip">無視</option>
+                  <option value="overwrite">上書き</option>
+                  <option value="rename">別名追加</option>
+                </select>
+              </div>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <input
+                  ref={importFileInputRef}
+                  type="file"
+                  accept=".json,application/json"
+                  className="hidden"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0] ?? null;
+                    void handlePickImportFile(file);
+                    e.target.value = "";
+                  }}
+                />
+                <button
+                  type="button"
+                  data-testid="bone-import-file-btn"
+                  onClick={() => importFileInputRef.current?.click()}
+                  className="flex h-[24px] shrink-0 items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                >
+                  <FileUp className="h-3 w-3" />
+                  <span>ファイル</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="bone-import-apply-btn"
+                  onClick={handleApplyJsonImport}
+                  className="h-[24px] shrink-0 rounded-[3px] border border-transparent bg-[var(--accent-focus)] px-2.5 text-[10px] font-semibold text-[var(--accent-on-solid)] enabled:hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)]"
+                >
+                  読込
+                </button>
+              </div>
+            </div>
+
+            <textarea
+              data-testid="bone-import-textarea"
+              value={importDraft}
+              onChange={(e) => {
+                setImportDraft(e.target.value);
+                setShareError(null);
+              }}
+              onKeyDown={(e) => {
+                if (isImeComposingKeyEvent(e)) return;
+              }}
+              rows={2}
+              placeholder="共有 JSON データを貼り付けて「読込」を押してください（既存の採用済み姿勢は保護されます）"
+              className="w-full min-w-0 max-w-full rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1 font-mono text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
+            />
+
+            {shareNotice && (
+              <p
+                role="status"
+                data-testid="bone-share-notice"
+                className="m-0 rounded-[3px] border border-[var(--tone-emerald-border)] bg-[var(--tone-emerald-bg)] px-2 py-1 text-[10px] text-[var(--tone-emerald-fg)]"
+              >
+                {shareNotice}
+              </p>
+            )}
+            {shareError && (
+              <p
+                role="alert"
+                data-testid="bone-share-error"
+                className="m-0 rounded-[3px] border border-[var(--btn-danger-border)] bg-[var(--btn-danger-bg)] px-2 py-1 text-[10px] text-[var(--btn-danger-fg)]"
+              >
+                {shareError}
+              </p>
+            )}
+          </div>
+        )}
+
         {/* メイン 2 カラム */}
         <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-y-auto p-3.5 lg:grid-cols-[minmax(0,1.25fr)_minmax(360px,1fr)]">
           {/* 左カラム: 3方式比較ステージ + 関節角度コントローラ */}
@@ -1235,15 +1713,58 @@ export function BoneDeformEvalStudioModal({
                   <SlidersHorizontal className="h-3.5 w-3.5 text-[var(--accent-focus)]" />
                   <span>肩・ひじ・手首の関節操作（リアルタイム3方式比較）</span>
                 </span>
-                <button
-                  type="button"
-                  data-testid="bone-reset-angles-btn"
-                  onClick={() => boneDeformEvalActions.applyMotionPreset("rest", projectId)}
-                  className="flex items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-0.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                >
-                  <RotateCcw className="h-3 w-3" />
-                  <span>基準姿勢へ戻す</span>
-                </button>
+                <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                  <div className="flex shrink-0 items-center overflow-hidden rounded-[3px] border border-[var(--border-default)]">
+                    <button
+                      type="button"
+                      data-testid="bone-ab-slot-a-btn"
+                      aria-pressed={currentAbPair.activeSlot === "A"}
+                      onClick={() => handleSwitchAbSlot("A")}
+                      className={`px-2 py-0.5 text-[10px] font-semibold ${
+                        currentAbPair.activeSlot === "A"
+                          ? "bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
+                          : "bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                      }`}
+                    >
+                      A案
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="bone-ab-slot-b-btn"
+                      aria-pressed={currentAbPair.activeSlot === "B"}
+                      onClick={() => handleSwitchAbSlot("B")}
+                      className={`border-l border-[var(--border-default)] px-2 py-0.5 text-[10px] font-semibold ${
+                        currentAbPair.activeSlot === "B"
+                          ? "bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
+                          : "bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                      }`}
+                    >
+                      B案
+                    </button>
+                  </div>
+                  <span
+                    data-testid="bone-ab-diff-badge"
+                    className={`shrink-0 rounded-[2px] border px-1.5 py-0.5 font-mono text-[10px] tabular-nums ${
+                      abDiffCount > 0
+                        ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                        : "border-[var(--border-subtle)] bg-[var(--bg-panel)] text-[var(--text-secondary)]"
+                    }`}
+                  >
+                    差分 {abDiffCount}項目
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="bone-reset-angles-btn"
+                    onClick={() => {
+                      recordHistoryBeforeChange();
+                      boneDeformEvalActions.applyMotionPreset("rest", projectId);
+                    }}
+                    className="flex shrink-0 items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 py-0.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  >
+                    <RotateCcw className="h-3 w-3" />
+                    <span>基準姿勢へ戻す</span>
+                  </button>
+                </div>
               </div>
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
                 {jointSliders.map((slider) => (
@@ -1270,8 +1791,10 @@ export function BoneDeformEvalStudioModal({
                         `joint.${slider.key}`,
                         projectState.liveAngles[slider.key],
                         undefined,
-                        (val) =>
-                          boneDeformEvalActions.setLiveAngles({ [slider.key]: val }, projectId),
+                        (val) => {
+                          recordHistoryBeforeChange();
+                          boneDeformEvalActions.setLiveAngles({ [slider.key]: val }, projectId);
+                        },
                       )}
                       className="w-full accent-[var(--accent-focus)]"
                     />
@@ -1390,54 +1913,108 @@ export function BoneDeformEvalStudioModal({
 
                 {/* 採用済み姿勢一覧と別場面への適用 */}
                 <div className="flex flex-col gap-1.5 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-2">
-                  <div className="flex items-center justify-between text-[10.5px] font-semibold text-[var(--text-primary)]">
+                  <div className="flex flex-wrap items-center justify-between gap-1 text-[10.5px] font-semibold text-[var(--text-primary)]">
                     <span>採用済み姿勢ライブラリ（不変保護）</span>
-                    <span className="font-mono text-[10px] text-[var(--text-secondary)]">
-                      実再利用 {projectState.actualReuseCount} 回
+                    <span className="flex items-center gap-2 font-mono text-[10px] font-normal text-[var(--text-secondary)]">
+                      <span data-testid="bone-pose-count">
+                        表示 {filteredSortedPoses.length} / {projectState.savedPoses.length} 件
+                      </span>
+                      <span>実再利用 {projectState.actualReuseCount} 回</span>
                     </span>
                   </div>
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <input
+                      type="search"
+                      data-testid="bone-pose-search-input"
+                      value={poseSearch}
+                      onChange={(e) => setPoseSearch(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (isImeComposingKeyEvent(e)) return;
+                      }}
+                      placeholder="姿勢名・メモで検索..."
+                      className="h-[24px] min-w-0 flex-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
+                    />
+                    {poseSearch.trim().length > 0 && (
+                      <button
+                        type="button"
+                        data-testid="bone-pose-search-clear-btn"
+                        onClick={() => setPoseSearch("")}
+                        className="h-[24px] shrink-0 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                      >
+                        解除
+                      </button>
+                    )}
+                  </div>
                   <div className="flex flex-col gap-1">
-                    {projectState.savedPoses.map((pose) => {
-                      const selected = pose.poseId === effectiveSelectedPoseId;
-                      return (
-                        <div
-                          key={pose.poseId}
-                          className={`flex items-center justify-between gap-2 rounded-[3px] border px-2 py-1.5 text-[10px] ${
-                            selected
-                              ? "border-[var(--accent-focus)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
-                              : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)]"
-                          }`}
-                        >
-                          <button
-                            type="button"
-                            onClick={() => setSelectedPoseId(pose.poseId)}
-                            className="flex min-w-0 flex-1 flex-col text-left"
+                    {filteredSortedPoses.length === 0 ? (
+                      <p
+                        data-testid="bone-pose-empty"
+                        className="m-0 rounded-[3px] border border-dashed border-[var(--border-subtle)] px-2 py-2 text-center text-[10px] text-[var(--text-secondary)]"
+                      >
+                        条件に一致する採用済み姿勢がありません。
+                      </p>
+                    ) : (
+                      filteredSortedPoses.map((pose, idx) => {
+                        const selected = pose.poseId === effectiveSelectedPoseId;
+                        const isFav = currentFavoriteNames.some(
+                          (n) => n.toLowerCase() === pose.nameJa.trim().toLowerCase(),
+                        );
+                        return (
+                          <div
+                            key={pose.poseId}
+                            data-testid={`bone-pose-row-${idx}`}
+                            className={`flex items-center justify-between gap-1.5 rounded-[3px] border px-2 py-1.5 text-[10px] ${
+                              selected
+                                ? "border-[var(--accent-focus)] bg-[var(--tone-blue-bg)] text-[var(--tone-blue-fg)]"
+                                : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)]"
+                            }`}
                           >
-                            <span className="flex items-center gap-1 font-semibold">
-                              <Lock className="h-3 w-3 shrink-0" />
-                              <span className="truncate">{pose.nameJa}</span>
-                            </span>
-                            <span className="truncate font-mono text-[10px]">
-                              肩 {pose.angles.shoulderDeg}° / ひじ {pose.angles.elbowDeg}° / 手首{" "}
-                              {pose.angles.wristDeg}°
-                            </span>
-                          </button>
-                          <button
-                            type="button"
-                            data-testid="bone-test-overwrite-guard-btn"
-                            onClick={() =>
-                              boneDeformEvalActions.attemptOverwriteSavedPose(
-                                pose.poseId,
-                                projectId,
-                              )
-                            }
-                            className="shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
-                          >
-                            保護確認
-                          </button>
-                        </div>
-                      );
-                    })}
+                            <button
+                              type="button"
+                              data-testid={`bone-pose-fav-${idx}`}
+                              aria-pressed={isFav}
+                              aria-label={`${pose.nameJa}を${isFav ? "お気に入り解除" : "お気に入り登録"}`}
+                              title={isFav ? "お気に入り解除" : "先頭へお気に入り固定"}
+                              onClick={() => handleTogglePoseFavorite(pose.nameJa)}
+                              className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-[2px] border ${
+                                isFav
+                                  ? "border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] text-[var(--tone-amber-fg)]"
+                                  : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                              }`}
+                            >
+                              <Star className={`h-3 w-3 ${isFav ? "fill-current" : ""}`} />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setSelectedPoseId(pose.poseId)}
+                              className="flex min-w-0 flex-1 flex-col text-left"
+                            >
+                              <span className="flex items-center gap-1 font-semibold">
+                                <Lock className="h-3 w-3 shrink-0" />
+                                <span className="truncate">{pose.nameJa}</span>
+                              </span>
+                              <span className="truncate font-mono text-[10px]">
+                                肩 {pose.angles.shoulderDeg}° / ひじ {pose.angles.elbowDeg}° / 手首{" "}
+                                {pose.angles.wristDeg}°
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              data-testid="bone-test-overwrite-guard-btn"
+                              onClick={() =>
+                                boneDeformEvalActions.attemptOverwriteSavedPose(
+                                  pose.poseId,
+                                  projectId,
+                                )
+                              }
+                              className="shrink-0 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                            >
+                              保護確認
+                            </button>
+                          </div>
+                        );
+                      })
+                    )}
                   </div>
                 </div>
 
@@ -1474,13 +2051,14 @@ export function BoneDeformEvalStudioModal({
                           <button
                             type="button"
                             data-testid={`bone-apply-scene-${idx}-btn`}
-                            onClick={() =>
+                            onClick={() => {
+                              recordHistoryBeforeChange();
                               boneDeformEvalActions.applyPoseToScene(
                                 effectiveSelectedPoseId,
                                 idx,
                                 projectId,
-                              )
-                            }
+                              );
+                            }}
                             className="shrink-0 rounded-[3px] border border-[var(--accent-focus)] bg-[var(--bg-panel)] px-2 py-0.5 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                           >
                             選択姿勢を適用
@@ -1515,12 +2093,14 @@ export function BoneDeformEvalStudioModal({
                             `scene.${projectState.activeSceneIndex}.elbow`,
                             activeScene.angles.elbowDeg,
                             undefined,
-                            (val) =>
+                            (val) => {
+                              recordHistoryBeforeChange();
                               boneDeformEvalActions.editScenePose(
                                 projectState.activeSceneIndex,
                                 { angles: { elbowDeg: val } },
                                 projectId,
-                              ),
+                              );
+                            },
                           )}
                           className="w-full accent-[var(--accent-focus)]"
                         />
@@ -1540,12 +2120,14 @@ export function BoneDeformEvalStudioModal({
                             `scene.${projectState.activeSceneIndex}.sleeve`,
                             Math.round(activeScene.sleeveCorrection * 100),
                             undefined,
-                            (val) =>
+                            (val) => {
+                              recordHistoryBeforeChange();
                               boneDeformEvalActions.editScenePose(
                                 projectState.activeSceneIndex,
                                 { sleeveCorrection: val / 100 },
                                 projectId,
-                              ),
+                              );
+                            },
                           )}
                           className="w-full accent-[var(--accent-focus)]"
                         />
@@ -1908,7 +2490,7 @@ export function BoneDeformEvalStudioModal({
                               projectId,
                             )
                           }
-                          className="shrink-0 rounded-[2px] border border-[var(--border-default)] px-1.5 py-0.5 text-[10px]"
+                          className="shrink-0 rounded-[2px] border border-[var(--select-border)] bg-[var(--select-bg)] px-1.5 py-0.5 text-[10px] text-[var(--select-fg)] outline-none focus:border-[var(--accent-focus)]"
                         >
                           {(
                             [
@@ -1981,4 +2563,11 @@ export function BoneDeformEvalStudioModal({
       </div>
     </div>
   );
+
+  const canPortal =
+    typeof window !== "undefined" &&
+    typeof window.getComputedStyle === "function" &&
+    typeof document !== "undefined" &&
+    Boolean(document.body);
+  return canPortal ? createPortal(modalNode, document.body) : modalNode;
 }
