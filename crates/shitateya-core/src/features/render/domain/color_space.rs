@@ -35,15 +35,30 @@ impl LinearRgba {
             linear_to_srgb_u8(self.r),
             linear_to_srgb_u8(self.g),
             linear_to_srgb_u8(self.b),
-            (self.a.clamp(0.0, 1.0) * 255.0).round() as u8,
+            (clamp_unit_finite(self.a) * 255.0).round() as u8,
         ]
+    }
+}
+
+#[inline]
+fn clamp_unit_finite(channel: f32) -> f32 {
+    if channel.is_nan() {
+        0.0
+    } else if !channel.is_finite() {
+        if channel.is_sign_positive() {
+            1.0
+        } else {
+            0.0
+        }
+    } else {
+        channel.clamp(0.0, 1.0)
     }
 }
 
 /// Converts a normalized sRGB channel (`0.0..=1.0`) to linear light (`0.0..=1.0`).
 #[inline]
 pub fn srgb_to_linear(channel: f32) -> f32 {
-    let c = channel.clamp(0.0, 1.0);
+    let c = clamp_unit_finite(channel);
     if c <= 0.04045 {
         c / 12.92
     } else {
@@ -54,7 +69,7 @@ pub fn srgb_to_linear(channel: f32) -> f32 {
 /// Converts a linear light channel (`0.0..=1.0`) to normalized sRGB (`0.0..=1.0`).
 #[inline]
 pub fn linear_to_srgb(channel: f32) -> f32 {
-    let c = channel.clamp(0.0, 1.0);
+    let c = clamp_unit_finite(channel);
     if c <= 0.003_130_8 {
         c * 12.92
     } else {
@@ -75,7 +90,15 @@ pub fn linear_to_srgb_u8(value: f32) -> u8 {
 /// Rec.709 relative luminance in linear light.
 #[inline]
 pub fn linear_luminance(color: LinearRgba) -> f32 {
-    0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b
+    let r = if color.r.is_finite() { color.r } else { 0.0 };
+    let g = if color.g.is_finite() { color.g } else { 0.0 };
+    let b = if color.b.is_finite() { color.b } else { 0.0 };
+    let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    if lum.is_finite() {
+        lum
+    } else {
+        0.0
+    }
 }
 
 /// Parses `#RGB`, `#RRGGBB`, or `#RRGGBBAA` into linear RGBA.
