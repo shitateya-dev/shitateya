@@ -425,6 +425,12 @@ impl MotionTrackManualOverrideSpec {
     pub fn evaluate_at(&self, local_time_ms: f64) -> Option<(f64, f64, f64)> {
         if !self.enabled
             || !local_time_ms.is_finite()
+            || !self.start_ms.is_finite()
+            || !self.end_ms.is_finite()
+            || !self.feather_ms.is_finite()
+            || self.start_ms < 0.0
+            || self.end_ms < self.start_ms
+            || self.feather_ms < 0.0
             || local_time_ms < self.start_ms
             || local_time_ms > self.end_ms
         {
@@ -446,7 +452,7 @@ impl MotionTrackManualOverrideSpec {
         let (ox, oy) = if self.keyframes.is_empty() {
             (self.offset_x, self.offset_y)
         } else {
-            interpolate_override_keyframes(&self.keyframes, local_time_ms)
+            interpolate_override_keyframes(&self.keyframes, local_time_ms)?
         };
         if !ox.is_finite() || !oy.is_finite() || !weight.is_finite() {
             return None;
@@ -455,14 +461,21 @@ impl MotionTrackManualOverrideSpec {
     }
 }
 
+fn lerp_finite(a: f64, b: f64, u: f64) -> f64 {
+    a * (1.0 - u) + b * u
+}
+
 fn interpolate_override_keyframes(
     keyframes: &[MotionTrackOverrideKeyframeSpec],
     local_time_ms: f64,
-) -> (f64, f64) {
+) -> Option<(f64, f64)> {
     let mut prev: Option<&MotionTrackOverrideKeyframeSpec> = None;
     let mut next: Option<&MotionTrackOverrideKeyframeSpec> = None;
     let mut min_kf: Option<&MotionTrackOverrideKeyframeSpec> = None;
     for kf in keyframes {
+        if !kf.time_ms.is_finite() || !kf.offset_x.is_finite() || !kf.offset_y.is_finite() {
+            continue;
+        }
         if min_kf.is_none_or(|m| kf.time_ms < m.time_ms) {
             min_kf = Some(kf);
         }
@@ -473,23 +486,27 @@ fn interpolate_override_keyframes(
             next = Some(kf);
         }
     }
-    match (prev, next) {
+    let (ox, oy) = match (prev, next) {
         (Some(a), Some(b)) => {
             let span = b.time_ms - a.time_ms;
-            if span <= 1e-9 {
+            if !span.is_finite() || span <= 1e-9 {
                 (a.offset_x, a.offset_y)
             } else {
                 let u = ((local_time_ms - a.time_ms) / span).clamp(0.0, 1.0);
                 (
-                    a.offset_x + (b.offset_x - a.offset_x) * u,
-                    a.offset_y + (b.offset_y - a.offset_y) * u,
+                    lerp_finite(a.offset_x, b.offset_x, u),
+                    lerp_finite(a.offset_y, b.offset_y, u),
                 )
             }
         }
         (None, Some(first)) => (first.offset_x, first.offset_y),
         (Some(last), None) => (last.offset_x, last.offset_y),
-        (None, None) => min_kf.map_or((0.0, 0.0), |m| (m.offset_x, m.offset_y)),
-    }
+        (None, None) => {
+            let m = min_kf?;
+            (m.offset_x, m.offset_y)
+        }
+    };
+    (ox.is_finite() && oy.is_finite()).then_some((ox, oy))
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -784,8 +801,29 @@ pub struct AnalysisRgbaFrame<'a> {
 }
 
 fn round_to(value: f64, digits: i32) -> f64 {
+    if !value.is_finite() {
+        return 0.0;
+    }
     let factor = 10_f64.powi(digits);
-    (value * factor).round() / factor
+    let rounded = (value * factor).round() / factor;
+    if rounded.is_finite() {
+        rounded
+    } else {
+        0.0
+    }
+}
+
+fn round_up_to(value: f64, digits: i32) -> f64 {
+    if !value.is_finite() {
+        return 1.0;
+    }
+    let factor = 10_f64.powi(digits);
+    let rounded = (value * factor).ceil() / factor;
+    if rounded.is_finite() {
+        rounded
+    } else {
+        1.0
+    }
 }
 
 fn reflect_index(index: isize, len: usize) -> usize {
@@ -859,6 +897,9 @@ fn compute_detrended_variance_1d(values: &[f64]) -> f64 {
     let nf = n as f64;
     let mean_t = (nf - 1.0) * 0.5;
     let mean_y = values.iter().sum::<f64>() / nf;
+    if !mean_y.is_finite() {
+        return 0.0;
+    }
     let mut cov = 0.0;
     let mut var_t = 0.0;
     for (i, &y) in values.iter().enumerate() {
@@ -866,14 +907,23 @@ fn compute_detrended_variance_1d(values: &[f64]) -> f64 {
         cov += dt * (y - mean_y);
         var_t += dt * dt;
     }
-    let slope = if var_t > 1e-9 { cov / var_t } else { 0.0 };
+    let slope = if var_t > 1e-9 && cov.is_finite() {
+        cov / var_t
+    } else {
+        0.0
+    };
     let intercept = mean_y - slope * mean_t;
     let mut residual_sq = 0.0;
     for (i, &y) in values.iter().enumerate() {
         let err = y - (intercept + slope * (i as f64));
         residual_sq += err * err;
     }
-    residual_sq / nf
+    let variance = residual_sq / nf;
+    if variance.is_finite() {
+        variance
+    } else {
+        0.0
+    }
 }
 
 /// Computes the minimum uniform zoom factor `>= 1.0` needed so that stabilization shifts
@@ -887,28 +937,110 @@ pub fn compute_required_auto_crop_zoom(
 ) -> f64 {
     let safe_w = f64::from(frame_width.max(16));
     let safe_h = f64::from(frame_height.max(16));
+    let shift_x = if max_shift_x.is_finite() {
+        max_shift_x.abs()
+    } else {
+        0.0
+    };
+    let shift_y = if max_shift_y.is_finite() {
+        max_shift_y.abs()
+    } else {
+        0.0
+    };
+    let rot_deg = if max_rotation_deg.is_finite() {
+        max_rotation_deg.abs()
+    } else {
+        0.0
+    };
 
     // Add 1.0 px safety padding when shift is non-trivial so Lanczos3 boundary coverage
     // stays 100% opaque at every edge pixel.
-    let pad_x = if max_shift_x > 1e-4 { 1.0 } else { 0.0 };
-    let pad_y = if max_shift_y > 1e-4 { 1.0 } else { 0.0 };
-    let clamped_x = (max_shift_x.abs() + pad_x).min(safe_w * 0.42);
-    let clamped_y = (max_shift_y.abs() + pad_y).min(safe_h * 0.42);
+    let pad_x = if shift_x > 1e-4 { 1.0 } else { 0.0 };
+    let pad_y = if shift_y > 1e-4 { 1.0 } else { 0.0 };
+    let clamped_x = (shift_x + pad_x).min(safe_w * 0.42);
+    let clamped_y = (shift_y + pad_y).min(safe_h * 0.42);
 
     let zoom_x = safe_w / (safe_w - 2.0 * clamped_x).max(1.0);
     let zoom_y = safe_h / (safe_h - 2.0 * clamped_y).max(1.0);
     let mut zoom = 1.0_f64.max(zoom_x).max(zoom_y);
 
-    let abs_rad = max_rotation_deg.abs().to_radians();
+    let abs_rad = rot_deg.to_radians();
     if abs_rad > 1e-5 {
-        let cos_a = abs_rad.cos();
-        let sin_a = abs_rad.sin();
+        let cos_a = abs_rad.cos().abs();
+        let sin_a = abs_rad.sin().abs();
         let rot_zoom_w = cos_a + (safe_h / safe_w) * sin_a;
         let rot_zoom_h = cos_a + (safe_w / safe_h) * sin_a;
         zoom *= 1.0_f64.max(rot_zoom_w).max(rot_zoom_h);
     }
 
-    round_to(zoom, 4)
+    if !zoom.is_finite() || zoom < 1.0 {
+        1.0
+    } else {
+        round_up_to(zoom, 4)
+    }
+}
+
+fn sanitize_ordered_motion_samples(
+    samples: &[CameraMotionSampleSpec],
+) -> Vec<CameraMotionSampleSpec> {
+    let mut indexed: Vec<(usize, CameraMotionSampleSpec)> = samples
+        .iter()
+        .enumerate()
+        .map(|(i, s)| (i, s.clone()))
+        .collect();
+    let needs_sort = indexed.windows(2).any(|w| {
+        let ta = w[0].1.time_ms;
+        let tb = w[1].1.time_ms;
+        !ta.is_finite() || !tb.is_finite() || ta > tb
+    });
+    if needs_sort {
+        indexed.sort_by(|a, b| {
+            let ta = if a.1.time_ms.is_finite() && a.1.time_ms >= 0.0 {
+                a.1.time_ms
+            } else {
+                f64::INFINITY
+            };
+            let tb = if b.1.time_ms.is_finite() && b.1.time_ms >= 0.0 {
+                b.1.time_ms
+            } else {
+                f64::INFINITY
+            };
+            ta.total_cmp(&tb)
+                .then_with(|| a.1.frame_index.cmp(&b.1.frame_index))
+                .then_with(|| a.0.cmp(&b.0))
+        });
+    }
+
+    let mut last_time = 0.0_f64;
+    let mut last_x = 0.0_f64;
+    let mut last_y = 0.0_f64;
+    let mut last_rot = 0.0_f64;
+    indexed
+        .into_iter()
+        .map(|(_, mut s)| {
+            if s.time_ms.is_finite() && s.time_ms >= 0.0 {
+                last_time = s.time_ms;
+            } else {
+                s.time_ms = last_time;
+            }
+            if s.x.is_finite() {
+                last_x = s.x;
+            } else {
+                s.x = last_x;
+            }
+            if s.y.is_finite() {
+                last_y = s.y;
+            } else {
+                s.y = last_y;
+            }
+            if s.rotation_deg.is_finite() {
+                last_rot = s.rotation_deg;
+            } else {
+                s.rotation_deg = last_rot;
+            }
+            s
+        })
+        .collect()
 }
 
 /// Computes smoothed camera trajectory, per-frame stabilization corrections, and auto-crop zoom.
@@ -927,12 +1059,13 @@ pub fn compute_stabilization_offsets(spec: &ClipStabilizationSpec) -> Stabilizat
         };
     }
 
-    let raw_xs: Vec<f64> = spec.samples.iter().map(|s| s.x).collect();
-    let raw_ys: Vec<f64> = spec.samples.iter().map(|s| s.y).collect();
-    let raw_rots: Vec<f64> = spec.samples.iter().map(|s| s.rotation_deg).collect();
+    let ordered_samples = sanitize_ordered_motion_samples(&spec.samples);
+    let raw_xs: Vec<f64> = ordered_samples.iter().map(|s| s.x).collect();
+    let raw_ys: Vec<f64> = ordered_samples.iter().map(|s| s.y).collect();
+    let raw_rots: Vec<f64> = ordered_samples.iter().map(|s| s.rotation_deg).collect();
 
     let effective_lock = spec.camera_lock || spec.mode == StabilizationMode::CameraLock;
-    let strength_ratio = if spec.enabled && !spec.bypassed {
+    let strength_ratio = if spec.enabled && !spec.bypassed && spec.strength.is_finite() {
         (spec.strength / 100.0).clamp(0.0, 1.0)
     } else {
         0.0
@@ -943,29 +1076,71 @@ pub fn compute_stabilization_offsets(spec: &ClipStabilizationSpec) -> Stabilizat
             (raw_xs.clone(), raw_ys.clone(), raw_rots.clone())
         } else if effective_lock {
             let n = raw_xs.len() as f64;
-            let mean_x = raw_xs.iter().sum::<f64>() / n;
-            let mean_y = raw_ys.iter().sum::<f64>() / n;
-            let mean_rot = raw_rots.iter().sum::<f64>() / n;
+            let mean_x = {
+                let m = raw_xs.iter().copied().fold(0.0_f64, |acc, v| acc + v / n);
+                if m.is_finite() {
+                    m
+                } else {
+                    0.0
+                }
+            };
+            let mean_y = {
+                let m = raw_ys.iter().copied().fold(0.0_f64, |acc, v| acc + v / n);
+                if m.is_finite() {
+                    m
+                } else {
+                    0.0
+                }
+            };
+            let mean_rot = {
+                let m = raw_rots.iter().copied().fold(0.0_f64, |acc, v| acc + v / n);
+                if m.is_finite() {
+                    m
+                } else {
+                    0.0
+                }
+            };
             let lock_blend = strength_ratio.max(0.95);
             let sx = raw_xs
                 .iter()
-                .map(|&v| v + (mean_x - v) * lock_blend)
+                .map(|&v| {
+                    let s = lerp_finite(v, mean_x, lock_blend);
+                    if s.is_finite() {
+                        s
+                    } else {
+                        v
+                    }
+                })
                 .collect();
             let sy = raw_ys
                 .iter()
-                .map(|&v| v + (mean_y - v) * lock_blend)
+                .map(|&v| {
+                    let s = lerp_finite(v, mean_y, lock_blend);
+                    if s.is_finite() {
+                        s
+                    } else {
+                        v
+                    }
+                })
                 .collect();
             let sr = if spec.mode == StabilizationMode::Translation {
                 raw_rots.clone()
             } else {
                 raw_rots
                     .iter()
-                    .map(|&v| v + (mean_rot - v) * lock_blend)
+                    .map(|&v| {
+                        let s = lerp_finite(v, mean_rot, lock_blend);
+                        if s.is_finite() {
+                            s
+                        } else {
+                            v
+                        }
+                    })
                     .collect()
             };
             (sx, sy, sr)
         } else {
-            let max_radius = ((spec.samples.len() as f64 * 0.45).floor() as usize).clamp(2, 24);
+            let max_radius = ((ordered_samples.len() as f64 * 0.45).floor() as usize).clamp(2, 24);
             let radius = (1.0 + strength_ratio * ((max_radius - 1) as f64))
                 .round()
                 .max(1.0) as usize;
@@ -988,12 +1163,32 @@ pub fn compute_stabilization_offsets(spec: &ClipStabilizationSpec) -> Stabilizat
             let sx = raw_xs
                 .iter()
                 .zip(target_x.iter())
-                .map(|(&r, &t)| r + (t - r) * blend)
+                .map(|(&r, &t)| {
+                    if !t.is_finite() {
+                        return r;
+                    }
+                    let s = lerp_finite(r, t, blend);
+                    if s.is_finite() {
+                        s
+                    } else {
+                        r
+                    }
+                })
                 .collect();
             let sy = raw_ys
                 .iter()
                 .zip(target_y.iter())
-                .map(|(&r, &t)| r + (t - r) * blend)
+                .map(|(&r, &t)| {
+                    if !t.is_finite() {
+                        return r;
+                    }
+                    let s = lerp_finite(r, t, blend);
+                    if s.is_finite() {
+                        s
+                    } else {
+                        r
+                    }
+                })
                 .collect();
             let sr = if spec.mode == StabilizationMode::Translation {
                 raw_rots.clone()
@@ -1001,7 +1196,17 @@ pub fn compute_stabilization_offsets(spec: &ClipStabilizationSpec) -> Stabilizat
                 raw_rots
                     .iter()
                     .zip(target_rot.iter())
-                    .map(|(&r, &t)| r + (t - r) * blend)
+                    .map(|(&r, &t)| {
+                        if !t.is_finite() {
+                            return r;
+                        }
+                        let s = lerp_finite(r, t, blend);
+                        if s.is_finite() {
+                            s
+                        } else {
+                            r
+                        }
+                    })
                     .collect()
             };
             (sx, sy, sr)
@@ -1010,12 +1215,33 @@ pub fn compute_stabilization_offsets(spec: &ClipStabilizationSpec) -> Stabilizat
     let mut max_corr_x = 0.0_f64;
     let mut max_corr_y = 0.0_f64;
     let mut max_corr_rot = 0.0_f64;
-    let mut offsets = Vec::with_capacity(spec.samples.len());
+    let mut offsets = Vec::with_capacity(ordered_samples.len());
 
-    for (i, sample) in spec.samples.iter().enumerate() {
-        let corr_x = smooth_xs[i] - raw_xs[i];
-        let corr_y = smooth_ys[i] - raw_ys[i];
-        let corr_rot = smooth_rots[i] - raw_rots[i];
+    for (i, sample) in ordered_samples.iter().enumerate() {
+        let corr_x = {
+            let d = smooth_xs[i] - raw_xs[i];
+            if d.is_finite() {
+                d
+            } else {
+                0.0
+            }
+        };
+        let corr_y = {
+            let d = smooth_ys[i] - raw_ys[i];
+            if d.is_finite() {
+                d
+            } else {
+                0.0
+            }
+        };
+        let corr_rot = {
+            let d = smooth_rots[i] - raw_rots[i];
+            if d.is_finite() {
+                d
+            } else {
+                0.0
+            }
+        };
         max_corr_x = max_corr_x.max(corr_x.abs());
         max_corr_y = max_corr_y.max(corr_y.abs());
         max_corr_rot = max_corr_rot.max(corr_rot.abs());
@@ -1035,10 +1261,23 @@ pub fn compute_stabilization_offsets(spec: &ClipStabilizationSpec) -> Stabilizat
         });
     }
 
-    let raw_variance =
-        compute_detrended_variance_1d(&raw_xs) + compute_detrended_variance_1d(&raw_ys);
-    let stabilized_variance =
-        compute_detrended_variance_1d(&smooth_xs) + compute_detrended_variance_1d(&smooth_ys);
+    let raw_variance = {
+        let v = compute_detrended_variance_1d(&raw_xs) + compute_detrended_variance_1d(&raw_ys);
+        if v.is_finite() {
+            v
+        } else {
+            0.0
+        }
+    };
+    let stabilized_variance = {
+        let v =
+            compute_detrended_variance_1d(&smooth_xs) + compute_detrended_variance_1d(&smooth_ys);
+        if v.is_finite() {
+            v
+        } else {
+            0.0
+        }
+    };
     let variance_reduction_percent = if raw_variance > 1e-9 {
         round_to(
             ((1.0 - stabilized_variance / raw_variance) * 100.0).clamp(0.0, 100.0),
@@ -1059,8 +1298,13 @@ pub fn compute_stabilization_offsets(spec: &ClipStabilizationSpec) -> Stabilizat
             max_corr_rot
         },
     );
+    let safe_max_zoom = if spec.max_zoom.is_finite() {
+        spec.max_zoom.clamp(1.0, 2.5)
+    } else {
+        1.0
+    };
     let applied_zoom = if spec.auto_crop && spec.is_active() {
-        round_to(spec.max_zoom.clamp(1.0, 2.5).min(required_zoom), 4)
+        round_to(safe_max_zoom.min(required_zoom), 4)
     } else {
         1.0
     };
@@ -1140,19 +1384,36 @@ pub fn evaluate_stabilization_transform(
     spec: &ClipStabilizationSpec,
     local_time_ms: f64,
 ) -> ClipTransform {
+    let mut out = base.clone();
+    if !out.zoom.is_finite() {
+        out.zoom = 1.0;
+    }
+    if !out.pan_x.is_finite() {
+        out.pan_x = 0.0;
+    }
+    if !out.pan_y.is_finite() {
+        out.pan_y = 0.0;
+    }
+    if !out.rotation_deg.is_finite() {
+        out.rotation_deg = 0.0;
+    }
     if !spec.is_active() || !local_time_ms.is_finite() {
-        return base.clone();
+        return out;
     }
     let plan = compute_stabilization_offsets(spec);
     if plan.offsets.is_empty() {
-        return base.clone();
+        return out;
     }
     let (mut corr_x, mut corr_y, corr_rot) =
         interpolate_stabilization_correction(&plan.offsets, local_time_ms);
 
     let ref_w = f64::from(spec.ref_width.max(16));
     let ref_h = f64::from(spec.ref_height.max(16));
-    let applied_zoom = plan.applied_zoom.max(1.0);
+    let applied_zoom = if plan.applied_zoom.is_finite() {
+        plan.applied_zoom.max(1.0)
+    } else {
+        1.0
+    };
 
     if spec.auto_crop && applied_zoom > 1.0 {
         // Keep shift strictly within the zoomed frame's border-free envelope even if max_zoom caps required_zoom.
@@ -1162,12 +1423,77 @@ pub fn evaluate_stabilization_transform(
         corr_y = corr_y.clamp(-max_safe_y, max_safe_y);
     }
 
-    let mut out = base.clone();
-    out.zoom = (base.zoom * applied_zoom).clamp(0.1, 10.0);
-    out.pan_x = (base.pan_x + (corr_x / ref_w) * out.zoom).clamp(-2.0, 2.0);
-    out.pan_y = (base.pan_y + (corr_y / ref_h) * out.zoom).clamp(-2.0, 2.0);
-    out.rotation_deg = base.rotation_deg + corr_rot;
+    let next_zoom = out.zoom * applied_zoom;
+    out.zoom = if next_zoom.is_finite() {
+        next_zoom.clamp(0.1, 10.0)
+    } else {
+        1.0
+    };
+    let next_pan_x = out.pan_x + (corr_x / ref_w) * out.zoom;
+    let next_pan_y = out.pan_y + (corr_y / ref_h) * out.zoom;
+    out.pan_x = if next_pan_x.is_finite() {
+        next_pan_x.clamp(-2.0, 2.0)
+    } else {
+        0.0
+    };
+    out.pan_y = if next_pan_y.is_finite() {
+        next_pan_y.clamp(-2.0, 2.0)
+    } else {
+        0.0
+    };
+    let next_rot = out.rotation_deg + corr_rot;
+    out.rotation_deg = if next_rot.is_finite() { next_rot } else { 0.0 };
     out
+}
+
+fn is_valid_track_point(pt: &TrackPointSpec) -> bool {
+    pt.time_ms.is_finite()
+        && pt.time_ms >= 0.0
+        && pt.x.is_finite()
+        && pt.y.is_finite()
+        && pt.center_x.is_finite()
+        && pt.center_y.is_finite()
+        && pt.dx.is_finite()
+        && pt.dy.is_finite()
+        && pt.confidence.is_finite()
+}
+
+fn earliest_valid_track_point(points: &[TrackPointSpec]) -> Option<&TrackPointSpec> {
+    points
+        .iter()
+        .enumerate()
+        .filter(|(_, pt)| is_valid_track_point(pt))
+        .min_by(|(ia, a), (ib, b)| {
+            a.time_ms
+                .total_cmp(&b.time_ms)
+                .then_with(|| a.frame_index.cmp(&b.frame_index))
+                .then_with(|| ia.cmp(ib))
+        })
+        .map(|(_, pt)| pt)
+}
+
+fn interpolate_track_point_pair(
+    a: &TrackPointSpec,
+    b: &TrackPointSpec,
+    local_time_ms: f64,
+) -> TrackPointSpec {
+    let span = b.time_ms - a.time_ms;
+    if !span.is_finite() || span <= 1e-9 {
+        return a.clone();
+    }
+    let u = ((local_time_ms - a.time_ms) / span).clamp(0.0, 1.0);
+    TrackPointSpec {
+        frame_index: a.frame_index,
+        time_ms: local_time_ms,
+        x: lerp_finite(a.x, b.x, u),
+        y: lerp_finite(a.y, b.y, u),
+        center_x: lerp_finite(a.center_x, b.center_x, u),
+        center_y: lerp_finite(a.center_y, b.center_y, u),
+        dx: lerp_finite(a.dx, b.dx, u),
+        dy: lerp_finite(a.dy, b.dy, u),
+        confidence: lerp_finite(a.confidence, b.confidence, u),
+        lost: a.lost && b.lost,
+    }
 }
 
 fn interpolate_track_point(
@@ -1177,6 +1503,55 @@ fn interpolate_track_point(
     if points.is_empty() || !local_time_ms.is_finite() {
         return None;
     }
+
+    let is_clean_sorted = points.iter().all(is_valid_track_point)
+        && points.windows(2).all(|w| {
+            w[0].time_ms < w[1].time_ms
+                || (w[0].time_ms == w[1].time_ms && w[0].frame_index <= w[1].frame_index)
+        });
+
+    let owned_sorted: Vec<&TrackPointSpec>;
+    let lookup_ok = if is_clean_sorted {
+        None
+    } else {
+        let mut valid: Vec<(usize, &TrackPointSpec)> = points
+            .iter()
+            .enumerate()
+            .filter(|(_, pt)| is_valid_track_point(pt))
+            .collect();
+        if valid.is_empty() {
+            return None;
+        }
+        valid.sort_by(|(ia, a), (ib, b)| {
+            a.time_ms
+                .total_cmp(&b.time_ms)
+                .then_with(|| a.frame_index.cmp(&b.frame_index))
+                .then_with(|| ia.cmp(ib))
+        });
+        owned_sorted = valid.into_iter().map(|(_, pt)| pt).collect();
+        Some(&owned_sorted)
+    };
+
+    if let Some(sorted) = lookup_ok {
+        let first = sorted[0];
+        if sorted.len() == 1 || local_time_ms <= first.time_ms {
+            return Some(first.clone());
+        }
+        let last = sorted[sorted.len() - 1];
+        if local_time_ms >= last.time_ms {
+            return Some(last.clone());
+        }
+        let idx = sorted.partition_point(|pt| pt.time_ms < local_time_ms);
+        if idx == 0 {
+            return Some(first.clone());
+        }
+        return Some(interpolate_track_point_pair(
+            sorted[idx - 1],
+            sorted[idx],
+            local_time_ms,
+        ));
+    }
+
     let first = &points[0];
     if points.len() == 1 || local_time_ms <= first.time_ms {
         return Some(first.clone());
@@ -1189,25 +1564,11 @@ fn interpolate_track_point(
     if idx == 0 {
         return Some(first.clone());
     }
-    let a = &points[idx - 1];
-    let b = &points[idx];
-    let span = b.time_ms - a.time_ms;
-    if span <= 1e-9 {
-        return Some(b.clone());
-    }
-    let u = ((local_time_ms - a.time_ms) / span).clamp(0.0, 1.0);
-    Some(TrackPointSpec {
-        frame_index: a.frame_index,
-        time_ms: local_time_ms,
-        x: a.x + (b.x - a.x) * u,
-        y: a.y + (b.y - a.y) * u,
-        center_x: a.center_x + (b.center_x - a.center_x) * u,
-        center_y: a.center_y + (b.center_y - a.center_y) * u,
-        dx: a.dx + (b.dx - a.dx) * u,
-        dy: a.dy + (b.dy - a.dy) * u,
-        confidence: a.confidence + (b.confidence - a.confidence) * u,
-        lost: a.lost && b.lost,
-    })
+    Some(interpolate_track_point_pair(
+        &points[idx - 1],
+        &points[idx],
+        local_time_ms,
+    ))
 }
 
 /// Single authoritative evaluation function combining immutable automatic tracking samples
@@ -1237,12 +1598,27 @@ pub fn evaluate_tracked_position_with_overrides(
                 ((ov_x - pt.dx) * weight, (ov_y - pt.dy) * weight)
             }
         };
-        pt.dx += delta_x;
-        pt.dy += delta_y;
-        pt.x += delta_x;
-        pt.y += delta_y;
-        pt.center_x += delta_x;
-        pt.center_y += delta_y;
+        let next_dx = pt.dx + delta_x;
+        let next_dy = pt.dy + delta_y;
+        let next_x = pt.x + delta_x;
+        let next_y = pt.y + delta_y;
+        let next_cx = pt.center_x + delta_x;
+        let next_cy = pt.center_y + delta_y;
+        if !next_dx.is_finite()
+            || !next_dy.is_finite()
+            || !next_x.is_finite()
+            || !next_y.is_finite()
+            || !next_cx.is_finite()
+            || !next_cy.is_finite()
+        {
+            continue;
+        }
+        pt.dx = next_dx;
+        pt.dy = next_dy;
+        pt.x = next_x;
+        pt.y = next_y;
+        pt.center_x = next_cx;
+        pt.center_y = next_cy;
         pt.lost = false;
     }
     Some(pt)
@@ -1264,12 +1640,39 @@ pub fn evaluate_track_pin_offset(
     };
     let ref_w = f64::from(source_track.ref_width.max(16));
     let ref_h = f64::from(source_track.ref_height.max(16));
-    let pixel_dx = (if pin.lock_x { 0.0 } else { pt.dx }) + pin.offset_x;
-    let pixel_dy = (if pin.lock_y { 0.0 } else { pt.dy }) + pin.offset_y;
-    (
-        (pixel_dx / ref_w).clamp(-2.0, 2.0),
-        (pixel_dy / ref_h).clamp(-2.0, 2.0),
-    )
+    let off_x = if pin.offset_x.is_finite() {
+        pin.offset_x
+    } else {
+        0.0
+    };
+    let off_y = if pin.offset_y.is_finite() {
+        pin.offset_y
+    } else {
+        0.0
+    };
+    let base_dx = if pin.lock_x || !pt.dx.is_finite() {
+        0.0
+    } else {
+        pt.dx
+    };
+    let base_dy = if pin.lock_y || !pt.dy.is_finite() {
+        0.0
+    } else {
+        pt.dy
+    };
+    let pixel_dx = base_dx + off_x;
+    let pixel_dy = base_dy + off_y;
+    let nx = if pixel_dx.is_finite() {
+        (pixel_dx / ref_w).clamp(-2.0, 2.0)
+    } else {
+        0.0
+    };
+    let ny = if pixel_dy.is_finite() {
+        (pixel_dy / ref_h).clamp(-2.0, 2.0)
+    } else {
+        0.0
+    };
+    (nx, ny)
 }
 
 /// Applies real pixel block-mosaic (or separable box blur when `mosaic_block_px <= 2`)
@@ -1293,6 +1696,8 @@ pub fn apply_tracked_mosaic_blur_rgba(
     let att = &track.attachment;
     if !track.region.width.is_finite()
         || !track.region.height.is_finite()
+        || track.region.width <= 0.0
+        || track.region.height <= 0.0
         || !att.offset_x.is_finite()
         || !att.offset_y.is_finite()
         || !att.scale_multiplier.is_finite()
@@ -1303,7 +1708,9 @@ pub fn apply_tracked_mosaic_blur_rgba(
     let Some(pt) = evaluate_tracked_position_with_overrides(track, local_time_ms) else {
         return;
     };
-    let first = &track.points[0];
+    let Some(first) = earliest_valid_track_point(&track.points) else {
+        return;
+    };
     let ref_w = f64::from(track.ref_width.max(16));
     let ref_h = f64::from(track.ref_height.max(16));
 
@@ -1540,6 +1947,14 @@ fn parabolic_subpixel_max(left: f64, center: f64, right: f64) -> f64 {
     (0.5 * (left - right) / denom).clamp(-0.5, 0.5)
 }
 
+fn sanitize_time_ms(t: f64, fallback: f64) -> f64 {
+    if t.is_finite() && t >= 0.0 {
+        t
+    } else {
+        fallback
+    }
+}
+
 /// Estimates cumulative inter-frame camera scene displacement `(x, y)` across a sequence
 /// of RGBA frames using a 3-level coarse-to-fine multi-patch SAD block matcher with
 /// median outlier rejection and subpixel parabolic refinement.
@@ -1557,16 +1972,23 @@ pub fn estimate_camera_motion_across_rgba_frames(
     }
     let w = frames[0].width as usize;
     let h = frames[0].height as usize;
+    if w == 0 || h == 0 {
+        return Vec::new();
+    }
     if w < 16 || h < 16 {
+        let mut last_t = 0.0_f64;
         return frames
             .iter()
             .enumerate()
-            .map(|(i, f)| CameraMotionSampleSpec {
-                frame_index: i as u32,
-                time_ms: f.time_ms,
-                x: 0.0,
-                y: 0.0,
-                rotation_deg: 0.0,
+            .map(|(i, f)| {
+                last_t = sanitize_time_ms(f.time_ms, last_t);
+                CameraMotionSampleSpec {
+                    frame_index: i as u32,
+                    time_ms: last_t,
+                    x: 0.0,
+                    y: 0.0,
+                    rotation_deg: 0.0,
+                }
             })
             .collect();
     }
@@ -1574,10 +1996,11 @@ pub fn estimate_camera_motion_across_rgba_frames(
     let max_shift = (w.min(h) / 5).clamp(8, 36) as isize;
     let use_pyramid = w >= 120 && h >= 80;
 
+    let mut last_time_ms = sanitize_time_ms(frames[0].time_ms, 0.0);
     let mut samples = Vec::with_capacity(frames.len());
     samples.push(CameraMotionSampleSpec {
         frame_index: 0,
-        time_ms: frames[0].time_ms,
+        time_ms: last_time_ms,
         x: 0.0,
         y: 0.0,
         rotation_deg: 0.0,
@@ -1618,13 +2041,14 @@ pub fn estimate_camera_motion_across_rgba_frames(
     }
 
     for (idx, frame) in frames.iter().enumerate().skip(1) {
+        last_time_ms = sanitize_time_ms(frame.time_ms, last_time_ms);
         if frame.width as usize != w
             || frame.height as usize != h
             || frame.rgba.len() < expected_len
         {
             samples.push(CameraMotionSampleSpec {
                 frame_index: idx as u32,
-                time_ms: frame.time_ms,
+                time_ms: last_time_ms,
                 x: round_to(cum_x, 3),
                 y: round_to(cum_y, 3),
                 rotation_deg: 0.0,
@@ -1678,18 +2102,33 @@ pub fn estimate_camera_motion_across_rgba_frames(
         };
 
         for &(px, py, pw, ph) in &patches {
-            // Skip flat untextured patches unless none are textured.
-            let mut min_v = 255_u8;
-            let mut max_v = 0_u8;
+            // Skip flat untextured patches unless none are textured (inspect all RGB channels).
+            let mut min_r = 255_u8;
+            let mut max_r = 0_u8;
+            let mut min_g = 255_u8;
+            let mut max_g = 0_u8;
+            let mut min_b = 255_u8;
+            let mut max_b = 0_u8;
             for r in (0..ph).step_by(2) {
                 let row_off = ((py + r) * w + px) * 3;
                 for c in (0..pw).step_by(2) {
-                    let v = prev_l0[row_off + c * 3 + 1];
-                    min_v = min_v.min(v);
-                    max_v = max_v.max(v);
+                    let base = row_off + c * 3;
+                    let rv = prev_l0[base];
+                    let gv = prev_l0[base + 1];
+                    let bv = prev_l0[base + 2];
+                    min_r = min_r.min(rv);
+                    max_r = max_r.max(rv);
+                    min_g = min_g.min(gv);
+                    max_g = max_g.max(gv);
+                    min_b = min_b.min(bv);
+                    max_b = max_b.max(bv);
                 }
             }
-            if max_v.saturating_sub(min_v) < 6 {
+            let max_range = max_r
+                .saturating_sub(min_r)
+                .max(max_g.saturating_sub(min_g))
+                .max(max_b.saturating_sub(min_b));
+            if max_range < 6 {
                 continue;
             }
 
@@ -1803,7 +2242,7 @@ pub fn estimate_camera_motion_across_rgba_frames(
 
         samples.push(CameraMotionSampleSpec {
             frame_index: idx as u32,
-            time_ms: frame.time_ms,
+            time_ms: last_time_ms,
             x: round_to(cum_x, 3),
             y: round_to(cum_y, 3),
             rotation_deg: 0.0,
@@ -1892,13 +2331,27 @@ impl RgbTemplate {
         let cand_energy = (sum_cand_sq - count * cand_mean * cand_mean).max(0.0);
         let ncc_score = if self.energy > 1e-4 && cand_energy > 1e-4 {
             let cov = dot_tc - count * self.mean * cand_mean;
-            let ncc = (cov / (self.energy * cand_energy).sqrt()).clamp(-1.0, 1.0);
-            0.5 * (ncc + 1.0)
+            let denom = (self.energy * cand_energy).sqrt();
+            if denom.is_finite() && denom > 1e-12 {
+                let ncc = (cov / denom).clamp(-1.0, 1.0);
+                if ncc.is_finite() {
+                    0.5 * (ncc + 1.0)
+                } else {
+                    sad_score
+                }
+            } else {
+                sad_score
+            }
         } else {
             sad_score
         };
 
-        (0.55 * ncc_score + 0.45 * sad_score).clamp(0.0, 1.0)
+        let score = 0.55 * ncc_score + 0.45 * sad_score;
+        if score.is_finite() {
+            score.clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
     }
 }
 
@@ -1930,6 +2383,15 @@ pub fn track_region_across_rgba_frames(
     if w < 4 || h < 4 {
         return Vec::new();
     }
+    let wf = w as f64;
+    let hf = h as f64;
+    if initial_region.x >= wf
+        || initial_region.y >= hf
+        || initial_region.x + initial_region.width <= 0.0
+        || initial_region.y + initial_region.height <= 0.0
+    {
+        return Vec::new();
+    }
     let rw = (initial_region.width.round() as usize).clamp(4, w);
     let rh = (initial_region.height.round() as usize).clamp(4, h);
     let start_x = (initial_region.x.round() as isize).clamp(0, (w - rw) as isize) as usize;
@@ -1944,10 +2406,11 @@ pub fn track_region_across_rgba_frames(
     let half_w = rw as f64 * 0.5;
     let half_h = rh as f64 * 0.5;
 
+    let mut last_time_ms = sanitize_time_ms(frames[0].time_ms, 0.0);
     let mut points = Vec::with_capacity(frames.len());
     points.push(TrackPointSpec {
         frame_index: 0,
-        time_ms: frames[0].time_ms,
+        time_ms: last_time_ms,
         x: ref_x,
         y: ref_y,
         center_x: ref_x + half_w,
@@ -2039,9 +2502,10 @@ pub fn track_region_across_rgba_frames(
             cur_y = best_y;
         }
 
+        last_time_ms = sanitize_time_ms(frame.time_ms, last_time_ms);
         points.push(TrackPointSpec {
             frame_index: idx as u32,
-            time_ms: frame.time_ms,
+            time_ms: last_time_ms,
             x: round_to(refined_x, 3),
             y: round_to(refined_y, 3),
             center_x: round_to(refined_x + half_w, 3),

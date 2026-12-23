@@ -237,83 +237,89 @@ impl DepthCameraSpec {
 
     /// 指定時刻 `time_ms` のカメラ姿勢（位置・注視点・画角・傾き）を評価する。
     pub fn evaluate_camera_pose_at_ms(&self, time_ms: f64) -> EvaluatedDepthCameraPose {
-        if self.camera_keyframes.is_empty() {
-            return EvaluatedDepthCameraPose {
+        let raw_pose = if self.camera_keyframes.is_empty() {
+            EvaluatedDepthCameraPose {
                 position: self.camera_position,
                 target: self.camera_target,
                 fov_y_deg: self.camera_fov_y_deg,
                 roll_deg: self.camera_roll_deg,
-            };
-        }
-
-        let mut sorted: Vec<&DepthCameraKeyframe> = self.camera_keyframes.iter().collect();
-        sorted.sort_by_key(|kf| kf.time_ms);
-
-        let t = (time_ms + f64::from(self.eval_time_offset_ms)).max(0.0);
-        if t <= f64::from(sorted[0].time_ms) {
-            let first = sorted[0];
-            return EvaluatedDepthCameraPose {
-                position: first.position,
-                target: first.target,
-                fov_y_deg: first.fov_y_deg,
-                roll_deg: first.roll_deg,
-            };
-        }
-        let last = sorted[sorted.len() - 1];
-        if t >= f64::from(last.time_ms) {
-            return EvaluatedDepthCameraPose {
-                position: last.position,
-                target: last.target,
-                fov_y_deg: last.fov_y_deg,
-                roll_deg: last.roll_deg,
-            };
-        }
-
-        for pair in sorted.windows(2) {
-            let a = pair[0];
-            let b = pair[1];
-            let ta = f64::from(a.time_ms);
-            let tb = f64::from(b.time_ms);
-            if t >= ta && t < tb {
-                let span = tb - ta;
-                if span <= 1e-9 {
-                    return EvaluatedDepthCameraPose {
-                        position: b.position,
-                        target: b.target,
-                        fov_y_deg: b.fov_y_deg,
-                        roll_deg: b.roll_deg,
-                    };
-                }
-                if a.easing == EasingKind::Hold {
-                    return EvaluatedDepthCameraPose {
-                        position: a.position,
-                        target: a.target,
-                        fov_y_deg: a.fov_y_deg,
-                        roll_deg: a.roll_deg,
-                    };
-                }
-                let u = (t - ta) / span;
-                let easing = if b.easing != EasingKind::Linear && b.easing != EasingKind::Hold {
-                    b.easing
-                } else {
-                    a.easing
-                };
-                let eased = easing.apply(u);
-                return EvaluatedDepthCameraPose {
-                    position: lerp_vec3(a.position, b.position, eased),
-                    target: lerp_vec3(a.target, b.target, eased),
-                    fov_y_deg: a.fov_y_deg + (b.fov_y_deg - a.fov_y_deg) * eased,
-                    roll_deg: a.roll_deg + (b.roll_deg - a.roll_deg) * eased,
-                };
             }
-        }
+        } else {
+            let mut sorted: Vec<&DepthCameraKeyframe> = self.camera_keyframes.iter().collect();
+            sorted.sort_by_key(|kf| kf.time_ms);
 
-        EvaluatedDepthCameraPose {
-            position: last.position,
-            target: last.target,
-            fov_y_deg: last.fov_y_deg,
-            roll_deg: last.roll_deg,
-        }
+            let t = (time_ms + f64::from(self.eval_time_offset_ms)).max(0.0);
+            if t <= f64::from(sorted[0].time_ms) {
+                let first = sorted[0];
+                EvaluatedDepthCameraPose {
+                    position: first.position,
+                    target: first.target,
+                    fov_y_deg: first.fov_y_deg,
+                    roll_deg: first.roll_deg,
+                }
+            } else {
+                let last = sorted[sorted.len() - 1];
+                if t >= f64::from(last.time_ms) {
+                    EvaluatedDepthCameraPose {
+                        position: last.position,
+                        target: last.target,
+                        fov_y_deg: last.fov_y_deg,
+                        roll_deg: last.roll_deg,
+                    }
+                } else {
+                    let mut pose = EvaluatedDepthCameraPose {
+                        position: last.position,
+                        target: last.target,
+                        fov_y_deg: last.fov_y_deg,
+                        roll_deg: last.roll_deg,
+                    };
+                    for pair in sorted.windows(2) {
+                        let a = pair[0];
+                        let b = pair[1];
+                        let ta = f64::from(a.time_ms);
+                        let tb = f64::from(b.time_ms);
+                        if t >= ta && t < tb {
+                            let span = tb - ta;
+                            if span <= 1e-9 {
+                                pose = EvaluatedDepthCameraPose {
+                                    position: b.position,
+                                    target: b.target,
+                                    fov_y_deg: b.fov_y_deg,
+                                    roll_deg: b.roll_deg,
+                                };
+                            } else if a.easing == EasingKind::Hold {
+                                pose = EvaluatedDepthCameraPose {
+                                    position: a.position,
+                                    target: a.target,
+                                    fov_y_deg: a.fov_y_deg,
+                                    roll_deg: a.roll_deg,
+                                };
+                            } else {
+                                let u = (t - ta) / span;
+                                let easing = if b.easing != EasingKind::Linear
+                                    && b.easing != EasingKind::Hold
+                                {
+                                    b.easing
+                                } else {
+                                    a.easing
+                                };
+                                let eased = safe_easing_apply(easing, u);
+                                pose = EvaluatedDepthCameraPose {
+                                    position: lerp_vec3(a.position, b.position, eased),
+                                    target: lerp_vec3(a.target, b.target, eased),
+                                    fov_y_deg: lerp_finite(a.fov_y_deg, b.fov_y_deg, eased),
+                                    roll_deg: lerp_finite(a.roll_deg, b.roll_deg, eased),
+                                };
+                            }
+                            break;
+                        }
+                    }
+                    pose
+                }
+            }
+        };
+
+        sanitize_camera_pose(raw_pose)
     }
 
     /// 指定時刻 `time_ms` のカメラ姿勢と被写界深度（ピント距離・幅・ボケ半径）を評価する。
@@ -326,19 +332,27 @@ impl DepthCameraSpec {
         plane_depths_by_clip: &BTreeMap<String, f64>,
     ) -> EvaluatedDepthCamera {
         let pose = self.evaluate_camera_pose_at_ms(time_ms);
-        let target_dist = vec3_length(vec3_sub(pose.target, pose.position))
-            .clamp(MIN_FOCUS_DISTANCE, MAX_FOCUS_DISTANCE);
+        let target_dist = sanitize_clamped(
+            vec3_length(vec3_sub(pose.target, pose.position)),
+            MIN_FOCUS_DISTANCE,
+            MAX_FOCUS_DISTANCE,
+            DEFAULT_DEPTH_CAMERA_Z,
+        );
 
         let resolve_kf_focus = |kf: &DepthFocusKeyframe| -> f64 {
             if let Some(ref clip_id) = kf.focus_target_clip_id {
                 if let Some(&depth) = plane_depths_by_clip.get(clip_id) {
-                    if depth.is_finite() {
+                    if depth.is_finite() && depth > DEPTH_CAMERA_NEAR {
                         return depth.clamp(MIN_FOCUS_DISTANCE, MAX_FOCUS_DISTANCE);
                     }
                 }
             }
-            kf.focus_distance
-                .clamp(MIN_FOCUS_DISTANCE, MAX_FOCUS_DISTANCE)
+            sanitize_clamped(
+                kf.focus_distance,
+                MIN_FOCUS_DISTANCE,
+                MAX_FOCUS_DISTANCE,
+                DEFAULT_DEPTH_CAMERA_Z,
+            )
         };
 
         let (focus_distance, focus_range, blur_radius) = if !self.focus_keyframes.is_empty() {
@@ -350,25 +364,52 @@ impl DepthCameraSpec {
                 let first = sorted[0];
                 (
                     resolve_kf_focus(first),
-                    first.focus_range.clamp(MIN_FOCUS_RANGE, MAX_FOCUS_RANGE),
-                    first.blur_radius.clamp(MIN_BLUR_RADIUS, MAX_BLUR_RADIUS),
+                    sanitize_clamped(
+                        first.focus_range,
+                        MIN_FOCUS_RANGE,
+                        MAX_FOCUS_RANGE,
+                        default_focus_range(),
+                    ),
+                    sanitize_clamped(
+                        first.blur_radius,
+                        MIN_BLUR_RADIUS,
+                        MAX_BLUR_RADIUS,
+                        default_blur_radius(),
+                    ),
                 )
             } else if t >= f64::from(sorted[sorted.len() - 1].time_ms) {
                 let last = sorted[sorted.len() - 1];
                 (
                     resolve_kf_focus(last),
-                    last.focus_range.clamp(MIN_FOCUS_RANGE, MAX_FOCUS_RANGE),
-                    last.blur_radius.clamp(MIN_BLUR_RADIUS, MAX_BLUR_RADIUS),
+                    sanitize_clamped(
+                        last.focus_range,
+                        MIN_FOCUS_RANGE,
+                        MAX_FOCUS_RANGE,
+                        default_focus_range(),
+                    ),
+                    sanitize_clamped(
+                        last.blur_radius,
+                        MIN_BLUR_RADIUS,
+                        MAX_BLUR_RADIUS,
+                        default_blur_radius(),
+                    ),
                 )
             } else {
+                let last = sorted[sorted.len() - 1];
                 let mut resolved = (
-                    resolve_kf_focus(sorted[sorted.len() - 1]),
-                    sorted[sorted.len() - 1]
-                        .focus_range
-                        .clamp(MIN_FOCUS_RANGE, MAX_FOCUS_RANGE),
-                    sorted[sorted.len() - 1]
-                        .blur_radius
-                        .clamp(MIN_BLUR_RADIUS, MAX_BLUR_RADIUS),
+                    resolve_kf_focus(last),
+                    sanitize_clamped(
+                        last.focus_range,
+                        MIN_FOCUS_RANGE,
+                        MAX_FOCUS_RANGE,
+                        default_focus_range(),
+                    ),
+                    sanitize_clamped(
+                        last.blur_radius,
+                        MIN_BLUR_RADIUS,
+                        MAX_BLUR_RADIUS,
+                        default_blur_radius(),
+                    ),
                 );
                 for pair in sorted.windows(2) {
                     let a = pair[0];
@@ -380,14 +421,34 @@ impl DepthCameraSpec {
                         if span <= 1e-9 {
                             resolved = (
                                 resolve_kf_focus(b),
-                                b.focus_range.clamp(MIN_FOCUS_RANGE, MAX_FOCUS_RANGE),
-                                b.blur_radius.clamp(MIN_BLUR_RADIUS, MAX_BLUR_RADIUS),
+                                sanitize_clamped(
+                                    b.focus_range,
+                                    MIN_FOCUS_RANGE,
+                                    MAX_FOCUS_RANGE,
+                                    default_focus_range(),
+                                ),
+                                sanitize_clamped(
+                                    b.blur_radius,
+                                    MIN_BLUR_RADIUS,
+                                    MAX_BLUR_RADIUS,
+                                    default_blur_radius(),
+                                ),
                             );
                         } else if a.easing == EasingKind::Hold {
                             resolved = (
                                 resolve_kf_focus(a),
-                                a.focus_range.clamp(MIN_FOCUS_RANGE, MAX_FOCUS_RANGE),
-                                a.blur_radius.clamp(MIN_BLUR_RADIUS, MAX_BLUR_RADIUS),
+                                sanitize_clamped(
+                                    a.focus_range,
+                                    MIN_FOCUS_RANGE,
+                                    MAX_FOCUS_RANGE,
+                                    default_focus_range(),
+                                ),
+                                sanitize_clamped(
+                                    a.blur_radius,
+                                    MIN_BLUR_RADIUS,
+                                    MAX_BLUR_RADIUS,
+                                    default_blur_radius(),
+                                ),
                             );
                         } else {
                             let u = (t - ta) / span;
@@ -397,16 +458,52 @@ impl DepthCameraSpec {
                                 } else {
                                     a.easing
                                 };
-                            let eased = easing.apply(u);
+                            let eased = safe_easing_apply(easing, u);
                             let fa = resolve_kf_focus(a);
                             let fb = resolve_kf_focus(b);
+                            let ra = sanitize_clamped(
+                                a.focus_range,
+                                MIN_FOCUS_RANGE,
+                                MAX_FOCUS_RANGE,
+                                default_focus_range(),
+                            );
+                            let rb = sanitize_clamped(
+                                b.focus_range,
+                                MIN_FOCUS_RANGE,
+                                MAX_FOCUS_RANGE,
+                                default_focus_range(),
+                            );
+                            let ba = sanitize_clamped(
+                                a.blur_radius,
+                                MIN_BLUR_RADIUS,
+                                MAX_BLUR_RADIUS,
+                                default_blur_radius(),
+                            );
+                            let bb = sanitize_clamped(
+                                b.blur_radius,
+                                MIN_BLUR_RADIUS,
+                                MAX_BLUR_RADIUS,
+                                default_blur_radius(),
+                            );
                             resolved = (
-                                (fa + (fb - fa) * eased)
-                                    .clamp(MIN_FOCUS_DISTANCE, MAX_FOCUS_DISTANCE),
-                                (a.focus_range + (b.focus_range - a.focus_range) * eased)
-                                    .clamp(MIN_FOCUS_RANGE, MAX_FOCUS_RANGE),
-                                (a.blur_radius + (b.blur_radius - a.blur_radius) * eased)
-                                    .clamp(MIN_BLUR_RADIUS, MAX_BLUR_RADIUS),
+                                sanitize_clamped(
+                                    lerp_finite(fa, fb, eased),
+                                    MIN_FOCUS_DISTANCE,
+                                    MAX_FOCUS_DISTANCE,
+                                    DEFAULT_DEPTH_CAMERA_Z,
+                                ),
+                                sanitize_clamped(
+                                    lerp_finite(ra, rb, eased),
+                                    MIN_FOCUS_RANGE,
+                                    MAX_FOCUS_RANGE,
+                                    default_focus_range(),
+                                ),
+                                sanitize_clamped(
+                                    lerp_finite(ba, bb, eased),
+                                    MIN_BLUR_RADIUS,
+                                    MAX_BLUR_RADIUS,
+                                    default_blur_radius(),
+                                ),
                             );
                         }
                         break;
@@ -415,23 +512,37 @@ impl DepthCameraSpec {
                 resolved
             }
         } else {
+            let fallback_focus = sanitize_clamped(
+                self.dof_focus_distance,
+                MIN_FOCUS_DISTANCE,
+                MAX_FOCUS_DISTANCE,
+                DEFAULT_DEPTH_CAMERA_Z,
+            );
             let base_dist = match self.dof_focus_mode {
                 DepthFocusMode::FollowTarget => target_dist,
                 DepthFocusMode::FollowClip => self
                     .dof_focus_target_clip_id
                     .as_ref()
                     .and_then(|id| plane_depths_by_clip.get(id).copied())
-                    .filter(|d| d.is_finite())
-                    .unwrap_or(self.dof_focus_distance)
+                    .filter(|d| d.is_finite() && *d > DEPTH_CAMERA_NEAR)
+                    .unwrap_or(fallback_focus)
                     .clamp(MIN_FOCUS_DISTANCE, MAX_FOCUS_DISTANCE),
-                DepthFocusMode::Manual => self
-                    .dof_focus_distance
-                    .clamp(MIN_FOCUS_DISTANCE, MAX_FOCUS_DISTANCE),
+                DepthFocusMode::Manual => fallback_focus,
             };
             (
                 base_dist,
-                self.dof_focus_range.clamp(MIN_FOCUS_RANGE, MAX_FOCUS_RANGE),
-                self.dof_blur_radius.clamp(MIN_BLUR_RADIUS, MAX_BLUR_RADIUS),
+                sanitize_clamped(
+                    self.dof_focus_range,
+                    MIN_FOCUS_RANGE,
+                    MAX_FOCUS_RANGE,
+                    default_focus_range(),
+                ),
+                sanitize_clamped(
+                    self.dof_blur_radius,
+                    MIN_BLUR_RADIUS,
+                    MAX_BLUR_RADIUS,
+                    default_blur_radius(),
+                ),
             )
         };
 
@@ -618,7 +729,8 @@ pub struct DepthCameraBasis {
 
 impl DepthCameraBasis {
     pub fn from_pose(pose: EvaluatedDepthCameraPose, width: u32, height: u32) -> Self {
-        let forward = vec3_normalize_or(vec3_sub(pose.target, pose.position), [0.0, 0.0, -1.0]);
+        let safe = sanitize_camera_pose(pose);
+        let forward = vec3_normalize_or(vec3_sub(safe.target, safe.position), [0.0, 0.0, -1.0]);
         let world_up = if forward[1].abs() > 0.999 {
             [0.0, 0.0, -1.0]
         } else {
@@ -627,17 +739,25 @@ impl DepthCameraBasis {
         let base_right = vec3_normalize_or(vec3_cross(forward, world_up), [1.0, 0.0, 0.0]);
         let base_up = vec3_normalize_or(vec3_cross(base_right, forward), [0.0, 1.0, 0.0]);
 
-        let roll_rad = pose.roll_deg.to_radians();
+        let roll_rad = safe.roll_deg.to_radians();
         let (sin_r, cos_r) = roll_rad.sin_cos();
-        let right = vec3_add(vec3_scale(base_right, cos_r), vec3_scale(base_up, sin_r));
-        let up = vec3_add(vec3_scale(base_right, -sin_r), vec3_scale(base_up, cos_r));
+        let (sin_r, cos_r) = if sin_r.is_finite() && cos_r.is_finite() {
+            (sin_r, cos_r)
+        } else {
+            (0.0, 1.0)
+        };
+        let right = vec3_normalize_or(
+            vec3_add(vec3_scale(base_right, cos_r), vec3_scale(base_up, sin_r)),
+            base_right,
+        );
+        let up = vec3_normalize_or(vec3_cross(right, forward), base_up);
 
-        let fov = pose.fov_y_deg.clamp(MIN_FOV_Y_DEG, MAX_FOV_Y_DEG);
+        let fov = safe.fov_y_deg.clamp(MIN_FOV_Y_DEG, MAX_FOV_Y_DEG);
         let tan_half_fov_y = (fov.to_radians() * 0.5).tan().max(1e-5);
         let aspect = f64::from(width.max(1)) / f64::from(height.max(1));
 
         Self {
-            position: pose.position,
+            position: safe.position,
             right,
             up,
             forward,
@@ -659,32 +779,54 @@ impl DepthCameraBasis {
         width: u32,
         height: u32,
     ) -> Option<(f64, f64, f64)> {
+        if point.iter().any(|c| !c.is_finite()) {
+            return None;
+        }
         let rel = vec3_sub(point, self.position);
+        if rel.iter().any(|c| !c.is_finite()) {
+            return None;
+        }
         let z_cam = vec3_dot(rel, self.forward);
-        if z_cam <= DEPTH_CAMERA_NEAR {
+        if !z_cam.is_finite() || z_cam <= DEPTH_CAMERA_NEAR {
+            return None;
+        }
+        let denom_y = z_cam * self.tan_half_fov_y;
+        let denom_x = denom_y * self.aspect;
+        if !denom_y.is_finite() || !denom_x.is_finite() || denom_y <= 1e-12 || denom_x <= 1e-12 {
             return None;
         }
         let x_cam = vec3_dot(rel, self.right);
         let y_cam = vec3_dot(rel, self.up);
-        let ndc_x = x_cam / (z_cam * self.tan_half_fov_y * self.aspect);
-        let ndc_y = y_cam / (z_cam * self.tan_half_fov_y);
+        let ndc_x = x_cam / denom_x;
+        let ndc_y = y_cam / denom_y;
         let px = (ndc_x * 0.5 + 0.5) * f64::from(width.max(1));
         let py = (0.5 - ndc_y * 0.5) * f64::from(height.max(1));
+        if !px.is_finite() || !py.is_finite() {
+            return None;
+        }
         Some((px, py, z_cam))
     }
 
     /// 出力ピクセル中心 `(px + 0.5, py + 0.5)` を通るワールド空間レイ方向（`forward` 成分が `1.0`）。
     #[inline]
     pub fn pixel_ray_world(&self, px: f64, py: f64, width: u32, height: u32) -> [f64; 3] {
+        if !px.is_finite() || !py.is_finite() {
+            return self.forward;
+        }
         let ndc_x = ((px + 0.5) / f64::from(width.max(1))) * 2.0 - 1.0;
         let ndc_y = 1.0 - ((py + 0.5) / f64::from(height.max(1))) * 2.0;
         let rx = ndc_x * self.aspect * self.tan_half_fov_y;
         let ry = ndc_y * self.tan_half_fov_y;
-        [
+        let ray = [
             self.forward[0] + self.right[0] * rx + self.up[0] * ry,
             self.forward[1] + self.right[1] * rx + self.up[1] * ry,
             self.forward[2] + self.right[2] * rx + self.up[2] * ry,
-        ]
+        ];
+        if ray.iter().all(|c| c.is_finite()) {
+            ray
+        } else {
+            self.forward
+        }
     }
 }
 
@@ -705,28 +847,46 @@ impl DepthPlaneGeometry {
         let aspect = f64::from(width.max(1)) / f64::from(height.max(1));
         let ref_tan = (DEFAULT_DEPTH_CAMERA_FOV_Y_DEG.to_radians() * 0.5).tan();
         let ref_half_h = DEFAULT_DEPTH_CAMERA_Z * ref_tan;
+        let depth_z = if spec.depth_z.is_finite() {
+            spec.depth_z.clamp(MIN_DEPTH_Z, MAX_DEPTH_Z)
+        } else {
+            0.0
+        };
         let depth_comp = if spec.auto_scale_for_depth {
-            ((DEFAULT_DEPTH_CAMERA_Z - spec.depth_z).max(0.25)) / DEFAULT_DEPTH_CAMERA_Z
+            ((DEFAULT_DEPTH_CAMERA_Z - depth_z).max(0.25)) / DEFAULT_DEPTH_CAMERA_Z
         } else {
             1.0
         };
-        let scale = spec.scale.clamp(MIN_PLANE_SCALE, MAX_PLANE_SCALE);
+        let scale = sanitize_clamped(spec.scale, MIN_PLANE_SCALE, MAX_PLANE_SCALE, 1.0);
         let half_height = ref_half_h * depth_comp * scale;
         let half_width = half_height * aspect;
 
         let world_unit_h = ref_half_h * 2.0;
+        let off_x = sanitize_clamped(spec.offset_x, MIN_PLANE_OFFSET, MAX_PLANE_OFFSET, 0.0);
+        let off_y = sanitize_clamped(spec.offset_y, MIN_PLANE_OFFSET, MAX_PLANE_OFFSET, 0.0);
         let center = [
-            spec.offset_x * world_unit_h * aspect * 0.5,
-            spec.offset_y * world_unit_h * 0.5,
-            spec.depth_z,
+            off_x * world_unit_h * aspect * 0.5,
+            off_y * world_unit_h * 0.5,
+            depth_z,
         ];
 
         // XYZ 回転（Y → X → Z 順の標準 Euler 回転で面の基底軸を生成）
-        let (axis_u, axis_v, normal) = rotate_basis_euler_deg(
-            spec.rotation_x_deg,
-            spec.rotation_y_deg,
-            spec.rotation_z_deg,
-        );
+        let rx = if spec.rotation_x_deg.is_finite() {
+            spec.rotation_x_deg
+        } else {
+            0.0
+        };
+        let ry = if spec.rotation_y_deg.is_finite() {
+            spec.rotation_y_deg
+        } else {
+            0.0
+        };
+        let rz = if spec.rotation_z_deg.is_finite() {
+            spec.rotation_z_deg
+        } else {
+            0.0
+        };
+        let (axis_u, axis_v, normal) = rotate_basis_euler_deg(rx, ry, rz);
 
         Self {
             center,
@@ -753,12 +913,21 @@ impl DepthPlaneGeometry {
     /// レイ `cam_pos + t * ray_world` との交点から平面 UV `(u, v)` と線形奥行き `z_cam = t` を求める。
     #[inline]
     pub fn intersect_ray(&self, cam_pos: [f64; 3], ray_world: [f64; 3]) -> Option<(f64, f64, f64)> {
+        if !self.half_width.is_finite()
+            || !self.half_height.is_finite()
+            || self.half_width <= 1e-9
+            || self.half_height <= 1e-9
+            || cam_pos.iter().any(|c| !c.is_finite())
+            || ray_world.iter().any(|c| !c.is_finite())
+        {
+            return None;
+        }
         let denom = vec3_dot(ray_world, self.normal);
-        if denom.abs() <= 1e-8 {
+        if !denom.is_finite() || denom.abs() <= 1e-8 {
             return None;
         }
         let t = vec3_dot(vec3_sub(self.center, cam_pos), self.normal) / denom;
-        if t <= DEPTH_CAMERA_NEAR || t >= DEPTH_CAMERA_FAR {
+        if !t.is_finite() || t <= DEPTH_CAMERA_NEAR || t >= DEPTH_CAMERA_FAR {
             return None;
         }
         let hit = vec3_add(cam_pos, vec3_scale(ray_world, t));
@@ -767,6 +936,9 @@ impl DepthPlaneGeometry {
         let local_y = vec3_dot(rel, self.axis_v) / self.half_height;
         let u = 0.5 * (local_x + 1.0);
         let v = 0.5 * (1.0 - local_y);
+        if !u.is_finite() || !v.is_finite() {
+            return None;
+        }
         Some((u, v, t))
     }
 
@@ -779,6 +951,9 @@ impl DepthPlaneGeometry {
         height: u32,
         pad_px: u32,
     ) -> Option<(u32, u32, u32, u32)> {
+        if width == 0 || height == 0 {
+            return None;
+        }
         let mut min_x = f64::INFINITY;
         let mut min_y = f64::INFINITY;
         let mut max_x = f64::NEG_INFINITY;
@@ -787,8 +962,14 @@ impl DepthPlaneGeometry {
         let mut any_behind = false;
 
         for corner in self.corners_world() {
+            if corner.iter().any(|c| !c.is_finite()) {
+                return None;
+            }
             let rel = vec3_sub(corner, basis.position);
             let z_cam = vec3_dot(rel, basis.forward);
+            if !z_cam.is_finite() {
+                return None;
+            }
             if z_cam <= DEPTH_CAMERA_NEAR {
                 any_behind = true;
                 continue;
@@ -829,18 +1010,31 @@ pub fn compute_depth_coc_px(
     focus_range: f64,
     blur_radius: f64,
 ) -> f64 {
-    if !linear_depth.is_finite() || blur_radius <= 0.01 {
+    if !linear_depth.is_finite()
+        || !focus_distance.is_finite()
+        || !focus_range.is_finite()
+        || !blur_radius.is_finite()
+        || linear_depth <= 0.0
+        || blur_radius <= 0.01
+    {
         return 0.0;
     }
     let half_range = (focus_range * 0.5).max(0.025);
     let dist = (linear_depth - focus_distance).abs();
+    if !dist.is_finite() {
+        return blur_radius;
+    }
     if dist <= half_range {
         return 0.0;
     }
     let excess = dist - half_range;
     let scale = focus_range.max(0.25);
-    let t = (excess / (scale + 0.35 * excess)).clamp(0.0, 1.0);
-    t * blur_radius
+    let t = if excess.is_finite() {
+        (excess / (scale + 0.35 * excess)).clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    (t * blur_radius).clamp(0.0, blur_radius)
 }
 
 /// 指定時刻に有効な全 2.5D 面のカメラ軸上距離（`clip_id -> linear_depth`）を算出する。
@@ -916,11 +1110,68 @@ fn validate_focus_params(
 }
 
 #[inline]
+fn sanitize_clamped(value: f64, min: f64, max: f64, fallback: f64) -> f64 {
+    if value.is_finite() {
+        value.clamp(min, max)
+    } else {
+        fallback.clamp(min, max)
+    }
+}
+
+#[inline]
+fn sanitize_vec3(v: [f64; 3], fallback: [f64; 3]) -> [f64; 3] {
+    [
+        if v[0].is_finite() { v[0] } else { fallback[0] },
+        if v[1].is_finite() { v[1] } else { fallback[1] },
+        if v[2].is_finite() { v[2] } else { fallback[2] },
+    ]
+}
+
+#[inline]
+fn sanitize_camera_pose(pose: EvaluatedDepthCameraPose) -> EvaluatedDepthCameraPose {
+    EvaluatedDepthCameraPose {
+        position: sanitize_vec3(pose.position, default_camera_position()),
+        target: sanitize_vec3(pose.target, [0.0, 0.0, 0.0]),
+        fov_y_deg: sanitize_clamped(
+            pose.fov_y_deg,
+            MIN_FOV_Y_DEG,
+            MAX_FOV_Y_DEG,
+            DEFAULT_DEPTH_CAMERA_FOV_Y_DEG,
+        ),
+        roll_deg: if pose.roll_deg.is_finite() {
+            pose.roll_deg
+        } else {
+            0.0
+        },
+    }
+}
+
+#[inline]
+fn safe_easing_apply(easing: EasingKind, u: f64) -> f64 {
+    let clamped_u = if u.is_finite() {
+        u.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let eased = easing.apply(clamped_u);
+    if eased.is_finite() {
+        eased
+    } else {
+        clamped_u
+    }
+}
+
+#[inline]
+fn lerp_finite(a: f64, b: f64, t: f64) -> f64 {
+    a * (1.0 - t) + b * t
+}
+
+#[inline]
 fn lerp_vec3(a: [f64; 3], b: [f64; 3], t: f64) -> [f64; 3] {
     [
-        a[0] + (b[0] - a[0]) * t,
-        a[1] + (b[1] - a[1]) * t,
-        a[2] + (b[2] - a[2]) * t,
+        lerp_finite(a[0], b[0], t),
+        lerp_finite(a[1], b[1], t),
+        lerp_finite(a[2], b[2], t),
     ]
 }
 
