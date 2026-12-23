@@ -478,8 +478,13 @@ pub fn audit_av_sync_cues(
         _ => 0.0,
     };
 
+    // 計測時刻に非有限値が含まれる場合は傾きを非数値のまま保持してフェイルクローズにする
+    let all_times_finite = cues.iter().all(|c| c.nominal_time_sec.is_finite());
+
     // 最小二乗法による経過時間に対する誤差の傾き（ms/sec）を算出
-    let drift_slope_ms_per_sec = if cues.len() >= 2 {
+    let drift_slope_ms_per_sec = if !all_times_finite {
+        f64::NAN
+    } else if cues.len() >= 2 {
         let n = cues.len() as f64;
         let mean_t = cues.iter().map(|c| c.nominal_time_sec).sum::<f64>() / n;
         let mean_y = cues.iter().map(|c| c.signed_offset_ms).sum::<f64>() / n;
@@ -490,7 +495,9 @@ pub fn audit_av_sync_cues(
             cov += dt * (c.signed_offset_ms - mean_y);
             var += dt * dt;
         }
-        if var > 1e-9 {
+        if !var.is_finite() || !cov.is_finite() {
+            f64::NAN
+        } else if var > 1e-9 {
             cov / var
         } else {
             0.0
@@ -503,6 +510,9 @@ pub fn audit_av_sync_cues(
     // 23.976 を 24 として扱う場合のドリフトは 1.0 ms/sec（1000/1001 ズレ）。
     // ここでは 0.5 ms/sec 未満かつ終盤−冒頭の差が 0.5 出力コマ未満であればドリフトゼロと判定。
     let drift_free = all_within_one_frame
+        && all_times_finite
+        && drift_slope_ms_per_sec.is_finite()
+        && end_minus_start_ms.is_finite()
         && drift_slope_ms_per_sec.abs() < 0.5
         && end_minus_start_ms.abs() < one_frame_ms * 0.5;
 
