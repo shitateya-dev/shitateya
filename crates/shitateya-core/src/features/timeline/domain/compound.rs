@@ -31,9 +31,10 @@ use super::pro_edits::{AdjustmentClip, AudioSplitEdit, SpeedRampSpec, StyledTran
 use super::rational_time::RationalFps;
 use super::visibility::is_visual_track_renderable;
 use super::{
-    is_still_image_path, validate_audio_gain_db, ClipColorAdjustment, ClipFitMode, ClipTransform,
-    KeyframeSpec, SubtitleCue, TimelineBlendMode, TimelineClip, TimelineError, TimelineSequence,
-    TimelineTrack, TrackKind, MAX_AUDIO_GAIN_DB, MIN_AUDIO_GAIN_DB,
+    is_still_image_path, resolve_segment_easing, validate_audio_gain_db, ClipColorAdjustment,
+    ClipFitMode, ClipTransform, EasingKind, KeyframeProperty, KeyframeSpec, SubtitleCue,
+    TimelineBlendMode, TimelineClip, TimelineError, TimelineSequence, TimelineTrack, TrackKind,
+    MAX_AUDIO_GAIN_DB, MIN_AUDIO_GAIN_DB,
 };
 
 /// Canonical `source_path` URI prefix for compound proxy clips on a parent timeline.
@@ -254,21 +255,18 @@ pub fn detect_compound_cycle(
     target_compound_id: &str,
     candidate_child_compound_id: &str,
 ) -> Option<Vec<String>> {
-    if target_compound_id == candidate_child_compound_id {
-        return Some(vec![
-            target_compound_id.to_string(),
-            candidate_child_compound_id.to_string(),
-        ]);
+    let target = target_compound_id.trim();
+    let candidate = candidate_child_compound_id.trim();
+    if target.is_empty() || candidate.is_empty() {
+        return None;
+    }
+    if target == candidate {
+        return Some(vec![target.to_string(), candidate.to_string()]);
     }
     let mut visited = BTreeSet::new();
-    let mut stack: Vec<(String, Vec<String>)> = vec![(
-        candidate_child_compound_id.to_string(),
-        vec![
-            target_compound_id.to_string(),
-            candidate_child_compound_id.to_string(),
-        ],
-    )];
-    while let Some((current, path)) = stack.pop() {
+    let mut parents: BTreeMap<String, String> = BTreeMap::new();
+    let mut stack: Vec<String> = vec![candidate.to_string()];
+    while let Some(current) = stack.pop() {
         if !visited.insert(current.clone()) {
             continue;
         }
@@ -280,15 +278,26 @@ pub fn detect_compound_cycle(
                 let Some(next_cid) = clip.compound_clip_id() else {
                     continue;
                 };
-                if next_cid == target_compound_id {
-                    let mut cycle_path = path;
-                    cycle_path.push(target_compound_id.to_string());
+                if next_cid == target {
+                    let mut cycle_path = vec![target.to_string()];
+                    let mut cursor = current;
+                    loop {
+                        cycle_path.push(cursor.clone());
+                        if let Some(prev) = parents.get(&cursor) {
+                            cursor = prev.clone();
+                        } else {
+                            break;
+                        }
+                    }
+                    cycle_path.push(target.to_string());
+                    cycle_path.reverse();
                     return Some(cycle_path);
                 }
                 if !visited.contains(next_cid) {
-                    let mut next_path = path.clone();
-                    next_path.push(next_cid.to_string());
-                    stack.push((next_cid.to_string(), next_path));
+                    parents
+                        .entry(next_cid.to_string())
+                        .or_insert_with(|| current.clone());
+                    stack.push(next_cid.to_string());
                 }
             }
         }
@@ -404,7 +413,13 @@ impl CompoundClipDefinition {
         for track in &self.tracks {
             track.validate()?;
             for clip in &track.clips {
-                if let Some(nested_id) = clip.compound_clip_id() {
+                if clip.is_compound_clip() {
+                    let Some(nested_id) = clip.compound_clip_id() else {
+                        return Err(TimelineError::InvalidSpec(format!(
+                            "場面「{}」内の複合クリップ参照 '{}' は識別子が空のため反映できません",
+                            self.name, clip.source_path
+                        )));
+                    };
                     if nested_id == expected_id {
                         return Err(TimelineError::InvalidSpec(format!(
                             "場面「{}」を自分自身の中へ入れると循環するため反映できません (1-level nesting only)",
@@ -505,38 +520,83 @@ impl CompoundClipDefinition {
     }
 }
 
+fn finite_or(value: f64, fallback: f64) -> f64 {
+    if value.is_finite() {
+        value
+    } else {
+        fallback
+    }
+}
+
+fn clamp_finite_sum(a: f64, b: f64, fallback: f64, min: f64, max: f64) -> f64 {
+    let sum = finite_or(a, fallback) + finite_or(b, fallback);
+    if sum.is_nan() {
+        fallback.clamp(min, max)
+    } else {
+        sum.clamp(min, max)
+    }
+}
+
+fn clamp_finite_product(a: f64, b: f64, fallback: f64, min: f64, max: f64) -> f64 {
+    let prod = finite_or(a, fallback) * finite_or(b, fallback);
+    if prod.is_nan() {
+        fallback.clamp(min, max)
+    } else {
+        prod.clamp(min, max)
+    }
+}
+
 /// Composes a child clip's transform with its enclosing compound proxy clip's transform.
 pub fn compose_clip_transform(child: &ClipTransform, compound: &ClipTransform) -> ClipTransform {
-    let crop_x = if child.crop_x > 0.0 || child.crop_width < 1.0 {
+    let child_has_x_crop = child.crop_x.is_finite()
+        && child.crop_width.is_finite()
+        && (child.crop_x > 0.0 || child.crop_width < 1.0);
+    let child_has_y_crop = child.crop_y.is_finite()
+        && child.crop_height.is_finite()
+        && (child.crop_y > 0.0 || child.crop_height < 1.0);
+
+    let raw_crop_x = if child_has_x_crop {
         child.crop_x
     } else {
         compound.crop_x
     };
-    let crop_y = if child.crop_y > 0.0 || child.crop_height < 1.0 {
-        child.crop_y
-    } else {
-        compound.crop_y
-    };
-    let crop_width = if child.crop_x > 0.0 || child.crop_width < 1.0 {
+    let raw_crop_width = if child_has_x_crop {
         child.crop_width
     } else {
         compound.crop_width
     };
-    let crop_height = if child.crop_y > 0.0 || child.crop_height < 1.0 {
+    let raw_crop_y = if child_has_y_crop {
+        child.crop_y
+    } else {
+        compound.crop_y
+    };
+    let raw_crop_height = if child_has_y_crop {
         child.crop_height
     } else {
         compound.crop_height
     };
+
+    let crop_x = finite_or(raw_crop_x, 0.0).clamp(0.0, 0.99);
+    let crop_y = finite_or(raw_crop_y, 0.0).clamp(0.0, 0.99);
+    let crop_width = finite_or(raw_crop_width, 1.0).clamp(0.01, (1.0 - crop_x).max(0.01));
+    let crop_height = finite_or(raw_crop_height, 1.0).clamp(0.01, (1.0 - crop_y).max(0.01));
+
     ClipTransform {
-        crop_x: crop_x.clamp(0.0, 0.99),
-        crop_y: crop_y.clamp(0.0, 0.99),
-        crop_width: crop_width.clamp(0.01, (1.0 - crop_x.clamp(0.0, 0.99)).max(0.01)),
-        crop_height: crop_height.clamp(0.01, (1.0 - crop_y.clamp(0.0, 0.99)).max(0.01)),
-        zoom: (child.zoom * compound.zoom).clamp(0.1, 10.0),
-        pan_x: (child.pan_x + compound.pan_x).clamp(-2.0, 2.0),
-        pan_y: (child.pan_y + compound.pan_y).clamp(-2.0, 2.0),
-        rotation_deg: (child.rotation_deg + compound.rotation_deg).clamp(-3600.0, 3600.0),
-        opacity: (child.opacity * compound.opacity).clamp(0.0, 1.0),
+        crop_x,
+        crop_y,
+        crop_width,
+        crop_height,
+        zoom: clamp_finite_product(child.zoom, compound.zoom, 1.0, 0.1, 10.0),
+        pan_x: clamp_finite_sum(child.pan_x, compound.pan_x, 0.0, -2.0, 2.0),
+        pan_y: clamp_finite_sum(child.pan_y, compound.pan_y, 0.0, -2.0, 2.0),
+        rotation_deg: clamp_finite_sum(
+            child.rotation_deg,
+            compound.rotation_deg,
+            0.0,
+            -3600.0,
+            3600.0,
+        ),
+        opacity: clamp_finite_product(child.opacity, compound.opacity, 1.0, 0.0, 1.0),
     }
 }
 
@@ -545,15 +605,15 @@ pub fn compose_clip_adjustment(
     child: &ClipColorAdjustment,
     compound: &ClipColorAdjustment,
 ) -> ClipColorAdjustment {
-    let add = |a: f64, b: f64| (a + b).clamp(-2.0, 2.0);
+    let add_unit = |a: f64, b: f64| clamp_finite_sum(a, b, 0.0, -1.0, 1.0);
     ClipColorAdjustment {
-        exposure: add(child.exposure, compound.exposure),
-        contrast: add(child.contrast, compound.contrast),
-        highlights: add(child.highlights, compound.highlights),
-        shadows: add(child.shadows, compound.shadows),
-        saturation: add(child.saturation, compound.saturation),
-        temperature: add(child.temperature, compound.temperature),
-        tint: add(child.tint, compound.tint),
+        exposure: clamp_finite_sum(child.exposure, compound.exposure, 0.0, -5.0, 5.0),
+        contrast: add_unit(child.contrast, compound.contrast),
+        highlights: add_unit(child.highlights, compound.highlights),
+        shadows: add_unit(child.shadows, compound.shadows),
+        saturation: add_unit(child.saturation, compound.saturation),
+        temperature: add_unit(child.temperature, compound.temperature),
+        tint: add_unit(child.tint, compound.tint),
     }
 }
 
@@ -585,7 +645,13 @@ impl TimelineSequence {
         for (id, def) in &self.compound_definitions {
             for track in &def.tracks {
                 for clip in &track.clips {
-                    if let Some(nested_id) = clip.compound_clip_id() {
+                    if clip.is_compound_clip() {
+                        let Some(nested_id) = clip.compound_clip_id() else {
+                            return Err(TimelineError::InvalidSpec(format!(
+                                "場面「{}」内の複合クリップ参照 '{}' は識別子が空のため反映できません",
+                                def.name, clip.source_path
+                            )));
+                        };
                         return Err(self.compound_nesting_rejection_error(id, nested_id));
                     }
                 }
@@ -594,7 +660,13 @@ impl TimelineSequence {
         }
         for track in &self.tracks {
             for clip in &track.clips {
-                if let Some(cid) = clip.compound_clip_id() {
+                if clip.is_compound_clip() {
+                    let Some(cid) = clip.compound_clip_id() else {
+                        return Err(TimelineError::InvalidSpec(format!(
+                            "Compound clip reference '{}' on clip '{}' (track '{}') has an empty id",
+                            clip.source_path, clip.id, track.id
+                        )));
+                    };
                     if !self.compound_definitions.contains_key(cid) {
                         return Err(TimelineError::InvalidSpec(format!(
                             "Compound clip '{cid}' referenced by clip '{}' on track '{}' does not exist",
@@ -722,6 +794,7 @@ impl TimelineSequence {
         &mut self,
         spec: PlaceCompoundReferenceSpec,
     ) -> Result<TimelineClip, TimelineError> {
+        self.validate_compound_clips()?;
         let compound_id = spec.compound_id.trim();
         let def = self
             .compound_definitions
@@ -777,6 +850,7 @@ impl TimelineSequence {
         &mut self,
         spec: DuplicateCompoundIndependentSpec,
     ) -> Result<(CompoundClipDefinition, TimelineClip), TimelineError> {
+        self.validate_compound_clips()?;
         let source_compound_id = spec.source_compound_id.trim();
         let source_def = self
             .compound_definitions
@@ -860,6 +934,7 @@ impl TimelineSequence {
         clip_id: &str,
         new_name: Option<String>,
     ) -> Result<CompoundClipDefinition, TimelineError> {
+        self.validate_compound_clips()?;
         let (track_idx, clip_idx) = self.find_compound_proxy_indices(track_id, clip_id)?;
         let proxy = self.tracks[track_idx].clips[clip_idx].clone();
         let source_compound_id = proxy
@@ -929,11 +1004,17 @@ impl TimelineSequence {
         if !self.compound_definitions.contains_key(compound_id) {
             return Err(TimelineError::ClipNotFound(compound_id.to_string()));
         }
-        if let Some(nested_cid) = clip.compound_clip_id() {
-            return Err(self.compound_nesting_rejection_error(compound_id, nested_cid));
+        if clip.is_compound_clip() {
+            if let Some(nested_cid) = clip.compound_clip_id() {
+                return Err(self.compound_nesting_rejection_error(compound_id, nested_cid));
+            }
+            return Err(TimelineError::InvalidSpec(format!(
+                "場面の中へ識別子が空の複合クリップ参照 '{}' は入れられません",
+                clip.source_path
+            )));
         }
         clip.validate()?;
-        if self.clip_id_exists(&clip.id) {
+        if self.clip_id_exists_anywhere(&clip.id) {
             return Err(TimelineError::InvalidSpec(format!(
                 "Clip id '{}' already exists in timeline",
                 clip.id
@@ -941,13 +1022,14 @@ impl TimelineSequence {
         }
 
         let rate = self.rational_fps();
-        let def = self
+        let mut candidate_def = self
             .compound_definitions
-            .get_mut(compound_id)
+            .get(compound_id)
+            .cloned()
             .ok_or_else(|| TimelineError::ClipNotFound(compound_id.to_string()))?;
-        let old_def_duration = def.duration_ms;
+        let old_def_duration = candidate_def.duration_ms;
 
-        if let Some(track) = def.tracks.iter_mut().find(|t| t.id == track_id) {
+        if let Some(track) = candidate_def.tracks.iter_mut().find(|t| t.id == track_id) {
             if track.kind == TrackKind::Subtitle {
                 return Err(TimelineError::InvalidSpec(format!(
                     "Cannot insert media clip into subtitle track '{track_id}'"
@@ -959,10 +1041,12 @@ impl TimelineSequence {
             return Err(TimelineError::TrackNotFound(track_id.to_string()));
         }
 
-        let next_def_duration = def.computed_duration_ms_rational(rate).max(1);
-        def.duration_ms = next_def_duration;
-        def.revision = def.revision.saturating_add(1);
-        def.validate(compound_id)?;
+        let next_def_duration = candidate_def.computed_duration_ms_rational(rate).max(1);
+        candidate_def.duration_ms = next_def_duration;
+        candidate_def.revision = candidate_def.revision.saturating_add(1);
+        candidate_def.validate(compound_id)?;
+        self.compound_definitions
+            .insert(compound_id.to_string(), candidate_def);
         self.sync_untrimmed_proxy_durations(compound_id, old_def_duration, next_def_duration);
         Ok(())
     }
@@ -984,13 +1068,18 @@ impl TimelineSequence {
         }
 
         let rate = self.rational_fps();
-        let def = self
+        let mut candidate_def = self
             .compound_definitions
-            .get_mut(compound_id)
+            .get(compound_id)
+            .cloned()
             .ok_or_else(|| TimelineError::ClipNotFound(compound_id.to_string()))?;
-        let old_def_duration = def.duration_ms;
+        let old_def_duration = candidate_def.duration_ms;
 
-        if let Some(track) = def.tracks.iter_mut().find(|t| t.id == trimmed_track_id) {
+        if let Some(track) = candidate_def
+            .tracks
+            .iter_mut()
+            .find(|t| t.id == trimmed_track_id)
+        {
             if track.kind != TrackKind::Subtitle {
                 return Err(TimelineError::InvalidSpec(format!(
                     "Track '{trimmed_track_id}' inside compound '{compound_id}' is not a subtitle track"
@@ -1005,7 +1094,7 @@ impl TimelineSequence {
                 .subtitle_cues
                 .sort_by_key(|c| (c.start_ms, c.end_ms, c.id.clone()));
         } else {
-            def.tracks.push(TimelineTrack {
+            candidate_def.tracks.push(TimelineTrack {
                 id: trimmed_track_id.to_string(),
                 name: "Nested Subtitles".to_string(),
                 kind: TrackKind::Subtitle,
@@ -1022,10 +1111,12 @@ impl TimelineSequence {
             });
         }
 
-        let next_def_duration = def.computed_duration_ms_rational(rate).max(1);
-        def.duration_ms = next_def_duration;
-        def.revision = def.revision.saturating_add(1);
-        def.validate(compound_id)?;
+        let next_def_duration = candidate_def.computed_duration_ms_rational(rate).max(1);
+        candidate_def.duration_ms = next_def_duration;
+        candidate_def.revision = candidate_def.revision.saturating_add(1);
+        candidate_def.validate(compound_id)?;
+        self.compound_definitions
+            .insert(compound_id.to_string(), candidate_def);
         self.sync_untrimmed_proxy_durations(compound_id, old_def_duration, next_def_duration);
         Ok(())
     }
@@ -1082,6 +1173,7 @@ impl TimelineSequence {
         &mut self,
         spec: CreateCompoundClipSpec,
     ) -> Result<CompoundClipDefinition, TimelineError> {
+        self.validate_compound_clips()?;
         if spec.selections.is_empty() {
             return Err(TimelineError::InvalidSpec(
                 "At least one clip must be selected to create a compound clip".to_string(),
@@ -1167,7 +1259,7 @@ impl TimelineSequence {
                 !self.tracks[idx].clips.iter().any(|existing| {
                     !selected_clip_ids.contains(&existing.id)
                         && existing.start_ms < max_end_ms
-                        && min_start_ms < existing.end_ms()
+                        && min_start_ms < existing.effective_end_ms_rational(rate)
                 })
             })
             .ok_or_else(|| {
@@ -1254,73 +1346,53 @@ impl TimelineSequence {
         };
 
         for cid in &selected_clip_ids {
-            if let Some(v) = self.clip_blend_modes.remove(cid) {
+            if let Some(v) = self.clip_blend_modes.get(cid).copied() {
                 def.clip_blend_modes.insert(cid.clone(), v);
             }
-            if let Some(v) = self.clip_audio_dsp.remove(cid) {
+            if let Some(v) = self.clip_audio_dsp.get(cid).cloned() {
                 def.clip_audio_dsp.insert(cid.clone(), v);
             }
-            if let Some(v) = self.clip_model3d.remove(cid) {
+            if let Some(v) = self.clip_model3d.get(cid).cloned() {
                 def.clip_model3d.insert(cid.clone(), v);
             }
-            if let Some(v) = self.clip_scene_overlays.remove(cid) {
+            if let Some(v) = self.clip_scene_overlays.get(cid).cloned() {
                 def.clip_scene_overlays.insert(cid.clone(), v);
             }
-            if let Some(v) = self.clip_advanced_color.remove(cid) {
+            if let Some(v) = self.clip_advanced_color.get(cid).cloned() {
                 def.clip_advanced_color.insert(cid.clone(), v);
             }
-            if let Some(v) = self.clip_keyers.remove(cid) {
+            if let Some(v) = self.clip_keyers.get(cid).cloned() {
                 def.clip_keyers.insert(cid.clone(), v);
             }
-            if let Some(v) = self.clip_motion_tracking.remove(cid) {
+            if let Some(v) = self.clip_motion_tracking.get(cid).cloned() {
                 def.clip_motion_tracking.insert(cid.clone(), v);
             }
-            if let Some(v) = self.clip_scene_settings.remove(cid) {
+            if let Some(v) = self.clip_scene_settings.get(cid).cloned() {
                 def.clip_scene_settings.insert(cid.clone(), v);
             }
-            if let Some(v) = self.clip_image_sequences.remove(cid) {
+            if let Some(v) = self.clip_image_sequences.get(cid).cloned() {
                 def.clip_image_sequences.insert(cid.clone(), v);
             }
         }
 
-        let mut remaining_splits = Vec::with_capacity(self.audio_split_edits.len());
-        for edit in self.audio_split_edits.drain(..) {
-            if selected_clip_ids.contains(&edit.clip_id) {
-                def.audio_split_edits.push(edit);
-            } else {
-                remaining_splits.push(edit);
-            }
-        }
-        self.audio_split_edits = remaining_splits;
-
-        let mut remaining_ramps = Vec::with_capacity(self.speed_ramps.len());
-        for ramp in self.speed_ramps.drain(..) {
-            if selected_clip_ids.contains(&ramp.clip_id) {
-                def.speed_ramps.push(ramp);
-            } else {
-                remaining_ramps.push(ramp);
-            }
-        }
-        self.speed_ramps = remaining_ramps;
-
-        let mut remaining_styled = Vec::with_capacity(self.styled_transitions.len());
-        for tr in self.styled_transitions.drain(..) {
-            if selected_clip_ids.contains(&tr.clip_id) {
-                def.styled_transitions.push(tr);
-            } else {
-                remaining_styled.push(tr);
-            }
-        }
-        self.styled_transitions = remaining_styled;
-
-        def.validate(&compound_id)?;
-
-        // Remove selected clips from parent tracks and insert the proxy clip on host_track_idx.
-        for track in &mut self.tracks {
-            track
-                .clips
-                .retain(|clip| !selection_keys.contains(&(track.id.clone(), clip.id.clone())));
-        }
+        def.audio_split_edits = self
+            .audio_split_edits
+            .iter()
+            .filter(|edit| selected_clip_ids.contains(&edit.clip_id))
+            .cloned()
+            .collect();
+        def.speed_ramps = self
+            .speed_ramps
+            .iter()
+            .filter(|ramp| selected_clip_ids.contains(&ramp.clip_id))
+            .cloned()
+            .collect();
+        def.styled_transitions = self
+            .styled_transitions
+            .iter()
+            .filter(|tr| selected_clip_ids.contains(&tr.clip_id))
+            .cloned()
+            .collect();
 
         let proxy_clip = TimelineClip {
             id: compound_id.clone(),
@@ -1344,7 +1416,32 @@ impl TimelineSequence {
             duration_frames: None,
             source_in_frame: None,
         };
+        def.validate(&compound_id)?;
         proxy_clip.validate()?;
+
+        // Commit state mutations only after both definition and proxy validations succeed.
+        for cid in &selected_clip_ids {
+            self.clip_blend_modes.remove(cid);
+            self.clip_audio_dsp.remove(cid);
+            self.clip_model3d.remove(cid);
+            self.clip_scene_overlays.remove(cid);
+            self.clip_advanced_color.remove(cid);
+            self.clip_keyers.remove(cid);
+            self.clip_motion_tracking.remove(cid);
+            self.clip_scene_settings.remove(cid);
+            self.clip_image_sequences.remove(cid);
+        }
+        self.audio_split_edits
+            .retain(|edit| !selected_clip_ids.contains(&edit.clip_id));
+        self.speed_ramps
+            .retain(|ramp| !selected_clip_ids.contains(&ramp.clip_id));
+        self.styled_transitions
+            .retain(|tr| !selected_clip_ids.contains(&tr.clip_id));
+        for track in &mut self.tracks {
+            track
+                .clips
+                .retain(|clip| !selection_keys.contains(&(track.id.clone(), clip.id.clone())));
+        }
         self.tracks[host_track_idx].clips.push(proxy_clip);
         self.tracks[host_track_idx].sort_clips();
         self.compound_definitions
@@ -1386,14 +1483,15 @@ impl TimelineSequence {
         }
 
         let rate = self.rational_fps();
-        let def = self
+        let mut candidate_def = self
             .compound_definitions
-            .get_mut(compound_id)
+            .get(compound_id)
+            .cloned()
             .ok_or_else(|| TimelineError::ClipNotFound(compound_id.to_string()))?;
 
-        let old_def_duration = def.duration_ms;
+        let old_def_duration = candidate_def.duration_ms;
 
-        let track = def
+        let track = candidate_def
             .tracks
             .iter_mut()
             .find(|t| t.id == track_id)
@@ -1464,18 +1562,22 @@ impl TimelineSequence {
         if let Some(scene_settings_opt) = patch.scene_settings {
             match scene_settings_opt.map(ClipSceneSettingRefs::normalized) {
                 Some(refs) if !refs.is_empty() => {
-                    def.clip_scene_settings.insert(clip_id.to_string(), refs);
+                    candidate_def
+                        .clip_scene_settings
+                        .insert(clip_id.to_string(), refs);
                 }
                 _ => {
-                    def.clip_scene_settings.remove(clip_id);
+                    candidate_def.clip_scene_settings.remove(clip_id);
                 }
             }
         }
 
-        let next_def_duration = def.computed_duration_ms_rational(rate).max(1);
-        def.duration_ms = next_def_duration;
-        def.revision = def.revision.saturating_add(1);
-        def.validate(compound_id)?;
+        let next_def_duration = candidate_def.computed_duration_ms_rational(rate).max(1);
+        candidate_def.duration_ms = next_def_duration;
+        candidate_def.revision = candidate_def.revision.saturating_add(1);
+        candidate_def.validate(compound_id)?;
+        self.compound_definitions
+            .insert(compound_id.to_string(), candidate_def);
 
         self.sync_untrimmed_proxy_durations(compound_id, old_def_duration, next_def_duration);
         Ok(())
@@ -1512,8 +1614,33 @@ impl TimelineSequence {
         let proxy_start_frame = proxy
             .start_frame
             .unwrap_or_else(|| rate.time_ms_to_frame(proxy.start_ms));
+        let win_start = proxy.source_in_ms;
+        let win_end = proxy.source_in_ms.saturating_add(proxy.duration_ms);
+        let is_untrimmed_default_proxy = win_start == 0
+            && proxy.duration_ms >= def.duration_ms
+            && proxy.transform == ClipTransform::default()
+            && proxy.adjustment == ClipColorAdjustment::default()
+            && !proxy.muted
+            && proxy.volume_db == 0.0
+            && proxy.audio_gain_db == 0.0
+            && proxy.fit_mode.is_none();
+        let proxy_audio_gain_db = clamp_finite_sum(
+            proxy.volume_db,
+            proxy.audio_gain_db,
+            0.0,
+            MIN_AUDIO_GAIN_DB,
+            MAX_AUDIO_GAIN_DB,
+        );
+
         let mut restored_refs = Vec::new();
         let mut id_map: BTreeMap<String, String> = BTreeMap::new();
+        let mut used_cue_ids: BTreeSet<String> = self
+            .tracks
+            .iter()
+            .flat_map(|t| t.subtitle_cues.iter().map(|c| c.id.clone()))
+            .collect();
+        let mut used_adj_ids: BTreeSet<String> =
+            self.adjustment_clips.iter().map(|a| a.id.clone()).collect();
 
         for nested_track in &def.tracks {
             let target_track_idx = match self.tracks.iter().position(|t| t.id == nested_track.id) {
@@ -1539,25 +1666,88 @@ impl TimelineSequence {
 
             let target_track_id = self.tracks[target_track_idx].id.clone();
             for child in &nested_track.clips {
-                let mut restored = child.clone();
-                if self.clip_id_exists(&restored.id) {
-                    restored.id = self.next_unique_split_clip_id(&restored.id);
-                }
-                id_map.insert(child.id.clone(), restored.id.clone());
+                let mut restored = if is_untrimmed_default_proxy {
+                    let mut c = child.clone();
+                    c.start_ms = proxy.start_ms.saturating_add(child.start_ms);
+                    if let Some(sf) = child.start_frame {
+                        c.start_frame = Some(proxy_start_frame.saturating_add(sf));
+                        c.sync_ms_from_frames_rational(rate);
+                    }
+                    c
+                } else {
+                    let Some(c) = build_flattened_leaf_clip(
+                        &proxy,
+                        child,
+                        win_start,
+                        win_end,
+                        proxy_start_frame,
+                        proxy_audio_gain_db,
+                        rate,
+                    ) else {
+                        continue;
+                    };
+                    c
+                };
+                let restored_id = if self.clip_id_exists(&child.id) {
+                    self.next_unique_split_clip_id(&child.id)
+                } else {
+                    child.id.clone()
+                };
+                restored.id = restored_id.clone();
+                id_map.insert(child.id.clone(), restored_id.clone());
 
-                restored.start_ms = proxy.start_ms.saturating_add(child.start_ms);
-                if let Some(sf) = child.start_frame {
-                    restored.start_frame = Some(proxy_start_frame.saturating_add(sf));
-                    restored.sync_ms_from_frames_rational(rate);
-                }
                 restored_refs.push(CompoundClipSelectionRef {
                     track_id: target_track_id.clone(),
-                    clip_id: restored.id.clone(),
+                    clip_id: restored_id,
                 });
                 self.tracks[target_track_idx].clips.push(restored);
             }
             self.tracks[target_track_idx].sort_clips();
+
+            if !nested_track.subtitle_cues.is_empty() {
+                for cue in &nested_track.subtitle_cues {
+                    if cue.end_ms <= win_start || cue.start_ms >= win_end {
+                        continue;
+                    }
+                    let clamped_s = cue.start_ms.max(win_start);
+                    let clamped_e = cue.end_ms.min(win_end);
+                    if clamped_e <= clamped_s {
+                        continue;
+                    }
+                    let mut restored_cue = cue.clone();
+                    restored_cue.id = allocate_unique_id(&used_cue_ids, &cue.id);
+                    used_cue_ids.insert(restored_cue.id.clone());
+                    restored_cue.start_ms = proxy.start_ms.saturating_add(clamped_s - win_start);
+                    restored_cue.end_ms = proxy.start_ms.saturating_add(clamped_e - win_start);
+                    self.tracks[target_track_idx]
+                        .subtitle_cues
+                        .push(restored_cue);
+                }
+                self.tracks[target_track_idx]
+                    .subtitle_cues
+                    .sort_by_key(|c| (c.start_ms, c.end_ms, c.id.clone()));
+            }
         }
+
+        for adj in &def.adjustment_clips {
+            let adj_end = adj.end_ms();
+            if adj_end <= win_start || adj.start_ms >= win_end {
+                continue;
+            }
+            let clamped_s = adj.start_ms.max(win_start);
+            let clamped_e = adj_end.min(win_end);
+            if clamped_e <= clamped_s {
+                continue;
+            }
+            let mut restored_adj = adj.clone();
+            restored_adj.id = allocate_unique_id(&used_adj_ids, &adj.id);
+            used_adj_ids.insert(restored_adj.id.clone());
+            restored_adj.start_ms = proxy.start_ms.saturating_add(clamped_s - win_start);
+            restored_adj.duration_ms = clamped_e.saturating_sub(clamped_s).max(1);
+            self.adjustment_clips.push(restored_adj);
+        }
+        self.adjustment_clips
+            .sort_by_key(|item| (item.start_ms, item.id.clone()));
 
         // Restore per-clip side-table entries (including scene settings) into the parent sequence.
         for (old_id, new_id) in &id_map {
@@ -1687,7 +1877,7 @@ impl TimelineSequence {
             revision: self.revision,
         };
 
-        let mut extra_audio_tracks: Vec<TimelineTrack> = Vec::new();
+        let mut extra_audio_tracks: Vec<(String, TimelineTrack)> = Vec::new();
         let mut extra_subtitle_tracks: Vec<TimelineTrack> = Vec::new();
 
         for parent_track in &self.tracks {
@@ -1725,7 +1915,13 @@ impl TimelineSequence {
                 let host_start_frame = host
                     .start_frame
                     .unwrap_or_else(|| rate.time_ms_to_frame(host.start_ms));
-                let host_audio_gain_db = host.effective_audio_gain_db();
+                let host_audio_gain_db = clamp_finite_sum(
+                    host.volume_db,
+                    host.audio_gain_db,
+                    0.0,
+                    MIN_AUDIO_GAIN_DB,
+                    MAX_AUDIO_GAIN_DB,
+                );
                 let host_pin = self
                     .resolve_track_pin_for_clip(&host.id)
                     .map(|resolved| resolved.pin);
@@ -1788,6 +1984,19 @@ impl TimelineSequence {
                                 && parent_track.kind == TrackKind::Video
                                 && visible
                                 && !muted
+                                && nested_track.solo == parent_track.solo
+                                && (finite_or(nested_track.volume_db, 0.0)
+                                    - finite_or(parent_track.volume_db, 0.0))
+                                .abs()
+                                    < 1e-6
+                                && (finite_or(nested_track.gain_db, 0.0)
+                                    - finite_or(parent_track.gain_db, 0.0))
+                                .abs()
+                                    < 1e-6
+                                && (finite_or(nested_track.pan, 0.0)
+                                    - finite_or(parent_track.pan, 0.0))
+                                .abs()
+                                    < 1e-6
                                 && nested_track.default_fit_mode == parent_track.default_fit_mode
                                 && expanded_clips.iter().all(|c| {
                                     !flat.tracks[base_track_idx].has_overlap(
@@ -1810,6 +2019,11 @@ impl TimelineSequence {
                                 synth.visible = visible;
                                 synth.muted = muted;
                                 synth.solo = parent_track.solo || nested_track.solo;
+                                synth.volume_db = finite_or(nested_track.volume_db, 0.0)
+                                    .clamp(MIN_AUDIO_GAIN_DB, MAX_AUDIO_GAIN_DB);
+                                synth.gain_db = finite_or(nested_track.gain_db, 0.0)
+                                    .clamp(MIN_AUDIO_GAIN_DB, MAX_AUDIO_GAIN_DB);
+                                synth.pan = finite_or(nested_track.pan, 0.0).clamp(-1.0, 1.0);
                                 synth.clips = expanded_clips;
                                 synth.subtitle_cues.clear();
                                 synth.sort_clips();
@@ -1827,14 +2041,25 @@ impl TimelineSequence {
                             );
                             synth.muted = parent_track.muted || host.muted || nested_track.muted;
                             synth.solo = parent_track.solo || nested_track.solo;
-                            synth.volume_db = (nested_track.volume_db + parent_track.volume_db)
-                                .clamp(MIN_AUDIO_GAIN_DB, MAX_AUDIO_GAIN_DB);
-                            synth.gain_db = (nested_track.gain_db + parent_track.gain_db)
-                                .clamp(MIN_AUDIO_GAIN_DB, MAX_AUDIO_GAIN_DB);
+                            synth.volume_db = clamp_finite_sum(
+                                nested_track.volume_db,
+                                parent_track.volume_db,
+                                0.0,
+                                MIN_AUDIO_GAIN_DB,
+                                MAX_AUDIO_GAIN_DB,
+                            );
+                            synth.gain_db = clamp_finite_sum(
+                                nested_track.gain_db,
+                                parent_track.gain_db,
+                                0.0,
+                                MIN_AUDIO_GAIN_DB,
+                                MAX_AUDIO_GAIN_DB,
+                            );
+                            synth.pan = finite_or(nested_track.pan, 0.0).clamp(-1.0, 1.0);
                             synth.clips = expanded_clips;
                             synth.subtitle_cues.clear();
                             synth.sort_clips();
-                            extra_audio_tracks.push(synth);
+                            extra_audio_tracks.push((nested_track.id.clone(), synth));
                         }
                         TrackKind::Subtitle => {
                             if expanded_cues.is_empty() {
@@ -1878,8 +2103,7 @@ impl TimelineSequence {
 
         // Merge non-overlapping nested audio tracks into matching parent audio tracks when
         // possible (preserving ducking rules / voice cleanup), otherwise append synthetic tracks.
-        for audio_track in extra_audio_tracks {
-            let orig_suffix = audio_track.id.rsplit('_').next();
+        for (orig_track_id, audio_track) in extra_audio_tracks {
             let merged_into = flat.tracks.iter_mut().find(|existing| {
                 existing.kind == audio_track.kind
                     && existing.muted == audio_track.muted
@@ -1887,8 +2111,7 @@ impl TimelineSequence {
                     && (existing.volume_db - audio_track.volume_db).abs() < 1e-6
                     && (existing.gain_db - audio_track.gain_db).abs() < 1e-6
                     && (existing.pan - audio_track.pan).abs() < 1e-6
-                    && (audio_track.id.ends_with(&format!("_{}", existing.id))
-                        || orig_suffix == Some(existing.id.as_str()))
+                    && existing.id == orig_track_id
                     && audio_track
                         .clips
                         .iter()
@@ -1967,6 +2190,7 @@ impl TimelineSequence {
         if next_def_duration == old_def_duration {
             return;
         }
+        let rate = self.rational_fps();
         for parent_track in &mut self.tracks {
             let mut updates: Vec<(usize, u32)> = Vec::new();
             for (idx, clip) in parent_track.clips.iter().enumerate() {
@@ -1985,9 +2209,21 @@ impl TimelineSequence {
                 }
             }
             for (idx, dur) in updates {
-                parent_track.clips[idx].duration_ms = dur;
+                let clip = &mut parent_track.clips[idx];
+                clip.duration_ms = dur;
+                if clip.duration_frames.is_some() {
+                    clip.duration_frames = Some(rate.duration_ms_to_frame_count(dur).max(1));
+                }
             }
         }
+    }
+
+    fn clip_id_exists_anywhere(&self, clip_id: &str) -> bool {
+        self.clip_id_exists(clip_id)
+            || self
+                .compound_definitions
+                .values()
+                .any(|def| def.find_clip(clip_id).is_some())
     }
 
     fn validate_proxy_host_track(
@@ -2290,23 +2526,20 @@ fn build_flattened_leaf_clip(
         .saturating_add(clamped_start.saturating_sub(win_start));
 
     let source_in_ms = if head_cut > 0 && !is_still_image_path(&child.source_path) {
-        let advance = (f64::from(head_cut) * child.effective_speed())
-            .round()
-            .max(0.0) as u32;
+        let raw_speed = child.effective_speed();
+        let safe_speed = if raw_speed.is_finite() {
+            raw_speed.clamp(0.1, 8.0)
+        } else {
+            1.0
+        };
+        let advance = (f64::from(head_cut) * safe_speed).round().max(0.0) as u32;
         child.source_in_ms.saturating_add(advance)
     } else {
         child.source_in_ms
     };
 
     let keyframes: Vec<KeyframeSpec> = if head_cut > 0 {
-        child
-            .keyframes
-            .iter()
-            .map(|kf| KeyframeSpec {
-                time_ms: kf.time_ms.saturating_sub(head_cut),
-                ..kf.clone()
-            })
-            .collect()
+        trim_keyframes_for_head_cut(child, head_cut)
     } else {
         child.keyframes.clone()
     };
@@ -2361,9 +2594,14 @@ fn build_flattened_leaf_clip(
         },
         keyframes,
         effects: child.effects.clone(),
-        volume_db: child.volume_db,
-        audio_gain_db: (child.audio_gain_db + host_audio_gain_db)
-            .clamp(MIN_AUDIO_GAIN_DB, MAX_AUDIO_GAIN_DB),
+        volume_db: finite_or(child.volume_db, 0.0).clamp(MIN_AUDIO_GAIN_DB, MAX_AUDIO_GAIN_DB),
+        audio_gain_db: clamp_finite_sum(
+            child.audio_gain_db,
+            host_audio_gain_db,
+            0.0,
+            MIN_AUDIO_GAIN_DB,
+            MAX_AUDIO_GAIN_DB,
+        ),
         fade_in_ms,
         fade_out_ms,
         muted: child.muted || host.muted,
@@ -2455,4 +2693,68 @@ fn copy_nested_side_tables(
             flat.styled_transitions.push(cloned);
         }
     }
+}
+
+fn trim_keyframes_for_head_cut(child: &TimelineClip, head_cut: u32) -> Vec<KeyframeSpec> {
+    if child.keyframes.is_empty() {
+        return Vec::new();
+    }
+    let mut grouped: BTreeMap<u8, (KeyframeProperty, Vec<&KeyframeSpec>)> = BTreeMap::new();
+    for kf in &child.keyframes {
+        let code = match kf.property {
+            KeyframeProperty::PanX => 0,
+            KeyframeProperty::PanY => 1,
+            KeyframeProperty::Zoom => 2,
+            KeyframeProperty::Rotation => 3,
+            KeyframeProperty::Opacity => 4,
+            KeyframeProperty::CropX => 5,
+            KeyframeProperty::CropY => 6,
+            KeyframeProperty::CropWidth => 7,
+            KeyframeProperty::CropHeight => 8,
+            KeyframeProperty::BlurRadius => 9,
+        };
+        grouped
+            .entry(code)
+            .or_insert_with(|| (kf.property, Vec::new()))
+            .1
+            .push(kf);
+    }
+
+    let mut out = Vec::with_capacity(child.keyframes.len());
+    for (code, (prop, mut kfs)) in grouped {
+        kfs.sort_by_key(|kf| kf.time_ms);
+        let has_exact_cut = kfs.iter().any(|kf| kf.time_ms == head_cut);
+        let has_before_cut = kfs.iter().any(|kf| kf.time_ms < head_cut);
+        if !has_exact_cut && has_before_cut {
+            if let Some(val) = child.evaluate_property(prop, head_cut) {
+                let start_easing = kfs
+                    .windows(2)
+                    .find(|pair| pair[0].time_ms <= head_cut && head_cut < pair[1].time_ms)
+                    .map_or(EasingKind::Linear, |pair| {
+                        let resolved = resolve_segment_easing(pair[0].easing, pair[1].easing);
+                        if resolved == EasingKind::Hold {
+                            EasingKind::Hold
+                        } else {
+                            EasingKind::Linear
+                        }
+                    });
+                out.push(KeyframeSpec {
+                    id: format!("__cmp_cut_{code}_0"),
+                    property: prop,
+                    time_ms: 0,
+                    value: val,
+                    easing: start_easing,
+                });
+            }
+        }
+        for kf in kfs {
+            if kf.time_ms >= head_cut {
+                out.push(KeyframeSpec {
+                    time_ms: kf.time_ms.saturating_sub(head_cut),
+                    ..kf.clone()
+                });
+            }
+        }
+    }
+    out
 }
