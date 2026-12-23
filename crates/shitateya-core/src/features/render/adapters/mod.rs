@@ -1,7 +1,8 @@
-use std::fs;
-use std::io::Cursor;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Cursor, Write};
 use std::panic::{self, AssertUnwindSafe};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use image::codecs::jpeg::JpegEncoder;
 use image::imageops::FilterType;
@@ -15,6 +16,67 @@ use crate::features::render::application::ports::{ImageRendererPort, LoadedPrevi
 use crate::features::render::domain::{DecodedLayerImage, ImageExportFormat, RenderError};
 pub use composite_cache::InMemoryCompositeFrameCache;
 pub use system_fonts::{resolve_photo_text_font, SystemFontTextRasterizer};
+
+static TEMP_RENDER_WRITE_SEQ: AtomicU64 = AtomicU64::new(1);
+const MAX_EXCLUSIVE_TMP_ATTEMPTS: usize = 1024;
+
+struct TempOutputFileGuard {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl TempOutputFileGuard {
+    fn new(path: PathBuf) -> Self {
+        Self { path, armed: true }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for TempOutputFileGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+fn reserve_temp_render_path(target: &Path) -> Result<(TempOutputFileGuard, fs::File), RenderError> {
+    let parent = match target.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    let file_name = target
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("export");
+    let pid = std::process::id();
+
+    for _ in 0..MAX_EXCLUSIVE_TMP_ATTEMPTS {
+        let seq = TEMP_RENDER_WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let candidate = parent.join(format!(".{file_name}.shitateya-tmp-{pid}-{seq}"));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(file) => return Ok((TempOutputFileGuard::new(candidate), file)),
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(err) => {
+                return Err(RenderError::Backend(format!(
+                    "Reserve temp image failed: {err}"
+                )));
+            }
+        }
+    }
+
+    Err(RenderError::Backend(format!(
+        "Exhausted temp image attempts for '{}'",
+        target.display()
+    )))
+}
 
 /// Real raster I/O and encoding adapter backed by the `image` crate (PNG / JPEG / WebP / GIF / BMP / TIFF).
 #[derive(Default)]
@@ -185,15 +247,33 @@ impl ImageRendererPort for LinearF32ImageRenderer {
     }
 
     fn write_exported_bytes(&self, output_path: &str, bytes: &[u8]) -> Result<(), RenderError> {
+        if output_path.trim().is_empty() {
+            return Err(RenderError::InvalidRequest(
+                "Export output path must not be empty".to_string(),
+            ));
+        }
         let target = Path::new(output_path);
+        if target.is_dir() {
+            return Err(RenderError::InvalidRequest(format!(
+                "Export output path '{}' is a directory",
+                target.display()
+            )));
+        }
         if let Some(parent) = target.parent() {
             if !parent.as_os_str().is_empty() {
                 fs::create_dir_all(parent)
                     .map_err(|err| RenderError::Backend(format!("Create dir failed: {err}")))?;
             }
         }
-        fs::write(target, bytes)
-            .map_err(|err| RenderError::Backend(format!("Write image failed: {err}")))
+        let (mut tmp_guard, mut file) = reserve_temp_render_path(target)?;
+        file.write_all(bytes)
+            .and_then(|()| file.flush())
+            .map_err(|err| RenderError::Backend(format!("Write image failed: {err}")))?;
+        drop(file);
+        fs::rename(&tmp_guard.path, target)
+            .map_err(|err| RenderError::Backend(format!("Finalize image failed: {err}")))?;
+        tmp_guard.disarm();
+        Ok(())
     }
 }
 
