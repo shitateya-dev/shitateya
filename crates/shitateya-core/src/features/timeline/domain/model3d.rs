@@ -426,11 +426,13 @@ impl Model3dClipSpec {
 
     /// Evaluates the 3D object transform at `local_time_ms` (relative to clip start).
     pub fn evaluate_transform_at_ms(&self, local_time_ms: f64) -> EvaluatedModel3dTransform {
+        let zero = [0.0, 0.0, 0.0];
+        let one = default_scale();
         if self.transform_keyframes.is_empty() {
             return EvaluatedModel3dTransform {
-                position: self.position,
-                rotation_deg: self.rotation_deg,
-                scale: self.scale,
+                position: sanitize_vec3(self.position, zero),
+                rotation_deg: sanitize_vec3(self.rotation_deg, zero),
+                scale: sanitize_vec3(self.scale, one),
             };
         }
 
@@ -441,17 +443,17 @@ impl Model3dClipSpec {
         let t = local_time_ms.max(0.0);
         if t <= f64::from(sorted[0].time_ms) {
             return EvaluatedModel3dTransform {
-                position: sorted[0].position,
-                rotation_deg: sorted[0].rotation_deg,
-                scale: sorted[0].scale,
+                position: sanitize_vec3(sorted[0].position, zero),
+                rotation_deg: sanitize_vec3(sorted[0].rotation_deg, zero),
+                scale: sanitize_vec3(sorted[0].scale, one),
             };
         }
         let last = sorted[sorted.len() - 1];
         if t >= f64::from(last.time_ms) {
             return EvaluatedModel3dTransform {
-                position: last.position,
-                rotation_deg: last.rotation_deg,
-                scale: last.scale,
+                position: sanitize_vec3(last.position, zero),
+                rotation_deg: sanitize_vec3(last.rotation_deg, zero),
+                scale: sanitize_vec3(last.scale, one),
             };
         }
 
@@ -464,37 +466,40 @@ impl Model3dClipSpec {
                 let span = tb - ta;
                 if span <= 1e-9 {
                     return EvaluatedModel3dTransform {
-                        position: b.position,
-                        rotation_deg: b.rotation_deg,
-                        scale: b.scale,
+                        position: sanitize_vec3(b.position, zero),
+                        rotation_deg: sanitize_vec3(b.rotation_deg, zero),
+                        scale: sanitize_vec3(b.scale, one),
                     };
                 }
                 let u = (t - ta) / span;
                 let easing = resolve_segment_easing(a.easing, b.easing);
                 let eased = easing.apply(u);
                 return EvaluatedModel3dTransform {
-                    position: lerp_vec3(a.position, b.position, eased),
-                    rotation_deg: lerp_vec3(a.rotation_deg, b.rotation_deg, eased),
-                    scale: lerp_vec3(a.scale, b.scale, eased),
+                    position: lerp_vec3(a.position, b.position, eased, zero),
+                    rotation_deg: lerp_vec3(a.rotation_deg, b.rotation_deg, eased, zero),
+                    scale: lerp_vec3(a.scale, b.scale, eased, one),
                 };
             }
         }
 
         EvaluatedModel3dTransform {
-            position: last.position,
-            rotation_deg: last.rotation_deg,
-            scale: last.scale,
+            position: sanitize_vec3(last.position, zero),
+            rotation_deg: sanitize_vec3(last.rotation_deg, zero),
+            scale: sanitize_vec3(last.scale, one),
         }
     }
 
     /// Evaluates the 3D camera at `local_time_ms` (relative to clip start).
     pub fn evaluate_camera_at_ms(&self, local_time_ms: f64) -> EvaluatedModel3dCamera {
+        let default_pos = default_camera_position();
+        let zero = [0.0, 0.0, 0.0];
+        let default_fov = default_camera_fov_y_deg();
         if self.camera_keyframes.is_empty() {
             return EvaluatedModel3dCamera {
-                position: self.camera_position,
-                target: self.camera_target,
-                fov_y_deg: self.camera_fov_y_deg,
-                roll_deg: self.camera_roll_deg,
+                position: sanitize_vec3(self.camera_position, default_pos),
+                target: sanitize_vec3(self.camera_target, zero),
+                fov_y_deg: finite_or(self.camera_fov_y_deg, default_fov),
+                roll_deg: finite_or(self.camera_roll_deg, 0.0),
             };
         }
 
@@ -504,19 +509,19 @@ impl Model3dClipSpec {
         let t = local_time_ms.max(0.0);
         if t <= f64::from(sorted[0].time_ms) {
             return EvaluatedModel3dCamera {
-                position: sorted[0].position,
-                target: sorted[0].target,
-                fov_y_deg: sorted[0].fov_y_deg,
-                roll_deg: sorted[0].roll_deg,
+                position: sanitize_vec3(sorted[0].position, default_pos),
+                target: sanitize_vec3(sorted[0].target, zero),
+                fov_y_deg: finite_or(sorted[0].fov_y_deg, default_fov),
+                roll_deg: finite_or(sorted[0].roll_deg, 0.0),
             };
         }
         let last = sorted[sorted.len() - 1];
         if t >= f64::from(last.time_ms) {
             return EvaluatedModel3dCamera {
-                position: last.position,
-                target: last.target,
-                fov_y_deg: last.fov_y_deg,
-                roll_deg: last.roll_deg,
+                position: sanitize_vec3(last.position, default_pos),
+                target: sanitize_vec3(last.target, zero),
+                fov_y_deg: finite_or(last.fov_y_deg, default_fov),
+                roll_deg: finite_or(last.roll_deg, 0.0),
             };
         }
 
@@ -529,37 +534,37 @@ impl Model3dClipSpec {
                 let span = tb - ta;
                 if span <= 1e-9 {
                     return EvaluatedModel3dCamera {
-                        position: b.position,
-                        target: b.target,
-                        fov_y_deg: b.fov_y_deg,
-                        roll_deg: b.roll_deg,
+                        position: sanitize_vec3(b.position, default_pos),
+                        target: sanitize_vec3(b.target, zero),
+                        fov_y_deg: finite_or(b.fov_y_deg, default_fov),
+                        roll_deg: finite_or(b.roll_deg, 0.0),
                     };
                 }
                 if a.hold {
                     return EvaluatedModel3dCamera {
-                        position: a.position,
-                        target: a.target,
-                        fov_y_deg: a.fov_y_deg,
-                        roll_deg: a.roll_deg,
+                        position: sanitize_vec3(a.position, default_pos),
+                        target: sanitize_vec3(a.target, zero),
+                        fov_y_deg: finite_or(a.fov_y_deg, default_fov),
+                        roll_deg: finite_or(a.roll_deg, 0.0),
                     };
                 }
                 let u = (t - ta) / span;
                 let easing = resolve_segment_easing(a.easing, b.easing);
                 let eased = easing.apply(u);
                 return EvaluatedModel3dCamera {
-                    position: lerp_vec3(a.position, b.position, eased),
-                    target: lerp_vec3(a.target, b.target, eased),
-                    fov_y_deg: a.fov_y_deg + (b.fov_y_deg - a.fov_y_deg) * eased,
-                    roll_deg: a.roll_deg + (b.roll_deg - a.roll_deg) * eased,
+                    position: lerp_vec3(a.position, b.position, eased, default_pos),
+                    target: lerp_vec3(a.target, b.target, eased, zero),
+                    fov_y_deg: safe_lerp(a.fov_y_deg, b.fov_y_deg, eased, default_fov),
+                    roll_deg: safe_lerp(a.roll_deg, b.roll_deg, eased, 0.0),
                 };
             }
         }
 
         EvaluatedModel3dCamera {
-            position: last.position,
-            target: last.target,
-            fov_y_deg: last.fov_y_deg,
-            roll_deg: last.roll_deg,
+            position: sanitize_vec3(last.position, default_pos),
+            target: sanitize_vec3(last.target, zero),
+            fov_y_deg: finite_or(last.fov_y_deg, default_fov),
+            roll_deg: finite_or(last.roll_deg, 0.0),
         }
     }
 
@@ -567,13 +572,30 @@ impl Model3dClipSpec {
     /// When `dof_auto_focus_subject` is enabled, uses the distance from `camera.position` to
     /// `camera.target`; otherwise returns `dof_focus_distance` clamped to `[0.1, 500.0]`.
     pub fn resolve_dof_focus_distance(&self, camera: &EvaluatedModel3dCamera) -> f64 {
+        let fallback = if self.dof_focus_distance.is_finite() {
+            self.dof_focus_distance.clamp(0.1, 500.0)
+        } else {
+            default_dof_focus_distance()
+        };
         if self.dof_auto_focus_subject {
+            if !camera.position.iter().all(|v| v.is_finite())
+                || !camera.target.iter().all(|v| v.is_finite())
+            {
+                return fallback;
+            }
             let dx = camera.target[0] - camera.position[0];
             let dy = camera.target[1] - camera.position[1];
             let dz = camera.target[2] - camera.position[2];
-            (dx * dx + dy * dy + dz * dz).sqrt().clamp(0.1, 500.0)
+            let raw = (dx * dx + dy * dy + dz * dz).sqrt();
+            if raw.is_finite() {
+                raw.clamp(0.1, 500.0)
+            } else if dx.is_finite() && dy.is_finite() && dz.is_finite() {
+                dx.hypot(dy).hypot(dz).clamp(0.1, 500.0)
+            } else {
+                500.0
+            }
         } else {
-            self.dof_focus_distance.clamp(0.1, 500.0)
+            fallback
         }
     }
 
@@ -1074,11 +1096,54 @@ impl Model3dClipMotionPatch {
     }
 }
 
-fn lerp_vec3(a: [f64; 3], b: [f64; 3], t: f64) -> [f64; 3] {
+#[inline]
+fn finite_or(value: f64, fallback: f64) -> f64 {
+    if value.is_finite() {
+        value
+    } else {
+        fallback
+    }
+}
+
+#[inline]
+fn sanitize_vec3(v: [f64; 3], fallback: [f64; 3]) -> [f64; 3] {
     [
-        a[0] + (b[0] - a[0]) * t,
-        a[1] + (b[1] - a[1]) * t,
-        a[2] + (b[2] - a[2]) * t,
+        finite_or(v[0], fallback[0]),
+        finite_or(v[1], fallback[1]),
+        finite_or(v[2], fallback[2]),
+    ]
+}
+
+fn safe_lerp(a: f64, b: f64, t: f64, fallback: f64) -> f64 {
+    match (a.is_finite(), b.is_finite()) {
+        (false, false) => fallback,
+        (false, true) => b,
+        (true, false) => a,
+        (true, true) => {
+            if !t.is_finite() {
+                return a;
+            }
+            let diff = b - a;
+            let out = if diff.is_finite() {
+                a + diff * t
+            } else {
+                // Guard against difference overflow when endpoints span more than `f64::MAX`.
+                a * (1.0 - t) + b * t
+            };
+            if out.is_finite() {
+                out
+            } else {
+                fallback
+            }
+        }
+    }
+}
+
+fn lerp_vec3(a: [f64; 3], b: [f64; 3], t: f64, fallback: [f64; 3]) -> [f64; 3] {
+    [
+        safe_lerp(a[0], b[0], t, fallback[0]),
+        safe_lerp(a[1], b[1], t, fallback[1]),
+        safe_lerp(a[2], b[2], t, fallback[2]),
     ]
 }
 
