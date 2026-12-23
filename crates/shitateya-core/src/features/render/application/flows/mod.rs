@@ -7,12 +7,13 @@ use crate::features::render::domain::{
     build_retouch_psd_document_from_sources, candidate_file_stem, composite_pro_scene,
     composite_retouch_layers, composite_scene, compute_rgb_histogram, crop_rgba8,
     encode_base64_standard, evaluate_roundtrip_metrics, export_psd_bytes,
-    format_missing_layer_images_error, savings_vs_png_percent, select_recommended_candidate,
-    DecodedLayerImage, ExportCandidateMetrics, ExportComparisonRequest, ExportComparisonResult,
-    ImageExportFormat, ImageExportOptions, ImageExportResult, LinearCanvas, ProImageExportResult,
-    ProRenderRequest, ProRenderedBuffer, ProRenderedPreview, PsdExportResult, RenderError,
-    RenderRequest, RenderedPreview, RetouchLayerSource, RetouchRenderRequest, RgbHistogram,
-    TextCoverageMask, VectorContentSpec, VectorPlacement,
+    format_missing_layer_images_error, is_svg_path, savings_vs_png_percent,
+    select_recommended_candidate, DecodedLayerImage, ExportCandidateMetrics,
+    ExportComparisonRequest, ExportComparisonResult, ImageExportFormat, ImageExportOptions,
+    ImageExportResult, LinearCanvas, ProImageExportResult, ProRenderRequest, ProRenderedBuffer,
+    ProRenderedPreview, PsdExportResult, RenderError, RenderRequest, RenderedPreview,
+    RetouchLayerSource, RetouchLayerSpec, RetouchRenderRequest, RgbHistogram, TextCoverageMask,
+    VectorContentSpec, VectorPlacement,
 };
 
 pub struct RenderFlows<'a> {
@@ -359,16 +360,33 @@ impl<'a> RenderFlows<'a> {
             ));
         }
 
-        let canvas = self.evaluate_retouch_scene_for_export(request)?;
+        let (preview_w, preview_h) = (request.width, request.height);
+        let (out_width, out_height) = options.resolve_output_dimensions(preview_w, preview_h)?;
+        let has_visible_svg = request
+            .layers
+            .iter()
+            .any(|layer| layer.base.visible && layer.base.opacity > 0.0 && is_svg_layer(layer));
+        let scaled_export_req =
+            if has_visible_svg && (out_width, out_height) != (preview_w, preview_h) {
+                scale_retouch_request_to_dimensions(request, out_width, out_height)
+            } else {
+                None
+            };
+
+        let (canvas, target_dims) = if let Some((ref scaled_req, _, _)) = scaled_export_req {
+            (self.evaluate_retouch_scene_for_export(scaled_req)?, None)
+        } else {
+            let base_canvas = self.evaluate_retouch_scene_for_export(request)?;
+            let dims = if (out_width, out_height) != (base_canvas.width(), base_canvas.height()) {
+                Some((out_width, out_height))
+            } else {
+                None
+            };
+            (base_canvas, dims)
+        };
         let histogram = compute_rgb_histogram(&canvas);
         let width = canvas.width();
         let height = canvas.height();
-        let (out_width, out_height) = options.resolve_output_dimensions(width, height)?;
-        let target_dims = if (out_width, out_height) != (width, height) {
-            Some((out_width, out_height))
-        } else {
-            None
-        };
         let rgba8 = canvas.to_rgba8();
         let bytes = self.renderer.encode_image_with_quality_and_speed(
             width,
@@ -380,7 +398,9 @@ impl<'a> RenderFlows<'a> {
             target_dims,
         )?;
         self.renderer.write_exported_bytes(output_path, &bytes)?;
-        self.store_full_res_frame_if_enabled(request, width, height, rgba8);
+        if scaled_export_req.is_none() {
+            self.store_full_res_frame_if_enabled(request, width, height, rgba8);
+        }
 
         let byte_size = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
         Ok(ProImageExportResult {
@@ -595,7 +615,7 @@ impl<'a> RenderFlows<'a> {
         let texts = self.lay_out_text_layers(request, true)?;
         let document = build_retouch_psd_document_from_sources(
             request,
-            &layer_sources(&rasters, &texts)?,
+            &loaded_layer_sources(&rasters, &texts)?,
             layer_names,
         )?;
         let bytes = export_psd_bytes(&document)?;
@@ -864,7 +884,7 @@ impl<'a> RenderFlows<'a> {
     ) -> Result<LinearCanvas, RenderError> {
         let rasters = self.load_raster_layers(request, None, false, false, None)?;
         let texts = self.lay_out_text_layers(request, false)?;
-        composite_retouch_layers(request, &layer_sources(&rasters, &texts)?)
+        composite_retouch_layers(request, &loaded_layer_sources(&rasters, &texts)?)
     }
 
     fn evaluate_retouch_scene_for_export(
@@ -873,7 +893,7 @@ impl<'a> RenderFlows<'a> {
     ) -> Result<LinearCanvas, RenderError> {
         let rasters = self.load_raster_layers(request, None, false, true, None)?;
         let texts = self.lay_out_text_layers(request, false)?;
-        composite_retouch_layers(request, &layer_sources(&rasters, &texts)?)
+        composite_retouch_layers(request, &loaded_layer_sources(&rasters, &texts)?)
     }
 
     fn evaluate_retouch_preview_bounded(
@@ -893,7 +913,8 @@ impl<'a> RenderFlows<'a> {
         let scale_avg = (scale_x + scale_y) * 0.5;
         let mut any_raster_downscaled = false;
 
-        let mut rasters = Vec::with_capacity(effective.layers.len());
+        let mut rasters: Vec<Option<LoadedLayerPayload>> =
+            Vec::with_capacity(effective.layers.len());
         for layer in &mut effective.layers {
             let shown = layer.base.visible && layer.base.opacity > 0.0;
             if let Some(ref model_spec) = layer.model3d {
@@ -911,7 +932,33 @@ impl<'a> RenderFlows<'a> {
                 if is_scaled {
                     scale_rounded_masks(&mut layer.base.effects, scale_avg);
                 }
-                rasters.push(loaded);
+                rasters.push(loaded.map(LoadedLayerPayload::Raster));
+                continue;
+            }
+            if is_svg_layer(layer) {
+                let loaded = match layer.base.source_path.as_deref() {
+                    Some(path) if shown && !path.trim().is_empty() => {
+                        self.renderer.load_svg_layer_placed(
+                            path,
+                            effective.width,
+                            effective.height,
+                            &layer.base.transform,
+                        )?
+                    }
+                    _ => None,
+                };
+                if let Some((image, intrinsic_width, intrinsic_height)) = loaded {
+                    rasters.push(Some(LoadedLayerPayload::Svg {
+                        image,
+                        intrinsic_width,
+                        intrinsic_height,
+                    }));
+                } else {
+                    if is_scaled {
+                        scale_rounded_masks(&mut layer.base.effects, scale_avg);
+                    }
+                    rasters.push(None);
+                }
                 continue;
             }
             let is_raster_source = !layer.is_adjustment && layer.vector.is_none();
@@ -947,7 +994,7 @@ impl<'a> RenderFlows<'a> {
                     if (load_ratio_avg - 1.0).abs() > 1e-6 {
                         scale_rounded_masks(&mut layer.base.effects, load_ratio_avg);
                     }
-                    rasters.push(Some(img));
+                    rasters.push(Some(LoadedLayerPayload::Raster(img)));
                 }
                 None => {
                     if is_scaled && is_raster_source {
@@ -960,7 +1007,8 @@ impl<'a> RenderFlows<'a> {
         }
 
         let texts = self.lay_out_text_layers(&effective, false)?;
-        let canvas = composite_retouch_layers(&effective, &layer_sources(&rasters, &texts)?)?;
+        let canvas =
+            composite_retouch_layers(&effective, &loaded_layer_sources(&rasters, &texts)?)?;
         Ok((canvas, !is_scaled && !any_raster_downscaled))
     }
 
@@ -974,7 +1022,7 @@ impl<'a> RenderFlows<'a> {
         include_hidden: bool,
         require_existing_visible_sources: bool,
         layer_names: Option<&[String]>,
-    ) -> Result<Vec<Option<DecodedLayerImage>>, RenderError> {
+    ) -> Result<Vec<Option<LoadedLayerPayload>>, RenderError> {
         let mut decoded = Vec::with_capacity(request.layers.len());
         let mut missing_sources: Vec<(&str, &str)> = Vec::new();
         for (idx, layer) in request.layers.iter().enumerate() {
@@ -1003,6 +1051,37 @@ impl<'a> RenderFlows<'a> {
                     }
                     _ => None,
                 };
+                decoded.push(loaded.map(LoadedLayerPayload::Raster));
+                continue;
+            }
+            if is_svg_layer(layer) {
+                let loaded = match layer.base.source_path.as_deref() {
+                    Some(path) if (shown || include_hidden) && !path.trim().is_empty() => {
+                        let svg = self.renderer.load_svg_layer_placed(
+                            path,
+                            request.width,
+                            request.height,
+                            &layer.base.transform,
+                        )?;
+                        if require_existing_visible_sources && shown && svg.is_none() {
+                            let label = layer_names
+                                .and_then(|names| names.get(idx))
+                                .map(String::as_str)
+                                .map(str::trim)
+                                .filter(|name| !name.is_empty())
+                                .unwrap_or_else(|| layer.display_name());
+                            missing_sources.push((label, path));
+                        }
+                        svg.map(|(image, intrinsic_width, intrinsic_height)| {
+                            LoadedLayerPayload::Svg {
+                                image,
+                                intrinsic_width,
+                                intrinsic_height,
+                            }
+                        })
+                    }
+                    _ => None,
+                };
                 decoded.push(loaded);
                 continue;
             }
@@ -1023,7 +1102,7 @@ impl<'a> RenderFlows<'a> {
                             .unwrap_or_else(|| layer.display_name());
                         missing_sources.push((label, path));
                     }
-                    img
+                    img.map(LoadedLayerPayload::Raster)
                 }
                 _ => None,
             };
@@ -1069,6 +1148,26 @@ impl<'a> RenderFlows<'a> {
     }
 }
 
+enum LoadedLayerPayload {
+    Raster(DecodedLayerImage),
+    Svg {
+        image: DecodedLayerImage,
+        intrinsic_width: u32,
+        intrinsic_height: u32,
+    },
+}
+
+fn is_svg_layer(layer: &RetouchLayerSpec) -> bool {
+    !layer.is_adjustment
+        && layer.vector.is_none()
+        && layer.model3d.is_none()
+        && layer
+            .base
+            .source_path
+            .as_deref()
+            .is_some_and(|p| !p.trim().is_empty() && is_svg_path(std::path::Path::new(p)))
+}
+
 fn scale_retouch_request_to_max_edge(
     request: &RetouchRenderRequest,
     max_edge: Option<u32>,
@@ -1081,9 +1180,22 @@ fn scale_retouch_request_to_max_edge(
     let ratio = f64::from(limit) / f64::from(longest);
     let scaled_w = ((f64::from(request.width) * ratio).round() as u32).max(1);
     let scaled_h = ((f64::from(request.height) * ratio).round() as u32).max(1);
-    let scale_x = f64::from(scaled_w) / f64::from(request.width);
-    let scale_y = f64::from(scaled_h) / f64::from(request.height);
+    scale_retouch_request_to_dimensions(request, scaled_w, scaled_h)
+}
+
+fn scale_retouch_request_to_dimensions(
+    request: &RetouchRenderRequest,
+    target_w: u32,
+    target_h: u32,
+) -> Option<(RetouchRenderRequest, f64, f64)> {
+    if target_w == 0 || target_h == 0 || (target_w == request.width && target_h == request.height) {
+        return None;
+    }
+    let scale_x = f64::from(target_w) / f64::from(request.width);
+    let scale_y = f64::from(target_h) / f64::from(request.height);
     let scale_avg = (scale_x + scale_y) * 0.5;
+    let scaled_w = target_w;
+    let scaled_h = target_h;
 
     let mut cloned = request.clone();
     cloned.width = scaled_w;
@@ -1091,11 +1203,19 @@ fn scale_retouch_request_to_max_edge(
     for layer in &mut cloned.layers {
         layer.base.transform.offset_x *= scale_x;
         layer.base.transform.offset_y *= scale_y;
-        if layer.vector.is_some() {
-            // Text and shapes stay laid out in the document canvas; shrinking them with the
-            // preview keeps glyph sizes, outlines, stroke widths, and corner radii proportional.
-            layer.base.transform.scale_x *= scale_x;
-            layer.base.transform.scale_y *= scale_y;
+        if layer.vector.is_some() || is_svg_layer(layer) {
+            // Text, shapes, and SVG vector layers stay anchored in their intrinsic/layout space;
+            // scaling their transform keeps placement, glyphs, outlines, and rounded masks exact.
+            layer.base.transform.scale_x =
+                (layer.base.transform.scale_x * scale_x).clamp(1e-4, 100.0);
+            layer.base.transform.scale_y =
+                (layer.base.transform.scale_y * scale_y).clamp(1e-4, 100.0);
+        } else if layer.model3d.is_none() && !layer.is_adjustment && target_w > request.width {
+            // Keep raster layers proportional when upscaling an export canvas containing SVG layers.
+            layer.base.transform.scale_x =
+                (layer.base.transform.scale_x * scale_x).clamp(1e-4, 100.0);
+            layer.base.transform.scale_y =
+                (layer.base.transform.scale_y * scale_y).clamp(1e-4, 100.0);
         }
         for stroke in &mut layer.brush_strokes {
             scale_brush_stroke(stroke, scale_x, scale_y, scale_avg);
@@ -1184,6 +1304,39 @@ fn scale_rounded_masks(effects: &mut [LayerEffectSpec], scale: f64) {
             *radius_px *= scale;
         }
     }
+}
+
+/// Pairs loaded raster/SVG layers and laid-out text per layer; text coverage wins for text layers.
+fn loaded_layer_sources<'s>(
+    loaded: &'s [Option<LoadedLayerPayload>],
+    texts: &'s [Option<TextCoverageMask>],
+) -> Result<Vec<RetouchLayerSource<'s>>, RenderError> {
+    if loaded.len() != texts.len() {
+        return Err(RenderError::InvalidRequest(
+            "Decoded layer count does not match retouch render request layer count".to_string(),
+        ));
+    }
+    Ok(loaded
+        .iter()
+        .zip(texts.iter())
+        .map(|(entry, text)| match (text, entry) {
+            (Some(mask), _) => RetouchLayerSource::Text(mask),
+            (None, Some(LoadedLayerPayload::Raster(img))) => RetouchLayerSource::Raster(img),
+            (
+                None,
+                Some(LoadedLayerPayload::Svg {
+                    image,
+                    intrinsic_width,
+                    intrinsic_height,
+                }),
+            ) => RetouchLayerSource::PretransformedSvg {
+                image,
+                intrinsic_width: *intrinsic_width,
+                intrinsic_height: *intrinsic_height,
+            },
+            (None, None) => RetouchLayerSource::Empty,
+        })
+        .collect())
 }
 
 /// Pairs raster images and laid-out text per layer; text coverage wins for text layers.

@@ -248,8 +248,9 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-const DEFAULT_STILL_EXTENSIONS: &[&str] =
-    &["png", "jpg", "jpeg", "webp", "avif", "bmp", "tif", "tiff"];
+const DEFAULT_STILL_EXTENSIONS: &[&str] = &[
+    "png", "jpg", "jpeg", "webp", "avif", "svg", "bmp", "tif", "tiff",
+];
 pub const MIN_AUDIO_GAIN_DB: f64 = -60.0;
 pub const MAX_AUDIO_GAIN_DB: f64 = 24.0;
 pub const MIN_AUDIO_PAN: f64 = -1.0;

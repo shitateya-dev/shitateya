@@ -434,7 +434,7 @@ impl AssetLibraryPort for FsAssetLibraryStore {
         }
         if entry.kind == AssetLibraryKind::Image {
             let ext = extract_extension_lower(&entry.original_filename).unwrap_or_default();
-            if ext == "avif" {
+            if ext == "avif" || ext == "svg" {
                 crate::shared::image_io::decode_image_file(source).map_err(|err| {
                     AssetLibraryError::InvalidSpec(format!(
                         "画像ファイル '{}' を検証できないため共有素材ライブラリーへ登録できません: {err}",
@@ -816,13 +816,21 @@ fn is_same_canonical_file(a: &Path, b: &Path) -> bool {
 }
 
 fn generate_image_thumbnail_png(path: &Path) -> Option<Vec<u8>> {
-    let decoded = crate::shared::image_io::decode_image_file(path).ok()?;
-
-    let fitted = decoded.resize(
-        THUMBNAIL_DIMENSION_PX,
-        THUMBNAIL_DIMENSION_PX,
-        FilterType::Triangle,
-    );
+    let fitted = if crate::shared::image_io::is_svg_path(path) {
+        crate::shared::image_io::decode_svg_fit_image_file(
+            path,
+            THUMBNAIL_DIMENSION_PX,
+            THUMBNAIL_DIMENSION_PX,
+        )
+        .ok()?
+    } else {
+        let decoded = crate::shared::image_io::decode_image_file(path).ok()?;
+        decoded.resize(
+            THUMBNAIL_DIMENSION_PX,
+            THUMBNAIL_DIMENSION_PX,
+            FilterType::Triangle,
+        )
+    };
     let fitted_rgba = fitted.to_rgba8();
     let mut canvas = build_studio_backdrop(THUMBNAIL_DIMENSION_PX, THUMBNAIL_DIMENSION_PX);
     let offset_x = ((THUMBNAIL_DIMENSION_PX.saturating_sub(fitted_rgba.width())) / 2) as i64;

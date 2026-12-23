@@ -11,7 +11,7 @@ pub const THUMBNAIL_DIMENSION_PX: u32 = 256;
 
 const MODEL3D_EXTENSIONS: &[&str] = &["glb", "gltf", "obj", "stl"];
 const IMAGE_EXTENSIONS: &[&str] = &[
-    "png", "jpg", "jpeg", "webp", "avif", "bmp", "tif", "tiff", "gif", "psd",
+    "png", "jpg", "jpeg", "webp", "avif", "svg", "bmp", "tif", "tiff", "gif", "psd",
 ];
 const VIDEO_EXTENSIONS: &[&str] = &["mp4", "mov", "mkv", "webm", "avi", "m4v", "ts", "mts"];
 const AUDIO_EXTENSIONS: &[&str] = &["mp3", "wav", "flac", "m4a", "aac", "ogg", "opus", "aiff"];

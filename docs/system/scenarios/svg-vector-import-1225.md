@@ -69,7 +69,7 @@
 7. 外部・危険 URI 参照（`<a>`・`<set>`・`<animate>`・`<use>` 等あらゆる要素における、ローカル名が `href` / `src` / `action` / `formaction` / `poster` / `data` の属性——`xlink:href` や任意名前空間エイリアス `ns:href` を含む——で `#id` 内部フラグメント以外の値すべて。`http://`、`https://`、`file://`、`ftp://`、`//`、`javascript:`、`vbscript:`、相対パス、スキーム内制御文字／空白 `java\tscript:` / `file\n://`、数値文字参照難読化 `&#x66;ile://`、および **`data:` URI 全般**（`data:image/svg+xml`、`data:text/plain`、`data:;base64,...`、大文字、`;charset=` 付き、`data:image/png` 等を含む）を拒否）。
 8. CSS `<style>` および `style="..."` 属性値内の `@import`、`expression(`、`javascript:`、`vbscript:`、外部 `url(...)`（CSS コメント `u/*x*/rl(...)`・バックスラッシュエスケープ `@\69mport`・XML 文字参照 `&#x75;rl(...)` を復号／除去した上で検査。正当な `url(#internal-id)` は許可）。
 9. DTD なしの `<use>` 入れ子指数展開爆弾（`<use>` 要素総数およびネスト参照深さ・展開回数に上限を設け拒否）と XML ネスト深さ超過（`max_depth` を安全な上限 `64` に制限）。
-10. ゼロ・負・非有限・極端な寸法（`width="0"`、`height="0"`、`viewBox="0 0 0 0"`、`viewBox="0 -10 10 10"`、`viewBox="0 0 1e30 1e30"`、`width="20000"`、`width="500in"` 等の物理単位換算後超過、`width`/`height`/`viewBox` 全欠落、画素予算 `MAX_SVG_PIXELS = 64 * 1024 * 1024` 超過、および `rasterize_svg_rgba` の `target_w` / `target_h` が `0`・`> 16384`・画素予算超過）。
+10. ゼロ・負・非有限・極端な寸法（`width="0"`、`height="0"`、`viewBox="0 0 0 0"`、`viewBox="0 0 -10 10"`、`viewBox="0 0 1e30 1e30"`、`width="20000"`、`width="500in"` 等の物理単位換算後超過、`width`/`height`/`viewBox` 全欠落、画素予算 `MAX_SVG_PIXELS = 64 * 1024 * 1024` 超過、および `rasterize_svg_rgba` の `target_w` / `target_h` が `0`・`> 16384`・画素予算超過）。
 11. 二重防御の確認：`usvg::Resolvers` の `image_href.resolve_string` と `image_href.resolve_data` は**常に `None`** を返し、仮に前段をすり抜ける入力があってもローカルファイル読込・再帰 SVG 展開・無言消失を発生させない。
 
 **期待結果**: 悪意ある入力や異常ファイルによる情報漏洩・SSRF・メモリ／CPU 枯渇・拡張子偽装・埋め込み画像の無言消失・パニックを完全に防ぎ、正常な SVG 表現（図形・パス・グラデーション・内部 `#id` 参照・`<use>` の妥当な再利用）を誤拒否しない。

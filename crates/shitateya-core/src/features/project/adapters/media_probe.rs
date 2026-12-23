@@ -12,13 +12,15 @@ use serde_json::Value;
 use crate::features::project::application::ports::MediaProbePort;
 use crate::features::project::domain::{MediaAssetKind, ProbedMediaMetadata, ProjectError};
 use crate::media_binaries::{media_command, resolve_media_binary, MediaBinary};
-use crate::shared::image_io::{decode_image_file, inspect_image_file_metadata};
+use crate::shared::image_io::{
+    decode_image_file, decode_svg_fit_image_file, inspect_image_file_metadata,
+};
 
 const DEFAULT_STILL_DURATION_MS: u32 = 3_000;
 const WAVEFORM_BUCKET_COUNT: usize = 64;
 
 const IMAGE_EXTENSIONS: &[&str] = &[
-    "png", "jpg", "jpeg", "webp", "avif", "bmp", "tif", "tiff", "gif",
+    "png", "jpg", "jpeg", "webp", "avif", "svg", "bmp", "tif", "tiff", "gif",
 ];
 const VIDEO_EXTENSIONS: &[&str] = &["mp4", "mov", "mkv", "webm", "avi", "m4v", "ts", "mts"];
 const AUDIO_EXTENSIONS: &[&str] = &["mp3", "wav", "flac", "m4a", "aac", "ogg", "opus", "aiff"];
@@ -215,7 +217,15 @@ impl MediaProbePort for HostMediaProbeAdapter {
             .map(str::to_ascii_lowercase)
             .unwrap_or_default();
 
-        let dynamic = if IMAGE_EXTENSIONS.contains(&ext.as_str()) {
+        let dynamic = if ext == "svg" {
+            decode_svg_fit_image_file(target, max_width.max(1), max_height.max(1)).map_err(
+                |err| {
+                    ProjectError::MediaProbe(format!(
+                        "Failed to decode SVG thumbnail '{path}': {err}"
+                    ))
+                },
+            )?
+        } else if IMAGE_EXTENSIONS.contains(&ext.as_str()) {
             decode_image_safe(target).map_err(|err| {
                 ProjectError::MediaProbe(format!("Failed to decode thumbnail '{path}': {err}"))
             })?

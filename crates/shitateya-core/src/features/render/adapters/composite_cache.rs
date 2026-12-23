@@ -3,11 +3,14 @@
 
 use std::collections::VecDeque;
 use std::fs;
+use std::path::Path;
 use std::sync::Mutex;
 use std::time::UNIX_EPOCH;
 
 use crate::features::render::application::ports::CompositeFrameCachePort;
-use crate::features::render::domain::{RenderError, RetouchRenderRequest};
+use crate::features::render::domain::{
+    compute_svg_content_hash, is_svg_path, RenderError, RetouchRenderRequest, MAX_SVG_BYTES,
+};
 
 /// Keep at most 4 full-resolution frames (~33 MB for four 1080x1920 RGBA8 frames).
 const DEFAULT_MAX_ENTRIES: usize = 4;
@@ -26,6 +29,9 @@ enum FileMetadataStamp {
     Present {
         len: u64,
         modified_ns: Option<u128>,
+        /// Content fingerprint computed only for visible `.svg` layers so same-length
+        /// rapid overwrites invalidate cached frames reliably.
+        svg_content_hash: Option<[u64; 2]>,
         #[cfg(unix)]
         dev: u64,
         #[cfg(unix)]
@@ -229,12 +235,20 @@ fn collect_visible_raster_stamps(request: &RetouchRenderRequest) -> Vec<SourceFi
 }
 
 fn read_file_stamp(path: &str) -> FileMetadataStamp {
-    let Ok(meta) = fs::metadata(path) else {
+    let fs_path = Path::new(path);
+    let Ok(meta) = fs::metadata(fs_path) else {
         return FileMetadataStamp::Missing;
     };
     if !meta.is_file() {
         return FileMetadataStamp::Missing;
     }
+    let svg_content_hash = if is_svg_path(fs_path) && meta.len() <= MAX_SVG_BYTES as u64 {
+        fs::read(fs_path)
+            .ok()
+            .map(|bytes| compute_svg_content_hash(&bytes))
+    } else {
+        None
+    };
     let modified_ns = meta
         .modified()
         .ok()
@@ -247,6 +261,7 @@ fn read_file_stamp(path: &str) -> FileMetadataStamp {
         FileMetadataStamp::Present {
             len: meta.len(),
             modified_ns,
+            svg_content_hash,
             dev: meta.dev(),
             ino: meta.ino(),
             ctime: meta.ctime(),
@@ -258,6 +273,7 @@ fn read_file_stamp(path: &str) -> FileMetadataStamp {
         FileMetadataStamp::Present {
             len: meta.len(),
             modified_ns,
+            svg_content_hash,
         }
     }
 }
