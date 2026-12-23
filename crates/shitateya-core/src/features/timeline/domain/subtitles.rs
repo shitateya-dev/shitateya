@@ -77,13 +77,101 @@ impl Default for SubtitleStyle {
     }
 }
 
+fn is_forbidden_single_line_char(ch: char) -> bool {
+    ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}' | '\u{feff}')
+}
+
+fn is_forbidden_multiline_char(ch: char) -> bool {
+    (ch.is_control() && !matches!(ch, '\n' | '\r' | '\t'))
+        || matches!(ch, '\u{2028}' | '\u{2029}' | '\u{feff}')
+}
+
+fn has_visible_subtitle_text(text: &str) -> bool {
+    text.chars()
+        .any(|ch| !ch.is_whitespace() && !is_forbidden_single_line_char(ch))
+}
+
+fn validate_single_line_text(label: &str, value: &str) -> Result<(), TimelineError> {
+    if value.chars().any(is_forbidden_single_line_char) {
+        return Err(TimelineError::InvalidSpec(format!(
+            "{label} must not contain control, line-separator, or BOM characters"
+        )));
+    }
+    if value.trim().is_empty() {
+        return Err(TimelineError::InvalidSpec(format!(
+            "{label} must not be empty"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_subtitle_hex_color(label: &str, raw: &str) -> Result<(), TimelineError> {
+    if raw
+        .chars()
+        .any(|ch| is_forbidden_single_line_char(ch) || (ch.is_whitespace() && ch != ' '))
+    {
+        return Err(TimelineError::InvalidSpec(format!(
+            "{label} must not contain control, line-separator, BOM, or non-ASCII whitespace characters"
+        )));
+    }
+    let trimmed = raw.trim_matches(' ');
+    let hex = if let Some(rest) = trimmed.strip_prefix('#') {
+        rest
+    } else if let Some(rest) = trimmed
+        .strip_prefix("0x")
+        .or_else(|| trimmed.strip_prefix("0X"))
+    {
+        rest
+    } else {
+        trimmed
+    };
+    let valid_len = hex.len() == 3 || hex.len() == 6;
+    if !valid_len || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(TimelineError::InvalidSpec(format!(
+            "{label} must be a valid 3- or 6-digit hex color (got '{trimmed}')"
+        )));
+    }
+    Ok(())
+}
+
+#[inline]
+fn normalize_zero(value: f64) -> f64 {
+    if value == 0.0 {
+        0.0
+    } else {
+        value
+    }
+}
+
+#[inline]
+fn normalize_rounded_zero(value: f64, eps: f64) -> f64 {
+    if value.abs() < eps {
+        0.0
+    } else {
+        normalize_zero(value)
+    }
+}
+
+fn sanitize_srt_text(raw: &str) -> String {
+    let normalized = raw
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .replace(['\u{2028}', '\u{2029}'], "\n");
+    let cleaned: String = normalized
+        .chars()
+        .filter(|&ch| !is_forbidden_multiline_char(ch))
+        .collect();
+    cleaned
+        .split('\n')
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 impl SubtitleStyle {
     pub fn validate(&self) -> Result<(), TimelineError> {
-        if self.font_family.trim().is_empty() {
-            return Err(TimelineError::InvalidSpec(
-                "Subtitle font_family must not be empty".to_string(),
-            ));
-        }
+        validate_single_line_text("Subtitle font_family", &self.font_family)?;
         if !(8..=240).contains(&self.font_size) {
             return Err(TimelineError::InvalidSpec(
                 "Subtitle font_size must be between 8 and 240".to_string(),
@@ -94,6 +182,9 @@ impl SubtitleStyle {
                 "Subtitle font_weight must be between {MIN_SUBTITLE_FONT_WEIGHT} and {MAX_SUBTITLE_FONT_WEIGHT}"
             )));
         }
+        validate_subtitle_hex_color("Subtitle color_hex", &self.color_hex)?;
+        validate_subtitle_hex_color("Subtitle outline_color_hex", &self.outline_color_hex)?;
+        validate_subtitle_hex_color("Subtitle background_hex", &self.background_hex)?;
         if !self.outline_width.is_finite() || !(0.0..=24.0).contains(&self.outline_width) {
             return Err(TimelineError::InvalidSpec(
                 "Subtitle outline_width must be between 0.0 and 24.0".to_string(),
@@ -154,7 +245,7 @@ impl SubtitleCue {
 
     pub fn has_animated_typewriter(&self) -> bool {
         self.style.animation == SubtitleAnimation::Typewriter
-            && !self.text.trim().is_empty()
+            && has_visible_subtitle_text(&self.text)
             && !self.has_animated_karaoke()
     }
 
@@ -163,14 +254,15 @@ impl SubtitleCue {
     }
 
     pub fn validate(&self) -> Result<(), TimelineError> {
-        if self.id.trim().is_empty() {
-            return Err(TimelineError::InvalidSpec(
-                "Subtitle cue id must not be empty".to_string(),
-            ));
-        }
+        validate_single_line_text("Subtitle cue id", &self.id)?;
         if self.end_ms <= self.start_ms {
             return Err(TimelineError::InvalidSpec(
                 "Subtitle cue end_ms must be greater than start_ms".to_string(),
+            ));
+        }
+        if self.text.chars().any(is_forbidden_multiline_char) {
+            return Err(TimelineError::InvalidSpec(
+                "Subtitle cue text must not contain disallowed control, line-separator, or BOM characters".to_string(),
             ));
         }
         if self.text.trim().is_empty() {
@@ -362,23 +454,18 @@ pub fn export_cues_to_srt(cues: &[SubtitleCue]) -> String {
     sorted.sort_by_key(|cue| (cue.start_ms, cue.end_ms));
 
     let mut out = String::new();
-    for (index, cue) in sorted.iter().enumerate() {
-        let normalized_text = cue
-            .text
-            .replace("\r\n", "\n")
-            .replace('\r', "\n")
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty())
-            .collect::<Vec<_>>()
-            .join("\n");
+    let mut seq_num = 1usize;
+    for cue in sorted {
+        let normalized_text = sanitize_srt_text(&cue.text);
+        if normalized_text.is_empty() {
+            continue;
+        }
         out.push_str(&format!(
-            "{}\n{} --> {}\n{}\n\n",
-            index + 1,
+            "{seq_num}\n{} --> {}\n{normalized_text}\n\n",
             format_srt_timestamp(cue.start_ms),
             format_srt_timestamp(cue.end_ms),
-            normalized_text
         ));
+        seq_num += 1;
     }
     out
 }
@@ -395,9 +482,17 @@ pub fn import_cues_from_srt(raw_srt: &str) -> Result<Vec<SubtitleCue>, TimelineE
 
     // Split on any blank or whitespace-only line (including spaces, tabs, full-width spaces)
     // so cues separated by non-empty blank lines never merge into one subtitle.
+    // Validate raw lines before trim() so line/paragraph separators, BOM, and control characters
+    // cannot slip through by being stripped as whitespace.
     let mut blocks: Vec<Vec<&str>> = Vec::new();
     let mut current: Vec<&str> = Vec::new();
-    for raw_line in normalized.lines() {
+    for raw_line in normalized.split('\n') {
+        if raw_line.chars().any(is_forbidden_multiline_char) {
+            return Err(TimelineError::InvalidSpec(
+                "SRT input contains disallowed control, line-separator, or BOM characters"
+                    .to_string(),
+            ));
+        }
         let trimmed = raw_line.trim();
         if trimmed.is_empty() {
             if !current.is_empty() {
@@ -621,15 +716,17 @@ impl SubtitleMotionPlan {
         if !self.start_sec.is_finite() {
             return "0".to_string();
         }
-        let start = self.start_sec;
+        let start = normalize_rounded_zero(self.start_sec.max(0.0), 0.0005);
         match self.shift {
             SubtitleShift::Still => "0".to_string(),
             SubtitleShift::SlideUp {
                 distance_px,
                 duration_sec,
             } => {
-                if distance_px.is_finite() && duration_sec.is_finite() && duration_sec > 0.0 {
-                    format!("max(0,1-(t-{start:.3})/{duration_sec:.3})*{distance_px:.4}")
+                // Require duration_sec >= 0.0005 so {:.3} never formats as /0.000.
+                if distance_px.is_finite() && duration_sec.is_finite() && duration_sec >= 0.0005 {
+                    let dist = normalize_rounded_zero(distance_px, 0.00005);
+                    format!("max(0,1-(t-{start:.3})/{duration_sec:.3})*{dist:.4}")
                 } else {
                     "0".to_string()
                 }
@@ -638,10 +735,9 @@ impl SubtitleMotionPlan {
                 height_px,
                 duration_sec,
             } => {
-                if height_px.is_finite() && duration_sec.is_finite() && duration_sec > 0.0 {
-                    format!(
-                        "-sin(min(1,max(0,(t-{start:.3})/{duration_sec:.3}))*PI)*{height_px:.4}"
-                    )
+                if height_px.is_finite() && duration_sec.is_finite() && duration_sec >= 0.0005 {
+                    let height = normalize_rounded_zero(height_px, 0.00005);
+                    format!("-sin(min(1,max(0,(t-{start:.3})/{duration_sec:.3}))*PI)*{height:.4}")
                 } else {
                     "0".to_string()
                 }
@@ -656,13 +752,13 @@ impl SubtitleMotionPlan {
         let duration_sec = finite_or(self.duration_sec, 0.0).max(0.0);
         let fade_in_sec = finite_or(self.fade_in_sec, 0.0).max(0.0);
         let fade_out_sec = finite_or(self.fade_out_sec, 0.0).max(0.0);
-        if fade_in_sec > 0.0 {
+        if fade_in_sec >= 0.0005 {
             filters.push(format!("fade=t=in:st=0:d={fade_in_sec:.3}:alpha=1"));
         }
-        if fade_out_sec > 0.0 {
+        if fade_out_sec >= 0.0005 {
+            let start_out = normalize_rounded_zero((duration_sec - fade_out_sec).max(0.0), 0.0005);
             filters.push(format!(
-                "fade=t=out:st={:.3}:d={fade_out_sec:.3}:alpha=1",
-                (duration_sec - fade_out_sec).max(0.0)
+                "fade=t=out:st={start_out:.3}:d={fade_out_sec:.3}:alpha=1"
             ));
         }
         filters
@@ -789,21 +885,27 @@ fn build_subtitle_overlay_svg_with_visibility(
     let box_w = (max_line_px + pad_x * 2.0).min(f64::from(w) * 0.96);
     let box_h = (text_block_h + pad_y * 2.0).min(f64::from(h) * 0.92);
 
-    let offset_x = sanitize_f64(style.offset_x, 0.0, -1.0, 1.0);
-    let offset_y = sanitize_f64(style.offset_y, 0.0, -1.0, 1.0);
-    let outline_width = sanitize_f64(style.outline_width, 0.0, 0.0, 24.0);
-    let bg_opacity = sanitize_f64(style.background_opacity, 0.0, 0.0, 1.0);
+    let offset_x = normalize_zero(sanitize_f64(style.offset_x, 0.0, -1.0, 1.0));
+    let offset_y = normalize_zero(sanitize_f64(style.offset_y, 0.0, -1.0, 1.0));
+    let outline_width = normalize_zero(sanitize_f64(style.outline_width, 0.0, 0.0, 24.0));
+    let bg_opacity =
+        normalize_rounded_zero(sanitize_f64(style.background_opacity, 0.0, 0.0, 1.0), 0.005);
 
-    let center_x =
-        (f64::from(w) * (0.5 + offset_x)).clamp(box_w * 0.5, (f64::from(w) - box_w * 0.5).max(0.0));
-    let box_x = (center_x - box_w * 0.5).clamp(0.0, (f64::from(w) - box_w).max(0.0));
+    let center_x = normalize_rounded_zero(
+        (f64::from(w) * (0.5 + offset_x)).clamp(box_w * 0.5, (f64::from(w) - box_w * 0.5).max(0.0)),
+        0.05,
+    );
+    let box_x = normalize_rounded_zero(
+        (center_x - box_w * 0.5).clamp(0.0, (f64::from(w) - box_w).max(0.0)),
+        0.05,
+    );
 
     let raw_box_y = match style.position {
         SubtitlePosition::Top => f64::from(h) * (0.08 + offset_y),
         SubtitlePosition::Center => f64::from(h) * (0.5 + offset_y) - box_h * 0.5,
         SubtitlePosition::Bottom => f64::from(h) * (0.92 + offset_y) - box_h,
     };
-    let box_y = raw_box_y.clamp(0.0, (f64::from(h) - box_h).max(0.0));
+    let box_y = normalize_rounded_zero(raw_box_y.clamp(0.0, (f64::from(h) - box_h).max(0.0)), 0.05);
 
     let text_color = normalize_svg_hex(&style.color_hex, "#ffffff");
     let outline_color = normalize_svg_hex(&style.outline_color_hex, "#000000");
@@ -965,7 +1067,13 @@ fn parse_srt_timestamp(raw: &str) -> Result<u32, TimelineError> {
 }
 
 fn normalize_svg_hex(raw: &str, fallback: &str) -> String {
-    let trimmed = raw.trim();
+    if raw
+        .chars()
+        .any(|ch| is_forbidden_single_line_char(ch) || (ch.is_whitespace() && ch != ' '))
+    {
+        return fallback.to_string();
+    }
+    let trimmed = raw.trim_matches(' ');
     let hex = if let Some(rest) = trimmed.strip_prefix('#') {
         rest
     } else if let Some(rest) = trimmed
@@ -976,10 +1084,10 @@ fn normalize_svg_hex(raw: &str, fallback: &str) -> String {
     } else {
         trimmed
     };
-    if hex.len() == 6 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
+    if hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
         return format!("#{hex}");
     }
-    if hex.len() == 3 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
+    if hex.len() == 3 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
         let mut chars = hex.chars();
         if let (Some(r), Some(g), Some(b)) = (chars.next(), chars.next(), chars.next()) {
             return format!("#{r}{r}{g}{g}{b}{b}");
@@ -998,7 +1106,11 @@ const MONO_FALLBACK_STACK: &str =
 /// (mincho for serif requests, mono for monospace, gothic otherwise), so a missing font degrades
 /// to a similar look instead of tofu.
 fn build_svg_font_stack(requested: &str) -> String {
-    let trimmed = requested.trim();
+    let cleaned: String = requested
+        .chars()
+        .filter(|&ch| !is_forbidden_single_line_char(ch))
+        .collect();
+    let trimmed = cleaned.trim();
     let lower = trimmed.to_ascii_lowercase();
     let wants_serif = (lower.contains("serif") && !lower.contains("sans"))
         || lower.contains("mincho")
@@ -1032,9 +1144,19 @@ fn build_svg_font_stack(requested: &str) -> String {
 }
 
 fn escape_xml(raw: &str) -> String {
-    raw.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&apos;")
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        if is_forbidden_multiline_char(ch) {
+            continue;
+        }
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            _ => out.push(ch),
+        }
+    }
+    out
 }
