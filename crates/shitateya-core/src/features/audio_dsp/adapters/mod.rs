@@ -1,6 +1,8 @@
-use std::fs;
-use std::path::Path;
+use std::fs::{self, OpenOptions};
+use std::io;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::features::audio_dsp::application::ports::{
     AudioAnalysisReport, AudioAnalysisWindow, AudioProcessRequest, AudioProcessorPort,
@@ -10,6 +12,93 @@ use crate::features::audio_dsp::domain::{
     MIN_SAMPLE_RATE_HZ,
 };
 use crate::media_binaries::{is_media_binary_available, media_command, MediaBinary};
+
+static TEMP_AUDIO_OUT_SEQ: AtomicU64 = AtomicU64::new(1);
+const MAX_EXCLUSIVE_TEMP_ATTEMPTS: usize = 1024;
+
+struct TempOutputFileGuard {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl TempOutputFileGuard {
+    fn new(path: PathBuf) -> Self {
+        Self { path, armed: true }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for TempOutputFileGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+fn reject_same_input_and_output(input: &Path, output: &Path) -> Result<(), AudioDspError> {
+    if input == output {
+        return Err(AudioDspError::InvalidConfig(
+            "output_path must differ from input_path".to_string(),
+        ));
+    }
+    if output.exists() {
+        if let (Ok(in_canon), Ok(out_canon)) = (fs::canonicalize(input), fs::canonicalize(output)) {
+            if in_canon == out_canon {
+                return Err(AudioDspError::InvalidConfig(
+                    "output_path must differ from input_path".to_string(),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn reserve_temp_audio_path(output: &Path) -> Result<TempOutputFileGuard, AudioDspError> {
+    let parent = match output.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    let file_name = output
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("audio");
+    let suffix = match output.extension().and_then(|ext| ext.to_str()) {
+        Some(ext) if !ext.is_empty() => format!(".{ext}"),
+        _ => String::new(),
+    };
+    let pid = std::process::id();
+
+    for _ in 0..MAX_EXCLUSIVE_TEMP_ATTEMPTS {
+        let seq = TEMP_AUDIO_OUT_SEQ.fetch_add(1, Ordering::Relaxed);
+        let candidate = parent.join(format!(".{file_name}.shitateya-tmp-{pid}-{seq}{suffix}"));
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(file) => {
+                drop(file);
+                return Ok(TempOutputFileGuard::new(candidate));
+            }
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(err) => {
+                return Err(AudioDspError::ProcessingFailed(format!(
+                    "failed to reserve temp audio output '{}': {err}",
+                    candidate.display()
+                )));
+            }
+        }
+    }
+
+    Err(AudioDspError::ProcessingFailed(format!(
+        "exhausted attempts to reserve a unique temp audio output for '{}'",
+        output.display()
+    )))
+}
 
 /// Concrete FFmpeg-backed audio DSP processor and real waveform/spectrum analyzer.
 ///
@@ -83,6 +172,7 @@ impl AudioProcessorPort for FfmpegAudioProcessor {
         }
 
         let output = Path::new(&request.output_path);
+        reject_same_input_and_output(input, output)?;
         if let Some(parent) = output.parent() {
             if !parent.as_os_str().is_empty() {
                 fs::create_dir_all(parent).map_err(|err| {
@@ -94,11 +184,12 @@ impl AudioProcessorPort for FfmpegAudioProcessor {
             }
         }
 
+        let mut tmp_guard = reserve_temp_audio_path(output)?;
         let mut cmd = media_command(MediaBinary::Ffmpeg)
             .map_err(|err| AudioDspError::EngineUnavailable(err.to_string()))?;
 
         cmd.stdin(Stdio::null())
-            .args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
+            .args(["-y", "-xerror", "-hide_banner", "-loglevel", "error", "-i"])
             .arg(input)
             .arg("-vn");
 
@@ -110,7 +201,7 @@ impl AudioProcessorPort for FfmpegAudioProcessor {
 
         cmd.args(["-ar", &request.sample_rate_hz.to_string()]);
         append_output_codec_args(&mut cmd, output);
-        cmd.arg(output);
+        cmd.arg(&tmp_guard.path);
 
         let result = cmd.output().map_err(|err| {
             AudioDspError::ProcessingFailed(format!("failed to invoke ffmpeg: {err}"))
@@ -122,6 +213,14 @@ impl AudioProcessorPort for FfmpegAudioProcessor {
                 result.status
             )));
         }
+
+        fs::rename(&tmp_guard.path, output).map_err(|err| {
+            AudioDspError::ProcessingFailed(format!(
+                "failed to finalize audio output '{}': {err}",
+                output.display()
+            ))
+        })?;
+        tmp_guard.disarm();
 
         Ok(())
     }
