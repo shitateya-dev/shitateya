@@ -8,6 +8,7 @@ import {
   Grid2x2,
   LayoutGrid,
   Loader2,
+  MessageSquare,
   Monitor,
   Move,
   Pause,
@@ -41,6 +42,21 @@ import { applyLutToRgbaBuffer, type ParsedLut } from "../color/lutCubeEngine";
 import { resolveClipKeyerConfig, useClipKeyerStore } from "../keying/clipKeyerStore";
 import { applyKeyerToImageData, type KeyerConfig } from "../keying/keyerMath";
 import { recoveryStoreActions } from "../recovery/recoveryStore";
+import { FrameReviewAnnotationsPanel } from "../review/FrameReviewAnnotationsPanel";
+import { FrameReviewOverlay } from "../review/FrameReviewOverlay";
+import {
+  type FrameReviewMediaSource,
+  type FrameReviewShape,
+  type FrameReviewTimelineRate,
+  frameIndexFromPlayheadMs,
+  isDrawingTool,
+  playheadMsFromFrameIndex,
+} from "../review/frameReviewEngine";
+import {
+  frameReviewStoreActions,
+  getActiveFrameReviewBucket,
+  useFrameReviewStore,
+} from "../review/frameReviewStore";
 import { useClipMotionTrackingStore } from "../tracking/clipMotionTrackingStore";
 import {
   evaluateTrackedPositionWithOverrides,
@@ -799,6 +815,7 @@ export function applyFilmLookPostProcessToCanvas(
 
 export function ProgramMonitor({ studio }: ProgramMonitorProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const frameImageRef = useRef<HTMLImageElement>(null);
   const powerWindowOverlayCanvasRef = useRef<HTMLCanvasElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const dualProgramPaneRef = useRef<HTMLDivElement>(null);
@@ -881,6 +898,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
   const depthCameraState = useDepthCameraState();
   const clipKeyerState = useClipKeyerStore();
   const clipMotionTrackingState = useClipMotionTrackingStore();
+  const frameReviewStore = useFrameReviewStore();
   const project = studio.project;
   const timeline = studio.timeline;
   const projectId = project?.id ?? null;
@@ -959,6 +977,26 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
     if (!projectId) return;
     multicamStoreActions.setActiveProject(projectId, multicamSourceAssets, project?.name);
   }, [multicamSourceAssets, project?.name, projectId]);
+
+  useEffect(() => {
+    frameReviewStoreActions.setActiveProject(projectId);
+  }, [projectId]);
+
+  useEffect(() => {
+    if (isMulticamMode || isSourceOnlyMode) {
+      if (isDrawingTool(frameReviewStore.activeTool)) {
+        frameReviewStoreActions.setActiveTool("select");
+      }
+      if (frameReviewStore.pendingShape) {
+        frameReviewStoreActions.setPendingShape(null, null);
+      }
+    }
+  }, [
+    frameReviewStore.activeTool,
+    frameReviewStore.pendingShape,
+    isMulticamMode,
+    isSourceOnlyMode,
+  ]);
 
   const handleSetMonitorViewMode = useCallback(
     (nextMode: MonitorViewMode) => {
@@ -1172,6 +1210,12 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
       if (isImeComposingKeyEvent(event)) return;
       if (isStudioBlockingModalOpen(studio)) return;
       if (isEditableKeyboardTarget(event.target)) return;
+      if (
+        event.target instanceof HTMLElement &&
+        event.target.closest('[data-testid="frame-review-panel"]')
+      ) {
+        return;
+      }
       if (event.metaKey || event.ctrlKey || event.altKey) return;
 
       const sourceVisible = !isMulticamMode && (isSourceOnlyMode || isDualViewMode);
@@ -2913,6 +2957,65 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
     useTauriFrameImage,
   ]);
 
+  const frameReviewRate = useMemo<FrameReviewTimelineRate>(
+    () => ({
+      fps: timeline?.fps ?? 30,
+      fpsNum: timeline?.fpsNum ?? null,
+      fpsDen: timeline?.fpsDen ?? null,
+      dropFrameTimecode: timeline?.dropFrameTimecode ?? null,
+    }),
+    [timeline?.dropFrameTimecode, timeline?.fps, timeline?.fpsDen, timeline?.fpsNum],
+  );
+  const frameReviewBucket = getActiveFrameReviewBucket(frameReviewStore, projectId);
+  const currentReviewFrame = frameIndexFromPlayheadMs(studio.playheadMs, frameReviewRate);
+  const isFrameReviewOverlayEnabled =
+    frameReviewStore.panelOpen && !isMulticamMode && !isSourceOnlyMode;
+  const isFrameReviewDrawingActive =
+    isFrameReviewOverlayEnabled && isDrawingTool(frameReviewStore.activeTool);
+  const frameReviewLayout: "side" | "bottom" | "overlay" =
+    studio.viewportWidth < 768 ? "overlay" : studio.viewportWidth >= 1440 ? "side" : "bottom";
+
+  const handleGetFrameReviewMediaSource = useCallback((): FrameReviewMediaSource => {
+    if (segmentVideoActive) {
+      const activeVideo = activeVideoSlot === "a" ? videoSlotARef.current : videoSlotBRef.current;
+      if (
+        activeVideo &&
+        activeVideo.readyState >= 2 &&
+        activeVideo.videoWidth > 0 &&
+        activeVideo.videoHeight > 0
+      ) {
+        return { kind: "video", element: activeVideo };
+      }
+    }
+    if (
+      useTauriFrameImage &&
+      frameImageRef.current?.complete &&
+      frameImageRef.current.naturalWidth > 0 &&
+      frameImageRef.current.naturalHeight > 0
+    ) {
+      return { kind: "image", element: frameImageRef.current };
+    }
+    if (canvasRef.current && canvasRef.current.width > 0 && canvasRef.current.height > 0) {
+      return { kind: "canvas", element: canvasRef.current };
+    }
+    return null;
+  }, [activeVideoSlot, segmentVideoActive, useTauriFrameImage]);
+
+  const handleCompleteFrameReviewShape = useCallback(
+    (shape: FrameReviewShape) => {
+      frameReviewStoreActions.setPendingShape(shape, currentReviewFrame);
+    },
+    [currentReviewFrame],
+  );
+
+  const handleSeekToReviewFrame = useCallback(
+    (frameIndex: number) => {
+      commitShuttleState({ ...shuttleRef.current, isPlaying: false, rate: 0 });
+      studio.setPlayheadMs(playheadMsFromFrameIndex(frameIndex, frameReviewRate));
+    },
+    [commitShuttleState, frameReviewRate, studio],
+  );
+
   if (!timeline) {
     return (
       <section
@@ -3033,6 +3136,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
       >
         {useTauriFrameImage && visibleFrameUri ? (
           <img
+            ref={frameImageRef}
             src={visibleFrameUri}
             crossOrigin="anonymous"
             alt="タイムライン実フレームプレビュー"
@@ -3217,7 +3321,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
 
         {/* Direct On-Monitor Interactive Transform Handles & Subtitle Vertical Dragging */}
         <MonitorTransformOverlay
-          enabled={directTransformEnabled}
+          enabled={directTransformEnabled && !isFrameReviewDrawingActive}
           canvasRect={letterboxedCanvasRect}
           frameWidth={activePreset.width}
           frameHeight={activePreset.height}
@@ -3231,6 +3335,22 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
           onPreviewSubtitleCue={handlePreviewSubtitleCue}
           onCommitSubtitleCue={handleCommitSubtitleCue}
           onSelectSubtitleCue={handleSelectSubtitleCue}
+        />
+
+        {/* Direct Frame Review Annotation SVG Overlay (aligned to letterboxedCanvasRect) */}
+        <FrameReviewOverlay
+          enabled={isFrameReviewOverlayEnabled}
+          canvasRect={letterboxedCanvasRect}
+          currentFrame={currentReviewFrame}
+          annotations={frameReviewBucket.annotations}
+          onionSkin={frameReviewStore.onionSkin}
+          activeTool={frameReviewStore.activeTool}
+          activeColorToken={frameReviewStore.activeColorToken}
+          selectedAnnotationId={frameReviewStore.selectedAnnotationId}
+          pendingShape={frameReviewStore.pendingShape}
+          onCompleteShape={handleCompleteFrameReviewShape}
+          onSelectAnnotation={(id) => frameReviewStoreActions.setSelectedAnnotationId(id)}
+          onCancelPending={() => frameReviewStoreActions.setPendingShape(null, null)}
         />
       </div>
     </div>
@@ -3262,7 +3382,7 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
           title={`現在位置のコマ番号（0始まり / ${timeline.fps}fps）`}
           className="rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-1 py-0.5 text-[10px] font-medium whitespace-nowrap text-[var(--text-secondary)] tabular-nums"
         >
-          {frameIndexForTimeMs(studio.playheadMs, timeline.fps)} コマ
+          {currentReviewFrame} コマ
         </span>
         {!isDualCompact && (
           <>
@@ -3706,6 +3826,33 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
               <span className="hidden whitespace-nowrap xl:inline">画面上で直接変形</span>
             </button>
           )}
+          {!isMulticamMode && !isSourceOnlyMode && (
+            <button
+              type="button"
+              data-testid="monitor-frame-review-toggle"
+              onClick={() => frameReviewStoreActions.togglePanelOpen()}
+              aria-expanded={frameReviewStore.panelOpen}
+              aria-pressed={frameReviewStore.panelOpen}
+              aria-label="注釈レビュー"
+              title="プレビュー画面への直接フレーム注釈・差し戻しレビューパネルを開閉"
+              className={`flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border px-1.5 text-[10px] transition-colors ${
+                frameReviewStore.panelOpen
+                  ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] font-medium text-[var(--text-primary)]"
+                  : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <MessageSquare className="h-3 w-3 shrink-0" />
+              <span className="hidden whitespace-nowrap xl:inline">注釈レビュー</span>
+              {frameReviewBucket.annotations.length > 0 && (
+                <span
+                  data-testid="monitor-frame-review-count"
+                  className="rounded-[2px] bg-[var(--tone-blue-bg)] px-1 font-timecode text-[10px] font-semibold text-[var(--tone-blue-fg)] tabular-nums"
+                >
+                  {frameReviewBucket.annotations.length}
+                </span>
+              )}
+            </button>
+          )}
           <button
             type="button"
             data-testid="monitor-safe-zone-toggle"
@@ -3837,11 +3984,48 @@ export function ProgramMonitor({ studio }: ProgramMonitorProps) {
           </div>
         </div>
       ) : (
-        <>
-          {programStageElement}
-          {programTransportBarElement}
-        </>
+        <div
+          className={`flex min-h-0 min-w-0 flex-1 overflow-hidden ${
+            frameReviewStore.panelOpen && frameReviewLayout === "side" ? "flex-row" : "flex-col"
+          }`}
+        >
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+            {programStageElement}
+            {programTransportBarElement}
+          </div>
+          {frameReviewStore.panelOpen && frameReviewLayout !== "overlay" && (
+            <FrameReviewAnnotationsPanel
+              open={frameReviewStore.panelOpen}
+              layout={frameReviewLayout}
+              projectId={projectId}
+              currentFrame={currentReviewFrame}
+              rate={frameReviewRate}
+              exportWidth={activePreset.width}
+              exportHeight={activePreset.height}
+              getMediaSource={handleGetFrameReviewMediaSource}
+              onSeekToFrame={handleSeekToReviewFrame}
+              onClose={() => frameReviewStoreActions.setPanelOpen(false)}
+            />
+          )}
+        </div>
       )}
+      {frameReviewStore.panelOpen &&
+        !isMulticamMode &&
+        !isSourceOnlyMode &&
+        (frameReviewLayout === "overlay" || isDualViewMode) && (
+          <FrameReviewAnnotationsPanel
+            open={frameReviewStore.panelOpen}
+            layout={frameReviewLayout === "overlay" ? "overlay" : "bottom"}
+            projectId={projectId}
+            currentFrame={currentReviewFrame}
+            rate={frameReviewRate}
+            exportWidth={activePreset.width}
+            exportHeight={activePreset.height}
+            getMediaSource={handleGetFrameReviewMediaSource}
+            onSeekToFrame={handleSeekToReviewFrame}
+            onClose={() => frameReviewStoreActions.setPanelOpen(false)}
+          />
+        )}
       <PreviewCacheDiagnosticsPanel
         open={cacheDiagnosticsOpen}
         onClose={() => setCacheDiagnosticsOpen(false)}
