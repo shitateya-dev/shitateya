@@ -507,6 +507,13 @@ pub struct OutputLoudness {
     pub true_peak_dbtp: f64,
 }
 
+impl OutputLoudness {
+    /// 統合ラウドネスと真のピークがともに有限値なら `true`。
+    pub fn is_finite(self) -> bool {
+        self.integrated_lufs.is_finite() && self.true_peak_dbtp.is_finite()
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LoudnessStatus {
@@ -565,7 +572,14 @@ impl AppliedLoudness {
         output_measurement: Result<OutputLoudness, String>,
     ) -> Self {
         let (measured_output, unmeasured_reason) = match output_measurement {
-            Ok(out) => (Some(out), None),
+            Ok(out) if out.is_finite() => (Some(out), None),
+            Ok(out) => (
+                None,
+                Some(format!(
+                    "非有限な測定値が含まれていました (I={}, Peak={})",
+                    out.integrated_lufs, out.true_peak_dbtp
+                )),
+            ),
             Err(reason) => (None, Some(reason)),
         };
         let target_reached = measured_output.map(|out| {
