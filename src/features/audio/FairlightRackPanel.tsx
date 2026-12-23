@@ -43,6 +43,7 @@ import {
   releasePointerCaptureSafely,
   trySetPointerCapture,
 } from "../../app/pointerImeGuards";
+import { hasActiveModalEscapeHandler } from "../../app/useStudioShortcuts";
 import type { AudioSpectrumAnalysisDto_Serialize } from "../../generated/bindings";
 import { getRecoveryState } from "../recovery/recoveryStore";
 import { AudioAutomationEnvelopePanel } from "./AudioAutomationEnvelopePanel";
@@ -84,6 +85,7 @@ import {
   REVERB_ROOM_PRESETS,
   type ReverbRoomPresetId,
   resetFairlightChain,
+  resolveBackendReverbPreset,
   roomPresetToBackendReverbPreset,
   updateEqBandInChain,
 } from "./audioDspTypes";
@@ -709,6 +711,7 @@ export function FairlightRackPanel({
   const ipcReqTokenRef = useRef(0);
   const ipcBusyRef = useRef<"export" | "measure" | "pick" | null>(null);
   const previewAttemptIdRef = useRef(0);
+  const isPreviewPlayingRef = useRef(false);
   const prevContextKeyRef = useRef<string | null>(null);
 
   const chain = controlledChain ?? internalChain;
@@ -840,6 +843,7 @@ export function FairlightRackPanel({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      isPreviewPlayingRef.current = false;
       previewAttemptIdRef.current += 1;
       ipcBusyRef.current = null;
     };
@@ -854,20 +858,40 @@ export function FairlightRackPanel({
       const isUndoOrRedo =
         ((event.ctrlKey || event.metaKey) && !event.altKey && lowerKey === "z") ||
         (event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && lowerKey === "y");
+      const recovery = getRecoveryState();
       if (
         isUndoOrRedo &&
         !isEditableAudioShortcutTarget(event.target) &&
-        !getRecoveryState().pendingGuard &&
-        !getRecoveryState().shortcutsModalOpen &&
+        !recovery.pendingGuard &&
+        !recovery.shortcutsModalOpen &&
         !hasOpenAudioModalDialog()
       ) {
         cancelEqBandDragRef.current();
       }
-      handleFairlightStudioKeyDown(event, projectId);
+      if (handleFairlightStudioKeyDown(event, projectId)) {
+        return;
+      }
+      // Sequential LIFO Escape: close non-modal inline IPC drawer even after input.blur() focuses document.body
+      if (
+        event.key === "Escape" &&
+        !draggingBandRef.current &&
+        !isEditableAudioShortcutTarget(event.target) &&
+        !recovery.pendingGuard &&
+        !recovery.shortcutsModalOpen &&
+        !hasOpenAudioModalDialog() &&
+        !hasActiveModalEscapeHandler() &&
+        activeView === "dsp" &&
+        effectiveIpcDrawerOpen &&
+        ipcBusyRef.current === null
+      ) {
+        event.preventDefault();
+        event.stopPropagation();
+        closeIpcDrawer();
+      }
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [projectId]);
+  }, [activeView, closeIpcDrawer, effectiveIpcDrawerOpen, projectId]);
 
   // Reset stale transient feedback, IPC results, loudness accumulator & drafts when target/project changes
   const contextKey = `${projectId}::${selectedTargetId ?? ""}`;
@@ -1022,6 +1046,7 @@ export function FairlightRackPanel({
 
   const handleTogglePreviewPlayback = () => {
     if (isPreviewPlaying) {
+      isPreviewPlayingRef.current = false;
       previewAttemptIdRef.current += 1;
       audioEngineRef.current?.stopPreview();
       loudnessAccumulatorRef.current?.reset();
@@ -1037,12 +1062,13 @@ export function FairlightRackPanel({
     const engine = ensureAudioEngine();
     if (!engine) return;
     const attemptId = ++previewAttemptIdRef.current;
+    isPreviewPlayingRef.current = true;
     engine.applyChain(chainRef.current);
     setIsPreviewPlaying(true);
     void engine
       .startPreview(previewSourceId)
       .then(() => {
-        if (!mountedRef.current || previewAttemptIdRef.current !== attemptId) {
+        if (!mountedRef.current || !isPreviewPlayingRef.current) {
           engine.stopPreview();
         }
       })
@@ -1050,6 +1076,7 @@ export function FairlightRackPanel({
         if (!mountedRef.current || previewAttemptIdRef.current !== attemptId) {
           return;
         }
+        isPreviewPlayingRef.current = false;
         setIsPreviewPlaying(false);
         setPreviewError("音声再生を開始できませんでした");
       });
@@ -1057,6 +1084,7 @@ export function FairlightRackPanel({
 
   const handleSelectPreviewSource = (sourceId: FairlightPreviewSourceId) => {
     setPreviewSourceId(sourceId);
+    setPreviewError(null);
     if (isPreviewPlaying && audioEngineRef.current) {
       const attemptId = previewAttemptIdRef.current;
       void audioEngineRef.current.setPreviewSource(sourceId).catch(() => {
@@ -1195,7 +1223,6 @@ export function FairlightRackPanel({
     const reqGen = contextGenRef.current;
     const reqToken = ++ipcReqTokenRef.current;
     ipcBusyRef.current = "export";
-    setIpcError(null);
     let inputPath = ipcInputPath.trim();
     let outputPath = ipcOutputPath.trim();
 
@@ -1228,6 +1255,7 @@ export function FairlightRackPanel({
       }
 
       if (!mountedRef.current || reqGen !== contextGenRef.current) return;
+      setIpcError(null);
       setIpcBusyAction("export");
       const result = await runFairlightDspExportWorkflow({
         bridge: resolvedIpcBridge,
@@ -1266,7 +1294,6 @@ export function FairlightRackPanel({
     const reqGen = contextGenRef.current;
     const reqToken = ++ipcReqTokenRef.current;
     ipcBusyRef.current = "measure";
-    setIpcError(null);
     let inputPath = ipcInputPath.trim();
 
     try {
@@ -1287,6 +1314,7 @@ export function FairlightRackPanel({
       }
 
       if (!mountedRef.current || reqGen !== contextGenRef.current) return;
+      setIpcError(null);
       setIpcBusyAction("measure");
       const { analysis, spectrumBars: measuredBars } = await runFairlightSpectrumMeasureWorkflow({
         bridge: resolvedIpcBridge,
@@ -1755,7 +1783,7 @@ export function FairlightRackPanel({
     if (
       rev.enabled &&
       rev.roomPreset === preset.id &&
-      rev.backendPreset === backendPreset &&
+      resolveBackendReverbPreset(rev) === backendPreset &&
       Math.abs(rev.roomSize - preset.roomSize) < 1e-6 &&
       Math.abs(rev.decaySec - preset.decaySec) < 1e-6 &&
       Math.abs(rev.preDelayMs - preset.preDelayMs) < 1e-6 &&
@@ -1847,7 +1875,7 @@ export function FairlightRackPanel({
           data-testid="fairlight-header-row-1"
           className="flex min-h-[34px] flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-[var(--border-subtle)] px-2.5 py-1"
         >
-          <div className="flex min-w-0 max-w-full flex-1 flex-wrap items-center gap-1.5 sm:gap-2">
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5 sm:gap-2">
             <AudioWaveform className="h-3.5 w-3.5 shrink-0 text-[var(--accent-focus)]" />
             <span className="shrink-0 text-[11px] font-semibold tracking-[0.05em] text-[var(--text-primary)]">
               FAIRLIGHT DSP
@@ -2266,7 +2294,7 @@ export function FairlightRackPanel({
               </button>
             </div>
 
-            <div className="flex items-center gap-1">
+            <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1">
               <button
                 type="button"
                 data-testid="fairlight-dsp-copy-btn"
@@ -2279,7 +2307,7 @@ export function FairlightRackPanel({
                     tone: "ok",
                   });
                 }}
-                className="flex h-[22px] items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                className="flex h-[22px] shrink-0 items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
               >
                 <Copy className="h-2.5 w-2.5 shrink-0 text-[var(--accent-focus)]" />
                 <span>DSP コピー</span>
@@ -2316,10 +2344,10 @@ export function FairlightRackPanel({
                     });
                   }
                 }}
-                className="flex h-[22px] items-center gap-1 whitespace-nowrap rounded-[2px] border border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] px-2 text-[10px] font-medium text-[var(--tone-blue-fg)] hover:bg-[var(--tone-blue-bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
+                className="flex h-[22px] min-w-0 max-w-full items-center gap-1 rounded-[2px] border border-[var(--tone-blue-border)] bg-[var(--tone-blue-bg)] px-2 text-[10px] font-medium text-[var(--tone-blue-fg)] hover:bg-[var(--tone-blue-bg-hover)] disabled:cursor-not-allowed disabled:border-[var(--select-border-disabled)] disabled:bg-[var(--select-bg-disabled)] disabled:text-[var(--select-fg-disabled)] disabled:opacity-100"
               >
                 <ClipboardPaste className="h-2.5 w-2.5 shrink-0" />
-                <span>
+                <span className="truncate whitespace-nowrap">
                   DSP 貼付
                   {dspClipboardStatus.hasClipboard && dspClipboardStatus.sourceLabel
                     ? ` (${dspClipboardStatus.sourceLabel})`
@@ -2525,7 +2553,7 @@ export function FairlightRackPanel({
               </div>
 
               <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
-                <div className="flex min-w-0 max-w-full flex-1 items-center gap-1 sm:flex-initial">
+                <div className="flex w-full min-w-0 items-center gap-1 sm:w-auto sm:flex-initial">
                   <input
                     type="text"
                     data-testid="fairlight-ipc-input-path"
@@ -2558,7 +2586,7 @@ export function FairlightRackPanel({
                   )}
                 </div>
 
-                <div className="flex min-w-0 max-w-full flex-1 items-center gap-1 sm:flex-initial">
+                <div className="flex w-full min-w-0 items-center gap-1 sm:w-auto sm:flex-initial">
                   <input
                     type="text"
                     data-testid="fairlight-ipc-output-path"
@@ -3299,7 +3327,9 @@ export function FairlightRackPanel({
                       defaultValue={1.0}
                       precision={2}
                       disabled={chainBypassed}
-                      onChange={(next) => updateSelectedBand({ q: next, enabled: true })}
+                      onChange={(next) =>
+                        updateSelectedBand({ q: next, enabled: true }, { immediate: false })
+                      }
                       onCommit={(next) =>
                         updateSelectedBand({ q: next, enabled: true }, { immediate: true })
                       }

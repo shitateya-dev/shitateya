@@ -17,7 +17,10 @@ import {
   type FairlightRackPanelProps,
 } from "../features/audio/FairlightRackPanel";
 import { fairlightStudioActions } from "../features/audio/fairlightStudioStore";
-import type { AudioContextLike } from "../features/audio/fairlightWebAudioEngine";
+import {
+  type AudioContextLike,
+  FairlightWebAudioEngine,
+} from "../features/audio/fairlightWebAudioEngine";
 import type { AudioSpectrumAnalysisDto_Serialize } from "../generated/bindings";
 
 // ---------------------------------------------------------------------------
@@ -991,7 +994,7 @@ describe("FairlightRackPanel QA 堅牢化・レスポンシブ・直接操作・
       });
       expect(onChange).toHaveBeenCalledTimes(0);
 
-      // 9. ホイール deltaY=0 / NaN は無視
+      // 9. ホイール deltaY=0 / NaN は無視、フィルタ種別再クリック / ピーク 0dB ダブルクリック / リバーブ同一室再クリック（backendPreset 未設定プリセット含む）の無変化抑止
       const svgAfter = must(must(env, "env").container.findByTestId("fairlight-eq-svg"), "element");
       await act(async () => {
         invokeReactProp(svgAfter, "onWheel", { deltaY: 0, preventDefault: () => {} });
@@ -999,14 +1002,129 @@ describe("FairlightRackPanel QA 堅牢化・レスポンシブ・直接操作・
       });
       expect(onChange).toHaveBeenCalledTimes(0);
 
-      // 10. ソース上の未 onCommit PrecisionSlider ゼロ（全 15 個の追完確認）
+      // セクション切替（eq -> dynamics）、projectId 切替、Redo (Ctrl+Shift+Z) でも進行中ドラッグが破棄される
+      for (const extraAbort of [
+        async () => {
+          await mountPanel({
+            projectId: "p1",
+            selectedTargetId: "track:a1",
+            chain: currentChain,
+            section: "dynamics",
+            onChange,
+          });
+        },
+        async () => {
+          await mountPanel({
+            projectId: "p2-switch",
+            selectedTargetId: "track:a1",
+            chain: currentChain,
+            onChange,
+          });
+        },
+        async () => {
+          must(env, "env").win.dispatchEvent({
+            type: "keydown",
+            key: "Z",
+            ctrlKey: true,
+            shiftKey: true,
+          });
+        },
+      ]) {
+        await render();
+        const extraSvg = must(
+          must(env, "env").container.findByTestId("fairlight-eq-svg"),
+          "extra svg",
+        );
+        extraSvg.throwOnSetPointerCapture = true;
+        const extraNode = must(
+          must(env, "env").container.findByAttr("data-eq-band-node", "3"),
+          "extra band 3",
+        );
+        await act(async () => {
+          invokeReactProp(extraNode, "onPointerDown", mkPtr({ pointerId: 15 }));
+          must(env, "env").win.dispatchEvent({
+            type: "pointermove",
+            pointerId: 15,
+            clientX: 400,
+            clientY: 20,
+          });
+        });
+        await act(async () => {
+          await extraAbort();
+        });
+        await act(async () => {
+          must(env, "env").win.dispatchEvent({ type: "pointerup", pointerId: 15 });
+        });
+        expect(onChange).toHaveBeenCalledTimes(0);
+      }
+
+      // 選択済み peaking 0dB の dblclick / 有効な同値フィルタ種別クリック / 有効な同値リバーブ室クリックは無変化抑止
+      currentChain = createDefaultFairlightChain();
+      currentChain.spatial.reverb.enabled = true;
+      currentChain.spatial.reverb.roomPreset = "large_hall";
+      currentChain.spatial.reverb.roomSize = 0.85;
+      currentChain.spatial.reverb.decaySec = 2.4;
+      currentChain.spatial.reverb.preDelayMs = 32;
+      currentChain.spatial.reverb.damping = 0.35;
+      currentChain.spatial.reverb.backendPreset = undefined;
+      onChange.mockClear();
+      await mountPanel({
+        projectId: "p1",
+        selectedTargetId: "track:a1",
+        chain: currentChain,
+        section: "all",
+        onChange: (next) => {
+          onChange(next);
+          currentChain = next;
+        },
+      });
+      const bellBtn = must(
+        must(env, "env").container.findByAttr("data-eq-filter-type", "peaking"),
+        "bell btn",
+      );
+      const hallBtn = must(
+        must(env, "env").container.findByAttr("data-reverb-room", "large_hall"),
+        "hall btn",
+      );
+      const band3Node = must(
+        must(env, "env").container.findByAttr("data-eq-band-node", "3"),
+        "band 3 noop",
+      );
+      await act(async () => {
+        invokeReactProp(bellBtn, "onClick", {});
+        invokeReactProp(band3Node, "onDoubleClick", { stopPropagation: () => {} });
+        invokeReactProp(hallBtn, "onClick", {});
+      });
+      expect(onChange).toHaveBeenCalledTimes(0);
+
+      // EQ 全体バイパス時はフィルタ種別クリックで自動有効化が必ず確定する
+      const eqBypassedChain = createDefaultFairlightChain();
+      eqBypassedChain.eq.enabled = false;
+      currentChain = eqBypassedChain;
+      await render();
+      const bellBtnBypassed = must(
+        must(env, "env").container.findByAttr("data-eq-filter-type", "peaking"),
+        "bell btn bypassed",
+      );
+      await act(async () => {
+        invokeReactProp(bellBtnBypassed, "onClick", {});
+      });
+      expect(onChange).toHaveBeenCalledTimes(1);
+      expect(onChange.mock.calls[0][0].eq.enabled).toBe(true);
+
+      // 10. ソース上の全 PrecisionSlider が onChange の immediate: false と onCommit の immediate: true を備える
       const src = readFileSync(
         resolve(process.cwd(), "src/features/audio/FairlightRackPanel.tsx"),
         "utf8",
       );
       const sliderMatches = src.match(/<PrecisionSlider\b[\s\S]*?\/>/g) ?? [];
       expect(sliderMatches.length).toBeGreaterThanOrEqual(20);
-      const missingCommit = sliderMatches.filter((blk) => !blk.includes("onCommit="));
+      const missingCommit = sliderMatches.filter(
+        (blk) =>
+          !blk.includes("onCommit=") ||
+          !blk.includes("immediate: false") ||
+          !blk.includes("immediate: true"),
+      );
       expect(missingCommit).toEqual([]);
     } finally {
       unregisterModal();
@@ -1141,25 +1259,74 @@ describe("FairlightRackPanel QA 堅牢化・レスポンシブ・直接操作・
     });
     expect(onChange).toHaveBeenCalledTimes(0);
 
-    // 3. LIFO Escape: IPC ドロワー展開中、パネル内 Escape でドロワーを閉じる（stopPropagation）
-    const panel = must(must(env, "env").container.findByTestId("fairlight-rack-panel"), "element");
-    const stopProp = vi.fn();
+    // 3. Q 値入力途中の外部 chain 更新で古い下書きが破棄され、後続 blur で 0 コミット
+    onChange.mockClear();
     await act(async () => {
-      invokeReactProp(panel, "onKeyDown", {
+      qInput.focus();
+      invokeReactProp(qInput, "onFocus", { currentTarget: qInput });
+    });
+    await act(async () => {
+      setReactInputValue(qInput, "6.5");
+    });
+    const replacedChain = updateEqBandInChain(currentChain, 2, { gainDb: 2 });
+    await mountPanel({
+      projectId: "p-ime",
+      selectedTargetId: "track:a1",
+      chain: replacedChain,
+      ipcDrawerOpen: true,
+      onIpcDrawerOpenChange,
+      onChange,
+    });
+    await act(async () => {
+      invokeReactProp(qInput, "onBlur", {});
+    });
+    expect(onChange).toHaveBeenCalledTimes(0);
+
+    // 4. Q 値・IPC パス入力の IME 保護と非 IME Escape でのテキスト保持
+    const ipcIn = must(
+      must(env, "env").container.findByTestId("fairlight-ipc-input-path"),
+      "ipc in",
+    );
+    await act(async () => {
+      ipcIn.focus();
+      setReactInputValue(ipcIn, "/tmp/日本語.wav");
+    });
+    await act(async () => {
+      invokeReactProp(ipcIn, "onKeyDown", {
         key: "Escape",
-        defaultPrevented: false,
-        target: panel,
+        isComposing: true,
+        currentTarget: ipcIn,
         preventDefault: () => {},
-        stopPropagation: stopProp,
+        stopPropagation: () => {},
+      });
+    });
+    expect(must(env, "env").doc.activeElement).toBe(ipcIn);
+    await act(async () => {
+      invokeReactProp(ipcIn, "onKeyDown", {
+        key: "Escape",
+        currentTarget: ipcIn,
+        preventDefault: () => {},
+        stopPropagation: () => {},
+      });
+    });
+    expect(ipcIn.value).toBe("/tmp/日本語.wav");
+    expect(must(env, "env").doc.activeElement).toBe(must(env, "env").doc.body);
+
+    // 5. 連続 2 回目の Escape（blur 後の document.body フォーカス状態）で window 経由のインライン IPC ドロワー閉鎖
+    await act(async () => {
+      must(env, "env").win.dispatchEvent({
+        type: "keydown",
+        key: "Escape",
+        target: must(env, "env").doc.body,
       });
     });
     expect(onIpcDrawerOpenChange).toHaveBeenCalledWith(false);
-    expect(stopProp).toHaveBeenCalledTimes(1);
   });
 
-  it("シナリオ 4: IPC 連打ロック・キャンセル解放・chainRef 最新参照・対象切替破棄・試聴開始世代ガード", async () => {
+  it("シナリオ 4: IPC 連打ロック・キャンセル時の既存エラー保持・chainRef 最新参照・対象切替破棄・試聴開始世代ガード・preset 削除リセット", async () => {
     const pickDeferred = deferred<string | null>();
     const pickOpenFilePath = vi.fn(() => pickDeferred.promise);
+    const pickSaveFilePath = vi.fn(() => deferred<string | null>().promise);
     const processAudioDspFile = vi.fn(async (input: { outputPath: string }) => ({
       inputPath: "/in.wav",
       outputPath: input.outputPath,
@@ -1171,6 +1338,7 @@ describe("FairlightRackPanel QA 堅牢化・レスポンシブ・直接操作・
 
     const bridge = createMockAudio3dIpcBridge({
       pickOpenFilePath,
+      pickSaveFilePath,
       processAudioDspFile,
       measureAudioDspSpectrum,
     });
@@ -1184,14 +1352,42 @@ describe("FairlightRackPanel QA 堅牢化・レスポンシブ・直接操作・
       defaultAudioOutputPath: "/out.wav",
     });
 
-    // 1. 連打してもダイアログは 1 回だけ開き、キャンセル後は再実行できる
+    // 1. 先にエラーを発生させ、その後ピッカーをキャンセルしても既存 ipcError を保持する
+    measureAudioDspSpectrum.mockRejectedValueOnce(new Error("initial measure failed"));
+    const inputElInit = must(
+      must(env, "env").container.findByTestId("fairlight-ipc-input-path"),
+      "ipc input init",
+    );
+    await act(async () => {
+      setReactInputValue(inputElInit, "/bad.wav");
+    });
+    await act(async () => {
+      invokeReactProp(
+        must(must(env, "env").container.findByTestId("fairlight-ipc-measure-btn"), "measure"),
+        "onClick",
+        {},
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(must(env, "env").container.findByTestId("fairlight-ipc-error")).not.toBeNull();
+
+    await act(async () => {
+      setReactInputValue(inputElInit, "");
+    });
+    // 連打してもダイアログは 1 回だけ開き、キャンセル後はロック解放＆既存エラー保持
     const measureBtn = must(
       must(env, "env").container.findByTestId("fairlight-ipc-measure-btn"),
       "element",
     );
+    const pickInBtn = must(
+      must(env, "env").container.findByTestId("fairlight-ipc-pick-input"),
+      "pick in",
+    );
     await act(async () => {
       invokeReactProp(measureBtn, "onClick", {});
       invokeReactProp(measureBtn, "onClick", {});
+      invokeReactProp(pickInBtn, "onClick", {});
     });
     expect(pickOpenFilePath).toHaveBeenCalledTimes(1);
 
@@ -1199,8 +1395,51 @@ describe("FairlightRackPanel QA 堅牢化・レスポンシブ・直接操作・
       pickDeferred.resolve(null);
       await pickDeferred.promise;
     });
+    expect(must(env, "env").container.findByTestId("fairlight-ipc-error")).not.toBeNull();
 
-    // 2. キャンセル後に再実行＋対象切り替えで古い計測結果が新対象へ混ざらない
+    // 2. chainRef 最新参照: ピッカー待機中に chain が更新されたら export / measure 双方で最新 chain を使う
+    const exportPickDeferred = deferred<string | null>();
+    pickOpenFilePath.mockImplementationOnce(() => exportPickDeferred.promise);
+    let dynChain = createDefaultFairlightChain();
+    await mountPanel({
+      projectId: "p-chainref",
+      selectedTargetId: "track:a1",
+      chain: dynChain,
+      ipcBridge: bridge,
+      ipcDrawerOpen: true,
+      defaultAudioInputPath: "",
+      defaultAudioOutputPath: "/out.wav",
+    });
+    await act(async () => {
+      invokeReactProp(
+        must(must(env, "env").container.findByTestId("fairlight-ipc-export-btn"), "export btn"),
+        "onClick",
+        {},
+      );
+    });
+    dynChain = { ...createDefaultFairlightChain(), outputGainDb: 5.5 };
+    await mountPanel({
+      projectId: "p-chainref",
+      selectedTargetId: "track:a1",
+      chain: dynChain,
+      ipcBridge: bridge,
+      ipcDrawerOpen: true,
+      defaultAudioInputPath: "",
+      defaultAudioOutputPath: "/out.wav",
+    });
+    await act(async () => {
+      exportPickDeferred.resolve("/picked.wav");
+      await exportPickDeferred.promise;
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(processAudioDspFile).toHaveBeenCalledTimes(1);
+    const exportPayload = processAudioDspFile.mock.calls[0]?.[0] as unknown as {
+      chainJson?: string;
+    };
+    expect(exportPayload.chainJson).toContain('"output_gain_db":5.5');
+
+    // 3. 対象切り替えで古い計測結果が新対象へ混ざらず、既存 ops/error もクリアされる
     const measureDeferred = deferred<AudioSpectrumAnalysisDto_Serialize>();
     measureAudioDspSpectrum.mockImplementationOnce(() => measureDeferred.promise);
     await mountPanel({
@@ -1225,7 +1464,6 @@ describe("FairlightRackPanel QA 堅牢化・レスポンシブ・直接操作・
         {},
       );
     });
-    // 計測中に track:a2 へ切替
     await mountPanel({
       projectId: "p-ipc",
       selectedTargetId: "track:a2",
@@ -1234,21 +1472,29 @@ describe("FairlightRackPanel QA 堅牢化・レスポンシブ・直接操作・
       defaultAudioInputPath: "/in.wav",
       defaultAudioOutputPath: "/out.wav",
     });
+    expect(must(env, "env").container.findByTestId("fairlight-ipc-error")).toBeNull();
     await act(async () => {
       measureDeferred.resolve(makeSampleSpectrum());
       await measureDeferred.promise;
     });
     expect(must(env, "env").container.findByTestId("fairlight-ipc-result")).toBeNull();
 
-    // 3. 試聴開始1 → 停止 → 開始2 → 開始1 の遅れた失敗 で開始2 の状態を壊さない
+    // 4. 非空虚な startPreview 世代ガード: start1 -> stop -> start2 -> start1 遅れた reject で start2 の音も状態も壊さない
     const ctx = makeMockAudioContext();
-    const resume1 = deferred<void>();
-    const resume2 = deferred<void>();
-    let resumeCount = 0;
-    (ctx as unknown as { resume: () => Promise<void> }).resume = vi.fn(() => {
-      resumeCount += 1;
-      return resumeCount === 1 ? resume1.promise : resume2.promise;
-    });
+    const p1 = deferred<void>();
+    const p2 = deferred<void>();
+    let callIdx = 0;
+    const stopSpy = vi.spyOn(FairlightWebAudioEngine.prototype, "stopPreview");
+    const startSpy = vi
+      .spyOn(FairlightWebAudioEngine.prototype, "startPreview")
+      .mockImplementation(() => {
+        callIdx += 1;
+        return callIdx === 1 ? p1.promise : p2.promise;
+      });
+    const sourceSpy = vi
+      .spyOn(FairlightWebAudioEngine.prototype, "setPreviewSource")
+      .mockRejectedValueOnce(new Error("source switch failed"));
+
     await mountPanel({
       projectId: "p-prev",
       selectedTargetId: "track:a1",
@@ -1260,16 +1506,18 @@ describe("FairlightRackPanel QA 堅牢化・レスポンシブ・直接操作・
       invokeReactProp(previewBtn(), "onClick", {}); // start1
     });
     await act(async () => {
-      invokeReactProp(previewBtn(), "onClick", {}); // stop
+      invokeReactProp(previewBtn(), "onClick", {}); // stop (stopSpy call 1)
     });
+    const stopsAfterManualStop = stopSpy.mock.calls.length;
     await act(async () => {
       invokeReactProp(previewBtn(), "onClick", {}); // start2
     });
     await act(async () => {
-      resume1.reject(new Error("stale resume failure"));
+      p1.reject(new Error("stale start1 reject"));
       await Promise.resolve();
       await Promise.resolve();
     });
+    expect(stopSpy.mock.calls.length).toBe(stopsAfterManualStop);
     const statusBar = must(
       must(env, "env").container.findByTestId("fairlight-preview-status"),
       "element",
@@ -1281,6 +1529,42 @@ describe("FairlightRackPanel QA 堅牢化・レスポンシブ・直接操作・
         "element",
       ).getAttribute("data-preview-playing"),
     ).toBe("true");
+
+    // 音源切替失敗時は role="alert" 表示、再切替でクリア
+    const bgmBtn = must(
+      must(env, "env").container.findByAttr("data-preview-source", "bgm_beat"),
+      "bgm btn",
+    );
+    await act(async () => {
+      invokeReactProp(bgmBtn, "onClick", {});
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(statusBar.findByAttr("role", "alert")).not.toBeNull();
+    sourceSpy.mockResolvedValueOnce(undefined);
+    await act(async () => {
+      invokeReactProp(bgmBtn, "onClick", {});
+      await Promise.resolve();
+    });
+    expect(statusBar.findByAttr("role", "alert")).toBeNull();
+
+    // アクティブ試行の失敗時は role="alert" + 停止状態
+    await act(async () => {
+      p2.reject(new Error("active start2 failed"));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(statusBar.findByAttr("role", "alert")).not.toBeNull();
+    expect(
+      must(
+        must(env, "env").container.findByTestId("fairlight-preview-bar"),
+        "element",
+      ).getAttribute("data-preview-playing"),
+    ).toBe("false");
+    expect(startSpy).toHaveBeenCalledTimes(2);
+    startSpy.mockRestore();
+    stopSpy.mockRestore();
+    sourceSpy.mockRestore();
   });
 
   it("シナリオ 5: Dark / Light 双方で EQ 軸ラベル・全 6 バンド文字・メーター溝が AA 4.5:1 以上かつ 10px 以上・不透明無効トークンを満たす", () => {
