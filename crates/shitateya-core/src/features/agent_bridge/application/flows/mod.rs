@@ -14,7 +14,7 @@ use crate::features::agent_bridge::domain::{
     validate_batch_edit_envelope, validate_batch_plan, validate_call_tool_arguments,
     AgentBridgeError, AgentBridgeStatus, AgentSyncEvent, BatchOperationPlan, EditingRecipeCategory,
     FileFingerprint, McpRequestKind, McpToolDescriptor, McpToolExposureConfig, PreflightProject,
-    PreflightReport,
+    PreflightReport, DISCOVERY_META_TOOL_NAMES,
 };
 
 pub struct AgentBridgeFlows<'a> {
@@ -159,7 +159,8 @@ impl<'a> McpDispatchFlow<'a> {
         }
 
         if !self.catalog.iter().any(|tool| tool.name == name) {
-            let known: Vec<&str> = self.catalog.iter().map(|t| t.name.as_str()).collect();
+            let mut known: Vec<&str> = self.catalog.iter().map(|t| t.name.as_str()).collect();
+            known.extend(DISCOVERY_META_TOOL_NAMES.iter().copied());
             let suggestions = suggest_candidates(name, &known, 3);
             let msg = if suggestions.is_empty() {
                 format!("Unknown MCP tool: {name}")

@@ -731,7 +731,14 @@ fn expand_query_token(token: &str) -> Vec<String> {
             "caption",
         ],
         &["タイムシート", "作画", "セル", "xdts", "timesheet", "cel"],
-        &["追尾", "トラッキング", "tracking", "stabiliz", "手ぶれ"],
+        &[
+            "追尾",
+            "トラッキング",
+            "tracking",
+            "stabilize",
+            "stabilization",
+            "手ぶれ",
+        ],
         &[
             "ダッキング",
             "ducking",
@@ -751,10 +758,14 @@ fn expand_query_token(token: &str) -> Vec<String> {
         &["3d", "立体", "glb", "obj", "scene3d"],
     ];
     for group in synonym_groups {
-        if group
-            .iter()
-            .any(|term| lowered.contains(term) || term.contains(lowered.as_str()))
-        {
+        let matched = group.iter().any(|&term| {
+            if term.is_ascii() {
+                lowered == term
+            } else {
+                term.chars().count() >= 2 && lowered.contains(term)
+            }
+        });
+        if matched {
             for &peer in *group {
                 let peer_lower = peer.to_ascii_lowercase();
                 if !terms.contains(&peer_lower) {
@@ -813,21 +824,36 @@ pub fn search_catalog_tools(
     category_filter: Option<&str>,
     limit: Option<usize>,
 ) -> Result<Value, AgentBridgeError> {
-    let selected_category = match category_filter.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(raw) => Some(McpToolCategory::parse_canonical(raw).ok_or_else(|| {
-            AgentBridgeError::InvalidRequest(format!(
-                "不明なカテゴリ '{raw}' です。指定可能な14カテゴリ: {}",
-                McpToolCategory::canonical_list_csv()
-            ))
-        })?),
+    let selected_category = match category_filter {
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return Err(AgentBridgeError::InvalidRequest(format!(
+                    "カテゴリが空です。指定可能な14カテゴリ: {}",
+                    McpToolCategory::canonical_list_csv()
+                )));
+            }
+            Some(McpToolCategory::parse_canonical(trimmed).ok_or_else(|| {
+                AgentBridgeError::InvalidRequest(format!(
+                    "不明なカテゴリ '{trimmed}' です。指定可能な14カテゴリ: {}",
+                    McpToolCategory::canonical_list_csv()
+                ))
+            })?)
+        }
         None => None,
     };
 
-    let query_tokens: Vec<String> = query
+    let mut seen_tokens: HashSet<String> = HashSet::new();
+    let expanded_tokens: Vec<(String, Vec<String>)> = query
         .map(|q| {
             q.split_whitespace()
                 .filter(|t| !t.is_empty())
-                .map(str::to_string)
+                .filter_map(|t| {
+                    let lower = t.to_ascii_lowercase();
+                    seen_tokens
+                        .insert(lower.clone())
+                        .then(|| (lower, expand_query_token(t)))
+                })
                 .collect()
         })
         .unwrap_or_default();
@@ -843,39 +869,39 @@ pub fn search_catalog_tools(
             }
         }
         let mut score = 0u32;
-        if !query_tokens.is_empty() {
+        if !expanded_tokens.is_empty() {
             let name_lower = descriptor.name.to_ascii_lowercase();
             let desc_lower = descriptor.description.to_ascii_lowercase();
             let cat_lower = cat.as_str();
             let cat_label_lower = cat.label_ja().to_ascii_lowercase();
             let haystack = build_tool_search_haystack(descriptor, cat);
             let mut all_match = true;
-            for token in &query_tokens {
-                let expanded = expand_query_token(token);
+            for (token_lower, expanded) in &expanded_tokens {
                 if !expanded.iter().any(|term| haystack.contains(term.as_str())) {
                     all_match = false;
                     break;
                 }
-                let token_lower = token.to_ascii_lowercase();
-                if name_lower == token_lower {
-                    score += 100;
-                } else if name_lower.contains(&token_lower) {
-                    score += 40;
+                if name_lower == *token_lower {
+                    score = score.saturating_add(100);
+                } else if name_lower.contains(token_lower.as_str()) {
+                    score = score.saturating_add(40);
                 } else if expanded.iter().any(|t| name_lower.contains(t.as_str())) {
-                    score += 25;
+                    score = score.saturating_add(25);
                 }
-                if cat_lower == token_lower || cat_label_lower.contains(&token_lower) {
-                    score += 15;
+                if cat_lower == token_lower.as_str()
+                    || cat_label_lower.contains(token_lower.as_str())
+                {
+                    score = score.saturating_add(15);
                 } else if expanded
                     .iter()
                     .any(|t| cat_lower == t.as_str() || cat_label_lower.contains(t.as_str()))
                 {
-                    score += 10;
+                    score = score.saturating_add(10);
                 }
-                if desc_lower.contains(&token_lower) {
-                    score += 12;
+                if desc_lower.contains(token_lower.as_str()) {
+                    score = score.saturating_add(12);
                 } else if expanded.iter().any(|t| desc_lower.contains(t.as_str())) {
-                    score += 6;
+                    score = score.saturating_add(6);
                 }
             }
             if !all_match {
@@ -896,7 +922,7 @@ pub fn search_catalog_tools(
         ));
     }
 
-    if !query_tokens.is_empty() {
+    if !expanded_tokens.is_empty() {
         scored_matches.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
     }
     let mut matched: Vec<Value> = scored_matches.into_iter().map(|(_, _, val)| val).collect();
@@ -913,7 +939,7 @@ pub fn search_catalog_tools(
     payload.insert("total_matches".to_string(), json!(total_matches));
     payload.insert("returned_count".to_string(), json!(returned_count));
     payload.insert("truncated".to_string(), json!(truncated));
-    if query_tokens.is_empty() && selected_category.is_none() {
+    if expanded_tokens.is_empty() && selected_category.is_none() {
         payload.insert(
             "categories".to_string(),
             Value::Array(category_overview_json(catalog)),

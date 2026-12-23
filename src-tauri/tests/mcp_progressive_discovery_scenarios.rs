@@ -264,6 +264,25 @@ fn scenario_1_compact_wire_budget_full_parity_and_138_reachability() {
         assert_eq!(described["inputSchema"], desc.input_schema);
         assert_eq!(described["description"], desc.description);
         assert_eq!(described["accepted_keys"], json!(accepted_tool_keys(desc)));
+        let mut expected_req: Vec<String> = desc
+            .input_schema
+            .get("required")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        expected_req.sort();
+        expected_req.dedup();
+        assert_eq!(
+            described["required_keys"],
+            json!(expected_req),
+            "required_keys mismatch for '{}'",
+            desc.name
+        );
         // Probe call_tool reachability with invalid unknown key — must NOT fail as "unknown tool"
         let (err_text, _) = call_err(
             &session,
@@ -379,16 +398,77 @@ fn scenario_2_search_describe_call_validation_recursion_and_session_parity() {
 
     for bad_search in [
         json!({ "keyword": "keyer" }),
+        json!({ "category": "" }),
+        json!({ "category": "   " }),
         json!({ "category": "core" }),
         json!({ "category": "video" }),
         json!({ "category": "unknown_cat" }),
         json!({ "limit": 0 }),
+        json!({ "limit": -1 }),
+        json!({ "limit": 1.5 }),
         json!({ "limit": 139 }),
         json!({ "limit": "5" }),
         json!({ "query": 123 }),
     ] {
         call_err(&session, 10, "search_tools", bad_search);
     }
+    // Huge integer overflowing u64 must also be rejected
+    let huge_limit: Value = serde_json::from_str(r#"{"limit": 99999999999999999999}"#).unwrap();
+    call_err(&session, 10, "search_tools", huge_limit);
+
+    // Negative synonym-explosion checks (Neon High B3)
+    // Before fix, "object" contained "obj" -> expanded to 3d/glb/scene3d and returned add_3d_layer.
+    let object_hits = call_ok(
+        &session,
+        10,
+        "search_tools",
+        json!({ "query": "object", "limit": 138 }),
+    );
+    assert!(
+        !object_hits["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["name"] == "add_3d_layer"),
+        "'object' must not trigger 'obj' -> 3D synonym expansion"
+    );
+    // Before fix, "duck" was a substring of "ducking" -> expanded to audio/整音 and returned set_track_voice_cleanup.
+    let duck_hits = call_ok(
+        &session,
+        10,
+        "search_tools",
+        json!({ "query": "duck", "limit": 138 }),
+    );
+    assert!(
+        !duck_hits["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["name"] == "set_track_voice_cleanup"),
+        "'duck' must not trigger 'ducking' -> audio/整音 synonym expansion"
+    );
+    // Before fix, "chrom" was a substring of "chroma" -> expanded to keying_tracking and returned set_clip_motion_tracking.
+    let chrom_hits = call_ok(
+        &session,
+        10,
+        "search_tools",
+        json!({ "query": "chrom", "limit": 138 }),
+    );
+    assert!(
+        !chrom_hits["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["name"] == "set_clip_motion_tracking"),
+        "'chrom' must not trigger 'chroma' -> keying_tracking synonym expansion"
+    );
+
+    // Direct tools/call typo suggests meta-tools too
+    let (meta_typo_err, _) = call_err(&session, 10, "search_tool", json!({}));
+    assert!(
+        meta_typo_err.contains("search_tools"),
+        "typo 'search_tool' should suggest 'search_tools', got: {meta_typo_err}"
+    );
 
     // --- describe_tool ---
     let batch_desc = call_ok(
@@ -801,7 +881,10 @@ fn scenario_4_cli_exposure_flags_toolsets_and_env_precedence() {
         (&["--toolset", "color,unknown"][..], &[][..]),
         (&["--tool-exposure", "bogus"][..], &[][..]),
         (&["--tool-exposure"][..], &[][..]),
+        (&["--tool-exposure", "--toolset", "color"][..], &[][..]),
+        (&["--tool-exposure", "--help"][..], &[][..]),
         (&["--toolset"][..], &[][..]),
+        (&["--toolset", "--tool-exposure", "full"][..], &[][..]),
         (&["--unknown-flag"][..], &[][..]),
         (&["demo.sht"][..], &[][..]),
     ] {
@@ -884,7 +967,13 @@ fn scenario_5_zero_token_cli_discovery_list_ops_and_describe_op() {
 
     // Errors with --json write strictly to stderr with empty stdout and exit 2
     for bad_args in [
+        &["list-ops", "--category", "", "--json"][..],
+        &["list-ops", "--category=", "--json"][..],
         &["list-ops", "--category", "nope", "--json"][..],
+        &["list-ops", "--category", "--json"][..],
+        &["list-ops", "--category", "--query", "keyer"][..],
+        &["list-ops", "--query", "--json"][..],
+        &["list-ops", "--query", "--category", "color"][..],
         &["list-ops", "--bogus"][..],
         &["list-ops", "--category"][..],
         &["list-ops", "extra"][..],

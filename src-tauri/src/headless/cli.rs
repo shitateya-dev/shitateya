@@ -579,7 +579,7 @@ fn run_cli_list_ops(app: &ShitateyaApp, args: &[String], usage: &str) -> i32 {
                 idx += 1;
             }
             "--category" => {
-                let Some(val) = args.get(idx + 1) else {
+                let Some(val) = args.get(idx + 1).filter(|v| !v.starts_with('-')) else {
                     eprintln!("Error: --category の値が指定されていません。\n{usage}");
                     return 2;
                 };
@@ -587,7 +587,7 @@ fn run_cli_list_ops(app: &ShitateyaApp, args: &[String], usage: &str) -> i32 {
                 idx += 2;
             }
             "--query" => {
-                let Some(val) = args.get(idx + 1) else {
+                let Some(val) = args.get(idx + 1).filter(|v| !v.starts_with('-')) else {
                     eprintln!("Error: --query の値が指定されていません。\n{usage}");
                     return 2;
                 };

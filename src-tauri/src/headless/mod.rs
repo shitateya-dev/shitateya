@@ -524,7 +524,7 @@ pub fn parse_mcp_args(args: &[String], env_exposure: Option<&str>) -> Result<Mcp
         match arg {
             "-h" | "--help" => return Ok(McpCliAction::Help),
             "--tool-exposure" => {
-                let Some(val) = args.get(idx + 1) else {
+                let Some(val) = args.get(idx + 1).filter(|v| !v.starts_with('-')) else {
                     return Err(
                         "--tool-exposure の値が指定されていません。'compact' または 'full' を指定してください。"
                             .to_string(),
@@ -534,7 +534,7 @@ pub fn parse_mcp_args(args: &[String], env_exposure: Option<&str>) -> Result<Mcp
                 idx += 2;
             }
             "--toolset" => {
-                let Some(val) = args.get(idx + 1) else {
+                let Some(val) = args.get(idx + 1).filter(|v| !v.starts_with('-')) else {
                     return Err(
                         "--toolset の値が指定されていません。カンマ区切りの分野名を指定してください。"
                             .to_string(),
