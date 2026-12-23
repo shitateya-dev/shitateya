@@ -24,7 +24,8 @@ import {
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { isImeComposingKeyEvent, registerModalEscapeHandler } from "../../app/useStudioShortcuts";
 import type {
   AssetLibraryEntryDto_Serialize,
   TimelineSnapshotDto_Serialize,
@@ -87,6 +88,52 @@ const PRESET_ORDER: readonly Exclude<WorldKindPresetId, "custom">[] = [
 
 const DISABLED_BTN_CLASS =
   "disabled:cursor-not-allowed disabled:opacity-100 disabled:border-[var(--border-subtle)] disabled:bg-[var(--bg-canvas)] disabled:text-[var(--text-muted)]";
+
+const MAX_IMPORT_BYTES = 5 * 1024 * 1024;
+const MAX_GRAPH_LABEL_LEN = 80;
+const MAX_GRAPH_MEMO_LEN = 240;
+const URL_REVOKE_DELAY_MS = 1000;
+
+function hasControlChars(raw: string): boolean {
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) return true;
+  }
+  return false;
+}
+
+function getUtf8ByteLength(raw: string): number {
+  return new TextEncoder().encode(raw).byteLength;
+}
+
+function validateGraphText(
+  raw: string,
+  options: { readonly label: string; readonly maxLen: number },
+): string | null {
+  if (hasControlChars(raw)) {
+    return `${options.label}に制御文字は使用できません。`;
+  }
+  if (raw.trim().length > options.maxLen) {
+    return `${options.label}は ${options.maxLen} 文字以内で入力してください。`;
+  }
+  return null;
+}
+
+function readFileTextWithFallback(file: File): Promise<string> {
+  if (typeof file.text === "function") {
+    return file.text();
+  }
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      resolve(typeof reader.result === "string" ? reader.result : "");
+    };
+    reader.onerror = () => {
+      reject(reader.error ?? new Error("file read failed"));
+    };
+    reader.readAsText(file);
+  });
+}
 
 const RELATION_CATEGORY_BADGE_CLASS: Record<WorldRelationCategory, string> = {
   alliance:
@@ -161,6 +208,7 @@ export function WorldGraphPanel({
 
   // Search & filter state
   const [searchQuery, setSearchQuery] = useState("");
+  const [searchFocused, setSearchFocused] = useState(false);
   const [categoryFilter, setCategoryFilter] = useState<"all" | WorldRelationCategory>("all");
   const [evidenceOnly, setEvidenceOnly] = useState(false);
 
@@ -169,11 +217,174 @@ export function WorldGraphPanel({
   const [exportFormat, setExportFormat] = useState<WorldGraphExportFormat>("markdown");
   const [importPolicy, setImportPolicy] = useState<WorldGraphImportConflictPolicy>("skip");
   const [importJsonText, setImportJsonText] = useState("");
+  const [copyingExport, setCopyingExport] = useState(false);
+  const [readingImportFile, setReadingImportFile] = useState(false);
   const [exchangeFeedback, setExchangeFeedback] = useState<{
     readonly kind: "ok" | "error";
     readonly message: string;
   } | null>(null);
+  const [relationFormError, setRelationFormError] = useState<string | null>(null);
+  const [affiliationFormError, setAffiliationFormError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+
   const importFileInputRef = useRef<HTMLInputElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const searchQueryRef = useRef("");
+  const escapeKeyHeldRef = useRef(false);
+  const isMountedRef = useRef(true);
+  const asyncGenRef = useRef(0);
+  const copyInFlightRef = useRef(false);
+  const downloadInFlightRef = useRef(false);
+  const fileReadInFlightRef = useRef(false);
+  const importInFlightRef = useRef(false);
+  const pendingRevokeTimersRef = useRef<Map<string, number>>(new Map());
+
+  const updateSearchQuery = (next: string) => {
+    searchQueryRef.current = next;
+    setSearchQuery(next);
+  };
+
+  const scopeKey = `${context.seriesId?.trim() ?? ""}|${context.sharedScopeId ?? ""}|${context.projectId?.trim() ?? ""}|${context.episodeId?.trim() ?? ""}`;
+  const prevScopeKeyRef = useRef(scopeKey);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      asyncGenRef.current += 1;
+      copyInFlightRef.current = false;
+      downloadInFlightRef.current = false;
+      fileReadInFlightRef.current = false;
+      importInFlightRef.current = false;
+      escapeKeyHeldRef.current = false;
+      for (const [url, timerId] of pendingRevokeTimersRef.current.entries()) {
+        window.clearTimeout(timerId);
+        URL.revokeObjectURL(url);
+      }
+      pendingRevokeTimersRef.current.clear();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (prevScopeKeyRef.current === scopeKey) return;
+    prevScopeKeyRef.current = scopeKey;
+    asyncGenRef.current += 1;
+    copyInFlightRef.current = false;
+    downloadInFlightRef.current = false;
+    fileReadInFlightRef.current = false;
+    importInFlightRef.current = false;
+    escapeKeyHeldRef.current = false;
+    searchQueryRef.current = "";
+    setSearchQuery("");
+    setSearchFocused(false);
+    setCategoryFilter("all");
+    setEvidenceOnly(false);
+    setShowExchangeDrawer(false);
+    setImportJsonText("");
+    setCopyingExport(false);
+    setReadingImportFile(false);
+    setExchangeFeedback(null);
+    setShowAddRelation(false);
+    setShowAddAffiliation(false);
+    setRelSourceId("");
+    setRelTargetId("");
+    setRelLabel("");
+    setRelEvidenceId("");
+    setRelEvidenceNote("");
+    setAffMemberId("");
+    setAffGroupId("");
+    setAffRole("");
+    setAffEvidenceId("");
+    setAffEvidenceNote("");
+    setRelationFormError(null);
+    setAffiliationFormError(null);
+    setActionError(null);
+    setDraggingNodeId(null);
+    setDragPreviewPos(null);
+    dragStartPosRef.current = null;
+  }, [scopeKey]);
+
+  // Escape key hold latch across keyup / blur / visibilitychange without clearing drafts
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (isImeComposingKeyEvent(event)) return;
+      if (event.key === "Escape" && event.repeat) {
+        escapeKeyHeldRef.current = true;
+      }
+    };
+    const onKeyUp = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        escapeKeyHeldRef.current = false;
+      }
+    };
+    const onBlur = () => {
+      escapeKeyHeldRef.current = false;
+    };
+    const onVisibilityChange = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+        escapeKeyHeldRef.current = false;
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("keyup", onKeyUp, true);
+    window.addEventListener("blur", onBlur);
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibilityChange);
+    }
+    return () => {
+      window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("keyup", onKeyUp, true);
+      window.removeEventListener("blur", onBlur);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibilityChange);
+      }
+    };
+  }, []);
+
+  const hasEscapeTarget =
+    showAddRelation ||
+    showAddAffiliation ||
+    showExchangeDrawer ||
+    (searchFocused && searchQuery.length > 0);
+  const escapeStateRef = useRef({
+    showAddRelation,
+    showAddAffiliation,
+    showExchangeDrawer,
+  });
+  escapeStateRef.current = {
+    showAddRelation,
+    showAddAffiliation,
+    showExchangeDrawer,
+  };
+
+  useEffect(() => {
+    if (!hasEscapeTarget) return;
+    return registerModalEscapeHandler(() => {
+      if (escapeKeyHeldRef.current) return;
+      escapeKeyHeldRef.current = true;
+      if (searchQueryRef.current.length > 0) {
+        searchQueryRef.current = "";
+        setSearchQuery("");
+        return;
+      }
+      const cur = escapeStateRef.current;
+      if (cur.showAddRelation) {
+        setShowAddRelation(false);
+        setRelationFormError(null);
+        return;
+      }
+      if (cur.showAddAffiliation) {
+        setShowAddAffiliation(false);
+        setAffiliationFormError(null);
+        return;
+      }
+      if (cur.showExchangeDrawer) {
+        setShowExchangeDrawer(false);
+        setExchangeFeedback(null);
+      }
+    });
+  }, [hasEscapeTarget]);
 
   // New relation form state
   const [relSourceId, setRelSourceId] = useState("");
@@ -307,6 +518,8 @@ export function WorldGraphPanel({
     setRelCategory(graphState.activePreset === "commercial" ? "product_tie" : "alliance");
     setRelEvidenceId("");
     setRelEvidenceNote("");
+    setRelationFormError(null);
+    setAffiliationFormError(null);
     setShowAddAffiliation(false);
     setShowAddRelation(true);
   };
@@ -329,34 +542,92 @@ export function WorldGraphPanel({
     setAffRole("");
     setAffEvidenceId("");
     setAffEvidenceNote("");
+    setRelationFormError(null);
+    setAffiliationFormError(null);
     setShowAddRelation(false);
     setShowAddAffiliation(true);
   };
 
   const handleSubmitRelation = () => {
-    if (!relSourceId || !relTargetId || relSourceId === relTargetId) return;
-    worldGraphMapActions.upsertRelation({
-      sourceEntryId: relSourceId,
-      targetEntryId: relTargetId,
-      label: relLabel.trim() || WORLD_RELATION_CATEGORY_META[relCategory].labelJa,
-      direction: relDirection,
-      category: relCategory,
-      evidenceEntryId: relEvidenceId || null,
-      evidenceNote: relEvidenceNote,
+    if (!relSourceId || !relTargetId || relSourceId === relTargetId) {
+      setRelationFormError("起点と終点には異なる設定を選択してください。");
+      return;
+    }
+    const labelErr = validateGraphText(relLabel, {
+      label: "関係ラベル",
+      maxLen: MAX_GRAPH_LABEL_LEN,
     });
-    setShowAddRelation(false);
+    if (labelErr) {
+      setRelationFormError(labelErr);
+      return;
+    }
+    const memoErr = validateGraphText(relEvidenceNote, {
+      label: "根拠メモ",
+      maxLen: MAX_GRAPH_MEMO_LEN,
+    });
+    if (memoErr) {
+      setRelationFormError(memoErr);
+      return;
+    }
+    try {
+      const saved = worldGraphMapActions.upsertRelation({
+        sourceEntryId: relSourceId,
+        targetEntryId: relTargetId,
+        label: relLabel.trim() || WORLD_RELATION_CATEGORY_META[relCategory].labelJa,
+        direction: relDirection,
+        category: relCategory,
+        evidenceEntryId: relEvidenceId || null,
+        evidenceNote: relEvidenceNote.trim(),
+      });
+      if (!saved) {
+        setRelationFormError("関係の保存に失敗しました。入力内容を確認してください。");
+        return;
+      }
+      setRelationFormError(null);
+      setShowAddRelation(false);
+    } catch {
+      setRelationFormError("関係の保存中にエラーが発生しました。もう一度お試しください。");
+    }
   };
 
   const handleSubmitAffiliation = () => {
-    if (!affMemberId || !affGroupId || affMemberId === affGroupId) return;
-    worldGraphMapActions.upsertAffiliation({
-      memberEntryId: affMemberId,
-      groupEntryId: affGroupId,
-      roleLabel: affRole,
-      evidenceEntryId: affEvidenceId || null,
-      evidenceNote: affEvidenceNote,
+    if (!affMemberId || !affGroupId || affMemberId === affGroupId) {
+      setAffiliationFormError("所属する設定と所属先には異なる項目を選択してください。");
+      return;
+    }
+    const roleErr = validateGraphText(affRole, {
+      label: "役職・立場メモ",
+      maxLen: MAX_GRAPH_LABEL_LEN,
     });
-    setShowAddAffiliation(false);
+    if (roleErr) {
+      setAffiliationFormError(roleErr);
+      return;
+    }
+    const memoErr = validateGraphText(affEvidenceNote, {
+      label: "根拠メモ",
+      maxLen: MAX_GRAPH_MEMO_LEN,
+    });
+    if (memoErr) {
+      setAffiliationFormError(memoErr);
+      return;
+    }
+    try {
+      const saved = worldGraphMapActions.upsertAffiliation({
+        memberEntryId: affMemberId,
+        groupEntryId: affGroupId,
+        roleLabel: affRole.trim(),
+        evidenceEntryId: affEvidenceId || null,
+        evidenceNote: affEvidenceNote.trim(),
+      });
+      if (!saved) {
+        setAffiliationFormError("所属の保存に失敗しました。入力内容を確認してください。");
+        return;
+      }
+      setAffiliationFormError(null);
+      setShowAddAffiliation(false);
+    } catch {
+      setAffiliationFormError("所属の保存中にエラーが発生しました。もう一度お試しください。");
+    }
   };
 
   const clientToSvgPoint = (clientX: number, clientY: number) => {
@@ -412,86 +683,220 @@ export function WorldGraphPanel({
   };
 
   const handleClearFilters = () => {
-    setSearchQuery("");
+    updateSearchQuery("");
     setCategoryFilter("all");
     setEvidenceOnly(false);
   };
 
   const handleCopyExport = async () => {
-    try {
-      await navigator.clipboard.writeText(exportPreview);
-      setExchangeFeedback({
-        kind: "ok",
-        message: `${EXPORT_FORMAT_META[exportFormat].label} をクリップボードへコピーしました。`,
-      });
-    } catch {
+    if (copyInFlightRef.current || exportPreview.trim().length === 0) return;
+    if (!navigator.clipboard?.writeText) {
       setExchangeFeedback({
         kind: "error",
-        message: "クリップボードへのコピーに失敗しました。プレビューから選択してください。",
+        message: "クリップボードコピーを利用できません。プレビューから選択してください。",
       });
+      return;
+    }
+    const gen = asyncGenRef.current;
+    copyInFlightRef.current = true;
+    setCopyingExport(true);
+    try {
+      await navigator.clipboard.writeText(exportPreview);
+      if (isMountedRef.current && asyncGenRef.current === gen) {
+        setExchangeFeedback({
+          kind: "ok",
+          message: `${EXPORT_FORMAT_META[exportFormat].label} をクリップボードへコピーしました。`,
+        });
+      }
+    } catch {
+      if (isMountedRef.current && asyncGenRef.current === gen) {
+        setExchangeFeedback({
+          kind: "error",
+          message: "クリップボードへのコピーに失敗しました。プレビューから選択してください。",
+        });
+      }
+    } finally {
+      if (asyncGenRef.current === gen) {
+        copyInFlightRef.current = false;
+        if (isMountedRef.current) {
+          setCopyingExport(false);
+        }
+      }
     }
   };
 
   const handleDownloadExport = () => {
-    const meta = EXPORT_FORMAT_META[exportFormat];
-    const blob = new Blob([exportPreview], { type: meta.mime });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `world-graph.${meta.ext}`;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    URL.revokeObjectURL(url);
-    setExchangeFeedback({
-      kind: "ok",
-      message: `${meta.label} ファイル（world-graph.${meta.ext}）を保存しました。`,
-    });
+    if (downloadInFlightRef.current) return;
+    downloadInFlightRef.current = true;
+    let createdUrl: string | null = null;
+    try {
+      const meta = EXPORT_FORMAT_META[exportFormat];
+      const blob = new Blob([exportPreview], { type: meta.mime });
+      const url = URL.createObjectURL(blob);
+      createdUrl = url;
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `world-graph.${meta.ext}`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      const timerId = window.setTimeout(() => {
+        pendingRevokeTimersRef.current.delete(url);
+        URL.revokeObjectURL(url);
+      }, URL_REVOKE_DELAY_MS);
+      pendingRevokeTimersRef.current.set(url, timerId);
+      setExchangeFeedback({
+        kind: "ok",
+        message: `${meta.label} ファイル（world-graph.${meta.ext}）を保存しました。`,
+      });
+    } catch {
+      if (createdUrl) {
+        pendingRevokeTimersRef.current.delete(createdUrl);
+        URL.revokeObjectURL(createdUrl);
+      }
+      setExchangeFeedback({
+        kind: "error",
+        message: "ファイルの保存に失敗しました。プレビューからコピーしてください。",
+      });
+    } finally {
+      downloadInFlightRef.current = false;
+    }
   };
 
   const handleImportFileChange = async (event: React.ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    event.target.value = "";
-    if (!file) return;
+    const input = event.currentTarget;
+    const file = input.files?.[0];
+    input.value = "";
+    if (!file || fileReadInFlightRef.current) return;
+    if (file.size > MAX_IMPORT_BYTES) {
+      setImportJsonText("");
+      setExchangeFeedback({
+        kind: "error",
+        message: "ファイルサイズが 5 MB（UTF-8）の上限を超えています。",
+      });
+      return;
+    }
+    const gen = asyncGenRef.current;
+    fileReadInFlightRef.current = true;
+    setReadingImportFile(true);
     try {
-      const text = await file.text();
+      const text = await readFileTextWithFallback(file);
+      if (!isMountedRef.current || asyncGenRef.current !== gen) return;
+      if (getUtf8ByteLength(text) > MAX_IMPORT_BYTES) {
+        setImportJsonText("");
+        setExchangeFeedback({
+          kind: "error",
+          message: "ファイル内容が 5 MB（UTF-8）の上限を超えています。",
+        });
+        return;
+      }
       setImportJsonText(text);
       setExchangeFeedback({
         kind: "ok",
         message: `ファイル「${file.name}」を読み込みました。「取り込み実行」を押してください。`,
       });
     } catch {
-      setExchangeFeedback({
-        kind: "error",
-        message: "ファイルの読み込みに失敗しました。",
-      });
+      if (isMountedRef.current && asyncGenRef.current === gen) {
+        setImportJsonText("");
+        setExchangeFeedback({
+          kind: "error",
+          message: "ファイルの読み込みに失敗しました。",
+        });
+      }
+    } finally {
+      if (asyncGenRef.current === gen) {
+        fileReadInFlightRef.current = false;
+        if (isMountedRef.current) {
+          setReadingImportFile(false);
+        }
+      }
     }
   };
 
   const handleRunImport = () => {
-    const plan = planWorldGraphPackImport({
-      rawJson: importJsonText,
-      visibleEntries,
-      currentDocument: graphState.document,
-      policy: importPolicy,
-    });
-    if (!plan.ok) {
-      setExchangeFeedback({ kind: "error", message: plan.errorMessage });
-      return;
+    if (importInFlightRef.current) return;
+    importInFlightRef.current = true;
+    try {
+      if (getUtf8ByteLength(importJsonText) > MAX_IMPORT_BYTES) {
+        setExchangeFeedback({
+          kind: "error",
+          message: "共有 JSON が 5 MB（UTF-8）の上限を超えています。",
+        });
+        return;
+      }
+      const plan = planWorldGraphPackImport({
+        rawJson: importJsonText,
+        visibleEntries,
+        currentDocument: graphState.document,
+        policy: importPolicy,
+      });
+      if (!plan.ok) {
+        setExchangeFeedback({ kind: "error", message: plan.errorMessage });
+        return;
+      }
+      let mutationFailed = 0;
+      for (const aff of plan.affiliationsToUpsert) {
+        try {
+          if (!worldGraphMapActions.upsertAffiliation(aff)) {
+            mutationFailed += 1;
+          }
+        } catch {
+          mutationFailed += 1;
+        }
+      }
+      for (const rel of plan.relationsToUpsert) {
+        try {
+          if (!worldGraphMapActions.upsertRelation(rel)) {
+            mutationFailed += 1;
+          }
+        } catch {
+          mutationFailed += 1;
+        }
+      }
+      for (const pos of plan.positionsToApply) {
+        try {
+          worldGraphMapActions.moveNode(pos.entryId, pos.position);
+        } catch {
+          mutationFailed += 1;
+        }
+      }
+      const summary = formatWorldGraphImportSummary(plan.stats);
+      const hasWarning =
+        mutationFailed > 0 || plan.stats.correctedCount > 0 || plan.stats.unknownNames.length > 0;
+      setExchangeFeedback({
+        kind: hasWarning ? "error" : "ok",
+        message: mutationFailed > 0 ? `${summary}（反映失敗 ${mutationFailed}件）` : summary,
+      });
+    } finally {
+      importInFlightRef.current = false;
     }
-    for (const aff of plan.affiliationsToUpsert) {
-      worldGraphMapActions.upsertAffiliation(aff);
+  };
+
+  const handleRemoveRelationSafe = (relationId: string) => {
+    try {
+      worldGraphMapActions.removeRelation(relationId);
+      setActionError(null);
+    } catch {
+      setActionError("関係の削除に失敗しました。");
     }
-    for (const rel of plan.relationsToUpsert) {
-      worldGraphMapActions.upsertRelation(rel);
+  };
+
+  const handleReverseRelationSafe = (relationId: string) => {
+    try {
+      worldGraphMapActions.reverseRelation(relationId);
+      setActionError(null);
+    } catch {
+      setActionError("関係の向き反転に失敗しました。");
     }
-    for (const pos of plan.positionsToApply) {
-      worldGraphMapActions.moveNode(pos.entryId, pos.position);
+  };
+
+  const handleRemoveAffiliationSafe = (affiliationId: string) => {
+    try {
+      worldGraphMapActions.removeAffiliation(affiliationId);
+      setActionError(null);
+    } catch {
+      setActionError("所属の解除に失敗しました。");
     }
-    setExchangeFeedback({
-      kind: "ok",
-      message: formatWorldGraphImportSummary(plan.stats),
-    });
   };
 
   const hasAnyGraphData =
@@ -507,7 +912,7 @@ export function WorldGraphPanel({
       <div className="shrink-0 space-y-1.5 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-3 py-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex min-w-0 flex-wrap items-center gap-2">
-            <span className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold text-[var(--text-primary)]">
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[var(--text-primary)]">
               <Network className="h-3.5 w-3.5 text-[var(--accent-focus)]" />
               <span>{activePresetMeta?.graphHeadingJa ?? "カスタム種別の相関図"}</span>
             </span>
@@ -541,7 +946,7 @@ export function WorldGraphPanel({
             </fieldset>
           </div>
 
-          <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
             <button
               type="button"
               data-testid="world-graph-undo-btn"
@@ -571,7 +976,7 @@ export function WorldGraphPanel({
               data-testid="world-graph-add-relation-btn"
               disabled={graphView.nodes.length < 2}
               onClick={openAddRelationForm}
-              className={`inline-flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10.5px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
+              className={`inline-flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
             >
               <Plus className="h-3 w-3 text-[var(--accent-focus)]" />
               <span>関係を追加</span>
@@ -581,7 +986,7 @@ export function WorldGraphPanel({
               data-testid="world-graph-add-affiliation-btn"
               disabled={graphView.nodes.length < 2}
               onClick={openAddAffiliationForm}
-              className={`inline-flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
+              className={`inline-flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
             >
               <Users className="h-3 w-3 text-[var(--accent-focus)]" />
               <span>所属を追加</span>
@@ -590,11 +995,16 @@ export function WorldGraphPanel({
               type="button"
               data-testid="world-graph-auto-layout-btn"
               disabled={graphView.nodes.length === 0}
-              onClick={() =>
-                worldGraphMapActions.autoLayoutNodes(graphView.nodes.map((n) => n.entry))
-              }
+              onClick={() => {
+                try {
+                  worldGraphMapActions.autoLayoutNodes(graphView.nodes.map((n) => n.entry));
+                  setActionError(null);
+                } catch {
+                  setActionError("自動整列に失敗しました。");
+                }
+              }}
               title="所属と種別ごとに重なりなく並べ直す"
-              className={`inline-flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
+              className={`inline-flex h-[24px] items-center gap-1 whitespace-nowrap rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
             >
               <LayoutGrid className="h-3 w-3" />
               <span>自動整列</span>
@@ -687,16 +1097,35 @@ export function WorldGraphPanel({
           data-testid="world-graph-filter-bar"
           className="flex flex-wrap items-center gap-1.5 border-t border-[var(--border-subtle)] pt-1.5"
         >
-          <div className="relative flex min-w-[180px] max-w-[260px] flex-1 items-center">
+          <div className="relative flex min-w-0 max-w-[260px] flex-1 basis-[180px] items-center">
             <Search className="pointer-events-none absolute left-2 h-3 w-3 text-[var(--text-muted)]" />
             <input
+              ref={searchInputRef}
               type="text"
               data-testid="world-graph-search-input"
               aria-label="人物・組織・関係を検索"
               value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
+              onFocus={() => setSearchFocused(true)}
+              onBlur={() => setSearchFocused(false)}
+              onChange={(e) => updateSearchQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (isImeComposingKeyEvent(e)) return;
+                if (e.key === "Escape") {
+                  if (escapeKeyHeldRef.current || e.repeat) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    return;
+                  }
+                  if (searchQueryRef.current.length > 0) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    escapeKeyHeldRef.current = true;
+                    updateSearchQuery("");
+                  }
+                }
+              }}
               placeholder="人物・組織・関係名で検索…"
-              className="h-[24px] w-full rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-canvas)] pl-6 pr-2 text-[10.5px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
+              className="h-[24px] w-full rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-canvas)] pl-6 pr-2 text-[10px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-focus)] focus:outline-none"
             />
           </div>
 
@@ -705,7 +1134,7 @@ export function WorldGraphPanel({
             aria-label="関係種別で絞り込む"
             value={categoryFilter}
             onChange={(e) => setCategoryFilter(e.target.value as "all" | WorldRelationCategory)}
-            className="h-[24px] rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-[10.5px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+            className="h-[24px] rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-[10px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
           >
             <option value="all">全関係種別</option>
             {WORLD_RELATION_CATEGORY_ORDER.map((cat) => (
@@ -764,7 +1193,7 @@ export function WorldGraphPanel({
             {/* Export Column */}
             <div className="space-y-1.5">
               <div className="flex flex-wrap items-center justify-between gap-1.5">
-                <div className="flex items-center gap-1">
+                <div className="flex flex-wrap items-center gap-1">
                   {(["markdown", "csv", "json"] as const).map((fmt) => {
                     const active = exportFormat === fmt;
                     return (
@@ -792,8 +1221,9 @@ export function WorldGraphPanel({
                   <button
                     type="button"
                     data-testid="world-graph-export-copy-btn"
+                    disabled={copyingExport || exportPreview.trim().length === 0}
                     onClick={() => void handleCopyExport()}
-                    className="inline-flex h-[22px] items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                    className={`inline-flex h-[22px] items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
                   >
                     <Copy className="h-3 w-3" />
                     <span>コピー</span>
@@ -848,8 +1278,12 @@ export function WorldGraphPanel({
                   <button
                     type="button"
                     data-testid="world-graph-import-file-btn"
-                    onClick={() => importFileInputRef.current?.click()}
-                    className="inline-flex h-[22px] items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                    disabled={readingImportFile}
+                    onClick={() => {
+                      if (readingImportFile) return;
+                      importFileInputRef.current?.click();
+                    }}
+                    className={`inline-flex h-[22px] items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
                   >
                     <Upload className="h-3 w-3" />
                     <span>ファイル</span>
@@ -893,9 +1327,9 @@ export function WorldGraphPanel({
       </div>
 
       {/* Main Split: Interactive SVG Canvas + Right Inspector */}
-      <div className="flex min-h-0 flex-1 overflow-hidden">
+      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto md:flex-row md:overflow-hidden">
         {/* Left/Center Graph Viewport */}
-        <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--bg-canvas)]">
+        <div className="relative flex min-h-[280px] min-w-0 flex-1 flex-col overflow-hidden bg-[var(--bg-canvas)] md:min-h-0">
           {graphView.nodes.length === 0 ? (
             <div
               data-testid="world-graph-empty-state"
@@ -905,7 +1339,7 @@ export function WorldGraphPanel({
                 <Network className="h-6 w-6" strokeWidth={1.6} />
               </div>
               <div className="max-w-md space-y-1.5">
-                <h2 className="text-[13.5px] font-semibold text-[var(--text-primary)]">
+                <h2 className="text-[14px] font-semibold text-[var(--text-primary)]">
                   {visibleEntries.length === 0
                     ? "相関図は必要な作品だけで使えます"
                     : "現在の種別フィルタに該当する設定がありません"}
@@ -951,7 +1385,7 @@ export function WorldGraphPanel({
               {!hasAnyGraphData && (
                 <div
                   data-testid="world-graph-optin-banner"
-                  className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-panel)] px-3 py-1.5 text-[10.5px] text-[var(--text-secondary)]"
+                  className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-panel)] px-3 py-1.5 text-[10px] text-[var(--text-secondary)]"
                 >
                   <span>
                     相関図と所属は任意機能です。ノードをドラッグして配置し、「関係を追加」から向きと根拠設定を結びつけられます。
@@ -981,7 +1415,7 @@ export function WorldGraphPanel({
                 {filterResult.isFiltering && filterResult.matchedNodesCount === 0 && (
                   <div
                     data-testid="world-graph-filter-empty"
-                    className="pointer-events-auto absolute left-3 top-3 z-10 inline-flex items-center gap-2 rounded-[4px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-2.5 py-1.5 text-[10.5px] font-medium text-[var(--tone-amber-fg)]"
+                    className="pointer-events-auto absolute left-3 top-3 z-10 inline-flex items-center gap-2 rounded-[4px] border border-[var(--tone-amber-border)] bg-[var(--tone-amber-bg)] px-2.5 py-1.5 text-[10px] font-medium text-[var(--tone-amber-fg)]"
                   >
                     <span>現在の絞り込み条件に一致する要素・関係がありません</span>
                     <button
@@ -999,7 +1433,7 @@ export function WorldGraphPanel({
                   role="img"
                   aria-label="設定間のつながりを示す人物・組織相関図"
                   viewBox={`${pan.x} ${pan.y} ${Math.round(canvasBounds.width / zoom)} ${Math.round(canvasBounds.height / zoom)}`}
-                  className="h-full min-h-[420px] w-full select-none"
+                  className="h-full min-h-[260px] w-full select-none md:min-h-[420px]"
                   onPointerMove={handleSvgPointerMove}
                   onPointerUp={handleSvgPointerUp}
                   onPointerLeave={handleSvgPointerUp}
@@ -1181,7 +1615,7 @@ export function WorldGraphPanel({
                           x="14"
                           y="38"
                           fill="var(--text-primary)"
-                          fontSize="12.5"
+                          fontSize="12"
                           fontWeight="700"
                         >
                           {truncateLabel(node.entry.title, 13)}
@@ -1247,9 +1681,18 @@ export function WorldGraphPanel({
         <aside
           data-testid="world-graph-inspector"
           aria-label="相関図の詳細と根拠設定"
-          className="flex w-[320px] shrink-0 flex-col overflow-hidden border-l border-[var(--border-default)] bg-[var(--bg-panel)] xl:w-[356px]"
+          className="flex w-full shrink-0 flex-col border-t border-[var(--border-default)] bg-[var(--bg-panel)] md:w-[320px] md:overflow-hidden md:border-t-0 md:border-l xl:w-[356px]"
         >
-          <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3">
+          <div className="min-h-0 flex-1 space-y-3 p-3 md:overflow-y-auto">
+            {actionError && (
+              <div
+                role="alert"
+                data-testid="world-graph-action-error"
+                className="rounded-[4px] border border-[var(--btn-danger-border)] bg-[var(--toast-error-bg)] px-2.5 py-1.5 text-[10px] font-medium text-[var(--btn-danger-fg)]"
+              >
+                {actionError}
+              </div>
+            )}
             {/* Add Relation Inline Form */}
             {showAddRelation && (
               <div
@@ -1257,19 +1700,22 @@ export function WorldGraphPanel({
                 className="space-y-2.5 rounded-[6px] border border-[var(--accent-focus)] bg-[var(--bg-surface)] p-3"
               >
                 <div className="flex items-center justify-between">
-                  <h3 className="text-[11.5px] font-semibold text-[var(--text-primary)]">
+                  <h3 className="text-[11px] font-semibold text-[var(--text-primary)]">
                     新しい関係を追加
                   </h3>
                   <button
                     type="button"
-                    onClick={() => setShowAddRelation(false)}
+                    onClick={() => {
+                      setShowAddRelation(false);
+                      setRelationFormError(null);
+                    }}
                     className="text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                   >
                     閉じる
                   </button>
                 </div>
 
-                <label className="block space-y-1 text-[10.5px] text-[var(--text-secondary)]">
+                <label className="block space-y-1 text-[10px] text-[var(--text-secondary)]">
                   <span>起点（誰から・何から）</span>
                   <select
                     data-testid="world-graph-rel-source-select"
@@ -1286,13 +1732,14 @@ export function WorldGraphPanel({
                   </select>
                 </label>
 
-                <label className="block space-y-1 text-[10.5px] text-[var(--text-secondary)]">
+                <label className="block space-y-1 text-[10px] text-[var(--text-secondary)]">
                   <span>関係の向き</span>
                   <div className="grid grid-cols-2 gap-1">
                     <button
                       type="button"
+                      aria-pressed={relDirection === "directed"}
                       onClick={() => setRelDirection("directed")}
-                      className={`flex h-[26px] items-center justify-center gap-1 rounded-[3px] border text-[10.5px] font-medium ${
+                      className={`flex h-[26px] items-center justify-center gap-1 rounded-[3px] border text-[10px] font-medium ${
                         relDirection === "directed"
                           ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                           : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)]"
@@ -1303,8 +1750,9 @@ export function WorldGraphPanel({
                     </button>
                     <button
                       type="button"
+                      aria-pressed={relDirection === "bidirectional"}
                       onClick={() => setRelDirection("bidirectional")}
-                      className={`flex h-[26px] items-center justify-center gap-1 rounded-[3px] border text-[10.5px] font-medium ${
+                      className={`flex h-[26px] items-center justify-center gap-1 rounded-[3px] border text-[10px] font-medium ${
                         relDirection === "bidirectional"
                           ? "border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[var(--text-primary)]"
                           : "border-[var(--border-default)] bg-[var(--bg-panel)] text-[var(--text-secondary)]"
@@ -1316,7 +1764,7 @@ export function WorldGraphPanel({
                   </div>
                 </label>
 
-                <label className="block space-y-1 text-[10.5px] text-[var(--text-secondary)]">
+                <label className="block space-y-1 text-[10px] text-[var(--text-secondary)]">
                   <span>終点（誰へ・何へ）</span>
                   <select
                     data-testid="world-graph-rel-target-select"
@@ -1335,19 +1783,29 @@ export function WorldGraphPanel({
                   </select>
                 </label>
 
-                <label className="block space-y-1 text-[10.5px] text-[var(--text-secondary)]">
+                <label className="block space-y-1 text-[10px] text-[var(--text-secondary)]">
                   <span>関係ラベル</span>
                   <input
                     type="text"
                     data-testid="world-graph-rel-label-input"
                     value={relLabel}
-                    onChange={(e) => setRelLabel(e.target.value)}
+                    onChange={(e) => {
+                      setRelLabel(e.target.value);
+                      if (relationFormError) setRelationFormError(null);
+                    }}
+                    onKeyDown={(e) => {
+                      if (isImeComposingKeyEvent(e)) return;
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        handleSubmitRelation();
+                      }
+                    }}
                     placeholder="例: 夜間条約をめぐり対立 / メイン訴求"
                     className="h-[28px] w-full rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-[11px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
                   />
                 </label>
 
-                <label className="block space-y-1 text-[10.5px] text-[var(--text-secondary)]">
+                <label className="block space-y-1 text-[10px] text-[var(--text-secondary)]">
                   <span>関係区分</span>
                   <select
                     value={relCategory}
@@ -1362,7 +1820,7 @@ export function WorldGraphPanel({
                   </select>
                 </label>
 
-                <label className="block space-y-1 text-[10.5px] text-[var(--text-secondary)]">
+                <label className="block space-y-1 text-[10px] text-[var(--text-secondary)]">
                   <span>根拠となる設定（任意・ルール/文化/規定など）</span>
                   <select
                     data-testid="world-graph-rel-evidence-select"
@@ -1379,16 +1837,30 @@ export function WorldGraphPanel({
                   </select>
                 </label>
 
-                <label className="block space-y-1 text-[10.5px] text-[var(--text-secondary)]">
+                <label className="block space-y-1 text-[10px] text-[var(--text-secondary)]">
                   <span>根拠メモ・出典補足</span>
                   <textarea
+                    data-testid="world-graph-rel-evidence-note-input"
                     rows={2}
                     value={relEvidenceNote}
-                    onChange={(e) => setRelEvidenceNote(e.target.value)}
+                    onChange={(e) => {
+                      setRelEvidenceNote(e.target.value);
+                      if (relationFormError) setRelationFormError(null);
+                    }}
                     placeholder="例: 連邦基本法第4条により夜間荷揚げを取り締まる立場"
                     className="w-full rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-2 text-[11px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
                   />
                 </label>
+
+                {relationFormError && (
+                  <p
+                    role="alert"
+                    data-testid="world-graph-rel-form-error"
+                    className="rounded-[4px] border border-[var(--btn-danger-border)] bg-[var(--toast-error-bg)] px-2 py-1 text-[10px] text-[var(--btn-danger-fg)]"
+                  >
+                    {relationFormError}
+                  </p>
+                )}
 
                 <button
                   type="button"
@@ -1409,19 +1881,22 @@ export function WorldGraphPanel({
                 className="space-y-2.5 rounded-[6px] border border-[var(--accent-focus)] bg-[var(--bg-surface)] p-3"
               >
                 <div className="flex items-center justify-between">
-                  <h3 className="text-[11.5px] font-semibold text-[var(--text-primary)]">
+                  <h3 className="text-[11px] font-semibold text-[var(--text-primary)]">
                     所属グループを追加
                   </h3>
                   <button
                     type="button"
-                    onClick={() => setShowAddAffiliation(false)}
+                    onClick={() => {
+                      setShowAddAffiliation(false);
+                      setAffiliationFormError(null);
+                    }}
                     className="text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                   >
                     閉じる
                   </button>
                 </div>
 
-                <label className="block space-y-1 text-[10.5px] text-[var(--text-secondary)]">
+                <label className="block space-y-1 text-[10px] text-[var(--text-secondary)]">
                   <span>所属する設定（人物・組織・商品など）</span>
                   <select
                     value={affMemberId}
@@ -1437,7 +1912,7 @@ export function WorldGraphPanel({
                   </select>
                 </label>
 
-                <label className="block space-y-1 text-[10.5px] text-[var(--text-secondary)]">
+                <label className="block space-y-1 text-[10px] text-[var(--text-secondary)]">
                   <span>所属先（組織・国・文化・ブランドなど）</span>
                   <select
                     value={affGroupId}
@@ -1455,18 +1930,29 @@ export function WorldGraphPanel({
                   </select>
                 </label>
 
-                <label className="block space-y-1 text-[10.5px] text-[var(--text-secondary)]">
+                <label className="block space-y-1 text-[10px] text-[var(--text-secondary)]">
                   <span>役職・立場メモ</span>
                   <input
                     type="text"
+                    data-testid="world-graph-aff-role-input"
                     value={affRole}
-                    onChange={(e) => setAffRole(e.target.value)}
+                    onChange={(e) => {
+                      setAffRole(e.target.value);
+                      if (affiliationFormError) setAffiliationFormError(null);
+                    }}
+                    onKeyDown={(e) => {
+                      if (isImeComposingKeyEvent(e)) return;
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        handleSubmitAffiliation();
+                      }
+                    }}
                     placeholder="例: 旧区画・若手巡察官 / 専属出演"
                     className="h-[28px] w-full rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-2 text-[11px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
                   />
                 </label>
 
-                <label className="block space-y-1 text-[10.5px] text-[var(--text-secondary)]">
+                <label className="block space-y-1 text-[10px] text-[var(--text-secondary)]">
                   <span>根拠設定（任意）</span>
                   <select
                     value={affEvidenceId}
@@ -1482,8 +1968,34 @@ export function WorldGraphPanel({
                   </select>
                 </label>
 
+                <label className="block space-y-1 text-[10px] text-[var(--text-secondary)]">
+                  <span>根拠メモ・出典補足</span>
+                  <textarea
+                    data-testid="world-graph-aff-evidence-note-input"
+                    rows={2}
+                    value={affEvidenceNote}
+                    onChange={(e) => {
+                      setAffEvidenceNote(e.target.value);
+                      if (affiliationFormError) setAffiliationFormError(null);
+                    }}
+                    placeholder="例: 第4条に基づく配属"
+                    className="w-full rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-canvas)] p-2 text-[11px] text-[var(--text-primary)] focus:border-[var(--accent-focus)] focus:outline-none"
+                  />
+                </label>
+
+                {affiliationFormError && (
+                  <p
+                    role="alert"
+                    data-testid="world-graph-aff-form-error"
+                    className="rounded-[4px] border border-[var(--btn-danger-border)] bg-[var(--toast-error-bg)] px-2 py-1 text-[10px] text-[var(--btn-danger-fg)]"
+                  >
+                    {affiliationFormError}
+                  </p>
+                )}
+
                 <button
                   type="button"
+                  data-testid="world-graph-aff-submit-btn"
                   disabled={!affMemberId || !affGroupId || affMemberId === affGroupId}
                   onClick={handleSubmitAffiliation}
                   className={`flex h-[28px] w-full items-center justify-center rounded-[4px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[11px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)] ${DISABLED_BTN_CLASS}`}
@@ -1513,9 +2025,7 @@ export function WorldGraphPanel({
                   <button
                     type="button"
                     aria-label="この関係を削除"
-                    onClick={() =>
-                      worldGraphMapActions.removeRelation(selectedRelation.edge.relationId)
-                    }
+                    onClick={() => handleRemoveRelationSafe(selectedRelation.edge.relationId)}
                     className="rounded-[3px] border border-[var(--border-default)] p-1 text-[var(--text-secondary)] hover:border-[var(--btn-danger-border)] hover:text-[var(--btn-danger-fg)]"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
@@ -1534,16 +2044,14 @@ export function WorldGraphPanel({
                     <button
                       type="button"
                       data-testid="world-graph-reverse-relation-btn"
-                      onClick={() =>
-                        worldGraphMapActions.reverseRelation(selectedRelation.edge.relationId)
-                      }
+                      onClick={() => handleReverseRelationSafe(selectedRelation.edge.relationId)}
                       className="inline-flex items-center gap-1 rounded-[3px] border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                     >
                       <ArrowLeftRight className="h-2.5 w-2.5" />
                       <span>向きを反転</span>
                     </button>
                   </div>
-                  <div className="flex items-center gap-1.5 text-[11.5px] font-semibold text-[var(--text-primary)]">
+                  <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[var(--text-primary)]">
                     <button
                       type="button"
                       onClick={() =>
@@ -1570,14 +2078,14 @@ export function WorldGraphPanel({
 
                 {/* Evidence Citation Card + Direct Jump */}
                 <div className="space-y-1.5 rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-panel)] p-2.5">
-                  <div className="flex items-center gap-1.5 text-[10.5px] font-semibold text-[var(--text-primary)]">
+                  <div className="flex items-center gap-1.5 text-[10px] font-semibold text-[var(--text-primary)]">
                     <Scale className="h-3.5 w-3.5 text-[var(--accent-focus)]" />
                     <span>根拠となる設定・出典</span>
                   </div>
                   {selectedRelation.evidenceEntry ? (
                     <div className="space-y-1.5">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-[11.5px] font-semibold text-[var(--text-primary)]">
+                        <span className="text-[11px] font-semibold text-[var(--text-primary)]">
                           {selectedRelation.evidenceEntry.title}
                         </span>
                         <span
@@ -1590,7 +2098,7 @@ export function WorldGraphPanel({
                         </span>
                       </div>
                       {selectedRelation.evidenceEntry.summary && (
-                        <p className="text-[10.5px] leading-relaxed text-[var(--text-secondary)]">
+                        <p className="text-[10px] leading-relaxed text-[var(--text-secondary)]">
                           {selectedRelation.evidenceEntry.summary}
                         </p>
                       )}
@@ -1600,7 +2108,7 @@ export function WorldGraphPanel({
                         onClick={() =>
                           onJumpToArticle(selectedRelation.evidenceEntry?.entryId ?? "")
                         }
-                        className="inline-flex h-[26px] w-full items-center justify-center gap-1.5 rounded-[4px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[10.5px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                        className="inline-flex h-[26px] w-full items-center justify-center gap-1.5 rounded-[4px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                       >
                         <BookOpen className="h-3 w-3 text-[var(--accent-focus)]" />
                         <span>根拠設定の記事を開く</span>
@@ -1608,12 +2116,12 @@ export function WorldGraphPanel({
                       </button>
                     </div>
                   ) : (
-                    <p className="text-[10.5px] text-[var(--text-secondary)]">
+                    <p className="text-[10px] text-[var(--text-secondary)]">
                       根拠となる設定記事はまだ紐づいていません。
                     </p>
                   )}
                   {selectedRelation.edge.evidenceNote && (
-                    <p className="rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5 text-[10.5px] text-[var(--text-secondary)]">
+                    <p className="rounded-[3px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1.5 text-[10px] text-[var(--text-secondary)]">
                       {selectedRelation.edge.evidenceNote}
                     </p>
                   )}
@@ -1660,7 +2168,7 @@ export function WorldGraphPanel({
                       </span>
                       <h3
                         data-testid="world-graph-selected-node-title"
-                        className="truncate text-[13.5px] font-bold text-[var(--text-primary)]"
+                        className="truncate text-[14px] font-bold text-[var(--text-primary)]"
                       >
                         {selectedNode.entry.title}
                       </h3>
@@ -1679,13 +2187,21 @@ export function WorldGraphPanel({
                   )}
 
                   {selectedNode.entry.rules.length > 0 && (
-                    <ul className="space-y-1 rounded-[4px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-2 text-[10.5px] text-[var(--text-primary)]">
-                      {selectedNode.entry.rules.slice(0, 3).map((rule) => (
-                        <li key={rule} className="flex items-start gap-1.5">
-                          <span className="mt-1 h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent-focus)]" />
-                          <span>{rule}</span>
-                        </li>
-                      ))}
+                    <ul className="space-y-1 rounded-[4px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] p-2 text-[10px] text-[var(--text-primary)]">
+                      {(() => {
+                        const seen = new Map<string, number>();
+                        return selectedNode.entry.rules.slice(0, 3).map((rule) => {
+                          const count = (seen.get(rule) ?? 0) + 1;
+                          seen.set(rule, count);
+                          const stableKey = `${selectedNode.entry.entryId}:${rule}:${count}`;
+                          return (
+                            <li key={stableKey} className="flex items-start gap-1.5">
+                              <span className="mt-1 h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent-focus)]" />
+                              <span>{rule}</span>
+                            </li>
+                          );
+                        });
+                      })()}
                     </ul>
                   )}
 
@@ -1694,7 +2210,7 @@ export function WorldGraphPanel({
                       type="button"
                       data-testid="world-graph-jump-article-btn"
                       onClick={() => onJumpToArticle(selectedNode.entry.entryId)}
-                      className="inline-flex h-[26px] flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-[4px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10.5px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                      className="inline-flex h-[26px] flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-[4px] border border-[var(--accent-focus)] bg-[var(--accent-tint)] px-2 text-[10px] font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                     >
                       <BookOpen className="h-3 w-3 text-[var(--accent-focus)]" />
                       <span>設定記事を開く</span>
@@ -1704,7 +2220,7 @@ export function WorldGraphPanel({
                         type="button"
                         data-testid="world-graph-jump-map-btn"
                         onClick={() => onJumpToMapLocation(selectedNode.entry.entryId)}
-                        className="inline-flex h-[26px] items-center justify-center gap-1 whitespace-nowrap rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10.5px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                        className="inline-flex h-[26px] items-center justify-center gap-1 whitespace-nowrap rounded-[4px] border border-[var(--border-default)] bg-[var(--bg-panel)] px-2 text-[10px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
                       >
                         <MapPin className="h-3 w-3 text-[var(--accent-focus)]" />
                         <span>舞台地図で見る</span>
@@ -1726,7 +2242,7 @@ export function WorldGraphPanel({
                   </div>
 
                   {selectedNode.affiliations.length === 0 && selectedNode.members.length === 0 ? (
-                    <p className="text-[10.5px] text-[var(--text-secondary)]">
+                    <p className="text-[10px] text-[var(--text-secondary)]">
                       まだ所属先の指定はありません。
                     </p>
                   ) : (
@@ -1766,9 +2282,7 @@ export function WorldGraphPanel({
                           <button
                             type="button"
                             aria-label="所属を解除"
-                            onClick={() =>
-                              worldGraphMapActions.removeAffiliation(aff.link.affiliationId)
-                            }
+                            onClick={() => handleRemoveAffiliationSafe(aff.link.affiliationId)}
                             className="shrink-0 p-1 text-[var(--text-muted)] hover:text-[var(--badge-bonus-fg)]"
                           >
                             <Trash2 className="h-3 w-3" />
@@ -1822,7 +2336,7 @@ export function WorldGraphPanel({
 
                   {selectedNode.outgoingRelations.length === 0 &&
                   selectedNode.incomingRelations.length === 0 ? (
-                    <p className="text-[10.5px] text-[var(--text-secondary)]">
+                    <p className="text-[10px] text-[var(--text-secondary)]">
                       まだ関係線がありません。「関係を追加」から結びつけられます。
                     </p>
                   ) : (
@@ -1893,7 +2407,7 @@ export function WorldGraphPanel({
                           key={cut.clipId}
                           type="button"
                           onClick={() => onJumpToCastingCut(cut.clipId, cut.sceneId)}
-                          className="flex w-full items-center justify-between gap-2 rounded-[4px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1.5 text-left text-[10.5px] hover:border-[var(--accent-focus)]"
+                          className="flex w-full items-center justify-between gap-2 rounded-[4px] border border-[var(--border-subtle)] bg-[var(--bg-panel)] px-2 py-1.5 text-left text-[10px] hover:border-[var(--accent-focus)]"
                         >
                           <div className="min-w-0">
                             <p className="truncate font-semibold text-[var(--text-primary)]">
