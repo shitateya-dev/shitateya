@@ -2,10 +2,20 @@ import { RotateCcw, Sparkles } from "lucide-react";
 import {
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
+  useCallback,
+  useEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
+import {
+  attachActiveDragAbortListeners,
+  isImeComposingKeyEvent,
+  matchesActivePointerId,
+  normalizeNumericDraftText,
+  releasePointerCaptureSafely,
+  trySetPointerCapture,
+} from "../../app/pointerImeGuards";
 import type { HistogramBuckets } from "../../app/studioTypes";
 import {
   photoCompareEyedropperActions,
@@ -19,6 +29,8 @@ import { InspectorSlider } from "./InspectorSlider";
 // ---------------------------------------------------------------------------
 
 export type LevelsChannelId = "rgb" | "r" | "g" | "b";
+export type LevelsNumericField =
+  "inputBlack" | "gamma" | "inputWhite" | "outputBlack" | "outputWhite";
 
 export interface LevelsChannelSpec {
   /** Input black point in [0..253] */
@@ -113,6 +125,27 @@ export function normalizeLevelsChannel(
   };
 }
 
+export function areLevelsChannelsEqual(a: LevelsChannelSpec, b: LevelsChannelSpec): boolean {
+  const na = normalizeLevelsChannel(a);
+  const nb = normalizeLevelsChannel(b);
+  return (
+    na.inputBlack === nb.inputBlack &&
+    Math.abs(na.gamma - nb.gamma) < 1e-6 &&
+    na.inputWhite === nb.inputWhite &&
+    na.outputBlack === nb.outputBlack &&
+    na.outputWhite === nb.outputWhite
+  );
+}
+
+export function areLevelsStatesEqual(a: LevelsState, b: LevelsState): boolean {
+  return (
+    areLevelsChannelsEqual(a.rgb, b.rgb) &&
+    areLevelsChannelsEqual(a.r, b.r) &&
+    areLevelsChannelsEqual(a.g, b.g) &&
+    areLevelsChannelsEqual(a.b, b.b)
+  );
+}
+
 export function isLevelsChannelNeutral(spec: LevelsChannelSpec): boolean {
   const n = normalizeLevelsChannel(spec);
   return (
@@ -131,6 +164,20 @@ export function isLevelsStateNeutral(state: LevelsState): boolean {
     isLevelsChannelNeutral(state.g) &&
     isLevelsChannelNeutral(state.b)
   );
+}
+
+export function parseLevelsNumericDraft(
+  field: LevelsNumericField,
+  rawText: string,
+  currentSpec: LevelsChannelSpec,
+): number | null {
+  const normalized = normalizeNumericDraftText(rawText);
+  if (normalized.length === 0) return null;
+  const parsed = Number.parseFloat(normalized);
+  if (!Number.isFinite(parsed)) return null;
+  const base = normalizeLevelsChannel(currentSpec);
+  const next = normalizeLevelsChannel({ ...base, [field]: parsed });
+  return next[field];
 }
 
 /**
@@ -426,6 +473,14 @@ export function normalizeHslAdjustment(
   };
 }
 
+export function areHslMixerStatesEqual(a: HslMixerState, b: HslMixerState): boolean {
+  return HSL_COLOR_BANDS.every((band) => {
+    const ba = a[band.id];
+    const bb = b[band.id];
+    return ba.hue === bb.hue && ba.saturation === bb.saturation && ba.lightness === bb.lightness;
+  });
+}
+
 export function isHslBandNeutral(values: HslAdjustmentValues): boolean {
   return (
     Math.abs(values.hue) < 0.001 &&
@@ -600,11 +655,176 @@ export function applyHslMixerToRgb(
 }
 
 // ---------------------------------------------------------------------------
-// Interactive Dark Pro UI Panel Component
+// Interactive Levels Drag Controller (exclusive track lock + local draft)
 // ---------------------------------------------------------------------------
 
+export type LevelsDragTrack = "input" | "output";
 export type LevelsDragHandle =
   "input-black" | "gamma" | "input-white" | "output-black" | "output-white";
+
+export interface LevelsDragControllerOptions {
+  onDraft: (channel: LevelsChannelId, spec: LevelsChannelSpec | null) => void;
+  onCommit: (channel: LevelsChannelId, spec: LevelsChannelSpec) => void;
+  onRelease?: (track: LevelsDragTrack, pointerId: number, captured: boolean) => void;
+}
+
+interface LevelsDragSession {
+  track: LevelsDragTrack;
+  handle: LevelsDragHandle;
+  channel: LevelsChannelId;
+  pointerId: number;
+  startSpec: LevelsChannelSpec;
+  currentSpec: LevelsChannelSpec;
+  captured: boolean;
+  cleanupAbort: () => void;
+}
+
+function applyHandleValue(
+  startSpec: LevelsChannelSpec,
+  handle: LevelsDragHandle,
+  rawValue: number,
+): LevelsChannelSpec {
+  if (handle === "input-black") {
+    return normalizeLevelsChannel({
+      ...startSpec,
+      inputBlack: Math.min(Math.round(rawValue), startSpec.inputWhite - MIN_INPUT_GAP),
+    });
+  }
+  if (handle === "input-white") {
+    return normalizeLevelsChannel({
+      ...startSpec,
+      inputWhite: Math.max(Math.round(rawValue), startSpec.inputBlack + MIN_INPUT_GAP),
+    });
+  }
+  if (handle === "gamma") {
+    return normalizeLevelsChannel({
+      ...startSpec,
+      gamma: rawValue,
+    });
+  }
+  if (handle === "output-black") {
+    return normalizeLevelsChannel({
+      ...startSpec,
+      outputBlack: Math.round(rawValue),
+    });
+  }
+  return normalizeLevelsChannel({
+    ...startSpec,
+    outputWhite: Math.round(rawValue),
+  });
+}
+
+export function createLevelsDragController(options: LevelsDragControllerOptions) {
+  let session: LevelsDragSession | null = null;
+
+  const isDragging = () => session !== null;
+  const activeTrack = () => session?.track ?? null;
+
+  const cancel = (track?: LevelsDragTrack, pointerId?: number): boolean => {
+    const active = session;
+    if (!active) return false;
+    if (track !== undefined && active.track !== track) return false;
+    if (pointerId !== undefined && !matchesActivePointerId(active.pointerId, pointerId)) {
+      return false;
+    }
+    session = null;
+    active.cleanupAbort();
+    options.onRelease?.(active.track, active.pointerId, active.captured);
+    options.onDraft(active.channel, null);
+    return true;
+  };
+
+  const start = (
+    track: LevelsDragTrack,
+    handle: LevelsDragHandle,
+    channel: LevelsChannelId,
+    pointerId: number,
+    startSpec: LevelsChannelSpec,
+    initialValue: number,
+    button: number,
+    captured = false,
+  ): boolean => {
+    if (button !== 0) return false;
+    // Exclusive track lock: ignore conflicting starts while a drag is active
+    if (session) return false;
+    const normalizedStart = normalizeLevelsChannel(startSpec);
+    const nextSpec = applyHandleValue(normalizedStart, handle, initialValue);
+    const cleanupAbort = attachActiveDragAbortListeners({
+      onCancel: () => {
+        cancel(track, pointerId);
+      },
+    });
+    session = {
+      track,
+      handle,
+      channel,
+      pointerId,
+      startSpec: normalizedStart,
+      currentSpec: nextSpec,
+      captured,
+      cleanupAbort,
+    };
+    options.onDraft(channel, nextSpec);
+    return true;
+  };
+
+  const setCaptured = (track: LevelsDragTrack, pointerId: number, captured: boolean): void => {
+    if (
+      session &&
+      session.track === track &&
+      matchesActivePointerId(session.pointerId, pointerId)
+    ) {
+      session.captured = captured;
+    }
+  };
+
+  const update = (track: LevelsDragTrack, pointerId: number, rawValue: number): boolean => {
+    const active = session;
+    if (!active || active.track !== track || !matchesActivePointerId(active.pointerId, pointerId)) {
+      return false;
+    }
+    const nextSpec = applyHandleValue(active.startSpec, active.handle, rawValue);
+    if (areLevelsChannelsEqual(nextSpec, active.currentSpec)) return false;
+    active.currentSpec = nextSpec;
+    options.onDraft(active.channel, nextSpec);
+    return true;
+  };
+
+  const end = (track: LevelsDragTrack, pointerId: number): boolean => {
+    const active = session;
+    if (!active || active.track !== track || !matchesActivePointerId(active.pointerId, pointerId)) {
+      return false;
+    }
+    session = null;
+    active.cleanupAbort();
+    options.onRelease?.(active.track, active.pointerId, active.captured);
+    options.onDraft(active.channel, null);
+    if (!areLevelsChannelsEqual(active.currentSpec, active.startSpec)) {
+      options.onCommit(active.channel, active.currentSpec);
+      return true;
+    }
+    return false;
+  };
+
+  const dispose = (): void => {
+    if (session) cancel();
+  };
+
+  return {
+    isDragging,
+    activeTrack,
+    start,
+    setCaptured,
+    update,
+    end,
+    cancel,
+    dispose,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Interactive Dark Pro UI Panel Component
+// ---------------------------------------------------------------------------
 
 export interface PhotoLevelsHslPanelProps {
   levels?: LevelsState;
@@ -615,6 +835,13 @@ export interface PhotoLevelsHslPanelProps {
   initialHslBand?: HslColorBandId;
   onLevelsChange?: (next: LevelsState) => void;
   onHslChange?: (next: HslMixerState) => void;
+}
+
+interface NumericDraftState {
+  field: LevelsNumericField;
+  channel: LevelsChannelId;
+  startValue: number;
+  text: string;
 }
 
 function buildLevelsHistogramPath(
@@ -667,41 +894,135 @@ export function PhotoLevelsHslPanel({
   const [activeLevelsChannel, setActiveLevelsChannel] =
     useState<LevelsChannelId>(initialLevelsChannel);
   const [activeHslBand, setActiveHslBand] = useState<HslColorBandId>(initialHslBand);
+  const [draftLevelsSpec, setDraftLevelsSpec] = useState<{
+    channel: LevelsChannelId;
+    spec: LevelsChannelSpec;
+  } | null>(null);
+  const [numericDraft, setNumericDraft] = useState<NumericDraftState | null>(null);
+  const numericDraftRef = useRef<NumericDraftState | null>(null);
+  numericDraftRef.current = numericDraft;
+  const numericEditSettledRef = useRef(true);
+  const activeChannelRef = useRef(activeLevelsChannel);
+  activeChannelRef.current = activeLevelsChannel;
+
   const compareEyedropperState = usePhotoCompareEyedropperState();
 
   const levels = controlledLevels ?? localLevels;
   const hsl = controlledHsl ?? localHsl;
-
-  const activeChannelSpec = normalizeLevelsChannel(levels[activeLevelsChannel]);
-  const activeChannelMeta =
-    LEVELS_CHANNELS.find((ch) => ch.id === activeLevelsChannel) ?? LEVELS_CHANNELS[0];
-  const activeBandMeta =
-    HSL_COLOR_BANDS.find((band) => band.id === activeHslBand) ?? HSL_COLOR_BANDS[0];
-  const activeBandValues = hsl[activeHslBand];
+  const latestLevelsRef = useRef(levels);
+  latestLevelsRef.current = levels;
+  const latestControlledLevelsRef = useRef(controlledLevels);
+  latestControlledLevelsRef.current = controlledLevels;
+  const latestOnLevelsChangeRef = useRef(onLevelsChange);
+  latestOnLevelsChangeRef.current = onLevelsChange;
 
   const inputTrackRef = useRef<SVGSVGElement>(null);
   const outputTrackRef = useRef<SVGSVGElement>(null);
-  const draggingHandleRef = useRef<LevelsDragHandle | null>(null);
+  const activeInputDragRef = useRef<{
+    handle: LevelsDragHandle;
+    startSpec: LevelsChannelSpec;
+  } | null>(null);
+  const windowFallbackCleanupRef = useRef<(() => void) | null>(null);
+
+  const cleanupWindowFallback = useCallback(() => {
+    if (windowFallbackCleanupRef.current) {
+      const fn = windowFallbackCleanupRef.current;
+      windowFallbackCleanupRef.current = null;
+      fn();
+    }
+  }, []);
 
   const commitLevels = (next: LevelsState) => {
-    if (!controlledLevels) {
+    if (areLevelsStatesEqual(next, latestLevelsRef.current)) return;
+    if (!latestControlledLevelsRef.current) {
       setLocalLevels(next);
     }
-    onLevelsChange?.(next);
+    latestOnLevelsChangeRef.current?.(next);
   };
 
   const commitHsl = (next: HslMixerState) => {
+    if (areHslMixerStatesEqual(next, hsl)) return;
     if (!controlledHsl) {
       setLocalHsl(next);
     }
     onHslChange?.(next);
   };
 
+  const dragControllerRef = useRef<ReturnType<typeof createLevelsDragController> | null>(null);
+  if (!dragControllerRef.current) {
+    dragControllerRef.current = createLevelsDragController({
+      onDraft: (channel, spec) => {
+        setDraftLevelsSpec(spec ? { channel, spec } : null);
+      },
+      onCommit: (channel, spec) => {
+        const current = latestLevelsRef.current;
+        if (areLevelsChannelsEqual(spec, current[channel])) return;
+        const next: LevelsState = {
+          ...current,
+          [channel]: spec,
+        };
+        if (!latestControlledLevelsRef.current) {
+          setLocalLevels(next);
+        }
+        latestOnLevelsChangeRef.current?.(next);
+      },
+      onRelease: (track, pointerId, captured) => {
+        activeInputDragRef.current = null;
+        cleanupWindowFallback();
+        if (captured) {
+          const target = track === "input" ? inputTrackRef.current : outputTrackRef.current;
+          releasePointerCaptureSafely(target, pointerId);
+        }
+      },
+    });
+  }
+
+  const isNumericEditing = numericDraft !== null;
+  // Register LIFO modal Escape preemption while a numeric input holds focus/draft
+  useEffect(() => {
+    if (!isNumericEditing) return;
+    return attachActiveDragAbortListeners({
+      onCancel: () => {
+        numericEditSettledRef.current = true;
+        numericDraftRef.current = null;
+        setNumericDraft(null);
+      },
+    });
+  }, [isNumericEditing]);
+
+  useEffect(() => {
+    if (!disabled) return;
+    cleanupWindowFallback();
+    dragControllerRef.current?.dispose();
+    numericEditSettledRef.current = true;
+    numericDraftRef.current = null;
+    setNumericDraft(null);
+  }, [disabled, cleanupWindowFallback]);
+
+  useEffect(() => {
+    return () => {
+      cleanupWindowFallback();
+      dragControllerRef.current?.dispose();
+    };
+  }, [cleanupWindowFallback]);
+
+  const committedChannelSpec = normalizeLevelsChannel(levels[activeLevelsChannel]);
+  const activeChannelSpec =
+    draftLevelsSpec && draftLevelsSpec.channel === activeLevelsChannel
+      ? draftLevelsSpec.spec
+      : committedChannelSpec;
+  const activeChannelMeta =
+    LEVELS_CHANNELS.find((ch) => ch.id === activeLevelsChannel) ?? LEVELS_CHANNELS[0];
+  const activeBandMeta =
+    HSL_COLOR_BANDS.find((band) => band.id === activeHslBand) ?? HSL_COLOR_BANDS[0];
+  const activeBandValues = hsl[activeHslBand];
+
   const updateCurrentLevelsChannel = (patch: Partial<LevelsChannelSpec>) => {
     const nextChannel = normalizeLevelsChannel({
-      ...activeChannelSpec,
+      ...committedChannelSpec,
       ...patch,
     });
+    if (areLevelsChannelsEqual(nextChannel, committedChannelSpec)) return;
     commitLevels({
       ...levels,
       [activeLevelsChannel]: nextChannel,
@@ -714,7 +1035,7 @@ export function PhotoLevelsHslPanel({
   );
 
   const levelsNeutral = isLevelsStateNeutral(levels);
-  const activeChannelNeutral = isLevelsChannelNeutral(activeChannelSpec);
+  const activeChannelNeutral = isLevelsChannelNeutral(committedChannelSpec);
   const hslNeutral = isHslMixerNeutral(hsl);
   const activeBandNeutral = isHslBandNeutral(activeBandValues);
 
@@ -733,41 +1054,63 @@ export function PhotoLevelsHslPanel({
     return ratio * 255;
   };
 
-  const updateInputHandleFromClientX = (handle: LevelsDragHandle, clientX: number) => {
-    if (disabled) return;
-    const pos = clientXTo255(clientX, inputTrackRef.current);
-    if (handle === "input-black") {
-      updateCurrentLevelsChannel({
-        inputBlack: Math.min(Math.round(pos), activeChannelSpec.inputWhite - MIN_INPUT_GAP),
-      });
-    } else if (handle === "input-white") {
-      updateCurrentLevelsChannel({
-        inputWhite: Math.max(Math.round(pos), activeChannelSpec.inputBlack + MIN_INPUT_GAP),
-      });
-    } else if (handle === "gamma") {
-      const span = Math.max(
-        MIN_INPUT_GAP,
-        activeChannelSpec.inputWhite - activeChannelSpec.inputBlack,
-      );
-      const ratio = clamp((pos - activeChannelSpec.inputBlack) / span, 0.05, 0.95);
-      updateCurrentLevelsChannel({
-        gamma: midtoneRatioToGamma(ratio),
-      });
+  const valueFromClientX = (
+    track: LevelsDragTrack,
+    handle: LevelsDragHandle,
+    clientX: number,
+    refSpec: LevelsChannelSpec,
+  ): number => {
+    const svg = track === "input" ? inputTrackRef.current : outputTrackRef.current;
+    const pos = clientXTo255(clientX, svg);
+    if (handle === "gamma") {
+      const span = Math.max(MIN_INPUT_GAP, refSpec.inputWhite - refSpec.inputBlack);
+      const ratio = clamp((pos - refSpec.inputBlack) / span, 0.05, 0.95);
+      return midtoneRatioToGamma(ratio);
     }
+    return pos;
   };
 
-  const updateOutputHandleFromClientX = (handle: LevelsDragHandle, clientX: number) => {
-    if (disabled) return;
-    const pos = Math.round(clientXTo255(clientX, outputTrackRef.current));
-    if (handle === "output-black") {
-      updateCurrentLevelsChannel({ outputBlack: pos });
-    } else if (handle === "output-white") {
-      updateCurrentLevelsChannel({ outputWhite: pos });
+  const attachWindowFallback = (
+    track: LevelsDragTrack,
+    handle: LevelsDragHandle,
+    pointerId: number,
+    refSpec: LevelsChannelSpec,
+    captured: boolean,
+  ) => {
+    cleanupWindowFallback();
+    if (typeof window === "undefined") return;
+    const ctrl = dragControllerRef.current;
+    if (!ctrl) return;
+    const onWinMove = (ev: PointerEvent) => {
+      if (!matchesActivePointerId(pointerId, ev.pointerId)) return;
+      ctrl.update(track, ev.pointerId, valueFromClientX(track, handle, ev.clientX, refSpec));
+    };
+    const onWinUp = (ev: PointerEvent) => {
+      if (!matchesActivePointerId(pointerId, ev.pointerId)) return;
+      ctrl.end(track, ev.pointerId);
+    };
+    const onWinCancel = (ev: PointerEvent) => {
+      if (!matchesActivePointerId(pointerId, ev.pointerId)) return;
+      ctrl.cancel(track, ev.pointerId);
+    };
+    if (!captured) {
+      window.addEventListener("pointermove", onWinMove);
     }
+    window.addEventListener("pointerup", onWinUp);
+    window.addEventListener("pointercancel", onWinCancel);
+    windowFallbackCleanupRef.current = () => {
+      if (!captured) {
+        window.removeEventListener("pointermove", onWinMove);
+      }
+      window.removeEventListener("pointerup", onWinUp);
+      window.removeEventListener("pointercancel", onWinCancel);
+    };
   };
 
   const handleInputSvgPointerDown = (e: ReactPointerEvent<SVGSVGElement>) => {
     if (disabled || e.button !== 0) return;
+    const ctrl = dragControllerRef.current;
+    if (!ctrl || ctrl.isDragging()) return;
     const targetHandle = (e.target as Element | null)?.getAttribute(
       "data-levels-handle",
     ) as LevelsDragHandle | null;
@@ -790,21 +1133,43 @@ export function PhotoLevelsHslPanel({
             ? "input-white"
             : "gamma";
     }
-    draggingHandleRef.current = chosen;
-    e.currentTarget.setPointerCapture(e.pointerId);
-    updateInputHandleFromClientX(chosen, e.clientX);
+    const frozenSpec = normalizeLevelsChannel(committedChannelSpec);
+    const initialValue = valueFromClientX("input", chosen, e.clientX, frozenSpec);
+    activeInputDragRef.current = { handle: chosen, startSpec: frozenSpec };
+    if (
+      !ctrl.start(
+        "input",
+        chosen,
+        activeLevelsChannel,
+        e.pointerId,
+        frozenSpec,
+        initialValue,
+        e.button,
+        false,
+      )
+    ) {
+      activeInputDragRef.current = null;
+      return;
+    }
+    const captured = trySetPointerCapture(e.currentTarget, e.pointerId);
+    ctrl.setCaptured("input", e.pointerId, captured);
+    attachWindowFallback("input", chosen, e.pointerId, frozenSpec, captured);
   };
 
   const handleInputSvgPointerMove = (e: ReactPointerEvent<SVGSVGElement>) => {
-    const handle = draggingHandleRef.current;
-    if (!handle || disabled) return;
-    if (handle === "input-black" || handle === "gamma" || handle === "input-white") {
-      updateInputHandleFromClientX(handle, e.clientX);
-    }
+    const inputDrag = activeInputDragRef.current;
+    if (disabled || !inputDrag || dragControllerRef.current?.activeTrack() !== "input") return;
+    dragControllerRef.current.update(
+      "input",
+      e.pointerId,
+      valueFromClientX("input", inputDrag.handle, e.clientX, inputDrag.startSpec),
+    );
   };
 
   const handleOutputSvgPointerDown = (e: ReactPointerEvent<SVGSVGElement>) => {
     if (disabled || e.button !== 0) return;
+    const ctrl = dragControllerRef.current;
+    if (!ctrl || ctrl.isDragging()) return;
     const targetHandle = (e.target as Element | null)?.getAttribute(
       "data-levels-handle",
     ) as LevelsDragHandle | null;
@@ -818,64 +1183,190 @@ export function PhotoLevelsHslPanel({
           ? "output-black"
           : "output-white";
     }
-    draggingHandleRef.current = chosen;
-    e.currentTarget.setPointerCapture(e.pointerId);
-    updateOutputHandleFromClientX(chosen, e.clientX);
+    const frozenSpec = normalizeLevelsChannel(committedChannelSpec);
+    const initialValue = valueFromClientX("output", chosen, e.clientX, frozenSpec);
+    if (
+      !ctrl.start(
+        "output",
+        chosen,
+        activeLevelsChannel,
+        e.pointerId,
+        frozenSpec,
+        initialValue,
+        e.button,
+        false,
+      )
+    ) {
+      return;
+    }
+    const captured = trySetPointerCapture(e.currentTarget, e.pointerId);
+    ctrl.setCaptured("output", e.pointerId, captured);
+    attachWindowFallback("output", chosen, e.pointerId, frozenSpec, captured);
   };
 
   const handleOutputSvgPointerMove = (e: ReactPointerEvent<SVGSVGElement>) => {
-    const handle = draggingHandleRef.current;
-    if (!handle || disabled) return;
-    if (handle === "output-black" || handle === "output-white") {
-      updateOutputHandleFromClientX(handle, e.clientX);
-    }
+    if (disabled || dragControllerRef.current?.activeTrack() !== "output") return;
+    const pos = clientXTo255(e.clientX, outputTrackRef.current);
+    dragControllerRef.current?.update("output", e.pointerId, pos);
   };
 
-  const handleSvgPointerUp = (e: ReactPointerEvent<SVGSVGElement>) => {
-    draggingHandleRef.current = null;
-    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-      e.currentTarget.releasePointerCapture(e.pointerId);
-    }
+  const handleSvgPointerUp = (track: LevelsDragTrack, e: ReactPointerEvent<SVGSVGElement>) => {
+    dragControllerRef.current?.end(track, e.pointerId);
+  };
+
+  const handleSvgPointerCancel = (track: LevelsDragTrack, e: ReactPointerEvent<SVGSVGElement>) => {
+    dragControllerRef.current?.cancel(track, e.pointerId);
   };
 
   const handleLevelsHandleKeyDown = (
     e: ReactKeyboardEvent<SVGPolygonElement>,
     handle: LevelsDragHandle,
   ) => {
-    if (disabled) return;
+    if (disabled || isImeComposingKeyEvent(e)) return;
     const delta = e.shiftKey ? 10 : 1;
     if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
     e.preventDefault();
     const dir = e.key === "ArrowRight" ? 1 : -1;
     if (handle === "input-black") {
-      updateCurrentLevelsChannel({ inputBlack: activeChannelSpec.inputBlack + dir * delta });
+      updateCurrentLevelsChannel({ inputBlack: committedChannelSpec.inputBlack + dir * delta });
     } else if (handle === "input-white") {
-      updateCurrentLevelsChannel({ inputWhite: activeChannelSpec.inputWhite + dir * delta });
+      updateCurrentLevelsChannel({ inputWhite: committedChannelSpec.inputWhite + dir * delta });
     } else if (handle === "gamma") {
       const step = e.shiftKey ? 0.1 : 0.02;
-      updateCurrentLevelsChannel({ gamma: activeChannelSpec.gamma - dir * step });
+      updateCurrentLevelsChannel({ gamma: committedChannelSpec.gamma - dir * step });
     } else if (handle === "output-black") {
-      updateCurrentLevelsChannel({ outputBlack: activeChannelSpec.outputBlack + dir * delta });
+      updateCurrentLevelsChannel({ outputBlack: committedChannelSpec.outputBlack + dir * delta });
     } else if (handle === "output-white") {
-      updateCurrentLevelsChannel({ outputWhite: activeChannelSpec.outputWhite + dir * delta });
+      updateCurrentLevelsChannel({ outputWhite: committedChannelSpec.outputWhite + dir * delta });
     }
   };
 
-  const handleAutoLevels = () => {
+  const switchLevelsChannel = (nextChannel: LevelsChannelId) => {
+    if (nextChannel === activeLevelsChannel) return;
+    dragControllerRef.current?.cancel();
+    // Invalidate any pending numeric draft BEFORE late blur fires so old channel never cross-commits
+    numericEditSettledRef.current = true;
+    numericDraftRef.current = null;
+    setNumericDraft(null);
+    activeChannelRef.current = nextChannel;
+    setActiveLevelsChannel(nextChannel);
+  };
+
+  const beginNumericEdit = (field: LevelsNumericField) => {
     if (disabled) return;
-    commitLevels(applyAutoLevelsToState(levels, histogram, activeLevelsChannel));
+    const startValue = committedChannelSpec[field];
+    numericEditSettledRef.current = false;
+    const nextDraft: NumericDraftState = {
+      field,
+      channel: activeLevelsChannel,
+      startValue,
+      text: String(startValue),
+    };
+    numericDraftRef.current = nextDraft;
+    setNumericDraft(nextDraft);
+  };
+
+  const commitNumericEdit = (field: LevelsNumericField) => {
+    const draft = numericDraftRef.current;
+    if (!draft || draft.field !== field || numericEditSettledRef.current) return;
+    numericEditSettledRef.current = true;
+    numericDraftRef.current = null;
+    setNumericDraft(null);
+    // Guard against cross-channel late blur commit
+    if (draft.channel !== activeChannelRef.current) return;
+    const parsed = parseLevelsNumericDraft(field, draft.text, levels[draft.channel]);
+    if (parsed === null || Math.abs(parsed - draft.startValue) < 1e-6) return;
+    const nextChannel = normalizeLevelsChannel({
+      ...levels[draft.channel],
+      [field]: parsed,
+    });
+    if (areLevelsChannelsEqual(nextChannel, levels[draft.channel])) return;
+    commitLevels({
+      ...levels,
+      [draft.channel]: nextChannel,
+    });
+  };
+
+  const cancelNumericEdit = () => {
+    numericEditSettledRef.current = true;
+    numericDraftRef.current = null;
+    setNumericDraft(null);
+  };
+
+  const getNumericInputValue = (field: LevelsNumericField): string => {
+    if (
+      numericDraft &&
+      numericDraft.field === field &&
+      numericDraft.channel === activeLevelsChannel
+    ) {
+      return numericDraft.text;
+    }
+    return String(activeChannelSpec[field]);
+  };
+
+  const buildNumericInputProps = (field: LevelsNumericField) => ({
+    type: "text" as const,
+    inputMode: "decimal" as const,
+    disabled,
+    value: getNumericInputValue(field),
+    onFocus: () => beginNumericEdit(field),
+    onChange: (e: React.ChangeEvent<HTMLInputElement>) => {
+      const text = e.target.value;
+      setNumericDraft((prev) => {
+        const base =
+          prev && prev.field === field && prev.channel === activeLevelsChannel
+            ? prev
+            : {
+                field,
+                channel: activeLevelsChannel,
+                startValue: committedChannelSpec[field],
+                text: String(committedChannelSpec[field]),
+              };
+        numericEditSettledRef.current = false;
+        const next = { ...base, text };
+        numericDraftRef.current = next;
+        return next;
+      });
+    },
+    onBlur: () => commitNumericEdit(field),
+    onKeyDown: (e: ReactKeyboardEvent<HTMLInputElement>) => {
+      e.stopPropagation();
+      if (isImeComposingKeyEvent(e)) return;
+      if (e.key === "Enter") {
+        e.preventDefault();
+        commitNumericEdit(field);
+        e.currentTarget.blur();
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        cancelNumericEdit();
+        e.currentTarget.blur();
+      }
+    },
+  });
+
+  const handleAutoLevels = () => {
+    if (disabled || !histogram) return;
+    dragControllerRef.current?.cancel();
+    cancelNumericEdit();
+    const next = applyAutoLevelsToState(levels, histogram, activeLevelsChannel);
+    commitLevels(next);
   };
 
   const handleResetCurrentLevelsChannel = () => {
     if (disabled) return;
-    commitLevels({
+    dragControllerRef.current?.cancel();
+    cancelNumericEdit();
+    const next = {
       ...levels,
       [activeLevelsChannel]: createDefaultLevelsChannel(),
-    });
+    };
+    commitLevels(next);
   };
 
   const handleResetAllLevels = () => {
     if (disabled) return;
+    dragControllerRef.current?.cancel();
+    cancelNumericEdit();
     commitLevels(createDefaultLevelsState());
   };
 
@@ -989,7 +1480,7 @@ export function PhotoLevelsHslPanel({
                   role="tab"
                   aria-selected={active}
                   data-levels-channel={ch.id}
-                  onClick={() => setActiveLevelsChannel(ch.id)}
+                  onClick={() => switchLevelsChannel(ch.id)}
                   className={`relative flex h-[20px] min-w-[32px] items-center justify-center rounded-[2px] px-1.5 text-[10px] font-semibold transition-colors ${
                     active
                       ? "bg-[var(--bg-active)] text-[var(--text-primary)] ring-1 ring-inset ring-[var(--accent-focus)]"
@@ -1029,7 +1520,9 @@ export function PhotoLevelsHslPanel({
             data-testid="levels-histogram-svg"
             onPointerDown={handleInputSvgPointerDown}
             onPointerMove={handleInputSvgPointerMove}
-            onPointerUp={handleSvgPointerUp}
+            onPointerUp={(e) => handleSvgPointerUp("input", e)}
+            onPointerCancel={(e) => handleSvgPointerCancel("input", e)}
+            onLostPointerCapture={(e) => handleSvgPointerCancel("input", e)}
             className="block h-[96px] w-full touch-none select-none"
           >
             {/* Histogram Frame & Quarter Grid */}
@@ -1171,48 +1664,24 @@ export function PhotoLevelsHslPanel({
           <label className="flex flex-col gap-0.5 text-[var(--text-muted)]">
             <span className="text-[9px]">入力黒点</span>
             <input
-              type="number"
-              min={0}
-              max={253}
-              step={1}
-              disabled={disabled}
+              {...buildNumericInputProps("inputBlack")}
               aria-label="入力黒点数値"
-              value={activeChannelSpec.inputBlack}
-              onChange={(e) =>
-                updateCurrentLevelsChannel({ inputBlack: Number.parseFloat(e.target.value) })
-              }
               className="h-[22px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-right text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
             />
           </label>
           <label className="flex flex-col gap-0.5 text-[var(--text-muted)]">
             <span className="text-[9px]">ガンマ</span>
             <input
-              type="number"
-              min={0.1}
-              max={9.99}
-              step={0.05}
-              disabled={disabled}
+              {...buildNumericInputProps("gamma")}
               aria-label="中間調ガンマ数値"
-              value={activeChannelSpec.gamma}
-              onChange={(e) =>
-                updateCurrentLevelsChannel({ gamma: Number.parseFloat(e.target.value) })
-              }
               className="h-[22px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-right text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
             />
           </label>
           <label className="flex flex-col gap-0.5 text-[var(--text-muted)]">
             <span className="text-[9px]">入力白点</span>
             <input
-              type="number"
-              min={2}
-              max={255}
-              step={1}
-              disabled={disabled}
+              {...buildNumericInputProps("inputWhite")}
               aria-label="入力白点数値"
-              value={activeChannelSpec.inputWhite}
-              onChange={(e) =>
-                updateCurrentLevelsChannel({ inputWhite: Number.parseFloat(e.target.value) })
-              }
               className="h-[22px] rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1.5 text-right text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
             />
           </label>
@@ -1235,7 +1704,9 @@ export function PhotoLevelsHslPanel({
             data-testid="levels-output-svg"
             onPointerDown={handleOutputSvgPointerDown}
             onPointerMove={handleOutputSvgPointerMove}
-            onPointerUp={handleSvgPointerUp}
+            onPointerUp={(e) => handleSvgPointerUp("output", e)}
+            onPointerCancel={(e) => handleSvgPointerCancel("output", e)}
+            onLostPointerCapture={(e) => handleSvgPointerCancel("output", e)}
             className="block h-[26px] w-full touch-none select-none"
           >
             <defs>
@@ -1294,32 +1765,16 @@ export function PhotoLevelsHslPanel({
             <label className="flex items-center justify-between gap-1 text-[9px] text-[var(--text-muted)]">
               <span>出力黒</span>
               <input
-                type="number"
-                min={0}
-                max={255}
-                step={1}
-                disabled={disabled}
+                {...buildNumericInputProps("outputBlack")}
                 aria-label="出力黒点数値"
-                value={activeChannelSpec.outputBlack}
-                onChange={(e) =>
-                  updateCurrentLevelsChannel({ outputBlack: Number.parseFloat(e.target.value) })
-                }
                 className="h-[20px] w-14 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 text-right text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
               />
             </label>
             <label className="flex items-center justify-between gap-1 text-[9px] text-[var(--text-muted)]">
               <span>出力白</span>
               <input
-                type="number"
-                min={0}
-                max={255}
-                step={1}
-                disabled={disabled}
+                {...buildNumericInputProps("outputWhite")}
                 aria-label="出力白点数値"
-                value={activeChannelSpec.outputWhite}
-                onChange={(e) =>
-                  updateCurrentLevelsChannel({ outputWhite: Number.parseFloat(e.target.value) })
-                }
                 className="h-[20px] w-14 rounded-[2px] border border-[var(--border-default)] bg-[var(--bg-canvas)] px-1 text-right text-[10px] text-[var(--text-primary)] outline-none focus:border-[var(--accent-focus)]"
               />
             </label>

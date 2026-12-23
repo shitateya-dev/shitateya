@@ -1,5 +1,21 @@
 import { RotateCcw } from "lucide-react";
-import { type PointerEvent, useEffect, useRef, useState } from "react";
+import {
+  type PointerEvent as ReactPointerEvent,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
+import {
+  attachActiveDragAbortListeners,
+  isImeComposingKeyEvent,
+  releasePointerCaptureSafely,
+  trySetPointerCapture,
+} from "./pointerImeGuards";
+import {
+  areSliderValuesEqual,
+  createSliderInteractionController,
+} from "./precisionSliderController";
 
 export function focusAndSelectNumericInput(
   input: { focus(): void; select(): void } | null,
@@ -41,23 +57,91 @@ export function PrecisionSlider({
 }: PrecisionSliderProps) {
   const [editing, setEditing] = useState(false);
   const [draftText, setDraftText] = useState("");
-  const scrubStartRef = useRef<{ x: number; startVal: number } | null>(null);
   const numericInputRef = useRef<HTMLInputElement>(null);
+  const labelButtonRef = useRef<HTMLButtonElement>(null);
+  const editOpenedAtRef = useRef<number>(0);
+  const windowFallbackCleanupRef = useRef<(() => void) | null>(null);
+  const rangeFallbackCleanupRef = useRef<(() => void) | null>(null);
+
+  const cleanupWindowFallback = useCallback(() => {
+    if (windowFallbackCleanupRef.current) {
+      const fn = windowFallbackCleanupRef.current;
+      windowFallbackCleanupRef.current = null;
+      fn();
+    }
+  }, []);
+
+  const cleanupRangeFallback = useCallback(() => {
+    if (rangeFallbackCleanupRef.current) {
+      const fn = rangeFallbackCleanupRef.current;
+      rangeFallbackCleanupRef.current = null;
+      fn();
+    }
+  }, []);
+
+  const controllerRef = useRef<ReturnType<typeof createSliderInteractionController> | null>(null);
+  if (!controllerRef.current) {
+    controllerRef.current = createSliderInteractionController({
+      min,
+      max,
+      step,
+      precision,
+      onChange,
+      onCommit,
+      onReleaseScrub: (pointerId, captured) => {
+        cleanupWindowFallback();
+        if (captured) {
+          releasePointerCaptureSafely(labelButtonRef.current, pointerId);
+        }
+      },
+    });
+  }
+  controllerRef.current.updateConfig({
+    min,
+    max,
+    step,
+    precision,
+    onChange,
+    onCommit,
+    onReleaseScrub: (pointerId, captured) => {
+      cleanupWindowFallback();
+      if (captured) {
+        releasePointerCaptureSafely(labelButtonRef.current, pointerId);
+      }
+    },
+  });
 
   useEffect(() => {
     if (!editing) return;
     focusAndSelectNumericInput(numericInputRef.current);
+    const cleanupAbort = attachActiveDragAbortListeners({
+      onCancel: () => {
+        controllerRef.current?.cancelEdit();
+        setEditing(false);
+      },
+    });
+    return cleanupAbort;
   }, [editing]);
 
-  const clamp = (n: number) => {
-    const clamped = Math.max(min, Math.min(max, n));
-    const rounded = Math.round(clamped / step) * step;
-    return Number(rounded.toFixed(Math.max(precision, 3)));
-  };
+  useEffect(() => {
+    if (!disabled) return;
+    cleanupWindowFallback();
+    cleanupRangeFallback();
+    controllerRef.current?.dispose();
+    setEditing(false);
+  }, [disabled, cleanupWindowFallback, cleanupRangeFallback]);
+
+  useEffect(() => {
+    return () => {
+      cleanupWindowFallback();
+      cleanupRangeFallback();
+      controllerRef.current?.dispose();
+    };
+  }, [cleanupWindowFallback, cleanupRangeFallback]);
 
   const ratio = max > min ? (value - min) / (max - min) : 0;
   const zeroRatio = max > min ? (0 - min) / (max - min) : 0.5;
-  const isModified = Math.abs(value - defaultValue) > step * 0.4;
+  const isModified = Math.abs(value - defaultValue) > (step > 0 ? step * 0.4 : 1e-6);
 
   const formatNumber = (n: number) => {
     const fixed = n.toFixed(precision);
@@ -69,42 +153,85 @@ export function PrecisionSlider({
 
   const handleReset = () => {
     if (disabled) return;
-    onChange(defaultValue);
-    onCommit?.(defaultValue);
+    setEditing(false);
+    controllerRef.current?.reset(value, defaultValue);
   };
 
-  const handleLabelPointerDown = (e: PointerEvent<HTMLButtonElement>) => {
-    if (disabled) return;
-    e.currentTarget.setPointerCapture(e.pointerId);
-    scrubStartRef.current = { x: e.clientX, startVal: value };
-  };
+  const handleLabelPointerDown = (e: ReactPointerEvent<HTMLButtonElement>) => {
+    if (disabled || e.button !== 0) return;
+    const ctrl = controllerRef.current;
+    if (!ctrl) return;
+    if (!ctrl.startScrub(e.pointerId, e.clientX, value, e.button, false)) return;
+    const captured = trySetPointerCapture(e.currentTarget, e.pointerId);
+    ctrl.setScrubCaptured(e.pointerId, captured);
 
-  const handleLabelPointerMove = (e: PointerEvent<HTMLButtonElement>) => {
-    if (!scrubStartRef.current || disabled) return;
-    const dx = e.clientX - scrubStartRef.current.x;
-    const sensitivity = e.shiftKey ? 2.5 : e.altKey ? 0.2 : 1;
-    const span = max - min;
-    const next = clamp(scrubStartRef.current.startVal + (dx / 160) * span * sensitivity);
-    onChange(next);
-  };
-
-  const handleLabelPointerUp = (e: PointerEvent<HTMLButtonElement>) => {
-    if (!scrubStartRef.current) return;
-    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-      e.currentTarget.releasePointerCapture(e.pointerId);
+    cleanupWindowFallback();
+    if (typeof window !== "undefined") {
+      const onWinMove = (ev: PointerEvent) => {
+        ctrl.moveScrub(ev.pointerId, ev.clientX, ev.shiftKey, ev.altKey);
+      };
+      const onWinUp = (ev: PointerEvent) => {
+        ctrl.endScrub(ev.pointerId);
+      };
+      const onWinCancel = (ev: PointerEvent) => {
+        ctrl.cancelScrub(ev.pointerId);
+      };
+      window.addEventListener("pointermove", onWinMove);
+      window.addEventListener("pointerup", onWinUp);
+      window.addEventListener("pointercancel", onWinCancel);
+      windowFallbackCleanupRef.current = () => {
+        window.removeEventListener("pointermove", onWinMove);
+        window.removeEventListener("pointerup", onWinUp);
+        window.removeEventListener("pointercancel", onWinCancel);
+      };
     }
-    scrubStartRef.current = null;
-    onCommit?.(value);
+  };
+
+  const handleLabelPointerMove = (e: ReactPointerEvent<HTMLButtonElement>) => {
+    if (disabled) return;
+    controllerRef.current?.moveScrub(e.pointerId, e.clientX, e.shiftKey, e.altKey);
+  };
+
+  const handleLabelPointerUp = (e: ReactPointerEvent<HTMLButtonElement>) => {
+    controllerRef.current?.endScrub(e.pointerId);
+  };
+
+  const handleLabelPointerCancel = (e: ReactPointerEvent<HTMLButtonElement>) => {
+    controllerRef.current?.cancelScrub(e.pointerId);
+  };
+
+  const handleRangePointerDown = (e: ReactPointerEvent<HTMLInputElement>) => {
+    if (disabled || e.button !== 0) return;
+    const ctrl = controllerRef.current;
+    if (!ctrl) return;
+    ctrl.startRange(e.pointerId, value);
+    cleanupRangeFallback();
+    if (typeof window !== "undefined") {
+      const onWinUp = (ev: PointerEvent) => {
+        cleanupRangeFallback();
+        ctrl.endRange(ev.pointerId);
+      };
+      const onWinCancel = (ev: PointerEvent) => {
+        cleanupRangeFallback();
+        ctrl.cancelRange(ev.pointerId);
+      };
+      window.addEventListener("pointerup", onWinUp);
+      window.addEventListener("pointercancel", onWinCancel);
+      rangeFallbackCleanupRef.current = () => {
+        window.removeEventListener("pointerup", onWinUp);
+        window.removeEventListener("pointercancel", onWinCancel);
+      };
+    }
   };
 
   const commitText = () => {
     setEditing(false);
-    const parsed = Number.parseFloat(draftText);
-    if (!Number.isNaN(parsed)) {
-      const next = clamp(parsed);
-      onChange(next);
-      onCommit?.(next);
-    }
+    controllerRef.current?.commitEdit(draftText);
+  };
+
+  const cancelTextEdit = () => {
+    controllerRef.current?.cancelEdit();
+    setEditing(false);
   };
 
   const fillLeftPct = bipolar ? Math.min(zeroRatio, ratio) * 100 : 0;
@@ -114,11 +241,14 @@ export function PrecisionSlider({
     <div className="group flex flex-col gap-1 py-0.5">
       <div className="flex items-center justify-between gap-2 text-[11px]">
         <button
+          ref={labelButtonRef}
           type="button"
           disabled={disabled}
           onPointerDown={handleLabelPointerDown}
           onPointerMove={handleLabelPointerMove}
           onPointerUp={handleLabelPointerUp}
+          onPointerCancel={handleLabelPointerCancel}
+          onLostPointerCapture={handleLabelPointerCancel}
           onDoubleClick={handleReset}
           title={`${label}（左右ドラッグで微調整・ダブルクリックでリセット）`}
           className="cursor-ew-resize truncate border-0 bg-transparent p-0 text-left text-[11px] text-[var(--text-secondary)] enabled:hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:text-[var(--select-fg-disabled)]"
@@ -131,13 +261,27 @@ export function PrecisionSlider({
             <input
               ref={numericInputRef}
               type="text"
+              inputMode="decimal"
               value={draftText}
               onFocus={(e) => e.currentTarget.select()}
               onChange={(e) => setDraftText(e.target.value)}
               onBlur={commitText}
+              onDoubleClick={(e) => {
+                if (Date.now() - editOpenedAtRef.current < 400) {
+                  e.preventDefault();
+                  handleReset();
+                }
+              }}
               onKeyDown={(e) => {
-                if (e.key === "Enter") commitText();
-                if (e.key === "Escape") setEditing(false);
+                e.stopPropagation();
+                if (isImeComposingKeyEvent(e)) return;
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  commitText();
+                } else if (e.key === "Escape") {
+                  e.preventDefault();
+                  cancelTextEdit();
+                }
               }}
               aria-label={`${label} 数値入力`}
               className="w-14 rounded-[2px] border border-[var(--accent-focus)] bg-[var(--bg-canvas)] px-1 py-0 text-right text-[11px] text-[var(--text-primary)] tabular-nums outline-none"
@@ -146,7 +290,13 @@ export function PrecisionSlider({
             <button
               type="button"
               disabled={disabled}
-              onClick={() => {
+              onClick={(e) => {
+                if (e.detail >= 2) {
+                  handleReset();
+                  return;
+                }
+                editOpenedAtRef.current = Date.now();
+                controllerRef.current?.beginEdit(value);
                 setDraftText(value.toFixed(precision));
                 setEditing(true);
               }}
@@ -199,9 +349,33 @@ export function PrecisionSlider({
           value={value}
           disabled={disabled}
           aria-label={label}
-          onChange={(e) => onChange(clamp(Number.parseFloat(e.target.value)))}
-          onPointerUp={() => onCommit?.(value)}
-          onKeyUp={() => onCommit?.(value)}
+          onPointerDown={handleRangePointerDown}
+          onChange={(e) => {
+            const parsed = Number.parseFloat(e.target.value);
+            if (!Number.isFinite(parsed)) return;
+            if (!controllerRef.current?.isRangeDragging() && areSliderValuesEqual(parsed, value)) {
+              return;
+            }
+            controllerRef.current?.updateRange(parsed);
+          }}
+          onPointerUp={(e) => {
+            cleanupRangeFallback();
+            controllerRef.current?.endRange(e.pointerId);
+          }}
+          onPointerCancel={(e) => {
+            cleanupRangeFallback();
+            controllerRef.current?.cancelRange(e.pointerId);
+          }}
+          onKeyDown={(e) => {
+            if (isImeComposingKeyEvent(e)) return;
+          }}
+          onKeyUp={(e) => {
+            if (isImeComposingKeyEvent(e)) return;
+            controllerRef.current?.handleRangeKeyUp(e.key);
+          }}
+          onBlur={() => {
+            controllerRef.current?.flushKeyboardCommit();
+          }}
           onDoubleClick={handleReset}
           className="st-range absolute inset-0 h-full w-full opacity-95"
         />

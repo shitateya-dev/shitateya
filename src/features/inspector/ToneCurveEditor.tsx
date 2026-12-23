@@ -1,5 +1,19 @@
 import { RotateCcw } from "lucide-react";
-import { type PointerEvent as ReactPointerEvent, useMemo, useRef, useState } from "react";
+import {
+  type PointerEvent as ReactPointerEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import {
+  attachActiveDragAbortListeners,
+  isImeComposingKeyEvent,
+  matchesActivePointerId,
+  releasePointerCaptureSafely,
+  trySetPointerCapture,
+} from "../../app/pointerImeGuards";
 import type { HistogramBuckets } from "../../app/studioTypes";
 import { photoProActions, usePhotoProState } from "../photo/photoProStore";
 import {
@@ -22,6 +36,151 @@ export interface ToneCurveEditorProps {
   curve?: ToneCurveState;
   onChange?: (next: ToneCurveState) => void;
   histogram?: HistogramBuckets | null;
+}
+
+export function areCurvePointsEqual(
+  a: readonly CurveControlPoint[],
+  b: readonly CurveControlPoint[],
+): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i].x !== b[i].x || a[i].y !== b[i].y) return false;
+  }
+  return true;
+}
+
+export function areCurveStatesEqual(a: ToneCurveState, b: ToneCurveState): boolean {
+  return (
+    areCurvePointsEqual(a.rgb, b.rgb) &&
+    areCurvePointsEqual(a.r, b.r) &&
+    areCurvePointsEqual(a.g, b.g) &&
+    areCurvePointsEqual(a.b, b.b)
+  );
+}
+
+export interface ToneCurveDragControllerOptions {
+  onDraft: (points: CurveControlPoint[] | null, selectedIndex: number | null) => void;
+  onCommit: (channel: ToneCurveChannel, points: CurveControlPoint[]) => void;
+  onRelease?: (pointerId: number, captured: boolean) => void;
+}
+
+interface ToneCurveDragSession {
+  pointerId: number;
+  channel: ToneCurveChannel;
+  startPoints: CurveControlPoint[];
+  basePoints: CurveControlPoint[];
+  currentPoints: CurveControlPoint[];
+  index: number;
+  captured: boolean;
+  cleanupAbort: () => void;
+}
+
+export function createToneCurveDragController(options: ToneCurveDragControllerOptions) {
+  let session: ToneCurveDragSession | null = null;
+
+  const isDragging = () => session !== null;
+
+  const cancel = (pointerId?: number): boolean => {
+    const active = session;
+    if (!active) return false;
+    if (pointerId !== undefined && !matchesActivePointerId(active.pointerId, pointerId)) {
+      return false;
+    }
+    session = null;
+    active.cleanupAbort();
+    options.onRelease?.(active.pointerId, active.captured);
+    options.onDraft(null, null);
+    return true;
+  };
+
+  const start = (
+    pointerId: number,
+    channel: ToneCurveChannel,
+    startPoints: readonly CurveControlPoint[],
+    target: CurveControlPoint,
+    addOrSnap: boolean,
+    existingIndex: number,
+    captured = false,
+  ): boolean => {
+    if (session) {
+      cancel();
+    }
+    const frozenStart = startPoints.map((pt) => ({ ...pt }));
+    let basePoints: CurveControlPoint[];
+    let index: number;
+    if (addOrSnap) {
+      const result = upsertToneCurvePoint(frozenStart, target);
+      basePoints = result.points.map((pt) => ({ ...pt }));
+      index = result.index;
+    } else {
+      if (existingIndex < 0 || existingIndex >= frozenStart.length) return false;
+      basePoints = frozenStart.map((pt) => ({ ...pt }));
+      index = existingIndex;
+    }
+
+    const cleanupAbort = attachActiveDragAbortListeners({
+      onCancel: () => {
+        cancel(pointerId);
+      },
+    });
+
+    session = {
+      pointerId,
+      channel,
+      startPoints: frozenStart,
+      basePoints,
+      currentPoints: basePoints.map((pt) => ({ ...pt })),
+      index,
+      captured,
+      cleanupAbort,
+    };
+    options.onDraft(session.currentPoints, index);
+    return true;
+  };
+
+  const setCaptured = (pointerId: number, captured: boolean): void => {
+    if (session && matchesActivePointerId(session.pointerId, pointerId)) {
+      session.captured = captured;
+    }
+  };
+
+  const move = (pointerId: number, target: CurveControlPoint): boolean => {
+    const active = session;
+    if (!active || !matchesActivePointerId(active.pointerId, pointerId)) return false;
+    const moved = moveToneCurvePoint(active.basePoints, active.index, target);
+    if (areCurvePointsEqual(moved, active.currentPoints)) return false;
+    active.currentPoints = moved;
+    options.onDraft(moved, active.index);
+    return true;
+  };
+
+  const end = (pointerId: number): boolean => {
+    const active = session;
+    if (!active || !matchesActivePointerId(active.pointerId, pointerId)) return false;
+    session = null;
+    active.cleanupAbort();
+    options.onRelease?.(active.pointerId, active.captured);
+    options.onDraft(null, active.index);
+    if (!areCurvePointsEqual(active.currentPoints, active.startPoints)) {
+      options.onCommit(active.channel, active.currentPoints);
+      return true;
+    }
+    return false;
+  };
+
+  const dispose = (): void => {
+    if (session) cancel();
+  };
+
+  return {
+    isDragging,
+    start,
+    setCaptured,
+    move,
+    end,
+    cancel,
+    dispose,
+  };
 }
 
 const SVG_SIZE = 256;
@@ -61,10 +220,68 @@ export function ToneCurveEditor({
 
   const [activeChannel, setActiveChannel] = useState<ToneCurveChannel>("rgb");
   const [selectedPointIndex, setSelectedPointIndex] = useState<number | null>(null);
-  const draggingIndexRef = useRef<number | null>(null);
+  const [draftPoints, setDraftPoints] = useState<CurveControlPoint[] | null>(null);
   const svgRef = useRef<SVGSVGElement>(null);
+  const windowFallbackCleanupRef = useRef<(() => void) | null>(null);
+  const latestCurveRef = useRef(curve);
+  latestCurveRef.current = curve;
+  const latestCommitRef = useRef(commitCurve);
+  latestCommitRef.current = commitCurve;
 
-  const activePoints = curve[activeChannel];
+  const cleanupWindowFallback = useCallback(() => {
+    if (windowFallbackCleanupRef.current) {
+      const fn = windowFallbackCleanupRef.current;
+      windowFallbackCleanupRef.current = null;
+      fn();
+    }
+  }, []);
+
+  const dragControllerRef = useRef<ReturnType<typeof createToneCurveDragController> | null>(null);
+  if (!dragControllerRef.current) {
+    dragControllerRef.current = createToneCurveDragController({
+      onDraft: (pts, selIdx) => {
+        setDraftPoints(pts);
+        if (selIdx !== undefined) {
+          setSelectedPointIndex(selIdx);
+        }
+      },
+      onCommit: (channel, pts) => {
+        const current = latestCurveRef.current;
+        if (areCurvePointsEqual(pts, current[channel])) return;
+        latestCommitRef.current({
+          ...current,
+          [channel]: pts,
+        });
+      },
+      onRelease: (pointerId, captured) => {
+        cleanupWindowFallback();
+        if (captured) {
+          releasePointerCaptureSafely(svgRef.current, pointerId);
+        }
+      },
+    });
+  }
+
+  useEffect(() => {
+    return () => {
+      cleanupWindowFallback();
+      dragControllerRef.current?.dispose();
+    };
+  }, [cleanupWindowFallback]);
+
+  // Cancel active drag cleanly if controlledCurve changes externally
+  const prevControlledCurveRef = useRef(controlledCurve);
+  useEffect(() => {
+    if (prevControlledCurveRef.current !== controlledCurve) {
+      prevControlledCurveRef.current = controlledCurve;
+      if (dragControllerRef.current?.isDragging()) {
+        dragControllerRef.current.cancel();
+      }
+    }
+  }, [controlledCurve]);
+
+  const committedActivePoints = curve[activeChannel];
+  const activePoints = draftPoints ?? committedActivePoints;
   const channelMeta =
     TONE_CURVE_CHANNELS.find((ch) => ch.id === activeChannel) ?? TONE_CURVE_CHANNELS[0];
 
@@ -100,7 +317,39 @@ export function ToneCurveEditor({
     };
   };
 
+  const attachWindowFallback = (pointerId: number, captured: boolean) => {
+    cleanupWindowFallback();
+    if (typeof window === "undefined") return;
+    const ctrl = dragControllerRef.current;
+    if (!ctrl) return;
+    const onWinMove = (ev: PointerEvent) => {
+      if (!matchesActivePointerId(pointerId, ev.pointerId)) return;
+      ctrl.move(ev.pointerId, pointerToCurvePoint(ev.clientX, ev.clientY));
+    };
+    const onWinUp = (ev: PointerEvent) => {
+      if (!matchesActivePointerId(pointerId, ev.pointerId)) return;
+      ctrl.end(ev.pointerId);
+    };
+    const onWinCancel = (ev: PointerEvent) => {
+      if (!matchesActivePointerId(pointerId, ev.pointerId)) return;
+      ctrl.cancel(ev.pointerId);
+    };
+    if (!captured) {
+      window.addEventListener("pointermove", onWinMove);
+    }
+    window.addEventListener("pointerup", onWinUp);
+    window.addEventListener("pointercancel", onWinCancel);
+    windowFallbackCleanupRef.current = () => {
+      if (!captured) {
+        window.removeEventListener("pointermove", onWinMove);
+      }
+      window.removeEventListener("pointerup", onWinUp);
+      window.removeEventListener("pointercancel", onWinCancel);
+    };
+  };
+
   const updateChannelPoints = (nextPoints: CurveControlPoint[]) => {
+    if (areCurvePointsEqual(nextPoints, curve[activeChannel])) return;
     commitCurve({
       ...curve,
       [activeChannel]: nextPoints,
@@ -113,53 +362,69 @@ export function ToneCurveEditor({
     if ((e.target as Element | null)?.getAttribute("data-curve-point") !== null) {
       return;
     }
+    const ctrl = dragControllerRef.current;
+    if (!ctrl) return;
     const target = pointerToCurvePoint(e.clientX, e.clientY);
-    const { points: nextPoints, index } = upsertToneCurvePoint(activePoints, target);
-    updateChannelPoints(nextPoints);
-    setSelectedPointIndex(index);
-    draggingIndexRef.current = index;
-    e.currentTarget.setPointerCapture(e.pointerId);
+    if (!ctrl.start(e.pointerId, activeChannel, committedActivePoints, target, true, 0, false)) {
+      return;
+    }
+    const captured = trySetPointerCapture(e.currentTarget, e.pointerId);
+    ctrl.setCaptured(e.pointerId, captured);
+    attachWindowFallback(e.pointerId, captured);
   };
 
   const handlePointPointerDown = (e: ReactPointerEvent<SVGCircleElement>, index: number) => {
     if (e.button !== 0) return;
     e.stopPropagation();
-    setSelectedPointIndex(index);
-    draggingIndexRef.current = index;
-    svgRef.current?.setPointerCapture(e.pointerId);
+    const ctrl = dragControllerRef.current;
+    if (!ctrl) return;
+    const pt = committedActivePoints[index];
+    if (!pt) return;
+    if (!ctrl.start(e.pointerId, activeChannel, committedActivePoints, pt, false, index, false)) {
+      return;
+    }
+    const captured = trySetPointerCapture(svgRef.current, e.pointerId);
+    ctrl.setCaptured(e.pointerId, captured);
+    attachWindowFallback(e.pointerId, captured);
   };
 
   const handleSvgPointerMove = (e: ReactPointerEvent<SVGSVGElement>) => {
-    const idx = draggingIndexRef.current;
-    if (idx === null) return;
+    if (!dragControllerRef.current?.isDragging()) return;
     const target = pointerToCurvePoint(e.clientX, e.clientY);
-    const moved = moveToneCurvePoint(activePoints, idx, target);
-    updateChannelPoints(moved);
+    dragControllerRef.current.move(e.pointerId, target);
   };
 
   const handleSvgPointerUp = (e: ReactPointerEvent<SVGSVGElement>) => {
-    if (draggingIndexRef.current !== null) {
-      draggingIndexRef.current = null;
-      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-        e.currentTarget.releasePointerCapture(e.pointerId);
-      }
-    }
+    dragControllerRef.current?.end(e.pointerId);
+  };
+
+  const handleSvgPointerCancel = (e: ReactPointerEvent<SVGSVGElement>) => {
+    dragControllerRef.current?.cancel(e.pointerId);
   };
 
   const handlePointDoubleClick = (index: number) => {
-    if (index <= 0 || index >= activePoints.length - 1) return;
-    const nextPoints = removeToneCurvePoint(activePoints, index);
+    dragControllerRef.current?.cancel();
+    if (index <= 0 || index >= committedActivePoints.length - 1) return;
+    const nextPoints = removeToneCurvePoint(committedActivePoints, index);
     updateChannelPoints(nextPoints);
     setSelectedPointIndex(null);
   };
 
   const handlePresetClick = (presetId: ToneCurvePresetId) => {
-    commitCurve(applyToneCurvePreset(curve, activeChannel, presetId));
+    dragControllerRef.current?.cancel();
+    const nextCurve = applyToneCurvePreset(curve, activeChannel, presetId);
+    if (!areCurveStatesEqual(nextCurve, curve)) {
+      commitCurve(nextCurve);
+    }
     setSelectedPointIndex(null);
   };
 
   const handleResetAll = () => {
-    commitCurve(createDefaultToneCurve());
+    dragControllerRef.current?.cancel();
+    const nextCurve = createDefaultToneCurve();
+    if (!areCurveStatesEqual(nextCurve, curve)) {
+      commitCurve(nextCurve);
+    }
     setSelectedPointIndex(null);
   };
 
@@ -194,6 +459,7 @@ export function ToneCurveEditor({
                 aria-selected={active}
                 data-curve-channel={ch.id}
                 onClick={() => {
+                  dragControllerRef.current?.cancel();
                   setActiveChannel(ch.id);
                   setSelectedPointIndex(null);
                 }}
@@ -238,6 +504,8 @@ export function ToneCurveEditor({
           onPointerDown={handleSvgPointerDown}
           onPointerMove={handleSvgPointerMove}
           onPointerUp={handleSvgPointerUp}
+          onPointerCancel={handleSvgPointerCancel}
+          onLostPointerCapture={handleSvgPointerCancel}
           className="block h-[164px] w-full cursor-crosshair touch-none select-none"
         >
           {/* Outer 0..256 Frame */}
@@ -303,7 +571,8 @@ export function ToneCurveEditor({
             const isEndpoint = index === 0 || index === activePoints.length - 1;
             return (
               <circle
-                key={`${activeChannel}-${pt.x}`}
+                // biome-ignore lint/suspicious/noArrayIndexKey: 制御点は x 昇順を保つため、横ドラッグ中のフォーカス・ポインター維持にスロット順キーが必要
+                key={`${activeChannel}-${index}`}
                 role="slider"
                 tabIndex={0}
                 aria-label={`トーンカーブ制御点 入力${pt.x} 出力${pt.y}`}
@@ -323,12 +592,15 @@ export function ToneCurveEditor({
                   handlePointDoubleClick(index);
                 }}
                 onKeyDown={(e) => {
+                  if (isImeComposingKeyEvent(e)) return;
                   if (e.key === "ArrowUp" || e.key === "ArrowDown") {
                     e.preventDefault();
                     const delta = e.key === "ArrowUp" ? 4 : -4;
-                    updateChannelPoints(
-                      moveToneCurvePoint(activePoints, index, { x: pt.x, y: pt.y + delta }),
-                    );
+                    const moved = moveToneCurvePoint(committedActivePoints, index, {
+                      x: pt.x,
+                      y: pt.y + delta,
+                    });
+                    updateChannelPoints(moved);
                   } else if ((e.key === "Delete" || e.key === "Backspace") && !isEndpoint) {
                     e.preventDefault();
                     handlePointDoubleClick(index);
