@@ -412,15 +412,30 @@ impl PresetColorTemplate {
 
     pub fn combine_clamped(&self, other: &Self) -> Self {
         Self {
-            exposure: (self.exposure + other.exposure).clamp(-5.0, 5.0),
-            contrast: (self.contrast + other.contrast).clamp(-1.0, 1.0),
-            highlights: (self.highlights + other.highlights).clamp(-1.0, 1.0),
-            shadows: (self.shadows + other.shadows).clamp(-1.0, 1.0),
-            saturation: (self.saturation + other.saturation).clamp(-1.0, 1.0),
-            temperature: (self.temperature + other.temperature).clamp(-1.0, 1.0),
-            tint: (self.tint + other.tint).clamp(-1.0, 1.0),
+            exposure: add_clamped_finite(self.exposure, other.exposure, -5.0, 5.0),
+            contrast: add_clamped_finite(self.contrast, other.contrast, -1.0, 1.0),
+            highlights: add_clamped_finite(self.highlights, other.highlights, -1.0, 1.0),
+            shadows: add_clamped_finite(self.shadows, other.shadows, -1.0, 1.0),
+            saturation: add_clamped_finite(self.saturation, other.saturation, -1.0, 1.0),
+            temperature: add_clamped_finite(self.temperature, other.temperature, -1.0, 1.0),
+            tint: add_clamped_finite(self.tint, other.tint, -1.0, 1.0),
         }
     }
+}
+
+#[inline]
+fn finite_or(value: f64, fallback: f64) -> f64 {
+    if value.is_finite() {
+        value
+    } else {
+        fallback
+    }
+}
+
+#[inline]
+fn add_clamped_finite(a: f64, b: f64, min: f64, max: f64) -> f64 {
+    let sum = finite_or(a, 0.0) + finite_or(b, 0.0);
+    finite_or(sum, 0.0).clamp(min, max)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
