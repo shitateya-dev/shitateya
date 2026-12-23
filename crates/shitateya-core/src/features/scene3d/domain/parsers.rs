@@ -27,15 +27,71 @@ const GLTF_MODE_TRIANGLE_FAN: u32 = 6;
 const STL_WELD_EPSILON: f32 = 1e-5;
 const STL_CREASE_ANGLE_DEG: f32 = 45.0;
 
+const OBJ_MTL_EXTENSIONS: &[&str] = &[".mtl"];
+const MTL_TEXTURE_EXTENSIONS: &[&str] = &[
+    ".png", ".jpg", ".jpeg", ".webp", ".tga", ".bmp", ".tif", ".tiff", ".exr", ".hdr", ".dds",
+    ".ktx", ".ktx2",
+];
+
+fn ends_with_any_ext_ignore_case(value: &str, exts: &[&str]) -> bool {
+    let trimmed = value.trim_end();
+    exts.iter().any(|ext| {
+        trimmed.len() >= ext.len()
+            && trimmed.is_char_boundary(trimmed.len() - ext.len())
+            && trimmed[trimmed.len() - ext.len()..].eq_ignore_ascii_case(ext)
+    })
+}
+
+/// Preserves `#` characters that belong to filenames while removing only trailing `#`
+/// inline comments that appear after whitespace following a known companion extension.
+fn strip_wavefront_inline_comment<'a>(raw: &'a str, known_exts: &[&str]) -> &'a str {
+    let trimmed = raw.trim();
+    for (idx, ch) in trimmed.char_indices() {
+        if ch != '#' {
+            continue;
+        }
+        let before = &trimmed[..idx];
+        if !before.chars().next_back().is_some_and(char::is_whitespace) {
+            continue;
+        }
+        let prefix = before.trim_end();
+        let after = trimmed[idx + 1..].trim_end();
+        if ends_with_any_ext_ignore_case(prefix, known_exts)
+            && !ends_with_any_ext_ignore_case(after, known_exts)
+        {
+            return prefix;
+        }
+    }
+    trimmed
+}
+
+/// Splits off the first whitespace-delimited token while preserving the exact remaining slice.
+fn split_first_token_preserve_rest(input: &str) -> Option<(&str, &str)> {
+    let trimmed = input.trim_start();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let end = trimmed
+        .char_indices()
+        .find(|(_, ch)| ch.is_whitespace())
+        .map_or(trimmed.len(), |(idx, _)| idx);
+    Some((&trimmed[..end], &trimmed[end..]))
+}
+
 /// Extracts referenced `.mtl` library paths declared via `mtllib` lines in an OBJ source.
 pub fn extract_obj_mtllibs(source: &str) -> Vec<String> {
     let mut libs = Vec::new();
     for raw_line in source.lines() {
-        let line = raw_line.split('#').next().unwrap_or("").trim();
+        let line = raw_line.trim_start();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
         if let Some(rest) = line.strip_prefix("mtllib") {
-            let trimmed = rest.trim();
-            if !trimmed.is_empty() && rest.chars().next().is_some_and(char::is_whitespace) {
-                libs.push(trimmed.to_string());
+            if rest.chars().next().is_some_and(char::is_whitespace) {
+                let candidate = strip_wavefront_inline_comment(rest, OBJ_MTL_EXTENSIONS);
+                if !candidate.is_empty() {
+                    libs.push(candidate.to_string());
+                }
             }
         }
     }
@@ -152,20 +208,24 @@ pub fn extract_mtl_map_kd_paths(source: &str) -> BTreeMap<String, String> {
     let mut current_name: Option<String> = None;
 
     for raw_line in source.lines() {
-        let line = raw_line.split('#').next().unwrap_or("").trim();
-        if line.is_empty() {
+        let line = raw_line.trim_start();
+        if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        let mut tokens = line.split_whitespace();
-        let Some(tag) = tokens.next() else {
+        let Some((tag, rest)) = split_first_token_preserve_rest(line) else {
             continue;
         };
         if tag == "newmtl" {
-            let name = tokens.collect::<Vec<_>>().join(" ");
+            let name = rest
+                .split('#')
+                .next()
+                .unwrap_or("")
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
             current_name = (!name.is_empty()).then_some(name);
         } else if tag.eq_ignore_ascii_case("map_Kd") {
             if let Some(ref name) = current_name {
-                let rest = line[tag.len()..].trim();
                 if let Some(path) = parse_mtl_texture_path(rest) {
                     out.insert(name.clone(), path);
                 }
@@ -176,35 +236,51 @@ pub fn extract_mtl_map_kd_paths(source: &str) -> BTreeMap<String, String> {
 }
 
 fn parse_mtl_texture_path(rest: &str) -> Option<String> {
-    let tokens: Vec<&str> = rest.split_whitespace().collect();
-    if tokens.is_empty() {
-        return None;
-    }
-    let mut i = 0;
-    while i < tokens.len() {
-        match tokens[i] {
-            "-blendu" | "-blendv" | "-clamp" | "-imfchan" | "-bm" | "-texres" => {
-                i += 2;
+    let mut cursor = rest.trim_start();
+    while let Some((tok, tail)) = split_first_token_preserve_rest(cursor) {
+        match tok {
+            "-blendu" | "-blendv" | "-bm" | "-boost" | "-cc" | "-clamp" | "-imfchan"
+            | "-texres" => {
+                if let Some((_, after_val)) = split_first_token_preserve_rest(tail) {
+                    cursor = after_val.trim_start();
+                } else {
+                    return None;
+                }
             }
             "-mm" => {
-                i += 3;
+                let mut next = tail;
+                let mut skipped = 0;
+                while skipped < 2 {
+                    if let Some((_, after_val)) = split_first_token_preserve_rest(next) {
+                        next = after_val;
+                        skipped += 1;
+                    } else {
+                        return None;
+                    }
+                }
+                cursor = next.trim_start();
             }
             "-o" | "-s" | "-t" => {
-                i += 1;
+                let mut next = tail;
                 let mut consumed = 0;
-                while i < tokens.len() && consumed < 3 && tokens[i].parse::<f32>().is_ok() {
-                    i += 1;
-                    consumed += 1;
+                while consumed < 3 {
+                    let Some((num_tok, after_num)) = split_first_token_preserve_rest(next) else {
+                        break;
+                    };
+                    if num_tok.parse::<f32>().is_ok_and(f32::is_finite) {
+                        next = after_num;
+                        consumed += 1;
+                    } else {
+                        break;
+                    }
                 }
+                cursor = next.trim_start();
             }
             _ => break,
         }
     }
-    if i >= tokens.len() {
-        return None;
-    }
-    let path = tokens[i..].join(" ");
-    (!path.is_empty()).then_some(path)
+    let path = strip_wavefront_inline_comment(cursor, MTL_TEXTURE_EXTENSIONS);
+    (!path.is_empty()).then(|| path.to_string())
 }
 
 /// Parses an `.mtl` library and decodes any referenced `map_Kd` diffuse textures via `load_texture`.
