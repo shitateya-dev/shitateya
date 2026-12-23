@@ -39,6 +39,8 @@ export interface FilmLookSpec {
   readonly monochrome?: boolean;
 }
 
+export type FilmLookParams = Omit<FilmLookSpec, "enabled" | "presetId">;
+
 export interface FilmGrainSizeOption {
   readonly id: FilmGrainSize;
   readonly label: string;
@@ -336,6 +338,186 @@ export function normalizeFilmLookSpec(raw: unknown): FilmLookSpec {
     vignette: roundTo(clampFinite(obj.vignette, 0, 1, 0), 3),
     splitTone: roundTo(clampFinite(obj.splitTone, -1, 1, presetId === "cinema_2383" ? 0.68 : 0), 3),
     monochrome: typeof obj.monochrome === "boolean" ? obj.monochrome : presetId === "silver_bw",
+  };
+}
+
+export function extractFilmLookParams(spec: FilmLookSpec): FilmLookParams {
+  const n = normalizeFilmLookSpec(spec);
+  return {
+    halationStrength: n.halationStrength,
+    halationThreshold: n.halationThreshold,
+    halationSpread: n.halationSpread,
+    halationHueShift: n.halationHueShift,
+    bloomStrength: n.bloomStrength,
+    bloomRadius: n.bloomRadius,
+    grainAmount: n.grainAmount,
+    grainSize: n.grainSize,
+    warmth: n.warmth,
+    shadowFade: n.shadowFade,
+    vignette: n.vignette,
+    splitTone: n.splitTone ?? 0,
+    monochrome: Boolean(n.monochrome),
+  };
+}
+
+export function cloneFilmLookParams(params: FilmLookParams): FilmLookParams {
+  return {
+    halationStrength: params.halationStrength,
+    halationThreshold: params.halationThreshold,
+    halationSpread: params.halationSpread,
+    halationHueShift: params.halationHueShift,
+    bloomStrength: params.bloomStrength,
+    bloomRadius: params.bloomRadius,
+    grainAmount: params.grainAmount,
+    grainSize: params.grainSize,
+    warmth: params.warmth,
+    shadowFade: params.shadowFade,
+    vignette: params.vignette,
+    splitTone: params.splitTone ?? 0,
+    monochrome: Boolean(params.monochrome),
+  };
+}
+
+export function areFilmLookSpecsEqual(a: FilmLookSpec, b: FilmLookSpec): boolean {
+  return (
+    a.enabled === b.enabled &&
+    a.presetId === b.presetId &&
+    a.grainSize === b.grainSize &&
+    Boolean(a.monochrome) === Boolean(b.monochrome) &&
+    Math.abs(a.halationStrength - b.halationStrength) < 1e-4 &&
+    Math.abs(a.halationThreshold - b.halationThreshold) < 1e-4 &&
+    Math.abs(a.halationSpread - b.halationSpread) < 1e-4 &&
+    Math.abs(a.halationHueShift - b.halationHueShift) < 0.05 &&
+    Math.abs(a.bloomStrength - b.bloomStrength) < 1e-4 &&
+    Math.abs(a.bloomRadius - b.bloomRadius) < 1e-4 &&
+    Math.abs(a.grainAmount - b.grainAmount) < 1e-4 &&
+    Math.abs(a.warmth - b.warmth) < 1e-4 &&
+    Math.abs(a.shadowFade - b.shadowFade) < 1e-4 &&
+    Math.abs(a.vignette - b.vignette) < 1e-4 &&
+    Math.abs((a.splitTone ?? 0) - (b.splitTone ?? 0)) < 1e-4
+  );
+}
+
+export function countFilmLookSpecDiffFields(a: FilmLookSpec, b: FilmLookSpec): number {
+  let count = 0;
+  if (a.enabled !== b.enabled) count += 1;
+  if (Math.abs(a.halationStrength - b.halationStrength) >= 0.005) count += 1;
+  if (Math.abs(a.halationThreshold - b.halationThreshold) >= 0.005) count += 1;
+  if (Math.abs(a.halationSpread - b.halationSpread) >= 0.005) count += 1;
+  if (Math.abs(a.halationHueShift - b.halationHueShift) >= 0.5) count += 1;
+  if (Math.abs(a.bloomStrength - b.bloomStrength) >= 0.005) count += 1;
+  if (Math.abs(a.bloomRadius - b.bloomRadius) >= 0.005) count += 1;
+  if (Math.abs(a.grainAmount - b.grainAmount) >= 0.005) count += 1;
+  if (a.grainSize !== b.grainSize) count += 1;
+  if (Math.abs(a.warmth - b.warmth) >= 0.005) count += 1;
+  if (Math.abs(a.shadowFade - b.shadowFade) >= 0.005) count += 1;
+  if (Math.abs(a.vignette - b.vignette) >= 0.005) count += 1;
+  if (Math.abs((a.splitTone ?? 0) - (b.splitTone ?? 0)) >= 0.005) count += 1;
+  if (Boolean(a.monochrome) !== Boolean(b.monochrome)) count += 1;
+  return count;
+}
+
+export function sanitizeFilmLookParamsWithAudit(raw: unknown): {
+  params: FilmLookParams;
+  adjusted: boolean;
+} {
+  if (!raw || typeof raw !== "object") {
+    return {
+      params: extractFilmLookParams(DEFAULT_FILM_LOOK_SPEC),
+      adjusted: true,
+    };
+  }
+  const obj = raw as Record<string, unknown>;
+  let adjusted = false;
+
+  const checkNum = (
+    key: string,
+    min: number,
+    max: number,
+    fallback: number,
+    digits = 3,
+  ): number => {
+    const val = obj[key];
+    if (typeof val !== "number" || !Number.isFinite(val) || val < min || val > max) {
+      adjusted = true;
+      return roundTo(clampFinite(val, min, max, fallback), digits);
+    }
+    return roundTo(val, digits);
+  };
+
+  const halationStrength = checkNum("halationStrength", 0, 1, 0, 3);
+  const halationThreshold = checkNum(
+    "halationThreshold",
+    MIN_HALATION_THRESHOLD,
+    MAX_HALATION_THRESHOLD,
+    DEFAULT_FILM_LOOK_SPEC.halationThreshold,
+    3,
+  );
+  const halationSpread = checkNum(
+    "halationSpread",
+    MIN_HALATION_SPREAD,
+    MAX_HALATION_SPREAD,
+    DEFAULT_FILM_LOOK_SPEC.halationSpread,
+    3,
+  );
+  const halationHueShift = checkNum(
+    "halationHueShift",
+    MIN_HALATION_HUE_SHIFT,
+    MAX_HALATION_HUE_SHIFT,
+    0,
+    1,
+  );
+  const bloomStrength = checkNum("bloomStrength", 0, 1, 0, 3);
+  const bloomRadius = checkNum(
+    "bloomRadius",
+    MIN_BLOOM_RADIUS,
+    MAX_BLOOM_RADIUS,
+    DEFAULT_FILM_LOOK_SPEC.bloomRadius,
+    3,
+  );
+  const grainAmount = checkNum("grainAmount", 0, 1, 0, 3);
+  const rawGrain = obj.grainSize;
+  const grainSize: FilmGrainSize =
+    typeof rawGrain === "string" && VALID_GRAIN_SIZES.has(rawGrain as FilmGrainSize)
+      ? (rawGrain as FilmGrainSize)
+      : (() => {
+          adjusted = true;
+          return DEFAULT_FILM_LOOK_SPEC.grainSize;
+        })();
+  const warmth = checkNum("warmth", -1, 1, 0, 3);
+  const shadowFade = checkNum("shadowFade", 0, MAX_SHADOW_FADE, 0, 3);
+  const vignette = checkNum("vignette", 0, 1, 0, 3);
+
+  let splitTone = 0;
+  if (obj.splitTone !== undefined) {
+    splitTone = checkNum("splitTone", -1, 1, 0, 3);
+  }
+  let monochrome = false;
+  if (obj.monochrome !== undefined) {
+    if (typeof obj.monochrome === "boolean") {
+      monochrome = obj.monochrome;
+    } else {
+      adjusted = true;
+    }
+  }
+
+  return {
+    params: {
+      halationStrength,
+      halationThreshold,
+      halationSpread,
+      halationHueShift,
+      bloomStrength,
+      bloomRadius,
+      grainAmount,
+      grainSize,
+      warmth,
+      shadowFade,
+      vignette,
+      splitTone,
+      monochrome,
+    },
+    adjusted,
   };
 }
 
