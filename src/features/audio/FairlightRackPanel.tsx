@@ -49,6 +49,7 @@ import { getRecoveryState } from "../recovery/recoveryStore";
 import { AudioAutomationEnvelopePanel } from "./AudioAutomationEnvelopePanel";
 import { AudioSpatialPitchPanel } from "./AudioSpatialPitchPanel";
 import { AudioSpectrumPhasePanel } from "./AudioSpectrumPhasePanel";
+import { AudioStemsExportPanel } from "./AudioStemsExportPanel";
 import {
   type Audio3dIpcBridge,
   formatAudio3dIpcError,
@@ -2518,6 +2519,19 @@ export function FairlightRackPanel({
             }
             sampleRate={chain.sampleRateHz}
             targetLabel={targetLabel}
+            compact={compact}
+          />
+          <AudioStemsExportPanel
+            projectId={projectId}
+            projectName={targetLabel}
+            tracks={resolvedMixerState.tracks}
+            buses={resolvedMixerState.buses}
+            masterGainDb={resolvedMixerState.buses.master.gainDb}
+            masterMuted={resolvedMixerState.buses.master.muted}
+            ducking={resolvedMixerState.ducking}
+            sampleRateHz={chain.sampleRateHz}
+            durationSec={Math.max(0.5, Math.min(10, effectiveDurationMs / 1000))}
+            audioContextFactory={audioContextFactory}
             compact={compact}
           />
         </div>
