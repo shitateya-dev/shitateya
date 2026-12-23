@@ -240,9 +240,21 @@ export function PerspectiveRulerPanel({
     });
   }, [isLocked, presetNameDraft, presetNoteDraft, projectId, storage]);
 
+  const guardActionKeyDown = useCallback(
+    (ev: KeyboardEvent<HTMLButtonElement | HTMLInputElement>) => {
+      if (isImeComposingKeyEvent(ev) || ev.repeat) {
+        ev.preventDefault();
+      }
+    },
+    [],
+  );
+
   const handlePresetNameKeyDown = useCallback(
     (ev: KeyboardEvent<HTMLInputElement>) => {
-      if (isImeComposingKeyEvent(ev) || ev.repeat) return;
+      if (isImeComposingKeyEvent(ev) || ev.repeat) {
+        ev.preventDefault();
+        return;
+      }
       if (ev.key === "Enter") {
         ev.preventDefault();
         handleSavePreset();
@@ -381,6 +393,7 @@ export function PerspectiveRulerPanel({
             data-testid="persp-ruler-undo-btn"
             disabled={isLocked || undoStack.length === 0}
             aria-label="定規変更を元に戻す"
+            onKeyDown={guardActionKeyDown}
             onClick={() => {
               const res = perspectiveRulerActions.undo(projectId, storage);
               if (!res.ok && res.error) {
@@ -397,6 +410,7 @@ export function PerspectiveRulerPanel({
             data-testid="persp-ruler-redo-btn"
             disabled={isLocked || redoStack.length === 0}
             aria-label="定規変更をやり直す"
+            onKeyDown={guardActionKeyDown}
             onClick={() => {
               const res = perspectiveRulerActions.redo(projectId, storage);
               if (!res.ok && res.error) {
@@ -442,8 +456,8 @@ export function PerspectiveRulerPanel({
         </div>
       </div>
 
-      {/* Single feedback / alert region */}
-      {(feedback || loadCorrupted) && (
+      {/* Single feedback / alert region (hidden when locked/disabled) */}
+      {!isLocked && (feedback || loadCorrupted) && (
         <div
           role={feedback?.tone === "error" || loadCorrupted ? "alert" : "status"}
           data-testid="persp-ruler-feedback"
@@ -787,6 +801,7 @@ export function PerspectiveRulerPanel({
             max={SYM_CENTER_MAX}
             step={0.05}
             value={s.symmetry.center.x}
+            onKeyDown={guardActionKeyDown}
             onChange={(ev) => {
               const v = Number(ev.target.value);
               if (!Number.isFinite(v)) return;
@@ -812,6 +827,7 @@ export function PerspectiveRulerPanel({
             max={SYM_CENTER_MAX}
             step={0.05}
             value={s.symmetry.center.y}
+            onKeyDown={guardActionKeyDown}
             onChange={(ev) => {
               const v = Number(ev.target.value);
               if (!Number.isFinite(v)) return;
@@ -980,28 +996,41 @@ export function PerspectiveRulerPanel({
           ))}
         </div>
 
-        <div className="flex items-center gap-1 pt-0.5">
+        <div className="flex flex-col gap-1 pt-0.5">
+          <div className="flex items-center gap-1">
+            <input
+              type="text"
+              data-testid="persp-ruler-preset-name-input"
+              disabled={isLocked}
+              aria-invalid={feedback?.source === "preset" && feedback.tone === "error"}
+              placeholder="カスタム名（1〜48文字）"
+              value={presetNameDraft}
+              onChange={(ev) => setPresetNameDraft(ev.target.value)}
+              onKeyDown={handlePresetNameKeyDown}
+              className={INPUT_BASE}
+            />
+            <button
+              type="button"
+              data-testid="persp-ruler-preset-save-btn"
+              disabled={isLocked}
+              onKeyDown={guardActionKeyDown}
+              onClick={handleSavePreset}
+              className={`${BTN_BASE} shrink-0`}
+            >
+              <BookmarkPlus className="h-3 w-3" />
+              <span>保存</span>
+            </button>
+          </div>
           <input
             type="text"
-            data-testid="persp-ruler-preset-name-input"
+            data-testid="persp-ruler-preset-note-input"
             disabled={isLocked}
-            aria-invalid={feedback?.source === "preset" && feedback.tone === "error"}
-            placeholder="カスタム名（1〜48文字）"
-            value={presetNameDraft}
-            onChange={(ev) => setPresetNameDraft(ev.target.value)}
+            placeholder="任意メモ（CSV・Markdown出力に反映）"
+            value={presetNoteDraft}
+            onChange={(ev) => setPresetNoteDraft(ev.target.value)}
             onKeyDown={handlePresetNameKeyDown}
             className={INPUT_BASE}
           />
-          <button
-            type="button"
-            data-testid="persp-ruler-preset-save-btn"
-            disabled={isLocked}
-            onClick={handleSavePreset}
-            className={`${BTN_BASE} shrink-0`}
-          >
-            <BookmarkPlus className="h-3 w-3" />
-            <span>保存</span>
-          </button>
         </div>
 
         {data.customPresets.length > 0 && (
@@ -1030,6 +1059,7 @@ export function PerspectiveRulerPanel({
                   data-testid={`persp-ruler-delete-preset-${preset.id}`}
                   disabled={isLocked}
                   aria-label={`プリセット「${preset.name}」を削除`}
+                  onKeyDown={guardActionKeyDown}
                   onClick={() => {
                     const res = perspectiveRulerActions.deleteCustomPreset(
                       projectId,
@@ -1172,6 +1202,7 @@ export function PerspectiveRulerPanel({
             type="button"
             data-testid="persp-ruler-import-apply-btn"
             disabled={isLocked || importText.trim().length === 0}
+            onKeyDown={guardActionKeyDown}
             onClick={handleImportJson}
             className={BTN_ACTIVE}
           >

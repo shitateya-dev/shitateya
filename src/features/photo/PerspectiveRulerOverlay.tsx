@@ -40,6 +40,7 @@ import {
 export type RulerDragTarget = "vp1" | "vp2" | "vp3" | "horizon" | "sym_center";
 
 export interface PerspectiveRulerOverlayProps {
+  readonly projectId?: string | null;
   readonly settings: PerspectiveRulerSettings;
   readonly canvasWidth: number;
   readonly canvasHeight: number;
@@ -53,10 +54,11 @@ export interface PerspectiveRulerOverlayProps {
 interface ActiveDragState {
   readonly target: RulerDragTarget;
   readonly pointerId: number;
+  readonly projectId: string | null;
   readonly preDragSettings: PerspectiveRulerSettings;
   latestSettings: PerspectiveRulerSettings;
   cleanupAbort: (() => void) | null;
-  unregisterEsc: (() => void) | null;
+  cleanupWindowListeners: (() => void) | null;
 }
 
 function clamp(v: number, min: number, max: number): number {
@@ -72,6 +74,7 @@ function toViewY(ny: number, h: number): number {
 }
 
 export function PerspectiveRulerOverlay({
+  projectId = null,
   settings,
   canvasWidth,
   canvasHeight,
@@ -84,9 +87,10 @@ export function PerspectiveRulerOverlay({
   const rootRef = useRef<HTMLDivElement | null>(null);
   const dragRef = useRef<ActiveDragState | null>(null);
   const [draftSettings, setDraftSettings] = useState<PerspectiveRulerSettings | null>(null);
-  const [draggingTarget, setDraggingTarget] = useState<RulerDragTarget | null>(null);
   const [hoverSnap, setHoverSnap] = useState<PerspectiveSnapResult | null>(null);
   const lastHoverPtRef = useRef<NormalizedPoint | null>(null);
+  const projectIdRef = useRef<string | null>(projectId);
+  projectIdRef.current = projectId;
 
   const w = Math.max(1, Number.isFinite(canvasWidth) ? canvasWidth : 1920);
   const h = Math.max(1, Number.isFinite(canvasHeight) ? canvasHeight : 1080);
@@ -100,12 +104,12 @@ export function PerspectiveRulerOverlay({
     (commit: boolean) => {
       const active = dragRef.current;
       if (!active) return;
+      // Clear ref FIRST so any synchronous lostpointercapture cannot cancel a valid commit
       dragRef.current = null;
+      active.cleanupWindowListeners?.();
       active.cleanupAbort?.();
-      active.unregisterEsc?.();
-      setDraggingTarget(null);
       setDraftSettings(null);
-      if (commit) {
+      if (commit && active.projectId === projectIdRef.current) {
         onCommitSettings(active.latestSettings);
       } else {
         onCancelDrag?.();
@@ -114,22 +118,28 @@ export function PerspectiveRulerOverlay({
     [onCommitSettings, onCancelDrag],
   );
 
-  // Cancel any in-progress drag when locked, disabled, hidden, or unmounted
+  // Cancel any in-progress drag when projectId changes, locked, disabled, hidden, or unmounted
   useEffect(() => {
-    if (disabled || !effective.enabled || !effective.visible || settings.locked) {
-      if (dragRef.current) {
-        stopActiveDrag(false);
-      }
+    const active = dragRef.current;
+    if (
+      active &&
+      (active.projectId !== projectId ||
+        disabled ||
+        !settings.enabled ||
+        !settings.visible ||
+        settings.locked)
+    ) {
+      stopActiveDrag(false);
     }
-  }, [disabled, effective.enabled, effective.visible, settings.locked, stopActiveDrag]);
+  }, [projectId, disabled, settings.enabled, settings.visible, settings.locked, stopActiveDrag]);
 
   useEffect(() => {
     return () => {
       if (dragRef.current) {
         const active = dragRef.current;
         dragRef.current = null;
+        active.cleanupWindowListeners?.();
         active.cleanupAbort?.();
-        active.unregisterEsc?.();
       }
     };
   }, []);
@@ -187,44 +197,12 @@ export function PerspectiveRulerOverlay({
         ...base,
         perspective: {
           ...base.perspective,
-          horizonAngleDeg: clampedDeg,
+          horizonAngleDeg: Object.is(clampedDeg, -0) ? 0 : clampedDeg,
         },
       };
     },
     [w, h],
   );
-
-  // Window pointer fallback listeners while dragging
-  useEffect(() => {
-    if (!draggingTarget) return;
-    const onMove = (ev: PointerEvent) => {
-      const active = dragRef.current;
-      if (!active || !matchesActivePointerId(active.pointerId, ev.pointerId)) return;
-      const norm = clientToNorm(ev.clientX, ev.clientY);
-      if (!norm) return;
-      const next = applyDragPoint(active.target, active.preDragSettings, norm);
-      active.latestSettings = next;
-      setDraftSettings(next);
-    };
-    const onUp = (ev: PointerEvent) => {
-      const active = dragRef.current;
-      if (!active || !matchesActivePointerId(active.pointerId, ev.pointerId)) return;
-      stopActiveDrag(true);
-    };
-    const onCancel = (ev: PointerEvent) => {
-      const active = dragRef.current;
-      if (!active || !matchesActivePointerId(active.pointerId, ev.pointerId)) return;
-      stopActiveDrag(false);
-    };
-    window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp);
-    window.addEventListener("pointercancel", onCancel);
-    return () => {
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
-      window.removeEventListener("pointercancel", onCancel);
-    };
-  }, [applyDragPoint, clientToNorm, draggingTarget, stopActiveDrag]);
 
   const startHandleDrag = useCallback(
     (target: RulerDragTarget, ev: ReactPointerEvent<HTMLElement | SVGElement>) => {
@@ -245,26 +223,61 @@ export function PerspectiveRulerOverlay({
         onCancel: () => stopActiveDrag(false),
       });
 
+      // Attach window fallback listeners synchronously so zero initial move events are dropped
+      const onWinMove = (moveEv: PointerEvent) => {
+        const active = dragRef.current;
+        if (!active || !matchesActivePointerId(active.pointerId, moveEv.pointerId)) return;
+        const norm = clientToNorm(moveEv.clientX, moveEv.clientY);
+        if (!norm) return;
+        const next = applyDragPoint(active.target, active.preDragSettings, norm);
+        active.latestSettings = next;
+        setDraftSettings(next);
+      };
+      const onWinUp = (upEv: PointerEvent) => {
+        const active = dragRef.current;
+        if (!active || !matchesActivePointerId(active.pointerId, upEv.pointerId)) return;
+        stopActiveDrag(true);
+      };
+      const onWinCancel = (cancelEv: PointerEvent) => {
+        const active = dragRef.current;
+        if (!active || !matchesActivePointerId(active.pointerId, cancelEv.pointerId)) return;
+        stopActiveDrag(false);
+      };
+      const cleanupWindowListeners =
+        typeof window !== "undefined"
+          ? (() => {
+              window.addEventListener("pointermove", onWinMove);
+              window.addEventListener("pointerup", onWinUp);
+              window.addEventListener("pointercancel", onWinCancel);
+              return () => {
+                window.removeEventListener("pointermove", onWinMove);
+                window.removeEventListener("pointerup", onWinUp);
+                window.removeEventListener("pointercancel", onWinCancel);
+              };
+            })()
+          : null;
+
       dragRef.current = {
         target,
         pointerId,
+        projectId: projectIdRef.current,
         preDragSettings: preDrag,
         latestSettings: preDrag,
         cleanupAbort,
-        unregisterEsc: null,
+        cleanupWindowListeners,
       };
-      setDraggingTarget(target);
       setDraftSettings(preDrag);
     },
-    [isLockedOrDisabled, settings, stopActiveDrag],
+    [applyDragPoint, clientToNorm, isLockedOrDisabled, settings, stopActiveDrag],
   );
 
   const handlePointerRelease = useCallback(
     (ev: ReactPointerEvent<HTMLElement | SVGElement>) => {
       const active = dragRef.current;
       if (!active || !matchesActivePointerId(active.pointerId, ev.pointerId)) return;
-      releasePointerCaptureSafely(ev.currentTarget, ev.pointerId);
+      // Commit & clear dragRef BEFORE releasing pointer capture so synchronous lostpointercapture cannot cancel
       stopActiveDrag(true);
+      releasePointerCaptureSafely(ev.currentTarget, ev.pointerId);
     },
     [stopActiveDrag],
   );

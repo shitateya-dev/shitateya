@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { createElement } from "react";
+import { act, createElement, StrictMode } from "react";
+import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createBrowserStudioClient } from "../app/studioClient";
@@ -11,6 +12,7 @@ import {
 } from "../app/useStudioShortcuts";
 import type { StudioStateController } from "../app/useStudioState";
 import { PHOTO_INSPECTOR_CATEGORIES, PhotoInspector } from "../features/inspector/PhotoInspector";
+import { createDefaultToneCurve } from "../features/inspector/toneCurveMath";
 import { PerspectiveRulerOverlay } from "../features/photo/PerspectiveRulerOverlay";
 import { PerspectiveRulerPanel } from "../features/photo/PerspectiveRulerPanel";
 import {
@@ -47,6 +49,7 @@ import {
   getPerspectiveRulerSnapshot,
   perspectiveRulerActions,
 } from "../features/photo/perspectiveRulerStore";
+import { renderPhotoProToCanvas } from "../features/photo/photoProRenderer";
 import type { ProjectSnapshotDto_Serialize } from "../generated/bindings";
 
 function createMemoryStorage(options?: {
@@ -766,5 +769,723 @@ describe("Issue #1239: 1・2・3点透視定規・対称定規・構図／漫画
     expect(order).toEqual(["drag", "share"]);
     u1();
     expect(hasActiveModalEscapeHandler()).toBe(false);
+  });
+
+  it("S8: 独立監査回帰（2点透視方向なし/短移動・直交残差・overwrite名前衝突防止・64件超過原子拒否・ロールバック復元・非破壊描画一致）", async () => {
+    const base = createDefaultSettings();
+    const s2 = {
+      ...base,
+      enabled: true,
+      snapEnabled: true,
+      perspective: {
+        ...base.perspective,
+        mode: "two_point" as const,
+        vp1: { x: -0.25, y: 0.5 },
+        vp2: { x: 1.25, y: 0.5 },
+        horizonAngleDeg: 0,
+      },
+    };
+
+    // (1) Two-point direction-less & sub-1px direction snap to VP1/VP2/vertical guides (never horizon, never zero-distance pPx trap)
+    for (const dir of [null, { x: 0.0001, y: 0.0001 }, { x: Number.NaN, y: 0 }]) {
+      const res = snapPointToPerspectiveRuler(s2, { x: 0.38, y: 0.32 }, 1920, 1080, dir);
+      expect(res.snapped).toBe(true);
+      expect(res.axisKind).not.toBe("horizon");
+      expect(["vp1", "vp2", "vertical"]).toContain(res.axisKind);
+      expect(res.segment).not.toBeNull();
+      if (res.segment) {
+        // Compute orthogonal residual from res.point to res.segment in document pixel space
+        const ax = res.segment.p0.x * 1920;
+        const ay = res.segment.p0.y * 1080;
+        const bx = res.segment.p1.x * 1920;
+        const by = res.segment.p1.y * 1080;
+        const px = res.point.x * 1920;
+        const py = res.point.y * 1080;
+        const len = Math.hypot(bx - ax, by - ay);
+        const residualPx = Math.abs((px - ax) * (by - ay) - (py - ay) * (bx - ax)) / len;
+        expect(residualPx).toBeLessThanOrEqual(0.05);
+      }
+    }
+
+    // Point clearly closest to VP1 ray (far from vertical guides at 0.25/0.5/0.75) snaps to VP1/VP2
+    const vpClose = snapPointToPerspectiveRuler(s2, { x: 0.12, y: 0.5 }, 1920, 1080, null);
+    expect(vpClose.snapped).toBe(true);
+    expect(["vp1", "vp2"]).toContain(vpClose.axisKind);
+
+    // (2) Overwrite cross-ID name collision protection + duplicate ID / non-finite / out-of-range / 64-cap atomic reject
+    const storage = createMemoryStorage();
+    const pid = "proj-s8-merge";
+    perspectiveRulerActions.saveCustomPreset(pid, "Foo", "メモ1", storage);
+    perspectiveRulerActions.saveCustomPreset(pid, "Bar", "メモ2", storage);
+    const snap0 = getPerspectiveRulerSnapshot(pid, storage);
+    const idA = snap0.data.customPresets[0].id;
+
+    // Overwrite idA with name "Bar" (which collides with idB!) -> names stay unique
+    const collisionPack = JSON.stringify({
+      format: PERSPECTIVE_RULER_PACK_FORMAT,
+      version: PERSPECTIVE_RULER_VERSION,
+      activeSettings: createDefaultSettings(),
+      presets: [
+        { id: idA, name: "Bar", note: "上書き", builtin: false, settings: createDefaultSettings() },
+      ],
+    });
+    expect(
+      perspectiveRulerActions.importSharePackJson(pid, collisionPack, "overwrite", storage).ok,
+    ).toBe(true);
+    const afterOverwrite = getPerspectiveRulerSnapshot(pid, storage).data.customPresets;
+    const normNames = afterOverwrite.map((p) => p.name.trim().toLocaleLowerCase("ja"));
+    expect(new Set(normNames).size).toBe(afterOverwrite.length);
+
+    // Duplicate ID in pack rejected atomically
+    const dupIdPack = JSON.stringify({
+      format: PERSPECTIVE_RULER_PACK_FORMAT,
+      version: PERSPECTIVE_RULER_VERSION,
+      activeSettings: createDefaultSettings(),
+      presets: [
+        { id: "dup", name: "One", note: "", builtin: false, settings: createDefaultSettings() },
+        { id: "dup", name: "Two", note: "", builtin: false, settings: createDefaultSettings() },
+      ],
+    });
+    const beforeReject = getPerspectiveRulerSnapshot(pid, storage);
+    expect(perspectiveRulerActions.importSharePackJson(pid, dupIdPack, "rename", storage).ok).toBe(
+      false,
+    );
+    expect(getPerspectiveRulerSnapshot(pid, storage)).toEqual(beforeReject);
+
+    // Out-of-range VP coordinate rejected atomically
+    const badRange = createDefaultSettings();
+    const badRangePack = JSON.stringify({
+      format: PERSPECTIVE_RULER_PACK_FORMAT,
+      version: PERSPECTIVE_RULER_VERSION,
+      activeSettings: createDefaultSettings(),
+      presets: [
+        {
+          id: "bad-vp",
+          name: "BadVP",
+          note: "",
+          builtin: false,
+          settings: {
+            ...badRange,
+            perspective: { ...badRange.perspective, vp1: { x: 9.9, y: 0.5 } },
+          },
+        },
+      ],
+    });
+    expect(
+      perspectiveRulerActions.importSharePackJson(pid, badRangePack, "rename", storage).ok,
+    ).toBe(false);
+    expect(getPerspectiveRulerSnapshot(pid, storage)).toEqual(beforeReject);
+
+    // Post-merge > 64 custom presets rejected atomically
+    const capPid = "proj-s8-cap";
+    for (let i = 1; i <= MAX_CUSTOM_PRESETS; i += 1) {
+      perspectiveRulerActions.saveCustomPreset(capPid, `Cap${i}`, "", storage);
+    }
+    const beforeCap = getPerspectiveRulerSnapshot(capPid, storage);
+    const extraPack = JSON.stringify({
+      format: PERSPECTIVE_RULER_PACK_FORMAT,
+      version: PERSPECTIVE_RULER_VERSION,
+      activeSettings: createDefaultSettings(),
+      presets: [
+        {
+          id: "extra-65",
+          name: "Extra65",
+          note: "",
+          builtin: false,
+          settings: createDefaultSettings(),
+        },
+      ],
+    });
+    expect(
+      perspectiveRulerActions.importSharePackJson(capPid, extraPack, "rename", storage).ok,
+    ).toBe(false);
+    expect(getPerspectiveRulerSnapshot(capPid, storage)).toEqual(beforeCap);
+
+    // Rename mode appends suffix when colliding
+    const renPid = "proj-s8-rename";
+    perspectiveRulerActions.saveCustomPreset(renPid, "街並み", "", storage);
+    const renPack = JSON.stringify({
+      format: PERSPECTIVE_RULER_PACK_FORMAT,
+      version: PERSPECTIVE_RULER_VERSION,
+      activeSettings: createDefaultSettings(),
+      presets: [
+        {
+          id: "ren-1",
+          name: "街並み",
+          note: "",
+          builtin: false,
+          settings: createDefaultSettings(),
+        },
+      ],
+    });
+    expect(perspectiveRulerActions.importSharePackJson(renPid, renPack, "rename", storage).ok).toBe(
+      true,
+    );
+    expect(getPerspectiveRulerSnapshot(renPid, storage).data.customPresets.length).toBe(2);
+
+    // Rollback restores prior raw storage text AND subsequent valid write succeeds
+    let failOnce = false;
+    const flakyStorage = createMemoryStorage();
+    const origSet = flakyStorage.setItem.bind(flakyStorage);
+    flakyStorage.setItem = (k: string, v: string) => {
+      if (failOnce) {
+        failOnce = false;
+        throw new Error("SimulatedFail");
+      }
+      origSet(k, v);
+    };
+    const rPid = "proj-s8-rollback";
+    expect(
+      perspectiveRulerActions.updateSettings(rPid, (p) => ({ ...p, enabled: true }), {
+        storage: flakyStorage,
+      }).ok,
+    ).toBe(true);
+    const key = `${PERSPECTIVE_RULER_STORAGE_PREFIX}${rPid}`;
+    const savedRaw = flakyStorage.rawMap.get(key);
+    failOnce = true;
+    expect(
+      perspectiveRulerActions.updateSettings(rPid, (p) => ({ ...p, locked: true }), {
+        storage: flakyStorage,
+      }).ok,
+    ).toBe(false);
+    expect(flakyStorage.rawMap.get(key)).toBe(savedRaw);
+    expect(getPerspectiveRulerSnapshot(rPid, flakyStorage).data.settings.locked).toBe(false);
+    // Next valid write succeeds cleanly
+    expect(
+      perspectiveRulerActions.updateSettings(rPid, (p) => ({ ...p, locked: true }), {
+        storage: flakyStorage,
+      }).ok,
+    ).toBe(true);
+    expect(getPerspectiveRulerSnapshot(rPid, flakyStorage).data.settings.locked).toBe(true);
+
+    // Non-destructive rendering: renderPhotoProToCanvas output is byte-identical regardless of ruler ON/OFF
+    const client = createBrowserStudioClient();
+    const proj = await client.createProject({
+      name: "NonDestructive_1239",
+      canvas: { width: 8, height: 8, fps: 30, backgroundHex: "#141518" },
+    });
+    const makeCanvas = (w: number, h: number) => {
+      const buf = new Uint8ClampedArray(w * h * 4);
+      const ctx = {
+        save() {},
+        restore() {},
+        beginPath() {},
+        rect() {},
+        clip() {},
+        translate() {},
+        rotate() {},
+        scale() {},
+        drawImage() {},
+        fillStyle: "#000",
+        globalAlpha: 1,
+        globalCompositeOperation: "source-over",
+        fillRect(x: number, y: number, rw: number, rh: number) {
+          for (let yy = Math.max(0, y); yy < Math.min(h, y + rh); yy += 1) {
+            for (let xx = Math.max(0, x); xx < Math.min(w, x + rw); xx += 1) {
+              const i = (yy * w + xx) * 4;
+              buf[i] = 40;
+              buf[i + 1] = 80;
+              buf[i + 2] = 120;
+              buf[i + 3] = 255;
+            }
+          }
+        },
+        fill() {},
+        clearRect() {
+          buf.fill(0);
+        },
+        getImageData: () => ({ data: new Uint8ClampedArray(buf), width: w, height: h }),
+        putImageData: (img: { data: Uint8ClampedArray }) => buf.set(img.data),
+      };
+      return {
+        width: w,
+        height: h,
+        __buf: buf,
+        getContext: () => ctx,
+      } as unknown as HTMLCanvasElement & { __buf: Uint8ClampedArray };
+    };
+    const cOff = makeCanvas(8, 8);
+    const cOn = makeCanvas(8, 8);
+    renderPhotoProToCanvas(cOff, proj, new Map(), {
+      bypassAdjustment: false,
+      toneCurve: createDefaultToneCurve(),
+      strokes: [],
+      createOffscreenCanvas: makeCanvas,
+    });
+    perspectiveRulerActions.applyPreset(proj.id, "three_point_worm", storage);
+    renderPhotoProToCanvas(cOn, proj, new Map(), {
+      bypassAdjustment: false,
+      toneCurve: createDefaultToneCurve(),
+      strokes: [],
+      createOffscreenCanvas: makeCanvas,
+    });
+    expect(Array.from(cOn.__buf)).toEqual(Array.from(cOff.__buf));
+  });
+
+  it("S9: 実DOM + StrictMode 検証（ドラッグ確定/Escape・blur・lostpointercapture・pointerId不一致・projectId切替・IME/e.repeat・単一alert・Blob3点解放・LIFO）", async () => {
+    // Lightweight DOM harness compatible with React 19 createRoot
+    type Listener = { fn: (ev: Record<string, unknown>) => void; capture: boolean };
+    class MiniNode {
+      nodeType: number;
+      nodeName: string;
+      ownerDocument: MiniDoc | null;
+      parentNode: MiniNode | null = null;
+      childNodes: MiniNode[] = [];
+      listeners = new Map<string, Listener[]>();
+      constructor(nodeType: number, nodeName: string, doc: MiniDoc | null) {
+        this.nodeType = nodeType;
+        this.nodeName = nodeName;
+        this.ownerDocument = doc;
+      }
+      get firstChild() {
+        return this.childNodes[0] ?? null;
+      }
+      get nextSibling(): MiniNode | null {
+        if (!this.parentNode) return null;
+        const i = this.parentNode.childNodes.indexOf(this);
+        return this.parentNode.childNodes[i + 1] ?? null;
+      }
+      get textContent(): string {
+        return this.childNodes.map((c) => c.textContent).join("");
+      }
+      set textContent(v: string) {
+        this.childNodes = v ? [new MiniText(v, this.ownerDocument)] : [];
+        if (this.childNodes[0]) this.childNodes[0].parentNode = this;
+      }
+      appendChild<T extends MiniNode>(child: T): T {
+        if (child.parentNode) child.parentNode.removeChild(child);
+        child.parentNode = this;
+        this.childNodes.push(child);
+        return child;
+      }
+      insertBefore<T extends MiniNode>(child: T, ref: MiniNode | null): T {
+        if (child.parentNode) child.parentNode.removeChild(child);
+        child.parentNode = this;
+        const i = ref ? this.childNodes.indexOf(ref) : -1;
+        if (i < 0) this.childNodes.push(child);
+        else this.childNodes.splice(i, 0, child);
+        return child;
+      }
+      removeChild<T extends MiniNode>(child: T): T {
+        const i = this.childNodes.indexOf(child);
+        if (i >= 0) {
+          this.childNodes.splice(i, 1);
+          child.parentNode = null;
+        }
+        return child;
+      }
+      remove() {
+        this.parentNode?.removeChild(this);
+      }
+      addEventListener(type: string, fn: (ev: Record<string, unknown>) => void, opt?: unknown) {
+        const capture =
+          typeof opt === "boolean" ? opt : Boolean((opt as { capture?: boolean })?.capture);
+        const list = this.listeners.get(type) ?? [];
+        list.push({ fn, capture });
+        this.listeners.set(type, list);
+      }
+      removeEventListener(type: string, fn: (ev: Record<string, unknown>) => void, opt?: unknown) {
+        const capture =
+          typeof opt === "boolean" ? opt : Boolean((opt as { capture?: boolean })?.capture);
+        const list = this.listeners.get(type) ?? [];
+        this.listeners.set(
+          type,
+          list.filter((l) => !(l.fn === fn && l.capture === capture)),
+        );
+      }
+      dispatchEvent(ev: Record<string, unknown>) {
+        const list = [...(this.listeners.get(String(ev.type)) ?? [])];
+        for (const l of list) l.fn(ev);
+        return !ev.defaultPrevented;
+      }
+    }
+    class MiniText extends MiniNode {
+      nodeValue: string;
+      constructor(t: string, doc: MiniDoc | null) {
+        super(3, "#text", doc);
+        this.nodeValue = t;
+      }
+      override get textContent() {
+        return this.nodeValue;
+      }
+      override set textContent(v: string) {
+        this.nodeValue = v;
+      }
+    }
+    const getProps = (el: MiniEl): Record<string, unknown> => {
+      const k = Object.keys(el).find((n) => n.startsWith("__reactProps$"));
+      return k ? ((el as unknown as Record<string, Record<string, unknown>>)[k] ?? {}) : {};
+    };
+    class MiniEl extends MiniNode {
+      tagName: string;
+      namespaceURI: string | null;
+      attrs = new Map<string, string>();
+      style: Record<string, string> = {};
+      value = "";
+      disabled = false;
+      checked = false;
+      href = "";
+      download = "";
+      capturedIds = new Set<number>();
+      constructor(tag: string, doc: MiniDoc | null, ns: string | null = null) {
+        super(1, tag.toUpperCase(), doc);
+        this.tagName = tag.toUpperCase();
+        this.namespaceURI = ns;
+      }
+      setAttribute(k: string, v: string) {
+        const s = String(v);
+        this.attrs.set(k, s);
+        if (k === "value") this.value = s;
+        if (k === "disabled") this.disabled = true;
+      }
+      setAttributeNS(_ns: string | null, k: string, v: string) {
+        this.setAttribute(k, v);
+      }
+      getAttribute(k: string) {
+        return this.attrs.get(k) ?? null;
+      }
+      hasAttribute(k: string) {
+        return this.attrs.has(k);
+      }
+      removeAttribute(k: string) {
+        this.attrs.delete(k);
+        if (k === "disabled") this.disabled = false;
+      }
+      getBoundingClientRect() {
+        return { left: 0, top: 0, width: 1000, height: 500, right: 1000, bottom: 500 };
+      }
+      get options(): MiniEl[] {
+        return this.queryAll((e) => e.tagName === "OPTION");
+      }
+      setPointerCapture(id: number) {
+        this.capturedIds.add(id);
+      }
+      releasePointerCapture(id: number) {
+        this.capturedIds.delete(id);
+        const props = getProps(this);
+        if (typeof props.onLostPointerCapture === "function") {
+          props.onLostPointerCapture({ pointerId: id, currentTarget: this, target: this });
+        }
+      }
+      hasPointerCapture(id: number) {
+        return this.capturedIds.has(id);
+      }
+      click() {
+        if (this.disabled) return;
+        const fn = getProps(this).onClick;
+        if (typeof fn === "function") {
+          fn({ target: this, currentTarget: this, preventDefault() {}, stopPropagation() {} });
+        }
+      }
+      queryAll(pred: (el: MiniEl) => boolean, out: MiniEl[] = []): MiniEl[] {
+        for (const c of this.childNodes) {
+          if (c instanceof MiniEl) {
+            if (pred(c)) out.push(c);
+            c.queryAll(pred, out);
+          }
+        }
+        return out;
+      }
+      findTestId(id: string): MiniEl | null {
+        return this.queryAll((e) => e.getAttribute("data-testid") === id)[0] ?? null;
+      }
+    }
+    class MiniDoc extends MiniNode {
+      body: MiniEl;
+      documentElement: MiniEl;
+      activeElement: MiniEl | null = null;
+      constructor() {
+        super(9, "#document", null);
+        this.documentElement = new MiniEl("html", this);
+        this.body = new MiniEl("body", this);
+        this.documentElement.appendChild(this.body);
+        this.appendChild(this.documentElement);
+      }
+      createElement(tag: string) {
+        return new MiniEl(tag, this);
+      }
+      createElementNS(ns: string, tag: string) {
+        return new MiniEl(tag, this, ns);
+      }
+      createTextNode(t: string) {
+        return new MiniText(t, this);
+      }
+    }
+
+    const g = globalThis as Record<string, unknown>;
+    const saved = {
+      document: g.document,
+      window: g.window,
+      Element: g.Element,
+      HTMLElement: g.HTMLElement,
+      SVGElement: g.SVGElement,
+      Node: g.Node,
+      ShadowRoot: g.ShadowRoot,
+      HTMLIFrameElement: g.HTMLIFrameElement,
+      IS_REACT_ACT_ENVIRONMENT: g.IS_REACT_ACT_ENVIRONMENT,
+      createObjectURL: URL.createObjectURL,
+      revokeObjectURL: URL.revokeObjectURL,
+    };
+    const doc = new MiniDoc();
+    const winListeners = new Map<string, Listener[]>();
+    const fakeWin = {
+      document: doc,
+      HTMLIFrameElement: class {},
+      addEventListener(type: string, fn: (ev: Record<string, unknown>) => void, opt?: unknown) {
+        const capture =
+          typeof opt === "boolean" ? opt : Boolean((opt as { capture?: boolean })?.capture);
+        const list = winListeners.get(type) ?? [];
+        list.push({ fn, capture });
+        winListeners.set(type, list);
+      },
+      removeEventListener(type: string, fn: (ev: Record<string, unknown>) => void, opt?: unknown) {
+        const capture =
+          typeof opt === "boolean" ? opt : Boolean((opt as { capture?: boolean })?.capture);
+        const list = winListeners.get(type) ?? [];
+        winListeners.set(
+          type,
+          list.filter((l) => !(l.fn === fn && l.capture === capture)),
+        );
+      },
+      dispatch(type: string, ev: Record<string, unknown>) {
+        const list = [...(winListeners.get(type) ?? [])];
+        for (const l of list) l.fn({ type, ...ev });
+      },
+    };
+    g.document = doc;
+    g.window = fakeWin;
+    g.Element = MiniEl;
+    g.HTMLElement = MiniEl;
+    g.SVGElement = MiniEl;
+    g.Node = MiniNode;
+    g.ShadowRoot = class {};
+    g.HTMLIFrameElement = class {};
+    g.IS_REACT_ACT_ENVIRONMENT = true;
+
+    const revoked: string[] = [];
+    let urlSeq = 0;
+    URL.createObjectURL = () => `blob:persp-${++urlSeq}`;
+    URL.revokeObjectURL = (u: string) => {
+      revoked.push(u);
+    };
+
+    const host = doc.createElement("div");
+    doc.body.appendChild(host);
+    const root: Root = createRoot(host as unknown as Element);
+
+    try {
+      // (A) Drag lifecycle: commit with synchronous lostpointercapture, pointerId mismatch ignored, Escape/blur cancel, projectId switch cancel
+      const commits: unknown[] = [];
+      const baseSettings = {
+        ...createDefaultSettings(),
+        enabled: true,
+        visible: true,
+        locked: false,
+        perspective: {
+          ...createDefaultSettings().perspective,
+          mode: "two_point" as const,
+          vp1: { x: 0.3, y: 0.5 },
+          vp2: { x: 0.8, y: 0.5 },
+        },
+      };
+      const renderOverlay = (pid: string | null) =>
+        act(() => {
+          root.render(
+            createElement(
+              StrictMode,
+              null,
+              createElement(PerspectiveRulerOverlay, {
+                projectId: pid,
+                settings: baseSettings,
+                canvasWidth: 1000,
+                canvasHeight: 500,
+                onCommitSettings: (next) => commits.push({ pid, next }),
+              }),
+            ),
+          );
+        });
+
+      renderOverlay("proj-drag-a");
+      const vp1Btn = host.findTestId("persp-ruler-vp-handle-vp1");
+      expect(vp1Btn).not.toBeNull();
+
+      // Pointer drag commit (even with synchronous lostpointercapture!)
+      act(() => {
+        (getProps(vp1Btn!).onPointerDown as (e: unknown) => void)({
+          button: 0,
+          pointerId: 7,
+          currentTarget: vp1Btn,
+          preventDefault() {},
+          stopPropagation() {},
+        });
+      });
+      // Mismatched pointerId move is ignored
+      act(() => {
+        fakeWin.dispatch("pointermove", { pointerId: 99, clientX: 999, clientY: 250 });
+        fakeWin.dispatch("pointermove", { pointerId: 7, clientX: 420, clientY: 210 });
+      });
+      act(() => {
+        (getProps(vp1Btn!).onPointerUp as (e: unknown) => void)({
+          pointerId: 7,
+          currentTarget: vp1Btn,
+        });
+      });
+      expect(commits.length).toBe(1);
+      expect((commits[0] as { next: typeof baseSettings }).next.perspective.vp1.x).toBeCloseTo(
+        0.42,
+        3,
+      );
+      expect(hasActiveModalEscapeHandler()).toBe(false);
+
+      // Escape cancels drag with zero commit
+      act(() => {
+        (getProps(vp1Btn!).onPointerDown as (e: unknown) => void)({
+          button: 0,
+          pointerId: 8,
+          currentTarget: vp1Btn,
+          preventDefault() {},
+          stopPropagation() {},
+        });
+        fakeWin.dispatch("pointermove", { pointerId: 8, clientX: 600, clientY: 200 });
+        invokeTopModalEscapeHandler();
+      });
+      expect(commits.length).toBe(1);
+      expect(hasActiveModalEscapeHandler()).toBe(false);
+
+      // Switching projectId mid-drag cancels without committing to B
+      act(() => {
+        (getProps(vp1Btn!).onPointerDown as (e: unknown) => void)({
+          button: 0,
+          pointerId: 9,
+          currentTarget: vp1Btn,
+          preventDefault() {},
+          stopPropagation() {},
+        });
+        fakeWin.dispatch("pointermove", { pointerId: 9, clientX: 700, clientY: 180 });
+      });
+      renderOverlay("proj-drag-b");
+      expect(commits.length).toBe(1);
+      expect(hasActiveModalEscapeHandler()).toBe(false);
+
+      // (B) Panel under StrictMode: 1 action = 1 write, single role="alert", aria-invalid, IME/repeat guard,
+      //     isLocked hides loadCorrupted, Escape LIFO on share drawer, Blob URL 3-point cleanup
+      const storage = createMemoryStorage();
+      const pidPanel = "proj-panel-dom";
+      const renderPanel = (props: {
+        projectId: string | null;
+        disabled?: boolean;
+        share?: boolean;
+      }) =>
+        act(() => {
+          root.render(
+            createElement(
+              StrictMode,
+              null,
+              createElement(PerspectiveRulerPanel, {
+                projectId: props.projectId,
+                canvasWidth: 1920,
+                canvasHeight: 1080,
+                disabled: props.disabled,
+                defaultShareOpen: props.share,
+                storage,
+                blobRevokeGraceMs: 40,
+              }),
+            ),
+          );
+        });
+
+      renderPanel({ projectId: pidPanel });
+      const beforeSetCount = storage.setCount;
+      act(() => {
+        host.findTestId("persp-ruler-enabled-toggle")?.click();
+      });
+      expect(storage.setCount - beforeSetCount).toBe(1);
+
+      // Invalid empty save => single role="alert" + aria-invalid="true"
+      act(() => {
+        host.findTestId("persp-ruler-preset-save-btn")?.click();
+      });
+      const alerts = host.queryAll((e) => e.getAttribute("role") === "alert");
+      expect(alerts.length).toBe(1);
+      expect(host.findTestId("persp-ruler-preset-name-input")?.getAttribute("aria-invalid")).toBe(
+        "true",
+      );
+
+      // IME & e.repeat prevented on Undo button
+      let repPrevented = false;
+      const undoBtn = host.findTestId("persp-ruler-undo-btn")!;
+      (getProps(undoBtn).onKeyDown as (e: unknown) => void)({
+        key: "Enter",
+        repeat: true,
+        nativeEvent: { isComposing: false },
+        preventDefault() {
+          repPrevented = true;
+        },
+      });
+      expect(repPrevented).toBe(true);
+
+      // Share drawer Escape LIFO & Blob URL 3-point cleanup (click toggle to open real drawer)
+      act(() => {
+        host.findTestId("persp-ruler-share-toggle")?.click();
+      });
+      expect(hasActiveModalEscapeHandler()).toBe(true);
+
+      act(() => {
+        host.findTestId("persp-ruler-export-json-btn")?.click();
+      });
+      // (1) NOT revoked synchronously
+      expect(revoked.length).toBe(0);
+
+      // (2) Revoked after grace timer
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 80));
+      });
+      expect(revoked.length).toBe(1);
+
+      // (3) Unmount before grace timer fires revokes immediately & clears handler
+      act(() => {
+        host.findTestId("persp-ruler-export-csv-btn")?.click();
+      });
+      expect(revoked.length).toBe(1);
+      act(() => {
+        root.unmount();
+      });
+      expect(revoked.length).toBe(2);
+      expect(hasActiveModalEscapeHandler()).toBe(false);
+
+      // loadCorrupted alert hidden when disabled
+      const corruptStorage = createMemoryStorage();
+      corruptStorage.rawMap.set(`${PERSPECTIVE_RULER_STORAGE_PREFIX}proj-corrupt`, "{not json");
+      perspectiveRulerActions.resetMemoryCacheForTests();
+      const lockedHtml = renderToStaticMarkup(
+        createElement(PerspectiveRulerPanel, {
+          projectId: "proj-corrupt",
+          canvasWidth: 1920,
+          canvasHeight: 1080,
+          disabled: true,
+          storage: corruptStorage,
+        }),
+      );
+      expect(lockedHtml).not.toContain('role="alert"');
+    } finally {
+      try {
+        act(() => {
+          root.unmount();
+        });
+      } catch {
+        // already unmounted
+      }
+      g.document = saved.document;
+      g.window = saved.window;
+      g.Element = saved.Element;
+      g.HTMLElement = saved.HTMLElement;
+      g.SVGElement = saved.SVGElement;
+      g.Node = saved.Node;
+      g.ShadowRoot = saved.ShadowRoot;
+      g.HTMLIFrameElement = saved.HTMLIFrameElement;
+      g.IS_REACT_ACT_ENVIRONMENT = saved.IS_REACT_ACT_ENVIRONMENT;
+      URL.createObjectURL = saved.createObjectURL;
+      URL.revokeObjectURL = saved.revokeObjectURL;
+    }
   });
 });

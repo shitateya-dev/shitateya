@@ -5708,6 +5708,8 @@ export function PhotoViewport({
 
           {/* Non-Destructive 1/2/3-Point Perspective, Symmetry & Manga Frame Ruler Overlay */}
           <PerspectiveRulerOverlay
+            key={projectId ?? "none"}
+            projectId={projectId}
             settings={perspectiveRulerSnapshot.data.settings}
             canvasWidth={project.canvas.width}
             canvasHeight={project.canvas.height}

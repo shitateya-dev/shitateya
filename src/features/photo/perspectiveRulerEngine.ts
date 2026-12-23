@@ -1000,14 +1000,15 @@ export function snapPointToPerspectiveRuler(
     pushLineCandidate("horizon", "水平軸", "horizon", anchor, basis.u);
     pushLineCandidate("vertical", "垂直軸", "vertical", anchor, basis.v);
   } else if (mode === "two_point") {
-    const anchor = validDirection
-      ? { x: pPx.x - validDirection.x * w, y: pPx.y - validDirection.y * h }
-      : pPx;
-    pushLineCandidate("vertical", "垂直軸", "vertical", anchor, basis.v);
-    // Also consider actual horizon line when no direction is specified
-    if (!validDirection) {
-      const hAnchor = normToPx(getHorizonAnchor(settings.perspective), w, h);
-      pushLineCandidate("horizon", "水平線", "horizon", hAnchor, basis.u);
+    if (validDirection) {
+      const anchor = { x: pPx.x - validDirection.x * w, y: pPx.y - validDirection.y * h };
+      pushLineCandidate("vertical", "垂直軸", "vertical", anchor, basis.v);
+    } else {
+      // Match rendered vertical guides (x = 1/4, 2/4, 3/4) so VP1/VP2 rays are genuinely reachable
+      for (const frac of [0.25, 0.5, 0.75] as const) {
+        const gAnchor = normToPx({ x: frac, y: 0.5 }, w, h);
+        pushLineCandidate(`vertical-${frac}`, "垂直軸", "vertical", gAnchor, basis.v);
+      }
     }
   }
 
@@ -2070,8 +2071,12 @@ export function mergeSharePackIntoProjectData(
   let overwrittenCount = 0;
   let skippedCount = 0;
 
-  const ensureUniqueName = (baseName: string): string => {
-    const existingNames = new Set(nextPresets.map((p) => p.name.trim().toLocaleLowerCase("ja")));
+  const ensureUniqueName = (baseName: string, excludeIndex = -1): string => {
+    const existingNames = new Set(
+      nextPresets
+        .filter((_, idx) => idx !== excludeIndex)
+        .map((p) => p.name.trim().toLocaleLowerCase("ja")),
+    );
     if (!existingNames.has(baseName.trim().toLocaleLowerCase("ja"))) return baseName.trim();
     for (let k = 2; k <= 999; k += 1) {
       const suffix = ` (${k})`;
@@ -2106,7 +2111,7 @@ export function mergeSharePackIntoProjectData(
       if (duplicateMode === "overwrite") {
         nextPresets[dupIdx] = {
           id: nextPresets[dupIdx].id,
-          name: incoming.name,
+          name: ensureUniqueName(incoming.name, dupIdx),
           note: incoming.note,
           builtin: false,
           settings: cloneSettings(incoming.settings),
